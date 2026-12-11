@@ -56,7 +56,10 @@ fn qualifies(case: &Value) -> bool {
     let Some(target) = case["target_mm"].as_f64() else {
         return false;
     };
-    let fine = &case["surface"][2];
+    meets_target(&case["surface"][2], target)
+}
+
+pub(super) fn meets_target(fine: &Value, target: f64) -> bool {
     let r = &fine["relief"];
     r["max_mm"].as_f64().is_some_and(|v| v <= target)
         && r["coverage"].as_f64().is_some_and(|v| v >= 0.5)

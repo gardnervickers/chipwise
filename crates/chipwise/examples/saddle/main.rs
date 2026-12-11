@@ -1,12 +1,15 @@
 //! Compare finishing patterns against a known two-patch saddle after NC replay.
 //! cargo run --profile quick -p chipwise --example saddle
 //!
+//! Use -- --shortlist for bounded selection or -- --search-all for its oracle.
 //! Add -- --compare to compare finishing on both parts at 5 and 10 µm.
 mod comparison;
 mod direction;
+mod search;
 use comparison::{Coupon, Trial};
 use direction::Frame;
 mod engagement;
+mod envelope;
 mod reference;
 mod relief;
 use chipwise::{
@@ -173,6 +176,38 @@ fn run(
     coupon: Coupon,
     target: Option<f64>,
 ) -> Result<Value, Box<dyn Error>> {
+    let mut candidate = prepare(part, machine, tool, raster, coupon, target)?;
+    candidate
+        .doc
+        .edit(|job| job.step.filename = "renamed.step".into());
+    let start = Instant::now();
+    candidate.plan = candidate
+        .engine
+        .plan(&candidate.doc, &PlanControl::default())?;
+    measure(candidate, part, Some(start.elapsed().as_secs_f64() * 1000.))
+}
+
+struct Candidate<'a> {
+    engine: Engine,
+    doc: Document,
+    plan: chipwise::Plan,
+    machine: &'a str,
+    tool: &'a str,
+    trial: Trial,
+    expected_radius: f64,
+    settings: Value,
+    spacing_ms: f64,
+    cold_ms: f64,
+}
+
+fn prepare<'a>(
+    part: &Part,
+    machine: &'a str,
+    tool: &'a str,
+    raster: Raster,
+    coupon: Coupon,
+    target: Option<f64>,
+) -> Result<Candidate<'a>, Box<dyn Error>> {
     let start = Instant::now();
     let expected_radius = match tool {
         "bm3" => 1.5,
@@ -213,7 +248,7 @@ fn run(
         "operations":[{"id":"47c64c77-c46b-4f1d-94c1-b5fe700bb133","setup":"top","kind":kind.as_str(),
           "enabled":true,"targets":{"faces":coupon.faces()},"overrides":settings}]
     }))?;
-    let mut doc = Document::new(part.clone(), job);
+    let doc = Document::new(part.clone(), job);
     let mut opts = EngineOptions::default();
     if !matches!(raster, Standard | Scallop) {
         let mut registry = strategy::defaults();
@@ -232,10 +267,44 @@ fn run(
         )
         .into());
     }
-    doc.edit(|job| job.step.filename = "renamed.step".into());
-    let start = Instant::now();
-    let plan = engine.plan(&doc, &PlanControl::default())?;
-    let edit_ms = start.elapsed().as_secs_f64() * 1000.;
+    Ok(Candidate {
+        engine,
+        doc,
+        plan: cold,
+        machine,
+        tool,
+        trial,
+        expected_radius,
+        settings,
+        spacing_ms,
+        cold_ms,
+    })
+}
+// The original benchmark measures an edit and collects diagnostics at three
+// resolutions. Search checks the original plan at the finest resolution only.
+fn measure(
+    candidate: Candidate<'_>,
+    part: &Part,
+    edit_ms: Option<f64>,
+) -> Result<Value, Box<dyn Error>> {
+    let Candidate {
+        engine,
+        doc,
+        plan,
+        machine,
+        tool,
+        trial,
+        expected_radius,
+        settings,
+        spacing_ms,
+        cold_ms,
+    } = candidate;
+    let Trial {
+        target,
+        coupon,
+        raster,
+        ..
+    } = trial;
     let verification = engine.verify(&doc, &plan, &Default::default())?;
     let [setup] = verification.setups() else {
         return Err("expected one setup".into());
@@ -304,6 +373,12 @@ fn run(
         .filter(|m| matches!(m.feed,Some(chipwise_sim::motion::Feed::PerMin(f)) if Some(f)<feed))
         .map(|m| m.t1 - m.t0)
         .sum();
+    if edit_ms.is_none() {
+        let fine = reference::measure(setup, radius, 0.125, &trial, part.bounds().max[2])?;
+        return Ok(
+            json!({"target_mm":target,"machine_s":setup.replay().machine_total,"fine":fine}),
+        );
+    }
     let stock = engagement::measure(setup, radius);
     let mut surface = vec![
         reference::measure(setup, radius, 0.5, &trial, part.bounds().max[2])?,
@@ -331,6 +406,11 @@ fn run(
 
 #[allow(dead_code)]
 fn main() -> Result<(), Box<dyn Error>> {
+    match std::env::args().nth(1).as_deref() {
+        Some("--shortlist") => return search::compare(false),
+        Some("--search-all") => return search::compare(true),
+        _ => {}
+    }
     if std::env::args().nth(1).as_deref() == Some("--directions") {
         return direction::compare();
     }

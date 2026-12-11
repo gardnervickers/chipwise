@@ -4,6 +4,7 @@ Studies and reviews that inform upcoming work. Each is linked from the GitHub is
 
 | Note | Informs |
 | --- | --- |
+| [Bounded direction search](2026-12-11-direction-search.md) (Dec 11 2026) | Interactive planning latency and exhaustive comparison (#412, #406) |
 | [Saddle feed direction](2026-12-11-saddle-direction.md) (Dec 11 2026) | Feed direction and starting corner (#406, #378) |
 | [Curvature-adaptive ball finishing](2026-12-11-curvature-finishing.md) (Dec 11 2026) | Matched cusp targets (#403), analytic finishing benchmark (#378) |
 | [STEP surface evaluation for finishing guides](2026-12-11-step-face-evaluation.md) (Dec 11 2026) | Open splines (#377), finishing benchmark (#378), periodic trims (#402) |
