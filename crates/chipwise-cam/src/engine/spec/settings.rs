@@ -211,6 +211,7 @@ settings! {
     DEPTH_Z = ("depthZ", "depth_z_mm", "Depth Z", Mm, Signed, None, Standard, family = SettingFamily::Holes);
     TAP_MODE = ("tapMode", "tap_mode", "Mode", None, Choice(&["rigid", "floating", "floating_holder", "threadMill", "manual"]), Some(Text("rigid")), Essential, choices = TAP_MODES, family = SettingFamily::Threads);
     TAP_DRILL = ("tap_drill_mm", "tap_drill_mm", "Tap drill diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Threads);
+    THREAD_MAJOR = ("threadMajor", "thread_major_mm", "Major diameter", Mm, Positive, None, Essential, family = SettingFamily::Threads);
     PITCH = ("pitch", "pitch_mm", "Thread pitch", Mm, Positive, None, Essential, server_validates = false, family = SettingFamily::Threads);
     TAP_LEAD = ("tap_lead_mm", "tap_lead_mm", "Tap lead", Mm, NonNegative, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Threads);
     RADIAL_PASSES = ("radialPasses", "radial_passes", "Radial passes", Passes, Whole { allows_zero: false }, Some(Number(1.0)), Standard, family = SettingFamily::Threads);

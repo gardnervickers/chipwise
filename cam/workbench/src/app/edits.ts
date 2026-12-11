@@ -283,7 +283,8 @@ export function opAction(op: any, name: string, data: any = {}) {
   } else if (name === 'patch') {
     const action = op.refusal?.actions?.[Number(data.index)];
     // A fix is an edit to the toolpath, or to its setup (such as the chuck).
-    if (action?.patch) void enqueue(action.label, (id) => api.editOp(id, op.id, action.patch));
+    if (action?.commands) void enqueue(action.label, (id) => api.commands(id, action.commands));
+    else if (action?.patch) void enqueue(action.label, (id) => api.editOp(id, op.id, action.patch));
     else if (action?.setup) void enqueue(action.label, (id) => api.editSetup(id, action.setup.id, action.setup.patch));
   } else if (name === 'collision') {
     const stop = collisionStops().find((c) => c.op === op.id && c.index === Number(data.index));

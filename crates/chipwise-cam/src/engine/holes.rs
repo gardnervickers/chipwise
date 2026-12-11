@@ -206,7 +206,7 @@ impl NextPlanner for Planner {
                         let bottom = group["bottom_z"]
                             .as_f64()
                             .or_else(|| group["floor_z"].as_f64())?;
-                        modeled_bore(
+                        Some(modeled_bore(
                             input.part,
                             input.part_mesh().ok()?,
                             feature?,
@@ -217,9 +217,10 @@ impl NextPlanner for Planner {
                             // such as one cut halfway from each end, is
                             // authorized down to its own floor.
                             (dimensions.top - bottom).min(dimensions.depth),
-                        )
+                        ))
                     })
-                    .flatten();
+                    .flatten()
+                    .unwrap_or_default();
                 candidates.push((
                     Hole {
                         mouth,
@@ -342,7 +343,10 @@ impl NextPlanner for Planner {
         // A machine body or fixture witness stays with the error, so the
         // refusal names what was hit instead of guessing from the text.
         let to_next_error = |error: PlanError| {
-            if error.pose_hit.is_some() || error.assembly_contact.is_some() {
+            if error.pose_hit.is_some()
+                || error.assembly_contact.is_some()
+                || matches!(error.kind, PlanErrorKind::ThreadPilotMissing)
+            {
                 NextPlanError::Pipeline {
                     linear_lead_proven: false,
                     stage: format!("{:?}", error.stage),
@@ -459,30 +463,28 @@ impl NextPlanner for Planner {
                 }
             }
         }
-        let cylinders = selected
+        let mut cylinders: Vec<_> = selected
             .iter()
-            .filter_map(|(hole, _, bore_volume)| {
-                if bore_volume.is_some() {
-                    return *bore_volume;
-                }
-                let thread = hole.thread?;
-                if hole.axis.angle_to(&axis) > 1e-4 {
-                    return None;
-                }
-                // A tap's lead cuts partial threads past the full-form length.
-                let lead = if kind == HoleKind::Tapping {
-                    strategy.tap_lead_mm.unwrap_or(thread.pitch_mm)
-                } else {
-                    0.0
-                };
-                RemovalCylinder::new(
-                    hole.mouth,
-                    axis,
-                    thread.depth_mm + lead,
-                    thread.major_diameter_mm / 2.0,
-                )
-            })
+            .flat_map(|(_, _, bores)| bores.iter().copied())
             .collect();
+        cylinders.extend(selected.iter().filter_map(|(hole, _, _)| {
+            let thread = hole.thread?;
+            if hole.axis.angle_to(&axis) > 1e-4 {
+                return None;
+            }
+            // A tap's lead cuts partial threads past the full-form length.
+            let lead = if kind == HoleKind::Tapping {
+                strategy.tap_lead_mm.unwrap_or(thread.pitch_mm)
+            } else {
+                0.0
+            };
+            RemovalCylinder::new(
+                hole.mouth,
+                axis,
+                thread.depth_mm + lead,
+                thread.major_diameter_mm / 2.0,
+            )
+        }));
         let authorized_removal = RemovalVolumes::from_cylinders(cylinders);
         let support = if matches!(kind, HoleKind::Drilling | HoleKind::Tapping) {
             environment::vise_support(input.resolved_setup).map_err(invalid)?
@@ -1216,13 +1218,13 @@ fn modeled_bore(
     nominal_axis: Unit3,
     nominal_diameter: f64,
     nominal_depth: f64,
-) -> Option<RemovalCylinder> {
-    // Recognition identifies the faces of a complete opening. Verify the
-    // selected bore against one of its analytic cylinders and use that face's
+) -> Vec<RemovalCylinder> {
+    // Interrupted bores have separate walls. Never authorize the empty
+    // space between them. Verify each analytic cylinder and use that face's
     // actual radius and trimmed axial extent. Programmed stock and depth
     // can change the path only within this same geometric authorization.
     let nominal_floor = nominal_mouth - nominal_axis.get() * nominal_depth;
-    feature["faces"].as_array()?.iter().find_map(|member| {
+    let wall = |member: &Value| {
         let id = u32::try_from(member.as_u64()?).ok()?;
         let face = part.analysis["faces"].get(id as usize)?;
         if face["kind"] != "cylinder" || face["id"].as_u64() != Some(u64::from(id)) {
@@ -1288,7 +1290,18 @@ fn modeled_bore(
                 .and_then(|point| bore.with_point(point))
                 .unwrap_or(bore),
         )
-    })
+    };
+    feature["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(wall)
+        .take(if feature["record"]["interrupted"] == true {
+            usize::MAX
+        } else {
+            1
+        })
+        .collect()
 }
 
 /// The axial length of the hole's modelled drill point below the bore's

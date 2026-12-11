@@ -113,3 +113,19 @@ test("a tapping kind is off on a machine that doesn't tap rigidly, with one reas
   assert.equal(machineNeed(tapping, [], true), null);
   assert.equal(machineNeed({schema:{taps:false}}, [], false), null);
 });
+
+test('seat and thread chips only add matching holes on this axis, even after drilling', () => {
+  const manifest = new Manifest({
+    featureKinds:[{id:'hole', address:'features', generic:false}],
+    toolpathKinds:['any', 'stepped', 'threaded'].map((id) => ({
+      id, name:id, schema:{targets:{...targets(['hole']), holeKinds:[id]}},
+    })),
+  });
+  const setup = {id:'s', frame:{rotation:[[1,0,0],[0,1,0],[0,0,1]]},
+    ops:[{kind:'any', status:'generated', targets:{features:['pilot']}}]};
+  const hole = (id, holeKinds, axis = [0,0,-1]) => ({id, kind:'hole', holeKinds, axis});
+  const features = [hole('plain', []), hole('pilot',['threaded']), hole('seat',['stepped']), hole('side',['threaded'],[1,0,0])];
+  const {fits} = adderModel({manifest, job:{setups:[setup]}, setup, features});
+  assert.deepEqual(fits.get('threaded').map((f) => f.id), ['pilot']);
+  assert.deepEqual(fits.get('stepped').map((f) => f.id), ['seat']);
+});

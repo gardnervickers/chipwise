@@ -1338,6 +1338,30 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
+        if view["refusal"]["code"] == "thread_pilot_missing" {
+            let groups = geometry["regions"]
+                .as_array()
+                .map_or(std::slice::from_ref(geometry), Vec::as_slice);
+            let features: Vec<_> = groups
+                .iter()
+                .flat_map(|group| rows(&group["features"]))
+                .collect();
+            if let Some(pilot) = groups
+                .first()
+                .and_then(|group| group["start_diameter"].as_f64())
+                && !features.is_empty()
+                && groups
+                    .iter()
+                    .all(|group| group["start_diameter"].as_f64() == Some(pilot))
+            {
+                let mut body = json!({"kind":spec::OpKind::Drilling, "setup":op.setup, "before":op.id,
+                    "targets":{"features":features}, "params":{(fields::PILOT_DIAMETER.client):pilot}});
+                if let Some(axis) = &op.orientation {
+                    body["orientation"] = json!(axis);
+                }
+                view["refusal"]["actions"] = json!([{"label":"Add pilot drill before", "commands":[{"action":"add","body":body}]}]);
+            }
+        }
         if let Some(action) = &input.fixture_action {
             if let Some(actions) = view["refusal"]["actions"].as_array_mut() {
                 actions.insert(0, action.clone());
@@ -1495,7 +1519,12 @@ fn calculated_params(
                 geometry.get("designation").unwrap_or(&geometry["spec"]),
                 "auto",
             );
-            add("pitch", &geometry["pitch"], "auto");
+            let dimensions = geometry["regions"]
+                .as_array()
+                .and_then(|groups| groups.first())
+                .unwrap_or(geometry);
+            add(fields::THREAD_MAJOR.client, &dimensions["major"], "auto");
+            add(fields::PITCH.client, &dimensions["pitch"], "auto");
             add("depth", &geometry["thread_depth_mm"], "auto");
         }
     }

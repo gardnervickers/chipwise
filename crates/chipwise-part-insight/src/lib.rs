@@ -21,8 +21,8 @@ pub use geometry::sampled_face_access;
 pub use model::*;
 pub use text::{diff_text, report_text};
 pub use threads::{
-    inferred_thread_depth, recognize_thread_diameter, recognized_threads, standard_tap_drill,
-    thread_size,
+    inferred_thread_depth, near_nominal_metric, recognize_thread_diameter, recognized_threads,
+    standard_tap_drill, thread_size,
 };
 pub use tools::{Tool, ToolLibrary, ToolType};
 

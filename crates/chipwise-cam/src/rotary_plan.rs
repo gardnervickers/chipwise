@@ -914,7 +914,7 @@ pub(crate) fn hole_in_chart(template: &Value, setup: &Value) -> Result<Value, St
         "kind": crate::spec::targets::HOLES,
         "diameter": number("diameter")?,
         "top_z": mouth,
-        "bore_top_z": mouth,
+        "bore_top_z": mouth - seat_depth,
         "bottom_z": mouth - seat_depth - number("depth")?,
         "bottom": record["bottom"],
         "centers": [[chart[0], chart[1]]],

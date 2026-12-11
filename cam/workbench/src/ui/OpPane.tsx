@@ -243,9 +243,9 @@ function Status({op, kind}: {op: any, kind: any}) {
   if (r && !off) {
     items.push(<div class="callout">
       <span><b>{r.title}</b>{r.detail && <><br />{r.detail}</>}</span>
-      {(r.at?.xyz || r.actions?.some((a: any) => a.patch || a.setup)) && <div class="acts">
+      {(r.at?.xyz || r.actions?.some((a: any) => a.patch || a.setup || a.commands)) && <div class="acts">
         {r.at?.xyz && <button class="btn small" onClick={() => opAction(op, 'refusal-where')}>Show where</button>}
-        {(r.actions ?? []).map((a: any, i: number) => a.patch || a.setup ? <button key={i} class="btn small" onClick={() => opAction(op, 'patch', {index:i})}>{a.label}</button> : null)}
+        {(r.actions ?? []).map((a: any, i: number) => a.patch || a.setup || a.commands ? <button key={i} class="btn small" onClick={() => opAction(op, 'patch', {index:i})}>{a.label}</button> : null)}
       </div>}
       {r.technical && <details><summary>Details</summary><p class="note">{r.technical}</p></details>}
     </div>);

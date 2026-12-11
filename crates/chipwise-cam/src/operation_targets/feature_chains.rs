@@ -872,9 +872,8 @@ impl<'a> BoreSegment<'a> {
                         .into(),
                 );
             }
-            // top_z is the qualified approach plane; bore_top_z measures the pilot
-            // segment under a counterbore. Moving a spot's top to the shoulder
-            // would plunge through stock before the counterbore has been machined.
+            // A pilot spot references the seat floor. Its actual retract
+            // plane still clears the incoming stock at the opening.
             group
         })
     }
@@ -1284,8 +1283,11 @@ mod tests {
         assert_eq!(spotted["centers"], arc_spot["centers"]);
         assert_eq!(spotted["depth_z"], arc_spot["depth_z"]);
         let pilot_spot = from_feature(kinds::SPOT.as_str());
-        assert_eq!(pilot_spot["top_z"], upper["top_z"]);
-        assert_eq!(pilot_spot["depth_z"], -1.8);
+        assert_eq!(pilot_spot["top_z"], upper["floor_z"]);
+        assert_eq!(
+            pilot_spot["depth_z"],
+            plan::r(upper["floor_z"].as_f64().unwrap() - 0.8)
+        );
 
         let arc_operation = Operation {
             targets: Some(OperationTargets {

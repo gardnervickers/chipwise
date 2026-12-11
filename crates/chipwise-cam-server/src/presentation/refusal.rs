@@ -74,6 +74,17 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
                 "No clear approach to the cut"
             }
         }
+        "thread_pilot_missing" => {
+            if let Ok([x, y, z]) =
+                serde_json::from_value::<[f64; 3]>(diagnostic["at"]["xyz"].clone())
+            {
+                detail = format!(
+                    "{} at setup X{x:.2}, Y{y:.2}, Z{z:.2} mm.",
+                    detail.trim_end_matches('.')
+                );
+            }
+            "Pilot hole required before threading"
+        }
         "breakthrough_fixture" => {
             if let Some(raise) = diagnostic["raiseMm"].as_f64() {
                 let raise = (raise * 100.0).ceil() / 100.0;

@@ -528,6 +528,17 @@ impl Holes {
                             depth - self.tap_lead(job, hole)?,
                             self.tap_lead(job, hole)?,
                         ),
+                        HoleKind::ThreadMill => {
+                            return Err(PlanError::new(
+                                &job.op,
+                                Stage::Pattern,
+                                Some(hole.mouth),
+                                PlanErrorKind::ThreadPilotMissing,
+                                format!(
+                                    "Drill a pilot Ø{pilot:.2} mm at least {depth:.2} mm deep before threading."
+                                ),
+                            ));
+                        }
                         _ => "Drill a pilot to the required diameter and depth before threading."
                             .into(),
                     };

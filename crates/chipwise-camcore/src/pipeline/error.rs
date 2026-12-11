@@ -41,6 +41,8 @@ pub enum Stage {
 pub enum PlanErrorKind {
     /// The operation or one of its inputs is invalid.
     InvalidInput,
+    /// Incoming material still occupies a thread mill's required pilot.
+    ThreadPilotMissing,
     /// The cutter pitch cannot produce the selected thread.
     ThreadPitchMismatch {
         /// Catalog cutter pitch in millimetres per revolution.

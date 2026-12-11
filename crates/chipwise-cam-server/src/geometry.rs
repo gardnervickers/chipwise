@@ -272,6 +272,10 @@ pub(crate) fn features(
         }
         result.push(row);
     }
+    let threaded: BTreeSet<_> = chipwise_cam::verification::threaded_holes(part)
+        .into_iter()
+        .map(|hole| hole.feature)
+        .collect();
     for (feature, kind) in machining_features(part) {
         let face_numbers: Vec<usize> = read(&feature["faces"], "recognised feature faces")?;
         let record = &feature["record"];
@@ -291,8 +295,25 @@ pub(crate) fn features(
             (Some(length), Some(width)) => json!([length, width]),
             _ => json!(length("width")),
         };
+        let hole_kinds = (kind == "hole").then(|| {
+            use chipwise_cam::spec::targets::HoleKind;
+            let mut kinds = Vec::new();
+            if record["cbore"].is_object()
+                || record["spotface"].is_object()
+                || !values(&record["outer_steps"]).is_empty()
+            {
+                kinds.push(HoleKind::Stepped);
+            }
+            if feature["id"]
+                .as_str()
+                .is_some_and(|id| threaded.contains(id))
+            {
+                kinds.push(HoleKind::Threaded);
+            }
+            kinds
+        });
         result.push(json!({
-            "id":feature["id"], "kind":kind, "name":feature["description"],
+            "id":feature["id"], "kind":kind, "name":feature["description"], "holeKinds":hole_kinds,
             "faces":face_numbers.into_iter().map(face_id).collect::<Vec<_>>(),
             "z":z.map(|value| rounded(value, 100.)), "size":size,
             "dia":length("diameter"), "depth":length("depth"), "tags":tags,

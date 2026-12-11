@@ -142,7 +142,8 @@ fn match_diameter(
         .min_by(|&a, &b| delta(a).total_cmp(&delta(b)))
 }
 
-pub(crate) fn near_nominal_metric(diameter: f64) -> bool {
+/// Whether a bore diameter also matches a nominal metric major diameter.
+pub fn near_nominal_metric(diameter: f64) -> bool {
     match_diameter(
         standards().filter(|thread| thread.designation.starts_with('M')),
         diameter,

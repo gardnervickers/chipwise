@@ -141,7 +141,7 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
         let loaded = file.load(Some(product)).map_err(|error| error.to_string())?;
         (file, loaded)
     };
-    let analysis = {
+    let mut analysis = {
         let _timing = timing::stage("STEP analysis");
         let mut analysis = api::analyse(&loaded).map_err(|error| error.to_string())?;
         analysis["recognized_threads"] = json!(chipwise_part_insight::recognized_threads(
@@ -195,6 +195,9 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
         .iter()
         .map(|solid| solid.faces.clone())
         .collect();
+    if solids.len() == 1 {
+        plan::join_prongs(&mut analysis, &mesh)?;
+    }
     let product = loaded.binding.part;
     let others = bodies::other_products(&file, &loaded)?;
     let mut part = Part {

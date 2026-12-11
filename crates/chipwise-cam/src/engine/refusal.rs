@@ -122,6 +122,9 @@ impl NextPlanError {
                         );
                         ("tool_clearance", detail)
                     }
+                    PlanErrorKind::ThreadPilotMissing => {
+                        ("thread_pilot_missing", message.to_owned())
+                    }
                     PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
                     PlanErrorKind::HoldingTabPlacement => ("tab_placement", message.to_owned()),
                     PlanErrorKind::StockSectionLimit => ("stock_section_limit", message.to_owned()),
@@ -251,6 +254,32 @@ impl NextPlanError {
     /// The refusal as the user reads it, with a linker location in setup
     /// coordinates instead of model coordinates.
     pub(crate) fn reason(&self, setup: &Value) -> String {
+        if let Self::Pipeline { source, .. } = self
+            && source.kind == PlanErrorKind::ThreadPilotMissing
+            && let Some(location) = source.location
+            && let Ok(transform) = setup_transform(setup)
+        {
+            let [x, y, z] = transform(location.to_array());
+            return format!(
+                "{}: {} near setup X{x:.2}, Y{y:.2}, Z{z:.2} mm.",
+                source.op.0,
+                source.message.trim_end_matches('.')
+            );
+        }
+        if let Self::Strategy {
+            operation,
+            stage,
+            message,
+            location: Some(location),
+        } = self
+            && let Ok(transform) = setup_transform(setup)
+        {
+            let [x, y, z] = transform(*location);
+            return format!(
+                "{operation} ({stage}): {} near setup X{x:.2}, Y{y:.2}, Z{z:.2} mm.",
+                message.trim_end_matches('.')
+            );
+        }
         let text = self.to_string();
         if let Self::Pipeline { source, .. } = self
             && let Some(location) = source.location
@@ -416,6 +445,11 @@ mod tests {
             location: Some([11., 24., 32.]),
             message: "Cannot plan here".into(),
         };
+        assert!(
+            failure
+                .reason(&setup)
+                .ends_with("near setup X1.00, Y2.00, Z-4.00 mm.")
+        );
         assert_eq!(
             failure.diagnostic(&setup)["at"],
             json!({"frame":"setup","xyz":[1.,2.,-4.]})

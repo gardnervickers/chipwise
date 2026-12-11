@@ -5,6 +5,7 @@
 // toolpath already cutting them. Experimental methods carry their own mark
 // and can be hidden. Pointing at a row shows its card.
 import { machinedBy, machineFeature } from './proposals.js';
+import { alongAxis } from './picks.js';
 
 const EXPERIMENTAL = 'experimental';
 
@@ -68,11 +69,24 @@ const inProgram = (op) => op.enabled !== false && (op.status === 'generated' || 
 // the kinds that declare they cut it.
 export function openWork(manifest, job, features, setupId) {
   const out = [];
+  const setup = job.setups.find((s) => s.id === setupId);
+  const last = setup?.ops?.at(-1)?.orientation;
+  const axis = last?.kind === 'tool_axis' ? last.axis : setup?.frame?.rotation?.[2];
   for (const feature of features ?? []) {
     if (manifest.feature(feature.kind).generic) continue;
-    if (machinedBy(job, feature).some(({op}) => inProgram(op))) continue;
+    const done = machinedBy(job, feature).filter(({op}) => inProgram(op));
     const {suggested} = machineFeature(manifest, job, features, feature, setupId);
-    if (suggested.length) out.push({feature, kinds:suggested.filter((o) => o.score >= 100).map((o) => o.kind)});
+    const kinds = suggested.filter((o) => {
+      if (o.score < 100) return false;
+      const wants = manifest.kind(o.kind)?.schema?.targets?.holeKinds;
+      if (!feature.holeKinds || !wants?.length) return !done.length;
+      if (!alongAxis(feature, axis)) return false;
+      // Drilling a pilot leaves the separate seat and thread available.
+      if (wants.includes('any')) return !done.length;
+      return wants.some((kind) => feature.holeKinds.includes(kind) &&
+        !done.some(({op}) => manifest.kind(op.kind)?.schema?.targets?.holeKinds?.includes(kind)));
+    }).map((o) => o.kind);
+    if (kinds.length) out.push({feature, kinds});
   }
   return out;
 }

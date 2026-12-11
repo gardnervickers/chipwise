@@ -12,6 +12,7 @@ profile.step    - 36 x 26 x 8 plate with 5 mm corner radii and a 2 mm step along
                   one long edge.
 tall-block.step - 40 x 30 x 30 block: a deep outside wall and nothing else.
 drilled-plate.step - 40 x 30 x 10 plate with one 5 mm through hole in the middle.
+motor-seats.step - Four 6.5 x 3.3 counterbores and one 22.5 x 2.5 seat on a 70 x 70 x 10 plate.
 bores.step      - 44 x 30 x 12 plate: a 16 x 6 flat-bottomed bore and a 6 mm
                   through hole with a 14 x 4 counterbore.
 blind-hole.step - 40 x 30 x 12 plate with one 5 x 8 flat-bottomed blind hole,
@@ -101,6 +102,8 @@ boss-wall-pocket.step - boss-pocket.step's plate and pocket with the 6 mm
                   boss on the pocket's middle line, 1.5 mm from its +Y long
                   wall: a gap no 6 mm cutter fits, so a wall finish trims
                   there and keeps the rest of the wall.
+
+prongs.step - Three 3 mm prongs with 3 mm gaps and a common 5 mm hole.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -417,6 +420,21 @@ def rot_slot():
     return cut(bar_x(0, 6, 24), box(12, 0, 3, 26, 4, 4))
 
 
+def motor_seats():
+    part = cut(box(0, 0, 0, 70, 70, 10),
+               cylinder(0, 0, -1, 8, 12), cylinder(0, 0, 7.5, 11.25, 3))
+    for x in (-15.5, 15.5):
+        for y in (-15.5, 15.5):
+            part = cut(part, cylinder(x, y, -1, 1.7, 12), cylinder(x, y, 6.7, 3.25, 4))
+    return part
+
+
+def prongs():
+    return cut(box(0, 0, 0, 18, 20, 15),
+               box(0, 4, 3, 20, 16, 3), box(0, 4, 9, 20, 16, 3),
+               cylinder(0, 3, -1, 2.5, 17))
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
@@ -433,7 +451,7 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "rot-groove": rot_groove, "rot-slot": rot_slot,
            "bodies-assembly": bodies, "one-part-assembly": one_part_assembly,
            "instances-assembly": instances_assembly,
-           "boss-wall-pocket": boss_wall_pocket}
+           "boss-wall-pocket": boss_wall_pocket, "prongs": prongs, "motor-seats": motor_seats}
 
 # Coupons written as an assembly, and OpenCascade's write.step.assembly mode for
 # each: 2 makes one product per solid of a compound; 1 also wraps a lone solid
