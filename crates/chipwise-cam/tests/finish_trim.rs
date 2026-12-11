@@ -55,9 +55,10 @@ fn a_wall_finish_leaves_the_gap_beside_a_boss_and_finishes_the_rest() {
         .filter(|motion| motion.kind == MoveKind::Cut)
         .collect();
     // The cutter centre runs 3.3 mm inside the 34 x 24 mm wall with its
-    // 4 mm corners: 88 mm a level. The gap takes under 15 mm of that.
+    // 4 mm corners: 88 mm a level. The gap and the stops short of it take
+    // under 25 mm of that.
     let cut: f64 = cuts.iter().map(|motion| motion.curve.length()).sum();
-    assert!(cut > 70.0, "the wall finish cuts {cut:.1} mm");
+    assert!(cut > 63.0, "the wall finish cuts {cut:.1} mm");
     // Toolpaths are in the part frame. No cut enters the gap: the cutter's
     // 3 mm stays off the boss round X0 Y7.5.
     for motion in cuts {

@@ -765,7 +765,7 @@ impl<'a> StandardLinker<'a> {
                         && error.pose_hit.is_none()
                     {
                         for back in TRIM_BACK_MM {
-                            let Some(shorter) = stopped_short(&pass, back) else {
+                            let Some(shorter) = pass.stopped_short(back) else {
                                 break;
                             };
                             let mark = state.checkpoint(&cut_track);
@@ -1081,30 +1081,6 @@ fn at_obstacle(pass: &ResolvedPass) -> bool {
         .into_iter()
         .flatten()
         .any(SplitReason::at_obstacle)
-}
-
-/// `pass` without the `back` mm next to each end trimmed at an obstacle,
-/// or `None` when it has no such end or too little is left.
-fn stopped_short(pass: &ResolvedPass, back: f64) -> Option<ResolvedPass> {
-    let samples = &pass.samples;
-    let step = |index: usize, toward: usize| samples[index].tip.distance(samples[toward].tip);
-    let mut start = 0;
-    let mut end = samples.len();
-    if pass.split_before.is_some_and(SplitReason::at_obstacle) {
-        let mut run = 0.0;
-        while run < back && start + 1 < end {
-            run += step(start, start + 1);
-            start += 1;
-        }
-    }
-    if pass.split_after.is_some_and(SplitReason::at_obstacle) {
-        let mut run = 0.0;
-        while run < back && end > start + 1 {
-            run += step(end - 1, end - 2);
-            end -= 1;
-        }
-    }
-    (end - start >= 2 && end - start < samples.len()).then(|| pass.slice(start..end))
 }
 
 fn screen_entry_prefix<'a>(
