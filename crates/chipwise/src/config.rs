@@ -501,13 +501,19 @@ impl Draft {
             }
         }
         for id in saved {
-            if planned_ids.contains(&id) || self.is_deleted(&id) {
+            if planned_ids.contains(&id) {
                 continue;
             }
             if let Some(before) = previous.get(&id) {
-                unloaded.insert(id);
                 let mut op = (*before).clone();
-                op.enabled |= self.switched_off(before);
+                if self.is_deleted(&id) {
+                    // Keep the disabled input hidden. If its rougher returns
+                    // the planner must still know this rest was unticked.
+                    op.enabled = false;
+                } else {
+                    unloaded.insert(id);
+                    op.enabled |= self.switched_off(before);
+                }
                 op.status = Some(if op.enabled { "refused" } else { "disabled" }.into());
                 op.reason = op.enabled.then(|| UNLOADED_REASON.into());
                 op.tool_ids.clear();
@@ -861,7 +867,7 @@ impl Draft {
                 self.settings["prefs"]["keepOperationOrder"] = json!(true);
                 json!({})
             }
-            "suggest" => self.suggest(body)?,
+            "suggest" => self.suggest(body, None)?,
             "bodies" => {
                 // Each slot sent is replaced; null leaves it to be generated.
                 let mut selection = serde_json::to_value(&self.engine.bodies)
@@ -884,21 +890,17 @@ impl Draft {
             "autoToolpaths" => {
                 let id = op_id.ok_or("missing setup ID")?;
                 // Suggestions the operator unticked in the dry run stay out.
-                let skip: Vec<String> = match body.get("skip") {
+                let skip: BTreeSet<String> = match body.get("skip") {
                     Some(value) => serde_json::from_value(value.clone())
                         .map_err(|_| "skip must list operation IDs")?,
-                    None => Vec::new(),
+                    None => BTreeSet::new(),
                 };
                 let mut request = body.clone();
                 if let Some(fields) = request.as_object_mut() {
                     fields.remove("skip");
                 }
                 request["setup"] = json!(id);
-                let mut draft = self.clone();
-                let result = draft.suggest(&request)?;
-                draft.add_suggestions(id, skip, part)?;
-                *self = draft;
-                result
+                self.add_suggestions(id, &request, skip, part)?
             }
             "setupSettings" => {
                 let id = op_id.ok_or("missing setup ID")?;
@@ -1334,7 +1336,13 @@ impl Draft {
     /// before planning, so failures stay visible and unticked operations
     /// cannot cut stock on the first plan. A later replan must not silently
     /// turn a checked row into an optional suggestion again.
-    fn add_suggestions(&mut self, id: &str, skip: Vec<String>, part: &Part) -> Result<(), String> {
+    fn add_suggestions(
+        &mut self,
+        id: &str,
+        request: &Value,
+        skip: BTreeSet<String>,
+        part: &Part,
+    ) -> Result<Value, String> {
         let mut input = self.prepare(part)?;
         let setup = input
             .setups
@@ -1344,31 +1352,55 @@ impl Draft {
         setup.suggest = true;
         let outline =
             chipwise_cam::Planner::default().outline(part, input, crate::plan::registry())?;
-        self.deleted.extend(skip);
-        for mut op in outline.job.operations {
-            if op.setup != id {
-                continue;
+        // Match the preview before restoring anything. Restoring an unticked
+        // rougher first could add a dependent cut absent from the checklist.
+        let present = self
+            .engine
+            .operations
+            .iter()
+            .filter(|op| !self.is_deleted(&op.id))
+            .map(|op| &op.id)
+            .collect::<BTreeSet<_>>();
+        let offered: Vec<_> = outline
+            .job
+            .operations
+            .into_iter()
+            .filter(|op| op.setup == id && !present.contains(&op.id))
+            .collect();
+        let checked = offered
+            .iter()
+            .filter(|op| !skip.contains(&op.id))
+            .map(|op| op.id.clone())
+            .collect();
+        let result = self.suggest(request, Some(&checked))?;
+        for mut op in offered {
+            op.enabled = checked.contains(&op.id);
+            if op.enabled {
+                self.deleted.remove(&op.id);
+            } else {
+                self.deleted.insert(op.id.clone());
             }
+            self.ops.entry(op.id.clone()).or_default().enabled_edited = true;
             if let Some(previous) = self
                 .engine
                 .operations
                 .iter_mut()
                 .find(|old| old.id == op.id)
             {
-                if self.deleted.contains(&op.id) {
-                    previous.enabled = false;
-                }
-                continue;
+                previous.enabled = op.enabled;
+            } else {
+                op.overrides.clear();
+                self.engine.operations.push(op);
             }
-            op.enabled = !self.is_deleted(&op.id);
-            op.overrides.clear();
-            self.ops.entry(op.id.clone()).or_default().enabled_edited = true;
-            self.engine.operations.push(op);
         }
-        Ok(())
+        Ok(result)
     }
 
-    fn suggest(&mut self, body: &Value) -> Result<Value, String> {
+    fn suggest(
+        &mut self,
+        body: &Value,
+        checked: Option<&BTreeSet<String>>,
+    ) -> Result<Value, String> {
         let setup = string(&body["setup"], "setup")?;
         self.setup(setup)?;
         let keep_edited = body.get("keepEdited").map_or(Ok(true), |value| {
@@ -1379,6 +1411,9 @@ impl Draft {
         let mut changed = Vec::new();
         self.engine.operations.retain_mut(|op| {
             if op.setup != setup {
+                return true;
+            }
+            if self.deleted.contains(&op.id) && checked.is_some_and(|ids| !ids.contains(&op.id)) {
                 return true;
             }
             if self.deleted.remove(&op.id) {

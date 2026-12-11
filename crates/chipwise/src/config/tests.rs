@@ -1448,6 +1448,42 @@ fn checked_suggestions_stay_requested_and_unticked_ones_do_not_cut() {
         assert_eq!(op.status.as_deref(), Some("refused"), "{:?}", op.reason);
         assert!(op.reason.is_some());
     }
+
+    // The rest was unticked along with its rougher. Re-offering the
+    // rougher alone cannot silently machine the rest as a side effect.
+    let rest = skip
+        .iter()
+        .find(|id| id.contains("-roughing-rest-"))
+        .unwrap();
+    let accept = |draft: &mut Draft| {
+        draft
+            .edit("autoToolpaths", Some(&setup), &json!({}), None, &part)
+            .unwrap();
+        let input = draft.prepare(&part).unwrap();
+        let plan = chipwise_cam::Planner::default()
+            .outline(&part, input, crate::plan::registry())
+            .unwrap();
+        draft.reconcile(&plan);
+    };
+    accept(&mut draft);
+    assert!(draft.is_deleted(rest));
+    assert!(
+        draft
+            .engine
+            .operations
+            .iter()
+            .any(|op| &op.id == rest && !op.enabled)
+    );
+    // With its inputs back, the rest is offered and can be accepted.
+    accept(&mut draft);
+    assert!(!draft.is_deleted(rest));
+    assert!(
+        draft
+            .engine
+            .operations
+            .iter()
+            .any(|op| &op.id == rest && op.enabled)
+    );
 }
 
 #[test]
