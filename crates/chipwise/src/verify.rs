@@ -35,11 +35,7 @@ impl Simulation {
     /// Everything the replay found, in the order it found it: the program's
     /// own findings, then the stock's.
     pub fn findings(&self) -> impl Iterator<Item = &Finding> {
-        self.replay
-            .program_findings
-            .iter()
-            .chain(&self.replay.stock_findings)
-            .chain(&self.replay.blank_note)
+        self.replay.findings()
     }
 
     /// The decoded motion, in the setup work frame.
@@ -50,6 +46,12 @@ impl Simulation {
     /// The stock as the program leaves it, in the setup work frame.
     pub fn stock(&self) -> &chipwise_sim::verdict::Simulation {
         &self.replay.stock
+    }
+
+    /// Whether this stock includes the complete posted replay of each setup
+    /// with toolpaths through this one, in machining order.
+    pub fn stock_chain_complete(&self) -> bool {
+        self.replay.stock_coverage.is_complete()
     }
 
     /// Whether the program itself was replayed. A setup the post refused
@@ -104,7 +106,7 @@ impl Engine {
         setup: &str,
         control: &SimControl,
     ) -> Result<Simulation, Error> {
-        if plan.rev() != document.rev() {
+        if !plan.matches_document(document) {
             return Err(Error::Stale);
         }
         replay(document, plan, setup, None, control, &self.replay)
@@ -120,7 +122,7 @@ impl Engine {
         plan: &Plan,
         control: &SimControl,
     ) -> Result<Verification, Error> {
-        if plan.rev() != document.rev() {
+        if !plan.matches_document(document) {
             return Err(Error::Stale);
         }
         let planned = plan.planned();
@@ -133,17 +135,18 @@ impl Engine {
                 .last()
                 .filter(|previous| {
                     !has_collision(planned, previous.setup())
-                        && !previous.findings().any(|finding| {
-                            finding.blocks_post() || chipwise_verify::stops_decoding(finding)
-                        })
+                        && previous.replay.can_transfer_stock()
                 })
                 .and_then(|previous| {
                     let this = setup_frame(planned, Some(&program.setup)).ok()?;
                     let other = setup_frame(planned, Some(previous.setup())).ok()?;
-                    Some((
-                        Arc::clone(&previous.replay) as _,
-                        this.transform_into(other),
-                    ))
+                    Some(Handover {
+                        stock: (
+                            Arc::clone(&previous.replay) as _,
+                            this.transform_into(other),
+                        ),
+                        coverage: previous.replay.stock_coverage.clone(),
+                    })
                 });
             let previous = || handover.clone();
             let simulation = replay(

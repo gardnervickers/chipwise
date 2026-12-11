@@ -106,7 +106,7 @@ impl Engine {
         planner.set_stock_record(false);
         planned
             .map(|planned| Plan {
-                rev: document.rev(),
+                snapshot: Arc::clone(document.snapshot()),
                 planned: Arc::new(planned),
             })
             .map_err(Error::plan)
@@ -116,14 +116,18 @@ impl Engine {
 /// The toolpaths planned for one revision of a document.
 #[derive(Clone)]
 pub struct Plan {
-    rev: Rev,
+    snapshot: Arc<Rev>,
     planned: Arc<Planned>,
 }
 
 impl Plan {
     /// The document revision this plan was made from.
     pub fn rev(&self) -> Rev {
-        self.rev
+        *self.snapshot
+    }
+
+    pub(crate) fn matches_document(&self, document: &Document) -> bool {
+        Arc::ptr_eq(&self.snapshot, document.snapshot())
     }
 
     /// Setup ids, in machining order.
