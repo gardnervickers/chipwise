@@ -39,6 +39,8 @@ The workbench records plan outcomes, polling stalls, playback seeks and export a
 
 ## Development
 
+[Finishing experiments](crates/chipwise/examples/saddle/README.md) compare search rules on recorded candidate measurements and check promising rules against live CAM planning.
+
 Use the project Nix shell. Standalone Cargo commands in a fresh checkout require the native CAM source bootstrap.
 
 ```sh

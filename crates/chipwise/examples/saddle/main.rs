@@ -6,6 +6,7 @@
 mod comparison;
 mod direction;
 mod search;
+mod study;
 use comparison::{Coupon, Trial};
 use direction::Frame;
 mod engagement;
@@ -405,6 +406,9 @@ fn measure(
 #[allow(dead_code)]
 fn main() -> Result<(), Box<dyn Error>> {
     match std::env::args().nth(1).as_deref() {
+        Some("--study") => return study::run(false),
+        Some("--live-study") => return study::run(true),
+        Some("--capture") => return study::capture(),
         Some("--geometry-six") => return geometry::compare(search::Policy::Six),
         Some("--geometry-axial") => return geometry::compare(search::Policy::Axial),
         Some("--geometry-diverse") => return geometry::compare(search::Policy::Diverse),
