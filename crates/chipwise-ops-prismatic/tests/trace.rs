@@ -423,7 +423,7 @@ fn planar(tier: Tier, pitch: f64) {
 
 fn cylinder(tier: Tier, pitch: f64) {
     let (mut case, chart, trace) = fixture::helix();
-    let l4 = L4Options::new("xyza-table");
+    let l4 = L4Options::new("xyza-table-tcp");
     let (operation, time) =
         plan_deterministic(&case, &trace, &chart, l4, &Setup::default(), "groove");
     let chords = cut_chords(&operation.path);

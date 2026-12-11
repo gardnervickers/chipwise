@@ -69,7 +69,7 @@ fn tilted_polyline_contour_posts_and_simulates() {
     let polyline = contour.contour.flatten(0.005).unwrap();
     let pattern = TraceCurve::new(polyline, 0.0);
     let op = operation("polyline-contour", &chart, &pattern, &axis, 0.0);
-    let report = verify(&case, &op, "xyza-table").unwrap();
+    let report = verify(&case, &op, "xyza-table-tcp").unwrap();
     let cuts: Vec<_> = fixed_moves(report.canonical.as_ref().unwrap(), MoveKind::Cut).collect();
     assert!(cuts.len() > contour.contour.segments().len());
     assert!(cuts.iter().all(|(tool_axis, movement)| {
@@ -104,7 +104,7 @@ fn tilted_arc_contour_preserves_arcs_and_tab() -> Result<(), String> {
         .filter(|segment| matches!(segment, Seg2::Arc { .. }))
         .count();
     assert_eq!(expected_arcs, 2);
-    let report = verify(&case, &op, "xyza-table")?;
+    let report = verify(&case, &op, "xyza-table-tcp")?;
     let path = report.canonical.as_ref().unwrap();
     let cuts: Vec<_> = fixed_moves(path, MoveKind::Cut).collect();
     assert!(
