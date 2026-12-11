@@ -2,7 +2,6 @@
 from dataclasses import asdict
 import hashlib
 import json
-import os
 from pathlib import Path
 import stat
 import sys
@@ -130,9 +129,8 @@ def test_native_facade_restores_nested_dataclasses_and_python_api(monkeypatch):
     json.dumps(asdict(outcome), allow_nan=False)
 
 
-def test_configured_recipe_addin_runs_actual_native_calculations(tmp_path, monkeypatch):
+def test_configured_recipe_runs_actual_native_calculations(monkeypatch):
     from mymill_feeds import native_calculations, recipe_cli
-    from fusion_addins.MymillRecipeGenerator.recipe_runner import run_recipe_generator
     from mymill_feeds.profiles import load_machine_profile, load_material_profile, load_strategy_profile
     from mymill_feeds.recipe_cli import _tool_from_record
     monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
@@ -147,25 +145,6 @@ def test_configured_recipe_addin_runs_actual_native_calculations(tmp_path, monke
     recipe = recipe_cli._recipe(tool, load_machine_profile("pm728vt"), load_material_profile("aluminum"),
                                 load_strategy_profile("standard"), 0, 4)
     assert recipe["ok"] and recipe["fusion_preset"]["spindle_speed_rpm"] > 0
-    # The public Fusion runner must carry the native binding into its real child.
-    runtime = tmp_path / "fusion_addins/MymillRecipeGenerator"
-    runtime.mkdir(parents=True)
-    (runtime / "runtime.json").write_text(json.dumps({"python":sys.executable, "native":str(BINARY),
-        "native_sha256":hashlib.sha256(BINARY.read_bytes()).hexdigest(),
-        "config_root":os.environ["FUSION_CAM_CONFIG_ROOT"]}))
-    import subprocess
-    def runner(command, **kwargs):
-        # The fixture root supplies runtime.json; actual code stays in this checkout.
-        assert kwargs["env"]["FUSION_CAM_FEEDS_BACKEND"] == "rust"
-        assert kwargs["env"]["FUSION_CAM_FEEDS_NATIVE"] == str(BINARY)
-        kwargs["cwd"] = str(ROOT)
-        kwargs["env"]["PYTHONPATH"] = str(ROOT)
-        return subprocess.run([*command, "--workers", "1"], **kwargs)
-    output = run_recipe_generator(json.dumps({"data":[record]}), repo_root=tmp_path,
-        machine="pm728vt", materials=["aluminum"], strategies=["standard"], restarts=4, runner=runner)
-    assert output.command[:3] == [sys.executable, "-m", "mymill_feeds.recipe_cli"]
-    assert output.returncode == 0 and output.payload["ok"]
-    assert output.payload["tools"][0]["recipes"][0]["ok"]
 
 
 def test_native_planar_reference_conversion_never_calls_python_math(monkeypatch):

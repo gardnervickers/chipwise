@@ -219,7 +219,7 @@ radial-pass control. Retain joint depth/width optimization throughout this work.
 - `mymill_feeds/operation_modes.py`: current intent/profile mapping.
 - `mymill_feeds/facing_passes.py`, `adaptive_plan.py`, `contour_feed.py`: existing
   specialized policies and modeled/native quantity contracts.
-- `fusion_addins/MymillCuttingData/workspace_state.js`: UI defaults/overrides.
+
 
 This draft records the discussion before implementation. See the current
 profile documentation and validation results for the implemented behavior.

@@ -1,10 +1,7 @@
 """Check a CAM job before posting: known post hazards and available LinuxCNC
 tool measurements. Also builds the tool list for loading the rack.
 
-Pure and standalone: the Fusion add-in loads this file by path, so it must
-not use package-relative imports. tool.tbl is only read, never written.
-
-Each operation is a dict built by the add-in:
+The checker reads tool.tbl without modifying it. Each operation is a dict with these fields.
   id, name, setup, strategy, cycle_type, tool_guid, tool_type, tool_number,
   tool_diameter_mm, tool_description, vendor, product_id, manual_tool_change,
   stickout_mm, has_toolpath, toolpath_valid, suppressed

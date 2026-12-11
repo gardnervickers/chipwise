@@ -1,15 +1,9 @@
 """Tool values the calculator needs, and which of them are missing or assumed.
 
-Pure contract shared by the engine and the Fusion add-in (which loads this
-file by path, so it must not use package-relative imports). Values a person
-enters for a tool are stored on the Fusion tool as the
-``MymillCuttingData/tool-values-v1`` attribute and passed to the engine as
-``tool_values``; they take precedence over the tool's own JSON fields.
+Explicit tool_values take precedence over the tool record.
 """
 import math
 
-GROUP = "MymillCuttingData"
-KEY = "tool-values-v1"
 TOOL_MATERIALS = ("carbide", "hss")
 
 # key: (label, kind, minimum, maximum). Lengths are millimeters.

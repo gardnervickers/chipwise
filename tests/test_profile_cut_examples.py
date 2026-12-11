@@ -626,13 +626,10 @@ def test_reaming_missing_or_incompatible_pilot_is_actionable(pilot):
 
 
 def test_source_data_preserves_current_cutting_data_at_every_load_setting():
-    from fusion_addins.MymillCuttingData.capabilities import discover
-
-    rows = json.loads((ROOT / "tests/fixtures/fusion_capability_survey.json").read_text())
-    row = next(row for row in rows if row["name"] == "parallel")
     record = {"type": "flat end mill", "BMC": "carbide", "unit": "millimeters",
               "geometry": {"DC": 6.35, "NOF": 3, "LCF": 18, "LB": 25}}
-    capabilities = discover("future_finishing_2040", row["category"], row["parameters"], record)
+    capabilities = {"supported": True, "passes": [], "feeds": [],
+                    "speed": {"name": "tool_spindleSpeed", "value": 2000}}
     data = {"strategy": "future_finishing_2040", "capabilities": capabilities,
             "tool": record, "machine_profile": "mymill", "machine_limits": {},
             "cutting_profile": "auto", "cut_load_percent": 0}

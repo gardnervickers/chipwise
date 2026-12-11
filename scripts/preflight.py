@@ -20,7 +20,7 @@ cutting_capture, ...) shows up here:
    also plans a job stays in the gate). They are found by scanning the
    sources, so a new one joins preflight without a list to keep. Tests listed
    in scripts/slow-tests.txt stay out;
-4. every Node test (Lab, workbench, Fusion dashboards), about 3 s.
+4. every Node test (Lab and workbench), about 3 s.
 
 --bless regenerates every golden in one go: the Rust contract tests run with
 UPDATE_GOLDEN=1, then the Node tests (the workbench tests read the
@@ -217,7 +217,7 @@ def change_against(base):
 
 def node_tests():
     tests = []
-    for pattern in (*check.WORKBENCH_TESTS, "tests/dashboard_*.test.cjs"):
+    for pattern in check.WORKBENCH_TESTS:
         tests.extend(sorted(str(path.relative_to(ROOT)) for path in ROOT.glob(pattern)))
     return tests
 

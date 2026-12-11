@@ -1,6 +1,6 @@
 # Chipwise
 
-Chipwise provides a native Rust feeds-and-speeds backend, Fusion CAM add-ins and the native STEP-to-CAM app under `cam/`. The STEP app serves a local web workbench and uses pluggable posts. GPU simulation and browser/WASM CAM remain outside the active scope unless explicitly requested. Historical source is preserved in the main checkpoints named in README.md.
+Chipwise provides a native Rust feeds-and-speeds backend and the native STEP-to-CAM app under `cam/`. The STEP app serves a local web workbench and uses pluggable posts. GPU simulation and browser/WASM CAM remain outside the active scope unless explicitly requested. Historical source is preserved in the main checkpoints named in README.md.
 
 These are Gardner's standing rules for working here. They exist so that any agent can pick up work and carry it through on its own, and so that no change waits hours on a build, a test or a landing. Where a rule and a habit disagree, follow the rule.
 
@@ -18,11 +18,11 @@ The loop for any agent, inside the project or not. Each step links to its sectio
 
 ## Code layout
 
-- The native calculator lives in `crates/chipwise-feeds/`. Python profile/catalog interfaces and calculation APIs live in `mymill_feeds/`; Fusion adapters live in `fusion_addins/`. Keep calculation code free of Fusion APIs. Configured Fusion calculations fail visibly if the selected native backend is missing or incompatible.
+- The native calculator lives in `crates/chipwise-feeds/`. Python profile/catalog interfaces and calculation APIs live in `mymill_feeds/`. Configured native calculations fail visibly if the selected native backend is missing or incompatible.
 - Strategies and adapters read stock only through `chipwise_stockview::StockView` and keep no stock or cleared-material record of their own (ratchet: `chipwise-camcore/tests/private_stock_models.rs`).
 - The application keeps a job's stock as `chipwise_stockview::StockSnapshot`, made through a `StockBuilder`, so a host can supply another stock model. It names the built-in `DexelStock` only in `chipwise-cam/src/engine/stock.rs` and in tests (ratchet: `chipwise-cam/tests/stock_model_names.rs`).
 - Stock left on the part is not reported: not in the Issues list, the status, the Post dialog or the setup sheet, and not as roughing gaps or corner rounds. The stock view shows it, and it may be meant. Only dangers (gouge, collision, no program) hold a post, and only a toolpath that is switched off or not in the program makes a job read incomplete. Do not add a count, note or warning for leftover stock, including a whole feature left uncut (Gardner, Dec 11: the stock shows it). A thread that was not cut (`replay.thread_not_cut`, read from the final stock) is one note, since nothing else shows it.
-- No backwards compatibility: saved jobs, formats and APIs may change without migrations or shims. The one exception is Fusion add-in IDs, which Fusion's registration depends on.
+- No backwards compatibility: saved jobs, formats and APIs may change without migrations or shims.
 
 ## Building
 
@@ -98,9 +98,7 @@ GitHub issues are the source of truth for planned and in-progress work. The pinn
 
 Machine configuration, calibration and live tool catalogs belong to the external checkout selected with `FUSION_CAM_CONFIG_ROOT`. Never deploy or edit LinuxCNC runtime files during ordinary utility work. Test fixtures are frozen examples, not live machine configuration.
 
-Preserve ignored runtime.json, native caches, local build output and unrelated dirty state. Running the installer changes Fusion runtime configuration and add-in registration; source cleanup and tests do not authorize installation or deployment.
-
-Coordinate edits between engine and Fusion owners. Source/headless checks do not establish live Fusion Apply/Cancel behavior, generated toolpath acceptance or physical machining validation.
+Preserve ignored runtime.json, native caches, local build output and unrelated dirty state. Source cleanup and tests do not authorize installation or deployment. Source checks do not establish generated toolpath acceptance or physical machining validation.
 
 ## Git and GitHub
 

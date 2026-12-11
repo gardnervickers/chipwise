@@ -1,14 +1,7 @@
-"""Native adapter and actual Fusion event handlers, using frozen machine inputs.
-
-These headless checks do not establish live Fusion Apply/Cancel or cutting acceptance.
-"""
+"""Native calculations using frozen machine inputs."""
 import copy
-import importlib.util
-import json
 import os
 from pathlib import Path
-import sys
-from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -32,7 +25,7 @@ def native(monkeypatch):
         candidate = REPO / "target/debug/chipwise-feeds-native"
     binary = Path(os.environ.get("FUSION_CAM_FEEDS_NATIVE", candidate))
     if not binary.is_file():
-        pytest.skip("Build chipwise-feeds-native to exercise the native Fusion boundary")
+        pytest.skip("Build chipwise-feeds-native to exercise the native calculation boundary")
     monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
     monkeypatch.setenv("FUSION_CAM_FEEDS_NATIVE", str(binary.resolve()))
     from mymill_feeds import native_backend
@@ -164,112 +157,3 @@ def test_native_parallel_batch_keeps_order_profiles_and_job_errors(native):
             assert row["payload"]["machine"]["name"] == job["request"]["machine_profile"]
             assert row["payload"]["result"]["valid"] is True
     assert "error" in results[6]["payload"]
-
-
-@pytest.fixture
-def fusion(monkeypatch, tmp_path):
-    adsk, core, cam, api = [ModuleType(name) for name in ("adsk", "adsk.core", "adsk.cam", "adsk.fusion")]
-    for name in ("ActiveSelectionEventHandler", "ApplicationCommandEventHandler", "DocumentEventHandler",
-                 "CustomEventHandler", "HTMLEventHandler", "CommandCreatedEventHandler"):
-        setattr(core, name, type(name, (), {}))
-    events = []
-    app = SimpleNamespace(userInterface=SimpleNamespace(), activeDocument=None,
-                          fireCustomEvent=lambda event, data: events.append(data))
-    core.Application = SimpleNamespace(get=lambda: app)
-    adsk.core, adsk.cam, adsk.fusion = core, cam, api
-    for module in (adsk, core, cam, api):
-        monkeypatch.setitem(sys.modules, module.__name__, module)
-    path = REPO / "fusion_addins/MymillCuttingData/MymillCuttingData.py"
-    spec = importlib.util.spec_from_file_location("native_validation_fusion", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.root = tmp_path
-    (tmp_path / "runtime.json").write_text(json.dumps({"repo": str(REPO), "python": sys.executable,
-        "config_root": os.environ["FUSION_CAM_CONFIG_ROOT"],
-        "native": os.environ.get("FUSION_CAM_FEEDS_NATIVE", "")}))
-    context = {"operation": {"id": "one", "strategy": "adaptive2d"}, "editing": True,
-               "supported": True, "fingerprint": "initial", "tool": request()["tool"],
-               "machine": {"limits": {}}, "operation_context": {}, "capabilities": {}, "tool_values": {}}
-    module.context = lambda *args: copy.deepcopy(context)
-    module.current_operation = lambda: module.target
-    module.workspace_snapshot = lambda: {}
-    module.send = lambda action, data: None
-    module.editor_open = True
-    module.target = SimpleNamespace(value="unchanged")
-    writes = []
-    module.apply_cutting_result = lambda op, ctx, result, writer: writes.append((op, ctx, result))
-    # Invoke the exact production handler while making its worker deterministic.
-    class Thread:
-        def __init__(self, target, daemon): self.target = target
-        def start(self): self.target()
-    monkeypatch.setattr(module, "threading", SimpleNamespace(Thread=Thread))
-    module.test_context, module.test_events, module.test_writes = context, events, writes
-    yield module
-    module.calculator.stop()
-
-
-def _read(fusion, action, data=None):
-    args = SimpleNamespace(action=action, data=json.dumps(data or {}))
-    fusion.Read().notify(args)
-    return json.loads(args.returnData)
-
-
-def _deliver(fusion):
-    fusion.Result().notify(SimpleNamespace(additionalInfo=fusion.test_events.pop(0)))
-
-
-def test_actual_fusion_handlers_preview_then_apply_cached_native_result(native, fusion, monkeypatch):
-    assert _read(fusion, "calculate", request()) == {"started": True}
-    assert not fusion.test_writes and fusion.preview is None
-    _deliver(fusion)
-    assert fusion.preview["payload"]["ok"] and not fusion.test_writes
-    cached = copy.deepcopy(fusion.preview["payload"])
-    monkeypatch.setattr(fusion.calculator, "run", _forbid_reference)
-    assert _read(fusion, "apply")["applied"] is True
-    assert len(fusion.test_writes) == 1 and fusion.test_writes[0][2] == cached
-    assert fusion.preview is None
-
-
-@pytest.mark.parametrize("change", ["cancel", "fingerprint", "generation", "calculation_error"])
-def test_actual_fusion_handlers_reject_cancel_stale_and_failed_native_results(native, fusion, change):
-    data = request(max_doc_mm=100, min_doc_mm=100) if change == "calculation_error" else request()
-    assert _read(fusion, "calculate", data) == {"started": True}
-    if change == "cancel":
-        fusion.Terminated().notify(SimpleNamespace(commandId="IronEditOperation"))
-        fusion.test_context["editing"] = False
-    elif change == "fingerprint":
-        fusion.test_context["fingerprint"] = "changed"
-    elif change == "generation":
-        fusion.generation += 1
-    _deliver(fusion)
-    assert fusion.preview is None and not fusion.test_writes
-    assert "error" in _read(fusion, "apply") and not fusion.test_writes
-
-
-def test_actual_fusion_apply_rechecks_context_after_successful_preview(native, fusion):
-    _read(fusion, "calculate", request())
-    _deliver(fusion)
-    assert fusion.preview is not None
-    fusion.test_context["fingerprint"] = "tool-changed-after-preview"
-    assert "changed" in _read(fusion, "apply")["error"]
-    assert not fusion.test_writes
-
-
-def test_actual_fusion_cancel_discards_successful_preview_without_apply(native, fusion):
-    _read(fusion, "calculate", request())
-    _deliver(fusion)
-    assert fusion.preview is not None
-    fusion.Terminated().notify(SimpleNamespace(commandId="IronEditOperation"))
-    fusion.test_context["editing"] = False
-    assert fusion.preview is None and not fusion.test_writes
-    assert "error" in _read(fusion, "apply") and not fusion.test_writes
-
-
-def test_actual_fusion_transport_error_clears_preview_without_writes(native, fusion, monkeypatch):
-    def failure(*args, **kwargs):
-        raise RuntimeError("Rust feeds calculator timed out")
-    monkeypatch.setattr(fusion.calculator, "run", failure)
-    assert _read(fusion, "calculate", request()) == {"started": True}
-    _deliver(fusion)
-    assert fusion.preview is None and not fusion.busy and not fusion.test_writes
-    assert "error" in _read(fusion, "apply")

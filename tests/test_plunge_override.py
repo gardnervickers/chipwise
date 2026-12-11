@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 import pytest
 
 from mymill_feeds.panel_cli import calculate_operation
@@ -49,19 +47,6 @@ def test_override_does_not_reinterpret_drilling_threading_or_baseline(changes):
     data={**request(),**changes,"plunge_feed_mm_min":200}
     with pytest.raises(ValueError,match="modeled milling"):
         calculate_operation(data)
-
-
-def test_apply_and_readback_use_selected_plunge_without_altering_other_feeds(monkeypatch):
-    from fusion_addins.MymillCuttingData import operation_contract as contract
-    data=request(plunge_feed_mm_min=200)
-    result=calculate_operation(data)
-    captured={}
-    monkeypatch.setattr(contract,"apply_parameters",lambda params,updates,checks:captured.update(updates=updates,checks=checks))
-    operation=SimpleNamespace(strategy="contour2d",parameters=SimpleNamespace(itemByName=lambda name:object()))
-    contract.apply_cutting_result(operation,{"capabilities":{},"operation_context":{"roughing_passes":False}},result,None)
-    assert captured["updates"]["tool_feedPlunge"]=="200.0 mm/min"
-    assert captured["checks"]["tool_feedPlunge"]==200
-    assert captured["checks"]["tool_feedCutting"]==result["preset"]["cutting_feedrate_mm_min"]
 
 
 def test_finishing_auto_uses_final_cutting_feed_without_changing_load_or_ramp_model():

@@ -1,11 +1,9 @@
-"""One table of Fusion tool types decides each tool's family, for the engine and the add-in alike."""
+"""One table of Fusion tool types decides each tool's family."""
 import json
 from pathlib import Path
 
 import pytest
 
-from fusion_addins.MymillCuttingData import capabilities
-from fusion_addins.MymillRecipeGenerator.recipe_runner import summarize_payload
 from mymill_feeds.fusion_tool_types import (
     DEFAULT_HELIX_ANGLE_DEG, FAMILIES, FUSION_TOOL_TYPES, PALETTE_FAMILIES, UnmodeledToolType, palette_family,
     tool_family,
@@ -114,14 +112,6 @@ def test_recipe_generator_skips_unmodeled_tools_with_a_note(tmp_path: Path):
         ("90 degree countersink", "no load model for Fusion tool type 'counter sink'"),
         ("Touch probe", "no load model for Fusion tool type 'probe'"),
     ]
-    summary = summarize_payload(payload)
-    assert "Skipped tools: 4" in summary and "  6 mm reamer: no load model for Fusion tool type 'reamer'" in summary
-
-
-def test_recipe_summary_shortens_a_long_skip_list():
-    skipped = [{"source_index": i, "label": f"Tap {i}", "reason": "no load model"} for i in range(8)]
-    summary = summarize_payload({"ok": True, "tools": [], "skipped_tools": skipped})
-    assert "  Tap 4: no load model" in summary and "Tap 5" not in summary and "  and 3 more" in summary
 
 
 @pytest.mark.parametrize("tool,family", [
@@ -143,39 +133,13 @@ def test_recipe_summary_shortens_a_long_skip_list():
 ])
 def test_palette_family_comes_from_the_same_table(tool, family):
     assert palette_family(tool) == family
-    assert capabilities.palette_family(tool) == family
-    assert capabilities.tool_mode_family(tool) == (family or "unsupported")
     assert family is None or family in PALETTE_FAMILIES
 
 
-def test_add_in_loads_the_engines_table():
-    assert capabilities.tool_types.FUSION_TOOL_TYPES == FUSION_TOOL_TYPES
-
-
-def survey_row(name):
-    rows = json.loads((Path(__file__).parent / "fixtures/fusion_capability_survey.json").read_text())
-    return json.loads(json.dumps(next(row for row in rows if row["name"] == name)))
-
-
 def test_a_tapered_mill_is_not_a_tap():
-    row = survey_row("contour2d")
     tapered = {"type": "tapered mill", "unit": "millimeters", "geometry": {"DC": 6, "NOF": 3}}
-    caps = capabilities.discover("contour2d", row["category"], row["parameters"], tapered)
-    assert not caps["synchronized"] and caps["model_profile"] is None
-    flat = capabilities.discover("contour2d", row["category"], row["parameters"], {**tapered, "type": "flat end mill"})
-    assert not flat["synchronized"]
     request = {"strategy": "drill", "aggressiveness": 50, "material": "aluminum", "machine_profile": "mymill",
                "machine_limits": {}, "operation_context": {"cycle_type": "tapping"}, "capabilities": {"mode": "model"},
                "tool": {**tapered, "geometry": {"DC": 6, "NOF": 3, "TP": 1.0}}}
     with pytest.raises(ValueError, match="requires a tap tool"):
         calculate_operation(request)
-
-
-def test_adaptive_roughing_profile_needs_an_end_mill_family():
-    row = survey_row("adaptive")
-    flat = {"type": "flat end mill", "unit": "millimeters", "geometry": {"DC": 6, "NOF": 3}}
-    assert capabilities.discover("adaptive", row["category"], row["parameters"], flat)["model_profile"] \
-        == "adaptive_roughing"
-    for kind in ("ball end mill", "dovetail mill", "slot mill"):
-        caps = capabilities.discover("adaptive", row["category"], row["parameters"], {**flat, "type": kind})
-        assert caps["model_profile"] is None, kind

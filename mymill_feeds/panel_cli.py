@@ -1,4 +1,4 @@
-"""One-operation calculation contract for the Fusion cutting-data palette."""
+"""Calculate cutting data for one operation."""
 from __future__ import annotations
 import json, math, sys
 from dataclasses import asdict, replace
@@ -16,8 +16,15 @@ from .adaptive_plan import plan_adaptive_engagement
 from .facing_passes import FacingRaster, calculate_facing_preferred
 from .contour_feed import internal_finish_plan
 
-from fusion_addins.MymillCuttingData.operation_contract import STRATEGIES as OPERATION_STRATEGIES, DRILL_CYCLES
-STRATEGIES = {key: value[0] for key,value in OPERATION_STRATEGIES.items()}
+STRATEGIES = {
+    "adaptive2d": "adaptive_roughing",
+    "face": "facing",
+    "contour2d": "profile_finishing",
+    "bore": "slotting",
+    "drill": "standard",
+    "thread": "profile_finishing",
+}
+DRILL_CYCLES = {"drilling", "chip-breaking", "deep-drilling"}
 
 def positive(value, label):
     value = float(value)
@@ -645,7 +652,7 @@ def calculate_operation(data):
                         "Inside corners engage more of the cutter: turn on the operation's feed optimization for inner corners, "
                         "and watch the first pass. Set Chip thinning to Handled in CAM if CAM already corrects the feed.")
     preset=_fusion_preset(tool,material.name,strategy_name,result)
-    # Keep full precision for Apply; display rounding belongs to the palette.
+    # Keep full precision until display.
     preset.update(spindle_speed_rpm=result.rpm,cutting_feedrate_mm_min=result.feed_mm_min,
                   plunge_feedrate_mm_min=result.plunge_mm_min,ramp_feedrate_mm_min=result.plunge_mm_min,
                   doc_mm=result.doc_mm,woc_mm=result.woc_mm,
