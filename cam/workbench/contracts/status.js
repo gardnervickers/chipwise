@@ -1,6 +1,10 @@
 // Status: issues with targets, plus the live event stream. Nothing here is
 // modal: the pill shows the worst open issue and verification is a quiet badge.
 
+// planRevision identifies the immutable plan that the server reused or
+// built. It can predate this edit. Resources are always read at job.rev.
+export const hasPlan = (job) => job?.planRevision != null && !job.planning && !job.planError;
+
 export function issues(job) {
   const out = [];
   for (const b of job.readiness?.blockers ?? []) out.push({severity:'blocks-post', text:b.text, target:b.target, kind:b.kind});
@@ -68,7 +72,7 @@ function stated(job, state, planning, blocking) {
 }
 
 // Background verification is a quiet state, never a gate on looking at the plan.
-export const rechecking = (job) => Boolean(job && !job.programEmpty && job.planRevision === job.rev &&
+export const rechecking = (job) => Boolean(job && !job.programEmpty && hasPlan(job) &&
   !job.verification?.error && !(job.verification?.current && job.verification?.pct >= 100));
 
 export function subscribe(source, onEvent) {

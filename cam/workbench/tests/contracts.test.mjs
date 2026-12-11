@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Manifest } from '../contracts/manifest.js';
 import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
-import { collisions, issues, pill, rechecking, stopBetween } from '../contracts/status.js';
+import { collisions, hasPlan, issues, pill, rechecking, stopBetween } from '../contracts/status.js';
 import { featurePlans, featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
 import { clock, template } from '../src/lib/format.ts';
 
@@ -298,4 +298,13 @@ test('spec visibility predicates read sibling values', async () => {
   assert.equal(matchesVisibility({key:'off', truthy:true}, at), false);
   assert.equal(matchesVisibility({all:[{key:'mode', in:['peck']}, {key:'kind', equals:'k9'}]}, at), true);
   assert.equal(matchesVisibility({all:[{key:'mode', in:['peck']}, {key:'off', truthy:true}]}, at), false);
+});
+
+test('the published plan can be reused from an earlier edit', () => {
+  const reused = job({rev:3, planRevision:1, planning:false, verification:{current:false, pct:0}});
+  assert.equal(hasPlan(reused), true);
+  assert.equal(rechecking(reused), true);
+  assert.equal(hasPlan({...reused, planning:true}), false);
+  assert.equal(hasPlan({...reused, planRevision:null}), false);
+  assert.equal(hasPlan({...reused, planError:{message:'Failed'}}), false);
 });

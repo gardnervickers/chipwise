@@ -59,3 +59,13 @@ test('a floor pick list refuses a wall, and a wall finish a floor', () => {
   assert.equal(facesTake(['upwardSurface'], {looks:'down'}), false);
   assert.equal(facesTake(['surface'], wall), true);
 });
+
+test('a face click trims a grouped region and the chip still removes the whole region', () => {
+  const faces = Array.from({length:8}, (_, i) => `face-${i + 1}`);
+  const targets = {faces};
+  const picks = picksOf(manifest, features, targets, {region:() => ({faces})});
+  assert.equal(picks.length, 1);
+  assert.deepEqual(withoutEntries(targets, pickAt(picks, features[0]).entries), {faces:faces.slice(1)});
+  assert.deepEqual(withoutEntries(targets, pickAt(picks, {faces}).entries), {});
+  assert.deepEqual(withoutEntries(targets, picks[0].entries), {});
+});
