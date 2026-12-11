@@ -1791,12 +1791,12 @@ async fn a_tilted_hole_rim_is_picked_for_a_chamfer() {
     }
 }
 
-/// On a trunnion the setup's suggestions include the 30° hole of
-/// `angled-hole.step`, drilled at the index that turns its mouth up. A
-/// three-axis machine cannot drill it and suggests no hole.
+/// Suggestions never choose an angle: the 30° hole of `angled-hole.step`
+/// is suggested neither on a trunnion, which could turn to it, nor on a
+/// three-axis machine. The user adds it at the angle they pick.
 #[tokio::test]
-async fn suggestions_drill_a_tilted_hole_at_an_index() {
-    for (machine, drills) in [("generic-tcp-trunnion", true), ("generic-mill", false)] {
+async fn suggestions_leave_a_tilted_hole_to_the_user() {
+    for machine in ["generic-tcp-trunnion", "generic-mill"] {
         let job = Job::upload_empty(
             "angled-hole.step",
             include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
@@ -1818,15 +1818,14 @@ async fn suggestions_drill_a_tilted_hole_at_an_index() {
             .iter()
             .filter(|op| op["kind"] == "holes")
             .collect();
-        assert_eq!(holes.len(), usize::from(drills), "{machine}: {preview}");
+        assert!(holes.is_empty(), "{machine}: {preview}");
     }
 }
 
 /// The shaft's 5 mm cross hole, through the bar along model Y, is drilled
 /// at a 4th-axis index from either side. Its rims on the round bar are no
-/// flat circles, but the hole picked by itself is selected whole. On bar
-/// stock the setup also drills it at an index by default; a hand-built
-/// drill's pick still selects the hole in its own chart.
+/// flat circles, but the hole picked by itself is selected whole, and a
+/// hand-built drill's pick selects the hole in its own chart.
 #[tokio::test]
 async fn a_cross_hole_is_drilled_at_an_index_from_either_side() {
     for axis in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {

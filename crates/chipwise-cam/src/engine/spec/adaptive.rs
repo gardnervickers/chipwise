@@ -33,15 +33,6 @@ pub fn trochoid_width(radius: f64) -> f64 {
 /// to `false`; off, narrow strips are left and reported.
 pub const TROCHOIDAL_SLOTS: &str = "trochoidal_slots";
 
-/// Operation setting: the locked tool orientations one roughing operation
-/// cuts from in turn, each against the stock the ones before it left (3+2
-/// roughing, or 3+1 on a machine with one rotary axis). A list of
-/// orientations as `Operation::orientation` takes them.
-pub const ORIENTATIONS: &str = "orientations";
-/// The [`ORIENTATIONS`] value that asks planning to choose them from the
-/// stock each one reaches.
-pub const AUTOMATIC_ORIENTATIONS: &str = "auto";
-
 /// Where the tool keeps to a picked machining boundary: `"inside"` (the
 /// default) keeps the whole tool inside it, `"center"` lets the tool centre
 /// reach it and `"outside"` lets the whole tool pass it, with the wall

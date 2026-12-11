@@ -1038,10 +1038,10 @@ async fn shaft_heights_are_radii_about_the_rotary() {
 
 /// The bearing block sample, two bearing blocks across a slot with their
 /// bores on one axis, opens on 46 mm bar along X on the PM728 with its
-/// zero on the bar's axis and is cut from the round bar in one setup:
-/// roughed from above down to the axis, then from each of its other three
-/// sides at its index, and the bearing bores cut halfway from each side. It
-/// verifies and posts. Each cut the bar turns to shows the safe cylinder
+/// zero on the bar's axis and is cut from the round bar in one setup, as
+/// its authored job writes it: roughed from above down to the axis, then
+/// from each of its other three sides at its angle, and the bearing bores
+/// cut halfway from each side. It verifies and posts. Each cut the bar turns to shows the safe cylinder
 /// it turns inside.
 #[tokio::test]
 #[ignore = "STEP sample default plan"]
@@ -1078,12 +1078,12 @@ async fn bearing_blocks_are_cut_from_round_bar() {
     };
     let roughed: std::collections::BTreeSet<_> = ops
         .iter()
-        .filter(|op| op["name"] == "Rough stock" && op["status"] == "generated")
+        .filter(|op| op["kind"] == "adaptive" && op["status"] == "generated")
         .filter_map(quarter)
         .collect();
     let roughing: Vec<_> = ops
         .iter()
-        .filter(|op| op["name"] == "Rough stock")
+        .filter(|op| op["kind"] == "adaptive")
         .map(|op| (quarter(op), &op["status"], &op["reason"]))
         .collect();
     assert_eq!(roughed.len(), 4, "every side is roughed: {roughing:?}");
@@ -1108,10 +1108,11 @@ async fn bearing_blocks_are_cut_from_round_bar() {
         "{outside}"
     );
     assert_eq!(outside["status"], "generated", "{}", outside["reason"]);
-    // The finishes of its flat floors wait on #59; everything else
-    // generates.
+    // The finishes of its flat floors wait on #59, and the floor rest
+    // finds nothing left; everything else generates.
     for op in ops {
-        if !op["name"].as_str().unwrap().starts_with("Finish") {
+        let name = op["name"].as_str().unwrap();
+        if !name.starts_with("Finish") && !name.contains("rest") {
             assert_eq!(op["status"], "generated", "{} {}", op["name"], op["reason"]);
         }
     }

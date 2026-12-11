@@ -177,11 +177,11 @@ Keep `index_move` and the heights between orientations: they are how any two too
 
 | Piece | What | Done when |
 | --- | --- | --- |
-| B0 | Audit: which toolpath kinds plan at an arbitrary angle today, and which refuse or misbehave | A table of kinds by result on one indexed coupon each |
-| B1 | Removal, as listed above | No code path sets or proposes an angle; the samples still open; goldens re-blessed by the lane |
-| B2 | The dial: ring, handle, snapping, typing, live preview, angle chip | A user sets A90 on a roughing toolpath by dragging, and A37.5 by typing, on the bearing block |
-| B3 | "Duplicate at angle" | Four sides of the bearing block made from one toolpath in three duplications |
-| B4 | Fix the kinds B0 found broken at an angle | Every kind in the picker plans at A90 on a coupon, or refuses with a stated reason |
+| B0 ([#304](https://github.com/gardnervickers/chipwise/issues/304)) | Audit: which toolpath kinds plan at an arbitrary angle today, and which refuse or misbehave | A table of kinds by result on one indexed coupon each |
+| B1 ([#305](https://github.com/gardnervickers/chipwise/issues/305)) | Removal, as listed above | No code path sets or proposes an angle; the samples still open; goldens re-blessed by the lane |
+| B2 ([#306](https://github.com/gardnervickers/chipwise/issues/306)) | The dial: ring, handle, snapping, typing, live preview, angle chip | A user sets A90 on a roughing toolpath by dragging, and A37.5 by typing, on the bearing block |
+| B3 ([#307](https://github.com/gardnervickers/chipwise/issues/307)) | "Duplicate at angle" | Four sides of the bearing block made from one toolpath in three duplications |
+| B4 ([#308](https://github.com/gardnervickers/chipwise/issues/308)) | Fix the kinds B0 found broken at an angle | Every kind in the picker plans at A90 on a coupon, or refuses with a stated reason |
 | last | Any helper that proposes angles | Only when Gardner asks |
 
 Owner: the "Indexed any toolpath" thread. The dial is workbench work and needs the workbench owner.

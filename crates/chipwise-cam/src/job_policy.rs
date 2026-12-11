@@ -77,13 +77,8 @@ impl SetupAssemblies {
             let mut users = BTreeMap::<&str, ToolUsers>::new();
             for path in &program.toolpaths {
                 let tool = path.tool.0.as_str();
-                // A visit's path belongs to the operation it is a visit of.
-                let id = planned
-                    .visit_of
-                    .get(&path.op.0)
-                    .map_or(path.op.0.as_str(), String::as_str);
                 let operation = operations
-                    .get(id)
+                    .get(path.op.0.as_str())
                     .ok_or_else(|| format!("Unknown canonical operation {}", path.op.0))?;
                 let cut = operation
                     .calculated

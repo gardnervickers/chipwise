@@ -70,31 +70,6 @@ impl DiagnosticLabels {
                 }
             }
         }
-        // Each visit of a multi-orientation operation is named for the
-        // operation and the angles it cuts at.
-        for (visit, parent) in planned.into_iter().flat_map(|plan| &plan.visit_of) {
-            let Some(name) = labels.operations.get(parent).cloned() else {
-                continue;
-            };
-            let orientation = job
-                .and_then(|job| job.operations.iter().find(|op| &op.id == parent))
-                .and_then(|op| rows(&op.readouts["visits"]).find(|row| row["id"] == visit.as_str()))
-                .map(|row| &row["orientation"])
-                .unwrap_or(&Value::Null);
-            let angles: Vec<String> = ["a", "b", "c"]
-                .into_iter()
-                .filter_map(|axis| {
-                    let angle = orientation[axis].as_f64()?;
-                    Some(format!("{}{angle:.0}", axis.to_uppercase()))
-                })
-                .collect();
-            let label = if angles.is_empty() {
-                name
-            } else {
-                format!("{name} at {}", angles.join(" "))
-            };
-            labels.operations.insert(visit.clone(), label);
-        }
         labels
     }
 

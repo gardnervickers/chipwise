@@ -140,13 +140,8 @@ and posted motion on table-table and head-head profiles through ISO TCP and
 LinuxCNC TCP. The paired holder-omission test uses the original assembly in
 posted replay to check that the fixture collision is detected.
 
-The [fixed-index coverage baseline](access/auto-index.fast.baseline.json)
-records the sampled area and ranked indexes for five pocketed faces across
-the bundled generic profiles. These reports are checked in their Rust tests.
-
 ```sh
 nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --profile ci -p chipwise-gate --test plan access -- --nocapture
-nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --profile ci -p chipwise-ops-rotary auto_index -- --nocapture
 ```
 
 ## Try-out server

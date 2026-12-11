@@ -5,58 +5,6 @@ use tower::ServiceExt;
 use crate::common::*;
 
 #[tokio::test]
-async fn fixed_index_suggestions_use_the_current_job_without_editing_it() {
-    let job = Job::cube().await;
-    let initial = job.plan(1).await;
-    let setup = initial["setups"][0]["id"].as_str().unwrap();
-    let route = job.path("/setups/suggest-indexes");
-    // The cube's top face alone keeps the search to about a second; the
-    // whole cube takes most of a minute. The search itself is tested in
-    // chipwise-ops-rotary; here the server passes the selection through.
-    let request = json!({"setup": setup, "tool": "bm3", "maxIndexes": 1, "faces": [1]});
-    let report = json_request("POST", &route, request.clone(), Some(1), StatusCode::OK).await;
-    assert_eq!(report["rev"], 1);
-    assert_eq!(report["setup"], setup);
-    assert_eq!(report["tool"], "bm3");
-    let indexes = report["suggestions"].as_array().unwrap();
-    assert_eq!(indexes.len(), 1);
-    assert_eq!(indexes[0]["index"]["axis"], json!([0.0, 0.0, 1.0]));
-    assert_eq!(indexes[0]["faces"], json!([1]));
-    // The top face is 25.4 mm square, and the spindle axis reaches all of it.
-    let covered = report["coveredAreaMm2"].as_f64().unwrap();
-    assert!((covered - 25.4 * 25.4).abs() < 1e-6, "{covered}");
-    assert!(report["uncoveredAreaMm2"].as_f64().unwrap().abs() < 1e-6);
-    assert_eq!(job.plan(1).await["history"], initial["history"]);
-    json_request("POST", &route, request, Some(0), StatusCode::CONFLICT).await;
-    json_request(
-        "POST",
-        &route,
-        json!({"setup": setup, "tool": "outside-catalog"}),
-        Some(1),
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    json_request(
-        "POST",
-        &route,
-        json!({"setup": setup, "tool": "bm3", "faces": [u32::MAX]}),
-        Some(1),
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    // A toolpath with no tool yet is asked for one.
-    let refused = json_request(
-        "POST",
-        &route,
-        json!({"setup": setup, "tool": null}),
-        Some(1),
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    assert!(refused.to_string().contains("Pick a tool"), "{refused}");
-}
-
-#[tokio::test]
 async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     // The shared router can reuse the usual cube's path across API tests.
     let mut step = CUBE.to_vec();

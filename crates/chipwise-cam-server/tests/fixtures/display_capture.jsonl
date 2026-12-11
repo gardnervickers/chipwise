@@ -296,7 +296,6 @@
 {"case":"unit/offset_passes","unit":""}
 {"case":"unit/on_finishing","unit":""}
 {"case":"unit/operation_kind","unit":""}
-{"case":"unit/orientations","unit":""}
 {"case":"unit/passAngle","unit":"°"}
 {"case":"unit/pass_angle_deg","unit":""}
 {"case":"unit/passes","unit":"passes"}

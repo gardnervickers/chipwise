@@ -171,19 +171,13 @@ fn replay(
 ) -> Result<Simulation, Error> {
     let planned = plan.planned();
     // A host names its operations in the job.
-    let mut operation_names: BTreeMap<_, _> = planned
+    let operation_names: BTreeMap<_, _> = planned
         .job
         .operations
         .iter()
         .filter(|operation| !operation.name.is_empty())
         .map(|operation| (operation.id.clone(), operation.name.clone()))
         .collect();
-    // A visit of a multi-orientation operation goes by that operation's name.
-    for (visit, parent) in &planned.visit_of {
-        if let Some(name) = operation_names.get(parent).cloned() {
-            operation_names.insert(visit.clone(), name);
-        }
-    }
     Replay::build(ReplayInput {
         setup,
         part: document.part().inner(),

@@ -1,7 +1,6 @@
 //! Native STEP recognition, the job model, and canonical strategy dispatch.
 
 pub mod authoring;
-pub mod auto_index;
 pub mod bodies;
 mod catalogs;
 pub mod chain;
@@ -10,7 +9,6 @@ pub use chamfer_surface::ChamferSurface;
 pub mod cutting;
 pub mod engine;
 pub use engine::spec;
-pub use visits::orientations_problem;
 mod feature_coverage;
 mod linked_chains;
 use crate::spec::OpKind;
@@ -40,7 +38,6 @@ pub mod timing;
 pub mod tool_axis;
 pub mod traces;
 pub mod verification;
-mod visits;
 mod workholding;
 
 pub use catalogs::job_library as effective_tool_library;
@@ -346,10 +343,6 @@ pub struct Planned {
     pub export: ExportEligibility,
     pub readiness: Value,
     pub effective_post_options: PostOptions,
-    /// For each visit of a multi-orientation operation, the operation it
-    /// is a visit of. Programs keep visits' toolpaths under their own ids.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub visit_of: BTreeMap<String, String>,
     #[serde(skip)]
     committed_stock: Option<Arc<dyn chipwise_stockview::StockSnapshot>>,
 }
@@ -386,17 +379,8 @@ impl Planned {
             export: self.export.clone(),
             readiness: Value::Null,
             effective_post_options: self.effective_post_options.clone(),
-            visit_of: self.visit_of.clone(),
             committed_stock: None,
         }
-    }
-
-    /// The job's operation a toolpath in this plan's programs belongs to:
-    /// the operation a visit is a visit of, or the toolpath's own.
-    pub fn operation_of<'a>(&'a self, toolpath_op: &'a str) -> &'a str {
-        self.visit_of
-            .get(toolpath_op)
-            .map_or(toolpath_op, String::as_str)
     }
 
     /// In-memory stock after the last accepted canonical toolpath, when
@@ -545,10 +529,6 @@ pub struct Planner {
     setups: engine::resolved_setup::SetupTraces,
     stock_builder: Option<Arc<dyn chipwise_stockview::StockBuilder>>,
     record_stock: bool,
-    /// Operations whose stock after them planning keeps, in
-    /// `recorded_after`: the last visit of each multi-orientation operation.
-    record_after: HashSet<String>,
-    recorded_after: HashMap<String, Arc<dyn chipwise_stockview::StockSnapshot>>,
 }
 
 impl Planner {
@@ -879,41 +859,7 @@ fn plan_with_assemblies(
     scope: PlanScope,
     assemblies: &job_policy::SetupAssemblies,
 ) -> Result<Planned, String> {
-    // An operation that cuts from several orientations plans as one visit
-    // per orientation, and is folded back into one afterwards.
-    let outline = if visits::wants_automatic(&job) {
-        let _timing = timing::stage("3+2 outline");
-        let job = visits::without_automatic(&job);
-        Some(plan_job(part, job, cache, registry, PlanScope::Outline, assemblies)?)
-    } else {
-        None
-    };
-    let mut expanded = job.clone();
-    let visits = visits::expand(&mut expanded, part, outline.as_ref());
-    cache.record_after = visits.last_visits();
-    cache.recorded_after.clear();
-    let planned = plan_job(part, expanded, cache, registry, scope, assemblies);
-    cache.record_after.clear();
-    let mut planned = planned?;
-    if !visits.is_empty() {
-        let after = std::mem::take(&mut cache.recorded_after);
-        visits::fold(&mut planned, &job, &visits, &after);
-        planned.visit_of = visits.parents();
-    }
-    Ok(planned)
-}
-
-/// Keep the settled stock after the operation `pending` names.
-fn record_after(
-    cache: &mut Planner,
-    stock: &engine::stock::JobStock,
-    pending: &mut Option<String>,
-) {
-    if let Some(id) = pending.take()
-        && let Some(view) = stock.query_view()
-    {
-        cache.recorded_after.insert(id, view);
-    }
+    plan_job(part, job, cache, registry, scope, assemblies)
 }
 
 fn plan_job(
@@ -1130,7 +1076,6 @@ fn plan_job(
     let mut unavailable = Vec::new();
     let mut failed_sweeps = Vec::new();
     // The operation whose stock after it is kept once its cut is settled.
-    let mut pending_after: Option<String> = None;
     let mut carried_centers = HashMap::new();
     let mut predecessor_setup: Option<&Value> = None;
     let chain_geometry = engine::ChainGeometry::default();
@@ -1211,7 +1156,6 @@ fn plan_job(
             failed_sweeps.push(error);
         }
         if plans_paths {
-            record_after(cache, &job_stock, &mut pending_after);
         }
         if plans_paths
             && cache
@@ -1566,7 +1510,6 @@ fn plan_job(
                     if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
                         failed_sweeps.push(error);
                     }
-                    record_after(cache, &job_stock, &mut pending_after);
                     if std::mem::take(&mut measure_carried_center)
                         && let Some(stock) = job_stock.query_view()
                         && let Some(center) = workholding::carried_center(setup, stock.as_ref())
@@ -1600,9 +1543,6 @@ fn plan_job(
                         job_inputs(),
                         &mut job_stock,
                     );
-                    if cache.record_after.contains(&id) {
-                        pending_after = Some(id.clone());
-                    }
                     // A holder or spindle nose that hits something can often be
                     // lifted over it with a longer automatically sized tool.
                     let mut lengthened: Option<Operation> = None;
@@ -2050,12 +1990,11 @@ fn plan_job(
             ..
         }
     );
-    if (final_stock || pending_after.is_some())
+    if final_stock
         && let Err(error) = job_stock.settle(&mut cache.operations.commits)
     {
         failed_sweeps.push(error);
     }
-    record_after(cache, &job_stock, &mut pending_after);
     for (id, failure) in failed_sweeps {
         let operation = job
             .operations
@@ -2462,7 +2401,6 @@ fn plan_job(
         warnings,
         export,
         effective_post_options,
-        visit_of: BTreeMap::new(),
         committed_stock: if final_stock {
             job_stock.finish()
         } else {
@@ -2549,23 +2487,8 @@ fn normalize_geometry(
         used_offsets.insert(offset.code().into());
     }
     let standalone_bottom = setups.len() == 1 && setups[0]["rotation"][2] == json!([0, 0, -1]);
-    // Holes the first setup cannot drill from above are drilled at an index
-    // on a machine that can turn the part to them.
-    let first_up = match job.setups.first() {
-        Some(first) => {
-            let mut first = first.clone();
-            settings::configure_setup(job, true, &mut first);
-            Some(plan::setup_coordinates(part.bbox, &job.stock, &first)?.rotation[2])
-        }
-        None => None,
-    };
-    let tilts = catalogs::rotary_machine_model(&job.machine)
-        .is_ok_and(|model| !model.rotaries().is_empty())
-        && !rotary_plan::carries_bar(job, part)?
-        && first_up.is_some_and(|up| !rotary_plan::tilted_holes(part, up).is_empty());
     // Turned operations resolve their targets in their own index frame.
     let rotary_model = (rotary_plan::carries_bar(job, part)?
-        || tilts
         || job
             .operations
             .iter()
@@ -2668,18 +2591,6 @@ fn normalize_geometry(
         // Round bar on a rotary: floors that are coaxial cylinders are cut
         // as wrapped pockets, after the stock is roughed.
         let mut templates = templates;
-        if setup_index > 0 && rotary_plan::carries_bar(job, part)? {
-            // Holes the first setup drills at an index are not drilled again
-            // from a side setup kept from an earlier plan.
-            let drilled = rotary_plan::indexed_hole_features(job, part)?;
-            templates.retain(|op| {
-                !op["features"].as_array().is_some_and(|features| {
-                    features
-                        .iter()
-                        .any(|feature| feature.as_str().is_some_and(|id| drilled.contains(id)))
-                })
-            });
-        }
         if setup_index == 0 && rotary_plan::carries_bar(job, part)? {
             // Turning the bar reaches its surfaces; a three-axis surface
             // pass from above would run into its grooves and pockets.
@@ -2688,8 +2599,8 @@ fn normalize_geometry(
                     && op["kind"] != strategy_targets::WATERLINE_FINISH
                     && op["kind"] != strategy_targets::FACING
             });
-            // From above, the bar is roughed down to its axis; the indexes
-            // that turn the rest of it up reach what lies below.
+            // From above, the bar is roughed down to its axis; toolpaths at
+            // other angles reach what lies below.
             if let Some(level) = rotary_plan::axis_level(document) {
                 for op in &mut templates {
                     if op["kind"] == strategy_targets::ROUGHING && op["orientation"].is_null() {
@@ -2698,43 +2609,20 @@ fn normalize_geometry(
                     }
                 }
             }
-            let rows: [[f64; 3]; 3] = serde_json::from_value(document["rotation"].clone())
-                .map_err(|error| format!("setup rotation: {error}"))?;
             // Surfaces off the centreline are roughed and finished turning,
-            // after the wrapped floors and before the indexed cuts.
+            // after the wrapped floors.
             let mut surfaces = rotary_plan::turned_surfaces(job, part)?;
             let finish = surfaces.split_off(surfaces.len().min(1));
             let mut turned = surfaces;
             turned.extend(rotary_plan::wrapped_floors(job, part)?);
             turned.extend(finish);
-            turned.extend(rotary_plan::indexed_flats(job, part, rows[2])?);
-            let holes = rotary_plan::indexed_holes(job, part, rows[2])?;
-            // Holes drilled at an index are not also cut from above.
-            let drilled: HashSet<&str> = holes
-                .iter()
-                .flat_map(|hole| hole["features"].as_array().into_iter().flatten())
-                .filter_map(Value::as_str)
-                .collect();
-            templates.retain(|op| {
-                !op["features"].as_array().is_some_and(|features| {
-                    features
-                        .iter()
-                        .any(|feature| feature.as_str().is_some_and(|id| drilled.contains(id)))
-                })
-            });
-            turned.extend(holes);
-            // A prismatic outside is finished turning, after its holes.
+            // A prismatic outside is finished turning.
             turned.extend(rotary_plan::outer_finish(job, part)?);
             let at = templates
                 .iter()
                 .position(|op| op["kind"] == strategy_targets::ROUGHING)
                 .map_or(0, |index| index + 1);
             templates.splice(at..at, turned);
-        }
-        if setup_index == 0 && tilts {
-            let rows: [[f64; 3]; 3] = serde_json::from_value(document["rotation"].clone())
-                .map_err(|error| format!("setup rotation: {error}"))?;
-            templates.extend(rotary_plan::tilted_holes(part, rows[2]));
         }
         let templates = templates;
         let surface = operation_targets::SurfaceTargets::new(part, document);
@@ -2842,53 +2730,6 @@ fn normalize_geometry(
             operation.setup = id.clone();
             operation.kind = kind;
             operation.order.get_or_insert(index as u32);
-            // A default hole at an index is drilled from its geometry placed
-            // in that index's chart.
-            if geometry.get("hole").is_some() {
-                if operation.orientation.is_none() {
-                    operation.orientation =
-                        serde_json::from_value(geometry["orientation"].clone()).ok();
-                }
-                geometry = match index_templates(&operation) {
-                    Some(Ok(turned)) => rotary_plan::hole_in_chart(&geometry, &turned.setup)
-                        .unwrap_or_else(|refusal| json!({"refusal": refusal})),
-                    Some(Err(refusal)) => json!({"refusal": refusal}),
-                    None => json!({"refusal": "This hole needs the machine's rotary"}),
-                };
-                operation_metadata::name_operation(&mut operation, &geometry);
-                bind_operation(&mut geometry, &operation);
-                entries.push((operation, geometry));
-                continue;
-            }
-            // A default cut at an index names its orientation and the faces
-            // it picks, resolved as the tool sees them there.
-            let picked = geometry
-                .get("picked_faces")
-                .and_then(|faces| serde_json::from_value::<Vec<u64>>(faces.clone()).ok());
-            if let Some(faces) = picked {
-                if operation.orientation.is_none() {
-                    operation.orientation =
-                        serde_json::from_value(geometry["orientation"].clone()).ok();
-                }
-                let mut scoped = operation.clone();
-                scoped.targets = Some(OperationTargets {
-                    faces,
-                    ..OperationTargets::default()
-                });
-                geometry = match index_templates(&scoped) {
-                    Some(Ok(turned)) => {
-                        let surface = operation_targets::SurfaceTargets::new(part, &turned.setup);
-                        operation_targets::geometry(&scoped, &turned.templates, &surface)
-                            .unwrap_or_else(|refusal| json!({"refusal": refusal}))
-                    }
-                    Some(Err(refusal)) => json!({"refusal": refusal}),
-                    None => json!({"refusal": "This cut needs the machine's rotary"}),
-                };
-                operation_metadata::name_operation(&mut operation, &geometry);
-                bind_operation(&mut geometry, &operation);
-                entries.push((operation, geometry));
-                continue;
-            }
             match index_templates(&operation) {
                 Some(Ok(turned)) => {
                     let mut turned_geometry = turned.templates[index].clone();

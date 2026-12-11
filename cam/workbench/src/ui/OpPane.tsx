@@ -6,7 +6,6 @@
 import { chainSources, chainsFor, hasChainSource, missingEdges } from '../../contracts/chains.js';
 import { kindChoice } from '../../contracts/proposals.js';
 import { cutChips } from '../lib/cuts.ts';
-import { visitLine } from '../lib/visits.ts';
 import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { changedFrom, problemStep, stepLine } from '../../contracts/opsteps.js';
@@ -21,7 +20,6 @@ import { clock, num, sentence } from '../lib/format.ts';
 import { Check, IconButton, Input, cx } from './kit.tsx';
 import { FeedTable, Fields, type FieldCtx } from './fields/Fields.tsx';
 import { CompoundControl, chipAction, compoundChips, type CompoundCtx } from './fields/Compound.tsx';
-import { Orientations } from './fields/Orientations.tsx';
 
 const isTool = (f: any) => widgetOf(f) === 'tool';
 const isHeights = (f: any) => compound[widgetOf(f)] === compound.heights;
@@ -133,7 +131,6 @@ function Targets({op}: {op: any}) {
   const stockLive = S.chain?.op === op.id && S.chain.into === 'stock' && !S.chain.paused;
   const known = features?.length ? new Set<string>(features.filter((f: any) => f.id?.startsWith('edge-')).map((f: any) => f.id)) : null;
   const stops = op.readouts?.limitNotes ?? [];
-  const tilts = Boolean(S.job!.rotaryAxes?.length && indexes(kind));
   // A click on a list switches its picking on, unless it was on a control in it.
   const box = (key: string) => (e: MouseEvent) => {
     if ((e.target as HTMLElement).closest('button, input, select, label, summary, fieldset')) return;
@@ -176,7 +173,6 @@ function Targets({op}: {op: any}) {
     </div>
     {stops.length > 0 && <div class="sec"><details class="stops"><summary class="warn">{stops.length === 1 ? '1 note' : `${stops.length} notes`} on this path</summary>
       {stops.map((n: string, i: number) => <p key={i} class="note">{n}</p>)}</details></div>}
-    {tilts && cuts.length > 0 && <div class="sec"><div class="acts"><button class="btn small" onClick={() => opAction(op, 'auto-index')}>Choose rotary positions</button></div></div>}
   </>;
 }
 
@@ -186,9 +182,6 @@ const boundsOf = (op: any) => S.job!.setups?.find((s) => s.ops?.some((o) => o.id
 // or edge picked on the part (kept linked to it, and flippable), or typed
 // rotary angles. Under it, the rotary position the plan used.
 function Direction({op}: {op: any}) {
-  // Several angles, one per visit: no single direction to set here.
-  const visits = visitLine(op);
-  if (visits) return <div class="sec"><span class="label">Tool direction</span><p class="note num">{visits}</p></div>;
   const o = op.orientation;
   const picking = S.orientPick === op.id;
   const pending = S.anglesPending === op.id;
@@ -298,8 +291,6 @@ export function OpPane({op: raw}: {op: any}) {
     widgets[name] = (field, state, {editable}) => <CompoundControl widget={name}
       c={{op, field, state, editable, bounds:boundsOf(op), kind, onEdit}} />;
   }
-  // The angles a 3+2 roughing cuts from, on a machine that can turn the part.
-  widgets.orientations = (field, state, {editable}) => <Orientations op={op} field={field} state={state} editable={editable} onEdit={onEdit} />;
   const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit,
     context:{kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)},
     valuePick:S.valuePick?.op === op.id ? S.valuePick.key : null,

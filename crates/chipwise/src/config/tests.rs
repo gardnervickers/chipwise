@@ -475,39 +475,6 @@ fn flat_finish_containment_reaches_the_planner_until_cleared() {
     assert!(draft.prepare(&part).unwrap().operations.is_empty());
 }
 
-/// 3+2 roughing's angles reach the planner as listed. A list it cannot
-/// read is kept and carried to the planner, which refuses it and says why.
-#[test]
-fn roughing_angles_reach_the_planner_even_when_unreadable() {
-    let part = example_part();
-    let mut draft = Draft::new("bracket.step", &part.sha256);
-    draft.engine.operations.push(Operation {
-        id: "rough".into(),
-        ..Operation::new(OpKind::Roughing)
-    });
-    let angles = json!([{"kind":"rotary","a":0.0},{"kind":"rotary","a":90.0}]);
-    draft
-        .edit_op(None, "rough", &json!({"params":{"orientations":angles}}))
-        .unwrap();
-    assert_eq!(
-        draft.prepare(&part).unwrap().operations[0].overrides["orientations"],
-        angles
-    );
-    let unreadable = json!([{"a":90.0}]);
-    draft
-        .edit_op(
-            None,
-            "rough",
-            &json!({"params":{"orientations":unreadable}}),
-        )
-        .unwrap();
-    let overrides = &draft.prepare(&part).unwrap().operations[0].overrides;
-    assert_eq!(overrides["orientations"], unreadable);
-    assert!(
-        chipwise_cam::orientations_problem(&overrides["orientations"])
-            .is_some_and(|reason| reason.starts_with("Orientations cannot be read"))
-    );
-}
 
 #[test]
 fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {

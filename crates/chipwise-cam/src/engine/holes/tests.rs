@@ -1296,27 +1296,35 @@ fn a_tilted_drill_into_the_vise_base_says_how_far_to_raise_the_stock() {
         "../../../../../cam/fixtures/coupons/angled-hole.step"
     ))
     .unwrap();
-    let job = Job {
+    // The hole drilled along its own axis, picked by the user.
+    let hole = part.analysis["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["family"] == crate::spec::targets::HOLE_FEATURE_FAMILY)
+        .unwrap();
+    let axis: [f64; 3] = serde_json::from_value(hole["record"]["axis"].clone()).unwrap();
+    let id = "5d3cbbd6-6f62-4a39-9b44-7a9c0e5f1a30".to_owned();
+    let mut job = Job {
         machine: "pm728vt".into(),
-        plan_every_face: true,
         workholding: Some(Workholding::Vise),
         setups: vec![crate::Setup::default()],
+        operations: vec![Operation {
+            id: id.clone(),
+            setup: crate::Setup::default().id,
+            orientation: Some(crate::Orientation::ToolAxis {
+                axis: axis.map(|v| -v),
+                from: None,
+            }),
+            targets: Some(OperationTargets {
+                features: vec![hole["id"].as_str().unwrap().to_owned()],
+                ..Default::default()
+            }),
+            ..Operation::new(OpKind::Holes)
+        }],
         ..Job::default()
     };
-    let mut job = JobPlanner::default()
-        .outline(&part, job, &NextRegistry::default())
-        .unwrap()
-        .job;
-    let id = job
-        .operations
-        .iter()
-        .find(|op| matches!(op.orientation, Some(crate::Orientation::ToolAxis { .. })))
-        .unwrap()
-        .id
-        .clone();
-    for op in &mut job.operations {
-        op.enabled = op.id == id;
-    }
+    job.setups[0].suggest = false;
     let mut drill = NextRegistry::default();
     drill.register(crate::spec::targets::HOLES, Planner);
     let outcome = |job: Job| {
@@ -1329,7 +1337,10 @@ fn a_tilted_drill_into_the_vise_base_says_how_far_to_raise_the_stock() {
             .unwrap()
     };
     let refused = outcome(job.clone());
-    assert_eq!(refused["diagnostic"]["code"], "breakthrough_fixture", "{refused:?}");
+    assert_eq!(
+        refused["diagnostic"]["code"], "breakthrough_fixture",
+        "{refused:?}"
+    );
     let raise = refused["diagnostic"]["raiseMm"].as_f64().unwrap();
     assert!(raise > 0., "{refused:?}");
     job.setups[0].vise = Some(
