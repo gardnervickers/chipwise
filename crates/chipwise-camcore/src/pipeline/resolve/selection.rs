@@ -142,13 +142,15 @@ impl PassResolver<'_, '_, '_> {
             },
             contact: None,
         };
-        if !self
+        let selecting = self
             .regions
             .get(&level_key(info.depth))
             .is_some_and(|region| region.is_active(true))
-            && job.selection().height.is_none()
-            && job.selection().avoid.is_empty()
-        {
+            || job.selection().height.is_some()
+            || !job.selection().avoid.is_empty();
+        // A trimmed pass keeps each stretch that clears, so a chord that
+        // cannot be certified whole is sampled finely enough to find them.
+        if !selecting && !crate::pipeline::collision::trims(job) {
             return Ok((
                 points
                     .iter()
@@ -180,7 +182,7 @@ impl PassResolver<'_, '_, '_> {
                 // is inconclusive. Record the sweep on the original adjacent
                 // pair. The resolver still checks selection and any new
                 // chord created by a split or changed pose.
-                if self.selection_chord(&motion, info.depth, true).is_none()
+                if (!selecting || self.selection_chord(&motion, info.depth, true).is_none())
                     && self
                         .motion_gouge_bound(&motion, Stage::Clearance, env.tolerance.total())
                         .is_ok_and(|bound| bound.is_some())

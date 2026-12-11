@@ -47,8 +47,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{
-    Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, ResolvedPasses, Stage,
-    resolved_spans, stats, validate_resolved_curves, validation_options,
+    Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, ResolvedPasses, SplitReason,
+    Stage, resolved_spans, stats, validate_resolved_curves, validation_options,
 };
 use crate::select::obstacles::AvoidMeshes;
 
@@ -73,6 +73,9 @@ pub const LEFT_OUT_NOTE: &str = "Cut left out";
 
 const BATCH_PIECES: usize = 16;
 const LOCAL_BATCH_PIECES: usize = 64;
+/// How far a piece trimmed at an obstacle is stopped short of it, tried
+/// in order until a lead fits, in mm along the piece.
+const TRIM_BACK_MM: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
 
 #[cfg(test)]
 #[path = "../../tests/link/mutations.rs"]
@@ -746,8 +749,36 @@ impl<'a> StandardLinker<'a> {
                     }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
                     let mark = self.options.skip_unlinkable.then(|| state.checkpoint(&cut_track));
-                    let result =
-                        state.piece(&checks, surface, pass.as_ref(), *item, simulate && linked > 0);
+                    let retry_after_prefix = simulate && linked > 0;
+                    let mut result =
+                        state.piece(&checks, surface, pass.as_ref(), *item, retry_after_prefix);
+                    // A piece trimmed at an obstacle ends against it, where
+                    // no lead may fit. Stop it short by growing steps until
+                    // the tool can come in and leave.
+                    if let Err(error) = &result
+                        && error.stage == Stage::Linking
+                        && matches!(
+                            error.kind,
+                            PlanErrorKind::NoAdmissibleEntry | PlanErrorKind::CollisionUnresolved
+                        )
+                        && !(retry_after_prefix && error.kind == PlanErrorKind::NoAdmissibleEntry)
+                        && error.pose_hit.is_none()
+                    {
+                        for back in TRIM_BACK_MM {
+                            let Some(shorter) = stopped_short(&pass, back) else {
+                                break;
+                            };
+                            let mark = state.checkpoint(&cut_track);
+                            match state.piece(&checks, surface, &shorter, *item, retry_after_prefix)
+                            {
+                                Ok(cut) => {
+                                    result = Ok(cut);
+                                    break;
+                                }
+                                Err(_) => state.restore(mark, &cut_track),
+                            }
+                        }
+                    }
                     // A piece partial coverage skipped emitted nothing.
                     if let (Ok(true), Some(mark)) = (&result, mark) {
                         linked_pieces.push(mark);
@@ -782,8 +813,9 @@ impl<'a> StandardLinker<'a> {
                         }
                         // Any retry with the accepted prefix committed has
                         // already run, so this piece cannot be linked here.
+                        // A trimmed piece no lead reaches stays uncut too.
                         Err(error)
-                            if self.options.skip_unlinkable
+                            if (self.options.skip_unlinkable || at_obstacle(&pass))
                                 && probe.is_none()
                                 && error.stage == Stage::Linking
                                 && matches!(
@@ -1042,6 +1074,37 @@ impl Linker for StandardLinker<'_> {
         self.link_pieces(passes.as_slice(), job, env, arc_audit)
             .map(|(spans, _)| spans)
     }
+}
+
+fn at_obstacle(pass: &ResolvedPass) -> bool {
+    [pass.split_before, pass.split_after]
+        .into_iter()
+        .flatten()
+        .any(SplitReason::at_obstacle)
+}
+
+/// `pass` without the `back` mm next to each end trimmed at an obstacle,
+/// or `None` when it has no such end or too little is left.
+fn stopped_short(pass: &ResolvedPass, back: f64) -> Option<ResolvedPass> {
+    let samples = &pass.samples;
+    let step = |index: usize, toward: usize| samples[index].tip.distance(samples[toward].tip);
+    let mut start = 0;
+    let mut end = samples.len();
+    if pass.split_before.is_some_and(SplitReason::at_obstacle) {
+        let mut run = 0.0;
+        while run < back && start + 1 < end {
+            run += step(start, start + 1);
+            start += 1;
+        }
+    }
+    if pass.split_after.is_some_and(SplitReason::at_obstacle) {
+        let mut run = 0.0;
+        while run < back && end > start + 1 {
+            run += step(end - 1, end - 2);
+            end -= 1;
+        }
+    }
+    (end - start >= 2 && end - start < samples.len()).then(|| pass.slice(start..end))
 }
 
 fn screen_entry_prefix<'a>(

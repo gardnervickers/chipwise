@@ -97,6 +97,10 @@ one-part-assembly.step - drilled-plate.step written as build123d's export_step
 instances-assembly.step - an assembly of two products: drilled-plate.step's
                   plate placed twice (the second 50 along +X), and a 60 x 20
                   x 5 plate under the first (z -6..-1).
+boss-wall-pocket.step - boss-pocket.step's plate and pocket with the 6 mm
+                  boss on the pocket's middle line, 1.5 mm from its +Y long
+                  wall: a gap no 6 mm cutter fits, so a wall finish trims
+                  there and keeps the rest of the wall.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -293,6 +297,11 @@ def boss_pocket():
     return unified(fuse(plate, cylinder(5, 2, 0, 3, 12)))
 
 
+def boss_wall_pocket():
+    plate = cut(box(0, 0, 0, 50, 40, 12), rounded(0, 0, 8, 34, 24, 4, 5))
+    return unified(fuse(plate, cylinder(0, 7.5, 0, 3, 12)))
+
+
 def deep_boss_pocket():
     return unified(fuse(deep_pocket(), cylinder(0, 0, 0, 4, 12)))
 
@@ -423,7 +432,8 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "rot-eccentric": rot_eccentric, "rot-journal-step": rot_journal_step,
            "rot-groove": rot_groove, "rot-slot": rot_slot,
            "bodies-assembly": bodies, "one-part-assembly": one_part_assembly,
-           "instances-assembly": instances_assembly}
+           "instances-assembly": instances_assembly,
+           "boss-wall-pocket": boss_wall_pocket}
 
 # Coupons written as an assembly, and OpenCascade's write.step.assembly mode for
 # each: 2 makes one product per solid of a compound; 1 also wraps a lone solid

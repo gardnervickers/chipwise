@@ -865,6 +865,7 @@ pub(crate) fn run(
     // A replacement planner for a built-in kind uses that kind's chain.
     let strategy = spec::spec(operation.kind().as_str());
     let dispatch = strategy.map_or(Chain::Standard, |strategy| strategy.chain);
+    let trims_locally = strategy.is_some_and(|strategy| strategy.trims_locally);
     let operation_chain = OperationChain {
         inputs,
         operation,
@@ -1005,7 +1006,36 @@ pub(crate) fn run(
             }
             _ => None,
         };
-        let planned = if let Some(refusal) = refusal {
+        // A finish cuts what clears and leaves the stretches a collision
+        // blocks, with no pieces it cannot reach. It refuses only when
+        // nothing is left to cut.
+        let trimmed = refusal.as_ref().filter(|_| trims_locally).and_then(|refusal| {
+            let trimming = OpInput {
+                collision_response: CollisionResponse::Trim,
+                ..op.clone()
+            };
+            let mut link_options = link_options.clone();
+            link_options.skip_unlinkable = true;
+            match attempt(&trimming, link_options) {
+                Ok(mut kept) if kept.path.is_some() => {
+                    kept.collision_refusal = Some(refusal.clone());
+                    Some(Ok(kept))
+                }
+                Err(error) if inputs.cancellation.is_cancelled() => Some(Err(error)),
+                // Too much stock on what is left is the finish's own answer,
+                // which a finishing planner may plan again within limits.
+                Err(error)
+                    if matches!(&error, NextPlanError::Pipeline { source, .. }
+                        if source.kind == PlanErrorKind::ExcessFinishStock) =>
+                {
+                    Some(Err(error))
+                }
+                _ => None,
+            }
+        });
+        let planned = if let Some(trimmed) = trimmed {
+            trimmed
+        } else if let Some(refusal) = refusal {
             // Preserve the authored cuts if the standard linker can supply
             // every connection. Bespoke chains retain their removal and fitting rules.
             let preview = if matches!(
@@ -1024,7 +1054,7 @@ pub(crate) fn run(
             if let Some(mut preview) = preview {
                 preview.collision_refusal = Some(refusal);
                 Ok(preview)
-            } else if refusal.stage == Stage::Linking {
+            } else if refusal.stage == Stage::Linking || trims_locally {
                 first
             } else {
                 let trimming = OpInput {

@@ -958,3 +958,46 @@ fn tilt_away_reports_the_binding_obstacle_kind_in_the_full_scene() {
         }
     }
 }
+
+/// A trimmed pass keeps what clears on each side of an obstacle, even when
+/// its pattern gives only the two ends of a long straight line: the
+/// resolver samples a line it cannot certify whole and trims at the
+/// blocked stretch, not the whole line.
+#[test]
+fn a_trimmed_straight_pass_keeps_both_sides_of_a_post_it_crosses() {
+    let mut coupon = Coupon::new(DQuat::IDENTITY);
+    coupon.pattern = TraceCurve::new(
+        Polyline2::new(vec![Point2::new(-4.0, 0.0), Point2::new(4.0, 0.0)]).unwrap(),
+        0.05,
+    );
+    let post = box_mesh(
+        Point3::new(-0.25, -0.25, 0.0),
+        Point3::new(0.25, 0.25, 3.0),
+        DQuat::IDENTITY,
+    );
+    let bvh = Bvh::new(&coupon.floor);
+    let mut scene = coupon.scene(&[]);
+    scene.add_part("post", &post, 0.0, 0.0).unwrap();
+    let env = coupon.env(&bvh, &scene, &Admissible::All);
+    let policy = Fixed(Unit3::Z);
+    let mut job = coupon.job(&policy, CollisionResponse::Fail);
+    job.projection = chipwise_camcore::pipeline::Projection::CheckOnlyAnalytic;
+    job.depth = 0.05;
+    assert!(resolve(&job, &env).is_err());
+
+    job.collision_response = CollisionResponse::Trim;
+    let result = resolve(&job, &env).unwrap();
+    let [before, after] = result.passes.as_slice() else {
+        panic!("one piece each side of the post, got {:?}", result.passes);
+    };
+    // The ball's 0.5 mm radius stays off the post's 0.25 mm half width.
+    let end = before.samples.last().unwrap().tip.x;
+    let start = after.samples[0].tip.x;
+    assert!((-1.1..=-0.75).contains(&end), "{end}");
+    assert!((0.75..=1.1).contains(&start), "{start}");
+    assert!(before.split_after.is_some_and(SplitReason::at_obstacle));
+    assert!(after.split_before.is_some_and(SplitReason::at_obstacle));
+    assert_eq!(before.samples[0].tip.x, -4.0);
+    assert_eq!(after.samples.last().unwrap().tip.x, 4.0);
+    coupon.assert_clear(&result, &scene);
+}

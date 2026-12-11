@@ -178,7 +178,12 @@ impl FloorFinish {
             ));
         };
         check_axis(ctx, job)?;
-        if job.allowance != 0.0 || job.collision_response != CollisionResponse::Fail {
+        if job.allowance != 0.0
+            || !matches!(
+                job.collision_response,
+                CollisionResponse::Fail | CollisionResponse::Trim
+            )
+        {
             return Err(invalid(
                 ctx,
                 "Use the floor and wall allowances for this strategy and keep the programmed floor depth fixed.",

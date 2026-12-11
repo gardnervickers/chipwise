@@ -89,6 +89,17 @@ pub enum SplitReason {
     HeightLimit,
 }
 
+impl SplitReason {
+    /// Whether the pass stops here at an obstacle, so no lateral lead can
+    /// continue past this end.
+    pub fn at_obstacle(self) -> bool {
+        matches!(
+            self,
+            Self::PoseCollision | Self::SweepCollision | Self::Avoid | Self::FixtureAvoid
+        )
+    }
+}
+
 /// A contiguous, checked piece of a pattern pass, in execution order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedPass {
@@ -119,6 +130,42 @@ pub struct ResolvedPass {
 }
 
 impl ResolvedPass {
+    /// The poses `range` of this piece, with their curves and per-pose
+    /// records. A cut end is a split at an obstacle, as a trim makes.
+    pub(crate) fn slice(&self, range: std::ops::Range<usize>) -> Self {
+        fn per_pose<T: Clone>(values: &[T], range: &std::ops::Range<usize>) -> Vec<T> {
+            if values.is_empty() {
+                Vec::new()
+            } else {
+                values[range.clone()].to_vec()
+            }
+        }
+        let cut = |kept: bool, reason: Option<SplitReason>| {
+            if kept {
+                reason
+            } else {
+                Some(SplitReason::PoseCollision)
+            }
+        };
+        Self {
+            info: self.info,
+            samples: self.samples[range.clone()].to_vec(),
+            curves: if self.curves.is_empty() {
+                Vec::new()
+            } else {
+                self.curves[range.start..range.end - 1].to_vec()
+            },
+            guide_parameters: self
+                .guide_parameters
+                .as_ref()
+                .map(|values| values[range.clone()].to_vec()),
+            axis_decisions: per_pose(&self.axis_decisions, &range),
+            off_contact: per_pose(&self.off_contact, &range),
+            split_before: cut(range.start == 0, self.split_before),
+            split_after: cut(range.end == self.samples.len(), self.split_after),
+        }
+    }
+
     pub(crate) fn has_fixture_split(&self) -> bool {
         self.split_before == Some(SplitReason::FixtureAvoid)
             || self.split_after == Some(SplitReason::FixtureAvoid)
