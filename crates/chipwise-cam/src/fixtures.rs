@@ -305,7 +305,7 @@ fn chuck_grip() -> f64 {
 }
 
 fn chuck_stick_out() -> f64 {
-    10.
+    25.
 }
 
 fn tailstock_diameter() -> f64 {
@@ -335,6 +335,68 @@ impl Chuck {
             return Err("The chuck stick-out must be nonnegative millimetres".into());
         }
         Ok(())
+    }
+}
+
+/// A live centre on the bar axis. Its tapered nose ends in a square
+/// shoulder where the body is wider than the bar.
+#[derive(Serialize, Deserialize)]
+pub struct LiveCentre {
+    tip: [f64; 3],
+    back: [f64; 3],
+    radius: f64,
+    nose: f64,
+    taper: f64,
+}
+
+impl LiveCentre {
+    /// Axial distance from the point before any material can reach a
+    /// given radius. The triangle mesh circumscribes the round tool.
+    pub(crate) fn setback(&self, radius: f64) -> f64 {
+        self.taper * (radius / self.outer(self.nose)).clamp(0., 1.)
+    }
+
+    const SIDES: u32 = 48;
+
+    fn outer(&self, radius: f64) -> f64 {
+        radius / chipwise_trig::cos(std::f64::consts::PI / f64::from(Self::SIDES))
+    }
+
+    /// One closed mesh, in work coordinates, shared by checks and display.
+    pub fn mesh(&self) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+        use chipwise_geom::Point3;
+        let tip = Point3::from_array(self.tip);
+        let back = Point3::from_array(self.back);
+        let axis = (back - tip).normalize();
+        let u = axis.any_orthonormal_vector();
+        let v = axis.cross(u);
+        let mut vertices = vec![self.tip, self.back];
+        let mut triangles = Vec::new();
+        let shoulder = tip + axis * self.taper;
+        let mut rings = vec![(shoulder, self.nose)];
+        if self.radius > self.nose {
+            rings.push((shoulder, self.radius));
+        }
+        rings.push((back, self.radius));
+        let n = Self::SIDES;
+        for (ring, (centre, radius)) in rings.into_iter().enumerate() {
+            let first = vertices.len() as u32;
+            for i in 0..n {
+                let angle = std::f64::consts::TAU * (f64::from(i) + 0.5) / f64::from(n);
+                let (sin, cos) = chipwise_trig::sin_cos(angle);
+                vertices.push((centre + self.outer(radius) * (u * cos + v * sin)).to_array());
+                let (a, b) = (first + i, first + (i + 1) % n);
+                if ring == 0 {
+                    triangles.push([0, b, a]);
+                } else {
+                    triangles.extend([[a - n, b - n, b], [a - n, b, a]]);
+                }
+                if centre == back {
+                    triangles.push([1, a, b]);
+                }
+            }
+        }
+        (vertices, triangles)
     }
 }
 
@@ -424,8 +486,8 @@ fn chuck_boxes(
             }),
         }
     };
-    // A view draws the chuck and tailstock round, from these cylinders;
-    // the collision checks use the boxes.
+    // The view draws the chuck round over the boxes for its body and jaws.
+    // The tailstock has the same tapered mesh for checks and display.
     let end = |t: f64| transform(std::array::from_fn(|i| point[i] + t * direction[i]));
     let round = |from: f64, to: f64, radius: f64| {
         json!({"start": end(from), "end": end(to), "radius": radius})
@@ -477,11 +539,18 @@ fn chuck_boxes(
             ),
             &all,
         );
-        tail["cylinder"] = round(
-            along[1],
-            along[1] + chuck.tailstock_length,
-            chuck.tailstock_diameter / 2.,
-        );
+        let radius = chuck.tailstock_diameter / 2.;
+        let nose = if bar > 0. { bar.min(radius) } else { radius };
+        // A 60 degree included point up to the bar or body radius. Leave
+        // the rest of the specified length for the full-diameter body.
+        let taper = (nose * 3_f64.sqrt()).min(chuck.tailstock_length * 0.8);
+        tail["liveCentre"] = json!(LiveCentre {
+            tip: end(along[1]),
+            back: end(along[1] + chuck.tailstock_length),
+            radius,
+            nose,
+            taper,
+        });
         boxes.push(tail);
     }
     // Workholding, not an authored keep-out: transfers clear it through the
