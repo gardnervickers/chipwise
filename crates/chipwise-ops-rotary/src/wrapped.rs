@@ -161,6 +161,11 @@ impl WrapFrame {
         self.radius
     }
 
+    /// The point on the axis where positions along it are zero.
+    pub fn origin(&self) -> Point3 {
+        self.origin
+    }
+
     /// Cylinder axis direction in the part frame.
     pub fn axis(&self) -> Unit3 {
         self.axis
