@@ -230,7 +230,7 @@ pub(crate) fn geometry(
 ) -> Result<Value, String> {
     let mut result = resolve_geometry(operation, templates, surface)?;
     if operation.kind == OpKind::Thread {
-        if let Some(groups) = result["regions"].as_array_mut() {
+        if let Some(groups) = result.get_mut("regions").and_then(Value::as_array_mut) {
             for group in groups.iter_mut() {
                 thread_dimensions(operation, group)?;
             }
