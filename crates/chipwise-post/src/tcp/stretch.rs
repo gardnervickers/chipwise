@@ -556,6 +556,7 @@ fn join(
         checks.linearized_arcs += own.linearized_arcs;
         checks.splines += own.splines;
         checks.cycles += own.cycles;
+        checks.pivot_stop_s += own.pivot_stop_s;
         checks.expanded_cycles += own.expanded_cycles;
         axis.push((
             part.axis.0.map(|largest| AxisDeparture {

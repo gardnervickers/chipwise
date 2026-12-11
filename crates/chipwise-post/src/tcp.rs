@@ -186,6 +186,12 @@ pub struct Checks {
     /// Chord allowed on a rapid in mm. It is an allowance on clearance, not
     /// on the cut surface: a pivot post may chord a turning rapid this far.
     pub rapid_chord_mm: f64,
+    /// Seconds a pivot post adds to the planned time so that each turning
+    /// block starts and ends at rest, as the simulator times G93 blocks.
+    /// The posted cycle is the lowered one plus this. Whether a controller
+    /// blends through the blocks instead is unmeasured (#361).
+    #[serde(skip_serializing_if = "is_zero_mm")]
+    pub pivot_stop_s: f64,
     /// The tool axis the program commands on its cutting moves, read back
     /// from the machine as the program finds it ([commanded_config]), against
     /// the planned axis. Present only when that start differs from the first

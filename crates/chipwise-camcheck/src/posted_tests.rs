@@ -349,15 +349,11 @@ fn l4_coupons_pass_existing_gates_mutations_and_l5_on_each_machine_family() {
         assert_eq!(metrics.joint_velocity_warnings, Some(0));
         let ratio = metrics.cycle_time_s / metrics.nominal_cycle_time_s.unwrap();
         assert!((metrics.cycle_time_ratio.unwrap() - ratio).abs() < 2e-6);
-        // Pivot blocks each start and end at rest in the decoder, so the
-        // decoded cycle runs about 5% over the lowered one (#361).
-        if !dialect.ends_with("-pivot") {
-            assert_timing_agrees(
-                &posted,
-                metrics.cycle_time_s,
-                &format!("{profile}/{}", case.id),
-            );
-        }
+        assert_timing_agrees(
+            &posted,
+            metrics.cycle_time_s,
+            &format!("{profile}/{}", case.id),
+        );
         if profile.starts_with("xyza-table") {
             let extrema = posted
                 .lowered
@@ -442,10 +438,13 @@ fn assert_timing_agrees(posted: &PostedCase, achievable: f64, label: &str) {
         .filter(|motion| post.rotary_position_lines.contains(&motion.line))
         .map(|motion| motion.t1 - motion.t0)
         .sum::<f64>();
-    let error = (achievable - lowered - positioning).abs() / achievable;
+    // A pivot post stops at each end of its turning blocks; the post says
+    // how much time that adds to the plan (#361).
+    let stops = post.checks.pivot_stop_s;
+    let error = (achievable - lowered - positioning - stops).abs() / achievable;
     assert!(
         error <= 0.01,
-        "{label}: lowered {lowered:.6} s + positioning {positioning:.6} s, decoded {achievable:.6} s ({:.3}% difference)",
+        "{label}: lowered {lowered:.6} s + positioning {positioning:.6} s + pivot stops {stops:.6} s, decoded {achievable:.6} s ({:.3}% difference)",
         100.0 * error
     );
 }
