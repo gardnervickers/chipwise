@@ -65,3 +65,74 @@ fn a_host_replays_and_posts_each_side_at_its_index() {
         assert!(file.text.contains("A180"), "{}", file.text);
     }
 }
+
+/// Roughing plans around the chuck that holds the bar: the bar between the
+/// jaws and the part is stock like any other, but the passes that would
+/// clear it stay a holder's reach off the jaws instead of running into
+/// them, so the side the chuck end is open on still roughs, with nothing
+/// for the collision checks to refuse.
+#[test]
+fn roughing_plans_around_the_chuck_holding_the_bar() {
+    let job: Job = serde_json::from_value(json!({
+        "schema_version": 2,
+        "material": "aluminum",
+        "machine": "pm728vt",
+        "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 16.0}, "length": {"grow": 0.0}},
+        "setups": [{
+            "id": "top",
+            "axes": {"z": {"direction": [0.0, 0.0, 1.0]}, "x": {"direction": [1.0, 0.0, 0.0]}},
+            "work_offset": "G54",
+            "origin": {"custom": [0.0, 0.0, 0.0]},
+            "chuck": {"stickOut": 10.0},
+            "suggest": false
+        }],
+        "workholding": "none",
+        "operations": [{
+            "id": "3c1275d1-1008-407e-ba03-abb216640733",
+            "setup": "top",
+            "kind": "roughing",
+            "name": "Rough A180",
+            "enabled": true,
+            "targets": {},
+            "orientation": {"kind": "rotary", "a": 180.0},
+            "overrides": {"tool": "em4"}
+        }]
+    }))
+    .unwrap();
+    let engine = Engine::new(EngineOptions::default());
+    let document = Document::new(Part::from_step(BAR_FLAT).unwrap(), job);
+    let plan = engine.plan(&document, &PlanControl::default()).unwrap();
+    let [outcome] = plan.planned().operation_outcomes.as_slice() else {
+        panic!("one outcome");
+    };
+    let collisions: Vec<_> = outcome.collision_errors().collect();
+    assert!(collisions.is_empty(), "{collisions:?}");
+    // No pass is left out for want of a way in past the jaws.
+    let unarrived: Vec<_> = outcome
+        .adaptive_gaps()
+        .iter()
+        .filter(|gap| serde_json::to_value(gap.reason).unwrap() == "no_certified_arrival")
+        .map(|gap| gap.area_mm2)
+        .collect();
+    assert!(
+        unarrived.is_empty(),
+        "{unarrived:?} mm2 left with no arrival"
+    );
+    let outcome = serde_json::to_value(outcome).unwrap();
+    assert_eq!(outcome["status"], "planned", "{outcome}");
+    // The jaws hold the bar's 10 mm end, ending 10 mm short of the part
+    // at x 0. The tool cuts up to the part's held end and keeps its tip a
+    // radius clear of them.
+    let [toolpath] = plan.toolpaths("top") else {
+        panic!("one toolpath");
+    };
+    let nearest = toolpath.bounds().min.x;
+    assert!(
+        nearest < 0.0,
+        "the cut stops at x {nearest}, short of the part"
+    );
+    assert!(
+        nearest > -10.0 + 2.0,
+        "a cut at x {nearest} runs into the jaws"
+    );
+}

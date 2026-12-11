@@ -315,6 +315,20 @@ pub(crate) fn keep_out_meshes(
     collect_fixture_meshes(setup, |item| is_keep_out(item, operation))
 }
 
+/// The authored keep-outs that apply to `operation` and the rotary chuck
+/// and tailstock holding the setup's bar, meshed in the part frame: what a
+/// clearing planner keeps its tool off as it lays out its passes. The chuck
+/// is no keep-out that transfers rise over, but a planner that does not
+/// know of it lays passes into its jaws that the checks then refuse.
+pub(crate) fn planned_around_meshes(
+    setup: &Value,
+    operation: &str,
+) -> Result<Vec<ResolvedFixture>, String> {
+    collect_fixture_meshes(setup, |item| {
+        is_keep_out(item, operation) || item["source"] == "chuck"
+    })
+}
+
 /// Whether a setup fixture is an authored keep-out that applies to `operation`.
 pub(crate) fn is_keep_out(item: &Value, operation: &str) -> bool {
     item["source"] == "job"
