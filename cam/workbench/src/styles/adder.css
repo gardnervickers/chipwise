@@ -1,7 +1,7 @@
 /* The add pane, its kind card, and the selection pane. */
 
 /* ---------- add a toolpath ---------- */
-.pbody.adder { display: flex; flex-direction: column; }
+.pbody.adder { display: block; }
 .addhead { position: sticky; top: 0; z-index: 2; display: grid; gap: 8px; padding: 10px 12px; background: var(--bg-1); border-bottom: 1px solid var(--line);
   box-shadow: 0 8px 14px -12px rgba(2, 8, 20, .9); }
 .box.search > svg { position: absolute; left: 8px; width: 14px; height: 14px; fill: none; stroke: var(--text-3); stroke-width: 1.6; stroke-linecap: round; pointer-events: none; }

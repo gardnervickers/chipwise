@@ -3,7 +3,7 @@
 import { api } from '../api.ts';
 import { Manifest } from '../../contracts/manifest.js';
 import { buildDocument } from '../../contracts/document.js';
-import { subscribe } from '../../contracts/status.js';
+import { hasPlan, subscribe } from '../../contracts/status.js';
 import { firstUnzeroed, gateStep } from '../../contracts/route.js';
 import { openWork } from '../../contracts/adder.js';
 import { S, STORE, redraw, startSig, toast, viewport } from './state.ts';
@@ -65,8 +65,9 @@ export async function attach(id: string) {
   S.unsubscribe?.();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
     gen:null, published:null, anchor:null, mark:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
-    panel:null, armed:null, pendingX:null, bodies:null, reimport:null, adding:null, menu:null, ostep:null, issues:null});
+    fresh:null, openRequest:null, anglesPending:null, suggestion:null, panel:null, armed:null, pendingX:null, bodies:null, reimport:null, adding:null, menu:null, ostep:null, issues:null});
   S.orient.clear();
+  S.planned.clear();
   viewport.pinned = null;
   viewport.setBodyLook({});
   S.prints.clear();
@@ -89,7 +90,7 @@ export async function attach(id: string) {
   try { sessionStorage.setItem(STORE, id); } catch { /* storage unavailable */ }
   history.replaceState(null, '', `#job=${encodeURIComponent(id)}`);
   hideStart();
-  S.unsubscribe = subscribe(api.events(id), onEvent);
+  S.unsubscribe = subscribe(api.events(id), (event) => { if (S.jobId === id) onEvent(event); });
   apply(job);
   void loadBodies();
   // A new job starts with its machine, then its first setup.
@@ -136,10 +137,10 @@ export function onEvent(event: any) {
 // ---------- applying a snapshot ----------
 
 export function apply(job: Job) {
-  if (!job || (S.job && job.jobId === S.job.jobId && job.rev < S.job.rev)) return;
+  if (!job || job.jobId !== S.jobId || (S.job && job.rev < S.job.rev)) return;
   // A snapshot taken while the plan was still being made, arriving after the
   // plan itself: it would start the sim waiting for a plan that is done.
-  if (S.job?.jobId === job.jobId && S.published! >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
+  if (S.job?.jobId === job.jobId && S.published! >= job.rev && !hasPlan(job)) return;
   S.job = job;
   // A STEP that could not be read leaves the job without a part for good:
   // say why where the file was opened, once, instead of a read that never ends.
@@ -157,12 +158,12 @@ export function apply(job: Job) {
   syncIssues();
   if (S.manifest) syncSnaps();
   void syncChecks();
-  if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
+  if (hasPlan(job) && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
   // What each toolpath was when last planned, shown on its row while a
   // replan has not reached it yet.
-  if (job.planRevision === job.rev && !job.planning) S.planned = new Map(S.doc.ops);
+  if (hasPlan(job)) S.planned = new Map(S.doc.ops);
   checkChainReview(job);
   if (S.focus && !job.setups.some((s) => s.id === S.focus)) S.focus = null;
   // A job opens on its toolpaths, with each setup's steps above them: as
@@ -178,7 +179,7 @@ export function apply(job: Job) {
   if (!S.sims.size) rebuildTimeline();
   refreshShop();
   void loadGeometry(job);
-  const planned = job.planRevision === job.rev && !job.planning;
+  const planned = hasPlan(job);
   if (planned) void loadPlan(job);
   else if (job.planning) beginGen(job.rev);
   syncMark();
@@ -272,16 +273,19 @@ export async function loadBodies() {
 let queue: Promise<any> = Promise.resolve();
 export function enqueue(label: string, run: (id: string) => Promise<any>): Promise<any> {
   pauseForEdit();
+  const job = S.jobId;
   queue = queue.then(async () => {
+    if (!job || S.jobId !== job) return;
     try {
       // An edit that aims at features is checked against the last plan with
       // the same setups; while a change to the setups is being planned the
       // server says "too early", so wait for it and send again.
       let result;
       for (let attempt = 0; ; attempt++) {
-        try { result = await run(S.jobId!); break; } catch (error: any) {
+        if (S.jobId !== job) return;
+        try { result = await run(job); break; } catch (error: any) {
           if (error.status !== 425 || attempt >= 3) throw error;
-          await planSettled();
+          await planSettled(job);
         }
       }
       if (result?.job) apply(result.job);
@@ -297,13 +301,13 @@ export function enqueue(label: string, run: (id: string) => Promise<any>): Promi
 }
 
 // Resolves once the server has published a plan for the job's revision.
-async function planSettled(limit = 180000) {
+async function planSettled(id: string, limit = 180000) {
   const until = Date.now() + limit;
-  while (Date.now() < until) {
+  while (S.jobId === id && Date.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, 400));
-    const job = await api.job(S.jobId!).catch(() => null);
+    const job = await api.job(id).catch(() => null);
     if (job) apply(job);
-    if (job && job.planRevision === job.rev && !job.planning) return;
+    if (hasPlan(job) || job?.planError) return;
   }
 }
 

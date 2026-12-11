@@ -122,12 +122,13 @@ export function AdderPane() {
   const filter = S.addFilter ?? '';
   const view = S.addView === 'fits' ? 'fits' : 'all';
 
+  const suggesting = !switching && args.suggestion;
   const picks = () => [...body.current?.querySelectorAll<HTMLButtonElement>('.kindpick:not(:disabled)') ?? []];
   const onKey = (e: KeyboardEvent) => {
     const el = e.target as HTMLElement;
     if (el === search.current) {
       // Enter adds the first row the search leaves; Esc closes the pane.
-      if (e.key === 'Enter') { e.preventDefault(); const first = commands.find((c: any) => c.best.available); if (first) pickKind(first.best.kind.id); }
+      if (e.key === 'Enter') { e.preventDefault(); if (suggesting) return; const first = commands.find((c: any) => c.best.available); if (first) pickKind(first.best.kind.id); }
       if (e.key === 'ArrowDown') { e.preventDefault(); picks()[0]?.focus(); }
       if (e.key === 'Escape') { e.preventDefault(); leaveAdding(); }
       return;
@@ -170,12 +171,11 @@ export function AdderPane() {
         {!switching && <button type="button" class={cx('btn small wide sugbtn', args.suggestion && 'on')} aria-expanded={Boolean(args.suggestion)}
           onClick={() => toggleSuggestion(setup.id)}>Suggest a set for this setup<Icon name="down" /></button>}
       </div>
-      {!switching && args.suggestion && <Suggestion suggestion={args.suggestion} />}
-      <div class="cmds">
+      {suggesting ? <Suggestion suggestion={suggesting} /> : <div class="cmds">
         {commands.map((entry: any) => <Command key={entry.command.id} entry={entry} current={args.current} />)}
         {!commands.length && <p class="note empty">{view === 'fits' ? 'Nothing left on this setup fits a toolpath.' : 'No match.'}</p>}
-      </div>
-      {hiddenLab > 0 && <p class="note hidden-lab"><Flask />{hiddenLab} experimental hidden</p>}
+      </div>}
+      {!suggesting && hiddenLab > 0 && <p class="note hidden-lab"><Flask />{hiddenLab} experimental hidden</p>}
     </div>
   </>;
 }

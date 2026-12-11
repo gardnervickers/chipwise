@@ -224,7 +224,7 @@ function Direction({op}: {op: any}) {
 function ToolPick({op, editable, id}: {op: any, editable: boolean, id: string}) {
   const t = (S.job!.toolLibrary ?? []).find((tool: any) => tool.id === op.toolId);
   return <button id={id} class="toolpick" disabled={!editable} title="Choose from the tool library" onClick={() => opAction(op, 'tool-drawer')}>
-    <span>{t ? `T${t.number} · ${t.description ?? t.name}` : 'No tool yet'}</span><em>{t ? 'Change' : 'Choose'}</em>
+    <span>{t ? `T${t.number} · ${t.description ?? t.name}` : op.enabled === false && op.toolSource === 'auto' ? 'Automatic' : 'No tool yet'}</span><em>{t ? 'Change' : 'Choose'}</em>
   </button>;
 }
 
@@ -238,7 +238,7 @@ function Status({op, kind}: {op: any, kind: any}) {
   const r = op.refusal;
   const items: any[] = [];
   if (!available) items.push(<div class="callout">{kind?.name ?? op.kind} can't be planned here: {why}</div>);
-  if (off) items.push(<div class="callout info">This toolpath is switched off.</div>);
+  if (off) items.push(<div class="callout info">{op.switchedOff || 'This toolpath is switched off.'}</div>);
   for (const n of calcNotes) items.push(<div class="callout">{n}</div>);
   if (r && !off) {
     items.push(<div class="callout">

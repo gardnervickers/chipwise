@@ -7,7 +7,7 @@ import { api } from '../api.ts';
 import { Timeline, loadSimulations } from '../../contracts/timeline.js';
 import { loadSimulationManifest, loadSimulationVolume } from '../../sim.js';
 import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefix } from '../../contracts/replan.js';
-import { collisions, stopBetween } from '../../contracts/status.js';
+import { collisions, hasPlan, stopBetween } from '../../contracts/status.js';
 import { publishedPlan } from '../../contracts/progress.js';
 import { S, clockSig, redraw, viewport } from './state.ts';
 import { syncSnaps, targetFaces } from './picking.ts';
@@ -73,7 +73,7 @@ export function planning(): Planning | null {
   if (!job || !S.doc) return null;
   // Progress for a newer revision than the snapshot means an edit is being planned.
   const p = S.progress?.rev >= job.rev ? S.progress : null;
-  if (!p && job.planRevision === job.rev && !job.planning) return null;
+  if (!p && hasPlan(job)) return null;
   // A plan that failed is not still being made: its error is shown instead.
   if (job.planError && !job.planning && !(p?.rev > job.rev)) return null;
   const order = [...S.doc.ops.keys()] as string[];
@@ -368,6 +368,9 @@ function restartAtChange(prints: Map<string, string>, playing: boolean | undefin
     if (playing && S.timeline.total) { S.playing = true; seek(S.t, S.t > S.timeline.limit, false); }
     return;
   }
+  // A row opened during planning keeps its place, including when an
+  // earlier toolpath changed as a consequence of the edit.
+  if (!playing && S.selected !== changed && S.doc?.ops.has(S.selected)) return;
   S.anchor = {op:changed, t:span.t0, f:0};
   if (playing) S.playing = true;
   seek(span.t0, false, false);
@@ -394,7 +397,7 @@ export function rebuildTimeline() {
   }
   renderErrors();
   redraw();
-  if (S.firstPlan && timeline.total > 0 && sims.size) {
+  if (S.firstPlan && !S.selected && !S.panel && !S.sel && timeline.total > 0 && sims.size) {
     // Open mid-job, so the first view shows stock, part and a toolpath at once.
     S.firstPlan = false;
     const span = timeline.spans[Math.min(timeline.spans.length - 1, Math.floor(timeline.spans.length * .35))];
@@ -404,10 +407,10 @@ export function rebuildTimeline() {
     return;
   }
   // A toolpath just added plays from its start once it has time on the clock.
-  const fresh = S.fresh && timeline.span(S.fresh);
+  const fresh = S.fresh && S.selected === S.fresh && timeline.span(S.fresh);
   if (fresh && !fresh.pending && (sims.size || S.gen)) {
     S.fresh = null;
-    seek(fresh.t0 + (fresh.t1 - fresh.t0) * .5);
+    seek(fresh.t0 + (fresh.t1 - fresh.t0) * .5, false, false);
     return;
   }
   // The playhead stays on the same toolpath, the same way through, however
@@ -432,10 +435,13 @@ export function seek(t: number, keep = false, follow = true) {
   const previous = S.current;
   if (at) {
     S.current = at.span.op;
-    // An open setup panel keeps its setup in view: a setup with no
-    // toolpaths yet has no time of its own for the playhead to go to.
-    const pinned = S.panel?.kind === 'setup' && S.panel.id !== at.setup && S.job?.setups.some((x) => x.id === S.panel!.id);
-    if (!pinned) viewport.setPlayhead(at.setup, at.local, at.span.op);
+    // A rebuild can place the clock before an unmade toolpath in another
+    // setup. Only user playback and scrubbing should follow it there.
+    const pinned = S.panel?.kind === 'setup' ? S.panel.id
+      : !follow && !S.playing ? S.adding ?? S.doc?.opSetup.get(S.selected) : null;
+    if (pinned && pinned !== at.setup && S.job?.setups.some((x) => x.id === pinned)) {
+      if (viewport.active !== pinned) viewport.activate(pinned, true);
+    } else viewport.setPlayhead(at.setup, at.local, at.span.op);
     if (viewport.active !== S.outlined) { S.outlined = viewport.active; syncSnaps(); }
     if (!keep) S.anchor = {op:at.span.op, t:S.t, f:Math.max(0, Math.min(1, (S.t - at.span.t0) / Math.max(1e-9, at.span.t1 - at.span.t0)))};
   }
@@ -451,12 +457,9 @@ export function seek(t: number, keep = false, follow = true) {
   const making = next && S.gen && !S.gen.paths.has(next.id) ? 'Making' : 'Simulating';
   clockSig.value = {t:S.t, playing:S.playing, label:next ? `${making} ${next.n} · ${next.name}…` : op ? `${op.n} · ${op.name}` : '',
     motion:at && !waiting ? viewport.motion : null};
-  if (S.current !== previous) {
-    const selectedIsOp = !S.selected || S.doc?.ops.has(S.selected);
-    const moves = follow && selectedIsOp && S.selected && S.selected !== S.current;
-    if (moves) { S.selected = S.current; syncToolPreview(); }
-    redraw();
-  }
+  const moves = follow && at && S.doc?.ops.has(S.selected) && S.selected !== S.current;
+  if (moves) { S.selected = S.current; syncToolPreview(); }
+  if (moves || S.current !== previous) redraw();
 }
 
 // Playback speed, a multiple of real machine time: at 1× every move takes as
@@ -549,12 +552,12 @@ export function renderErrors() {
 // Puts the playhead on a danger, opens its toolpath and lights its mark.
 export function showCollision(stop: any) {
   S.hotError = stop.key;
+  S.selected = stop.op;
   if (stop.setup && stop.setup !== viewport.active) viewport.activate(stop.setup, true);
   if (stop.t != null) {
     seek(stop.t, false, false);
     S.pausedAt = stop;
   }
-  S.selected = stop.op;
   renderErrors();
   redraw();
 }

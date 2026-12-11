@@ -45,8 +45,15 @@ export function picksOf(manifest, features, targets, geo) {
 // The pick a click on `feature` lands on, if it is already picked.
 export function pickAt(picks, feature) {
   const own = (feature.faces ?? []).map(String);
-  return picks.find((p) => p.entries.some(([, id]) => id === feature.id) ||
-    !feature.edges && own.length && own.every((f) => p.faces.has(f))) ?? null;
+  const pick = picks.find((p) => p.entries.some(([, id]) => id === feature.id) ||
+    !feature.edges && own.length && own.every((f) => p.faces.has(f)));
+  if (!pick) return null;
+  // A smooth region groups individual face targets on one chip. A click
+  // on its one-face rung removes just that face. The chip removes them all.
+  if (own.length === 1 && pick.faces.size > 1 && pick.entries.every(([list]) => list === 'faces')) {
+    return {...pick, entries:pick.entries.filter(([, id]) => id === own[0])};
+  }
+  return pick;
 }
 
 // The targets without these entries.

@@ -368,6 +368,9 @@ export function hover(detail: any) {
 }
 
 export function click(detail: any) {
+  // During a setup change a hit on the outgoing part belongs to neither
+  // the edit nor a new free selection.
+  if (S.doc?.ops.has(S.selected) && !openOp()) return;
   if (S.armed && S.panel?.kind === 'setup') { pickSetupAxis(aimAtCursor(detail)); return; }
   if (S.valuePick && S.valuePick.op === openOp()?.id) { pickValue(S.valuePick, detail); return; }
   if (S.orientPick) { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
