@@ -825,6 +825,30 @@ M2
     }
 
     #[test]
+    fn a_length_change_times_all_waiting_operations_before_the_next_stretch() {
+        let source = PROGRAM.replace(
+            "(OP 2: Pocket)",
+            "(OP 2: Pause)\nG4 P0.1\n(OP 3: Pocket)\nG43 H1",
+        ).replace("(OP 3: Drill)", "(OP 4: Drill)");
+        let whole = decode(&source, &MachineConfig::default(), &machine(), &[], Some(2.0));
+        let table = Table::default();
+        for threads in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let timed = pool.install(|| by_operation(&source, Some(&table)));
+            assert_eq!(whole.moves.len(), timed.moves.len());
+            for (a, b) in whole.moves.iter().zip(&timed.moves) {
+                assert_eq!(shape(a), shape(b));
+                assert!((a.t0 - b.t0).abs() <= 1e-9 && (a.t1 - b.t1).abs() <= 1e-9);
+            }
+            assert!((whole.total - timed.total).abs() <= 1e-9);
+        }
+        assert_eq!(*table.counts.lock().unwrap(), [4, 4]);
+        assert!(table.interpreted.lock().unwrap().values().any(|stretch|
+            first_length_change_tcp(&stretch.program, &MachineConfig::default()).is_some()
+        ));
+    }
+
+    #[test]
     fn operations_after_an_edit_that_leaves_the_controller_state_are_reused() {
         let table = Table::default();
         let run = |source: &str| {

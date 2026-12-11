@@ -2,7 +2,7 @@
 """Measure one setup's own edit-to-stock time, including a feed revert.
 
 Run scripts/playback_timing.py BIN bracket for the second setup, or add
---setup 1 --kind roughing for the incpipe roughing scenario. A disposable
+--setup 1 --kind roughing --restore-displayed for the incpipe roughing scenario. A disposable
 server and workspace keep the measurements separate from open jobs.
 """
 import argparse
@@ -65,7 +65,12 @@ def measure(args, root):
     selected = setup["id"]
     op = next(o for o in setup["ops"] if (args.kind is None or o["kind"] == args.kind)
               and o.get("enabled", True) and o.get("params", {}).get("feed", {}).get("value"))
-    initial = op["params"]["feed"]["value"]
+    setting = op["params"]["feed"]
+    initial = setting["value"]
+    # The snapshot rounds calculated rates for display. Reset restores
+    # the original calculation, including its unrounded native value.
+    restore = ({"params": {"feed": initial}} if args.restore_displayed or setting.get("source") == "override"
+               else {"reset": ["feed"]})
 
     def manifest(rev):
         value = document(f"{url}/sim?rev={rev}&setup={selected}")
@@ -80,30 +85,31 @@ def measure(args, root):
     first = manifest(job["rev"])
     last = first["volume"]
     request(root + last["url"])
-    for label, feed in [("edit", initial * args.factor), ("revert", initial)]:
+    for label, edit in [("edit", {"params": {"feed": initial * args.factor}}), ("revert", restore)]:
         with urllib.request.urlopen(url + "/events", timeout=180) as events:
             start = time.monotonic()
-            changed = document(url + "/ops/" + op["id"], "PATCH", {"params": {"feed": feed}},
+            changed = document(url + "/ops/" + op["id"], "PATCH", edit,
                                **{"If-Match": str(job["rev"]), "Prefer": "respond-async"})
             rev = changed["rev"]
             announce(events, rev, selected)
             announced = time.monotonic() - start
             current = manifest(rev)
-            if label == "revert":
-                assert geometry(first) == geometry(current)
-                assert first["total"] == current["total"]
             volume = current["volume"]
             transferred = 0
             if not volume.get("key") or last.get("key") != volume["key"]:
                 transferred = len(request(root + volume["url"]))
             ready = time.monotonic() - start
         print(json.dumps(dict(sample=args.sample, setup=selected, op=op["id"], event=label,
-                              feed=feed, announced_s=announced, playable_s=ready,
+                              patch=edit, announced_s=announced, playable_s=ready,
                               volume_bytes=transferred, playback_s=current["total"],
                               initial_playback_s=first["total"],
                               remaining_mm3=current["summary"]["remainingMm3"],
                               initial_remaining_mm3=first["summary"]["remainingMm3"],
                               geometry_changed=geometry(first) != geometry(current))), flush=True)
+        if label == "revert":
+            assert geometry(first) == geometry(current)
+            if not args.restore_displayed:
+                assert first["total"] == current["total"]
         job = verified(url)
         last = volume
 
@@ -114,6 +120,8 @@ def main():
     parser.add_argument("sample")
     parser.add_argument("--setup", type=int, default=2, help="one-based setup position")
     parser.add_argument("--kind")
+    parser.add_argument("--restore-displayed", action="store_true",
+                        help="re-enter the rounded display value, as in incpipe s6b")
     parser.add_argument("--factor", type=float, default=0.9)
     parser.add_argument("--port", type=int, default=18937)
     args = parser.parse_args()

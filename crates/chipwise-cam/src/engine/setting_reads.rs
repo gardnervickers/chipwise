@@ -156,6 +156,24 @@ enum Output {
     Spindle,
 }
 
+impl Output {
+    fn may_merge(self, other: Self) -> bool {
+        let (Self::Feed(a), Self::Feed(b)) = (self, other) else {
+            return false;
+        };
+        // A dedicated travel rate can only share a published Link. In
+        // particular, raising a cut to the machine's travel rate does
+        // not turn that cut into a Link. Keep the conservative grouping
+        // for cutting rates, including transitions onto a ramp.
+        match (a, b) {
+            ([MoveKind::Link], other) | (other, [MoveKind::Link]) => {
+                other.contains(&MoveKind::Link)
+            }
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Stamp {
     output: Output,
@@ -184,8 +202,7 @@ impl Stamped {
             let value = (stamp.resolve)(view)?;
             // A planner may merge adjacent moves with equal feeds.
             for (previous, &now) in self.stamps.iter().zip(&values) {
-                if let (Output::Feed(a), Output::Feed(b)) = (previous.output, stamp.output)
-                    && a.iter().any(|kind| b.contains(kind))
+                if previous.output.may_merge(stamp.output)
                     && (previous.initial == stamp.initial) != (now == value)
                 {
                     return None;

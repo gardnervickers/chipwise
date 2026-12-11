@@ -401,10 +401,10 @@ fn transfer(
                 .admissible
                 .machine()
                 .and_then(|m| m.model.machine().max_rapid_mm_min);
-            let owned = machine.map(|m| (m.model.clone(), m.setup.clone()));
+            let owned = machine.map(|m| log.machine(m));
             log.record(route.capacity() * size_of::<Leg>(), move |feeds| {
                 let machine = owned
-                    .as_ref()
+                    .as_deref()
                     .map(|(model, setup)| MachineAdmissible { model, setup });
                 let rapid = feeds.rapid.or(rapid).unwrap_or(feeds.link);
                 let route = route
@@ -450,6 +450,32 @@ fn transfer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfer_time_respects_the_controller_and_exact_link_override() {
+        let profile = chipwise_kinematics::profiles::named("xyz").unwrap();
+        let setup = chipwise_kinematics::Setup::default();
+        let machine = Some(MachineAdmissible {
+            model: &profile,
+            setup: &setup,
+        });
+        let feed = Feed::PerMinute(3000.0);
+        let run = [
+            ([0.0; 3], [0.0, 0.0, 5.0], feed),
+            ([0.0, 0.0, 5.0], [20.0, 0.0, 5.0], feed),
+            ([20.0, 0.0, 5.0], [20.0, 0.0, 0.0], feed),
+        ];
+        let exact = polyline_seconds(machine, true, &run, 6000.);
+        let blended = polyline_seconds(machine, false, &run, 6000.);
+        assert!(0.0 < blended && blended < exact, "{blended} {exact}");
+        let mut run = run;
+        run[1].2 = Feed::Rapid;
+        assert_eq!(
+            polyline_seconds(machine, false, &run, 6000.),
+            polyline_seconds(machine, true, &run, 6000.)
+        );
+        assert!((polyline_seconds(None, false, &run, 6000.) - 0.4).abs() < 1e-9);
+    }
 
     #[test]
     fn coalescing_cuts_preserves_a_link_back_to_an_intermediate_station() {

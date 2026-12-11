@@ -1,13 +1,14 @@
 //! How long the ways between two pieces take, for choosing among them.
 //!
 //! The estimates order the candidates; the checks still decide which of
-//! them are clear. They count each straight run from rest to rest at its
-//! feed, bounded by the machine's axes where the machine is known.
+//! them are clear. Use the same controller timing as within a piece,
+//! including the mode at corners and stops at rapid transitions.
 
 use chipwise_contact::ToolPose;
 use chipwise_geom::Vec3;
 use chipwise_kinematics::lower::timing::Rates;
-use chipwise_toolpath::Clearance;
+use chipwise_kinematics::{MachineModel, Setup};
+use chipwise_toolpath::{Clearance, MoveKind};
 
 use crate::{axis::MachineAdmissible, pipeline::MoveFeeds};
 use std::sync::{Arc, Mutex};
@@ -32,6 +33,7 @@ struct Log {
     // require the original feeds, just as for a non-replayable choice.
     remaining: usize,
     decisions: Vec<Decision>,
+    machine: Option<Arc<(MachineModel, Setup)>>,
 }
 
 impl std::fmt::Debug for TimingLog {
@@ -53,7 +55,19 @@ impl TimingLog {
             original,
             remaining: 256 * 1024,
             decisions: Vec::new(),
+            machine: None,
         })))
+    }
+
+    // A log belongs to one operation on one machine and setup. Share
+    // that model between all of its asynchronous comparison records.
+    pub(super) fn machine(&self, machine: MachineAdmissible<'_>) -> Arc<(MachineModel, Setup)> {
+        self.0
+            .lock()
+            .expect("timing log")
+            .machine
+            .get_or_insert_with(|| Arc::new((machine.model.clone(), machine.setup.clone())))
+            .clone()
     }
 
     /// True when every comparison has the same answer with these rates.
@@ -91,42 +105,27 @@ impl TimingLog {
     }
 }
 
-struct Run {
-    length: f64,
-    rates: Rates,
-}
-
-impl Run {
-    fn new(machine: Option<MachineAdmissible<'_>>, delta: Vec3) -> Self {
-        let mut rates = Rates::default();
-        if let Some(machine) = machine {
-            let [xx, xy, xz, _, yx, yy, yz, _, zx, zy, zz, _, ..] = machine.setup.work_from_part;
-            let work = Vec3::new(
-                delta.dot(Vec3::new(xx, xy, xz)),
-                delta.dot(Vec3::new(yx, yy, yz)),
-                delta.dot(Vec3::new(zx, zy, zz)),
-            );
-            for &joint in machine.model.linear() {
-                rates.constrain(joint, work[joint.name.index()].abs(), 0.0);
-            }
-        }
-        Self {
-            length: delta.length(),
-            rates,
-        }
-    }
-
-    fn seconds(&self, feed: f64) -> f64 {
-        if self.length == 0.0 {
-            return 0.0;
-        }
-        self.rates.profile(feed / (60.0 * self.length)).duration()
-    }
-}
-
 /// Seconds for a straight run of `delta` at `feed` mm/min.
 pub(super) fn seconds(machine: Option<MachineAdmissible<'_>>, delta: Vec3, feed: f64) -> f64 {
-    Run::new(machine, delta).seconds(feed)
+    let length = delta.length();
+    if length == 0.0 {
+        return 0.0;
+    }
+    let requested = feed / (60.0 * length);
+    let Some(machine) = machine else {
+        return requested.recip();
+    };
+    let [xx, xy, xz, _, yx, yy, yz, _, zx, zy, zz, _, ..] = machine.setup.work_from_part;
+    let work = Vec3::new(
+        delta.dot(Vec3::new(xx, xy, xz)),
+        delta.dot(Vec3::new(yx, yy, yz)),
+        delta.dot(Vec3::new(zx, zy, zz)),
+    );
+    let mut rates = Rates::default();
+    for &joint in machine.model.linear() {
+        rates.constrain(joint, work[joint.name.index()].abs(), 0.0);
+    }
+    rates.profile(requested).duration()
 }
 
 /// The machine's rapid traverse rate, or the link feed where none is known.
@@ -172,6 +171,14 @@ impl Estimate {
         from: ToolPose,
         to: ToolPose,
     ) -> Self {
+        if checks.options.between == Between::StayLow {
+            // Its order and before() ignore the times entirely.
+            return Self {
+                stay_down: 0.0,
+                minimum_lift: 0.0,
+                retract: 0.0,
+            };
+        }
         let machine = checks
             .env
             .admissible
@@ -183,7 +190,7 @@ impl Estimate {
             .admissible
             .machine()
             .and_then(|m| m.model.machine().max_rapid_mm_min);
-        let run = |delta| Run::new(machine, delta);
+        let exact = checks.options.exact_link_corners;
         let axis = from.axis.get();
         let delta = to.tip - from.tip;
         let rise = delta.dot(axis);
@@ -192,55 +199,65 @@ impl Estimate {
         let above_from = checks.stock_top(from).max(0.0);
         let above_to = checks.stock_top(to).max(0.0);
         let safe = checks.options.safe_distance.max(0.0);
-        let land = |height: f64| {
-            let fed = (above_to + safe).min(height);
-            (run(axis * (height - fed)), run(axis * fed))
-        };
-
-        let stay = run(delta);
-
         let lift = (rise.max(0.0) + above_to).max(above_from)
             + checks.travel_margin(checks.options.stock_margin)
             + checks.options.min_lift_stock_gap;
         let lift = lift.max(checks.options.min_lift_height);
         let rapid_air = checks.options.rapid_air_links;
-        let lift_up = run(axis * lift);
-        let traverse = run(across);
-        let (descent, plunge) = land(lift - rise);
-
         let via = raise(surface, checks.options.retract_distance);
         let height = |pose: ToolPose| {
             exit(via, pose).map_or(f64::INFINITY, |top| (top.tip - pose.tip).dot(axis))
         };
         let (up, down) = (height(from), height(to));
-        let full = (up.is_finite() && down.is_finite()).then(|| {
-            let fed = above_from.min(up);
-            (run(axis * fed), run(axis * (up - fed)), land(down))
-        });
-        let evaluate = move |feeds: MoveFeeds| {
+        let evaluate = move |machine: Option<MachineAdmissible<'_>>, feeds: MoveFeeds| {
+            use MoveKind::{Link, Plunge, Rapid, Retract};
             let rapid = feeds.rapid.or(rapid).unwrap_or(feeds.link);
-            let shift = if rapid_air { rapid } else { feeds.link };
+            let shift = if rapid_air { Rapid } else { Link };
+            let leg = |a: Vec3, b: Vec3, kind| (a.to_array(), b.to_array(), feeds.for_kind(kind));
+            let time = |legs: &[_]| super::in_piece::polyline_seconds(machine, exact, legs, rapid);
+            let origin = Vec3::ZERO;
+            let land = |height: f64| delta + axis * (above_to + safe).min(height);
+            let a = axis * lift;
+            let b = a + across;
+            let c = land(lift - rise);
+            let retract = if up.is_finite() && down.is_finite() {
+                let fed = axis * above_from.min(up);
+                let a = axis * up;
+                let b = a + across;
+                let c = land(down);
+                time(&[
+                    leg(origin, fed, Retract),
+                    leg(fed, a, Rapid),
+                    leg(a, b, Rapid),
+                    leg(b, c, Rapid),
+                    leg(c, delta, Plunge),
+                ])
+            } else {
+                f64::INFINITY
+            };
             Self {
-                stay_down: stay.seconds(feeds.link),
-                minimum_lift: lift_up.seconds(feeds.retract)
-                    + traverse.seconds(shift)
-                    + (descent.seconds(rapid) + plunge.seconds(feeds.plunge)),
-                retract: full
-                    .as_ref()
-                    .map_or(f64::INFINITY, |(lower, upper, (down, fed))| {
-                        lower.seconds(feeds.retract)
-                            + upper.seconds(rapid)
-                            + traverse.seconds(rapid)
-                            + (down.seconds(rapid) + fed.seconds(feeds.plunge))
-                    }),
+                stay_down: time(&[leg(origin, delta, Link)]),
+                minimum_lift: time(&[
+                    leg(origin, a, Retract),
+                    leg(a, b, shift),
+                    leg(b, c, Rapid),
+                    leg(c, delta, Plunge),
+                ]),
+                retract,
             }
         };
-        let result = evaluate(feeds);
+        let result = evaluate(machine, feeds);
         if let Some(log) = &checks.options.timing_log
             && checks.options.between == Between::Quickest
         {
             let order = result.order(Between::Quickest);
-            log.keep(move |now| evaluate(now).order(Between::Quickest) == order);
+            let owned = machine.map(|m| log.machine(m));
+            log.keep(move |now| {
+                let machine = owned
+                    .as_deref()
+                    .map(|(model, setup)| MachineAdmissible { model, setup });
+                evaluate(machine, now).order(Between::Quickest) == order
+            });
         }
         let Self {
             stay_down,

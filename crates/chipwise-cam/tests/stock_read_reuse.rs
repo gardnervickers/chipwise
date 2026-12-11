@@ -101,9 +101,9 @@ fn drilled_plate_spot_drill_edits_replan_only_what_cuts_its_hole() {
 /// Roughing edits on the flip coupon with Adaptive Wavefront. Its plan is
 /// not keyed by the coolant, which publishing reads, nor by its spindle
 /// speed and feeds, which it stamps by move kind. It chooses its links
-/// with the feeds' values, so a feed edit is reused only while every link
-/// choice comes out the same: a tenth slower does, a fifth of the feed does
-/// not. Every reuse is checked against a plan made fresh with the values,
+/// with the actual rates. An edit must preserve both those choices and
+/// the grouping of equal feeds. At a fifth of the feed the cut and ramp
+/// rates can coincide. Every reuse is checked against a fresh plan,
 /// and every result against a plan made with every store off.
 #[test]
 fn flip_roughing_edits_replan_only_when_a_link_choice_changes() {
@@ -132,6 +132,9 @@ fn flip_roughing_edits_replan_only_when_a_link_choice_changes() {
         ("coolant", json!("mist"), false),
         ("spindle_rpm", json!(rpm * 0.9), false),
         ("feed_mm_min", json!(feed * 0.9), false),
+        // Re-entering the displayed 5000 coincides with the travel
+        // rate, even though the original calculated feed is just below it.
+        ("feed_mm_min", json!(feed.round()), false),
         ("feed_mm_min", json!(feed), false),
         ("feed_mm_min", json!(feed * 0.2), true),
     ] {
