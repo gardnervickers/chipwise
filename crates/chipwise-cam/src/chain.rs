@@ -28,7 +28,7 @@ use chipwise_geom::{
 };
 use chipwise_kinematics::{
     Joints, LowerOptions, Lowered, LoweringError, MachineGeometry, MachineModel, PoseClearance,
-    Setup, TcpMotion,
+    Setup, TcpMotion, TcpMove,
     lower::{LowerControl, LowerPrefix, lower_from_prefix, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
@@ -887,10 +887,10 @@ pub fn certify_blending_in(
 ///
 /// With [PathMode::Blend](chipwise_post::PathMode::Blend), each operation's
 /// G64 P cap is certified on its cut runs, or zero. When the post sets no
-/// path mode, the machine profile's controller blend rounds every block:
-/// each operation's lines and rapids are checked with it, and an operation
-/// that cannot be shown clear is recorded in
-/// [tcp::Options::unchecked_blends].
+/// path mode, the machine profile's controller blend rounds every corner
+/// between an operation's lines and rapids: the chord across each corner
+/// is swept, and an operation with a corner that cannot be shown clear is
+/// recorded in [tcp::Options::unchecked_blends].
 pub fn certify_blending<'scene>(
     lowering: &LowerOutput,
     paths: &[Toolpath],
@@ -931,15 +931,12 @@ fn certify<'scene>(
         }
         return;
     }
-    let controller_mm = lowering.machine.machine().controller_blend_mm();
-    if controller && controller_mm.is_none() {
-        leave_blending_unchecked(
-            paths,
-            options,
-            "the controller blends without a path tolerance (bare G64)",
-        );
-        return;
-    }
+    // A bare G64 still rounds a corner no further than half of either block.
+    let controller_mm = lowering
+        .machine
+        .machine()
+        .controller_blend_mm()
+        .unwrap_or(f64::INFINITY);
     let mut target = ClearanceScene::with_backend(scene.backend());
     for part in scene
         .obstacles()
@@ -970,18 +967,43 @@ fn certify<'scene>(
         if (!controller && options.exact_operations.contains(&path.op.0)) || moves.is_empty() {
             continue;
         }
-        let blend_mm = match controller_mm.filter(|_| controller) {
-            Some(controller_mm) => controller_mm,
-            None => {
-                let extra_stage_use: f64 = ToleranceStage::ALL
-                    .into_iter()
-                    .filter(|&stage| stage != ToleranceStage::Post)
-                    .map(|stage| (path.tolerance.used(stage) - budget.share(stage)).max(0.0))
-                    .sum();
-                tcp::blend_tolerance_mm(budget, cap.min(rounding_mm - extra_stage_use))
-            }
+        let blend_mm = if controller {
+            controller_mm
+        } else {
+            let extra_stage_use: f64 = ToleranceStage::ALL
+                .into_iter()
+                .filter(|&stage| stage != ToleranceStage::Post)
+                .map(|stage| (path.tolerance.used(stage) - budget.share(stage)).max(0.0))
+                .sum();
+            tcp::blend_tolerance_mm(budget, cap.min(rounding_mm - extra_stage_use))
         };
-        let margin = blend_mm + rounding_mm;
+        // A G64 P cap is swept along whole cut moves with the rounding as
+        // margin. The controller's rounding is swept where it happens: the
+        // chord across each corner, its deepest cut-in. The chord starts and
+        // ends on the programmed path, which may touch a finished face, so it
+        // needs no margin; the replay checks the posted coordinates.
+        let (swept, corners): (Vec<[Joints; 2]>, Vec<usize>) = if controller {
+            moves
+                .windows(2)
+                .enumerate()
+                .filter_map(|(index, pair)| {
+                    Some((corner_chord(pair[0], pair[1], blend_mm)?, index))
+                })
+                .unzip()
+        } else {
+            (
+                moves
+                    .iter()
+                    .map(|motion| [motion.from, motion.to])
+                    .collect(),
+                Vec::new(),
+            )
+        };
+        let margin = if controller {
+            0.0
+        } else {
+            blend_mm + rounding_mm
+        };
         let mesh_share = budget
             .share(ToleranceStage::Tessellation)
             .max(path.tolerance.used(ToleranceStage::Tessellation));
@@ -1011,61 +1033,80 @@ fn certify<'scene>(
             {
                 hash.update(value.to_bits().to_le_bytes());
             }
-            hash.update((moves.len() as u64).to_le_bytes());
-            for motion in &moves {
-                for value in motion.from[..3].iter().chain(&motion.to[..3]) {
+            hash.update((swept.len() as u64).to_le_bytes());
+            for [from, to] in &swept {
+                for value in from[..3].iter().chain(&to[..3]) {
                     hash.update(value.to_bits().to_le_bytes());
                 }
             }
             Some(digest(hash))
         });
-        // The first move whose rounded corners could reach the part or stock.
+        let sweep = |segments: &[[Joints; 2]]| -> Option<Vec<bool>> {
+            let curves = segments
+                .iter()
+                .map(|[from, to]| LinearMove::new(pose(*from), pose(*to), assembly))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            let clearance = swept_clearance_batch(
+                &scene,
+                assembly,
+                &curves,
+                SweepOptions {
+                    tolerance: contact_tolerance,
+                    required_margin: margin,
+                    ..SweepOptions::default()
+                },
+            );
+            let gouge = swept_gouge_batch(
+                &target,
+                assembly,
+                &curves,
+                SweepOptions {
+                    tolerance: mesh_tolerance,
+                    required_margin: margin,
+                    ..SweepOptions::default()
+                },
+            );
+            Some(
+                clearance
+                    .into_iter()
+                    .zip(gouge)
+                    .map(|(clearance, gouge)| {
+                        clearance.is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
+                            && gouge.is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
+                    })
+                    .collect(),
+            )
+        };
+        // A corner's chord is blocked only where both of its programmed legs
+        // sweep clear: otherwise the doubt is the path's own, which the
+        // replay checks, and not the rounding's.
+        let rounding_blocks = |index: usize| {
+            let Some(&first) = corners.get(index) else {
+                return true;
+            };
+            let legs = [moves[first], moves[first + 1]].map(|motion| [motion.from, motion.to]);
+            sweep(&legs).is_some_and(|clear| clear.iter().all(|&clear| clear))
+        };
+        // The first swept segment that could reach the part or stock.
         let first_blocked = || {
-            moves
+            swept
                 .chunks(256)
                 .enumerate()
                 .find_map(|(chunk_index, chunk)| {
-                    let Ok(curves) = chunk
-                        .iter()
-                        .map(|motion| LinearMove::new(pose(motion.from), pose(motion.to), assembly))
-                        .collect::<Result<Vec<_>, _>>()
-                    else {
+                    let Some(clear) = sweep(chunk) else {
                         return Some(chunk_index * 256);
                     };
-                    let clearance = swept_clearance_batch(
-                        &scene,
-                        assembly,
-                        &curves,
-                        SweepOptions {
-                            tolerance: contact_tolerance,
-                            required_margin: margin,
-                            ..SweepOptions::default()
-                        },
-                    );
-                    let gouge = swept_gouge_batch(
-                        &target,
-                        assembly,
-                        &curves,
-                        SweepOptions {
-                            tolerance: mesh_tolerance,
-                            required_margin: margin,
-                            ..SweepOptions::default()
-                        },
-                    );
-                    clearance
-                        .into_iter()
-                        .zip(gouge)
-                        .position(|(clearance, gouge)| {
-                            !clearance
-                                .is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
-                                || !gouge
-                                    .is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
-                        })
-                        .map(|index| chunk_index * 256 + index)
+                    clear
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &clear)| (chunk_index * 256 + index, clear))
+                        .find(|&(index, clear)| !clear && (!controller || rounding_blocks(index)))
+                        .map(|(index, _)| index)
                 })
         };
-        let swept = blend_mm > 0.0 && mesh_tolerance > margin;
-        let blocked = if swept {
+        let checked = blend_mm > 0.0 && mesh_tolerance > margin;
+        let blocked = if checked {
             match memo.zip(key) {
                 Some(((memo, _), key)) => memo.answer(key, first_blocked),
                 None => first_blocked(),
@@ -1075,13 +1116,23 @@ fn certify<'scene>(
         };
         if controller {
             if let Some(index) = blocked {
-                let [x, y, z, ..] = moves[index].from;
+                // The corner, midway along its chord.
+                let at = swept
+                    .get(index)
+                    .filter(|_| checked)
+                    .map(|[from, to]| std::array::from_fn(|axis| from[axis].midpoint(to[axis])));
+                let reason = if blend_mm.is_finite() {
+                    format!(
+                        "rounding a corner by up to {blend_mm} mm could reach the part or stock"
+                    )
+                } else {
+                    "rounding a corner without a path tolerance could reach the part or stock"
+                        .to_owned()
+                };
                 options.unchecked_blends.push(tcp::UncheckedBlend {
                     operation: path.op.0.clone(),
-                    at: swept.then_some([x, y, z]),
-                    reason: format!(
-                        "corners rounded by {blend_mm} mm could reach the part or stock"
-                    ),
+                    at,
+                    reason,
                 });
             }
         } else {
@@ -1091,6 +1142,42 @@ fn certify<'scene>(
             );
         }
     }
+}
+
+/// The chord a controller cuts across the corner where `before` meets
+/// `after`, rounding it by at most `deviation_mm` and by no more than half of
+/// either block, like the cycle-time model. `None` where the blocks do not
+/// meet, run straight on or reverse, since those corners are not rounded.
+fn corner_chord(before: &TcpMove, after: &TcpMove, deviation_mm: f64) -> Option<[Joints; 2]> {
+    if before.to != after.from {
+        return None;
+    }
+    let point = |joints: Joints| Vec3::new(joints[0], joints[1], joints[2]);
+    let corner = point(before.to);
+    let incoming = corner - point(before.from);
+    let outgoing = point(after.to) - corner;
+    let (before_mm, after_mm) = (incoming.length(), outgoing.length());
+    let cosine = incoming
+        .normalize_or_zero()
+        .dot(outgoing.normalize_or_zero());
+    if !(-1.0 + 1e-9..1.0 - 1e-9).contains(&cosine) {
+        return None;
+    }
+    let sin_half = ((1.0 - cosine) / 2.0).sqrt();
+    let cos_half = ((1.0 + cosine) / 2.0).sqrt();
+    // A tangent fillet of radius r misses the corner by r (sec(turn / 2) - 1)
+    // and leaves each block r tan(turn / 2) from it.
+    let radius = deviation_mm * cos_half * (1.0 + cos_half) / sin_half.powi(2);
+    let setback = (radius * sin_half / cos_half).min(0.5 * before_mm.min(after_mm));
+    let at = |position: Vec3| {
+        let mut joints = before.to;
+        joints[..3].copy_from_slice(&position.to_array());
+        joints
+    };
+    Some([
+        at(corner - incoming / before_mm * setback),
+        at(corner + outgoing / after_mm * setback),
+    ])
 }
 
 struct AssemblyClearance<'a> {

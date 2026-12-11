@@ -451,9 +451,11 @@ LinuxCNC export accepts `options.path_mode` with `off`, `blend` and
 `exact`. The default `off`, like Fusion's LinuxCNC post, writes no G64 or
 G61: the controller's startup mode applies, given by the machine
 profile's `controller_blend` (mm, or `unbounded` for a bare G64, which is
-also what an absent value means). Its rounded corners are swept against
-the part and stock with that tolerance, and an operation that cannot be
-shown clear gets a `post.blend_unchecked` warning in the replay. `blend`
+also what an absent value means). Each corner's rounding, at most that
+far and never past half of either block, is swept against the part and
+stock as the chord across the corner; an operation with a corner that
+cannot be shown clear gets a located `post.blend_unchecked` warning in
+the replay. `blend`
 spends part of the operation's tolerance budget on eligible cuts with
 G64 P, subject to `options.blend_tolerance_mm` as a cap, and G61
 elsewhere. `exact` selects G61. Native splines need `exact` or `blend`.
