@@ -11,6 +11,7 @@ use chipwise_dexel::{
     },
     tool::Tool,
 };
+use chipwise_geom::array::{add, dot, sub};
 use chipwise_kinematics::Kinematics;
 
 use crate::{
@@ -80,12 +81,30 @@ impl MachineMoves for Joints<'_> {
                 let ends = [movement.pose(machine, 0.0), movement.pose(machine, 1.0)];
                 sweeps.span(tool, span(0.0, 1.0, ends[0], ends[1]))?;
             } else {
-                let samples = movement
-                    .samples_with_extent_until(machine, spacing, reach, canceled)
-                    .map_err(|error| error.to_string())?;
-                for pair in samples.windows(2) {
-                    sweeps.check_canceled(canceled)?;
-                    sweeps.span(tool, span(pair[0].f, pair[1].f, pair[0].pose, pair[1].pose))?;
+                // Each layer is cut into as many pieces as its own far end
+                // needs: on a turn a long holder needs many, the cutter few.
+                let reaches = sweeps.layer_reaches(tool).unwrap_or_default();
+                let mut pieces = Vec::new();
+                for (layer, &extent) in reaches.iter().enumerate() {
+                    let samples = movement
+                        .samples_with_extent_until(machine, spacing, extent.min(reach), canceled)
+                        .map_err(|error| error.to_string())?;
+                    pieces.extend(samples.windows(2).map(|pair| (layer, pair[0], pair[1])));
+                }
+                // Layers above meet stock first on a move up the tool, so
+                // at one time they are swept first; on a move down, the tip is.
+                let (start, end) = (movement.pose(machine, 0.0), movement.pose(machine, 1.0));
+                let upward = dot(sub(end.tip, start.tip), add(start.axis, end.axis)) > 0.0;
+                pieces.sort_by(|a, b| {
+                    a.1.f
+                        .total_cmp(&b.1.f)
+                        .then(if upward { b.0.cmp(&a.0) } else { a.0.cmp(&b.0) })
+                });
+                for (i, (layer, from, to)) in pieces.into_iter().enumerate() {
+                    if i % 64 == 0 {
+                        sweeps.check_canceled(canceled)?;
+                    }
+                    sweeps.layer_span(tool, layer, span(from.f, to.f, from.pose, to.pose))?;
                 }
             }
         }

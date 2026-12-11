@@ -413,6 +413,16 @@ impl Tool {
             })
     }
 
+    /// How far each layer the kernel sweeps reaches from the tip, from the
+    /// tip up.
+    pub fn layer_reaches(&self) -> Result<Vec<f64>, String> {
+        Ok(self
+            .layers()?
+            .iter()
+            .map(|layer| layer.high + layer.max_radius)
+            .collect())
+    }
+
     pub(crate) fn layers(&self) -> Result<Vec<Layer>, String> {
         if self.kind == ToolKind::Barrel {
             return self
