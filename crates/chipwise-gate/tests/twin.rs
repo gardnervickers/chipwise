@@ -421,7 +421,7 @@ fn path(strategy: Strategy, rotation: DQuat) -> TwinPath {
             .take_while(|motion| motion.kind != MoveKind::Cut)
             .any(|motion| matches!(
                 motion.kind,
-                MoveKind::Lead | MoveKind::Plunge | MoveKind::Ramp
+                MoveKind::Lead | MoveKind::Plunge | MoveKind::Ramp | MoveKind::Link
             )),
         "{strategy:?} {frame} never emitted a fed entry before cutting"
     );

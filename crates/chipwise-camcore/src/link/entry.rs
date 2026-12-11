@@ -3,7 +3,7 @@ use std::f64::consts::TAU;
 use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
-use chipwise_toolpath::{MAX_WEAR_RADIUS_MM, MoveKind, PoseSample};
+use chipwise_toolpath::{Feed, MAX_WEAR_RADIUS_MM, MoveKind, PoseSample};
 
 use crate::pipeline::{PlanError, ResolvedPass, resolved_curve};
 
@@ -23,6 +23,17 @@ const CORE_HALVINGS: usize = 6;
 /// Halvings in the search for the lowest height over a start that is over
 /// the operation's own cut.
 const OWN_COLUMN_HALVINGS: usize = 12;
+/// Steps, in mm back from the end of a descent, at which its air may end.
+const AIR_STEP_MM: f64 = 0.1;
+/// Least time in seconds feeding a whole descent as a link must save
+/// before its air is looked for.
+const AIR_MIN_SAVING_S: f64 = 0.05;
+/// Sweep in radians within which a helix entry turns whole.
+const HELIX_SWEEP_EPS: f64 = 1.0e-3;
+/// Discs a cutter is read as, from its tip to where it is full width.
+const DISC_RINGS: usize = 4;
+/// Steps up a cutter's profile in the search for where it is full width.
+const RING_STEPS: usize = 64;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lead {
@@ -410,6 +421,266 @@ pub(super) fn axial_approach(
     }
 }
 
+/// The descent onto a cut, with the part of it that the stock proves to be
+/// air fed as a link. Only the stock below needs the plunge or ramp feed.
+/// The moves were checked as they stand; a part given the link feed is
+/// also proved clear of the stock by the margin a link keeps.
+pub(super) fn through_air(
+    checks: &Checks<'_, '_, '_>,
+    moves: impl IntoIterator<Item = Motion>,
+) -> Result<Vec<Motion>, PlanError> {
+    let mut moves = moves.into_iter();
+    let mut out = Vec::new();
+    // Without a stock model nothing is known to be air.
+    if checks.entry_screen.is_some() || checks.virtual_stock {
+        out.extend(moves);
+        return Ok(out);
+    }
+    for motion in moves.by_ref() {
+        match motion.kind {
+            MoveKind::Rapid | MoveKind::Link => out.push(motion),
+            MoveKind::Plunge | MoveKind::Ramp => {
+                let air = air_length(checks, motion)?;
+                let length = motion.curve.length();
+                if air >= length - CURVE_EPS {
+                    out.push(Motion {
+                        kind: MoveKind::Link,
+                        ..motion
+                    });
+                    continue;
+                }
+                match split(motion.curve, air) {
+                    Some((above, below)) => out.extend([
+                        Motion {
+                            curve: above,
+                            kind: MoveKind::Link,
+                            ..motion
+                        },
+                        Motion {
+                            curve: below,
+                            ..motion
+                        },
+                    ]),
+                    None => out.push(motion),
+                }
+                break;
+            }
+            _ => {
+                out.push(motion);
+                break;
+            }
+        }
+    }
+    out.extend(moves);
+    Ok(out)
+}
+
+/// Length of the start of a fed move proved clear of the stock by the
+/// stock margin. The live height field proposes it; a stock sweep proves it.
+fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanError> {
+    let length = motion.curve.length();
+    let margin = checks.options.stock_margin;
+    // Not worth the proofs where the whole move fed as a link would save
+    // next to nothing.
+    let minutes = |kind| match checks.job.feeds.for_kind(kind) {
+        Feed::PerMinute(feed) if feed > 0.0 => length / feed,
+        _ => 0.0,
+    };
+    if 60.0 * (minutes(motion.kind) - minutes(MoveKind::Link)) < AIR_MIN_SAVING_S {
+        return Ok(0.0);
+    }
+    let profile = checks.env.assembly.cutter().profile();
+    let radius = profile.max_radius();
+    let mut proposed = length;
+    if checks.live.is_some() {
+        // A rounded end stands clear of stock beside it that is higher
+        // than its tip, so the cutter is read as stacked discs up to where
+        // it reaches its full radius.
+        let (low, high) = profile.z_range();
+        let full = (0..=RING_STEPS)
+            .map(|step| low + (high - low) * step as f64 / RING_STEPS as f64)
+            .find(|&z| {
+                profile
+                    .radius_at(z)
+                    .is_some_and(|r| r >= radius - CURVE_EPS)
+            })
+            .unwrap_or(low);
+        let rings: Vec<_> = (0..=DISC_RINGS)
+            .map(|ring| low + (full - low) * ring as f64 / DISC_RINGS as f64)
+            .filter_map(|z| Some((z - low, profile.radius_at(z)?)))
+            .collect();
+        let step = (0.25 * radius).clamp(0.05, 0.5);
+        let samples = (length / step).ceil().max(1.0) as usize;
+        let clear = |s: f64| {
+            let pose = ToolPose {
+                tip: motion.curve.point_at(s),
+                axis: motion.axis,
+            };
+            rings.iter().all(|&(height, ring)| {
+                checks
+                    .live_top(pose, ring)
+                    .is_some_and(|top| top < height - margin)
+            })
+        };
+        proposed = 0.0;
+        for i in 0..=samples {
+            let s = length * i as f64 / samples as f64;
+            if !clear(s) {
+                break;
+            }
+            proposed = s;
+        }
+    }
+    // The air ends a whole number of steps before the end of the move. The
+    // stock proves each trial, and from wherever the height field's guess
+    // starts the search ends on the fewest proved steps, so the answer
+    // does not depend on how the field's grid lies under the move.
+    let last = ((length - margin) / AIR_STEP_MM).floor();
+    if last < 0.0 {
+        return Ok(0.0);
+    }
+    let last = last as i64;
+    let air = |step: i64| length - step as f64 * AIR_STEP_MM;
+    let proved = |step: i64| -> Result<bool, PlanError> {
+        let above = if step == 0 {
+            Some(motion.curve)
+        } else {
+            split(motion.curve, air(step)).map(|(above, _)| above)
+        };
+        match above {
+            Some(curve) => checks.stock_clear(
+                Motion {
+                    curve,
+                    kind: MoveKind::Link,
+                    ..motion
+                },
+                false,
+                margin,
+            ),
+            None => Ok(false),
+        }
+    };
+    // Fewer steps prove only if more do. `clear` is proved and `blocked`
+    // is not, with -1 standing for no step at all.
+    let first = (((length - proposed) / AIR_STEP_MM).ceil() as i64).clamp(0, last);
+    let (mut clear, mut blocked);
+    let mut reach = 1;
+    if proved(first)? {
+        clear = first;
+        loop {
+            let trial = clear - reach;
+            if trial < 0 {
+                blocked = -1;
+                break;
+            }
+            if !proved(trial)? {
+                blocked = trial;
+                break;
+            }
+            clear = trial;
+            reach *= 2;
+        }
+    } else {
+        blocked = first;
+        loop {
+            let trial = (blocked + reach).min(last);
+            if trial == blocked {
+                return Ok(0.0);
+            }
+            if proved(trial)? {
+                clear = trial;
+                break;
+            }
+            blocked = trial;
+            reach *= 2;
+        }
+    }
+    while clear - blocked > 1 {
+        let middle = blocked + (clear - blocked) / 2;
+        if proved(middle)? {
+            clear = middle;
+        } else {
+            blocked = middle;
+        }
+    }
+    Ok(air(clear))
+}
+
+/// A curve cut in two at arc length `s`, or `None` where either part would
+/// not be a valid curve.
+fn split(curve: Curve3, s: f64) -> Option<(Curve3, Curve3)> {
+    let length = curve.length();
+    if !(CURVE_EPS..length - CURVE_EPS).contains(&s) {
+        return None;
+    }
+    let middle = match curve {
+        // Coordinates the line does not change stay exactly as they are.
+        Curve3::Line { from, to } => from + (to - from) * (s / length),
+        _ => curve.point_at(s),
+    };
+    let (above, below) = match curve {
+        Curve3::Line { from, to } => (
+            Curve3::Line { from, to: middle },
+            Curve3::Line { from: middle, to },
+        ),
+        Curve3::Arc {
+            from,
+            to,
+            center,
+            normal,
+        } => (
+            Curve3::Arc {
+                from,
+                to: middle,
+                center,
+                normal,
+            },
+            Curve3::Arc {
+                from: middle,
+                to,
+                center,
+                normal,
+            },
+        ),
+        Curve3::Helix {
+            from,
+            to,
+            center,
+            normal,
+            ..
+        } => {
+            let sweep = curve.sweep()?;
+            // A constant pitch shares the sweep as it shares the length.
+            let turns = |part: f64| ((part / TAU).ceil() - 1.0).max(0.0) as u32;
+            let first = sweep * s / length;
+            let axis = normal.get();
+            (
+                Curve3::Helix {
+                    from,
+                    to: middle,
+                    center,
+                    normal,
+                    turns: turns(first),
+                },
+                Curve3::Helix {
+                    from: middle,
+                    to,
+                    center: center + axis * (middle - center).dot(axis),
+                    normal,
+                    turns: turns(sweep - first),
+                },
+            )
+        }
+    };
+    // A part whose ends a tolerance apart would read as a whole turn more
+    // or less is not split.
+    let whole = |part: &Curve3, expected: f64| {
+        part.validate(CURVE_EPS).is_ok()
+            && (part.length() - expected).abs() <= 1e-6 * length.max(1.0)
+    };
+    (whole(&above, s) && whole(&below, length - s)).then_some((above, below))
+}
+
 /// A straight fed drop onto the start of a pass that stands beside stock:
 /// a wall that still carries its allowance, or the next row's uncut band.
 /// No station there is open air below the top of that stock, so the tool
@@ -643,19 +914,47 @@ pub(super) fn candidates(
                         ..target
                     };
                     let disc = |_| checks.live_top(center, radius + cutter_radius);
+                    let normal = Unit3::new(frame.tangent.get().cross(side)).unwrap_or(target.axis);
                     for rise in ramp_rises(&disc)? {
-                        let turns = (rise / (TAU * radius * slope(*ramp_angle))).ceil().max(1.0);
-                        if turns > f64::from(MAX_ENTRY_TURNS) {
+                        // The helix turns only as far as its rise needs at
+                        // the ramp angle, and starts that far back round
+                        // its circle. Near a whole number of turns it
+                        // turns whole, from over the start of the cut.
+                        let sweep = rise / (radius * slope(*ramp_angle));
+                        let whole = (sweep / TAU).ceil().max(1.0);
+                        if whole > f64::from(MAX_ENTRY_TURNS) {
                             continue;
                         }
-                        let from = raised(target, rise).tip;
-                        if let Some(curve) = exact_helix(
-                            from,
-                            target.tip,
-                            from + side * radius,
-                            Unit3::new(frame.tangent.get().cross(side)).unwrap_or(target.axis),
-                            turns as u32,
-                        ) {
+                        let middle = raised(center, rise).tip;
+                        let part = whole * TAU - sweep;
+                        let curve = if part > HELIX_SWEEP_EPS && TAU - part > HELIX_SWEEP_EPS {
+                            // Back round the circle over the start of the cut.
+                            let above = raised(target, rise).tip;
+                            let circle = Curve3::Arc {
+                                from: above,
+                                to: above,
+                                center: middle,
+                                normal: -normal,
+                            };
+                            let from = circle.point_at((TAU - part) * radius);
+                            let curve = Curve3::Helix {
+                                from,
+                                to: target.tip,
+                                center: middle,
+                                normal,
+                                turns: whole as u32 - 1,
+                            };
+                            curve.validate(CURVE_EPS).ok().map(|()| curve)
+                        } else {
+                            exact_helix(
+                                raised(target, rise).tip,
+                                target.tip,
+                                middle,
+                                normal,
+                                whole as u32,
+                            )
+                        };
+                        if let Some(curve) = curve {
                             helices.push((
                                 rise,
                                 Motion {
@@ -1174,8 +1473,6 @@ pub(super) fn lines(points: &[Point3], axis: Unit3, kind: MoveKind) -> Vec<Motio
 
 #[cfg(test)]
 mod tests {
-    use chipwise_toolpath::Feed;
-
     use crate::pattern::PassInfo;
 
     use super::*;
@@ -1228,6 +1525,38 @@ mod tests {
         assert!(!rides_over(&tabbed, 0.2));
         // Without the tab nothing stands in the way.
         assert!(!rides_over(&loop_of(0.0), 4.0));
+    }
+
+    #[test]
+    fn a_descent_splits_into_parts_that_join_and_add_up() {
+        let axis = Unit3::Z;
+        let center = Point3::new(1.0, 0.0, 2.5);
+        let from = Point3::new(2.0, 0.0, 2.5);
+        let line = Curve3::Line {
+            from,
+            to: Point3::new(1.0, 2.0, 0.0),
+        };
+        // Two and a half turns down to the far side of the circle.
+        let helix = Curve3::Helix {
+            from,
+            to: Point3::ZERO,
+            center,
+            normal: axis,
+            turns: 2,
+        };
+        for curve in [line, helix] {
+            let length = curve.length();
+            for share in [0.1, 0.45, 0.5, 0.93] {
+                let (above, below) = split(curve, share * length).unwrap();
+                assert_eq!(above.start(), curve.start());
+                assert_eq!(above.end(), below.start());
+                assert_eq!(below.end(), curve.end());
+                assert!((above.length() - share * length).abs() < 1e-9);
+                assert!((above.length() + below.length() - length).abs() < 1e-9);
+            }
+            assert!(split(curve, 0.0).is_none());
+            assert!(split(curve, length).is_none());
+        }
     }
 
     #[test]

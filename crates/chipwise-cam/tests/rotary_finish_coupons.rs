@@ -466,10 +466,12 @@ fn coupon_rotary_finish_sector_rows_turn_back_just_clear_of_the_bar() {
     let radius = |p: chipwise_geom::Point3| p.y.hypot(p.z);
     let count = |kind| moves.iter().filter(|m| m.0 == kind).count();
     // In once and out once; every other move stays within 1.5 mm of the bar.
+    // The way in may drop through air as a link.
     assert_eq!(count(MoveKind::Rapid), 2, "{moves:?}");
     assert!(count(MoveKind::Plunge) <= 1, "{moves:?}");
     let farthest = moves
         .iter()
+        .skip_while(|m| matches!(m.0, MoveKind::Rapid | MoveKind::Link))
         .filter(|m| m.0 != MoveKind::Rapid && m.0 != MoveKind::Plunge)
         .map(|m| radius(m.1).max(radius(m.2)))
         .fold(0.0, f64::max);
