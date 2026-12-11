@@ -884,6 +884,22 @@ impl StockSweep<'_> {
     ) -> Result<(Vec<Tool>, Simulation), ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
         let settings = self.settings(stock_shape)?;
+        if self.transfer.is_none()
+            && let chipwise_cam::Stock::Mesh { mesh, .. } = &self.planned.job.stock
+        {
+            let body = mesh.part_mesh(|point| self.frame.work(point))?;
+            let stock = chipwise_sim::verdict::simulate_from_with_removal_until(
+                self.machine,
+                &motion.moves,
+                chipwise_dexel::stock::StockSource::Mesh(&body),
+                &tools,
+                Some(self.simulation_mesh),
+                settings,
+                removal,
+                self.canceled,
+            )?;
+            return Ok((tools, stock));
+        }
         let stock = simulate_with_tiles(
             self.machine,
             &motion.moves,
@@ -908,6 +924,22 @@ impl StockSweep<'_> {
     ) -> Result<(Vec<Tool>, Unjudged), ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
         let settings = self.settings(stock_shape)?;
+        if self.transfer.is_none()
+            && let chipwise_cam::Stock::Mesh { mesh, .. } = &self.planned.job.stock
+        {
+            let body = mesh.part_mesh(|point| self.frame.work(point))?;
+            let stock = chipwise_sim::verdict::sweep_from_with_removal_until(
+                self.machine,
+                &motion.moves,
+                chipwise_dexel::stock::StockSource::Mesh(&body),
+                &tools,
+                Some(self.simulation_mesh),
+                settings,
+                removal,
+                self.canceled,
+            )?;
+            return Ok((tools, stock));
+        }
         let stock = sweep_with_tiles(
             self.machine,
             &motion.moves,

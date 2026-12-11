@@ -43,6 +43,8 @@ pub use snapshot::{Built, StockBuilder, StockSnapshot};
 pub use views::{Bitmap, DropField, Grid2, HeightField};
 
 pub use chipwise_cutter::{Assembly, Profile};
+/// Closed triangle surface used to seed a non-analytic stock blank.
+pub use chipwise_dexel::part::PartMesh as BlankMesh;
 pub use chipwise_dexel::stock::Settings as DexelSettings;
 /// A stock contact reported by a commit, and the part of the tool it names.
 pub use chipwise_dexel::{stock::Collision, tool::Component};

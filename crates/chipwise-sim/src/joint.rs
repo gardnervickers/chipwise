@@ -369,6 +369,29 @@ fn sweep_joints(
     )
 }
 
+/// Sweep a closed mesh for playback without judging its cells.
+#[allow(clippy::too_many_arguments)]
+pub fn sweep_from_with_removal_until(
+    machine: &dyn Kinematics,
+    moves: &[JointMove],
+    stock: StockSource<'_>,
+    tools: &[Tool],
+    part: Option<&PartMesh>,
+    settings: Settings,
+    removal: Option<RemovalAuthorization>,
+    canceled: &AtomicBool,
+) -> Result<Unjudged, String> {
+    crate::verdict::sweep_machine(
+        &Joints { machine, moves },
+        stock,
+        tools,
+        part,
+        settings,
+        removal,
+        canceled,
+    )
+}
+
 /// Sweep joint moves from an analytic blank, closed mesh, or snapshot.
 pub fn simulate_from(
     machine: &dyn Kinematics,

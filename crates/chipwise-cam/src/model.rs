@@ -61,7 +61,13 @@ pub enum Stock {
         #[serde(default)]
         place: [Place; 3],
     },
-    /// A box at these model coordinates, such as another body's bounds.
+    /// A selected STEP solid in the part frame.
+    Mesh {
+        mesh: crate::bodies::BodyMesh,
+        /// Authored setting to restore when the stock pick is cleared.
+        authored: Box<Stock>,
+    },
+    /// A box at these model coordinates.
     Bounds { min: [f64; 3], max: [f64; 3] },
     /// Round bar stock coaxial with a model axis through the centre of the
     /// part's bounds.
@@ -188,6 +194,7 @@ impl Stock {
                 }
             }
             Self::Bounds { min, max } => Bounds { min, max },
+            Self::Mesh { ref mesh, .. } => mesh.bounds()?,
             Self::Round { .. } => {
                 let bar = self.bar(part)?.expect("a round stock has a bar blank");
                 let along = (0..3)
