@@ -5,6 +5,7 @@ mod engagement;
 mod reference;
 use chipwise::{
     Document, Engine, EngineOptions, Job, Part, PlanControl,
+    freeform::{FaceId, FreeformFace},
     strategy::{
         self, OpKind, Pass, Pattern, PatternCtx, PlanChain, PlanError, PlannedOperation, Strategy,
         StrategyError, StrategyInput,
@@ -33,9 +34,12 @@ enum Raster {
 use Raster::*;
 
 // For this specific saddle and setup, locate rows by the desired contact
-// point instead of the ball center. Only XY comes from the analytic normal.
+// point instead of the ball center. Only XY comes from the STEP face normal.
 // The production mesh locator still decides the tip height and clearance.
-fn edge_rows(ctx: &PatternCtx<'_>, offset: bool) -> Result<Vec<Pass>, PlanError> {
+fn edge_rows(
+    ctx: &PatternCtx<'_>,
+    faces: Option<&[FreeformFace<'_>; 2]>,
+) -> Result<Vec<Pass>, PlanError> {
     let invalid = |msg| {
         PlanError::new(
             ctx.op,
@@ -48,7 +52,7 @@ fn edge_rows(ctx: &PatternCtx<'_>, offset: bool) -> Result<Vec<Pass>, PlanError>
     let CutterShape::Ball { diameter } = ctx.cutter.shape() else {
         return Err(invalid("expected a ball tool"));
     };
-    let reach = if offset { *diameter / 2. } else { 0. };
+    let reach = *diameter / 2.;
     let count = (10.0 / PITCH).ceil() as u32;
     (0..=count)
         .map(|row| {
@@ -56,10 +60,25 @@ fn edge_rows(ctx: &PatternCtx<'_>, offset: bool) -> Result<Vec<Pass>, PlanError>
             let points = (0..=20)
                 .map(|i| {
                     let x = (-5. + 0.5 * f64::from(i)) * if row % 2 == 0 { 1. } else { -1. };
-                    let n = Point3::new(-0.04 * y, -0.04 * x, 1.).normalize();
-                    Point3::new(x + n.x * reach, y + n.y * reach, -2.)
+                    let Some(faces) = faces else {
+                        return Ok(Point3::new(x, y, -2.));
+                    };
+                    // The two STEP patches meet at x=0. Use the left face on
+                    // the seam. Refuse a missed station instead of inventing a normal.
+                    let face = &faces[usize::from(x > 0.)];
+                    let hit = face.project([x, y, 2.], [0., 0., -1.], 4.).map_err(|err| {
+                        PlanError::new(
+                            ctx.op,
+                            Stage::Pattern,
+                            Some(Point3::new(x, y, 2.)),
+                            PlanErrorKind::InvalidInput,
+                            err.to_string(),
+                        )
+                    })?;
+                    let [nx, ny, _] = hit.normal;
+                    Ok(Point3::new(x + nx * reach, y + ny * reach, -2.))
                 })
-                .collect();
+                .collect::<Result<Vec<_>, PlanError>>()?;
             Ok(Pass::Guide {
                 info: PassInfo::cut(row, ctx.depth),
                 path: Polyline3::new(points).map_err(|_| invalid("invalid saddle guide"))?,
@@ -68,13 +87,17 @@ fn edge_rows(ctx: &PatternCtx<'_>, offset: bool) -> Result<Vec<Pass>, PlanError>
         })
         .collect()
 }
-impl Pattern for Raster {
+enum Guides<'a> {
+    Diagonal,
+    Edges(Option<[FreeformFace<'a>; 2]>),
+}
+impl Pattern for Guides<'_> {
     fn requires_containment_overlap(&self) -> bool {
         true
     }
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        if matches!(self, EdgeRows | NormalOffset) {
-            return edge_rows(ctx, *self == NormalOffset);
+        if let Self::Edges(faces) = self {
+            return edge_rows(ctx, faces.as_ref());
         }
         // At the origin the positive principal direction is (1,1).
         ParallelLines {
@@ -92,8 +115,23 @@ impl Strategy for Raster {
         input: StrategyInput<'_>,
         chain: &PlanChain<'_>,
     ) -> Result<PlannedOperation, StrategyError> {
+        let face = |i| {
+            input
+                .part
+                .freeform_face(FaceId(i))
+                .map_err(|error| StrategyError::Input {
+                    operation: input.operation.id().to_owned(),
+                    message: error.to_string(),
+                })
+        };
+        let guides = match self {
+            Standard => return strategy::builtin(KIND).plan(input, chain),
+            Diagonal => Guides::Diagonal,
+            EdgeRows => Guides::Edges(None),
+            NormalOffset => Guides::Edges(Some([face(0)?, face(1)?])),
+        };
         strategy::builtin(KIND).plan(input, &|op, links| {
-            chain(&op.with_pattern(self).as_input(), links)
+            chain(&op.with_pattern(&guides).as_input(), links)
         })
     }
 }

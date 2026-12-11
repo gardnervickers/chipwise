@@ -47,6 +47,7 @@ pub mod replay;
 #[doc(hidden)]
 pub mod setup_context;
 
+pub use chipwise_cam::freeform;
 pub use chipwise_finding::Finding;
 pub use error::Error;
 pub use job::{Document, Job, Part, Rev};
