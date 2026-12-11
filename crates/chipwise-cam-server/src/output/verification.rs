@@ -20,7 +20,6 @@ use crate::{
 
 use chipwise::release;
 
-
 /// A problem row as the library's release rule reads it.
 pub(crate) fn release_problem(problem: &Value) -> release::Problem<'_> {
     let mut read = release::Problem::default();
@@ -120,7 +119,7 @@ pub(crate) fn simulation_evidence(
                 incoming = Some(key.clone());
                 json!({
                     "setup":setup.setup, "problems":problems, "program":simulation.program,
-                    "evidenceKey":key,
+                    "evidenceKey":key, "replay":simulation.evidence,
                     "leftover":{"tolerance_mm":simulation.tolerance},
                 })
             }
@@ -353,8 +352,12 @@ pub(crate) fn format_verification(
     // The replayed program of each setup. Export releases only these.
     let mut programs = serde_json::Map::new();
     let mut evidence = serde_json::Map::new();
+    let mut replays = serde_json::Map::new();
     for setup in values(&simulation["setups"]) {
         let setup_id = setup["setup"].as_str().unwrap_or_default();
+        if let Some(replay) = setup.get("replay") {
+            replays.insert(setup_id.to_owned(), replay.clone());
+        }
         if let Some(program) = setup["program"].as_str() {
             programs.insert(setup_id.to_owned(), json!(program));
         }
@@ -458,12 +461,6 @@ pub(crate) fn format_verification(
                 "nearestOp":nearest_op,
                 "accepted":issue["accepted"] == true,
             });
-            if kind == "left"
-                && issue["blocksPost"] != true
-                && chipwise_cam::verification::can_accept(issue)
-            {
-                problem["noteReview"] = issue["id"].clone();
-            }
             for field in [
                 "fix",
                 "attemptedMoveIndex",
@@ -556,7 +553,7 @@ pub(crate) fn format_verification(
     let mut report = json!({
         "rev":rev, "current":true, "pct":100, "problems":problems,
         "deviationMesh":deviation_mesh, "deviationTolerance":deviation_tolerance,
-        "programs":programs, "evidence":evidence,
+        "programs":programs, "evidence":evidence, "replays":replays,
     });
     if let Some(final_stock) = final_stock {
         report["finalStock"] = final_stock.clone();

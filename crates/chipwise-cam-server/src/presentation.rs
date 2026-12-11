@@ -74,7 +74,8 @@ pub(crate) fn snapshot(
     let profile = rows(&libraries()["machines"])
         .find(|item| item["id"] == draft.settings["machine"]["profileId"])
         .unwrap_or(&empty);
-    let verification = verification.filter(|value| value["rev"] == rev && value["current"] == true);
+    let verification =
+        verification.filter(|value| !stale && value["rev"] == rev && value["current"] == true);
     let empty_summary = MotionSummary::default();
     let motion_summary = if planned.is_some() {
         motion_summary
@@ -499,6 +500,8 @@ pub(crate) fn snapshot(
                 let mut target = Map::new();
                 if let Some(op) = problem["op"].as_str().filter(|op| !op.is_empty()) {
                     target.insert("op".into(), json!(op));
+                } else if let Some(setup) = problem["setup"].as_str() {
+                    target.insert("setup".into(), json!(setup));
                 }
                 if !problem["id"].is_null() {
                     target.insert("problem".into(), problem["id"].clone());
@@ -1383,7 +1386,8 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     }
     if op.enabled
         && !working
-        && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
+        && (matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
+            || outcome["diagnostic"]["code"] == "breakthrough_fixture")
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
         if view["refusal"]["code"] == "thread_pilot_missing" {
@@ -1419,6 +1423,30 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     // Collisions on a path the planner still made: the path stays, each
     // collision is one plain line with where and when it happens.
     if op.enabled && !working {
+        // Keep the complete span record beside a bounded inspector summary.
+        // These are changes to requested cuts, never a residual stock alert.
+        if let Some(spans) = outcome["avoidance"].as_array().filter(|v| !v.is_empty()) {
+            let readouts = &mut view["readouts"];
+            let mut notes = readouts["operationNotes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            notes.extend(
+                spans
+                    .iter()
+                    .take(3)
+                    .filter_map(|span| span["text"].as_str())
+                    .map(|text| json!(labels.text(text))),
+            );
+            if spans.len() > 3 {
+                notes.push(json!(format!(
+                    "{} more stretches changed to avoid contact.",
+                    spans.len() - 3
+                )));
+            }
+            readouts["operationNotes"] = json!(notes);
+            readouts["avoidance"] = json!(spans);
+        }
         let errors: Vec<Value> = rows(&outcome["errors"])
             .map(|error| {
                 let mut error = error.clone();
@@ -1434,7 +1462,17 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         // A toolpath that planned but leaves stock it cannot reach, or one
         // skipped for having nothing it can cut, warns in one plain line.
         let warning = &outcome["stockLeft"];
-        if let Some(text) = warning["text"].as_str() {
+        if outcome["status"] == "planned"
+            && let Some(text) = op.readouts["rotaryStop"].as_str()
+        {
+            // A workholding limit changes the requested band. It needs its
+            // own visible warning even when the limit notes are collapsed.
+            view["warning"] = json!({"text":text});
+            left_out_notes.push(json!({
+                "kind":"rotary_stop", "severity":"warning", "text":text,
+                "target":{"op":op.id, "setup":op.setup},
+            }));
+        } else if let Some(text) = warning["text"].as_str() {
             view["warning"] = json!({"text":labels.text(text), "xyzPart":warning["xyzPart"]});
         } else if outcome["status"] == "skipped"
             && let Some(reason) = reason
@@ -2552,10 +2590,10 @@ mod tests {
         // 2.4 overlap + 1 clearance + 1, rounded up, and at least 5.
         assert_eq!(action["label"], "Stick the bar out 5 mm more");
         assert_eq!(action["setup"]["id"], "a");
-        assert_eq!(action["setup"]["patch"]["chuck"]["stickOut"], 15.0);
+        assert_eq!(action["setup"]["patch"]["chuck"]["stickOut"], 30.0);
         let deep = json!({"code":"fixture_clearance","fixture":"chuck","penetrationMm":7.2});
         let action = chuck_clear(&draft, &op, &setup, &deep).unwrap();
-        assert_eq!(action["setup"]["patch"]["chuck"]["stickOut"], 20.0);
+        assert_eq!(action["setup"]["patch"]["chuck"]["stickOut"], 35.0);
         assert!(chuck_clear(&draft, &op, &setup, &diagnostic("vise")).is_none());
         draft.engine.setups[0].chuck = None;
         assert!(chuck_clear(&draft, &op, &setup, &diagnostic("chuck")).is_none());
@@ -2861,6 +2899,35 @@ mod tests {
         assert_eq!(view["params"]["rpm"]["valid"], false);
         assert_eq!(view["readouts"]["selectionFrame"], frame);
         assert_eq!(view["planFaces"], json!([]));
+    }
+
+    #[test]
+    fn rotary_stop_is_visible_while_the_cut_is_still_planned() {
+        let draft = Draft::new("shaft.step", "");
+        let stop = "Stops 2.4 mm short of the tailstock";
+        let op = Operation {
+            id: "journal".into(),
+            setup: "bar".into(),
+            readouts: json!({"rotaryStop":stop, "limitNotes":[stop]}),
+            ..Operation::new(OpKind::RotaryFinish)
+        };
+        let mut notes = Vec::new();
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &op,
+            &Value::Null,
+            &json!({}),
+            &json!({"status":"planned"}),
+            1,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut notes,
+        );
+        assert_eq!(view["warning"]["text"], stop);
+        assert!(notes.iter().any(|note| note["kind"] == "rotary_stop"
+            && note["target"]["op"] == "journal" && note["text"] == stop));
     }
 
     #[test]

@@ -288,6 +288,7 @@ pub(crate) struct SetupSimulation {
     pub(crate) stock: Simulation,
     pub(crate) tolerance: f64,
     pub(crate) issues: Vec<Value>,
+    pub(crate) evidence: chipwise::release::ReplayEvidence,
     /// [output::program_identity] of the replayed NC; `None` when the setup
     /// could not be posted and its planned motion was replayed instead.
     pub(crate) program: Option<String>,
@@ -374,6 +375,7 @@ impl SetupSimulation {
             canceled,
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
+        let evidence = chipwise::release::ReplayEvidence::from_replay(&replay);
         let can_transfer_stock = replay.can_transfer_stock();
         let Replay {
             stock,
@@ -395,7 +397,13 @@ impl SetupSimulation {
         } = replay;
         // Rows keep the order the replay finds them in: the program's own
         // findings, the faces left with stock, then the stock's other findings.
-        let mut issues: Vec<_> = program_findings.iter().map(issue).collect();
+        // Removal grants describe scope in the release evidence. They
+        // require no corrective action or review in the Issues list.
+        let mut issues: Vec<_> = program_findings
+            .iter()
+            .filter(|f| f.code != code::AUTHORIZED_REMOVAL)
+            .map(issue)
+            .collect();
         let ops = operations(program, &op_ids, &motion);
         // Stock left on the part's faces is not reported (Gardner,
         // 2026-12-10): the stock view shows it, and it may be meant. A
@@ -410,6 +418,7 @@ impl SetupSimulation {
             stock,
             tolerance,
             issues,
+            evidence,
             program: program_identity,
             lowering,
             machine_total,
