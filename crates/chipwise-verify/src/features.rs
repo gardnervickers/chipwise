@@ -9,8 +9,6 @@
 //! does. This reads the stock alone: which toolpaths the job has plays no
 //! part.
 
-use std::collections::BTreeMap;
-
 use chipwise_dexel::part::SurfaceSample;
 use chipwise_finding::{Body, Class, Finding, Point, Severity, code};
 use chipwise_sim::verdict::Simulation;
@@ -42,9 +40,6 @@ pub struct PartFeature {
 const SPACING_MM: f64 = 1.0;
 /// A face is judged on at least this many points it can be looked at from.
 const MIN_POINTS: usize = 4;
-/// And at most this many, spread over it: a large floor at the spacing
-/// would take thousands of nearest-surface queries to say the same.
-const MAX_POINTS: usize = 256;
 
 /// One warning for each feature with a face not machined
 /// ([code::FEATURE_NOT_CUT]): at at least its `share` of the points looked
@@ -64,17 +59,12 @@ pub fn features_not_cut(
     let Some(part) = stock.part() else {
         return Vec::new();
     };
-    let mut faces = BTreeMap::<usize, Vec<SurfaceSample>>::new();
-    for sample in part.surface_samples(SPACING_MM) {
-        faces.entry(sample.face).or_default().push(sample);
-    }
+    let samples = part.surface_samples(SPACING_MM);
     features
         .iter()
         .filter_map(|feature| {
             let uncut = feature.faces.iter().find_map(|face| {
-                let samples = faces.get(face).map_or(&[][..], Vec::as_slice);
-                let stride = samples.len().div_ceil(MAX_POINTS).max(1);
-                let points = samples.iter().step_by(stride);
+                let points = samples.iter().filter(|sample| sample.face == *face);
                 let (left, looked) = judged(stock, points, feature.depth, reachable);
                 (looked.len() >= MIN_POINTS
                     && left.len() as f64 >= feature.share * looked.len() as f64)
