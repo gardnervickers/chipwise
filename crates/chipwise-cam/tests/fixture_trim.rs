@@ -419,6 +419,18 @@ fn slot_strategy_trims_a_keepout_and_replays_the_named_leftover() {
     ));
 }
 
+fn cuts(path: &chipwise_toolpath::Toolpath) -> Vec<chipwise_toolpath::Move> {
+    path.spans
+        .iter()
+        .flat_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => moves.as_slice(),
+            _ => &[],
+        })
+        .filter(|motion| motion.kind == chipwise_toolpath::MoveKind::Cut)
+        .cloned()
+        .collect()
+}
+
 fn check_finishing_fixture_trim(kind: &str) {
     let part = analyse_step(include_bytes!(
         "../../../cam/fixtures/step-units/cube-mm.step"
@@ -492,10 +504,12 @@ fn check_finishing_fixture_trim(kind: &str) {
     assert!(baseline.cutting_length() > 0.0, "{kind}");
     assert!(clear.readiness.get("leftoverCount").is_none(), "{kind}");
 
+    // A distant clamp leaves every cut as it was. Transfers between the
+    // cuts may rise over its top, as every transfer does over a keep-out.
     let distant = planner.plan_preview(&part, with_clamp(&job, 75.)).unwrap();
     assert_eq!(
-        registry.plan_operation(&distant, &id).unwrap(),
-        baseline,
+        cuts(&registry.plan_operation(&distant, &id).unwrap()),
+        cuts(&baseline),
         "{kind}"
     );
     assert!(distant.readiness.get("leftoverCount").is_none(), "{kind}");

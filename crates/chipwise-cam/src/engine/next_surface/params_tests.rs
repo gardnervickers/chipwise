@@ -167,7 +167,8 @@ fn surface_parallel_parameter_fallbacks() {
         "cut_direction": {"value": "unknown"}
     });
     // Rows cut both ways and step across to the next row unless one-way
-    // rows are asked for. An unknown value is the default.
+    // rows are asked for. An unknown value is the default. Either way the
+    // linker chooses how to go between rows.
     for (linking, one_way) in [("unknown", false), ("zigzag", false), ("oneWay", true)] {
         operation["overrides"] = json!({"linking": linking, "pattern": "unknown"});
         let planned = plan_with_stub(
@@ -177,7 +178,7 @@ fn surface_parallel_parameter_fallbacks() {
             &operation,
             &|input, links| {
                 assert_eq!(input.depth, -2.0);
-                assert_eq!(links.full_retract_between_pieces, one_way, "{linking}");
+                assert!(!links.full_retract_between_pieces, "{linking}");
                 assert_eq!(links.cutting_step_max_length == 0.0, one_way, "{linking}");
                 Ok(Default::default())
             },

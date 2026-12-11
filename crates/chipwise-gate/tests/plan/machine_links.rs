@@ -9,7 +9,7 @@ use chipwise_camcheck::{Fixture, ToolDefinition};
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
-    link::{ClearanceChoice, LinkOptions},
+    link::{Between, ClearanceChoice, LinkOptions},
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
 };
@@ -122,11 +122,13 @@ fn crossing_height(machine: &str, setup: Setup) -> f64 {
         clearance_margin: 1.0,
         parameters: Default::default(),
     };
+    // Staying low, the transfer is the lowest the machine allows.
     let links = LinkOptions {
         clearance: ClearanceChoice::Explicit(Clearance::Plane {
             point: Point3::Z * 3.0,
             normal: Unit3::Z,
         }),
+        between: Between::StayLow,
         ..LinkOptions::default()
     };
     let tolerance = ToleranceBudget::finishing();

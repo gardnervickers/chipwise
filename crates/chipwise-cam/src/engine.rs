@@ -928,7 +928,7 @@ pub(crate) fn run(
                 .get(spec::params::STAY_DOWN.key())
                 .filter(|value| !value.is_null()),
         ) {
-            link_options.max_stay_down_distance = distance.max(0.0);
+            link_options.max_stay_down_distance = Some(distance.max(0.0));
         }
         if let Some(heights) = &milling_heights {
             heights

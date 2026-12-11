@@ -111,6 +111,21 @@ impl PartialEq for LeadLog {
     }
 }
 
+/// How the linker chooses the way from one piece to the next, among the
+/// ways its checks find clear. Full retraction is
+/// [`LinkOptions::full_retract_between_pieces`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Between {
+    /// The way estimated quickest: staying down, a minimum lift over the
+    /// stock, or a retract to the clearance surface.
+    #[default]
+    Quickest,
+    /// The lowest way: staying down, then a minimum lift, then a retract,
+    /// whatever each takes.
+    StayLow,
+}
+
 /// Shape of a fed stay-down connector.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -317,8 +332,13 @@ pub struct LinkOptions {
     /// a straight ramp, a zigzag ramp, an outside entry up to 20 mm and a
     /// plunge if the tool is a drill.
     pub entry: Vec<EntryStyle>,
-    /// Maximum stay-down transfer distance in mm. Default is 15.
-    pub max_stay_down_distance: f64,
+    /// Longest stay-down transfer in mm. Default is none: how long a
+    /// stay-down may be is left to [`Self::between`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_stay_down_distance: Option<f64>,
+    /// How the way between pieces is chosen when it is not a full retract.
+    #[serde(skip_serializing_if = "is_default")]
+    pub between: Between,
     /// Height of the local lift in mm. Default is 1.
     pub min_lift_height: f64,
     /// Gap between a minimum-lift transfer and the stock top under its
@@ -408,6 +428,10 @@ pub struct LinkOptions {
     pub join_contact_transitions: bool,
 }
 
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 fn is_zero(value: &f64) -> bool {
     *value == 0.0
 }
@@ -441,7 +465,8 @@ impl Default for LinkOptions {
                 EntryStyle::FromOutsideStock { max_distance: 20.0 },
                 EntryStyle::Plunge,
             ],
-            max_stay_down_distance: 15.0,
+            max_stay_down_distance: None,
+            between: Between::Quickest,
             min_lift_height: 1.0,
             min_lift_stock_gap: 0.0,
             spline_stay_down: false,
@@ -469,12 +494,17 @@ impl Default for LinkOptions {
 }
 
 impl LinkOptions {
+    /// Longest stay-down transfer, in mm.
+    pub(super) fn stay_down_reach(&self) -> f64 {
+        self.max_stay_down_distance.unwrap_or(f64::INFINITY)
+    }
+
     pub(super) fn valid(&self) -> bool {
         let positive = |v: f64| v.is_finite() && v > 0.0;
         let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
         let angle = |v: f64| positive(v) && v < std::f64::consts::FRAC_PI_2;
         [
-            self.max_stay_down_distance,
+            self.max_stay_down_distance.unwrap_or(0.0),
             self.direct_link_max_length,
             self.cutting_step_max_length,
             self.drop_beside_stock_rim,

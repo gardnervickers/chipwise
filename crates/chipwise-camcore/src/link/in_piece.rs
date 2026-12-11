@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Curve3, Vec3};
-use chipwise_kinematics::lower::timing::Rates;
 use chipwise_toolpath::{Clearance, CompensationSide, Feed, Move, MoveKind, Span};
 
 use crate::{
@@ -18,6 +17,7 @@ use super::{
     check::{CURVE_EPS, Checks, Motion, at, raised},
     clearance::exit,
     motion_move,
+    timing::seconds,
 };
 
 pub(super) fn air_transfers(
@@ -323,12 +323,7 @@ fn transfer(
         };
         Some(total + seconds(machine, to - from, feed))
     });
-    let rapid = checks
-        .job
-        .feeds
-        .rapid
-        .or_else(|| machine.and_then(|machine| machine.model.machine().max_rapid_mm_min))
-        .unwrap_or(checks.job.feeds.link);
+    let rapid = super::timing::rapid_rate(checks);
     let lift = transfer
         .iter()
         .flatten()
@@ -362,28 +357,6 @@ fn transfer(
         return Ok(Some(transfer));
     }
     Ok(None)
-}
-
-fn seconds(machine: Option<MachineAdmissible<'_>>, delta: Vec3, feed: f64) -> f64 {
-    let length = delta.length();
-    if length == 0.0 {
-        return 0.0;
-    }
-    let requested = feed / (60.0 * length);
-    let Some(machine) = machine else {
-        return requested.recip();
-    };
-    let [xx, xy, xz, _, yx, yy, yz, _, zx, zy, zz, _, ..] = machine.setup.work_from_part;
-    let work = Vec3::new(
-        delta.dot(Vec3::new(xx, xy, xz)),
-        delta.dot(Vec3::new(yx, yy, yz)),
-        delta.dot(Vec3::new(zx, zy, zz)),
-    );
-    let mut rates = Rates::default();
-    for &joint in machine.model.linear() {
-        rates.constrain(joint, work[joint.name.index()].abs(), 0.0);
-    }
-    rates.profile(requested).duration()
 }
 
 #[cfg(test)]
