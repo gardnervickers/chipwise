@@ -25,6 +25,7 @@ pub(super) enum Policy {
     Axial,
     Geometry,
     Diverse,
+    Six,
     Exhaustive,
 }
 
@@ -52,7 +53,7 @@ pub(super) fn evaluate(part: &Part, tool: &str, h: f64, policy: Policy, coupon: 
     let mut winner = None;
     let mut best = f64::INFINITY;
     let mut frames = vec![X, Y, XFromRight, YFromLeft];
-    if all {
+    if all || policy == Policy::Six {
         frames.extend([Rising, Falling]);
     }
     let geometry_driven = matches!(policy, Policy::Geometry | Policy::Diverse);
@@ -100,6 +101,14 @@ pub(super) fn evaluate(part: &Part, tool: &str, h: f64, policy: Policy, coupon: 
         if !all {
             pool.sort_by(|a, b| a.0.total_cmp(&b.0));
             if !reserve {
+                if policy == Policy::Six && pool.len() > 1 {
+                    // Keep an axial fallback if the fastest estimate is diagonal.
+                    if matches!(pool[0].1, Rising | Falling)
+                        && let Some(i) = pool.iter().position(|p| !matches!(p.1, Rising | Falling))
+                    {
+                        pool.swap(1, i);
+                    }
+                }
                 if geometry_driven {
                     // Check both the geometry leader and the feed-time leader.
                     // If they agree, retain the next cheapest start.
@@ -110,7 +119,11 @@ pub(super) fn evaluate(part: &Part, tool: &str, h: f64, policy: Policy, coupon: 
                 }
                 frames = pool.iter().map(|p| p.1).take(2).collect();
             }
-            pool.truncate(if reserve || geometry_driven { 2 } else { 1 });
+            pool.truncate(if reserve || geometry_driven || policy == Policy::Six {
+                2
+            } else {
+                1
+            });
         }
         for (score, frame, candidate) in pool {
             let mut entry =

@@ -405,6 +405,7 @@ fn measure(
 #[allow(dead_code)]
 fn main() -> Result<(), Box<dyn Error>> {
     match std::env::args().nth(1).as_deref() {
+        Some("--geometry-six") => return geometry::compare(search::Policy::Six),
         Some("--geometry-axial") => return geometry::compare(search::Policy::Axial),
         Some("--geometry-diverse") => return geometry::compare(search::Policy::Diverse),
         Some("--geometry") => return geometry::compare(search::Policy::Geometry),
