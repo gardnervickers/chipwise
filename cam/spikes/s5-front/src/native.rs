@@ -410,6 +410,7 @@ impl LivePattern<'_> {
                 let driven = clock.time(4, || {
                     drive::level(
                         &level,
+                        model,
                         passes,
                         entries,
                         proposed,
