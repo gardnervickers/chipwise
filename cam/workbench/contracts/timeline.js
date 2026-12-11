@@ -176,7 +176,7 @@ export class Timeline {
 export async function loadSimulations(urlFor, rev, setups, onLoaded, signal, withVolume = true) {
   for (const id of setups) {
     try {
-      const url = urlFor(rev, id, 192);
+      const url = urlFor(rev, id);
       const result = await loadSimulationManifest(url, {rev, setup:id, timeline:true}, signal);
       if (result.empty) continue;
       const decoded = result.volume && withVolume

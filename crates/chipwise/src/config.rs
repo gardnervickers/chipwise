@@ -17,9 +17,9 @@ mod tests;
 mod tool_library;
 
 use chipwise_cam::{
-    BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY,
-    OriginZ, Part, Planned, Reference, Setup, SetupFixture, Size, Stock, TargetFilter, authoring,
-    cutting,
+    BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY, OriginZ,
+    Part, Planned, Reference, Setup, SetupFixture, Size, Stock, StockAccuracy, TargetFilter,
+    authoring, cutting,
     spec::{self, OpKind, Unit, ValueKind, settings as fields},
 };
 use chipwise_post::WorkOffset;
@@ -141,7 +141,7 @@ impl Draft {
                     "finishAllowance":{"walls":0.3,"floors":0.2}},
                 "tools":{"restrict":false,"shortestStickout":true,
                     "allowed":tools.iter().filter_map(|tool| tool["id"].as_str()).collect::<Vec<_>>()},
-                "simulation":{"tolerance":engine.finish_tolerance_mm}
+                "simulation":{"tolerance":engine.finish_tolerance_mm,"accuracy":engine.stock_accuracy}
             }),
             engine,
             fixtures: json!({"items":[]}),
@@ -212,6 +212,7 @@ impl Draft {
         if let Some(tolerance) = settings["simulation"]["tolerance"].as_f64() {
             job.finish_tolerance_mm = tolerance;
         }
+        job.stock_accuracy = stock_accuracy(settings)?;
         job.material = string(&settings["material"], "material")?.into();
         // A part opened empty has no machine until one is picked, and plans
         // no setup without one.
@@ -1422,7 +1423,17 @@ fn merge(target: &mut Value, patch: &Value) {
     }
 }
 
+/// The job's simulation stock accuracy; Normal when the settings name none.
+pub fn stock_accuracy(settings: &Value) -> Result<StockAccuracy, String> {
+    match &settings["simulation"]["accuracy"] {
+        Value::Null => Ok(StockAccuracy::default()),
+        value => serde_json::from_value(value.clone())
+            .map_err(|_| "simulation.accuracy must be normal, fine or finest".into()),
+    }
+}
+
 fn validate_settings(settings: &Value) -> Result<(), String> {
+    stock_accuracy(settings)?;
     for group in ["machine", "stock", "prefs", "tools"] {
         object(&settings[group], group)?;
     }

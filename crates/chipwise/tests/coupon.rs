@@ -6,6 +6,7 @@ mod coupon;
 
 use chipwise::{
     Document, Engine, EngineOptions, Error, Job, Part, PlanControl, PostRequest, SimControl,
+    job::StockAccuracy,
 };
 
 /// A 40 x 30 x 10 plate with a closed 20 x 14 x 4 pocket, 3 mm corners.
@@ -81,6 +82,38 @@ fn a_result_from_another_revision_is_refused() {
         ),
         Some("stale")
     );
+}
+
+#[test]
+fn a_finer_stock_accuracy_replays_the_same_plan_on_a_finer_grid() {
+    let engine = Engine::new(EngineOptions::default());
+    let replay = |accuracy| {
+        let mut job = top_up();
+        job.stock_accuracy = accuracy;
+        let document = Document::new(Part::from_step(POCKET).unwrap(), job);
+        let plan = engine.plan(&document, &PlanControl::default()).unwrap();
+        let verification = engine
+            .verify(&document, &plan, &SimControl::default())
+            .unwrap();
+        let [setup] = verification.setups() else {
+            panic!("one setup");
+        };
+        let removed: f64 = setup.stock().removed_volume_by_line().values().sum();
+        (setup.stock().grid().pitch, removed)
+    };
+    let (normal, normal_removed) = replay(StockAccuracy::Normal);
+    for (accuracy, refinement) in [(StockAccuracy::Fine, 1.5), (StockAccuracy::Finest, 2.0)] {
+        let (pitch, removed) = replay(accuracy);
+        for axis in 0..3 {
+            let ratio = normal[axis] / pitch[axis];
+            assert!((ratio - refinement).abs() < 0.1, "{accuracy:?} axis {axis}: {ratio}");
+        }
+        // The same toolpaths take out the same material, sampled finer.
+        assert!(
+            (removed - normal_removed).abs() < normal_removed * 0.03,
+            "{accuracy:?} removed {removed} mm3, normal {normal_removed} mm3"
+        );
+    }
 }
 
 /// The library is what a host links: nothing in it serves HTTP or runs an

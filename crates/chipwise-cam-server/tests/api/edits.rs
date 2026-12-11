@@ -652,3 +652,54 @@ async fn changing_one_tool_leaves_the_other_toolpaths_tools() {
         }
     }
 }
+
+/// Stock accuracy is the simulation's: changing it plans no toolpath again,
+/// and the stock is drawn on a finer grid.
+#[tokio::test]
+async fn stock_accuracy_reuses_every_toolpath_and_draws_a_finer_stock() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    assert_eq!(initial["settings"]["simulation"]["accuracy"], "normal");
+    let drawn = |revision: u64| {
+        let path = job.path(&format!("/sim?rev={revision}"));
+        async move {
+            let sim = json_request("GET", &path, Value::Null, None, StatusCode::OK).await;
+            sim["volume"]["dims"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cells| cells.as_u64().unwrap())
+                .max()
+                .unwrap()
+        }
+    };
+    assert_eq!(drawn(1).await, 192);
+    // The first edit of an opened job plans its authored form; the edits
+    // after it are what reuse.
+    let fine = job
+        .settings(json!({"simulation":{"accuracy":"fine"}}), 1)
+        .await;
+    assert_eq!(drawn(rev(&fine)).await, 288);
+    let finest = job
+        .settings(json!({"simulation":{"accuracy":"finest"}}), rev(&fine))
+        .await;
+    for op in ops(&finest) {
+        assert_eq!(op["planning"]["source"], "reused", "{}", op["name"]);
+    }
+    assert_eq!(drawn(rev(&finest)).await, 384);
+    let refused = json_request(
+        "PATCH",
+        &job.path("/settings"),
+        json!({"simulation":{"accuracy":"coarse"}}),
+        Some(rev(&finest)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("simulation.accuracy"),
+        "{refused}"
+    );
+}

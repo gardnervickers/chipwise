@@ -794,11 +794,21 @@ impl StockSweep<'_> {
         Ok((tools, removal, stock_shape))
     }
 
-    fn settings(&self) -> Settings {
-        Settings {
+    /// A finer stock accuracy refines the blank's grid. A transferred stock
+    /// keeps the grid the setup before it was swept on.
+    fn settings(&self, shape: StockShape) -> Result<Settings, String> {
+        let refinement = self.planned.job.stock_accuracy.refinement();
+        let spacing = if self.transfer.is_none() && refinement > 1.0 {
+            let (min, max) = shape.bounds()?;
+            let longest = (0..3).map(|i| max[i] - min[i]).fold(0.0, f64::max);
+            Some(chipwise_dexel::stock::default_spacing(longest) / refinement)
+        } else {
+            None
+        };
+        Ok(Settings {
+            spacing,
             finish_tolerance: self.tolerance,
-            ..Settings::default()
-        }
+        })
     }
 
     /// Sweep the motion through the setup's stock, from the blank or from
@@ -809,13 +819,14 @@ impl StockSweep<'_> {
         memo: Option<&ReplayMemo>,
     ) -> Result<(Vec<Tool>, Simulation), ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
+        let settings = self.settings(stock_shape)?;
         let stock = simulate_with_tiles(
             self.machine,
             &motion.moves,
             stock_shape,
             &tools,
             Some(self.simulation_mesh),
-            self.settings(),
+            settings,
             self.transfer,
             removal,
             self.canceled,
@@ -832,13 +843,14 @@ impl StockSweep<'_> {
         memo: Option<&ReplayMemo>,
     ) -> Result<(Vec<Tool>, Unjudged), ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
+        let settings = self.settings(stock_shape)?;
         let stock = sweep_with_tiles(
             self.machine,
             &motion.moves,
             stock_shape,
             &tools,
             Some(self.simulation_mesh),
-            self.settings(),
+            settings,
             self.transfer,
             removal,
             self.canceled,

@@ -46,8 +46,8 @@ pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
     BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame, Job, Operation,
     OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Place, Reference, RotaryLine, Setup,
-    SetupAxes, SetupAxis, SetupFixture, SetupHeights, Size, StepReference, Stock, ToolLibrary,
-    Workholding,
+    SetupAxes, SetupAxis, SetupFixture, SetupHeights, Size, StepReference, Stock, StockAccuracy,
+    ToolLibrary, Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 

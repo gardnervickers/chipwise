@@ -66,13 +66,14 @@ pub(crate) fn scope(
     let settings = settings.as_object_mut()?;
     // A post writes the planned toolpaths. It reaches the plan only through
     // the coolant it can command, which is keyed as the coolant the cut
-    // calculations are given.
+    // calculations are given. The stock accuracy is the simulation's alone.
     for field in [
         "operations",
         "setups",
         "fixtures",
         "postprocessor",
         "post_options",
+        "stock_accuracy",
     ] {
         settings.remove(field);
     }

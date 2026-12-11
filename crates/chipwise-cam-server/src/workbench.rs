@@ -255,7 +255,8 @@ fn entity_kinds() -> Value {
                     "choices":choices(&[("auto","Auto"),("flood","Flood (M8)"),("mist","Mist (M7)"),("air","Air blast"),("off","Off")])})),
             ],
         },
-        // The job as a whole: how hard its automatic feeds push.
+        // The job as a whole: how hard its automatic feeds push, and how
+        // finely its simulation samples the stock.
         "job": {
             "label": "Job",
             "summary": "Feeds {feedsFeel}",
@@ -263,6 +264,9 @@ fn entity_kinds() -> Value {
                 with(field("feedsFeel","Feeds","choice","prefs.feedsFeel",settings("prefs.feedsFeel")), json!({"scope":"job",
                     "default":"normal",
                     "choices":choices(&[("gentle","Gentle"),("normal","Normal"),("push","Push")])})),
+                with(field("stockAccuracy","Stock accuracy","choice","simulation.accuracy",settings("simulation.accuracy")), json!({"scope":"job",
+                    "default":"normal",
+                    "choices":choices(&[("normal","Normal"),("fine","Fine"),("finest","Finest")])})),
             ],
         },
         "fixture": {
