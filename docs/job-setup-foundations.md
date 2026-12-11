@@ -253,10 +253,9 @@ Resolved setup (what the viewport draws):
   toolpaths for every face it cuts (the samples still open that way). A
   setup created in an empty job offers no toolpaths until
   `.../auto-toolpaths` (`Setup.suggest`). In the engine a job with no
-  setups plans nothing (#190); `Planner::suggest_setups` /
-  `with_suggested_setups` give a job the setups its part calls for, and
-  `Job.plan_every_face` (off by default) is only the workbench's
-  autoToolpaths upload.
+  setups plans nothing (#190). An upload that asks for automatic
+  toolpaths first requests setup suggestions through
+  `Planner::with_suggested_setups`.
 
 - A zero can sit on a picked feature: setup origin `{"pick":"face-3"}` (or
   `edge-7`) puts X0 Y0 on its centre (a hole's centre line, a planar face's

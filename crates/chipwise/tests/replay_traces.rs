@@ -17,7 +17,6 @@ const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.ste
 fn facing_job() -> Job {
     serde_json::from_value(json!({
         "machine":"pm728vt", "material":"aluminum", "workholding":"none",
-        "plan_every_face":false,
         "setups":[{"id":"top","suggest":false,"work_offset":"G54",
             "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},
             "origin":{"custom":[0.,0.,0.]}}],
@@ -200,7 +199,6 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
         }))
         .unwrap();
     }
-    job.plan_every_face = false;
     job.setups = vec![chipwise::job::Setup::default()];
     let engine = Engine::new(EngineOptions::default());
     let mut document = Document::new(Part::from_step(POCKET).unwrap(), job);

@@ -159,6 +159,15 @@ function axisSource(setup, axis) {
 }
 
 // Where the A axis comes from, in words.
+// A new job can infer the part from the one remaining solid of its
+// product. Other assembly products are offered separately.
+export function needsPartBody(job, bodies) {
+  const selection = bodies?.selection;
+  if (job?.setups?.length || selection?.part != null) return false;
+  const consumed = new Set([selection?.stock, selection?.fixture]);
+  return (bodies?.bodies ?? []).filter((body) => body.product == null && !consumed.has(body.id)).length > 1;
+}
+
 export function rotaryWords(axis) {
   if (!axis) return '';
   const k = [0, 1, 2].find((i) => Math.abs(axis.direction?.[i] ?? 0) > 0.999);

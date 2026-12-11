@@ -1108,6 +1108,16 @@ async fn an_opened_part_is_an_empty_job_until_toolpaths_are_asked_for() {
     assert!(count(&planned) > 0, "{}", planned["setups"]);
 }
 
+#[tokio::test]
+async fn deleting_the_last_suggested_setup_leaves_the_job_empty() {
+    let job = Job::cube().await;
+    let opened = job.plan(1).await;
+    assert_eq!(opened["setups"].as_array().unwrap().len(), 1);
+    let deleted = job.edit("DELETE", "/setups/top", json!({"withOps":true}), rev(&opened)).await;
+    let empty = job.plan(rev(&deleted)).await;
+    assert_eq!(empty["setups"], json!([]));
+}
+
 /// A setup's heights are set, partly changed and cleared through the setup
 /// API; a reference a setup cannot measure from is refused.
 #[tokio::test]

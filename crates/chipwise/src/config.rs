@@ -207,7 +207,6 @@ impl Draft {
 
     fn prepare_job(&self, part: &Part) -> Result<Job, String> {
         let mut job = self.engine.clone();
-        job.plan_every_face = self.every_face;
         let settings = &self.settings;
         validate_settings(settings)?;
         if let Some(tolerance) = settings["simulation"]["tolerance"].as_f64() {
@@ -425,11 +424,20 @@ impl Draft {
                 }
             }
         }
-        Ok(job)
+        if self.every_face {
+            chipwise_cam::Planner::default().with_suggested_setups(part, job)
+        } else {
+            Ok(job)
+        }
     }
 
     pub fn reconcile(&mut self, planned: &Planned) {
         let mut engine = planned.job.clone();
+        if self.engine.setups.is_empty() && !engine.setups.is_empty() {
+            // The request to seed this upload has been fulfilled. Removing
+            // all setups later should leave the job empty.
+            self.every_face = false;
+        }
         engine.post_options = self.engine.post_options.clone();
         if self.engine.workholding.is_none()
             && self.settings.get("workholding").is_some()

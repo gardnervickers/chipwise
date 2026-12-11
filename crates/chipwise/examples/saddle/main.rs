@@ -100,7 +100,7 @@ impl Strategy for Raster {
 
 fn run(part: &Part, machine: &str, tool: &str, raster: Raster) -> Result<Value, Box<dyn Error>> {
     let job: Job = serde_json::from_value(json!({
-        "machine":machine,"material":"aluminum","workholding":"none","plan_every_face":false,
+        "machine":machine,"material":"aluminum","workholding":"none",
         "stock":{"kind":"relative","xMin":0.,"xMax":0.,"yMin":0.,"yMax":0.,"zMin":0.,"zMax":0.},
         "setups":[{"id":"top","suggest":false,"work_offset":"G54",
           "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},"origin":{"custom":[0.,0.,0.]}}],

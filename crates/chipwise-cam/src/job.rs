@@ -2150,7 +2150,6 @@ mod shank_tests {
         let job = Job {
             machine: "compact-er11-router".into(),
             setups: vec![crate::Setup::default()],
-            plan_every_face: true,
             ..Job::default()
         };
         let library = crate::effective_tool_library(&job).unwrap();

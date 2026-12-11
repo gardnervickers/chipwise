@@ -9,7 +9,6 @@ const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step"
 /// operations its features offer.
 fn top_up() -> Job {
     let mut job = Job::default();
-    job.plan_every_face = false;
     job.setups = vec![chipwise::job::Setup::default()];
     job
 }

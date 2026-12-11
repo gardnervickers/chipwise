@@ -19,9 +19,6 @@ type V3 = [f64; 3];
 type Rows = [[f64; 3]; 3];
 type Tri = [V3; 3];
 
-/// The part faces a plan with no setups of its own tries, in order: the
-/// first is where roughing runs.
-const FACES: [&str; 6] = ["top", "bottom", "front", "back", "left", "right"];
 /// An axis counts as along a setup direction within this (cosine); oblique holes are skipped.
 const AXIS_TOLERANCE: f64 = 1e-6;
 /// Families made on a lathe.
@@ -40,14 +37,13 @@ pub struct Options {
     /// rough-from setup. That setup faces off the bottom stock and the web as well.
     pub second_side: bool,
     pub stock: Option<Bounds>,
-    pub origin: Option<Origin>,
     pub finish_outer: bool,
     /// Height above the stock bottom where the first side's side cuts stop
     /// (the vise grip and its side clearance), for an opposite-side profile.
     pub second_side_grip: Option<f64>,
     pub setups: Vec<Setup>,
-    /// With no setups, plan from every part face rather than plan nothing.
-    pub every_face: bool,
+    /// In a setup discovery query, omit candidate setups with no work.
+    pub omit_empty_setups: bool,
     /// Use rigid taps for the generated thread operations.
     pub tap_threads: bool,
 }
@@ -61,11 +57,10 @@ impl Default for Options {
             skin: 0.5,
             second_side: false,
             stock: None,
-            origin: None,
             finish_outer: false,
             second_side_grip: None,
             setups: Vec::new(),
-            every_face: true,
+            omit_empty_setups: false,
             tap_threads: false,
         }
     }
@@ -2294,10 +2289,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             vertices,
         )
     };
-    // A job with no setups of its own plans nothing, or tries every part
-    // face, roughing from the top.
-    let faces_tried: Vec<Setup>;
-    if options.setups.is_empty() && !options.every_face {
+    if options.setups.is_empty() {
         return Ok(plan_document(
             analysis,
             Bounds {
@@ -2310,20 +2302,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             vec![],
         ));
     }
-    let setups: &[Setup] = if options.setups.is_empty() {
-        faces_tried = FACES
-            .iter()
-            .map(|face| Setup {
-                id: (*face).into(),
-                axes: crate::model::SetupAxes::facing(face).expect("a known part face"),
-                origin: options.origin.unwrap_or_default(),
-                ..Setup::default()
-            })
-            .collect();
-        &faces_tried
-    } else {
-        &options.setups
-    };
+    let setups = &options.setups;
     let rough_from: &str = &setups[0].id;
 
     // The stock is the part's box grown by the margins: top and bottom along the rough-from
@@ -2785,7 +2764,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                 }
             }
         }
-        if ops.is_empty() && holes.is_empty() && setup_slots.is_empty() && options.setups.is_empty()
+        if ops.is_empty() && holes.is_empty() && setup_slots.is_empty() && options.omit_empty_setups
         {
             continue;
         }

@@ -1099,14 +1099,25 @@ fn one_hole(group: &Value, id: &str) -> Result<Value, String> {
 mod tests {
     use super::*;
 
+    fn top_templates(part: &crate::Part) -> Value {
+        plan::plan(
+            &part.analysis,
+            Some(&part.mesh),
+            &plan::Options {
+                setups: vec![crate::Setup::default()],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
     #[test]
     fn rounded_pocket_feature_floor_and_rim_qualify_the_same_flat_finish() {
         let part = crate::analyse_step(include_bytes!(
             "../../../../cam/acceptance/chains/challenge.step"
         ))
         .unwrap();
-        let proposal =
-            plan::plan(&part.analysis, Some(&part.mesh), &plan::Options::default()).unwrap();
+        let proposal = top_templates(&part);
         let setup = proposal["setups"]
             .as_array()
             .unwrap()
@@ -1156,7 +1167,7 @@ mod tests {
     fn rounded_slot_without_template_floor_ids_matches_its_real_step_rim() {
         let part =
             crate::analyse_step(include_bytes!("../../../../cam/samples/bracket.step")).unwrap();
-        let plan = plan::plan(&part.analysis, Some(&part.mesh), &plan::Options::default()).unwrap();
+        let plan = top_templates(&part);
         let setup = plan["setups"]
             .as_array()
             .unwrap()
@@ -1199,8 +1210,7 @@ mod tests {
     fn imported_stepped_hole_feature_and_rim_retain_the_same_cylindrical_stage() {
         let part =
             crate::analyse_step(include_bytes!("../../../../cam/samples/bracket.step")).unwrap();
-        let setup_plan =
-            plan::plan(&part.analysis, Some(&part.mesh), &plan::Options::default()).unwrap();
+        let setup_plan = top_templates(&part);
         let setup = setup_plan["setups"]
             .as_array()
             .unwrap()

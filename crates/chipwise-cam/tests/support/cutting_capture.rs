@@ -402,19 +402,13 @@ fn cutting_matches_the_golden() {
     }
     for (sample, bytes) in SAMPLES {
         let part = analyse_step(bytes).unwrap();
-        let outline = Planner::default()
-            .outline(
-                &part,
-                crate::Planner::default()
-                    .with_suggested_setups(&part, defaults.clone())
-                    .unwrap(),
-                registry,
-            )
-            .unwrap();
+        let mut planner = Planner::default();
+        let mut job = planner.with_suggested_setups(&part, defaults.clone()).unwrap();
+        let outline = planner.outline(&part, job.clone(), registry).unwrap();
         // The planner binds default operations to normalized targets, including
         // floor-rest targets generated from the setup and tool library.
         let mut normalized = (*outline.setup_geometry).clone();
-        crate::normalize_operations(&mut normalized, &mut defaults.clone(), &part, Some(&tools))
+        crate::normalize_operations(&mut normalized, &mut job, &part, Some(&tools))
             .unwrap();
         let setups = outline.setup_geometry["setups"].as_array().unwrap();
         let normalized_setups = normalized["setups"].as_array().unwrap();
