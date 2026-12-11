@@ -143,9 +143,11 @@ pub fn post_setup_for_replay(
     memo: Option<&crate::replay::ReplayMemo>,
 ) -> Result<(tcp::Posted, Lowering), ChainError> {
     post_setup_for_replay_shared(part, planned, program, operation_names, canceled, memo)
-        .map(|(posted, lowering)| (Arc::unwrap_or_clone(posted), lowering))
+        .map(|((posted, _), lowering)| (Arc::unwrap_or_clone(posted), lowering))
 }
 
+/// [post_setup_for_replay] sharing the program with the posting store,
+/// with the content key of all the program's inputs when reuse is on.
 pub(crate) fn post_setup_for_replay_shared(
     part: &Part,
     planned: &Planned,
@@ -153,7 +155,7 @@ pub(crate) fn post_setup_for_replay_shared(
     operation_names: &BTreeMap<String, String>,
     canceled: &std::sync::atomic::AtomicBool,
     memo: Option<&crate::replay::ReplayMemo>,
-) -> Result<(Arc<tcp::Posted>, Lowering), ChainError> {
+) -> Result<((Arc<tcp::Posted>, Option<[u8; 32]>), Lowering), ChainError> {
     let memo = memo.filter(|memo| memo.is_enabled());
     let dialect = lookup(&planned.job.postprocessor)?;
     let options = tcp_options(planned, None)?;
@@ -183,7 +185,7 @@ pub(crate) fn post_setup_for_replay_shared(
             }
             match memo {
                 Some(memo) => memo.postings.post(lowering, input),
-                None => post_fresh(lowering, input).map(Arc::new),
+                None => post_fresh(lowering, input).map(|posted| (Arc::new(posted), None)),
             }
         },
     )

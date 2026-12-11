@@ -44,13 +44,14 @@ pub struct LoweredSetup {
 }
 
 pub(crate) struct LoweringEvidence {
-    /// Identity of the verified motion and clearance options in a replay.
-    pub(crate) motion_trace: Option<std::sync::Arc<()>>,
+    /// The content of every input of the lowered motion, which names it.
+    /// `None` when reuse is off or an input cannot be keyed.
+    pub(crate) motion: Option<[u8; 32]>,
     // Export can supply this prior lowering even from a different job. Its
-    // motion, checked stocks and blend-certification request must all match.
+    // motion and blend-certification request must both match.
     proof: Option<PostProof>,
     /// Geometry and blank that the independent fixture/part clearance stage
-    /// replays against, covered by the motion trace.
+    /// replays against, covered by the motion key.
     pub(crate) replay_part: chipwise_geom::TriMesh,
     pub(crate) replay_blank: chipwise_stockview::AnalyticStock,
 }
@@ -58,7 +59,6 @@ pub(crate) struct LoweringEvidence {
 struct PostProof {
     motion: [u8; 32],
     options: [u8; 32],
-    stocks: lowering_traces::StockReads,
 }
 
 /// The plan's record of a setup, or of the first setup when none is named.
@@ -329,31 +329,24 @@ impl LoweredSetup {
         let keys = (memo.is_some() || (post.is_some() && chipwise_cam::traces::reuse_enabled()))
             .then(|| inputs.keys())
             .flatten();
-        let key = keys.as_ref().map(|keys| keys.full);
+        let key = keys.as_ref().map(|keys| keys.motion);
         let certificate = post.as_deref().and_then(crate::post::options_key);
         let prior = previous.filter(|lowering| {
             lowering.evidence.proof.as_ref().is_some_and(|known| {
-                Some(known.motion) == key
-                    && Some(known.options) == certificate
-                    && inputs.still_reads(&known.stocks)
+                Some(known.motion) == key && Some(known.options) == certificate
             })
         });
-        let (lowering, motion_trace) = if let Some(prior) = prior {
+        let lowering = if let Some(prior) = prior {
             if let Some(options) = post.as_deref_mut() {
                 options.clone_from(prior.certified());
             }
-            (
-                prior.setup.lowering.clone(),
-                prior.evidence.motion_trace.clone(),
-            )
+            prior.setup.lowering.clone()
         } else {
             inputs.lower(canceled, memo, keys.as_ref())?
         };
-        let proof = key.zip(certificate).map(|(motion, options)| PostProof {
-            motion,
-            options,
-            stocks: inputs.stock_reads(),
-        });
+        let proof = key
+            .zip(certificate)
+            .map(|(motion, options)| PostProof { motion, options });
         if prior.is_none()
             && let Some(post) = post
             && (post.path_mode == Some(PathMode::Blend) || chain::controller_blends(post))
@@ -378,7 +371,7 @@ impl LoweredSetup {
             }
         }
         let evidence = LoweringEvidence {
-            motion_trace,
+            motion: key,
             proof,
             replay_part: env.part,
             replay_blank: env.stock,

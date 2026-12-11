@@ -6,14 +6,14 @@ use chipwise_cam::{
 };
 use chipwise_post::tcp;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 
-/// The checked NC and line attribution for a built-in dialect. A hit uses
-/// the very same verified lowering, including all generated repositions.
+/// The checked NC and line attribution for a built-in dialect, keyed by
+/// the content of the lowering's inputs and of every posting input.
 pub(crate) struct PostingTraces {
-    checked: Mutex<TraceStore<[u8; 32], Weak<()>, Arc<tcp::Posted>>>,
+    checked: Mutex<TraceStore<[u8; 32], (), Arc<tcp::Posted>>>,
     candidates: Mutex<TraceStore<String, (), Arc<tcp::OperationBlocks>>>,
     verified_blocks: AtomicUsize,
 }
@@ -37,53 +37,47 @@ impl PostingTraces {
         self.verified_blocks.load(Ordering::Relaxed)
     }
 
+    /// The posted program, and the content of all its inputs, which names it.
     pub(super) fn post(
         &self,
         lowering: &Lowering,
         input: chain::PostInput<'_>,
-    ) -> Result<Arc<tcp::Posted>, ChainError> {
-        let trace = lowering
-            .evidence
-            .motion_trace
-            .as_ref()
-            .and_then(|identity| {
-                let key = input_key(&(
-                    input.dialect.id(),
-                    options_key(input.options)?,
-                    input.assignments,
-                    input.operation_names,
-                    input.work_offset,
-                    input.header_comments,
-                    // Two distinct lowerings may have the same headers. The weak
-                    // reference in the trace keeps the allocation address unique.
-                    Arc::as_ptr(identity) as usize,
-                ))?;
-                Some((key, Arc::downgrade(identity)))
-            });
-        if let Some((key, id)) = &trace
+    ) -> Result<(Arc<tcp::Posted>, Option<[u8; 32]>), ChainError> {
+        let key = lowering.evidence.motion.and_then(|motion| {
+            input_key(&(
+                input.dialect.id(),
+                options_key(input.options)?,
+                input.assignments,
+                input.operation_names,
+                input.work_offset,
+                input.header_comments,
+                motion,
+            ))
+        });
+        if let Some(key) = key
             && let Some(known) = self
                 .checked
                 .lock()
                 .expect("posting traces")
-                .get(key, |old, _| old.ptr_eq(id))
+                .get(&key, |_, _| true)
         {
-            return Ok(Arc::clone(known));
+            return Ok((Arc::clone(known), Some(key)));
         }
         let posted = Arc::new(chain::post_with_blocks(
             &lowering.setup.lowering,
             input,
             Some(self),
         )?);
-        if let Some((key, id)) = trace {
+        if let Some(key) = key {
             let bytes = retained_bytes(&posted);
             self.checked.lock().expect("posting traces").insert(
                 key,
-                id,
+                (),
                 Arc::clone(&posted),
                 bytes,
             );
         }
-        Ok(posted)
+        Ok((posted, key))
     }
 }
 

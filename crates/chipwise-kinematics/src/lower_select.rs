@@ -33,7 +33,7 @@ pub(super) struct Node {
     pub pass: Option<u32>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(super) struct State {
     pub pose: Pose,
     pub joints: Joints,
@@ -403,7 +403,7 @@ pub(super) fn pinned(
                     && state.pose.axis.angle_to(&first.pose.axis) <= ANGULAR_EPS
             })
     });
-    if ctx.op > 0
+    if ctx.started
         && !leading_reposition
         && initial.is_some_and(|state| {
             ctx.machine.rotaries().iter().any(|rotary| {
@@ -553,7 +553,7 @@ pub(super) fn select(
     for (index, pair) in nodes.windows(2).enumerate() {
         if index > 0 && index % 256 == 0 {
             ctx.control.report(
-                ctx.op,
+                ctx.report_op,
                 LowerStage::Select,
                 index as f64 / nodes.len() as f64,
             )?;

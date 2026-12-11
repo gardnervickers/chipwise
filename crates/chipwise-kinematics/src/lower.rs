@@ -38,9 +38,9 @@ mod finding;
 mod links;
 #[path = "lower_motion.rs"]
 mod motion;
-#[path = "lower_prefix.rs"]
-mod prefix;
-pub use prefix::{LowerPrefix, OperationBoundary};
+#[path = "lower_operation.rs"]
+mod operation;
+pub use operation::{Carried, OperationLowering, OperationStore};
 #[path = "lower_select.rs"]
 mod select;
 #[path = "lower_timing.rs"]
@@ -560,19 +560,20 @@ pub fn lower_with_control(
     clearance: Option<&dyn PoseClearance>,
     control: &LowerControl<'_>,
 ) -> Result<Lowered, LoweringError> {
-    lower_from_prefix(toolpaths, machine, setup, options, clearance, control, None)
+    lower_reusing(toolpaths, machine, setup, options, clearance, control, None)
 }
 
-/// Resume a verified operation prefix or lower fresh, with the same machine
-/// checks and final winding reduction as [lower_with_control].
-pub fn lower_from_prefix(
+/// Lower each operation from the state the one before it left. An
+/// operation found in `store` for the same entry state is not lowered
+/// again; the result is the same with or without a store.
+pub fn lower_reusing(
     toolpaths: &[Toolpath],
     machine: &MachineModel,
     setup: &Setup,
     options: &LowerOptions,
     clearance: Option<&dyn PoseClearance>,
     control: &LowerControl<'_>,
-    mut prefix: Option<LowerPrefix<'_>>,
+    store: Option<&dyn OperationStore>,
 ) -> Result<Lowered, LoweringError> {
     control.check()?;
     let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
@@ -625,28 +626,106 @@ pub fn lower_from_prefix(
     let principal = machine
         .principal_kinematics(setup)
         .map_err(LoweringError::Kinematics)?;
-    let has_machine_bodies = !machine.bodies().is_empty();
-    let mut machine_checkers = [None, None];
     let admissible = Admissible::for_machine(machine, setup);
+    let env = Env {
+        machine,
+        setup,
+        options,
+        clearance,
+        control,
+        kin: kin.as_ref(),
+        timing_kin: timing_kin.as_ref(),
+        timing_frame,
+        principal: principal.as_ref(),
+        admissible: &admissible,
+    };
+    let mut machine_checkers = [None, None];
     let mut result = Lowered::default();
-    let mut current = setup.start_joints.map(|mut joints| {
-        for (i, value) in joints.iter_mut().enumerate().skip(3) {
-            if !machine.rotaries().iter().any(|axis| axis.name.index() == i) {
-                *value = 0.0;
+    let mut carried = Carried {
+        current: setup.start_joints.map(|mut joints| {
+            for (i, value) in joints.iter_mut().enumerate().skip(3) {
+                if !machine.rotaries().iter().any(|axis| axis.name.index() == i) {
+                    *value = 0.0;
+                }
             }
-        }
-        State::initial(joints, kin.as_ref())
-    });
-    let mut spindle = None;
-    let mut positioned_tool = None;
-    if let Some(trace) = &mut prefix {
-        if let Some(end) = trace.restore(&mut result, toolpaths.len())? {
-            current.clone_from(&end.current);
-            spindle = end.spindle;
-            positioned_tool = end.positioned_tool;
-        }
+            State::initial(joints, kin.as_ref())
+        }),
+        spindle: None,
+        positioned_tool: None,
+        started: false,
+    };
+    for (op, path) in toolpaths.iter().enumerate() {
+        control.check()?;
+        let lowered = match store.and_then(|store| store.load(op, &carried)) {
+            Some(known) => known,
+            None => {
+                let fresh = env
+                    .operation(path, &carried, op, &mut machine_checkers)
+                    .map_err(|error| error.at_operation(op))?;
+                let fresh = std::sync::Arc::new(fresh);
+                if let Some(store) = store {
+                    store.save(op, &carried, &fresh);
+                }
+                fresh
+            }
+        };
+        result.append(&lowered.lowered)?;
+        carried.clone_from(&lowered.exit);
     }
-    for (op, path) in toolpaths.iter().enumerate().skip(result.ops.len()) {
+    let current = carried.current;
+    result.max_winding_deg = machine
+        .rotaries()
+        .iter()
+        .map(|axis| {
+            let index = axis.name.index();
+            let initial = setup.start_joints.map_or(0.0, |joints| joints[index].abs());
+            let final_angle = current
+                .as_ref()
+                .map_or(0.0, |state| state.joints[index].abs());
+            let max = result
+                .moves()
+                .fold(initial.max(final_angle), |max, movement| {
+                    max.max(movement.from[index].abs())
+                        .max(movement.to[index].abs())
+                });
+            (axis.name.as_str().to_ascii_uppercase(), max)
+        })
+        .collect();
+    Ok(result)
+}
+
+/// The setup-wide inputs of [lower_reusing], shared by every operation.
+struct Env<'a> {
+    machine: &'a MachineModel,
+    setup: &'a Setup,
+    options: &'a LowerOptions,
+    clearance: Option<&'a dyn PoseClearance>,
+    control: &'a LowerControl<'a>,
+    kin: &'a dyn Kinematics,
+    timing_kin: &'a dyn Kinematics,
+    timing_frame: crate::math::Frame,
+    principal: &'a dyn Kinematics,
+    admissible: &'a Admissible,
+}
+
+impl<'a> Env<'a> {
+    /// Lower one operation as the only entry of its own tables, on its own
+    /// clock, from the state `carried` in. `op` only reports progress.
+    fn operation(
+        &self,
+        path: &Toolpath,
+        carried: &Carried,
+        op: usize,
+        machine_checkers: &mut [Option<MachineBodyChecker<'a>>; 2],
+    ) -> Result<OperationLowering, LoweringError> {
+        let Env {
+            machine,
+            setup,
+            options,
+            clearance,
+            control,
+            ..
+        } = *self;
         control.report(op, LowerStage::Validate, 0.0)?;
         let validation = ValidateOptions {
             budget: options.tolerance,
@@ -655,33 +734,32 @@ pub fn lower_from_prefix(
         if let Err(errors) = path.validate(&validation) {
             if let Some(error) = errors.into_iter().next() {
                 return Err(LoweringError::InvalidToolpath {
-                    op,
+                    op: 0,
                     error: Box::new(error),
                 });
             }
         }
         control.report(op, LowerStage::Validate, 1.0)?;
         let gauge = setup.gauge_lengths.get(&path.tool.0).copied();
-        let tool = if let Some(index) = result.tools.iter().position(|tool| tool.id == path.tool) {
-            index
-        } else {
-            let index = result.tools.len();
-            result.tools.push(LoweredTool {
+        let mut result = Lowered {
+            tools: vec![LoweredTool {
                 id: path.tool.clone(),
                 gauge_length: gauge,
-            });
-            index
+            }],
+            ops: vec![path.op.clone()],
+            ..Lowered::default()
         };
-        result.ops.push(path.op.clone());
+        let tool = 0;
         let offset = setup.work_offset.filter(|_| gauge.is_some());
-        let (nodes, actions) = actions(path, op)?;
+        let (nodes, actions) = actions(path, 0)?;
         if offset.is_none() && !nodes.is_empty() {
             result
                 .findings
-                .push(LoweringFinding::LinearTravelSkipped { op });
+                .push(LoweringFinding::LinearTravelSkipped { op: 0 });
         }
         let clearance =
             clearance.map(|provider| provider.for_operation(&path.op.0).unwrap_or(provider));
+        let has_machine_bodies = !machine.bodies().is_empty();
         let geometry = has_machine_bodies
             .then(|| clearance.and_then(|provider| provider.machine_geometry(&path.tool.0)))
             .flatten();
@@ -715,6 +793,11 @@ pub fn lower_from_prefix(
                 .chain(geometry.stock.map(stock_obstacle))
                 .collect()
         });
+        let current = carried.current.clone();
+        // Whether this operation's tool stands where it last moved, and
+        // whether a tool change has made every tool's position unknown.
+        let mut positioned = carried.positioned_tool.as_ref() == Some(&path.tool);
+        let mut changed = false;
         let mut context = Context {
             result: &mut result,
             machine,
@@ -724,16 +807,18 @@ pub fn lower_from_prefix(
             machine_checker,
             assembly: assembly.as_ref(),
             obstacles: &obstacles,
-            kin: kin.as_ref(),
-            timing_kin: timing_kin.as_ref(),
-            timing_frame,
-            principal: principal.as_ref(),
-            admissible: &admissible,
+            kin: self.kin,
+            timing_kin: self.timing_kin,
+            timing_frame: self.timing_frame,
+            principal: self.principal,
+            admissible: self.admissible,
             tool,
-            op,
+            op: 0,
+            report_op: op,
+            started: carried.started,
             gauge: gauge.unwrap_or(0.0),
             offset,
-            spindle,
+            spindle: carried.spindle,
             // Chords share the tessellation stage with what made the path.
             tessellation_left: options.tolerance.share(ToleranceStage::Tessellation)
                 - path.tolerance.used(ToleranceStage::Tessellation),
@@ -767,13 +852,12 @@ pub fn lower_from_prefix(
             if let Action::Event(event) = action {
                 context.event(event)?;
                 if matches!(event, MachineEvent::ToolChange { .. }) {
-                    positioned_tool = None;
+                    positioned = false;
+                    changed = true;
                 }
                 continue;
             }
-            let entry_clearance = options
-                .xyz_entry_clearance_z
-                .filter(|_| positioned_tool != Some(tool));
+            let entry_clearance = options.xyz_entry_clearance_z.filter(|_| !positioned);
             if prior.is_none() {
                 if let Some(entry) = first {
                     context.record_axis(&entry.state);
@@ -806,7 +890,7 @@ pub fn lower_from_prefix(
             if let Some(z) = entry_clearance {
                 context.xyz_entry(start, z, at)?;
             }
-            positioned_tool = Some(tool);
+            positioned = true;
             context.record_axis(&end.state);
             match action {
                 Action::Fixed(movement) => context.fixed(start, &end.state, movement, at)?,
@@ -846,31 +930,23 @@ pub fn lower_from_prefix(
             prior = Some(end.state.clone());
         }
         control.report(op, LowerStage::Emit, 1.0)?;
-        current = prior.or(current);
-        spindle = context.spindle;
-        if let Some(trace) = &mut prefix {
-            trace.complete(&result, current.clone(), spindle, positioned_tool);
-        }
-    }
-    result.max_winding_deg = machine
-        .rotaries()
-        .iter()
-        .map(|axis| {
-            let index = axis.name.index();
-            let initial = setup.start_joints.map_or(0.0, |joints| joints[index].abs());
-            let final_angle = current
-                .as_ref()
-                .map_or(0.0, |state| state.joints[index].abs());
-            let max = result
-                .moves()
-                .fold(initial.max(final_angle), |max, movement| {
-                    max.max(movement.from[index].abs())
-                        .max(movement.to[index].abs())
-                });
-            (axis.name.as_str().to_ascii_uppercase(), max)
+        let spindle = context.spindle;
+        Ok(OperationLowering {
+            lowered: result,
+            exit: Carried {
+                current: prior.or(current),
+                spindle,
+                positioned_tool: if positioned {
+                    Some(path.tool.clone())
+                } else if changed {
+                    None
+                } else {
+                    carried.positioned_tool.clone()
+                },
+                started: true,
+            },
         })
-        .collect();
-    Ok(result)
+    }
 }
 
 struct Context<'a> {
@@ -893,6 +969,10 @@ struct Context<'a> {
     admissible: &'a Admissible,
     tool: usize,
     op: usize,
+    /// The operation's index in the whole program, for progress only.
+    report_op: usize,
+    /// An operation came before this one.
+    started: bool,
     gauge: f64,
     offset: Option<[f64; 3]>,
     spindle: Option<f64>,

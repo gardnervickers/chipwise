@@ -245,14 +245,14 @@ impl Replay {
         let mut planned_axes = Vec::new();
         let mut decoded_inputs = None;
         let (lowered, mut motion, program_identity, lowering) = match replay {
-            Ok((posted, lowering)) => {
+            Ok(((posted, program_key), lowering)) => {
                 let lowered = Arc::clone(&lowering.setup);
                 let decoded = decoded::DecodedProgram::for_replay(
                     &posted,
                     &lowering,
-                    memo.map(|memo| &memo.decoded),
+                    memo.map(|memo| &memo.decoded).zip(program_key),
                 )?;
-                decoded_inputs = decoded::Inputs::new(&posted, &lowering);
+                decoded_inputs = program_key;
                 planned_axes = decoded.axes;
                 (
                     lowered,

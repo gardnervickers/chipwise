@@ -1,8 +1,10 @@
 //! Decode an immutable posted program against the lowering used to emit it.
 //! Comments can change line maps and the controller's initial state can
-//! change its motion, even when two NC instruction digests match.
+//! change its motion, even when two NC instruction digests match, so a
+//! decoded program is keyed by the content of all the posted program's
+//! inputs, which include the lowering's.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use chipwise_cam::traces::TraceStore;
 use chipwise_kinematics::Setup;
@@ -12,28 +14,7 @@ use chipwise_verify::{PlannedAxis, positioning_lines};
 
 use super::{LoweredSetup, ReplayError, planned_feed};
 
-#[derive(Clone)]
-pub(super) struct Inputs {
-    posted: Weak<Posted>,
-    lowering: Weak<()>,
-}
-
-impl Inputs {
-    pub(super) fn new(posted: &Arc<Posted>, lowering: &crate::post::Lowering) -> Option<Self> {
-        Some(Self {
-            posted: Arc::downgrade(posted),
-            lowering: Arc::downgrade(lowering.evidence.motion_trace.as_ref()?),
-        })
-    }
-}
-
-impl PartialEq for Inputs {
-    fn eq(&self, other: &Self) -> bool {
-        self.posted.ptr_eq(&other.posted) && self.lowering.ptr_eq(&other.lowering)
-    }
-}
-
-pub(super) struct DecodedPrograms(Mutex<TraceStore<Inputs, (), Arc<DecodedProgram>>>);
+pub(super) struct DecodedPrograms(Mutex<TraceStore<[u8; 32], (), Arc<DecodedProgram>>>);
 
 impl DecodedPrograms {
     pub(super) fn stats(&self) -> chipwise_cam::traces::TraceStats {
@@ -61,13 +42,11 @@ impl DecodedProgram {
     pub(super) fn for_replay(
         posted: &Arc<Posted>,
         lowering: &crate::post::Lowering,
-        store: Option<&DecodedPrograms>,
+        store: Option<(&DecodedPrograms, [u8; 32])>,
     ) -> Result<Self, ReplayError> {
-        let Some((store, key)) = store.zip(Inputs::new(posted, lowering)) else {
+        let Some((store, key)) = store else {
             return Self::decode(posted, &lowering.setup);
         };
-        // Weak identities reserve the allocation addresses for this trace's
-        // lifetime without retaining the input geometry or posted vectors.
         let known = store
             .0
             .lock()

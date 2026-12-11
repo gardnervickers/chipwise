@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Local orientation branch, independent of rotary winding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum OrientationBranch {
     /// Negative inclination derivative in orientation-stage order.
     Negative,

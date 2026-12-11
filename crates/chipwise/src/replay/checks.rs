@@ -1,34 +1,17 @@
-//! Clearance findings for a decoded posted program. The lowering trace
-//! establishes the part, blank, mount, kinematics, assemblies, fixture
-//! meshes and their clearances. Replay also reads the actual tool number
-//! assignments, fixture applicability, authorized removals and carried stock.
+//! Clearance findings for a decoded posted program. The posted program's
+//! key covers the lowering's: the part, blank, mount, kinematics,
+//! assemblies, fixture meshes and their clearances. Replay also reads the
+//! actual tool number assignments, fixture applicability, authorized
+//! removals and the material of the carried stock.
 
 use chipwise_cam::traces::{TraceStore, input_key};
 use chipwise_geom::removal::RemovalVolumes;
 use chipwise_stockview::StockSnapshot;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use super::*;
 
-struct Key {
-    decoded: decoded::Inputs,
-    checks: [u8; 32],
-    entry: Option<Weak<dyn StockSnapshot>>,
-}
-
-impl PartialEq for Key {
-    fn eq(&self, other: &Self) -> bool {
-        self.decoded == other.decoded
-            && self.checks == other.checks
-            && match (&self.entry, &other.entry) {
-                (Some(a), Some(b)) => a.ptr_eq(b),
-                (None, None) => true,
-                _ => false,
-            }
-    }
-}
-
-pub(super) struct Findings(Mutex<TraceStore<Key, (), Arc<[Finding]>>>);
+pub(super) struct Findings(Mutex<TraceStore<[u8; 32], (), Arc<[Finding]>>>);
 
 impl Findings {
     pub(super) fn stats(&self) -> chipwise_cam::traces::TraceStats {
@@ -53,7 +36,7 @@ pub(super) struct Query<'a> {
 }
 
 impl Query<'_> {
-    fn key(&self, decoded: decoded::Inputs) -> Option<Key> {
+    fn key(&self, program: [u8; 32]) -> Option<[u8; 32]> {
         let fixtures: Vec<_> = self
             .lowered
             .fixtures
@@ -61,9 +44,14 @@ impl Query<'_> {
             .map(|f| (&f.name, &f.operations))
             .collect();
         let context = self.context;
-        Some(Key {
-            decoded,
-            checks: input_key(&(
+        let entry = match self.entry {
+            Some(stock) => Some(stock.material_fingerprint()?),
+            None => None,
+        };
+        input_key(&(
+            program,
+            entry,
+            (
                 context.setup,
                 context.ops,
                 context.tolerance,
@@ -75,22 +63,21 @@ impl Query<'_> {
                 &self.lowered.assignments,
                 fixtures,
                 self.lowered.fixture_clearance_mm,
-            ))?,
-            entry: self.entry.map(Arc::downgrade),
-        })
+            ),
+        ))
     }
 
     pub(super) fn run(
         &self,
         evidence: &crate::program::LoweringEvidence,
-        decoded: Option<decoded::Inputs>,
+        program: Option<[u8; 32]>,
         memo: Option<&ReplayMemo>,
         canceled: &AtomicBool,
     ) -> Result<Vec<Finding>, String> {
         if canceled.load(Ordering::Relaxed) {
             return Err(SUPERSEDED.into());
         }
-        let cache = memo.zip(decoded.and_then(|id| self.key(id)));
+        let cache = memo.zip(program.and_then(|key| self.key(key)));
         if let Some((memo, key)) = &cache {
             let known = memo
                 .findings

@@ -1072,17 +1072,100 @@ fn repeated_lowering_is_byte_identical() {
     assert_eq!(bytes(), bytes());
 }
 
-#[test]
-fn verified_operation_prefix_preserves_rotary_winding_clock_and_spindle() {
-    use chipwise_kinematics::lower::{LowerPrefix, lower_from_prefix};
+/// Operation lowerings by the operation's path and the state it is
+/// entered with: the setup-wide inputs are the same throughout a test.
+#[derive(Default)]
+struct OperationTable {
+    entries: std::sync::Mutex<
+        std::collections::HashMap<
+            Vec<u8>,
+            std::sync::Arc<chipwise_kinematics::lower::OperationLowering>,
+        >,
+    >,
+    hits: std::sync::atomic::AtomicUsize,
+    misses: std::sync::atomic::AtomicUsize,
+}
+
+struct Keyed<'a>(&'a OperationTable, &'a [Toolpath]);
+
+impl Keyed<'_> {
+    fn key(&self, op: usize, carried: &chipwise_kinematics::lower::Carried) -> Vec<u8> {
+        serde_json::to_vec(&(&self.1[op], carried)).unwrap()
+    }
+}
+
+impl chipwise_kinematics::lower::OperationStore for Keyed<'_> {
+    fn load(
+        &self,
+        op: usize,
+        carried: &chipwise_kinematics::lower::Carried,
+    ) -> Option<std::sync::Arc<chipwise_kinematics::lower::OperationLowering>> {
+        let known = self
+            .0
+            .entries
+            .lock()
+            .unwrap()
+            .get(&self.key(op, carried))
+            .cloned();
+        let counter = if known.is_some() {
+            &self.0.hits
+        } else {
+            &self.0.misses
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        known
+    }
+
+    fn save(
+        &self,
+        op: usize,
+        carried: &chipwise_kinematics::lower::Carried,
+        lowered: &std::sync::Arc<chipwise_kinematics::lower::OperationLowering>,
+    ) {
+        let key = self.key(op, carried);
+        self.0.entries.lock().unwrap().insert(key, lowered.clone());
+    }
+}
+
+impl OperationTable {
+    /// Lower with the table, check the bytes against a lowering without
+    /// it, and count the operations taken from it and lowered.
+    fn lower(
+        &self,
+        paths: &[Toolpath],
+        machine: &chipwise_kinematics::MachineModel,
+        setup: &Setup,
+    ) -> ([usize; 2], chipwise_kinematics::Lowered) {
+        use chipwise_kinematics::lower::lower_reusing;
+        let options = LowerOptions::default();
+        let before = [&self.hits, &self.misses].map(|n| n.load(Ordering::Relaxed));
+        let reused = lower_reusing(
+            paths,
+            machine,
+            setup,
+            &options,
+            None,
+            &LowerControl::default(),
+            Some(&Keyed(self, paths)),
+        )
+        .unwrap();
+        let fresh = lower(paths, machine, setup, &options, None).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&reused).unwrap(),
+            serde_json::to_vec(&fresh).unwrap(),
+            "a reused lowering differs from a fresh one"
+        );
+        let after = [&self.hits, &self.misses].map(|n| n.load(Ordering::Relaxed));
+        ([after[0] - before[0], after[1] - before[1]], reused)
+    }
+}
+
+/// Three operations on a table-table machine: a precession that winds C
+/// past a turn with the spindle on, a short continuation, and one more.
+fn winding_operations(kin: &dyn Kinematics) -> Vec<Toolpath> {
     use chipwise_toolpath::{MachineEvent, SpindleDirection};
-    let machine = profiles::named("xyzac-table-table").unwrap();
-    let setup = Setup {
-        start_joints: Some(ac_joints(Point3::ZERO, 20.0, 0.0)),
-        ..Setup::default()
-    };
-    let kin = machine.kinematics(&setup).unwrap();
-    let mut first = precession(kin.as_ref(), 365);
+    let mut first = precession(kin, 365);
+    first.op = OpId("first".into());
     first.spans.insert(
         0,
         Span::Event(MachineEvent::Spindle {
@@ -1096,56 +1179,75 @@ fn verified_operation_prefix_preserves_rotary_winding_clock_and_spindle() {
     };
     let mut end = last.clone();
     end.tip += Point3::X;
-    let mut second = path(vec![simultaneous(vec![last, end])]);
+    let mut further = end.clone();
+    further.tip += Point3::Y;
+    let mut second = path(vec![simultaneous(vec![last, end.clone()])]);
     second.op = OpId("second".into());
-    let mut paths = [first, second];
-    let options = LowerOptions::default();
-    let mut boundaries = Vec::new();
-    let earlier = lower_from_prefix(
-        &paths,
-        &machine,
-        &setup,
-        &options,
-        None,
-        &LowerControl::default(),
-        Some(LowerPrefix {
-            previous: None,
-            record: &mut boundaries,
-        }),
-    )
-    .unwrap();
-    paths[1]
-        .spans
-        .insert(0, Span::Event(MachineEvent::Dwell { seconds: 1.125 }));
-    let fresh = lower(&paths, &machine, &setup, &options, None).unwrap();
-    let progress = RefCell::new(Vec::new());
-    let report = |op, _, _| progress.borrow_mut().push(op);
-    let mut updated = Vec::new();
-    let resumed = lower_from_prefix(
-        &paths,
-        &machine,
-        &setup,
-        &options,
-        None,
-        &LowerControl {
-            cancel: None,
-            progress: Some(&report),
-        },
-        Some(LowerPrefix {
-            previous: Some((&earlier, &boundaries[..1])),
-            record: &mut updated,
-        }),
-    )
-    .unwrap();
-    assert_eq!(updated.len(), 2);
-    assert!(!progress.borrow().is_empty());
-    assert!(progress.borrow().iter().all(|&op| op == 1));
-    assert!(resumed.moves().last().unwrap().from[5] > 360.);
-    assert_eq!(resumed.moves().last().unwrap().spindle_rpm, Some(4_000.));
-    assert_eq!(
-        serde_json::to_vec(&resumed).unwrap(),
-        serde_json::to_vec(&fresh).unwrap()
+    let mut third = path(vec![simultaneous(vec![end, further])]);
+    third.op = OpId("third".into());
+    vec![first, second, third]
+}
+
+#[test]
+fn operations_after_an_edit_that_ends_in_the_same_state_are_reused() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let setup = Setup {
+        start_joints: Some(ac_joints(Point3::ZERO, 20.0, 0.0)),
+        ..Setup::default()
+    };
+    let kin = machine.kinematics(&setup).unwrap();
+    let table = OperationTable::default();
+    let mut paths = winding_operations(kin.as_ref());
+    assert_eq!(table.lower(&paths, &machine, &setup).0, [0, 3]);
+    assert_eq!(table.lower(&paths, &machine, &setup).0, [3, 0]);
+
+    // A slower first operation ends where it did, with the same spindle
+    // and tool: the operations after it are joined on its later clock.
+    let Span::Simultaneous { samples, .. } = &mut paths[0].spans[1] else {
+        unreachable!();
+    };
+    samples
+        .iter_mut()
+        .for_each(|sample| sample.feed = Feed::PerMinute(300.0));
+    let (counts, slower) = table.lower(&paths, &machine, &setup);
+    assert_eq!(counts, [2, 1]);
+    let last = slower.moves().last().unwrap();
+    assert!(last.from[5] > 360.);
+    assert_eq!(last.spindle_rpm, Some(4_000.));
+    assert_eq!(last.op, 2);
+
+    // A dwell in the middle operation changes only that one.
+    paths[1].spans.insert(
+        0,
+        Span::Event(chipwise_toolpath::MachineEvent::Dwell { seconds: 1.125 }),
     );
+    assert_eq!(table.lower(&paths, &machine, &setup).0, [2, 1]);
+
+    // A different tool for the first operation changes what the second is
+    // entered with. The third is entered as before and is reused.
+    paths[0].tool = ToolId("flat".into());
+    let (counts, retooled) = table.lower(&paths, &machine, &setup);
+    assert_eq!(counts, [1, 2]);
+    assert_eq!(retooled.tools.len(), 2);
+    assert!(
+        retooled
+            .moves()
+            .all(|motion| motion.tool == usize::from(motion.op > 0))
+    );
+}
+
+#[test]
+fn a_failure_in_a_later_operation_names_its_place_in_the_program() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let setup = Setup {
+        start_joints: Some(ac_joints(Point3::ZERO, 20.0, 0.0)),
+        ..Setup::default()
+    };
+    let kin = machine.kinematics(&setup).unwrap();
+    let mut paths = winding_operations(kin.as_ref());
+    paths[2] = path(vec![simultaneous(vec![])]);
+    let error = lower(&paths, &machine, &setup, &LowerOptions::default(), None).unwrap_err();
+    assert_eq!(error.operation(), Some(2), "{error}");
 }
 
 #[test]

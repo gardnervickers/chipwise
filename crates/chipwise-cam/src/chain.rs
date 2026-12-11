@@ -29,7 +29,7 @@ use chipwise_geom::{
 use chipwise_kinematics::{
     Joints, LowerOptions, Lowered, LoweringError, MachineGeometry, MachineModel, PoseClearance,
     Setup, TcpMotion, TcpMove,
-    lower::{LowerControl, LowerPrefix, lower_from_prefix, lower_with_control},
+    lower::{LowerControl, OperationStore, lower_reusing, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::{AnalyticStock, StockBlank, StockSnapshot, StockView};
@@ -476,21 +476,23 @@ pub fn lower_collision_preview(
     lower_program(input, control, indexed, true, None)
 }
 
-/// Continue after a verified prefix of lowered operations. Collision preview
-/// can retry the entire program without machine bodies and uses [lower_collision_preview].
+/// [lower] or [lower_indexed], taking each operation's lowering from
+/// `store` when it holds one for the same inputs. Collision preview can
+/// retry the entire program without machine bodies and uses
+/// [lower_collision_preview].
 pub fn lower_operations(
     input: LowerInput<'_>,
     control: &LowerControl<'_>,
     indexes: &BTreeMap<String, Joints>,
     stock: &BTreeMap<String, Arc<dyn StockSnapshot>>,
-    prefix: LowerPrefix<'_>,
+    store: &dyn OperationStore,
 ) -> Result<LowerOutput, ChainError> {
     lower_program(
         input,
         control,
         (!indexes.is_empty()).then_some((indexes, stock)),
         false,
-        Some(prefix),
+        Some(store),
     )
 }
 
@@ -502,7 +504,7 @@ fn lower_program(
         &BTreeMap<String, Arc<dyn StockSnapshot>>,
     )>,
     collision_preview: bool,
-    prefix: Option<LowerPrefix<'_>>,
+    store: Option<&dyn OperationStore>,
 ) -> Result<LowerOutput, ChainError> {
     let mut clearances = Vec::new();
     let mut by_op = BTreeMap::new();
@@ -599,14 +601,14 @@ fn lower_program(
         (None, [(_, only)]) => only,
         _ => &all,
     };
-    let lowered = lower_from_prefix(
+    let lowered = lower_reusing(
         input.paths,
         input.machine,
         input.setup,
         &options,
         Some(clearance),
         control,
-        prefix,
+        store,
     );
     // A retained path can also hit a machine body or block a transfer during
     // lowering. In that case replay its nominal motion with physical kinematics.
