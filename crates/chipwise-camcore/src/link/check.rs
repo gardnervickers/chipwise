@@ -96,7 +96,7 @@ impl Motion {
     }
 }
 
-struct SplinePoseCurve {
+pub(crate) struct SplinePoseCurve {
     curve: CubicSpline,
     axis: Unit3,
     max_speed: f64,
@@ -104,7 +104,7 @@ struct SplinePoseCurve {
 }
 
 impl SplinePoseCurve {
-    fn new(curve: CubicSpline, axis: Unit3) -> Self {
+    pub(crate) fn new(curve: CubicSpline, axis: Unit3) -> Self {
         let control = curve.control_points();
         // The derivative is itself a Bézier curve. Its control polygon
         // bounds speed everywhere, and every material point translates by

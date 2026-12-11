@@ -816,3 +816,7 @@ mod tests {
         assert_eq!(kept[0]["heldBy"]["target"]["op"], op.as_str(), "{export}");
     }
 }
+
+#[cfg(test)]
+#[path = "release_parity.rs"]
+mod parity;

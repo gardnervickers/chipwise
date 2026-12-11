@@ -349,9 +349,13 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
         .iter()
         .find(|row| row["id"] == id)
         .unwrap();
-    assert_eq!(result["status"], "refused", "{result:?}");
+    assert_eq!(result["status"], "planned", "{result:?}");
+    assert!(result["errors"][0]["span"].is_number());
     assert!(
-        result["reason"].as_str().unwrap().contains("fixture"),
+        result["errors"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fixture"),
         "{result:?}"
     );
     let location = &result["diagnostic"]["at"];
@@ -380,9 +384,13 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
         .iter()
         .find(|row| row["id"] == id)
         .unwrap();
-    assert_eq!(result["status"], "refused", "{result:?}");
+    assert_eq!(result["status"], "planned", "{result:?}");
+    assert!(result["errors"][0]["span"].is_number());
     assert!(
-        result["reason"].as_str().unwrap().contains("fixture"),
+        result["errors"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fixture"),
         "{result:?}"
     );
     assert_eq!(&result["diagnostic"]["at"], location);

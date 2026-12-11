@@ -33,6 +33,9 @@ pub(crate) fn line(finding: &Finding) -> String {
                 None => "The program holds the tool off the planned axis".into(),
             };
         }
+        known if *known == code::AUTHORIZED_REMOVAL => {
+            "Gouge checks allow the removal volume specified by this operation."
+        }
         known if *known == code::STOCK_FROM_BLANK => {
             "This setup starts from its stock box because previous setup stock transfer is unavailable."
         }

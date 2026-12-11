@@ -513,11 +513,7 @@ fn prefix(stock: &StockSource<'_>, grid: Grid) -> Option<[u8; 32]> {
         StockSource::Transferred(transfer) => {
             hash.update(b"remount");
             hash.update(transfer.previous.replay_geometry.as_ref()?.whole?);
-            for (axis, sign) in transfer.axes {
-                hash.update(axis.to_le_bytes());
-                hash.update(sign.to_bits().to_le_bytes());
-            }
-            for coord in transfer.shift {
+            for coord in transfer.transform {
                 hash.update(coord.to_bits().to_le_bytes());
             }
         }

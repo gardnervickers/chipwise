@@ -180,7 +180,12 @@ pub(crate) fn mesh(
                     "kind": fixture["kind"],
                     "appliesTo": fixture["appliesTo"],
                 });
-                // A chuck or tailstock is drawn round; its box is for checks.
+                if let Some(centre) = fixture.get("liveCentre") {
+                    let centre: chipwise_cam::fixtures::LiveCentre = read(centre, "live centre")?;
+                    let (points, triangles) = centre.mesh();
+                    glb.triangles(&points, triangles.as_flattened(), None, extras)?;
+                    continue;
+                }
                 let cylinder = &fixture["cylinder"];
                 if cylinder.is_object() {
                     glb.cylinder_mesh(

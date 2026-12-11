@@ -384,13 +384,30 @@ pub(crate) fn collect_fixture_meshes(
             }
             let a = to_part(min);
             let b = to_part(max);
+            let mesh = if item["kind"] == "mesh" {
+                read::<crate::bodies::BodyMesh>(&item["mesh_model"], "fixture body")?.solid()?
+            } else if let Some(centre) = item.get("liveCentre") {
+                let centre: crate::fixtures::LiveCentre = read(centre, "live centre")?;
+                let (vertices, triangles) = centre.mesh();
+                let ids = vec![FaceId(0); triangles.len()];
+                let info = vec![FaceInfo {
+                    id: FaceId(0),
+                    hint: SurfaceHint::Freeform,
+                }];
+                TriMesh::new(
+                    vertices.into_iter().map(to_part).collect(),
+                    triangles,
+                    ids,
+                    info,
+                    MeshBuildOptions::default(),
+                )
+                .map_err(|error| error.to_string())?
+            } else {
+                box_mesh(a.min(b), a.max(b))?
+            };
             Ok(ResolvedFixture {
                 name,
-                mesh: if item["kind"] == "mesh" {
-                    read::<crate::bodies::BodyMesh>(&item["mesh_model"], "fixture body")?.solid()?
-                } else {
-                    box_mesh(a.min(b), a.max(b))?
-                },
+                mesh,
                 operations: (item["appliesTo"] != "all").then(|| {
                     item["appliesTo"]
                         .as_array()

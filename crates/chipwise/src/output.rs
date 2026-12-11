@@ -2,15 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chipwise_finding::Finding;
-
 use crate::{
     Document, Engine, Error, Plan,
     post::{
-        PostHeader, clean_stem, lookup, post_setup_reusing, program_file_name, program_identity,
-        program_number, setup_index, tcp_options,
+        PostHeader, clean_stem, lookup, post_setup_reusing, program_file_name, program_number,
+        resolved_options, setup_index,
     },
-    release::{self, Problem},
+    release::{self, Candidate, ReplayEvidence, SetupDecision},
     verify::Verification,
 };
 
@@ -20,7 +18,9 @@ use crate::{
 pub struct PostRequest {
     /// File name without its extension. The part's file name when `None`.
     pub file_stem: Option<String>,
-    /// [Finding::id] of each finding the operator accepted. Only a finding
+    /// Candidate overrides. Changing instructions requires a new replay.
+    pub options: Option<chipwise_post::tcp::Options>,
+    /// [chipwise_finding::Finding::id] of each finding the operator accepted. Only a finding
     /// that [release::can_accept] allows is accepted.
     pub accepted: BTreeSet<String>,
 }
@@ -48,6 +48,7 @@ pub struct HeldSetup {
 pub struct Posted {
     pub files: Vec<ProgramFile>,
     pub held: Vec<HeldSetup>,
+    pub decisions: Vec<SetupDecision>,
 }
 
 impl Engine {
@@ -65,44 +66,39 @@ impl Engine {
         verification: &Verification,
         request: &PostRequest,
     ) -> Result<Posted, Error> {
+        let posted = self.evaluate_post(document, plan, verification, request)?;
+        if posted.files.is_empty() {
+            let mut reasons = posted
+                .held
+                .into_iter()
+                .flat_map(|held| held.reasons)
+                .collect::<Vec<_>>();
+            reasons.dedup();
+            if reasons.is_empty() {
+                reasons.push(chipwise_cam::NO_TOOLPATHS.to_owned());
+            }
+            return Err(Error::Blocked(reasons));
+        }
+        Ok(posted)
+    }
+
+    /// Return every decision, even when there are no releasable files.
+    pub fn evaluate_post(
+        &self,
+        document: &Document,
+        plan: &Plan,
+        verification: &Verification,
+        request: &PostRequest,
+    ) -> Result<Posted, Error> {
         if !plan.matches_document(document) || !verification.covers(plan) {
             return Err(Error::Stale);
         }
         let planned = plan.planned();
-        let mut holds = release::plan_holds(planned);
-        holds.extend(
-            verification
-                .findings()
-                .filter(|finding| {
-                    let problem = Problem::of(finding);
-                    let accepted =
-                        release::can_accept(&problem) && request.accepted.contains(&finding.id());
-                    release::blocks_post(&problem.accepted(accepted))
-                })
-                .map(|finding: &Finding| release::Hold::new(finding.setup.clone(), finding.text())),
-        );
-        let held: Vec<_> = verification
-            .setups()
-            .iter()
-            .filter_map(|simulation| {
-                let reasons: Vec<_> = holds
-                    .iter()
-                    .filter(|hold| hold.holds(simulation.setup()))
-                    .map(|hold| hold.text.clone())
-                    .collect();
-                (!reasons.is_empty()).then(|| HeldSetup {
-                    setup: simulation.setup().to_owned(),
-                    reasons,
-                })
-            })
-            .collect();
-        if !held.is_empty() && held.len() == verification.setups().len() {
-            let mut reasons: Vec<_> = holds.into_iter().map(|hold| hold.text).collect();
-            reasons.dedup();
-            return Err(Error::Blocked(reasons));
-        }
+        let mut held = Vec::new();
+        let mut decisions = Vec::new();
         let dialect = lookup(&planned.job.postprocessor).map_err(Error::Post)?;
-        let options = tcp_options(planned, None).map_err(Error::Post)?;
+        let options = resolved_options(planned, request.options.clone().unwrap_or_default())
+            .map_err(Error::Post)?;
         let stem = clean_stem(
             request
                 .file_stem
@@ -118,16 +114,36 @@ impl Engine {
             .collect();
         let several = verification.setups().len() > 1;
         let mut files = Vec::new();
-        for simulation in verification.setups() {
-            if held.iter().any(|setup| setup.setup == simulation.setup()) {
+        for program in &planned.programs {
+            let replay = verification
+                .setups()
+                .iter()
+                .find(|sim| sim.setup() == program.setup)
+                .map(|sim| sim.replay());
+            let evidence = replay.map(ReplayEvidence::from_replay);
+            let assess = |candidate| {
+                release::decide(
+                    planned,
+                    program,
+                    evidence.as_ref(),
+                    candidate,
+                    &request.accepted,
+                    &[],
+                )
+            };
+            if program.toolpaths.is_empty()
+                || crate::program::has_collision(planned, &program.setup)
+            {
+                let decision = assess(Candidate::NoMotion);
+                if !program.toolpaths.is_empty() {
+                    held.push(HeldSetup {
+                        setup: program.setup.clone(),
+                        reasons: decision.reasons.clone(),
+                    });
+                }
+                decisions.push(decision);
                 continue;
             }
-            let replay = simulation.replay();
-            let program = planned
-                .programs
-                .iter()
-                .find(|program| program.setup == simulation.setup())
-                .ok_or(Error::Stale)?;
             let index = setup_index(planned, program);
             let number = program_number(planned.effective_post_options.program_number, index)
                 .map_err(Error::Post)?;
@@ -142,22 +158,36 @@ impl Engine {
                     comment: None,
                     operation_names: &operation_names,
                 },
-                replay.lowering.as_ref(),
+                replay.and_then(|r| r.lowering.as_ref()),
             )
-            .map_err(|error| Error::Post(error.to_string()))?;
-            if replay.program.as_deref() != Some(program_identity(&posted.text).as_str()) {
-                return Err(Error::Post(format!(
-                    "The program of setup {} is not the one that was verified.",
-                    simulation.setup()
-                )));
-            }
-            files.push(ProgramFile {
-                setup: simulation.setup().to_owned(),
-                name: program_file_name(&stem, dialect.file_extension(), several.then_some(index)),
-                text: posted.text,
+            .map_err(|error| error.line());
+            let decision = assess(match &posted {
+                Ok(candidate) => Candidate::Posted(candidate),
+                Err(reason) => Candidate::Failed(reason),
             });
+            if decision.eligible {
+                files.push(ProgramFile {
+                    setup: program.setup.clone(),
+                    name: program_file_name(
+                        &stem,
+                        dialect.file_extension(),
+                        several.then_some(index),
+                    ),
+                    text: posted.expect("eligible program").text,
+                });
+            } else {
+                held.push(HeldSetup {
+                    setup: program.setup.clone(),
+                    reasons: decision.reasons.clone(),
+                });
+            }
+            decisions.push(decision);
         }
-        Ok(Posted { files, held })
+        Ok(Posted {
+            files,
+            held,
+            decisions,
+        })
     }
 }
 

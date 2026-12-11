@@ -138,6 +138,7 @@ pub(super) const SLOT_FIELDS: &[&Setting] = &[
     &TOOL,
 ];
 pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
+    &WHEN_BLOCKED,
     &STAY_DOWN,
     &STEPOVER,
     &STEPDOWN,
@@ -154,6 +155,7 @@ pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
     &HEIGHT,
 ];
 pub(super) const WATERLINE_FIELDS: &[&Setting] = &[
+    &WHEN_BLOCKED,
     &STAY_DOWN,
     &STEPOVER,
     &STEPDOWN,
@@ -182,6 +184,7 @@ pub(super) const WATERLINE_FIELDS: &[&Setting] = &[
     &HEIGHT,
 ];
 pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
+    &WHEN_BLOCKED,
     &STAY_DOWN,
     &STEPOVER,
     &PASS_ANGLE,
@@ -200,6 +203,7 @@ pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
     &HEIGHT,
 ];
 pub(super) const STEEP_SHALLOW_FIELDS: &[&Setting] = &[
+    &WHEN_BLOCKED,
     &STAY_DOWN,
     &CROSSOVER_SLOPE,
     &SLOPE_OVERLAP,

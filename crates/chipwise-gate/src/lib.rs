@@ -73,6 +73,8 @@ pub struct GateRun {
     pub canonical: Option<Toolpath>,
     /// Setup fixture IDs where cutting motion was trimmed, alongside the posted replay measurements.
     pub fixture_leftovers: Vec<String>,
+    /// Per-pass record of the resolver's responses to blocked cuts.
+    pub avoidance: Vec<chipwise_camcore::pipeline::Avoidance>,
     /// Machine-specific program inspected by the post.
     pub lowered: Option<Lowered>,
     /// Checked G-code subsequently supplied to the independent parser.
@@ -121,6 +123,10 @@ impl GateRun {
                 None if self.posted_text != repeat.posted_text => Some(failure(
                     Stage::Determinism,
                     "Repeated posts differ byte for byte",
+                )),
+                None if self.avoidance != repeat.avoidance => Some(failure(
+                    Stage::Determinism,
+                    "Repeated runs differ in collision avoidance",
                 )),
                 None if self.fixture_leftovers != repeat.fixture_leftovers => Some(failure(
                     Stage::Determinism,
@@ -303,6 +309,7 @@ impl GateRun {
         let chain::Planned {
             path,
             fixture_leftovers,
+            avoidance,
             scene,
         } = planned?;
         for &dialect in dialects {
@@ -310,6 +317,7 @@ impl GateRun {
                 stages: self.stages.clone(),
                 canonical: Some(path.clone()),
                 fixture_leftovers: fixture_leftovers.clone(),
+                avoidance: avoidance.clone(),
                 ..Self::default()
             };
             run.arcs.canonical = chain::canonical_arcs(&path);

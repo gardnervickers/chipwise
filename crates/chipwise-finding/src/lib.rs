@@ -79,6 +79,8 @@ pub enum Class {
     Gouge,
     /// Stock is left beyond the allowance where a cut was asked for.
     Excess,
+    /// An explicit operation-specific volume is exempt from gouge checks.
+    AuthorizedRemoval,
     /// A requested cut, or part of one, has no motion.
     Skipped,
     /// The machine cannot reach a commanded pose.

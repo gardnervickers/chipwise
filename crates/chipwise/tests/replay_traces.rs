@@ -452,6 +452,8 @@ fn a_later_stock_transfer_does_not_repair_a_replay_gap() {
     );
 
     assert!(!last.stock_coverage.is_complete());
+    let evidence = chipwise::release::ReplayEvidence::from_replay(&last);
+    assert!(evidence.coverage.transferred && !evidence.coverage.stock_chain_complete);
 
     let (top, _) = run(&planned, "top", None);
     assert!(top.stock_coverage.is_complete());

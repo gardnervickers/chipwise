@@ -19,7 +19,10 @@ use chipwise_sim::motion::{
 };
 use chipwise_verify::{PlannedAxis, positioning_lines};
 
-use super::{LoweredSetup, ReplayError, planned_feed};
+use super::{ReplayError, planned_feed};
+use chipwise_gcode::contract::{MachineConfig, TcpCodes, Tool};
+use chipwise_post::{WorkOffset, tcp};
+use std::collections::BTreeMap;
 
 type Store<V> = Mutex<TraceStore<[u8; 32], (), Arc<V>>>;
 
@@ -136,10 +139,11 @@ impl DecodedProgram {
     pub(super) fn for_replay(
         posted: &Arc<Posted>,
         lowering: &crate::post::Lowering,
+        work_offset: WorkOffset,
         store: Option<(&DecodedPrograms, [u8; 32])>,
     ) -> Result<Self, ReplayError> {
         let Some((store, key)) = store else {
-            return Self::decode(posted, &lowering.setup, None);
+            return Self::decode(posted, lowering, work_offset, None);
         };
         let known = store
             .programs
@@ -150,7 +154,7 @@ impl DecodedProgram {
         if let Some(known) = known {
             return Ok((*known).clone());
         }
-        let result = Arc::new(Self::decode(posted, &lowering.setup, Some(store))?);
+        let result = Arc::new(Self::decode(posted, lowering, work_offset, Some(store))?);
         let bytes = result.estimated_bytes();
         store.programs.lock().expect("decoded programs").insert(
             key,
@@ -180,9 +184,11 @@ impl DecodedProgram {
 
     fn decode(
         posted: &Posted,
-        lowered: &LoweredSetup,
+        lowering: &crate::post::Lowering,
+        work_offset: WorkOffset,
         store: Option<&DecodedPrograms>,
     ) -> Result<Self, ReplayError> {
+        let lowered = &lowering.setup;
         let machine = lowered
             .lowering
             .machine
@@ -204,15 +210,12 @@ impl DecodedProgram {
             .collect();
         // A rotary turn at a tool change belongs to the following operation.
         lines.extend(positioning_lines(&lines, &posted.rotary_position_lines));
-        let config = chipwise_post::tcp::commanded_config(
-            &posted.machine_config,
-            lowered.lowering.setup().start_joints,
-        );
+        let (config, gauges) = controller(lowering, work_offset, posted)?;
         let stretches = store.and_then(|store| {
             let machine = lowered.lowering.machine.machine();
             Some(Stretches {
                 store,
-                context: input_key(&(machine, &posted.gauge_lengths))?,
+                context: input_key(&(machine, &gauges))?,
             })
         });
         let (motion, stretches) = decode_by_operation_with_stretches(
@@ -221,7 +224,7 @@ impl DecodedProgram {
             machine.as_ref(),
             &lines,
             None,
-            &posted.gauge_lengths,
+            &gauges,
             stretches.as_ref().map(|store| store as &dyn StretchStore),
             &AtomicBool::new(false),
         )
@@ -245,8 +248,145 @@ impl DecodedProgram {
             motion,
             stretches,
             axes,
-
             identity: crate::post::program_identity(&posted.text),
         })
+    }
+}
+
+/// Interpreter inputs come from the resolved job, not the emitter's tool
+/// table, work offsets, switch settings or initial rotary angles. The two
+/// sidecar maps describe a controller-managed M6 route outside the program.
+/// Its nominal endpoint is an explicit limitation of the replay.
+fn controller(
+    lowering: &crate::post::Lowering,
+    work_offset: WorkOffset,
+    posted: &Posted,
+) -> Result<(MachineConfig, BTreeMap<u32, f64>), String> {
+    let resolved = lowering.setup();
+    let setup = resolved.lowering.setup();
+    let machine = &resolved.lowering.machine;
+    let mut config = MachineConfig::default();
+    chipwise_sim::playback::configure_controller(
+        &mut config,
+        machine.machine(),
+        setup.start_joints.unwrap_or_default(),
+    )?;
+    config.work_offsets.insert(
+        work_offset.code().into(),
+        setup.work_offset.unwrap_or_default(),
+    );
+    let dialect = lowering.dialect()?;
+    let pivot = tcp::pivot_for(dialect.as_ref(), machine);
+    let dialect = pivot.as_deref().unwrap_or(dialect.as_ref());
+    let switch = (!machine.rotaries().is_empty())
+        .then(|| dialect.switch(machine, lowering.certified()))
+        .transpose()?;
+    config.tcp = None;
+    match switch {
+        Some(tcp::Switch::LengthG { on, off }) => {
+            config.tcp = Some(TcpCodes {
+                on: vec![on],
+                off: vec![off],
+            });
+        }
+        Some(tcp::Switch::SeparateM { on, off }) => config.tcp_m = Some([on, off]),
+        Some(tcp::Switch::Pivot) | None => {}
+    }
+    config.tcp_cycles = (config.tcp.is_some() || config.tcp_m.is_some())
+        && !dialect.descriptor().tcp_cycle_planes.is_empty();
+    let mut gauges = BTreeMap::new();
+    for (id, definition) in &resolved.definitions {
+        let assignment = &resolved.assignments[id];
+        let length_mm = definition
+            .assembly_gauge_length(resolved.library.holder_for(definition))
+            .unwrap_or_default();
+        let number = definition
+            .number
+            .ok_or_else(|| format!("Missing tool number for {id}"))?;
+        if gauges.insert(number, length_mm).is_some() {
+            return Err(format!("Duplicate controller tool number T{number}"));
+        }
+        for register in [number, assignment.length_register] {
+            let record = Tool {
+                length_mm,
+                diameter_mm: 0.,
+            };
+            if config
+                .tools
+                .insert(register, record)
+                .is_some_and(|old| old.length_mm != length_mm)
+            {
+                return Err(format!("Conflicting controller register {register}"));
+            }
+        }
+    }
+    config
+        .tool_change_xyz_by_line
+        .clone_from(&posted.machine_config.tool_change_xyz_by_line);
+    config
+        .tool_change_retract_lines
+        .clone_from(&posted.machine_config.tool_change_retract_lines);
+    Ok((config, gauges))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Document, Engine, EngineOptions, Part, post};
+
+    #[test]
+    fn controller_ignores_the_posters_work_offsets_tool_table_and_gauges() {
+        let part = Part::from_step(include_bytes!(
+            "../../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let doc = Document::new(
+            part,
+            serde_json::from_value(serde_json::json!({
+                "machine":"pm728vt", "material":"aluminum", "workholding":"none",
+                "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+                    "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},
+                    "origin":{"custom":[0.,0.,0.]}}],
+                "operations":[{"id":"40000000-0000-4000-8000-000000000001","setup":"top",
+                    "kind":"facing","enabled":true,"targets":{},"overrides":{"tool":"em4"}}]
+            }))
+            .unwrap(),
+        );
+        let plan = Engine::new(EngineOptions::default())
+            .plan(&doc, &Default::default())
+            .unwrap();
+        let planned = plan.planned();
+        let program = &planned.programs[0];
+        let offset = post::post_work_offset(planned, program).unwrap();
+        let (mut posted, lowering) = post::post_setup_for_replay(
+            doc.part().inner(),
+            planned,
+            program,
+            &BTreeMap::new(),
+            &AtomicBool::new(false),
+            None,
+        )
+        .unwrap();
+        let motion = |posted: &Posted| {
+            let decoded = DecodedProgram::decode(posted, &lowering, offset, None).unwrap();
+            assert!(!decoded.motion.moves.is_empty());
+            decoded
+                .motion
+                .moves
+                .iter()
+                .map(|m| (m.from, m.to, m.tool, m.gauge_length))
+                .collect::<Vec<_>>()
+        };
+        let expected = motion(&posted);
+        posted.machine_config.work_offsets.clear();
+        posted.machine_config.tools.clear();
+        posted.gauge_lengths.clear();
+        let (controller, gauges) = controller(&lowering, offset, &posted).unwrap();
+        assert!(
+            !controller.work_offsets.is_empty()
+                && !controller.tools.is_empty()
+                && !gauges.is_empty()
+        );
+        assert_eq!(motion(&posted), expected);
     }
 }
