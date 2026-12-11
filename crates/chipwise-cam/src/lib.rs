@@ -124,10 +124,22 @@ fn drop_wide_bevels(analysis: &mut Value) {
 }
 
 pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
+    analyse_step_product(bytes, None)
+}
+
+/// Analyse one product of a STEP file: the one named, or for a file of
+/// several (an assembly of one product per body) the one with the most
+/// faces. The file's other products are listed among the part's bodies,
+/// placed in its frame, so they can be picked as stock or fixture.
+pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part, String> {
     let sha256 = format!("{:x}", Sha256::digest(bytes));
-    let loaded = {
+    let (file, loaded) = {
         let _timing = timing::stage("STEP parse");
-        part::load_bytes("uploaded STEP", bytes.to_vec()).map_err(|error| error.to_string())?
+        let file = part::File::of_bytes(std::path::Path::new("uploaded STEP"), bytes.to_vec())
+            .map_err(|error| error.to_string())?;
+        let product = product.unwrap_or_else(|| bodies::default_product(&file));
+        let loaded = file.load(Some(product)).map_err(|error| error.to_string())?;
+        (file, loaded)
     };
     let analysis = {
         let _timing = timing::stage("STEP analysis");
@@ -183,14 +195,16 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         .iter()
         .map(|solid| solid.faces.clone())
         .collect();
+    let product = loaded.binding.part;
+    let others = bodies::other_products(&file, &loaded)?;
     let mut part = Part {
-        chamfer_surface: Some(ChamferSurface::new(loaded.bytes)),
+        chamfer_surface: Some(ChamferSurface::new(loaded.bytes, product)),
         sha256,
         bbox,
         analysis,
         mesh,
     };
-    bodies::record(&mut part, &solids);
+    bodies::record(&mut part, product, &loaded.name, &solids, others);
     Ok(part)
 }
 

@@ -212,13 +212,20 @@ function ModelPanel() {
 
 // ---------- bodies ----------
 
+// A body by its ID: another product of the file by its name, a solid of
+// the part by its place in the list.
+function bodyName(id: string) {
+  const bodies = S.bodies?.bodies ?? [];
+  const index = bodies.findIndex((b: any) => b.id === id);
+  return bodies[index]?.name || `Body ${index + 1}`;
+}
+
 const ROLES: [string, string, string][] = [['part', 'Part', 'Every other body'], ['stock', 'Stock', 'Made from the part'], ['fixture', 'Fixture', 'Generated']];
 
 function BodiesPanel() {
   version.value;
   const role = S.panel?.role ?? 'part';
   const sel = S.bodies?.selection ?? {};
-  const name = (id: number) => `Body ${id + 1}`;
   const size = (b: any) => [0, 1, 2].map((k) => num(b.bounds.max[k] - b.bounds.min[k], 1)).join(' × ');
   const roleLabel = ROLES.find(([r]) => r === role)?.[1] ?? '';
   return <>
@@ -227,9 +234,13 @@ function BodiesPanel() {
       <Sec label="Roles"><div class="jp-roles">
         {ROLES.map(([r, label, none]) => {
           const v = sel[r];
+          // In an assembly the part is the product the job read, unless
+          // one of its own solids is picked.
+          const read = (S.bodies?.bodies ?? []).find((b: any) => b.product == null && b.name);
+          if (r === 'part' && v == null && read) none = read.name;
           return <div key={r} class={cx('jp-role', role === r && 'on')}>
             <button type="button" aria-pressed={role === r} onClick={act('role', r)}>
-              <small>{label}</small><b class={cx(v == null && 'faint')}>{v != null ? name(v) : none}</b>
+              <small>{label}</small><b class={cx(v == null && 'faint')}>{v != null ? bodyName(v) : none}</b>
             </button>
             {v != null && <IconButton icon="close" small label={`Clear the ${label.toLowerCase()} body`} onClick={act('unbody', r)} />}
           </div>;
@@ -238,10 +249,12 @@ function BodiesPanel() {
       <Sec label="Bodies in the file" aside={<span class="jp-now">Pick the {roleLabel.toLowerCase()}</span>}>
         <div class="jp-list" onMouseLeave={() => hoverBody(null)}>
           {(S.bodies?.bodies ?? []).map((b: any) => {
-            const has = ROLES.find(([r]) => sel[r] === b.id);
-            return <button type="button" key={b.id} class={cx('jp-card sm', sel[role] === b.id && 'on', S.bodyHot === b.id && 'hot')}
+            // The assembly part the job read is the part while no solid is picked.
+            const read = sel.part == null && b.product == null && !!b.name;
+            const has = ROLES.find(([r]) => sel[r] === b.id || r === 'part' && read);
+            return <button type="button" key={b.id} class={cx('jp-card sm', (sel[role] === b.id || role === 'part' && read) && 'on', S.bodyHot === b.id && 'hot')}
               onMouseEnter={() => hoverBody(b.id)} onClick={act('body', b.id)}>
-              <span><b>{name(b.id)}</b><small class="num">{size(b)} mm · {b.faces} faces</small></span>
+              <span><b>{bodyName(b.id)}</b><small class="num">{size(b)} mm · {b.product != null ? 'Assembly part' : `${b.faces} faces`}</small></span>
               {has && <span class="tag info">{has[1]}</span>}
             </button>;
           })}
@@ -403,7 +416,7 @@ function StockTab({setup, index, rotary}: {setup: any, index: number, rotary: an
   let body: ComponentChildren;
   if (locked) {
     body = <Sec>
-      <div class="kv"><span>Stock</span><b>Body {S.bodies.selection.stock + 1}</b></div>
+      <div class="kv"><span>Stock</span><b>{bodyName(S.bodies.selection.stock)}</b></div>
       <div class="acts"><button type="button" class="btn small" onClick={act('unbody', 'stock')}>Stop using the body</button></div>
     </Sec>;
   } else {
@@ -558,7 +571,7 @@ function HoldTab({setup, rotary}: {setup: any, rotary: any}) {
   const body = S.bodies?.selection?.fixture;
   if (body != null) {
     return <Sec label="Workholding">
-      <div class="kv"><span>Held by</span><b>Body {body + 1}</b></div>
+      <div class="kv"><span>Held by</span><b>{bodyName(body)}</b></div>
       <div class="acts"><button type="button" class="btn small" onClick={act('unbody', 'fixture')}>Stop using the body</button></div>
     </Sec>;
   }

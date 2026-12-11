@@ -8,16 +8,16 @@ use serde_json::{Value, json};
 
 use crate::{Bounds, Job, Part, Stock, fixtures::Fixture, fixtures::FixtureKind};
 
-/// Which solid fills each slot, by its index in the part's solids.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+/// Which body fills each slot, by its ID ([`Body::id`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BodySelection {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub part: Option<usize>,
+    pub part: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stock: Option<usize>,
+    pub stock: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fixture: Option<usize>,
+    pub fixture: Option<String>,
 }
 
 impl BodySelection {
@@ -25,44 +25,194 @@ impl BodySelection {
         *self == Self::default()
     }
 
-    pub(crate) fn validate(&self, count: usize) -> Result<(), String> {
-        let picked = [self.part, self.stock, self.fixture];
-        if let Some(body) = picked.iter().flatten().find(|body| **body >= count) {
-            return Err(format!("The part has no body {body}"));
+    fn picked(&self) -> [Option<&str>; 3] {
+        [&self.part, &self.stock, &self.fixture].map(Option::as_deref)
+    }
+
+    pub(crate) fn validate(&self, bodies: &[Body]) -> Result<(), String> {
+        let used: Vec<&str> = self.picked().into_iter().flatten().collect();
+        if let Some(id) = used
+            .iter()
+            .find(|id| !bodies.iter().any(|body| body.id == **id))
+        {
+            return Err(format!("The part has no body {id}"));
         }
-        let used: Vec<_> = picked.iter().flatten().collect();
         if (1..used.len()).any(|i| used[..i].contains(&used[i])) {
             return Err("A body can be the part, the stock or the fixture, not two of them".into());
         }
-        if self.part.is_none() && used.len() >= count && count > 0 {
+        if let Some(part) = &self.part
+            && bodies
+                .iter()
+                .any(|body| body.id == *part && body.product.is_some())
+        {
+            return Err(format!(
+                "Body {part} is another product of the STEP file; open the job on it"
+            ));
+        }
+        let own = bodies.iter().filter(|body| body.product.is_none()).count();
+        let picked_own = used
+            .iter()
+            .filter(|id| {
+                bodies
+                    .iter()
+                    .any(|body| body.id == **id && body.product.is_none())
+            })
+            .count();
+        if self.part.is_none() && own > 0 && picked_own >= own {
             return Err("No body is left to machine".into());
         }
         Ok(())
     }
 }
 
-/// One solid of the part: its faces, in the part's face numbering, and the
-/// bounds of its tessellation.
+/// One body: a solid of the part (its faces, in the part's face numbering)
+/// or a placed instance of another product of the STEP file (no faces here,
+/// only its bounds in the part's frame).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Body {
+    /// `P.S` for solid S of the part's own product P; `Q` or `Q@K` for
+    /// instance K of another product Q.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub faces: Vec<usize>,
     pub bounds: Option<Bounds>,
+    /// The other product this body is, when it is not the part's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<usize>,
 }
 
-/// The part's solids, as analysis recorded them.
+/// The part's bodies, as analysis recorded them.
 pub fn bodies(part: &Part) -> Vec<Body> {
     serde_json::from_value(part.analysis["bodies"].clone()).unwrap_or_default()
 }
 
-/// Record each solid's faces and bounds in a fresh analysis.
-pub(crate) fn record(part: &mut Part, solids: &[Vec<usize>]) {
-    let bodies: Vec<Body> = solids
+/// The product of the STEP file the part was analysed from.
+pub fn product(part: &Part) -> usize {
+    part.analysis["product"].as_u64().unwrap_or(0) as usize
+}
+
+/// The product to machine when none is picked: the one with the most faces.
+pub(crate) fn default_product(file: &specify_core::part::File) -> usize {
+    file.parts()
         .iter()
-        .map(|faces| Body {
+        .enumerate()
+        .max_by_key(|(index, summary)| (summary.faces, std::cmp::Reverse(*index)))
+        .map_or(0, |(index, _)| index)
+}
+
+/// The file's other products, each placed instance as a body with its
+/// bounds in the part's frame.
+pub(crate) fn other_products(
+    file: &specify_core::part::File,
+    loaded: &specify_core::part::LoadedPart,
+) -> Result<Vec<Body>, String> {
+    type Placement = [[f64; 4]; 3];
+    const IDENTITY: Placement = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
+    let own = loaded.placements.first().copied().unwrap_or(IDENTITY);
+    // Assembly point into the part's frame: R^T (p - t).
+    let to_part = |p: [f64; 3]| -> [f64; 3] {
+        std::array::from_fn(|j| (0..3).map(|i| own[i][j] * (p[i] - own[i][3])).sum())
+    };
+    let place = |m: &Placement, p: [f64; 3]| -> [f64; 3] {
+        std::array::from_fn(|i| (0..3).map(|j| m[i][j] * p[j]).sum::<f64>() + m[i][3])
+    };
+    let summaries = file.parts();
+    let mut bodies = Vec::new();
+    for (product, summary) in summaries.iter().enumerate() {
+        if product == loaded.binding.part {
+            continue;
+        }
+        let other = file
+            .load(Some(product))
+            .map_err(|error| error.to_string())?;
+        let mut local: Option<Bounds> = None;
+        for solid in 0..other.part.solids.len() {
+            let b = other.part.solid_bounds(solid);
+            local = Some(match local {
+                None => Bounds {
+                    min: b.min,
+                    max: b.max,
+                },
+                Some(seen) => Bounds {
+                    min: std::array::from_fn(|i| seen.min[i].min(b.min[i])),
+                    max: std::array::from_fn(|i| seen.max[i].max(b.max[i])),
+                },
+            });
+        }
+        let placements = if other.placements.is_empty() {
+            vec![IDENTITY]
+        } else {
+            other.placements.clone()
+        };
+        let several = placements.len() > 1;
+        for (instance, placement) in placements.iter().enumerate() {
+            let bounds = local.map(|b| {
+                let corners: Vec<[f64; 3]> = (0..8)
+                    .map(|c| {
+                        let p =
+                            std::array::from_fn(
+                                |i| if c >> i & 1 == 0 { b.min[i] } else { b.max[i] },
+                            );
+                        to_part(place(placement, p))
+                    })
+                    .collect();
+                Bounds {
+                    min: std::array::from_fn(|i| {
+                        corners.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min)
+                    }),
+                    max: std::array::from_fn(|i| {
+                        corners
+                            .iter()
+                            .map(|p| p[i])
+                            .fold(f64::NEG_INFINITY, f64::max)
+                    }),
+                }
+            });
+            bodies.push(Body {
+                id: if several {
+                    format!("{product}@{instance}")
+                } else {
+                    product.to_string()
+                },
+                name: summary.name.clone(),
+                faces: Vec::new(),
+                bounds,
+                product: Some(product),
+            });
+        }
+    }
+    Ok(bodies)
+}
+
+/// Record the part's own solids and the file's other products as bodies
+/// in a fresh analysis. In an assembly the part's solids carry its product's
+/// name, as the others do.
+pub(crate) fn record(
+    part: &mut Part,
+    product: usize,
+    name: &str,
+    solids: &[Vec<usize>],
+    others: Vec<Body>,
+) {
+    let named = |solid: usize| match (others.is_empty(), solids.len()) {
+        (true, _) => String::new(),
+        (false, 1) => name.to_owned(),
+        (false, _) => format!("{name} {}", solid + 1),
+    };
+    let mut bodies: Vec<Body> = solids
+        .iter()
+        .enumerate()
+        .map(|(solid, faces)| Body {
+            id: format!("{product}.{solid}"),
+            name: named(solid),
             faces: faces.clone(),
             bounds: face_bounds(part, faces),
+            product: None,
         })
         .collect();
+    bodies.extend(others);
+    part.analysis["product"] = json!(product);
     part.analysis["bodies"] = json!(bodies);
 }
 
@@ -102,8 +252,10 @@ pub fn summary(part: &Part) -> Value {
         bodies(part)
             .iter()
             .enumerate()
-            .map(|(index, body)| json!({"id":index, "faces":body.faces.len(),
-                "bounds":body.bounds}))
+            .map(
+                |(_, body)| json!({"id":body.id, "name":body.name, "faces":body.faces.len(),
+                "bounds":body.bounds, "product":body.product})
+            )
             .collect::<Vec<_>>()
     )
 }
@@ -176,22 +328,25 @@ fn restricted(part: &Part, keep: &[usize]) -> Result<Part, String> {
 /// job's stock and workholding, and the part is what is left to machine.
 /// `None` when the job picks no bodies and the part is used as it is.
 pub fn apply(part: &Part, job: &mut Job) -> Result<Option<Part>, String> {
-    let selection = job.bodies;
+    let selection = job.bodies.clone();
     if selection.is_empty() {
         return Ok(None);
     }
     let bodies = bodies(part);
-    selection.validate(bodies.len())?;
-    if let Some(stock) = selection.stock {
-        let Bounds { min, max } = bodies[stock]
-            .bounds
-            .ok_or_else(|| format!("Body {stock} has no surface"))?;
+    selection.validate(&bodies)?;
+    let bounds = |id: &str| {
+        bodies
+            .iter()
+            .find(|body| body.id == id)
+            .and_then(|body| body.bounds)
+            .ok_or_else(|| format!("Body {id} has no surface"))
+    };
+    if let Some(stock) = &selection.stock {
+        let Bounds { min, max } = bounds(stock)?;
         job.stock = Stock::Bounds { min, max };
     }
-    if let Some(fixture) = selection.fixture {
-        let Bounds { min, max } = bodies[fixture]
-            .bounds
-            .ok_or_else(|| format!("Body {fixture} has no surface"))?;
+    if let Some(fixture) = &selection.fixture {
+        let Bounds { min, max } = bounds(fixture)?;
         let label = format!("Fixture body {fixture}");
         // A job planned again already holds it.
         if !job.fixtures.boxes().iter().any(|item| item.label == label) {
@@ -203,32 +358,34 @@ pub fn apply(part: &Part, job: &mut Job) -> Result<Option<Part>, String> {
             });
         }
     }
-    machined(part, selection)
+    machined(part, &selection)
 }
 
-/// The part as the job machines it: the picked part body, or every body
-/// not picked as stock or fixture. `None` when that is the whole part, or
-/// the part is already restricted to it.
-pub fn machined(part: &Part, selection: BodySelection) -> Result<Option<Part>, String> {
+/// The part as the job machines it: the picked part body, or every solid of
+/// the part not picked as stock or fixture. `None` when that is the whole
+/// part, or the part is already restricted to it.
+pub fn machined(part: &Part, selection: &BodySelection) -> Result<Option<Part>, String> {
     if selection.is_empty() {
         return Ok(None);
     }
     let bodies = bodies(part);
-    selection.validate(bodies.len())?;
-    let mut keep: Vec<usize> = match selection.part {
-        Some(body) => bodies[body].faces.clone(),
-        None => bodies
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| {
-                Some(*index) != selection.stock && Some(*index) != selection.fixture
-            })
-            .flat_map(|(_, body)| body.faces.iter().copied())
-            .collect(),
-    };
+    selection.validate(&bodies)?;
+    let picked = selection.picked();
+    let mut keep: Vec<usize> = bodies
+        .iter()
+        .filter(|body| match &selection.part {
+            Some(part) => body.id == *part,
+            None => !picked[1..].contains(&Some(body.id.as_str())),
+        })
+        .flat_map(|body| body.faces.iter().copied())
+        .collect();
     keep.sort_unstable();
-    // A part already restricted to these faces is used as it is.
-    if part.analysis["machined_faces"] == json!(keep) {
+    let all = bodies.iter().map(|body| body.faces.len()).sum::<usize>();
+    // The whole part, or a part already restricted to these faces, is used
+    // as it is.
+    if keep.len() == all && part.analysis["machined_faces"].is_null()
+        || part.analysis["machined_faces"] == json!(keep)
+    {
         return Ok(None);
     }
     restricted(part, &keep).map(Some)
@@ -252,7 +409,7 @@ mod tests {
         let by_size = |x: f64, z_min: f64| {
             found
                 .iter()
-                .position(|body| {
+                .find(|body| {
                     body.bounds.is_some_and(|b| {
                         (b.max[0] - b.min[0] - x).abs() < 1e-3 && (b.min[2] - z_min).abs() < 1e-3
                     })
@@ -260,11 +417,12 @@ mod tests {
                 .unwrap()
         };
         let (plate, stock, fixture) = (by_size(40., 0.), by_size(44., -1.), by_size(60., -6.));
+        assert_eq!(plate.id, "0.0");
         let job = Job {
             bodies: BodySelection {
                 part: None,
-                stock: Some(stock),
-                fixture: Some(fixture),
+                stock: Some(stock.id.clone()),
+                fixture: Some(fixture.id.clone()),
             },
             setups: vec![Setup::default()],
             ..Job::default()
@@ -306,10 +464,7 @@ mod tests {
         let machined = apply(&part, &mut planned.job.clone()).unwrap().unwrap();
         assert_eq!(machined.bbox.min, [-20., -15., 0.]);
         assert_eq!(machined.bbox.max, [20., 15., 10.]);
-        assert_eq!(
-            machined.analysis["machined_faces"],
-            json!(found[plate].faces)
-        );
+        assert_eq!(machined.analysis["machined_faces"], json!(plate.faces));
         assert!(
             machined.analysis["features"]
                 .as_array()
@@ -337,12 +492,67 @@ mod tests {
         // The same body cannot fill two slots.
         let mut twice = Job {
             bodies: BodySelection {
-                part: Some(plate),
-                stock: Some(plate),
+                part: Some(plate.id.clone()),
+                stock: Some(plate.id.clone()),
                 fixture: None,
             },
             ..Job::default()
         };
         assert!(apply(&part, &mut twice).is_err());
+    }
+
+    /// The bodies coupon written as an assembly, one product per solid and
+    /// a unit context for each, as OpenCascade (and CAD exports) write it:
+    /// the plate, with the most faces, is the part; the other products are
+    /// bodies placed in its frame that can be the stock and fixture, and
+    /// either can be read as the part instead.
+    #[test]
+    fn an_assembly_lists_its_other_products_as_bodies() {
+        const ASSEMBLY: &[u8] =
+            include_bytes!("../../../cam/fixtures/coupons/bodies-assembly.step");
+        let part = analyse_step(ASSEMBLY).unwrap();
+        assert_eq!(part.bbox.min, [-20., -15., 0.]);
+        assert_eq!(part.bbox.max, [20., 15., 10.]);
+        let found = bodies(&part);
+        assert_eq!(found.len(), 3, "{found:?}");
+        let other = |z_min: f64| {
+            found
+                .iter()
+                .find(|body| body.bounds.is_some_and(|b| (b.min[2] - z_min).abs() < 1e-6))
+                .unwrap()
+        };
+        let (stock, fixture) = (other(-1.), other(-6.));
+        assert!(stock.product.is_some() && stock.faces.is_empty());
+        let mut job = Job {
+            bodies: BodySelection {
+                part: None,
+                stock: Some(stock.id.clone()),
+                fixture: Some(fixture.id.clone()),
+            },
+            ..Job::default()
+        };
+        // The part's own solid stays whole; the block is the stock.
+        assert!(apply(&part, &mut job).unwrap().is_none());
+        assert_eq!(
+            job.stock,
+            Stock::Bounds {
+                min: [-22., -17., -1.],
+                max: [22., 17., 11.]
+            }
+        );
+        // Another product cannot be the part without reading it.
+        job.bodies = BodySelection {
+            part: Some(stock.id.clone()),
+            ..Default::default()
+        };
+        assert!(
+            apply(&part, &mut job)
+                .err()
+                .unwrap()
+                .contains("another product")
+        );
+        let block = crate::analyse_step_product(ASSEMBLY, stock.product).unwrap();
+        assert_eq!(block.bbox.min, [-22., -17., -1.]);
+        assert_eq!(bodies(&block).len(), 3);
     }
 }

@@ -89,6 +89,8 @@ rot-groove.step - a 12 mm bar 24 long along +X from the origin with a groove
 rot-slot.step   - a 12 mm bar 24 long along +X from the origin with a slot 4
                   wide and 3 deep along its whole +Z side: two walls along
                   the axis and a flat floor 3 from it.
+bodies-assembly.step - bodies.step written as OpenCascade writes a compound
+                  by default: an assembly of one product per solid.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -391,7 +393,11 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "bar-cross-bore": bar_cross_bore, "bar-flat-keyway": bar_flat_keyway, "dish": dish,
            "step-holes": step_holes, "split-bore": split_bore,
            "rot-eccentric": rot_eccentric, "rot-journal-step": rot_journal_step,
-           "rot-groove": rot_groove, "rot-slot": rot_slot}
+           "rot-groove": rot_groove, "rot-slot": rot_slot,
+           "bodies-assembly": bodies}
+
+# Coupons written as an assembly of one product per solid.
+ASSEMBLIES = {"bodies-assembly"}
 
 
 def write(shape, path, name):
@@ -399,8 +405,8 @@ def write(shape, path, name):
     Interface_Static.SetCVal("write.step.unit", "MM")
     writer = STEPControl_Writer()
     # A compound of solids is written as one product holding every solid,
-    # not an assembly of one product per solid.
-    Interface_Static.SetIVal("write.step.assembly", 0)
+    # not an assembly of one product per solid, unless the coupon is one.
+    Interface_Static.SetIVal("write.step.assembly", 2 if name in ASSEMBLIES else 0)
     writer.Transfer(shape, STEPControl_AsIs)
     if writer.Write(path) != IFSelect_RetDone:
         raise SystemExit(f"could not write {path}")

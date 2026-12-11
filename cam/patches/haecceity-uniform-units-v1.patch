@@ -55,7 +55,7 @@
  fn part_definitions(read: Read, assemblies: &[Assembly]) -> Result<Vec<PartDefinition>, StepError> {
 --- /dev/null
 +++ b/crates/haecceity/src/step/unit_normalization.rs
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,477 @@
 +//! Conservative physical-unit admission, before geometry or placement construction.
 +//! This is a format subset, not an extra coordinate scaling pass. The raw graph is the
 +//! native step-io parser's graph; its interpretation must match the actual typed consumers.
@@ -281,57 +281,13 @@
 +    ))
 +}
 +
-+pub(super) fn qualify(
++/// The length unit (to SI) of a global 3D context, which must assign one
++/// length and one radian unit and may assign a matching length uncertainty.
++fn global_units(
 +    g: &Graph,
-+    report: &step_io::Report,
-+    model: &step_io::StepModel,
-+) -> Result<UnitNormalization, StepError> {
-+    let dropped: HashSet<_> = report.dropped.iter().map(|(id, _)| *id).collect();
-+    // Include every raw context, even one the typed model dropped or global choice ignores.
-+    let contexts: Vec<_> = g
-+        .entities
-+        .values()
-+        .filter(|e| {
-+            facets(e).iter().any(|(n, _)| {
-+                n.ends_with("REPRESENTATION_CONTEXT") || *n == "GLOBAL_UNIT_ASSIGNED_CONTEXT"
-+            })
-+        })
-+        .collect();
-+    let globals: Vec<_> = contexts
-+        .iter()
-+        .filter(|e| {
-+            facets(e)
-+                .iter()
-+                .any(|(n, _)| *n == "GLOBAL_UNIT_ASSIGNED_CONTEXT")
-+        })
-+        .collect();
-+    if globals.len() != 1 {
-+        return Err(fail(format!(
-+            "requires exactly one global 3D context, found {}",
-+            globals.len()
-+        )));
-+    }
-+    let ctx = entity(g, &dropped, globals[0].id())?;
-+    let mut parametric = HashSet::new();
-+    for e in &contexts {
-+        if e.id() == ctx.id() {
-+            continue;
-+        }
-+        entity(g, &dropped, e.id())?;
-+        if !matches!(e, RawEntity::Complex { .. })
-+            || facets(e).len() != 3
-+            || facet(e, "GEOMETRIC_REPRESENTATION_CONTEXT")? != Some(&[A::Integer(2)])
-+            || facet(e, "PARAMETRIC_REPRESENTATION_CONTEXT")? != Some(&[])
-+        {
-+            return Err(fail(format!("unsupported additional context #{}", e.id())));
-+        }
-+        let r = facet(e, "REPRESENTATION_CONTEXT")?
-+            .ok_or_else(|| fail("missing parametric representation context"))?;
-+        if r.len() != 2 || r.iter().any(|a| !matches!(a, A::String(_))) {
-+            return Err(fail("malformed parametric context"));
-+        }
-+        parametric.insert(e.id());
-+    }
++    dropped: &HashSet<u64>,
++    ctx: &RawEntity,
++) -> Result<f64, StepError> {
 +    if !matches!(ctx, RawEntity::Complex { .. }) {
 +        return Err(fail("requires a complex global 3D context"));
 +    }
@@ -368,7 +324,7 @@
 +    }
 +    let (mut length, mut angle, mut solid_angle) = (None, false, false);
 +    for r in units {
-+        let (role, factor) = unit(g, &dropped, reference(r)?, &mut HashSet::new())?;
++        let (role, factor) = unit(g, dropped, reference(r)?, &mut HashSet::new())?;
 +        if role == 0 {
 +            if length.replace(factor).is_some() {
 +                return Err(fail("competing length units"));
@@ -396,7 +352,7 @@
 +        if refs.len() != 1 {
 +            return Err(fail("requires unique length uncertainty"));
 +        }
-+        let e = entity(g, &dropped, reference(&refs[0])?)?;
++        let e = entity(g, dropped, reference(&refs[0])?)?;
 +        let a = facet(e, "UNCERTAINTY_MEASURE_WITH_UNIT")?
 +            .ok_or_else(|| fail("unsupported uncertainty measure"))?;
 +        if !matches!(e, RawEntity::Simple { .. }) || a.len() != 4 {
@@ -409,10 +365,74 @@
 +            return Err(fail("uncertainty dimensional role mismatch"));
 +        }
 +        positive(number(value)?)?;
-+        let (role, factor) = unit(g, &dropped, reference(&a[1])?, &mut HashSet::new())?;
++        let (role, factor) = unit(g, dropped, reference(&a[1])?, &mut HashSet::new())?;
 +        if role != 0 || factor != to_si {
 +            return Err(fail("uncertainty does not use qualified length units"));
 +        }
++    }
++    Ok(to_si)
++}
++
++pub(super) fn qualify(
++    g: &Graph,
++    report: &step_io::Report,
++    model: &step_io::StepModel,
++) -> Result<UnitNormalization, StepError> {
++    let dropped: HashSet<_> = report.dropped.iter().map(|(id, _)| *id).collect();
++    // Include every raw context, even one the typed model dropped or global choice ignores.
++    let contexts: Vec<_> = g
++        .entities
++        .values()
++        .filter(|e| {
++            facets(e).iter().any(|(n, _)| {
++                n.ends_with("REPRESENTATION_CONTEXT") || *n == "GLOBAL_UNIT_ASSIGNED_CONTEXT"
++            })
++        })
++        .collect();
++    let globals: Vec<_> = contexts
++        .iter()
++        .filter(|e| {
++            facets(e)
++                .iter()
++                .any(|(n, _)| *n == "GLOBAL_UNIT_ASSIGNED_CONTEXT")
++        })
++        .collect();
++    // An assembly carries a global context for each product; every one must
++    // be a valid 3D context and all must agree on their units.
++    if globals.is_empty() {
++        return Err(fail("requires a global 3D context"));
++    }
++    let mut to_si = None;
++    let mut global_ids = HashSet::new();
++    for global in &globals {
++        let ctx = entity(g, &dropped, global.id())?;
++        let units = global_units(g, &dropped, ctx)?;
++        if to_si.replace(units).is_some_and(|seen| seen != units) {
++            return Err(fail("global 3D contexts disagree on their length unit"));
++        }
++        global_ids.insert(ctx.id());
++    }
++    let to_si = to_si.expect("a global context");
++    let context_id = *global_ids.iter().min().expect("a global context");
++    let mut parametric = HashSet::new();
++    for e in &contexts {
++        if global_ids.contains(&e.id()) {
++            continue;
++        }
++        entity(g, &dropped, e.id())?;
++        if !matches!(e, RawEntity::Complex { .. })
++            || facets(e).len() != 3
++            || facet(e, "GEOMETRIC_REPRESENTATION_CONTEXT")? != Some(&[A::Integer(2)])
++            || facet(e, "PARAMETRIC_REPRESENTATION_CONTEXT")? != Some(&[])
++        {
++            return Err(fail(format!("unsupported additional context #{}", e.id())));
++        }
++        let r = facet(e, "REPRESENTATION_CONTEXT")?
++            .ok_or_else(|| fail("missing parametric representation context"))?;
++        if r.len() != 2 || r.iter().any(|a| !matches!(a, A::String(_))) {
++            return Err(fail("malformed parametric context"));
++        }
++        parametric.insert(e.id());
 +    }
 +    fn references(a: &A, out: &mut Vec<u64>) {
 +        match a {
@@ -471,14 +491,19 @@
 +    let mut shapes = 0;
 +    for (&id, e) in &g.entities {
 +        for (name, attrs) in facets(e) {
-+            if !name.ends_with("REPRESENTATION") || name.ends_with("DEFINITION_REPRESENTATION") {
++            // An assembly's CONTEXT_DEPENDENT_SHAPE_REPRESENTATION relates a placement
++            // to a product use; it is not a representation and names no context.
++            if !name.ends_with("REPRESENTATION")
++                || name.ends_with("DEFINITION_REPRESENTATION")
++                || name == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"
++            {
 +                continue;
 +            }
 +            let context = attrs
 +                .last()
 +                .ok_or_else(|| fail(format!("missing representation context at #{id}")))?;
 +            let context = reference(context)?;
-+            if context != ctx.id()
++            if !global_ids.contains(&context)
 +                && !(name == "DEFINITIONAL_REPRESENTATION" && parametric.contains(&context))
 +            {
 +                return Err(fail(format!(
@@ -504,7 +529,7 @@
 +    }
 +    Ok(UnitNormalization {
 +        factor_to_mm: positive(to_si * 1000.0)?,
-+        context_id: ctx.id(),
++        context_id,
 +        context_ids: contexts.iter().map(|e| e.id()).collect(),
 +    })
 +}

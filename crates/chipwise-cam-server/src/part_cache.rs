@@ -30,8 +30,10 @@ struct CachedPartRef<'a> {
     mesh: &'a Value,
 }
 
-pub(crate) fn load(workspace: &Path, sha: &str, source: &[u8]) -> Option<Part> {
-    let bytes = fs::read(workspace.join(DIRECTORY).join(format!("{sha}.json"))).ok()?;
+/// The part cached under `key`: the STEP's SHA-256, with `.N` when a
+/// product of an assembly was picked.
+pub(crate) fn load(workspace: &Path, key: &str, sha: &str, source: &[u8]) -> Option<Part> {
+    let bytes = fs::read(workspace.join(DIRECTORY).join(format!("{key}.json"))).ok()?;
     let CachedPart {
         build,
         sha256,
@@ -50,10 +52,12 @@ pub(crate) fn load(workspace: &Path, sha: &str, source: &[u8]) -> Option<Part> {
     {
         return None;
     }
+    let product = analysis["product"].as_u64().unwrap_or(0) as usize;
     Some(Part {
-        chamfer_surface: Some(chipwise_cam::ChamferSurface::new(std::sync::Arc::new(
-            source.to_vec(),
-        ))),
+        chamfer_surface: Some(chipwise_cam::ChamferSurface::new(
+            std::sync::Arc::new(source.to_vec()),
+            product,
+        )),
         sha256,
         bbox,
         analysis,
@@ -61,7 +65,7 @@ pub(crate) fn load(workspace: &Path, sha: &str, source: &[u8]) -> Option<Part> {
     })
 }
 
-pub(crate) fn save(workspace: &Path, part: &Part) -> io::Result<()> {
+pub(crate) fn save(workspace: &Path, key: &str, part: &Part) -> io::Result<()> {
     let directory = workspace.join(DIRECTORY);
     fs::create_dir_all(&directory)?;
     let bytes = serde_json::to_vec(&CachedPartRef {
@@ -71,5 +75,5 @@ pub(crate) fn save(workspace: &Path, part: &Part) -> io::Result<()> {
         analysis: &part.analysis,
         mesh: &part.mesh,
     })?;
-    write_atomic(&directory.join(format!("{}.json", part.sha256)), &bytes)
+    write_atomic(&directory.join(format!("{key}.json")), &bytes)
 }

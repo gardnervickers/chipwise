@@ -422,7 +422,10 @@ impl App {
             (state.draft.clone(), analyzed.part.clone())
         };
         let sha = format!("{:x}", Sha256::digest(&bytes));
-        let new = self.part(0, &sha, &bytes).map_err(ApiError::invalid)?.part;
+        let new = self
+            .part(0, &sha, draft.engine.step.product, &bytes)
+            .map_err(ApiError::invalid)?
+            .part;
         let (mut draft, report) = draft.reimport(&old, &new);
         // The new model stays in the part cache, so its mesh can be shown
         // over the old part before the change is applied.
@@ -666,14 +669,24 @@ impl App {
         let parts = self.parts.lock().ok()?;
         parts
             .iter()
-            .find(|entry| entry.0 == sha)
+            .find(|entry| entry.0 == sha || entry.0.starts_with(&format!("{sha}.")))
             .map(|entry| entry.1.part.clone())
     }
 
-    fn part(&self, rev: u64, sha: &str, bytes: &[u8]) -> Result<Analyzed, String> {
+    fn part(
+        &self,
+        rev: u64,
+        sha: &str,
+        product: Option<usize>,
+        bytes: &[u8],
+    ) -> Result<Analyzed, String> {
         let started = Instant::now();
+        let key = match product {
+            Some(product) => format!("{sha}.{product}"),
+            None => sha.to_owned(),
+        };
         let mut parts = self.parts.lock().map_err(|err| err.to_string())?;
-        if let Some(index) = parts.iter().position(|entry| entry.0 == sha) {
+        if let Some(index) = parts.iter().position(|entry| entry.0 == key) {
             let entry = parts.remove(index).expect("cache index under lock");
             let part = entry.1.clone();
             parts.push_front(entry);
@@ -682,15 +695,17 @@ impl App {
         }
         // All misses run under the analysis permit, so two imports never analyze the same STEP.
         let workspace = self.workspace.as_deref();
-        let part = if let Some(part) = workspace.and_then(|dir| part_cache::load(dir, sha, bytes)) {
+        let part = if let Some(part) =
+            workspace.and_then(|dir| part_cache::load(dir, &key, sha, bytes))
+        {
             log_timing(rev, "STEP disk hit", started);
             part
         } else {
-            let part = analyse_step(bytes)?;
+            let part = chipwise_cam::analyse_step_product(bytes, product)?;
             log_timing(rev, "STEP analysis and mesh", started);
             if let Some(dir) = workspace {
                 let started = Instant::now();
-                if let Err(error) = part_cache::save(dir, &part) {
+                if let Err(error) = part_cache::save(dir, &key, &part) {
                     eprintln!("chipwise-cam: could not cache STEP analysis: {error}");
                 }
                 log_timing(rev, "STEP disk store", started);
@@ -704,12 +719,14 @@ impl App {
                 Planner::with_operation_paths(paths.clone())
             });
         let analyzed = Analyzed {
+            product,
+            bytes: Arc::new(bytes.to_vec()),
             part: Arc::new(part),
             engine: Arc::new(Mutex::new(engine)),
             import_plan: Arc::default(),
             timing: Arc::default(),
         };
-        parts.push_front((sha.into(), analyzed.clone()));
+        parts.push_front((key, analyzed.clone()));
         parts.truncate(RETAINED_PARTS);
         Ok(analyzed)
     }
@@ -935,7 +952,7 @@ impl App {
         job.phase(&mut state, "features", 0);
         drop(state);
 
-        let analyzed = self.part(rev, sha, bytes)?;
+        let analyzed = self.part(rev, sha, draft.engine.step.product, bytes)?;
         let started = Instant::now();
         // The plan reports any error here with its operation context.
         let outline = draft.prepare(&analyzed.part).and_then(|input| {
@@ -973,11 +990,23 @@ impl App {
         }
         job.record(rev, "plan_started", || json!({}));
         let draft = state.draft.clone();
-        let analyzed = state.analyzed.clone().ok_or("STEP import did not finish")?;
+        let mut analyzed = state.analyzed.clone().ok_or("STEP import did not finish")?;
+        // Another product of the STEP picked as the part is read now.
+        if analyzed.product != draft.engine.step.product {
+            let sha = draft.engine.step.sha256.clone();
+            let bytes = analyzed.bytes.clone();
+            drop(state);
+            analyzed = self.part(rev, &sha, draft.engine.step.product, &bytes)?;
+            state = job.lock().map_err(|error| error.message)?;
+            if state.rev != rev {
+                return Ok(None);
+            }
+            state.analyzed = Some(analyzed.clone());
+        }
         // The bodies the job machines; the stock and fixture bodies are not
         // part of what it cuts or checks.
-        let machined =
-            chipwise_cam::bodies::machined(&analyzed.part, draft.engine.bodies)?.map(Arc::new);
+        let machined = chipwise_cam::bodies::machined(&analyzed.part, &draft.engine.bodies)?
+            .map(Arc::new);
         let prior = state.plan.clone();
         let prior_input = state.input.as_ref().and_then(|input| input.ordered);
         let cancellation = state.cancellation.clone();
@@ -1344,6 +1373,9 @@ fn playback_order(plan: &Planned, focus: Option<&str>) -> Vec<String> {
 
 #[derive(Clone)]
 struct Analyzed {
+    /// The STEP product analysed, as the job named it.
+    product: Option<usize>,
+    bytes: Arc<Vec<u8>>,
     part: Arc<Part>,
     engine: Arc<Mutex<Planner>>,
     import_plan: Arc<Mutex<Option<([u8; 32], Arc<Planned>)>>>,

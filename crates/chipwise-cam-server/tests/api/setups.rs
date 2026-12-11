@@ -1225,6 +1225,37 @@ async fn bodies_are_picked_as_stock_and_fixture() {
     assert!(twice.to_string().contains("not two of them"), "{twice}");
 }
 
+/// An assembly STEP (one product per body, as Inventor or OpenCascade
+/// write it) opens on its product with the most faces, lists the others as
+/// bodies, and picking another as the part reads that product instead.
+#[tokio::test]
+async fn an_assembly_opens_and_another_product_is_picked_as_the_part() {
+    const ASSEMBLY: &[u8] =
+        include_bytes!("../../../../cam/fixtures/coupons/bodies-assembly.step");
+    let job = Job::upload_empty("bodies-assembly.step", ASSEMBLY).await;
+    let opened = job.plan(1).await;
+    assert_eq!(
+        opened["file"]["modelBounds"]["max"],
+        json!([20.0, 15.0, 10.0])
+    );
+    let listed = get(&job.path("/bodies")).await;
+    let bodies = listed["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 3, "{listed}");
+    let block = bodies
+        .iter()
+        .find(|body| body["bounds"]["min"][2] == json!(-1.0))
+        .unwrap()["id"]
+        .clone();
+    let picked = job
+        .edit("PUT", "/bodies", json!({"part":block}), rev(&opened))
+        .await;
+    let planned = job.plan(rev(&picked)).await;
+    assert_eq!(
+        planned["file"]["modelBounds"]["max"],
+        json!([22.0, 17.0, 11.0])
+    );
+}
+
 /// ux40 r2 S10: on the plate picked out of a STEP with its stock and
 /// fixture bodies, the 5 mm hole drilled to the fixture's limit takes a
 /// 0.5 mm chamfer on its rim. The chamfer was refused with every tool
