@@ -67,14 +67,14 @@ pub(in crate::engine) fn assert_param_errors(
         let operation_chain = OperationChain {
             reads: &crate::engine::stock_reads::Reads::new(),
             inputs,
-            operation: &operation,
+            operation: crate::engine::PlanOperation::unrecorded(&operation),
             job_stock: &job_stock,
             seeds_rolling_stock: false,
             stock: None,
         };
         let input = NextPlanInput {
             job: &job,
-            operation: &operation,
+            operation: crate::engine::PlanOperation::unrecorded(&operation),
             geometry,
             setup: &setup,
             resolved_setup: &resolved_setup,

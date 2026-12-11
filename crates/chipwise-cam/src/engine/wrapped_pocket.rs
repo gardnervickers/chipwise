@@ -85,11 +85,11 @@ impl NextPlanner for Planner {
             .tool
             .and_then(|tool| tool["id"].as_str())
             .ok_or_else(|| invalid("Select a cutter for this wrapped pocket".into()))?;
-        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let calculated = operation.calculated();
         let number = |param: &Param<f64>| {
             param.first_number([
-                operation.overrides.get(param.key()),
-                param.get_resolved(&operation.params),
+                operation.overrides().get(param.key()),
+                param.get_resolved(&operation.params()),
                 param.get(calculated),
             ])
         };
@@ -259,7 +259,7 @@ impl NextPlanner for Planner {
         };
         let mut planned = chain(
             &OpInput {
-                op: OpId(operation.id.clone()),
+                op: OpId(operation.id().to_owned()),
                 tool: ToolId(tool.into()),
                 chart: frame.chart(),
                 region: None,

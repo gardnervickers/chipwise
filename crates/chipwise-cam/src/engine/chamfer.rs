@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::spec::params::{self, Param};
-use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
+use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, SettingMap};
 use crate::chain::PlanInput;
 
 pub(super) struct Planner;
@@ -44,8 +44,8 @@ impl NextPlanner for Planner {
         let resolved = input.frame.clone().map_err(invalid)?;
         let chart = resolved.chart();
         let operation = input.operation;
-        let overrides = Value::Object(operation.overrides.clone());
-        let selection = selection(&input, &overrides).map_err(invalid)?;
+        let overrides = operation.overrides();
+        let selection = selection(&input, overrides).map_err(invalid)?;
         let settings = |params: &[&Param<f64>]| {
             params
                 .iter()
@@ -112,7 +112,7 @@ impl NextPlanner for Planner {
         if edges.is_empty() {
             return Ok(PlannedOperation::default());
         }
-        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let calculated = operation.calculated();
         // Without a tool, the cutting calculation's own note says why.
         let tool = input.tool.ok_or_else(|| {
             invalid(calculated["notes"][0].as_str().map_or_else(
@@ -205,7 +205,7 @@ impl NextPlanner for Planner {
         let run = |pattern: &Chamfer| -> Result<PlannedOperation, NextPlanError> {
             let mut planned = chain(
                 &OpInput {
-                    op: OpId(operation.id.clone()),
+                    op: OpId(operation.id().to_owned()),
                     tool: ToolId(id.into()),
                     chart: &chart,
                     region: None,
@@ -579,7 +579,7 @@ fn resolved_edges(region: &Value, selection: &Selection) -> Result<Vec<Edge>, St
     Ok(edges)
 }
 
-fn selection(input: &NextPlanInput<'_>, overrides: &Value) -> Result<Selection, String> {
+fn selection(input: &NextPlanInput<'_>, overrides: SettingMap<'_>) -> Result<Selection, String> {
     let mut selection: Selection = if let Some(raw) = params::SELECTION.get(overrides) {
         serde_json::from_value(raw.clone())
             .map_err(|error| format!("Chamfer geometry selection: {error}"))?
@@ -596,7 +596,7 @@ fn selection(input: &NextPlanInput<'_>, overrides: &Value) -> Result<Selection, 
             zone.name
         ));
     }
-    let authored = input.operation.targets.as_ref().filter(|targets| {
+    let authored = input.operation.targets().filter(|targets| {
         targets.filter.is_none()
             && targets.edges.is_empty()
             && targets.features.is_empty()
@@ -626,7 +626,7 @@ fn required(object: &Value, key: &str) -> Result<f64, String> {
 
 fn config(input: &NextPlanInput<'_>, location: Option<[f64; 3]>, message: String) -> NextPlanError {
     NextPlanError::Strategy {
-        operation: input.operation.id.clone(),
+        operation: input.operation.id().to_owned(),
         stage: "Chamfer setup".into(),
         location,
         message,

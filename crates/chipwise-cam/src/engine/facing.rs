@@ -13,12 +13,12 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::PlanOperation;
 use super::spec::params::{
     CUT_DIRECTION, FACE_OVERLAP, FACE_RUN_PAST, FACE_SKIM, FACE_SKIM_FEED, FEED, FLOOR_Z, LINKING,
     PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
-use crate::Operation;
 
 const CLEARANCE_MARGIN: f64 = 2.0;
 
@@ -36,9 +36,8 @@ impl NextPlanner for Planner {
         let chart = resolved.chart();
         let tool = input.tool.ok_or_else(|| {
             invalid(
-                op.calculated
-                    .as_ref()
-                    .and_then(|calculated| calculated["notes"][0].as_str())
+                op.calculated()["notes"][0]
+                    .as_str()
                     .unwrap_or("Select a facing tool or resolve the operation's cutting data.")
                     .into(),
             )
@@ -64,7 +63,7 @@ impl NextPlanner for Planner {
             ));
         }
         let floor = FLOOR_Z
-            .decode(FLOOR_Z.get_resolved(&op.params))
+            .decode(FLOOR_Z.get_resolved(&op.params()))
             .map_or_else(|| number(&FLOOR_Z), Ok)?;
         let pattern_direction = match PATTERN.decode(parameter(op, &PATTERN)) {
             Some("zigzag") => LineDirection::Zigzag,
@@ -129,7 +128,7 @@ impl NextPlanner for Planner {
         let part = input.part_mesh().map_err(invalid)?;
         let assembly = input.assembly(tool_id).map_err(invalid)?;
         let resolved_keep_outs =
-            super::environment::keep_out_meshes(input.resolved_setup, &op.id).map_err(invalid)?;
+            super::environment::keep_out_meshes(input.resolved_setup, op.id()).map_err(invalid)?;
         let keep_outs: Vec<_> = resolved_keep_outs
             .iter()
             .map(|keep_out| keep_out.mesh.clone())
@@ -182,7 +181,7 @@ impl NextPlanner for Planner {
             links.local_stock_clearance = true;
         }
         let job = OpInput {
-            op: OpId(op.id.clone()),
+            op: OpId(op.id().to_owned()),
             tool: ToolId(tool_id.into()),
             chart: &chart,
             region: None,
@@ -198,7 +197,7 @@ impl NextPlanner for Planner {
                 lead: feed,
                 plunge,
                 ramp: super::ramp_feed::entry_ramp_feed(
-                    op.calculated.as_ref().unwrap_or(&serde_json::Value::Null),
+                    op.calculated(),
                     Some(rpm),
                     plunge,
                     feed,
@@ -270,12 +269,12 @@ impl NextPlanner for Planner {
     }
 }
 
-fn parameter<'a, T: ?Sized>(operation: &'a Operation, param: &Param<T>) -> Option<&'a Value> {
+fn parameter<'a, T: ?Sized>(operation: PlanOperation<'a>, param: &Param<T>) -> Option<&'a Value> {
     operation
-        .overrides
+        .overrides()
         .get(param.key())
-        .or_else(|| param.get_resolved(&operation.params))
-        .or_else(|| param.get(operation.calculated.as_ref()?))
+        .or_else(|| param.get_resolved(&operation.params()))
+        .or_else(|| param.get(operation.calculated()))
 }
 
 #[cfg(test)]

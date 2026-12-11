@@ -1,4 +1,4 @@
-use crate::spec::OpKind;
+use crate::{Operation, spec::OpKind};
 use std::{collections::BTreeMap, fs, path::Path, time::Instant};
 
 use chipwise_camcheck::{Case, Fixture, ToolDefinition, gate::standard_gates, posted::PostedCase};

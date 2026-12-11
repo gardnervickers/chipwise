@@ -39,11 +39,11 @@ impl NextPlanner for Planner {
             .tool
             .and_then(|tool| tool["id"].as_str())
             .ok_or_else(|| invalid("Select a cutter for this rotary rough".into()))?;
-        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let calculated = operation.calculated();
         let number = |param: &Param<f64>| {
             param.first_number([
-                operation.overrides.get(param.key()),
-                param.get_resolved(&operation.params),
+                operation.overrides().get(param.key()),
+                param.get_resolved(&operation.params()),
                 param.get(calculated),
             ])
         };
@@ -99,7 +99,7 @@ impl NextPlanner for Planner {
         // Strokes along the bar unless the operation asks for rings around
         // it. Rings are not offered in the workbench until they plan in
         // seconds on every part.
-        let passes = match operation.overrides.get(PASSES).and_then(Value::as_str) {
+        let passes = match operation.overrides().get(PASSES).and_then(Value::as_str) {
             Some(AROUND) => Passes::Around,
             _ => Passes::Along,
         };
@@ -115,7 +115,7 @@ impl NextPlanner for Planner {
             passes,
         };
         let job = OpInput {
-            op: OpId(operation.id.clone()),
+            op: OpId(operation.id().to_owned()),
             tool: ToolId(tool.into()),
             chart: frame.chart(),
             region: None,

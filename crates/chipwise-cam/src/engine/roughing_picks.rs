@@ -21,7 +21,8 @@ use super::{NextPlanInput, spec::params::CONTAINMENT};
 pub fn keep_out_triangles(
     input: &NextPlanInput<'_>,
 ) -> Result<Vec<[chipwise_geom::Point3; 3]>, String> {
-    let keep_outs = super::environment::keep_out_meshes(input.resolved_setup, &input.operation.id)?;
+    let keep_outs =
+        super::environment::keep_out_meshes(input.resolved_setup, input.operation.id())?;
     Ok(keep_outs
         .iter()
         .flat_map(|keep_out| {
@@ -46,7 +47,7 @@ pub fn contained_geometry(
             .geometry
             .get(key)
             .filter(|value| !value.is_null())
-            .or_else(|| input.operation.overrides.get(key))
+            .or_else(|| input.operation.overrides().get(key))
             .filter(|value| !value.is_null())
     };
     // The boundary limits the tool's footprint. It moves out by a radius
@@ -138,20 +139,20 @@ pub fn vise_triangles(
 pub fn picked_scope(input: &NextPlanInput<'_>, region: Option<&Region2>) -> Result<(), String> {
     let op = input.operation;
     if region.is_none()
-        && (op.targets.as_ref().is_some_and(|targets| {
+        && (op.targets().is_some_and(|targets| {
             !targets.faces.is_empty()
                 || !targets.edges.is_empty()
                 || !targets.chains.is_empty()
                 || targets.chain_source.is_some()
                 || !targets.features.is_empty()
                 || targets.filter.is_some()
-        }) || op.overrides.contains_key(WORKBENCH_TARGETS))
+        }) || op.overrides().contains_key(WORKBENCH_TARGETS))
     {
         return Err("Selected roughing targets require a resolved floor footprint.".into());
     }
     if region.is_none()
         && op
-            .overrides
+            .overrides()
             .get(CONTAINMENT.key())
             .is_some_and(|value| !value.is_null())
     {
@@ -161,7 +162,7 @@ pub fn picked_scope(input: &NextPlanInput<'_>, region: Option<&Region2>) -> Resu
     }
     // An oriented operation's picks resolve in its own index frame.
     if region.is_some()
-        && op.orientation.is_none()
+        && op.orientation().is_none()
         && ["rotation", "origin_model"]
             .iter()
             .any(|key| input.operation_setup[*key] != input.resolved_setup[*key])

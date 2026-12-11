@@ -8,8 +8,9 @@ use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, F
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
-use crate::{Operation, finish_selection::flat_target_faces};
+use crate::finish_selection::flat_target_faces;
 
+use super::PlanOperation;
 use super::spec::params::{
     BOUNDARY_CLEANUP, CUT_DIRECTION, CUT_OVER_HOLES, FEED, FLOOR_ENTRY, FLOOR_SKIN, LEAVE_FLOORS,
     LEAVE_WALLS, LINKING, PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
@@ -29,7 +30,7 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let op = input.operation;
         let error = |message: String| input_error(op, message);
-        let calculated = op.calculated.as_ref().unwrap_or(&Value::Null);
+        let calculated = op.calculated();
         let tool = input.tool.ok_or_else(|| {
             error(
                 calculated["notes"][0]
@@ -194,7 +195,7 @@ impl NextPlanner for Planner {
         }
         let one_way = links.full_retract_between_pieces;
         let job = OpInput {
-            op: OpId(op.id.clone()),
+            op: OpId(op.id().to_owned()),
             tool: ToolId(tool_id.into()),
             chart: &chart,
             region: None,
@@ -251,11 +252,11 @@ impl NextPlanner for Planner {
     }
 }
 
-fn parameter<'a, T: ?Sized>(op: &'a Operation, param: &Param<T>) -> Option<&'a Value> {
-    op.overrides
+fn parameter<'a, T: ?Sized>(op: PlanOperation<'a>, param: &Param<T>) -> Option<&'a Value> {
+    op.overrides()
         .get(param.key())
-        .or_else(|| param.get_resolved(&op.params))
-        .or_else(|| param.get(op.calculated.as_ref()?))
+        .or_else(|| param.get_resolved(&op.params()))
+        .or_else(|| param.get(op.calculated()))
         .filter(|value| !value.is_null())
 }
 

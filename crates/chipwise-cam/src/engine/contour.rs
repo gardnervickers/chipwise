@@ -24,7 +24,7 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
 use super::ramp_feed::RAMP_FEED_READOUT;
-use super::spec::params::{self, Param};
+use super::spec::params::{self, Param, SettingSource};
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
     leads::{LeadEnd, Leads, outcomes},
@@ -48,10 +48,10 @@ impl NextPlanner for Planner {
         let policy = frame.policy();
         let operation = input.operation;
         let tab_error = |message| NextPlanError::HoldingTabs {
-            operation: operation.id.clone(),
+            operation: operation.id().to_owned(),
             message,
         };
-        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let calculated = operation.calculated();
         let tool = input
             .tool
             .and_then(|tool| tool["id"].as_str())
@@ -63,7 +63,7 @@ impl NextPlanner for Planner {
                         .into(),
                 )
             })?;
-        let settings = Value::Object(operation.overrides.clone());
+        let settings = operation.overrides();
         let sizing = |param: &Param<f64>| {
             number(
                 param,
@@ -77,7 +77,7 @@ impl NextPlanner for Planner {
         let top = stock.max[2];
         let floor = number(
             &params::FLOOR_Z,
-            params::FLOOR_Z.get_resolved(&operation.params),
+            params::FLOOR_Z.get_resolved(&operation.params()),
             params::FLOOR_Z.key(),
         )
         .map_err(invalid)?;
@@ -117,7 +117,8 @@ impl NextPlanner for Planner {
         let direction = match params::CUT_DIRECTION
             .decode(direction_override)
             .or_else(|| {
-                params::CUT_DIRECTION.decode(params::CUT_DIRECTION.get_resolved(&operation.params))
+                params::CUT_DIRECTION
+                    .decode(params::CUT_DIRECTION.get_resolved(&operation.params()))
             })
             .or(input.job.prefs.cut_direction.as_deref())
         {
@@ -160,7 +161,7 @@ impl NextPlanner for Planner {
             params::LEAVE_WALLS
                 .get(&settings)
                 .or_else(|| params::LEAVE.get(&settings))
-                .or_else(|| params::LEAVE_WALLS.get_resolved(&operation.params)),
+                .or_else(|| params::LEAVE_WALLS.get_resolved(&operation.params())),
             "radial stock to leave",
             0.,
         )
@@ -171,7 +172,7 @@ impl NextPlanner for Planner {
             params::SPRING_PASSES
                 .get(&settings)
                 .or_else(|| params::SPRING_PASSES.get_client(&settings))
-                .or_else(|| params::SPRING_PASSES.get_resolved(&operation.params)),
+                .or_else(|| params::SPRING_PASSES.get_resolved(&operation.params())),
             "spring passes",
         )
         .map_err(invalid)?
@@ -189,7 +190,7 @@ impl NextPlanner for Planner {
             input.geometry,
             params::SIDE
                 .get(&settings)
-                .or_else(|| params::SIDE.get_resolved(&operation.params))
+                .or_else(|| params::SIDE.get_resolved(&operation.params()))
                 .unwrap_or(&Value::Null),
             tolerance,
         )
@@ -419,7 +420,7 @@ impl NextPlanner for Planner {
             .as_ref()
             .map_or(&pattern as &dyn Pattern, |pattern| pattern);
         let op = OpInput {
-            op: OpId(operation.id.clone()),
+            op: OpId(operation.id().to_owned()),
             tool: ToolId(tool.into()),
             chart: &chart,
             region: None,
@@ -517,7 +518,7 @@ fn configure_error(
     message: String,
 ) -> NextPlanError {
     NextPlanError::Strategy {
-        operation: input.operation.id.clone(),
+        operation: input.operation.id().to_owned(),
         stage: "Contour setup".into(),
         location,
         message,
@@ -550,7 +551,7 @@ fn with_vertical_arc(styles: &mut Vec<LeadStyle>) -> bool {
 }
 
 /// How far an open chain is extended before its start and past its end.
-fn tangential_extensions(settings: &Value) -> Result<(f64, f64), String> {
+fn tangential_extensions<'a>(settings: impl SettingSource<'a>) -> Result<(f64, f64), String> {
     let start = optional_number(
         &params::TANGENT_EXTENSION,
         params::TANGENT_EXTENSION.get(settings),
@@ -682,7 +683,10 @@ fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Bounda
     Ok(result)
 }
 
-fn finishing(settings: &Value, calculated: &Value) -> Result<Option<Finishing>, String> {
+fn finishing<'a>(
+    settings: impl SettingSource<'a>,
+    calculated: impl SettingSource<'a>,
+) -> Result<Option<Finishing>, String> {
     let passes = count(
         &params::FINISH_PASSES,
         params::FINISH_PASSES
@@ -712,8 +716,12 @@ fn finishing(settings: &Value, calculated: &Value) -> Result<Option<Finishing>, 
 /// The profile's leads from the shared lead block. With nothing set, wear
 /// compensation takes the straight 2 mm lead its control needs and every
 /// other profile a quarter arc sized to the cutter.
-fn leads(settings: &Value, diameter: Option<f64>, wear: bool) -> Result<(Lead, Lead, f64), String> {
-    let get = |key: &'static str| settings.get(key).filter(|value| !value.is_null());
+fn leads<'a>(
+    settings: impl SettingSource<'a>,
+    diameter: Option<f64>,
+    wear: bool,
+) -> Result<(Lead, Lead, f64), String> {
+    let get = |key: &'static str| settings.setting(key).filter(|value| !value.is_null());
     // A catalog cutter always has a diameter; 1 mm stands in without one.
     let radius = diameter.map_or(1.0, |diameter| Leads::default_radius(diameter / 2.0));
     let leads =
@@ -733,8 +741,8 @@ fn leads(settings: &Value, diameter: Option<f64>, wear: bool) -> Result<(Lead, L
 /// pick on a part edge (`{"edge": 12, "at": 0.4}`, the edge and how far
 /// along it). A pick is read off the part each time, through `to_chart`
 /// from the part frame to the setup chart, so the start follows the model.
-pub(super) fn profile_start(
-    settings: &Value,
+pub(super) fn profile_start<'a>(
+    settings: impl SettingSource<'a>,
     entry: &Value,
     part: &crate::Part,
     to_chart: impl Fn(Point3) -> Point3,

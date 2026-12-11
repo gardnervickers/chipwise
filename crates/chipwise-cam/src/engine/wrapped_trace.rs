@@ -9,7 +9,6 @@ use chipwise_geom::{Point2, Point3, Polyline2, Unit3, Vec3, removal::RemovalVolu
 use chipwise_ops_prismatic::trace::{Trace, TracePath, link_options};
 use chipwise_ops_rotary::wrapped::WrapFrame;
 use chipwise_toolpath::{OpId, ToolId};
-use serde_json::Value;
 
 use super::spec::params::{FEED, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, TRACE_DEPTH};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
@@ -68,12 +67,12 @@ impl NextPlanner for Planner {
             .tool
             .and_then(|tool| tool["id"].as_str())
             .ok_or_else(|| invalid("Select a cutter for this wrapped engraving".into()))?;
-        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let calculated = operation.calculated();
         let number = |param: &Param<f64>| {
             param
                 .first_number([
-                    operation.overrides.get(param.key()),
-                    param.get_resolved(&operation.params),
+                    operation.overrides().get(param.key()),
+                    param.get_resolved(&operation.params()),
                     param.get(calculated),
                 ])
                 .ok_or_else(|| {
@@ -114,9 +113,9 @@ impl NextPlanner for Planner {
         // Authored chart points, or picked edges on the bar's surface unrolled.
         let stepdown = number(&STEPDOWN)?;
         let given = operation
-            .overrides
+            .overrides()
             .get(TRACE_DEPTH.key())
-            .or_else(|| TRACE_DEPTH.get_resolved(&operation.params))
+            .or_else(|| TRACE_DEPTH.get_resolved(&operation.params()))
             .or_else(|| geometry.get("depth_mm"))
             .filter(|value| !value.is_null())
             .map(|value| {
@@ -242,7 +241,7 @@ impl NextPlanner for Planner {
         let pattern = Engraving(traces);
         let mut planned = chain(
             &OpInput {
-                op: OpId(operation.id.clone()),
+                op: OpId(operation.id().to_owned()),
                 tool: ToolId(tool.into()),
                 chart: frame.chart(),
                 region: None,

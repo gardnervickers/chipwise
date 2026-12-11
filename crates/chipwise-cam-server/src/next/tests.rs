@@ -645,7 +645,7 @@ impl NextPlanner for FacingPlanner {
         );
         chain(
             &OpInput {
-                op: OpId(input.operation.id.clone()),
+                op: OpId(input.operation.id().to_owned()),
                 tool: ToolId(input.tool.unwrap()["id"].as_str().unwrap().into()),
                 chart: &PlaneChart::new(
                     Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),

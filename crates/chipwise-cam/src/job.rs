@@ -819,7 +819,10 @@ fn chamfer_width(target: &Value, wanted: &Value) -> f64 {
     }
 }
 
-pub(crate) fn chamfer_tip_offset(wanted: &Value, tool: &Value) -> Result<Option<f64>, String> {
+pub(crate) fn chamfer_tip_offset<'a>(
+    wanted: impl crate::spec::params::SettingSource<'a>,
+    tool: &Value,
+) -> Result<Option<f64>, String> {
     let field = |value: &Value| -> Result<f64, String> {
         value
             .as_f64()
@@ -827,11 +830,11 @@ pub(crate) fn chamfer_tip_offset(wanted: &Value, tool: &Value) -> Result<Option<
             .ok_or_else(|| "Chamfer tip offset must be finite and nonnegative.".into())
     };
     if let Some(value) = wanted
-        .get("tip_offset_mm")
-        .or_else(|| wanted.get("tipOffset"))
+        .setting("tip_offset_mm")
+        .or_else(|| wanted.setting("tipOffset"))
     {
         field(value).map(Some)
-    } else if let Some(value) = wanted.get("tip_clearance_mm") {
+    } else if let Some(value) = wanted.setting("tip_clearance_mm") {
         Ok(Some(field(value)? / cutting::chamfer_slope(tool)?))
     } else {
         Ok(None)

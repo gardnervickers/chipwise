@@ -15,6 +15,7 @@ use chipwise_ops_rotary::{
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
+use super::PlanOperation;
 use super::spec::params::{
     BAND_END, BAND_END_FROM, BAND_START, BAND_START_FROM, FEED, PLUNGE, Param, ROTARY_EXTENT,
     SPINDLE_RPM, STEPOVER,
@@ -329,14 +330,11 @@ fn face_list(faces: &[u32]) -> String {
     }
 }
 
-fn parameter<'a, T: ?Sized>(
-    operation: &'a crate::Operation,
-    param: &Param<T>,
-) -> Option<&'a Value> {
+fn parameter<'a, T: ?Sized>(operation: PlanOperation<'a>, param: &Param<T>) -> Option<&'a Value> {
     operation
-        .overrides
+        .overrides()
         .get(param.key())
-        .or_else(|| param.get_resolved(&operation.params))
+        .or_else(|| param.get_resolved(&operation.params()))
         .filter(|value| !value.is_null())
 }
 
@@ -352,11 +350,11 @@ impl NextPlanner for Planner {
             .tool
             .and_then(|tool| tool["id"].as_str())
             .ok_or_else(|| invalid("Select a cutter for this rotary finish".into()))?;
-        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let calculated = operation.calculated();
         let number = |param: &Param<f64>| {
             param.first_number([
-                operation.overrides.get(param.key()),
-                param.get_resolved(&operation.params),
+                operation.overrides().get(param.key()),
+                param.get_resolved(&operation.params()),
                 param.get(calculated),
             ])
         };
@@ -502,7 +500,7 @@ impl NextPlanner for Planner {
             }
         };
         let job = OpInput {
-            op: OpId(operation.id.clone()),
+            op: OpId(operation.id().to_owned()),
             tool: ToolId(tool.into()),
             chart: frame.chart(),
             region: None,

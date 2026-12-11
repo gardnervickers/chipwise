@@ -2,9 +2,40 @@
 
 use std::marker::PhantomData;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::{Setting, settings};
+use crate::engine::setting_reads::SettingMap;
+
+/// Something settings are read from by native key: a JSON object, or one
+/// of a planned operation's setting maps, which records the read.
+pub trait SettingSource<'a>: Copy {
+    fn setting(self, key: &str) -> Option<&'a Value>;
+}
+
+impl<'a> SettingSource<'a> for &'a Value {
+    fn setting(self, key: &str) -> Option<&'a Value> {
+        self.get(key)
+    }
+}
+
+impl<'a> SettingSource<'a> for &'a Map<String, Value> {
+    fn setting(self, key: &str) -> Option<&'a Value> {
+        self.get(key)
+    }
+}
+
+impl<'a> SettingSource<'a> for SettingMap<'a> {
+    fn setting(self, key: &str) -> Option<&'a Value> {
+        self.get(key)
+    }
+}
+
+impl<'a> SettingSource<'a> for &SettingMap<'a> {
+    fn setting(self, key: &str) -> Option<&'a Value> {
+        self.get(key)
+    }
+}
 
 /// A planner input backed by setting metadata. Adapters choose which source
 /// to read and supply their own domain validation and error messages.
@@ -25,16 +56,16 @@ impl<T: ?Sized> Param<T> {
         self.setting.native
     }
 
-    pub fn get<'a>(&self, object: &'a Value) -> Option<&'a Value> {
-        object.get(self.key())
+    pub fn get<'a>(&self, object: impl SettingSource<'a>) -> Option<&'a Value> {
+        object.setting(self.key())
     }
 
     /// For adapters that also accept the client spelling in saved overrides.
-    pub fn get_client<'a>(&self, object: &'a Value) -> Option<&'a Value> {
-        object.get(self.setting.client)
+    pub fn get_client<'a>(&self, object: impl SettingSource<'a>) -> Option<&'a Value> {
+        object.setting(self.setting.client)
     }
 
-    pub fn get_resolved<'a>(&self, params: &'a Value) -> Option<&'a Value> {
+    pub fn get_resolved<'a>(&self, params: impl SettingSource<'a>) -> Option<&'a Value> {
         self.get(params)?.get("value")
     }
 }

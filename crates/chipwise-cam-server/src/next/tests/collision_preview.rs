@@ -239,7 +239,7 @@ impl NextPlanner for FinalRapid {
             tag: Default::default(),
         });
         let path = Toolpath {
-            op: OpId(input.operation.id.clone()),
+            op: OpId(input.operation.id().to_owned()),
             tool: ToolId("em6".into()),
             spans: vec![Span::ConstantAxis {
                 axis: Unit3::Z,
