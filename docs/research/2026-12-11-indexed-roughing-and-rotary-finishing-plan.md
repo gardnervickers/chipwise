@@ -32,6 +32,28 @@ Three workstreams follow. They are independent enough to hand to three agents. A
 | 3+2 Roughing, shaft Ø28 bar, em6 | blocked by 8 link collisions; 32.5 min |
 | 3+2 Roughing, bearing block Ø46 bar, em8 | ready; 18.3 min; plan 27.7 s |
 
+### Fusion, four 3D Adaptive sides (Gardner's Mac, Dec 11)
+
+Run as the recipe below says: STEP imported as is (parts lie along X, centred on the axis), fixed-cylinder stock along X at the bar diameter and the part's length, four 3D Adaptive operations with Tool Orientation Z = +Z, −Y, −Z, +Y (A0, A90, A180, A270) and X along the bar, bottom height at the rotary axis on every side (stock top − radius), 0.3 mm stock to leave, rest machining from previous operations (Fusion's default for 3D Adaptive), climb. Tools are Fusion's sample "6mm Flat Endmill" and "8mm Flat Endmill" (3 flutes, 20 mm flute) with their "Aluminum - Roughing" preset. Times come from `CAM.getMachiningTime` at 5000 mm/min rapid with no tool change. They agree with the simulator's own Statistics (lobe 2:03, 9.23 m).
+
+| Part | Fusion defaults | Fusion at Chipwise's engagement | Chipwise today |
+| --- | --- | --- | --- |
+| Lobe, Ø26, em6 | 2.1 min; cut 4.55 m, rapid 4.68 m | 40.7 min; cut 35.7 m, rapid 27.9 m | 34 min (blocked) |
+| Shaft, Ø28, em6 | 3.6 min; cut 8.05 m, rapid 7.64 m | 35.9 min; cut 31.3 m, rapid 30.9 m | 32.5 min (blocked) |
+| Bearing block, Ø46, em8 | 2.6 min; cut 7.67 m, rapid 5.63 m | not run | 18.3 min |
+| Thickest stock left | pending (needs the simulator's Compare) | pending | |
+
+"Fusion defaults" is what a user gets by picking the tool and its aluminium preset: stepdown min(0.75 × flute, 2.5 × D) = 15 mm on both tools, optimal load 0.4 × D (2.4 mm; 3.2 mm on em8), 2388 mm/min at 12000 rpm on em6 and 3177 mm/min on em8. "Chipwise's engagement" sets only stepdown 2.1 mm, optimal load 0.47 mm and 897 mm/min, the calculator's values for em6 on the PM728 quoted above. The em8 values were not at hand on the Mac, so the block has no matched run.
+
+Per side, defaults (cut length, m): lobe 1.46 / 1.30 / 1.11 / 0.68; shaft 1.90 / 2.49 / 1.63 / 2.03; block 2.91 / 2.12 / 0.99 / 1.65. Matched engagement: lobe 15.2 / 10.5 / 7.5 / 2.5; shaft 14.0 / 7.9 / 8.7 / 0.67.
+
+Rest machining between sides. With rest machining turned off (each side starts from the full bar, silhouette containment), the defaults cut 4.74 m on the lobe, 8.63 m on the shaft and 7.55 m on the block. So at Fusion's 15 mm stepdown, rest machining saves 4 % and 7 % of cut length on the lobe and shaft, and costs 2 % on the block: the later sides retrace most of what the earlier ones cleared. At 2.1 mm steps it works better: the fourth side cuts 2.5 m of 35.7 on the lobe and 0.67 m of 31.3 on the shaft. On the shaft, A180 still cuts more than A90 (8.7 m against 7.9). How much of each later side is air needs the simulator and is still open. Plan time in Fusion: 6 to 9 s per part at defaults, 14 to 20 s at matched engagement.
+
+What this says for C:
+- At the same engagement, Chipwise's current plans (34 and 32.5 min) are already shorter than Fusion's (40.7 and 35.9 min). Chipwise's plans are blocked by link collisions, though, and Fusion's are not. C1 is still the first job.
+- Fusion's 15 to 17 times shorter default times come from its engagement (15 mm deep at 2.4 mm wide, against 2.1 mm deep at 0.47 mm wide) and feed, not from a better path. That gap belongs to the calculator and the machine, not to Adaptive.
+- The fair target for C2 to C4 is the matched column: lobe under 35.7 m of cut and 40.7 min, shaft under 31.3 m and 35.9 min, with rest material carried between sides. Fusion's rest machining only pays off at small stepdowns, so this is where Chipwise can be clearly better.
+
 Harness: `~/src/github.com/gardnervickers/chipwise-wt/rotaround/runs` (`run.sh`, `run2.sh`, `run3.sh`; see the README one level up). Sample face ids are listed in the memory note `rotary-finishing-gaps`.
 
 Why 3+2 on the lobe takes 30 min (measured by the indexing thread): 23.7 m of cut at 897 mm/min plus 24 m of links. The calculator gives stepdown 2.1 mm and stepover 0.47 mm, and A0 alone runs 7 levels down to the axis. Effective removal is about 340 mm³/min against about 885 nominal, so half the cut length is light engagement over the round.
@@ -193,7 +215,7 @@ Recipe, for an agent that can drive Fusion on Gardner's Mac (the planning thread
 3. Record per part: machining time from the simulation, cutting distance and rapid distance, the thickest stock left (Compare in simulation), and whether rest machining between sides worked or cut air.
 4. Put the numbers beside the baseline table in this note.
 
-Until that is done the internal targets stand: the lobe and shaft unblocked (C1), then roughing time on the lobe halved from 34 min (C2 to C4), with nothing left thicker than the stepdown.
+Results are in "Fusion, four 3D Adaptive sides" under the baselines. The internal targets also stand: the lobe and shaft unblocked (C1), then roughing time on the lobe halved from 34 min (C2 to C4), with nothing left thicker than the stepdown.
 
 ### Pieces, in order
 
@@ -213,6 +235,6 @@ Owner: the adaptive thread (owns `chipwise-adaptive` and camcore `link/*`). The 
 
 ## Still open
 
-- The Fusion comparison has no one to run it yet. It needs an agent with Fusion on Gardner's Mac.
+- The Fusion comparison is run (above), except the thickest stock left and the air each later side cuts, which need Fusion's simulator, and a matched em8 run on the bearing block.
 - The removal in B1 takes away the automatic indexed flats and holes that a rotary bar opens with today. That follows from "no suggested angles", but it changes what the bearing block sample shows on opening; confirm before it lands.
 - Filing an issue for C1 (links with a real margin) still needs Gardner's go-ahead. Draft: `chipwise-wt/rotaround/issue-3plus2-round-bar-links.md`.
