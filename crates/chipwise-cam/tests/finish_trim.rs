@@ -66,3 +66,58 @@ fn a_wall_finish_leaves_the_gap_beside_a_boss_and_finishes_the_rest() {
         assert!(end.x.hypot(end.y - 7.5) >= 6.0 - 0.01, "{end:?}");
     }
 }
+
+/// The 1.5 mm gap is narrower than every available tool. The pocket's
+/// 4 mm internal corners still allow a 6 mm mill to reach the far side
+/// of the boss, with room left for the finishing allowance.
+#[test]
+fn an_island_finish_trims_the_side_nearest_the_wall() {
+    let coupon = Coupon::open(BOSS_WALL_POCKET);
+    let ops = &coupon.suggested.operations;
+    let island = ops
+        .iter()
+        .find(|op| op.kind == OpKind::WallFinish && op.name.starts_with("Finish island wall"))
+        .unwrap();
+    let planned = coupon.plan(
+        ops.iter()
+            .filter(|op| ["facing", "roughing"].contains(&op.kind.as_str()) || op.id == island.id)
+            .map(|op| suggested(&op.id))
+            .collect(),
+    );
+    let finished = outcome(&planned, &island.id);
+    assert_eq!(finished["status"], "planned", "{}", finished["reason"]);
+    let path = planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .find(|path| path.op.0 == island.id)
+        .unwrap();
+    assert_eq!(path.tool.0, "em6");
+    let mut finished_length = 0.0;
+    for span in &path.spans {
+        let Span::ConstantAxis { moves, .. } = span else {
+            continue;
+        };
+        for motion in moves.iter().filter(|motion| motion.kind == MoveKind::Cut) {
+            let length = motion.curve.length();
+            for point in [
+                motion.curve.start(),
+                motion.curve.point_at(length * 0.5),
+                motion.curve.end(),
+            ] {
+                let radius = point.x.hypot(point.y - 7.5);
+                assert!((6.0..6.4).contains(&radius), "{point:?}");
+                assert!(point.y <= 9.0, "{point:?}");
+            }
+            if motion.curve.end().x.hypot(motion.curve.end().y - 7.5) < 6.1 {
+                finished_length += length;
+            }
+        }
+    }
+    // At least a quarter turn on the final 6 mm radius, beyond the
+    // radial preparation pass at R6.3.
+    assert!(
+        finished_length > 3.0 * std::f64::consts::PI,
+        "{finished_length}"
+    );
+}
