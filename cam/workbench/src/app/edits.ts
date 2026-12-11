@@ -242,9 +242,15 @@ export function opAction(op: any, name: string, data: any = {}) {
   if (name === 'same-dia') { S.sameDia = Boolean(data.value); redraw(); return; }
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
   if (name === 'toggle') void enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
-  else if (name === 'duplicate') void enqueue('Duplicate', async (id) => {
+  else if (name === 'duplicate' || name === 'duplicate-angle') void enqueue('Duplicate', async (id) => {
     const result = await api.duplicateOp(id, op.id);
     if (result?.op) S.selected = result.op.id ?? result.op;
+    // Another side: the copy opens with its angle ready to set, on the
+    // dial or typed.
+    if (name === 'duplicate-angle' && S.selected !== op.id) {
+      S.anglesPending = S.selected;
+      toast('Copy made. Drag the handle round the part, or type its angle.', false, 6000);
+    }
     return result;
   });
   else if (name === 'direction') {

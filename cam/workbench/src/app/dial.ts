@@ -8,11 +8,13 @@ import { toWork } from '../../contracts/items.js';
 import { indexes } from './inspect.ts';
 import { S, redraw, viewport } from './state.ts';
 import { orient } from './edits.ts';
-import { openOp } from './picking.ts';
+import { enqueue } from './session.ts';
+import { openOp, selectionFaces } from './picking.ts';
 import { num } from '../lib/format.ts';
 
 const SNAP_DEG = 6;
 const GRAB_PX = 18;
+const KEY_SETTLE_MS = 450;
 
 type Vec = number[];
 const dot = (a: Vec, b: Vec) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
@@ -41,7 +43,7 @@ function geometry(op: any) {
   // At A0 the tool comes down the setup's Z, seen across the line.
   const z = [0, 0, 1];
   const up = unit(sub(z, axis.map((v: number) => v*dot(z, axis))));
-  return {setup, center, axis, up, reach, radius:reach*1.18};
+  return {setup, center, axis, up, reach, radius:reach*1.08};
 }
 
 // The angle the tool points from, turned by the dial convention: at A the
@@ -57,6 +59,7 @@ function ticks(g: any) {
   const key = `${S.jobId}|${g.setup.id}|${S.dialSign}`;
   if (S.dialTicks?.key === key) return S.dialTicks.ticks;
   const out = new Set([0, 90, 180, 270]);
+  const faces = new Map<number, number[]>();
   for (const id of viewport.setups.get(g.setup.id)?.faces.keys() ?? []) {
     const v = viewport.faceVertices(id);
     if (v.length < 3) continue;
@@ -67,10 +70,13 @@ function ticks(g: any) {
     const c = [0, 1, 2].map((i) => v.reduce((s: number, p: Vec) => s + p[i], 0) / v.length);
     const out_n = dot(sub(c, g.center), n) < 0 ? n.map((x) => -x) : n;
     const a = angleOf(g, out_n);
-    if (a != null) out.add(Math.round(a*10) / 10);
+    if (a == null) continue;
+    const at = Math.round(a*10) / 10;
+    out.add(at);
+    faces.set(at, [...faces.get(at) ?? [], id]);
   }
   const list = [...out].sort((a, b) => a - b);
-  S.dialTicks = {key, ticks:list};
+  S.dialTicks = {key, ticks:list, faces};
   return list;
 }
 
@@ -78,6 +84,12 @@ function ticks(g: any) {
 // the angle its plan or picked axis turned to, or A0.
 function currentAngle(op: any) {
   if (S.dialDrag?.op === op.id) return S.dialDrag.angle;
+  // An angle set but not yet back from the server.
+  const aim = S.dialAim?.get(op.id);
+  if (aim != null) {
+    if (op.orientation?.kind === 'rotary' && Math.abs(wrap(op.orientation.a ?? 0) - aim) < 1e-6) S.dialAim.delete(op.id);
+    else return aim;
+  }
   if (op.orientation?.kind === 'rotary') return wrap(op.orientation.a ?? 0);
   const index = op.readouts?.rotaryIndex ?? S.axisAngles?.get(op.id);
   return wrap(Number(index?.A ?? index?.a ?? 0));
@@ -136,6 +148,8 @@ export function onDialGrab({grab, x, y, done, alt}: any) {
   }
   if (!snapped) angle = Math.round(angle);
   S.dialDrag = done ? null : {op:op.id, angle, snapped};
+  // The flat it snapped to lights up.
+  viewport.setHighlight(selectionFaces(), !done && snapped ? S.dialTicks?.faces?.get(angle) ?? [] : []);
   syncDial();
   redraw();
   if (done) setAngle(op, angle);
@@ -146,7 +160,18 @@ export function setAngle(op: any, angle: number) {
   const a = Math.round(wrap(angle)*1000) / 1000;
   if (op.orientation?.kind === 'rotary' && Math.abs(wrap(op.orientation.a ?? 0) - a) < 1e-6) return;
   const was = op.orientation?.kind === 'rotary' ? op.orientation : {kind:'rotary'};
+  S.dialAim ??= new Map();
+  S.dialAim.set(op.id, a);
   orient(op.id, {...was, a}, `Set A${num(a, 1)}`);
+  // A name that says its angle ("Rough side A90") follows it.
+  void enqueue('Rename', async (id) => {
+    const now = S.doc?.ops.get(op.id);
+    const name = String(now?.name ?? '');
+    const said = /\bA\d+(\.\d+)?\b/;
+    if (!now || !said.test(name)) return null;
+    const renamed = name.replace(said, `A${num(a, 1)}`).replace(/ copy$/, '');
+    return renamed === name ? null : api.editOp(id, op.id, {name:renamed});
+  });
 }
 
 // Arrow keys step the open toolpath's angle while its dial shows: 1°, or
@@ -156,7 +181,18 @@ export function dialKey(e: KeyboardEvent) {
   const op = openOp();
   if (!op || !geometry(op)) return false;
   const step = (e.shiftKey ? 15 : 1) * (e.key === 'ArrowRight' ? 1 : -1);
-  setAngle(op, currentAngle(op) + step);
+  // Presses in a row turn the dial at once and set the angle once, when they stop.
+  const angle = wrap(currentAngle(op) + step);
+  S.dialDrag = {op:op.id, angle, snapped:false};
+  syncDial();
+  redraw();
+  clearTimeout(S.dialKeyTimer);
+  S.dialKeyTimer = setTimeout(() => {
+    S.dialDrag = null;
+    const now = S.doc?.ops.get(op.id);
+    if (now) setAngle(now, angle);
+    syncDial();
+  }, KEY_SETTLE_MS);
   return true;
 }
 

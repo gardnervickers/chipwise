@@ -687,7 +687,7 @@ export class Viewport extends EventTarget {
       ghost.traverse((node) => {
         if (!node.material) return;
         node.material.transparent = true;
-        node.material.opacity = Math.min(node.material.opacity, node.userData.holder ? .22 : .55);
+        node.material.opacity = Math.min(node.material.opacity, node.userData.holder ? .07 : .5);
         node.material.depthWrite = false;
       });
       ghost.position.copy(at(dial.angle, dial.reach));

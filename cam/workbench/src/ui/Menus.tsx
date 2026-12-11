@@ -7,6 +7,7 @@ import { S, startSig, version } from '../app/state.ts';
 import { attach, compareModel, saveJob, showStart } from '../app/session.ts';
 import { closeMenu, showIssue } from '../app/select.ts';
 import { showShop } from '../app/shop.ts';
+import { angleChip } from '../app/dial.ts';
 import { accept, ago, applyFix, closeCtx, ctxAct, downloads, issueSections, issuesHead, plannedPrograms, pressOutside, programComment,
   programNumber, runPost, setPost, setProgramComment, setProgramNumber, sheetUrl, showHeld, showItem, toIssues, toPost, toneOf } from '../app/menus.ts';
 import { Icon, Select, cx } from './kit.tsx';
@@ -301,6 +302,7 @@ function OpMenu() {
     style={pos ? {left:`${pos.left}px`, top:`${pos.top}px`} : {left:`${m.x}px`, top:`${m.y}px`}}>
     <button role="menuitem" onClick={() => ctxAct('toggle')}><Icon name="power" />{op.enabled === false ? 'Switch on' : 'Switch off'}</button>
     <button role="menuitem" onClick={() => ctxAct('duplicate')}><Icon name="copy" />Duplicate</button>
+    {angleChip(op) && <button role="menuitem" onClick={() => ctxAct('duplicate-angle')}><Icon name="copy" />Duplicate at angle</button>}
     <hr />
     <button role="menuitem" class="danger" onClick={() => ctxAct('delete')}><Icon name="trash" />Delete</button>
   </div>;

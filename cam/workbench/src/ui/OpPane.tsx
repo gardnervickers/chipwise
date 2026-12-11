@@ -219,6 +219,7 @@ function Direction({op}: {op: any}) {
     </div>
     {detail}
     {at && <p class="note num">{at}</p>}
+    {S.job!.rotaryAxes?.length > 0 && <div class="acts"><button class="btn small" onClick={() => opAction(op, 'duplicate-angle')}>Duplicate at angle</button></div>}
   </div>;
 }
 
