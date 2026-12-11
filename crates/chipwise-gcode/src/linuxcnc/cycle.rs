@@ -4,7 +4,7 @@ use super::*;
 pub const PECK_BACKOFF_MM: f64 = 0.010 * MILLIMETERS_PER_INCH;
 const MAX_CYCLE_MOVES: f64 = 100_000.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub(super) struct Cycle {
     code: u16,
     initial_depth_word: f64,

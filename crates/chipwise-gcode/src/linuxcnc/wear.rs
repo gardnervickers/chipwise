@@ -48,7 +48,7 @@ pub fn wear_guard_blocks(
     ]
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub(super) enum GuardState {
     Unloaded,
     NeedsCheck,

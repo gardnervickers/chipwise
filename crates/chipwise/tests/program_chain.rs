@@ -160,7 +160,14 @@ fn check_chain(machine: &str, indexed: bool) {
     // A slower first toolpath ends where it did: the two after it are kept
     // and joined on its later clock.
     slower(&mut planned.programs[0].toolpaths[0]);
+    let decoded = memo.trace_stats()["decoded_stretch"].hits;
     expect(compare(part, &planned, &memo), 2);
+    // The posted program changes in the first operation, and in the
+    // second's first feed word, which the slower feed no longer leaves
+    // modal: the third operation's stretch decodes as before.
+    if enabled {
+        assert!(memo.trace_stats()["decoded_stretch"].hits > decoded);
+    }
 
     // A slower spindle on the first toolpath changes what the second is
     // entered with. The second starts its own spindle, so the third is

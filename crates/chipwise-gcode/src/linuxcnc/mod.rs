@@ -166,6 +166,112 @@ fn interpret_impl(
     interpreter.report
 }
 
+/// The controller's modal state between two blocks: everything a block
+/// reads of the blocks before it. Serialized, it keys a stretch of a
+/// program by the state the stretch starts in.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ControllerState {
+    xyz: Xyz,
+    rotary: Xyz,
+    interpolation: Interpolation,
+    vector_tcp: bool,
+    pending_semantic: Option<MoveSemantic>,
+    work_offset: &'static str,
+    tool: Option<u32>,
+    selected_tool: Option<u32>,
+    tool_length: Option<ToolLengthOffset>,
+    spindle_rpm: f64,
+    spindle_direction: SpindleDirection,
+    coolant: Coolant,
+    motion: u16,
+    spline_end_offset: [f64; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cycle: Option<cycle::Cycle>,
+    cycle_dwell_seconds: f64,
+    plane: Plane,
+    inches: bool,
+    incremental: bool,
+    absolute_center: bool,
+    feed_mode: FeedMode,
+    modal_linear_feed: f64,
+    modal_angular_feed: f64,
+    retract_to_initial: bool,
+    wear_guard: wear::GuardState,
+}
+
+/// One stretch of a program interpreted from the state the stretch before
+/// it left. Lines, and the events' and diagnostics' lines, count from one
+/// at the stretch's first line.
+#[derive(Debug, Clone)]
+pub struct Stretch {
+    /// The stretch's motion, events and diagnostics, without totals.
+    pub program: InterpretedProgram,
+    /// The program ended in this stretch, at an error or its end, where
+    /// interpretation of the whole program stops too.
+    pub ended: bool,
+    /// The state the stretch leaves when the program goes on after it.
+    /// `None` when it ended, or when it is not the last stretch and leaves
+    /// cutter compensation on, which a stretch cannot be cut after.
+    pub exit: Option<ControllerState>,
+}
+
+/// Interpret `source`, one stretch of a program, as [interpret_with_tcp_kinematics]
+/// interprets it within the whole program: from `entry`, the state the
+/// stretch before it left, or from the program's start when `None`. The
+/// caller supplies `machine` with its line-keyed tables shifted to the
+/// stretch, and whether the stretch is the program's `last`. A stretch
+/// must hold no percent delimiter or O-word, which only a whole program
+/// can interpret ([stretches_allowed]).
+pub fn interpret_stretch_with_tcp_kinematics(
+    source: &str,
+    machine: &MachineConfig,
+    entry: Option<&ControllerState>,
+    last: bool,
+    reframe: impl Fn(Xyz, Xyz, bool, Option<u32>) -> Result<Xyz, String>,
+    orient: impl Fn(Xyz, Xyz, Xyz, Xyz, Xyz, Option<u32>) -> Result<Xyz, String>,
+) -> Stretch {
+    let reframe: &Reframe<'_> = &reframe;
+    let orient: &Orient<'_> = &orient;
+    let mut interpreter = Interpreter::new(machine, Some(reframe), Some(orient), None);
+    if let Some(entry) = entry {
+        interpreter.restore(entry);
+    }
+    interpreter.partial = !last;
+    let ended = match interpreter.run(source) {
+        Ok(()) => interpreter.report.program_ended,
+        Err((line, problem)) => {
+            if let Some(wear) = interpreter.wear {
+                interpreter.report.segments.truncate(wear.first);
+            }
+            let (line, xyz) = problem.location.unwrap_or((line, interpreter.xyz));
+            let mut diagnostic = finding(line, xyz, problem);
+            if interpreter.interpolation == Interpolation::Tcp {
+                diagnostic.xyz = None;
+            }
+            interpreter.report.diagnostics.push(diagnostic);
+            true
+        }
+    };
+    let exit = (!ended).then(|| interpreter.state()).flatten();
+    Stretch {
+        program: interpreter.report,
+        ended,
+        exit,
+    }
+}
+
+/// Whether [interpret_stretch_with_tcp_kinematics] can interpret stretches
+/// of `source` with `machine`: a whole program reports a machine it cannot
+/// use, a percent-wrapped program and subroutines once for the program.
+pub fn stretches_allowed(source: &str, machine: &MachineConfig) -> bool {
+    machine.validation_error().is_none()
+        && machine.tcp.as_ref().is_none_or(validate_tcp_codes)
+        && source_lines(source).all(|line| {
+            let line = line.trim_ascii_start();
+            !line.starts_with('%') && !line.starts_with(['O', 'o'])
+        })
+}
+
 struct Interpreter<'a> {
     machine: &'a MachineConfig,
     reframe: Option<&'a Reframe<'a>>,
@@ -198,9 +304,11 @@ struct Interpreter<'a> {
     retract_to_initial: bool,
     wear: Option<wear::Active>,
     wear_guard: wear::GuardState,
+    /// Interpreting a stretch that the program goes on after.
+    partial: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 enum FeedMode {
     InverseTime,
     PerMin,
@@ -251,7 +359,98 @@ impl<'a> Interpreter<'a> {
             retract_to_initial: false,
             wear: None,
             wear_guard: wear::GuardState::Unloaded,
+            partial: false,
         }
+    }
+
+    /// The modal state between blocks, unless cutter compensation is on:
+    /// its record names segments of the stretch it came on in.
+    fn state(&self) -> Option<ControllerState> {
+        if self.wear.is_some() {
+            return None;
+        }
+        Some(ControllerState {
+            xyz: self.xyz,
+            rotary: self.rotary,
+            interpolation: self.interpolation,
+            vector_tcp: self.vector_tcp,
+            pending_semantic: self.pending_semantic,
+            work_offset: self.work_offset,
+            tool: self.tool,
+            selected_tool: self.selected_tool,
+            tool_length: self.tool_length,
+            spindle_rpm: self.spindle_rpm,
+            spindle_direction: self.spindle_direction,
+            coolant: self.coolant,
+            motion: self.motion,
+            spline_end_offset: self.spline_end_offset,
+            cycle: self.cycle,
+            cycle_dwell_seconds: self.cycle_dwell_seconds,
+            plane: self.plane,
+            inches: self.inches,
+            incremental: self.incremental,
+            absolute_center: self.absolute_center,
+            feed_mode: self.feed_mode,
+            modal_linear_feed: self.modal_linear_feed,
+            modal_angular_feed: self.modal_angular_feed,
+            retract_to_initial: self.retract_to_initial,
+            wear_guard: self.wear_guard,
+        })
+    }
+
+    fn restore(&mut self, state: &ControllerState) {
+        let ControllerState {
+            xyz,
+            rotary,
+            interpolation,
+            vector_tcp,
+            pending_semantic,
+            work_offset,
+            tool,
+            selected_tool,
+            tool_length,
+            spindle_rpm,
+            spindle_direction,
+            coolant,
+            motion,
+            spline_end_offset,
+            cycle,
+            cycle_dwell_seconds,
+            plane,
+            inches,
+            incremental,
+            absolute_center,
+            feed_mode,
+            modal_linear_feed,
+            modal_angular_feed,
+            retract_to_initial,
+            wear_guard,
+        } = state.clone();
+        self.xyz = xyz;
+        self.rotary = rotary;
+        self.interpolation = interpolation;
+        self.vector_tcp = vector_tcp;
+        self.pending_semantic = pending_semantic;
+        self.work_offset = work_offset;
+        self.tool = tool;
+        self.selected_tool = selected_tool;
+        self.tool_length = tool_length;
+        self.spindle_rpm = spindle_rpm;
+        self.spindle_direction = spindle_direction;
+        self.coolant = coolant;
+        self.motion = motion;
+        self.spline_end_offset = spline_end_offset;
+        self.cycle = cycle;
+        self.cycle_dwell_seconds = cycle_dwell_seconds;
+        self.plane = plane;
+        self.inches = inches;
+        self.incremental = incremental;
+        self.absolute_center = absolute_center;
+        self.feed_mode = feed_mode;
+        self.modal_linear_feed = modal_linear_feed;
+        self.modal_angular_feed = modal_angular_feed;
+        self.retract_to_initial = retract_to_initial;
+        self.wear_guard = wear_guard;
     }
 
     fn run(&mut self, source: &str) -> Result<(), (usize, Problem)> {
@@ -392,6 +591,9 @@ impl<'a> Interpreter<'a> {
                 lines.len(),
                 Problem::invalid("Missing closing percent delimiter"),
             ));
+        }
+        if self.partial {
+            return Ok(());
         }
         self.check_wear_end(lines.len())
     }

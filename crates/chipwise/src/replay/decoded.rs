@@ -2,32 +2,124 @@
 //! Comments can change line maps and the controller's initial state can
 //! change its motion, even when two NC instruction digests match, so a
 //! decoded program is keyed by the content of all the posted program's
-//! inputs, which include the lowering's.
+//! inputs, which include the lowering's. A program is decoded one
+//! operation at a time, and each operation's stretch is kept under the
+//! content of its text and the controller and decoder states it starts in,
+//! so a program that differs in one operation decodes only that one and
+//! those whose entry state it changes.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
-use chipwise_cam::traces::TraceStore;
+use chipwise_cam::traces::{TraceStore, input_key};
+
 use chipwise_kinematics::Setup;
 use chipwise_post::tcp::Posted;
-use chipwise_sim::motion::{MotionProgram, OperationLines, decode_with_tools};
+use chipwise_sim::motion::{
+    ControllerState, DecodeState, DecodedStretch, MotionProgram, OperationLines, Stretch,
+    StretchInput, StretchStore, decode_by_operation,
+};
 use chipwise_verify::{PlannedAxis, positioning_lines};
 
 use super::{LoweredSetup, ReplayError, planned_feed};
 
-pub(super) struct DecodedPrograms(Mutex<TraceStore<[u8; 32], (), Arc<DecodedProgram>>>);
+type Store<V> = Mutex<TraceStore<[u8; 32], (), Arc<V>>>;
+
+pub(super) struct DecodedPrograms {
+    programs: Store<DecodedProgram>,
+    interpreted: Store<Stretch>,
+    stretches: Store<DecodedStretch>,
+}
 
 impl DecodedPrograms {
     pub(super) fn stats(&self) -> chipwise_cam::traces::TraceStats {
-        self.0.lock().expect("replay traces").stats()
+        self.programs.lock().expect("replay traces").stats()
     }
+
+    pub(super) fn stretch_stats(&self) -> chipwise_cam::traces::TraceStats {
+        self.stretches.lock().expect("replay traces").stats()
+    }
+
     pub(super) fn is_enabled(&self) -> bool {
-        self.0.lock().expect("decoded programs").is_enabled()
+        self.programs.lock().expect("decoded programs").is_enabled()
     }
 }
 
 impl Default for DecodedPrograms {
     fn default() -> Self {
-        Self(Mutex::new(TraceStore::new(32, 64 << 20)))
+        Self {
+            programs: Mutex::new(TraceStore::new(32, 64 << 20)),
+            interpreted: Mutex::new(TraceStore::new(1024, 64 << 20)),
+            stretches: Mutex::new(TraceStore::new(1024, 64 << 20)),
+        }
+    }
+}
+
+/// The stretch store as one decoding sees it: every key also names the
+/// kinematics and gauge lengths the decoding reads.
+struct Stretches<'a> {
+    store: &'a DecodedPrograms,
+    context: [u8; 32],
+}
+
+/// The value under `key` in `store`, or `make`'s, kept when keyed.
+fn kept<V>(
+    store: &Store<V>,
+    key: Option<[u8; 32]>,
+    make: impl FnOnce() -> Option<V>,
+    bytes: impl Fn(&V) -> usize,
+) -> Option<Arc<V>> {
+    if let Some(key) = key
+        && let Some(known) = store
+            .lock()
+            .expect("decoded stretches")
+            .get(&key, |_, _| true)
+    {
+        return Some(Arc::clone(known));
+    }
+    let fresh = Arc::new(make()?);
+    if let Some(key) = key {
+        let size = bytes(&fresh);
+        store
+            .lock()
+            .expect("decoded stretches")
+            .insert(key, (), Arc::clone(&fresh), size);
+    }
+    Some(fresh)
+}
+
+impl StretchStore for Stretches<'_> {
+    fn interpreted(
+        &self,
+        input: &StretchInput,
+        entry: Option<&ControllerState>,
+        interpret: &dyn Fn() -> Stretch,
+    ) -> Arc<Stretch> {
+        let key = input_key(&(self.context, input, entry));
+        let bytes = |stretch: &Stretch| {
+            input.text.len()
+                + std::mem::size_of_val(stretch.program.segments.as_slice())
+                + std::mem::size_of_val(stretch.program.events.as_slice())
+                + 256 * stretch.program.diagnostics.len()
+        };
+        kept(&self.store.interpreted, key, || Some(interpret()), bytes)
+            .expect("interpretation always answers")
+    }
+
+    fn decoded(
+        &self,
+        input: &StretchInput,
+        entry: Option<&ControllerState>,
+        state: &DecodeState,
+        later_length_tcp: Option<bool>,
+        decode: &dyn Fn() -> Option<DecodedStretch>,
+    ) -> Option<Arc<DecodedStretch>> {
+        let key = input_key(&(self.context, input, entry, state, later_length_tcp));
+        kept(
+            &self.store.stretches,
+            key,
+            decode,
+            DecodedStretch::estimated_bytes,
+        )
     }
 }
 
@@ -45,10 +137,10 @@ impl DecodedProgram {
         store: Option<(&DecodedPrograms, [u8; 32])>,
     ) -> Result<Self, ReplayError> {
         let Some((store, key)) = store else {
-            return Self::decode(posted, &lowering.setup);
+            return Self::decode(posted, &lowering.setup, None);
         };
         let known = store
-            .0
+            .programs
             .lock()
             .expect("decoded programs")
             .get(&key, |_, _| true)
@@ -56,13 +148,14 @@ impl DecodedProgram {
         if let Some(known) = known {
             return Ok((*known).clone());
         }
-        let result = Arc::new(Self::decode(posted, &lowering.setup)?);
+        let result = Arc::new(Self::decode(posted, &lowering.setup, Some(store))?);
         let bytes = result.estimated_bytes();
-        store
-            .0
-            .lock()
-            .expect("decoded programs")
-            .insert(key, (), Arc::clone(&result), bytes);
+        store.programs.lock().expect("decoded programs").insert(
+            key,
+            (),
+            Arc::clone(&result),
+            bytes,
+        );
         // Each replay binds the controller tool numbers to its own tool list.
         Ok(Arc::unwrap_or_clone(result))
     }
@@ -83,7 +176,11 @@ impl DecodedProgram {
                 .sum::<usize>()
     }
 
-    fn decode(posted: &Posted, lowered: &LoweredSetup) -> Result<Self, ReplayError> {
+    fn decode(
+        posted: &Posted,
+        lowered: &LoweredSetup,
+        store: Option<&DecodedPrograms>,
+    ) -> Result<Self, ReplayError> {
         let machine = lowered
             .lowering
             .machine
@@ -109,14 +206,24 @@ impl DecodedProgram {
             &posted.machine_config,
             lowered.lowering.setup().start_joints,
         );
-        let motion = decode_with_tools(
+        let stretches = store.and_then(|store| {
+            let machine = lowered.lowering.machine.machine();
+            Some(Stretches {
+                store,
+                context: input_key(&(machine, &posted.gauge_lengths))?,
+            })
+        });
+        let motion = decode_by_operation(
             &posted.text,
             &config,
             machine.as_ref(),
             &lines,
             None,
             &posted.gauge_lengths,
-        );
+            stretches.as_ref().map(|store| store as &dyn StretchStore),
+            &AtomicBool::new(false),
+        )
+        .ok_or("Decoding was canceled")?;
         let axes = lowered
             .lowering
             .lowered

@@ -181,6 +181,7 @@ impl ReplayMemo {
             ("lowering", self.lowerings.stats()),
             ("posting", self.postings.stats()),
             ("decoded", self.decoded.stats()),
+            ("decoded_stretch", self.decoded.stretch_stats()),
             ("clearance_findings", self.findings.stats()),
             ("stock_tiles", self.tiles.stats()),
             ("stock_verdicts", self.verdicts.stats()),
