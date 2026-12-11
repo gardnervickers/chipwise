@@ -100,7 +100,7 @@ const MAX_ROWS: usize = 1_000_000;
 pub fn link_options(direction: LineDirection) -> LinkOptions {
     LinkOptions {
         entry: Vec::new(),
-        max_stay_down_distance: 0.0,
+        max_stay_down_distance: Some(0.0),
         direct_link_max_length: 0.0,
         full_retract_between_pieces: direction == LineDirection::OneWay,
         // Row starts carry the air gap explicitly. Clearances for the

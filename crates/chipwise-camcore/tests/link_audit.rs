@@ -170,7 +170,7 @@ fn env<'a>(bvh: &'a Bvh<'a>, scene: &'a ClearanceScene<'a>, assembly: &'a Assemb
 fn options() -> LinkOptions {
     LinkOptions {
         stock_margin: STOCK_MARGIN,
-        max_stay_down_distance: 0.70,
+        max_stay_down_distance: Some(0.70),
         min_lift_height: 0.30,
         direct_link_max_length: 0.01,
         ..LinkOptions::default()
@@ -621,7 +621,7 @@ fn nearby_ramp_entry_uses_a_certified_local_transfer() {
         LinkOptions {
             prefer_local_link: true,
             local_stock_clearance: true,
-            max_stay_down_distance: 3.0,
+            max_stay_down_distance: Some(3.0),
             entry: vec![EntryStyle::RampAlongPass {
                 ramp_angle: 25.0_f64.to_radians(),
             }],
@@ -897,7 +897,7 @@ fn simultaneous_passes_request_spherical_clearance_between_orientations() {
         &env,
         &stock,
         LinkOptions {
-            max_stay_down_distance: 0.0,
+            max_stay_down_distance: Some(0.0),
             direct_link_max_length: 0.0,
             ..cutting_options()
         },
@@ -1013,7 +1013,7 @@ fn mold_contact_trim_leaves_uncut_stock_in_the_gap() {
         // that the low connector is admissible in the absence of machining stock.
         let air = box_stock(Point3::new(-15.0, 9.0, 0.0), Point3::new(-14.6, 9.4, 0.4));
         let options = LinkOptions {
-            max_stay_down_distance: 2.0,
+            max_stay_down_distance: Some(2.0),
             direct_link_max_length: 2.0,
             ..cutting_options()
         };
@@ -1091,7 +1091,7 @@ fn mold_fixture_trim_prevents_low_transfer_through_the_jaw() {
             &env,
             &blank,
             LinkOptions {
-                max_stay_down_distance: 4.0,
+                max_stay_down_distance: Some(4.0),
                 direct_link_max_length: 4.0,
                 ..cutting_options()
             },
