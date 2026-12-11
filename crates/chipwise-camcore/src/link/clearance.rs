@@ -3,11 +3,11 @@
 use std::f64::consts::{FRAC_PI_4, TAU};
 
 use chipwise_contact::{
-    ClearanceChecker, ClearanceScene, ContactError, DistanceSource, ObstacleKind, SweepOptions,
-    ToolPose,
+    ClearanceChecker, ClearanceScene, ContactError, DistanceSource, ObstacleKind, PoseCurve,
+    SweepOptions, ToolPose,
 };
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Point2, Point3, Unit2, Unit3, Vec2, Vec3};
+use chipwise_geom::{Aabb3, Point2, Point3, Unit2, Unit3, Vec2, Vec3};
 use chipwise_kinematics::{
     LowerOptions, Lowered, LoweringError, MachineGeometry, MachineModel, PoseClearance, Setup,
 };
@@ -521,6 +521,117 @@ fn radial_exit(offset: Vec3, direction: Vec3, radius: f64) -> Option<f64> {
         root - b
     };
     Some(exit * (radius / speed))
+}
+
+/// The tool turned rigidly about a cylinder clearance's axis, as a rotary
+/// table turns it: tip and tool axis rotate together, so a tool pointing
+/// away from the axis stays radial and every point of it stays at least as
+/// far from the axis as its tip.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Turn {
+    center: Point3,
+    line: Unit3,
+    start: ToolPose,
+    angle: f64,
+    travel: f64,
+    radius: f64,
+}
+
+impl Turn {
+    /// The turn about `surface`'s axis that carries `from` round to the
+    /// angle of `to`, when `surface` is a cylinder and both poses point
+    /// straight away from its axis. `radius` bounds the tool's material
+    /// distance from its tip. `None` for any other pair.
+    pub(super) fn radial(
+        surface: Clearance,
+        from: ToolPose,
+        to: ToolPose,
+        radius: f64,
+    ) -> Option<Self> {
+        let Clearance::Cylinder {
+            point: center,
+            axis: line,
+            ..
+        } = surface
+        else {
+            return None;
+        };
+        let outward = |pose: ToolPose| {
+            let out = Unit3::new(radial(pose.tip - center, line))?;
+            (pose.axis.get().dot(out.get()) >= 1.0 - RADIAL_COS_EPS).then_some(out)
+        };
+        let (u, v) = (outward(from)?, outward(to)?);
+        let angle =
+            chipwise_trig::atan2(u.get().cross(v.get()).dot(line.get()), u.get().dot(v.get()));
+        let reach = radial(from.tip - center, line).length() + radius;
+        let travel = angle.abs() * reach;
+        travel.is_finite().then_some(Self {
+            center,
+            line,
+            start: from,
+            angle,
+            travel,
+            radius,
+        })
+    }
+
+    fn rotate(&self, offset: Vec3, s: f64) -> Vec3 {
+        // Rodrigues' rotation about the unit line.
+        let k = self.line.get();
+        let (sin, cos) = chipwise_trig::sin_cos(self.angle * s);
+        offset * cos + k.cross(offset) * sin + k * k.dot(offset) * (1.0 - cos)
+    }
+
+    /// The pose at the end of the turn.
+    pub(super) fn end(&self) -> ToolPose {
+        self.pose(1.0)
+    }
+
+    /// A box holding every point of the tool along the turn, for poses
+    /// [Self::poses] gives at the same `step`.
+    pub(super) fn bounds(&self, step: f64) -> Aabb3 {
+        let poses = self.poses(step);
+        let span = self.angle.abs() / (poses.len() - 1) as f64;
+        let tip = radial(self.start.tip - self.center, self.line).length();
+        // Between two poses the tip arc bulges past their chord by its sag.
+        let sag = tip * (1.0 - chipwise_trig::cos(0.5 * span));
+        Aabb3::from_points(poses.iter().map(|pose| pose.tip)).expanded(self.radius + sag)
+    }
+
+    /// Poses along the turn, at most `step` radians apart.
+    pub(super) fn poses(&self, step: f64) -> Vec<ToolPose> {
+        let count = (self.angle.abs() / step).ceil().max(1.0) as usize;
+        (0..=count)
+            .map(|i| self.pose(i as f64 / count as f64))
+            .collect()
+    }
+}
+
+/// How far a tool axis may lean off the outward radial and still count as
+/// radial, as `1 - cos` of the angle (about 0.03 degrees).
+const RADIAL_COS_EPS: f64 = 1e-7;
+
+impl PoseCurve for Turn {
+    fn pose(&self, s: f64) -> ToolPose {
+        let s = s.clamp(0.0, 1.0);
+        let axis = Unit3::new(self.rotate(self.start.axis.get(), s)).unwrap_or(self.start.axis);
+        ToolPose {
+            tip: self.center + self.rotate(self.start.tip - self.center, s),
+            axis,
+        }
+    }
+
+    fn displacement_bound(&self, s0: f64, s1: f64) -> f64 {
+        if !s0.is_finite() || !s1.is_finite() {
+            return f64::INFINITY;
+        }
+        let span = (s1.clamp(0.0, 1.0) - s0.clamp(0.0, 1.0)).abs();
+        self.travel * span + 64.0 * f64::EPSILON * (self.travel + self.radius)
+    }
+
+    fn covered_radius(&self) -> Option<f64> {
+        Some(self.radius)
+    }
 }
 
 fn radial(offset: Vec3, axis: Unit3) -> Vec3 {
