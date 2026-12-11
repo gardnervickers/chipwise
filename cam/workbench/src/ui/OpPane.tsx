@@ -186,7 +186,7 @@ function Direction({op}: {op: any}) {
   const picking = S.orientPick === op.id;
   const pending = S.anglesPending === op.id;
   const picked = S.axisAngles?.get(op.id);
-  const mode = picking ? 'part' : pending || o?.kind === 'rotary' ? 'angles' : !o ? 'setup' : 'part';
+  const mode = picking ? 'part' : pending || o?.kind === 'rotary' || S.dialDrag?.op === op.id ? 'angles' : !o ? 'setup' : 'part';
   const index = op.readouts?.rotaryIndex ?? (picked && Object.keys(picked).length ? picked : null);
   const angles = index ? Object.entries(index).map(([axis, v]) => `${axis.toUpperCase()} ${num(v, 1)}°`).join(' · ') : '';
   let at = angles;
@@ -203,7 +203,9 @@ function Direction({op}: {op: any}) {
   } else if (mode === 'angles') {
     const lower = Object.fromEntries(Object.entries(index ?? {}).map(([axis, v]) => [axis.toLowerCase(), v]));
     detail = <div class="fields">{(S.job!.rotaryAxes ?? []).map((axis: string) => {
-      const value = o?.kind === 'rotary' ? o[axis.toLowerCase()] ?? 0 : lower[axis.toLowerCase()] ?? 0;
+      // A drag of the dial under way shows here as it turns.
+      const dragged = S.dialDrag?.op === op.id && axis.toLowerCase() === 'a' ? S.dialDrag.angle : null;
+      const value = dragged ?? (o?.kind === 'rotary' ? o[axis.toLowerCase()] ?? 0 : lower[axis.toLowerCase()] ?? 0);
       return <div key={axis} class="fld"><label for={`dir-${axis}`}>{axis}</label><div class="box unit" style={{'--unit-w':'26px'} as any}>
         <Input id={`dir-${axis}`} class="num" inputMode="decimal" value={num(value, 3)} onCommit={(v) => opAction(op, 'direction-angle', {axis, value:v})} /><span class="u">°</span></div></div>;
     })}</div>;
@@ -252,13 +254,6 @@ function Status({op, kind}: {op: any, kind: any}) {
   } else if (op.reason && !off && op.status !== 'generated') items.push(<div class="callout">{op.reason}</div>);
   // Collisions on a path it still made: one line each, which puts the
   // playhead on that move and lights its mark.
-  // Each angle of a 3+2 roughing that cut nothing or could not plan.
-  const visits = new Map((op.readouts?.visits ?? []).map((v: any) => [v.id, v]));
-  for (const n of off ? [] : op.visitNotes ?? []) {
-    const v: any = visits.get(n.visit);
-    const at = v?.rotaryIndex ? Object.entries(v.rotaryIndex).map(([k, a]) => `${k.toUpperCase()}${num(a, 1)}`).join(' ') : n.visit;
-    items.push(<div class="callout">{at}: {n.reason ?? n.status}</div>);
-  }
   if (op.errors?.length && !off) items.push(<div class="stack">{op.errors.map((e: any, i: number) =>
     <button key={i} class="opt err" onClick={() => opAction(op, 'collision', {index:i})}><span class="n">!</span><span><b>{e.text}</b></span></button>)}</div>);
   if (!items.length) return null;

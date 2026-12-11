@@ -8,6 +8,7 @@ import { boot } from './app/session.ts';
 import { onTick } from './app/plan.ts';
 import { click, grabAt, hover, onGrab, placeTags } from './app/picking.ts';
 import { onKey } from './app/keys.ts';
+import { dialGrab, onDialGrab } from './app/dial.ts';
 import { stored } from './lib/format.ts';
 import './styles/app.css';
 
@@ -23,9 +24,9 @@ viewport.addEventListener('click', ({detail}: any) => {
   S.hover = null;
   hover(detail);
 });
-viewport.addEventListener('grab', ({detail}: any) => onGrab(detail));
+viewport.addEventListener('grab', ({detail}: any) => detail.grab?.dial ? onDialGrab(detail) : onGrab(detail));
 viewport.addEventListener('render', () => { if (S.planeTags?.length) placeTags(); });
-viewport.grab = grabAt;
+viewport.grab = (x: number, y: number) => dialGrab(x, y) ?? grabAt(x, y);
 viewport.setHeat(stored('chipwise.workbench.heat') === '1');
 window.addEventListener('keydown', onKey);
 (window as any).__workbench = {S, viewport, redraw};

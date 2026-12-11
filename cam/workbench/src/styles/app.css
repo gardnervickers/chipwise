@@ -137,6 +137,7 @@ select.input option { background: var(--bg-2); color: var(--text); }
 .tag.lab { background: rgba(201, 166, 255, .13); color: var(--lab); }
 .tag.warn { background: var(--amber-bg); color: var(--amber-ink); }
 .tag.new { background: var(--accent); color: var(--accent-ink); }
+.tag.angle { background: var(--amber-bg); color: var(--amber-ink); margin-left: 6px; text-transform: none; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
 .spinner { width: 12px; height: 12px; border-radius: 50%; border: 1.6px solid var(--accent); border-top-color: transparent; animation: spin .8s linear infinite; flex: none; }
 

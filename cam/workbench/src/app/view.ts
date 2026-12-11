@@ -5,6 +5,7 @@ import { S, redraw, viewport } from './state.ts';
 import { syncPicking, syncPlanes, syncSnaps } from './picking.ts';
 import { syncToolStep } from './inspect.ts';
 import { syncAxis } from './setup.ts';
+import { syncDial } from './dial.ts';
 
 export function syncView() {
   if (!viewport) return;
@@ -16,6 +17,7 @@ export function syncView() {
   syncSnaps();
   syncPicking();
   syncAxis();
+  syncDial();
 }
 
 export function update() {

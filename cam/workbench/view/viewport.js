@@ -648,6 +648,85 @@ export class Viewport extends EventTarget {
     this.dirty();
   }
 
+  // The angle dial of a toolpath on a rotary: a ring round the rotary line at
+  // the part, a handle on it where the tool comes in from, and a ghost of the
+  // cutter and holder at that side pointing at the line. Ticks mark the
+  // quarter turns and any flats. Everything is in the setup's work frame:
+  // {center, axis, up, radius, reach, angle (degrees), sign, text, tool,
+  // snapped, ticks:[degrees]}. The tool at angle A points along `up` turned
+  // about `axis` by -sign·A. null hides it.
+  setDial(dial = null) {
+    const key = dial ? JSON.stringify({...dial, tool:dial.tool?.id}) : '';
+    if (key === (this.dialKey ?? '')) return;
+    this.dialKey = key;
+    if (this.dial) { this.work.remove(this.dial.group); dispose(this.dial.group); this.dial = null; }
+    if (!dial) { this.dirty(); return; }
+    const group = new THREE.Group();
+    const axis = new V3(...dial.axis).normalize(), center = new V3(...dial.center);
+    const at = (deg, r) => new V3(...dial.up).applyAxisAngle(axis, -dial.sign*deg*Math.PI/180).multiplyScalar(r).add(center);
+    const line = (points, color, opacity = 1) => {
+      const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),
+        new THREE.LineBasicMaterial({color, depthTest:false, transparent:true, opacity}));
+      l.renderOrder = 12;
+      group.add(l);
+    };
+    line(Array.from({length:97}, (_, k) => at(k*3.75, dial.radius)), 0x8fd6ff, .85);
+    for (const deg of dial.ticks ?? []) line([at(deg, dial.radius*.92), at(deg, dial.radius*1.08)], deg % 90 ? 0x8fd6ff : 0xdce9f7, .9);
+    // The handle, and a spoke from the line to it.
+    const hand = at(dial.angle, dial.radius);
+    const color = dial.snapped ? 0x7ee0a1 : 0xf5a524;
+    line([center.clone(), hand], color, .7);
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(dial.radius*.07, 20, 14),
+      new THREE.MeshBasicMaterial({color, depthTest:false, transparent:true}));
+    knob.position.copy(hand);
+    knob.renderOrder = 13;
+    group.add(knob);
+    // The cutter comes in from the handle's side, its tip at the part.
+    if (dial.tool) {
+      const ghost = toolModel(dial.tool);
+      ghost.traverse((node) => {
+        if (!node.material) return;
+        node.material.transparent = true;
+        node.material.opacity = Math.min(node.material.opacity, node.userData.holder ? .22 : .55);
+        node.material.depthWrite = false;
+      });
+      ghost.position.copy(at(dial.angle, dial.reach));
+      ghost.quaternion.setFromUnitVectors(new V3(0, 0, 1), hand.clone().sub(center).normalize());
+      group.add(ghost);
+    }
+    const label = this.chainLabel(`A${dial.text}`);
+    const sprite = new THREE.Sprite(label.material);
+    sprite.scale.set(.016*label.aspect, .016, 1);
+    sprite.position.copy(at(dial.angle, dial.radius*1.25));
+    sprite.renderOrder = 14;
+    group.add(sprite);
+    this.dial = {group, dial, hand};
+    this.work.add(group);
+    this.dirty();
+  }
+
+  // Screen position of the dial's handle, or null without a dial.
+  dialHandle() {
+    return this.dial ? this.project(this.dial.hand) : null;
+  }
+
+  // The dial angle in degrees under the cursor: where the line of sight
+  // meets the ring's plane, measured as the tool's angle.
+  dialAngleAt(x, y) {
+    if (!this.dial) return null;
+    const {dial} = this.dial;
+    this.raycaster.setFromCamera(this.ndc(x,y),this.camera);
+    const ray = this.raycaster.ray.clone().applyMatrix4(this.work.matrixWorld.clone().invert());
+    const axis = new V3(...dial.axis).normalize(), center = new V3(...dial.center);
+    const hit = ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(axis, center), new V3());
+    // Seen edge-on, the plane is missed: take the nearest point of the sight line.
+    const v = (hit ?? ray.closestPointToPoint(center, new V3())).sub(center);
+    v.addScaledVector(axis, -v.dot(axis));
+    if (v.lengthSq() < 1e-9) return null;
+    const up = new V3(...dial.up);
+    return -dial.sign*Math.atan2(axis.dot(up.clone().cross(v)), up.dot(v))*180/Math.PI;
+  }
+
   // Collisions on a setup's toolpaths: a red mark at each, drawn over the
   // part, the hot one larger. Marks are [{xyz, hot}] in the setup frame.
   setErrors(id, marks = []) {
@@ -1316,7 +1395,7 @@ export class Viewport extends EventTarget {
       const old = pointers.get(e.pointerId), dx = e.clientX-old[0], dy = e.clientY-old[1];
       pointers.set(e.pointerId,[e.clientX,e.clientY]);
       drag.moved += Math.abs(dx)+Math.abs(dy);
-      if (drag.grab) { this.dispatchEvent(new CustomEvent('grab',{detail:{grab:drag.grab,x:e.clientX,y:e.clientY}})); return; }
+      if (drag.grab) { this.dispatchEvent(new CustomEvent('grab',{detail:{grab:drag.grab,x:e.clientX,y:e.clientY,alt:e.altKey}})); return; }
       if (drag.moved > 4) this.dispatchEvent(new CustomEvent('hover',{detail:null}));
       if (pointers.size === 2) {
         const a = [...pointers.values()], d = Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1]);
@@ -1327,7 +1406,7 @@ export class Viewport extends EventTarget {
     const up = (e) => {
       if (!pointers.has(e.pointerId)) return;
       pointers.delete(e.pointerId);
-      if (drag?.grab) { this.dispatchEvent(new CustomEvent('grab',{detail:{grab:drag.grab,x:e.clientX,y:e.clientY,done:true}})); drag = null; return; }
+      if (drag?.grab) { this.dispatchEvent(new CustomEvent('grab',{detail:{grab:drag.grab,x:e.clientX,y:e.clientY,alt:e.altKey,done:true}})); drag = null; return; }
       if (drag && drag.moved <= 4 && e.type === 'pointerup' && e.button === 0) {
         this.dispatchEvent(new CustomEvent('click',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey,alt:e.altKey}}));
       }

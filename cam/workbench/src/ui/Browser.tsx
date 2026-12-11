@@ -14,6 +14,7 @@ import { keptRow, planning } from '../app/plan.ts';
 import { openAdder, openPanel, select, setAddView, setFocus, showSetup, togglePanel } from '../app/select.ts';
 import { addSetup, rotaryOf } from '../app/setup.ts';
 import { edit } from '../app/edits.ts';
+import { angleChip } from '../app/dial.ts';
 import { materialChosen, materialRecords } from '../app/shop.ts';
 import { clock, get, plural } from '../lib/format.ts';
 import { Icon, IconButton, LabTag, Seg, cx } from './kit.tsx';
@@ -85,6 +86,7 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
   const done = S.timeline.span(op.id)?.t1 <= S.t + 1e-6;
   const time = shown.playbackTime ?? (shown.time > 0 ? shown.time : null);
   const lab = opIsExperimental(S.manifest, op);
+  const angle = angleChip(shown);
   let sub;
   if (state && !off) sub = <small>{rowText(state, state === 'calc' ? elapsed(plan) : '')}</small>;
   else if (refused) sub = <small>{shown.refusal?.title ?? shown.reason ?? 'No toolpath'}</small>;
@@ -106,7 +108,7 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
     onDrop={(e) => { e.preventDefault(); drag.drop(); }}
     onDragEnd={() => drag.end()}>
     <span class="n">{state === 'built' && !off ? <Check /> : <span>{shown.n}</span>}</span>
-    <span class="t"><b><span>{shown.name}</span>{shown.isNew && <span class="tag new">New</span>}</b>{sub}</span>
+    <span class="t"><b><span>{shown.name}</span>{angle && <span class="tag angle num">{angle}</span>}{shown.isNew && <span class="tag new">New</span>}</b>{sub}</span>
     <span class="num">{off ? 'off' : time ? clock(time) : ''}</span>
   </button>;
 }
