@@ -180,6 +180,7 @@ impl ReplayMemo {
         BTreeMap::from([
             ("lowering", self.lowerings.stats()),
             ("posting", self.postings.stats()),
+            ("posted_stretch", self.postings.stretch_stats()),
             ("decoded", self.decoded.stats()),
             ("decoded_stretch", self.decoded.stretch_stats()),
             ("clearance_findings", self.findings.stats()),

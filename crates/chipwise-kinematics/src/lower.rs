@@ -40,7 +40,8 @@ mod links;
 mod motion;
 #[path = "lower_operation.rs"]
 mod operation;
-pub use operation::{Carried, OperationLowering, OperationStore};
+pub use operation::{Carried, OperationLowering, OperationSpan, OperationStore};
+
 #[path = "lower_select.rs"]
 mod select;
 #[path = "lower_timing.rs"]
@@ -519,6 +520,10 @@ pub struct Lowered {
     pub max_winding_deg: BTreeMap<String, f64>,
     /// Non-fatal diagnostics in execution order.
     pub findings: Vec<LoweringFinding>,
+    /// Each operation's items and the state it was lowered from, in order,
+    /// when it was lowered one operation at a time.
+    #[serde(skip)]
+    pub spans: Vec<OperationSpan>,
 }
 
 impl Lowered {
@@ -670,6 +675,10 @@ pub fn lower_reusing(
             }
         };
         result.append(&lowered.lowered)?;
+        result.spans.push(OperationSpan {
+            items: lowered.lowered.items.len(),
+            entry: carried.clone(),
+        });
         carried.clone_from(&lowered.exit);
     }
     let current = carried.current;

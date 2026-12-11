@@ -211,9 +211,11 @@ impl<'a> Writer<'a> {
             self.expect_tap_reversals(line, code);
             self.remember_cycle_leg(down, line, Some(code))?;
             self.remember_cycle_leg(up, line, Some(code))?;
-            self.plan.posted.warnings.push(format!(
-                "Line {line}: G33.1 reversal overtravel requires controller and setup data."
+            self.plan.line_warnings.push((
+                line,
+                "G33.1 reversal overtravel requires controller and setup data.".into(),
             ));
+
             for rapid in retract {
                 self.motion(rapid)?;
             }

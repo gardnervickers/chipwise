@@ -196,9 +196,41 @@ struct Keyed<'a> {
 
 impl Keyed<'_> {
     fn key(&self, op: usize, carried: &Carried) -> Option<[u8; 32]> {
-        input_key(&(self.keys.scope, self.keys.operations.get(op)?, carried))
+        self.keys.operation(op, carried)
     }
 }
+
+impl MotionKeys {
+    /// The key of operation `op`'s lowering from `carried`, which names
+    /// that lowering's content.
+    fn operation(&self, op: usize, carried: &Carried) -> Option<[u8; 32]> {
+        input_key(&(self.scope, self.operations.get(op)?, carried))
+    }
+
+    /// The setup-wide part of every operation's key.
+    pub(super) fn scope(&self) -> [u8; 32] {
+        self.scope
+    }
+
+    /// The key of each operation's lowering in `lowered`, when it was
+    /// lowered one operation at a time.
+    pub(super) fn operation_keys(
+        &self,
+        lowered: &chipwise_kinematics::Lowered,
+    ) -> Option<Vec<[u8; 32]>> {
+        (lowered.spans.len() == self.operations.len())
+            .then(|| {
+                lowered
+                    .spans
+                    .iter()
+                    .enumerate()
+                    .map(|(op, span)| self.operation(op, &span.entry))
+                    .collect()
+            })
+            .flatten()
+    }
+}
+
 
 impl OperationStore for Keyed<'_> {
     fn load(&self, op: usize, carried: &Carried) -> Option<Arc<OperationLowering>> {

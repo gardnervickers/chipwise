@@ -234,8 +234,32 @@ pub fn interpret_stretch_with_tcp_kinematics(
     let reframe: &Reframe<'_> = &reframe;
     let orient: &Orient<'_> = &orient;
     let mut interpreter = Interpreter::new(machine, Some(reframe), Some(orient), trace);
-    if let Some(entry) = entry {
-        interpreter.restore(entry);
+    match entry {
+        Some(entry) => interpreter.restore(entry),
+        None => {
+            if let Some(message) = machine.validation_error().or_else(|| {
+                machine
+                    .tcp
+                    .as_ref()
+                    .filter(|codes| !validate_tcp_codes(codes))
+                    .map(|_| {
+                        "TCP needs distinct on/off G codes without another modal meaning.".into()
+                    })
+            }) {
+                interpreter.report.diagnostics.push(Finding {
+                    severity: Severity::Error,
+                    code: "invalid_machine_config".into(),
+                    line: None,
+                    xyz: None,
+                    message,
+                });
+                return Stretch {
+                    program: interpreter.report,
+                    ended: true,
+                    exit: None,
+                };
+            }
+        }
     }
     interpreter.partial = !last;
     let ended = match interpreter.run(source) {

@@ -1,0 +1,155 @@
+//! A program posted one operation at a time is the program posted whole,
+//! and stretches kept from an earlier post give the same program.
+
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use chipwise_post::PathMode;
+
+/// Three operations, each starting its tool, spindle and coolant and
+/// ending with a comment, cutting a short raster. The second operation
+/// changes tool.
+fn three_operations(profile: &str) -> Job {
+    let rotary = if profile == "xyz" { 0. } else { 5. };
+    let mut items = Vec::new();
+    for op in 0..3 {
+        let tool = usize::from(op == 1);
+        items.push(LoweredItem::Event(MachineEvent::ToolChange {
+            tool: ToolId(if tool == 1 { "second" } else { "tool" }.into()),
+            number: if tool == 1 { 4 } else { 3 },
+            length_register: if tool == 1 { 8 } else { 7 },
+        }));
+        items.push(LoweredItem::Event(MachineEvent::Spindle {
+            rpm: 6000.,
+            direction: SpindleDirection::Cw,
+        }));
+        items.push(LoweredItem::Event(MachineEvent::Coolant(CoolantMode::Flood)));
+        let y = 10. * op as f64;
+        let points: Vec<Joints> = (0..8)
+            .map(|i| {
+                let x = if i % 2 == 0 { 0. } else { 20. };
+                [x, y + i as f64, 2.0, rotary, 0., 0.]
+            })
+            .collect();
+        for pair in points.windows(2) {
+            let mut motion = movement(TcpMotion::Linear, pair[0], pair[1]);
+            motion.op = op;
+            motion.tool = tool;
+            motion.spindle_rpm = Some(6000.);
+            items.push(LoweredItem::Move(motion));
+        }
+        items.push(LoweredItem::Event(MachineEvent::Comment(format!(
+            "end of {op}"
+        ))));
+    }
+    let mut job = Job::new(profile, items);
+    job.lowered.ops = (0..3).map(|i| OpId(format!("op-{i}"))).collect();
+    job.lowered.tools.push(LoweredTool {
+        id: ToolId("second".into()),
+        gauge_length: Some(15.0),
+    });
+    job.setup.gauge_lengths.insert("second".into(), 15.0);
+    job.tools.insert(
+        "second".into(),
+        ToolAssignment {
+            number: 4,
+            length_register: 8,
+            comment: Some("Second tool".into()),
+        },
+    );
+    job.names = (0..3)
+        .map(|i| (format!("op-{i}"), format!("Operation {i}")))
+        .collect();
+    job
+}
+
+fn jobs() -> Vec<(&'static str, Job, Options)> {
+    let blend = Options {
+        path_mode: Some(PathMode::Blend),
+        ..Options::default()
+    };
+    vec![
+        ("linuxcnc-tcp", three_operations("xyz"), Options::default()),
+        ("linuxcnc-tcp", three_operations("xyz"), blend),
+        ("linuxcnc-tcp", three_operations("xyza-table"), Options::default()),
+        ("linuxcnc-pivot", three_operations("xyza-table"), Options::default()),
+    ]
+}
+
+#[test]
+fn a_program_posted_by_operation_is_the_program_posted_whole() {
+    for (dialect, job, options) in jobs() {
+        let post = tcp::lookup(dialect).unwrap();
+        let cut = tcp::post(&job.request(), post.as_ref(), &options).unwrap();
+        let whole = tcp::post_whole(&job.request(), post.as_ref(), &options).unwrap();
+        assert!(cut.text.contains("(OP 3: Operation 2)"), "{}", cut.text);
+        assert_eq!(cut.text, whole.text, "{dialect}");
+        assert_eq!(format!("{cut:?}"), format!("{whole:?}"), "{dialect}");
+    }
+}
+
+/// Posted stretches by content, with the counts taken and posted.
+#[derive(Default)]
+struct Table {
+    kept: Mutex<BTreeMap<Vec<u8>, Arc<tcp::PostedStretch>>>,
+    counts: Mutex<[usize; 2]>,
+}
+
+impl Table {
+    fn key(key: &tcp::StretchKey<'_>) -> Vec<u8> {
+        serde_json::to_vec(&(key, key.own)).unwrap()
+    }
+}
+
+impl tcp::StretchStore for Table {
+    fn load(&self, key: &tcp::StretchKey<'_>) -> Option<Arc<tcp::PostedStretch>> {
+        let known = self.kept.lock().unwrap().get(&Self::key(key)).cloned();
+        self.counts.lock().unwrap()[usize::from(known.is_none())] += 1;
+        known
+    }
+
+    fn save(&self, key: &tcp::StretchKey<'_>, stretch: &Arc<tcp::PostedStretch>) {
+        self.kept
+            .lock()
+            .unwrap()
+            .insert(Self::key(key), stretch.clone());
+    }
+}
+
+#[test]
+fn stretches_after_an_edit_that_leaves_the_state_are_kept() {
+    for (dialect, mut job, options) in jobs() {
+        let post = tcp::lookup(dialect).unwrap();
+        let table = Table::default();
+        let run = |job: &Job| {
+            let before = *table.counts.lock().unwrap();
+            let kept = tcp::post_with_stretches(
+                &job.request(),
+                post.as_ref(),
+                &options,
+                None,
+                Some(&table),
+            )
+            .unwrap();
+            let fresh = tcp::post(&job.request(), post.as_ref(), &options).unwrap();
+            assert_eq!(format!("{kept:?}"), format!("{fresh:?}"), "{dialect}");
+            let after = *table.counts.lock().unwrap();
+            [after[0] - before[0], after[1] - before[1]]
+        };
+        assert_eq!(run(&job), [0, 3], "{dialect}");
+        assert_eq!(run(&job), [3, 0], "{dialect}");
+        // A slower first cut in the first operation: the operation ends
+        // on the same feed, tool, spindle and coolant.
+        if let LoweredItem::Move(first) = &mut job.lowered.items[3] {
+            first.feed = Feed::PerMinute(100.0);
+        }
+        assert_eq!(run(&job), [2, 1], "{dialect}");
+        // Coolant off in the first operation is in force when the second
+        // starts, which turns flood on again for the third.
+        job.lowered.items[2] = LoweredItem::Event(MachineEvent::Coolant(CoolantMode::Off));
+        assert_eq!(run(&job), [1, 2], "{dialect}");
+        // A new name for the last operation changes its comment only.
+        job.names.insert("op-2".into(), "Renamed".into());
+        assert_eq!(run(&job), [2, 1], "{dialect}");
+    }
+}

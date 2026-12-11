@@ -161,7 +161,13 @@ fn check_chain(machine: &str, indexed: bool) {
     // and joined on its later clock.
     slower(&mut planned.programs[0].toolpaths[0]);
     let decoded = memo.trace_stats()["decoded_stretch"].hits;
+    let posted = memo.trace_stats()["posted_stretch"].hits;
     expect(compare(part, &planned, &memo), 2);
+    // The third toolpath is posted from the state the second leaves, as
+    // before, and its posted stretch is kept.
+    if enabled {
+        assert!(memo.trace_stats()["posted_stretch"].hits > posted);
+    }
     // The posted program changes in the first operation, and in the
     // second's first feed word, which the slower feed no longer leaves
     // modal: the third operation's stretch decodes as before.

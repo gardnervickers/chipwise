@@ -11,6 +11,8 @@ mod feed_limit;
 mod finding;
 mod pivot;
 mod readback;
+mod stretch;
+pub use stretch::{PostedStretch, StretchKey, StretchState, StretchStore, post_whole};
 
 pub use dialect::{
     AngularFeed, Descriptor, Dialect, FeedLimit, Options, Orientation, Switch, UncheckedBlend,
@@ -378,28 +380,20 @@ pub fn post_with_blocks(
     options: &Options,
     store: Option<&dyn BlockStore>,
 ) -> Result<Posted, Error> {
-    let mut plan = emit::emit(request, dialect, options, store)?;
-    feed_limit::apply(request, &mut plan, options.feed_limit)?;
-    let readback = readback::verify(request, &plan, &plan.posted.text)?;
-    plan.posted.checks = readback.checks;
-    plan.posted.decoded_moves = readback.mapping;
-    plan.posted.spindle_speeds_rpm = readback.spindle_speeds_rpm;
-    plan.posted.operation_heights = readback.operation_heights;
-    plan.posted.readback = readback.decoded;
-    let mut spline = vec![false; plan.moves.len()];
-    for motion in &plan.posted.decoded_moves {
-        spline[motion.move_index] |= motion.spline;
-    }
-    let blends = controller_blend_mm(request, dialect, options);
-    plan.posted.cycle_time_jerk_s = chipwise_kinematics::jerk_time::estimate_with_blending(
-        request.lowered,
-        request.machine,
-        |i| blends[i],
-        |i| spline[i],
-    )
-    .ok()
-    .flatten();
-    Ok(plan.posted)
+    stretch::post(request, dialect, options, store, None)
+}
+
+/// [post_with_blocks], one operation at a time, taking each operation's
+/// posted stretch from `stretches` when it holds one for the same inputs
+/// and entry state. The result is the same with or without the stores.
+pub fn post_with_stretches(
+    request: &Request<'_>,
+    dialect: &dyn Dialect,
+    options: &Options,
+    blocks: Option<&dyn BlockStore>,
+    stretches: Option<&dyn StretchStore>,
+) -> Result<Posted, Error> {
+    stretch::post(request, dialect, options, blocks, stretches)
 }
 
 /// The corner tolerance, in mm, in force where each flattened move ends:
@@ -514,9 +508,20 @@ pub fn verify_text(
     options: &Options,
     text: &str,
 ) -> Result<Checks, Error> {
-    let mut plan = emit::emit(request, dialect, options, None)?;
-    feed_limit::apply(request, &mut plan, options.feed_limit)?;
-    readback::verify(request, &plan, text).map(|readback| readback.checks)
+    let moves = emit::program_moves(request.lowered);
+    let whole = emit::Stretch {
+        items: (0, request.lowered.items.len()),
+        first: true,
+        last: true,
+    };
+    let (mut plan, _) = emit::emit(request, dialect, options, None, &moves, whole, None)?;
+    let _ = feed_limit::apply(request, &mut plan, options.feed_limit, None, true)?;
+    readback::verify(request, &plan, text, whole, &Default::default()).map(|(readback, _)| {
+        let mut checks = readback.checks;
+        checks.axis_departure = readback::join_axis_departures([readback.axis]);
+        checks
+    })
+
 }
 
 fn xyz(j: Joints) -> Point {

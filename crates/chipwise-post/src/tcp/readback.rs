@@ -7,8 +7,12 @@ use chipwise_gcode::{
         Arc, CutterCompensation, EventKind, Interpolation, MachineConfig, Segment, Severity,
         SpindleDirection,
     },
-    linuxcnc::{TracedProgram, interpret_with_tcp_block_trace, source_lines},
+    linuxcnc::{
+        BlockTrace, ControllerState, TracedProgram, interpret_stretch_with_tcp_kinematics,
+        source_lines,
+    },
 };
+use serde::Serialize;
 use chipwise_kinematics::{
     AXIS_DEPARTURE_TOLERANCE_DEG, LoweredItem, Pose, add, axis_departure_deg, cross, dot, norm,
     rotate, scale, sub,
@@ -19,7 +23,7 @@ use super::{
     AxisDeparture, Checks, DecodedMove, Error, ErrorKind, OperationHeights, Request, TcpMove, abc,
     commanded_config,
     curve::{Curve, arc_error_bound, plane_axes},
-    emit::{Piece, Plan, Rate, SYNC_PITCH_FORMAT, error, move_semantic},
+    emit::{Piece, Plan, Rate, SYNC_PITCH_FORMAT, Stretch, error, move_semantic},
     joints, pivot, xyz,
 };
 
@@ -36,10 +40,34 @@ pub(super) fn xyz_rapid_floor(request: &Request<'_>, operation: usize) -> Option
 
 pub(super) struct Evidence {
     pub checks: Checks,
+    /// The largest departure from the planned axis in the stretch, and the
+    /// first line beyond tolerance, which the joined program combines.
+    pub axis: (Option<AxisDeparture>, Option<usize>),
     pub mapping: Vec<DecodedMove>,
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
     pub operation_heights: Vec<OperationHeights>,
     pub decoded: TracedProgram,
+}
+
+/// What reading back one stretch of a program hands the next: the
+/// controller states of the readback and of the read from the machine's
+/// own start, and the path blend in force and the last move ended in.
+/// `None` states are the program's start.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Readback {
+    state: Option<ControllerState>,
+    axis: Option<ControllerState>,
+    blend_mm: f64,
+    incoming_blend_mm: f64,
+}
+
+/// A stretch read back from `entry`, the state it leaves, and whether the
+/// program ended in it. The exit is `None` where the program cannot be
+/// cut after the stretch.
+pub(super) struct Decoded {
+    pub traced: TracedProgram,
+    pub exit: Option<ControllerState>,
+    pub ended: bool,
 }
 
 fn record_heights(heights: &mut OperationHeights, segment: &Segment, local_retract: bool) {
@@ -55,19 +83,34 @@ fn record_heights(heights: &mut OperationHeights, segment: &Segment, local_retra
     }
 }
 
-pub(super) fn decode(plan: &Plan<'_>, text: &str) -> TracedProgram {
-    decode_from(plan, text, &plan.posted.machine_config)
+pub(super) fn decode(
+    plan: &Plan<'_>,
+    text: &str,
+    entry: Option<&ControllerState>,
+    last: bool,
+) -> Decoded {
+    decode_from(plan, text, &plan.posted.machine_config, entry, last)
 }
 
-fn decode_from(plan: &Plan<'_>, text: &str, config: &MachineConfig) -> TracedProgram {
+fn decode_from(
+    plan: &Plan<'_>,
+    text: &str,
+    config: &MachineConfig,
+    entry: Option<&ControllerState>,
+    last: bool,
+) -> Decoded {
     let gauge = |tool: Option<u32>| {
         tool.and_then(|t| plan.posted.gauge_lengths.get(&t))
             .copied()
             .unwrap_or_default()
     };
-    interpret_with_tcp_block_trace(
+    let mut trace = BlockTrace::default();
+    let stretch = interpret_stretch_with_tcp_kinematics(
         text,
         config,
+        entry,
+        last,
+        Some(&mut trace),
         |point, angles, entering, tool| {
             let j = joints(point, angles);
             let length = gauge(tool);
@@ -95,15 +138,32 @@ fn decode_from(plan: &Plan<'_>, text: &str, config: &MachineConfig) -> TracedPro
                 .map(|result| abc(result.best))
                 .map_err(|err| err.to_string())
         },
-    )
+    );
+    Decoded {
+        traced: TracedProgram {
+            program: stretch.program,
+            trace,
+        },
+        exit: stretch.exit,
+        ended: stretch.ended,
+    }
 }
 
+/// Read back one stretch of a program from `carry`, the state the stretch
+/// before it left. The exit is `None` where the program cannot be cut
+/// after the stretch.
 pub(super) fn verify(
     request: &Request<'_>,
     plan: &Plan<'_>,
     text: &str,
-) -> Result<Evidence, Error> {
-    let readback = decode(plan, text);
+    stretch: Stretch,
+    carry: &Readback,
+) -> Result<(Evidence, Option<Readback>), Error> {
+    let Decoded {
+        traced: readback,
+        exit,
+        ended,
+    } = decode(plan, text, carry.state.as_ref(), stretch.last);
     let decoded = &readback.program;
     let fail = |line, message: String| located(request, plan, line, ErrorKind::Readback, message);
     // The modeled tool change already arrives at the clearance target.
@@ -182,8 +242,8 @@ pub(super) fn verify(
         .iter()
         .filter(|event| event.kind == EventKind::PathControl)
         .peekable();
-    let mut blend_mm = 0.0;
-    let mut incoming_blend_mm = 0.0_f64;
+    let mut blend_mm = carry.blend_mm;
+    let mut incoming_blend_mm = carry.incoming_blend_mm;
     let mut mapping = Vec::with_capacity(plan.pieces.len());
     let mut spindle_speeds_rpm = vec![Vec::new(); request.lowered.ops.len()];
     let mut operation_heights = plan.posted.operation_heights.clone();
@@ -274,17 +334,18 @@ pub(super) fn verify(
             "Unexpected motion block or cycle leg".into(),
         ));
     }
-    if decoded
-        .events
-        .iter()
-        .all(|event| event.kind != EventKind::ProgramEnd)
+    if stretch.last
+        && decoded
+            .events
+            .iter()
+            .all(|event| event.kind != EventKind::ProgramEnd)
     {
         return Err(fail(
             Some(source_lines(text).count()),
             "Missing program end".into(),
         ));
     }
-    checks.axis_departure = axis_departure(request, plan, text);
+    let (axis, axis_exit) = axis_departure(request, plan, text, carry.axis.as_ref(), stretch.last);
     // Undo floating-point noise from applying and removing work and tool offsets.
     let scale = 10_f64.powi(plan.linear_format.decimals as i32);
     let on_grid = |z: f64| (z * scale).round() / scale;
@@ -292,13 +353,33 @@ pub(super) fn verify(
         heights.clearance_z_mm = heights.clearance_z_mm.map(on_grid);
         heights.retract_z_mm = heights.retract_z_mm.map(on_grid);
     }
-    Ok(Evidence {
-        checks,
-        mapping,
-        spindle_speeds_rpm,
-        operation_heights,
-        decoded: readback,
-    })
+    // The interpretation of a whole program stops at its end or an error:
+    // a stretch after one cannot be read on its own.
+    let cut = |state: Option<ControllerState>| state.filter(|_| !ended).ok_or(());
+    let next = if stretch.last {
+        None
+    } else {
+        match (cut(exit), axis_exit) {
+            (Ok(state), Ok(axis)) => Some(Readback {
+                state: Some(state),
+                axis,
+                blend_mm,
+                incoming_blend_mm,
+            }),
+            _ => None,
+        }
+    };
+    Ok((
+        Evidence {
+            checks,
+            axis,
+            mapping,
+            spindle_speeds_rpm,
+            operation_heights,
+            decoded: readback,
+        },
+        next,
+    ))
 }
 
 /// The commanded tool axis against the planned one, on the cutting moves of
@@ -309,7 +390,20 @@ pub(super) fn verify(
 /// decoding cannot tell a program that positions its rotaries from one that
 /// leaves them wherever they are. Read it again from the controller's own
 /// start; when that is the same start, the rotary checks already hold.
-fn axis_departure(request: &Request<'_>, plan: &Plan<'_>, text: &str) -> Option<AxisDeparture> {
+/// The largest departure and the first line beyond tolerance in this
+/// stretch, and the state of the read from the machine's own start it
+/// leaves: `Err` where the program cannot be cut after the stretch.
+#[allow(clippy::type_complexity)]
+fn axis_departure(
+    request: &Request<'_>,
+    plan: &Plan<'_>,
+    text: &str,
+    entry: Option<&ControllerState>,
+    last: bool,
+) -> (
+    (Option<AxisDeparture>, Option<usize>),
+    Result<Option<ControllerState>, ()>,
+) {
     let assumed = &plan.posted.machine_config;
     let config = commanded_config(assumed, request.setup.start_joints);
     let initial = |config: &MachineConfig| {
@@ -317,10 +411,16 @@ fn axis_departure(request: &Request<'_>, plan: &Plan<'_>, text: &str) -> Option<
             .map(|axis| axis.as_ref().map(|axis| axis.initial_deg))
     };
     if !plan.multi || initial(&config) == initial(assumed) {
-        return None;
+        return ((None, None), Ok(None));
     }
-    let decoded = decode_from(plan, text, &config).program;
-    let motions = decoded.segments.iter().filter(|s| !s.is_dwell());
+    let read = decode_from(plan, text, &config, entry, last);
+    let exit = read.exit.filter(|_| !read.ended).map(Some).ok_or(());
+    let decoded = read.traced.program;
+    // A turn at a tool change is not planned motion, as in [verify].
+    let motions = decoded
+        .segments
+        .iter()
+        .filter(|s| !s.is_dwell() && !plan.posted.rotary_position_lines.contains(&s.line));
     let mut largest: Option<AxisDeparture> = None;
     let mut first_beyond = None;
     for (piece, segment) in plan.pieces.iter().zip(motions) {
@@ -348,11 +448,30 @@ fn axis_departure(request: &Request<'_>, plan: &Plan<'_>, text: &str) -> Option<
             }
         }
     }
+    ((largest, first_beyond), exit)
+}
+
+/// The departure of a whole program from the departures of its stretches
+/// in order: the largest, at the first line beyond tolerance if any.
+pub(super) fn join_axis_departures(
+    stretches: impl IntoIterator<Item = (Option<AxisDeparture>, Option<usize>)>,
+) -> Option<AxisDeparture> {
+    let mut largest: Option<AxisDeparture> = None;
+    let mut first_beyond = None;
+    for (stretch_largest, stretch_first) in stretches {
+        first_beyond = first_beyond.or(stretch_first);
+        if let Some(candidate) = stretch_largest
+            && largest.is_none_or(|known| candidate.degrees > known.degrees)
+        {
+            largest = Some(candidate);
+        }
+    }
     largest.map(|largest| AxisDeparture {
         line: first_beyond.unwrap_or(largest.line),
         ..largest
     })
 }
+
 
 fn compare_events(
     request: &Request<'_>,

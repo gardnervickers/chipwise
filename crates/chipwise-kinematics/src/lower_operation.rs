@@ -11,7 +11,7 @@ use super::{Lowered, LoweredItem, LoweringError, LoweringFinding, State, TcpMove
 /// What one operation hands the next: the joints it stands at, the spindle,
 /// the tool known to be in position and whether any operation came before.
 /// Lowering an operation reads nothing else of the operations before it.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Carried {
     pub(super) current: Option<State>,
     pub(super) spindle: Option<f64>,
@@ -19,7 +19,18 @@ pub struct Carried {
     pub(super) started: bool,
 }
 
+/// One operation's place in a joined program: how many items it has, and
+/// the state it was lowered from, which with its inputs names its items.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OperationSpan {
+    /// How many items the operation has.
+    pub items: usize,
+    /// The state the operation was lowered from.
+    pub entry: Carried,
+}
+
 /// One operation lowered as the only entry of its own operation and tool
+
 /// tables, on a clock that starts at zero, and the state it hands on.
 pub struct OperationLowering {
     pub(super) lowered: Lowered,

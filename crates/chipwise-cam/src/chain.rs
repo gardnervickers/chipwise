@@ -670,14 +670,16 @@ pub struct PostInput<'a> {
 
 /// Emit and independently read back TCP G-code using the lowering configuration.
 pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted, ChainError> {
-    post_with_blocks(lowering, input, None)
+    post_with_blocks(lowering, input, None, None)
 }
 
-/// Post with optional verified formatter candidates, using the same readback checks.
+/// Post with optional verified formatter candidates and posted operations,
+/// using the same readback checks. The result is the same without them.
 pub fn post_with_blocks(
     lowering: &LowerOutput,
     input: PostInput<'_>,
     store: Option<&dyn tcp::BlockStore>,
+    stretches: Option<&dyn tcp::StretchStore>,
 ) -> Result<tcp::Posted, ChainError> {
     if lowering.collision_preview {
         return Err("Resolve the toolpath collision before posting.".into());
@@ -697,12 +699,14 @@ pub fn post_with_blocks(
     let pivot = tcp::pivot_for(input.dialect, &lowering.machine);
     let dialect = pivot.as_deref().unwrap_or(input.dialect);
     let options = pivot.as_ref().map(|_| tcp::pivot_options(input.options));
-    Ok(tcp::post_with_blocks(
+    Ok(tcp::post_with_stretches(
         &request,
         dialect,
         options.as_ref().unwrap_or(input.options),
         store,
+        stretches,
     )?)
+
 }
 
 /// Jerk-limited seconds for each lowered move as the controller would run

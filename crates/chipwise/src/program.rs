@@ -47,6 +47,9 @@ pub(crate) struct LoweringEvidence {
     /// The content of every input of the lowered motion, which names it.
     /// `None` when reuse is off or an input cannot be keyed.
     pub(crate) motion: Option<[u8; 32]>,
+    /// The setup-wide inputs of the lowering, and the key of each
+    /// operation's lowering, which name each operation's motion.
+    pub(crate) operations: Option<([u8; 32], Vec<[u8; 32]>)>,
     // Export can supply this prior lowering even from a different job. Its
     // motion and blend-certification request must both match.
     proof: Option<PostProof>,
@@ -372,6 +375,9 @@ impl LoweredSetup {
         }
         let evidence = LoweringEvidence {
             motion: key,
+            operations: keys.as_ref().and_then(|keys| {
+                Some((keys.scope(), keys.operation_keys(&lowering.lowered)?))
+            }),
             proof,
             replay_part: env.part,
             replay_blank: env.stock,

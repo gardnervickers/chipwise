@@ -33,7 +33,7 @@ pub(super) struct Node {
     pub pass: Option<u32>,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(super) struct State {
     pub pose: Pose,
     pub joints: Joints,
