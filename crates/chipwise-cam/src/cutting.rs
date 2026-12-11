@@ -302,9 +302,9 @@ pub fn resolve_tool(
 }
 
 /// A cut the user sized whose only fault is that the cutter bends more
-/// than its limit is theirs to run (#358): the best one found is taken,
-/// with a warning that says by how much and what keeps within it. Every
-/// other limit (power, torque, breakage, reach) still refuses.
+/// than its limit is theirs to run (#358): the best one found is taken, and
+/// its deflection readout shows by how much. Every other limit (power,
+/// torque, breakage, reach) still refuses.
 fn accept_deflection(outcome: &mut CalculationOutcome) {
     if outcome.result.as_ref().is_some_and(|result| result.valid) {
         return;
@@ -314,14 +314,6 @@ fn accept_deflection(outcome: &mut CalculationOutcome) {
     }) else {
         return;
     };
-    let tool = &outcome.request.profiles.tool;
-    let limit = best.deflection_mm / (1.0 + best.violations["deflection_max"]);
-    outcome.warnings.push(format!(
-        "The cutter bends {:.3} mm, above its {limit:.3} mm limit at {:.0} mm stickout ({:.1} × its diameter): expect chatter and a poorer wall. A shallower stepdown or a narrower stepover keeps within it.",
-        best.deflection_mm,
-        tool.stickout_mm,
-        tool.stickout_mm / tool.diameter_mm,
-    ));
     let mut taken = best.clone();
     taken.valid = true;
     taken.violations.clear();
@@ -1623,10 +1615,9 @@ mod tests {
 
     /// Dev's GoPro mount (#358): a 3 mm long-reach cutter (21 mm stickout)
     /// into 3.3 mm slots. Left to itself it takes a shallow cut within its
-    /// deflection limit; sized by hand past that limit it still cuts, with
-    /// a warning saying by how much.
+    /// deflection limit; sized by hand past that limit it still cuts.
     #[test]
-    fn a_long_reach_cutter_cuts_shallow_or_as_sized_with_a_warning() {
+    fn a_long_reach_cutter_cuts_shallow_or_as_sized() {
         let job = crate::Job::default();
         let library = default_library();
         let mut tool = library["tools"]
@@ -1649,14 +1640,7 @@ mod tests {
         sized["authored_stepover_mm"] = json!(0.45);
         let values = calculate(&job.material, &job.machine, &tool, &sized).unwrap();
         assert_eq!(values["stepdown_mm"], json!(1.0), "{values}");
-        assert!(
-            values["notes"].as_array().unwrap().iter().any(|note| {
-                note.as_str().is_some_and(|note| {
-                    note.starts_with("The cutter bends") && note.contains("7.0 × its diameter")
-                })
-            }),
-            "{values}"
-        );
+        assert!(values["feed_mm_min"].as_f64().is_some_and(|feed| feed > 0.0));
     }
 
     #[test]
