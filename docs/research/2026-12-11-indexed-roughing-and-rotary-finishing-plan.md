@@ -232,6 +232,23 @@ C1 first (it unblocks round bar). Then C2 and C3 together, measured on the lobe 
 
 Owner: the adaptive thread (owns `chipwise-adaptive` and camcore `link/*`). The indexing thread found C1's cause and owns the issue draft.
 
+### Results so far (Dec 11)
+
+Four separate roughing toolpaths at A0, A90, A180 and A270 on round bar, PM728, aluminium, quick build; harness `chipwise-wt/rotaround/runs/run4.sh`. Stock left is the thickest distance from the verified stock to the part (`leftover.py` in the same folder).
+
+| Part | After C1 (9ce06b51) | After C2 (#310) | After C3 (#311) |
+| --- | --- | --- | --- |
+| Lobe Ø26, em6 | 22.4 min, blocked (3 findings) | 9.1 min, ready | 6.7 min, ready, 1.76 mm left |
+| Shaft Ø28, em6 | 27.6 min, blocked | 11.6 min, ready | 7.0 min, ready, 2.48 mm left |
+| Bearing block Ø46, em8 | 18.3 min, ready | 7.5 min, ready | 8.5 min, ready |
+
+- C1: Adaptive's stay-down links keep half the route's standoff from uncut stock (21 collision findings down to 3). The three left were at A90 below the bar's axis, from the level driver's lift-and-drop onto a pass start through stock overhanging inside the level (`chipwise-wt/rotaround/c1-remaining-findings.md`). C3 removes those levels by default.
+- C2: the roughing stepdown is no longer capped at 0.35 tool diameters before the feeds calculator runs; it picks the depth (about 1.75 diameters here) and the width, and step-up levels at the old 0.35 diameter spacing, cut after each deep level, take the stairs on sloped walls. Default sample roughing also got faster: Bracket 9.5 to 7.2 min, Mold 13.6 to 9.1, Manifold 37.8 to 24.6.
+- C3: an indexed roughing side defaults its floor to the rotary axis. The visible, draggable bottom plane belongs to the angle-dial work in B.
+- C4: bar sides already enter from outside the stock; no helix or ramp is left on the lobe or shaft.
+
+Where the time goes now. Lobe: 4.5 min cutting, 1.7 min stay-down links (6.1 m of links against 5.0 m of cut, mostly one-way returns between passes over the cam lobe). Bearing block: 4.2 min cutting, 2.8 min helix ramps into the cross bore (ramp feed 340 mm/min against 1497 mm/min cutting; the ramp feed is a user setting, left alone), 1.1 min links. Raising the engagement default from 15 % to 25 % gains about 10 % on the shaft and block but runs the block at 85 % of spindle power and gives the lobe a collision, so it stays at 15 %. The PM728's 4000 rpm and spindle power are now the limits more than the path.
+
 ## Rules for whoever picks this up
 
 - Build and test only through `~/src/github.com/gardnervickers/chipwise-wt/bin/chipwise-build` with focused nextest filters; run `scripts/ratchets.sh` before every handoff; hand off branch, SHA and the exact command.
