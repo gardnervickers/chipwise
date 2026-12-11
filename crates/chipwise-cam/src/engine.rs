@@ -94,9 +94,10 @@ pub struct AuthoredHeights {
 
 /// Resolved job inputs for one operation's canonical toolpath.
 pub struct NextPlanInput<'a> {
-    /// Shared job settings. Planning must use the resolved operation and
-    /// setup below for local inputs, and the chain for incoming stock.
-    pub job: &'a Job,
+    /// Shared job settings, read through [Self::job]. Planning must use the
+    /// resolved operation and setup below for local inputs, and the chain
+    /// for incoming stock.
+    job: &'a Job,
     /// The operation, whose settings are read through a record of the
     /// keys read.
     pub operation: PlanOperation<'a>,
@@ -126,6 +127,55 @@ pub struct NextPlanInput<'a> {
     chain: &'a OperationChain<'a>,
     /// Backend selected by the planning caller.
     pub contact_backend: chipwise_contact::ContactBackend,
+}
+
+/// The job settings a planner reads: its tolerance, preferences, material
+/// and machine. They are keyed with every plan. The job's operations,
+/// which hold this operation's settings, are reached only through
+/// [Self::raw], which keys the plan by every setting.
+#[derive(Clone, Copy)]
+pub struct JobSettings<'a> {
+    job: &'a Job,
+    operation: PlanOperation<'a>,
+}
+
+impl<'a> JobSettings<'a> {
+    pub fn finish_tolerance_mm(self) -> f64 {
+        self.job.finish_tolerance_mm
+    }
+
+    pub fn prefs(self) -> &'a crate::JobPreferences {
+        &self.job.prefs
+    }
+
+    pub fn material(self) -> &'a str {
+        &self.job.material
+    }
+
+    pub fn rigid_tapping(self) -> bool {
+        self.job.rigid_tapping()
+    }
+
+    /// The job's machine model.
+    pub fn machine_model(self) -> Result<chipwise_kinematics::MachineModel, String> {
+        crate::catalogs::job_machine_model(self.job)
+    }
+
+    /// The whole job. The plan is then keyed by every setting of its
+    /// operation; a planner must still ignore the other operations.
+    pub fn raw(self) -> &'a Job {
+        self.operation.raw();
+        self.job
+    }
+}
+
+impl<'a> NextPlanInput<'a> {
+    pub fn job(&self) -> JobSettings<'a> {
+        JobSettings {
+            job: self.job,
+            operation: self.operation,
+        }
+    }
 }
 
 impl NextPlanInput<'_> {

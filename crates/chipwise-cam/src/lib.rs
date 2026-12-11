@@ -556,6 +556,15 @@ impl Planner {
         self
     }
 
+    /// A planner that keeps no plan or stock between runs and plans every
+    /// operation with its settings' values, for comparing against.
+    #[doc(hidden)]
+    pub fn without_plan_reuse() -> Self {
+        let mut planner = Self::default();
+        planner.operations.disable();
+        planner
+    }
+
     /// Use a persistent cache for the production registry's canonical paths.
     pub fn with_operation_paths(store: Arc<dyn engine::OperationPathStore>) -> Self {
         let mut planner = Self::default();

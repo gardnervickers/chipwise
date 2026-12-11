@@ -68,13 +68,13 @@ impl NextPlanner for Planner {
             .as_f64()
             .filter(|v| v.is_finite() && *v > 0.0)
             .ok_or_else(|| invalid("The hole tool needs a positive diameter.".into()))?;
-        let kind = kind(operation, tool, input.job.rigid_tapping()).map_err(invalid)?;
+        let kind = kind(operation, tool, input.job().rigid_tapping()).map_err(invalid)?;
         let mut thread_mill = if kind == HoleKind::ThreadMill {
             Some(thread_mill_parameters(operation, tool).map_err(invalid)?)
         } else {
             None
         };
-        if matches!(kind, HoleKind::Tapping) && !input.job.rigid_tapping() {
+        if matches!(kind, HoleKind::Tapping) && !input.job().rigid_tapping() {
             return Err(invalid("This machine doesn't tap rigidly.".into()));
         }
         let selection = selection(operation).map_err(invalid)?;
@@ -147,7 +147,7 @@ impl NextPlanner for Planner {
                     operation,
                     kind,
                     tool_diameter,
-                    input.job.finish_tolerance_mm,
+                    input.job().finish_tolerance_mm(),
                 )
                 .map_err(invalid)?
             {
@@ -156,8 +156,9 @@ impl NextPlanner for Planner {
             if kind == HoleKind::Tapping && dimensions.thread.is_none() {
                 let diameter = group["start_diameter"].as_f64();
                 if group["finished_thread_diameter"] != true
-                    && diameter
-                        .is_some_and(|d| (tool_diameter - d) / 2.0 > input.job.finish_tolerance_mm)
+                    && diameter.is_some_and(|d| {
+                        (tool_diameter - d) / 2.0 > input.job().finish_tolerance_mm()
+                    })
                 {
                     return Err(invalid("The STEP hole shows the tap-drill diameter. Select finished thread geometry to clear the tap's major diameter.".into()));
                 }
@@ -169,7 +170,7 @@ impl NextPlanner for Planner {
             let tool_gap = dimensions.diameter - tool_diameter;
             let cuts_modeled_wall = match kind {
                 HoleKind::Bore | HoleKind::Counterbore => {
-                    tool_gap - 2.0 * radial_stock > input.job.finish_tolerance_mm
+                    tool_gap - 2.0 * radial_stock > input.job().finish_tolerance_mm()
                 }
                 HoleKind::Drilling => tool_gap.abs() <= 1e-6,
                 _ => false,
@@ -521,7 +522,7 @@ impl NextPlanner for Planner {
         // through hole that full diameter does not reach the exit of is left
         // short, as a depth limited above a fixture leaves it, and says so.
         let leftovers = short_through_hole_readouts(
-            &strategy.short_through_holes(&op, input.job.finish_tolerance_mm),
+            &strategy.short_through_holes(&op, input.job().finish_tolerance_mm()),
             input.resolved_setup,
         );
         let execution = strategy

@@ -82,14 +82,15 @@ fn drilled_plate_spot_drill_edits_replan_only_what_cuts_its_hole() {
     assert_eq!(replanned, [id.clone(), id.replace("-spot-", "-holes-")]);
 }
 
-/// Roughing edits on the flip coupon with Adaptive Wavefront, whose plans
-/// are keyed by the settings it read. It reads its feed, to time its links
-/// as well as to stamp them, so a feed edit plans it again; it never reads
-/// the coolant, which publishing reads, so a coolant edit plans nothing.
-/// Every reuse is checked against a fresh plan, and every result against a
-/// plan made with an empty cache.
+/// Roughing edits on the flip coupon with Adaptive Wavefront. Its plan is
+/// not keyed by the coolant, which publishing reads, nor by its spindle
+/// speed and feeds, which it writes from placeholders. It chooses its links
+/// with the feeds' values, so a feed edit is reused only while every link
+/// choice comes out the same: a tenth slower does, a fifth of the feed does
+/// not. Every reuse is checked against a plan made fresh with the values,
+/// and every result against a plan made with every store off.
 #[test]
-fn flip_roughing_edits_replan_only_a_planner_that_read_the_setting() {
+fn flip_roughing_edits_replan_only_when_a_link_choice_changes() {
     let part = analyse_step(include_bytes!("../../../cam/fixtures/coupons/flip.step")).unwrap();
     let registry = wavefront::registry();
     let mut planner = Planner::default();
@@ -106,20 +107,25 @@ fn flip_roughing_edits_replan_only_a_planner_that_read_the_setting() {
         .find(|op| op.kind == OpKind::Roughing && op.enabled)
         .unwrap();
     let id = roughing.id.clone();
-    let feed = roughing.calculated.as_ref().unwrap()["feed_mm_min"]
-        .as_f64()
-        .unwrap();
+    let cut = roughing.calculated.as_ref().unwrap();
+    let (feed, rpm) = (
+        cut["feed_mm_min"].as_f64().unwrap(),
+        cut["spindle_rpm"].as_f64().unwrap(),
+    );
     for (key, value, replans) in [
         ("coolant", json!("mist"), false),
-        ("feed_mm_min", json!(feed * 0.9), true),
+        ("spindle_rpm", json!(rpm * 0.9), false),
+        ("feed_mm_min", json!(feed * 0.9), false),
+        ("feed_mm_min", json!(feed), false),
+        ("feed_mm_min", json!(feed * 0.2), true),
     ] {
         let mut job = cold.job.clone();
-        set(&mut job, &id, key, value);
+        set(&mut job, &id, key, value.clone());
         verify_read_reuse_for_test(true);
         let warm = planner.plan_preview_with_registry(&part, job.clone(), registry);
         verify_read_reuse_for_test(false);
         let warm = warm.unwrap();
-        let fresh = Planner::default()
+        let fresh = Planner::without_plan_reuse()
             .plan_preview_with_registry(&part, job, registry)
             .unwrap();
         assert!(
@@ -127,7 +133,7 @@ fn flip_roughing_edits_replan_only_a_planner_that_read_the_setting() {
             "{key}: differs from a plan made with an empty cache"
         );
         let expected: Vec<&str> = if replans { vec![&id] } else { Vec::new() };
-        assert_eq!(replanned(&warm), expected, "{key}");
+        assert_eq!(replanned(&warm), expected, "{key} {value}");
         // Return the cache to the cold job for the next edit.
         planner
             .plan_preview_with_registry(&part, cold.job.clone(), registry)

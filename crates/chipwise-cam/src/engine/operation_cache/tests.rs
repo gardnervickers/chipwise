@@ -456,12 +456,126 @@ fn a_plan_that_read_a_whole_setting_map_is_keyed_by_every_setting() {
     assert!(bytes(&warm) == bytes(&test.plan_final(&mut uncached(), &job)));
 }
 
-/// A planner that reads its settings around the record, here through the
-/// job's operation list, breaks its contract. Recomputing each reuse finds
-/// it.
+/// The coupon feed, from `test_feed`.
+fn test_feed(operation: crate::engine::PlanOperation<'_>) -> Option<f64> {
+    Some(
+        operation
+            .overrides()
+            .get("test_feed")
+            .and_then(Value::as_f64)
+            .unwrap_or(120.0),
+    )
+}
+
+/// Cuts the coupon line at a stamped feed, and back along it when the feed
+/// is over 130 mm/min. With `leak`, it also reports the feed it was given.
+struct Stamping {
+    leak: bool,
+}
+
+impl NextPlanner for Stamping {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        _: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let op = input.operation;
+        let feed = op.stamp(Arc::new(test_feed)).unwrap();
+        let retrace = op.ask(Arc::new(|op| test_feed(op).unwrap() > 130.0));
+        let bounds = input.stock_bounds;
+        let y = bounds.min[1].midpoint(bounds.max[1]);
+        let z = input.part.bbox.max[2];
+        let (from, to) = (
+            Point3::new(bounds.min[0] - 20., y, z),
+            Point3::new(bounds.max[0] + 20., y, z),
+        );
+        let cut = |from, to| Move {
+            curve: Curve3::line(from, to).unwrap(),
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(feed),
+            tag: Default::default(),
+        };
+        let mut moves = vec![cut(from, to)];
+        if retrace {
+            moves.push(cut(to, from));
+        }
+        let mut planned = PlannedOperation::with_path(
+            Toolpath {
+                op: OpId(op.id().to_owned()),
+                tool: ToolId(input.tool.unwrap()["id"].as_str().unwrap().into()),
+                spans: vec![Span::ConstantAxis {
+                    axis: Unit3::Z,
+                    moves,
+                }],
+                tolerance: Default::default(),
+            },
+            0.0,
+        )
+        .with_spindle_rpm(10_000.0);
+        if self.leak {
+            planned.execution = Some(crate::engine::OperationExecution {
+                readouts: json!({ "feed": feed }),
+                notes: Vec::new(),
+            });
+        }
+        Ok(planned)
+    }
+}
+
+/// A feed the planner only writes out is a placeholder: an edit to it
+/// reuses the plan with the new feed written in, until the question the
+/// planner asked of it answers differently. Every reuse is checked against
+/// a fresh plan made with the value, and every result against a plan made
+/// with every store off.
 #[test]
-#[should_panic(expected = "a reused plan differs from a fresh one")]
-fn a_setting_read_around_the_record_is_found_by_recomputing_reuse() {
+fn a_stamped_feed_is_reused_until_a_question_about_it_changes() {
+    let test = Coupon::recorded(Stamping { leak: false });
+    let mut cache = Planner::default();
+    let cold = test.plan_final(&mut cache, &test.job);
+    let first = test.ids[0].as_str();
+    let mut job = cold.job.clone();
+    for (feed, replans) in [
+        (125.0, &[][..]),
+        // Over 130 mm/min it cuts back along the line.
+        (150.0, &[first][..]),
+        (140.0, &[][..]),
+    ] {
+        operation(&mut job, first)
+            .overrides
+            .insert("test_feed".into(), json!(feed));
+        crate::engine::verify_read_reuse_for_test(true);
+        let warm = test.plan_final(&mut cache, &job);
+        crate::engine::verify_read_reuse_for_test(false);
+        assert_eq!(replanned(&warm), replans, "{feed}");
+        let fresh = test.plan_final(&mut uncached(), &job);
+        assert!(
+            bytes(&warm) == bytes(&fresh),
+            "{feed}: differs from a fresh plan"
+        );
+    }
+}
+
+/// A planner that uses a placeholder for anything but writing it out is
+/// planned again with the value, and keyed by it.
+#[test]
+fn a_placeholder_used_beyond_writing_it_out_plans_with_the_value() {
+    let test = Coupon::recorded(Stamping { leak: true });
+    let mut cache = Planner::default();
+    let cold = test.plan_final(&mut cache, &test.job);
+    let first = test.ids[0].as_str();
+    let mut job = cold.job.clone();
+    operation(&mut job, first)
+        .overrides
+        .insert("test_feed".into(), json!(125.0));
+    let warm = test.plan_final(&mut cache, &job);
+    assert_eq!(replanned(&warm), [first]);
+    assert!(bytes(&warm) == bytes(&test.plan_final(&mut uncached(), &job)));
+}
+
+/// A planner reaches the job's operations, and so its own settings, only
+/// through the whole job, which keys its plan by every setting.
+#[test]
+fn a_plan_that_read_the_whole_job_is_keyed_by_every_setting() {
     struct Around(CountingPlanner);
     impl NextPlanner for Around {
         fn plan(
@@ -471,7 +585,8 @@ fn a_setting_read_around_the_record_is_found_by_recomputing_reuse() {
         ) -> Result<PlannedOperation, NextPlanError> {
             let id = input.operation.id();
             let hidden = input
-                .job
+                .job()
+                .raw()
                 .operations
                 .iter()
                 .find(|operation| operation.id == id)
@@ -489,7 +604,10 @@ fn a_setting_read_around_the_record_is_found_by_recomputing_reuse() {
         .overrides
         .insert("test_hidden".into(), json!(1.0));
     crate::engine::verify_read_reuse_for_test(true);
-    test.plan_final(&mut cache, &job);
+    let warm = test.plan_final(&mut cache, &job);
+    crate::engine::verify_read_reuse_for_test(false);
+    assert_eq!(replanned(&warm), [test.ids[0].clone()]);
+    assert!(bytes(&warm) == bytes(&test.plan_final(&mut uncached(), &job)));
 }
 
 #[test]

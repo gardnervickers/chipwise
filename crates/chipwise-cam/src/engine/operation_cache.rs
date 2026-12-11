@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use super::{
     JobInputs, NextPlanError, NextPlanner, OperationPathStore, PlanOperation, PlannedOperation,
     prepare_sweep, run,
-    setting_reads::{SettingReads, Shape, Shapes},
+    setting_reads::{SettingReads, Shape, Shapes, Stamped},
     spec::params::{LEAD_IN_LINE, LEAD_IN_PERPENDICULAR, LEAD_IN_RADIUS},
     stock::{self, Committed, JobStock, StockKey, Sweep, SweepFailure},
     stock_reads::{HeldBy, Observed, ReadLog, Reads},
@@ -383,11 +383,21 @@ struct CachedOperation {
     /// Digest of the canonical motion's geometry, which alone names the
     /// stock it leaves.
     path_digest: Option<Key>,
+    /// The values written in place of settings and the questions asked
+    /// instead, checked on reuse and written in when published.
+    stamped: Stamped,
 }
 
 impl OperationCache {
     pub(crate) fn is_enabled(&self) -> bool {
         self.paths.is_enabled()
+    }
+
+    /// Keep nothing between runs.
+    pub(crate) fn disable(&mut self) {
+        self.paths = TraceStore::disabled();
+        self.reads = TraceStore::disabled();
+        self.commits.entries = TraceStore::disabled();
     }
 
     pub(crate) fn set_path_store(&mut self, store: Arc<dyn OperationPathStore>) {
@@ -441,17 +451,27 @@ impl OperationCache {
         let unstocked =
             key.and_then(|_| operation_inputs_key(&inputs, &setup, operation, target, None));
         let records = registration.reuse.records_settings();
-        let settings = if records {
-            SettingReads::default()
-        } else {
+        // A plan whose stores are on may write placeholders for settings it
+        // only writes out; with the stores off, it plans with the values.
+        let first = if !records {
             SettingReads::everything()
+        } else if self.is_enabled() {
+            SettingReads::stamping()
+        } else {
+            SettingReads::default()
         };
+        let plain = SettingReads::default();
+        let mut settings = &first;
         let shapes = match unstocked {
             Some(index) if records => self.shapes.candidates(index),
             _ => vec![Arc::new(Shape::Everything)],
         };
         let keyed = |key: Option<Key>, shape: &Shape| Some(combine(key?, shape.key(operation)?));
-        let valid = |result: &CachedResult| result.as_ref().map_or(true, CachedOperation::valid);
+        let valid = |result: &CachedResult| {
+            result.as_ref().map_or(true, |cached| {
+                cached.valid() && cached.stamped.holds(operation)
+            })
+        };
         for shape in &shapes {
             if let Some(key) = keyed(key, shape)
                 && let Some(result) = self
@@ -541,7 +561,7 @@ impl OperationCache {
         if costly && let Some(local) = local {
             self.costly_checks.insert(local);
         }
-        let plan_operation = PlanOperation::new(operation, &settings);
+        let plan_operation = PlanOperation::new(operation, settings);
         let inputs = JobInputs {
             setup: &setup,
             ..inputs
@@ -588,6 +608,32 @@ impl OperationCache {
             let label = crate::timing::enabled().then(|| format!("{} plan", operation.id));
             let timing = label.as_deref().map(crate::timing::stage);
             let mut result = run(planner, plan_operation, target, inputs, stock, &reads);
+            // A plan that used a placeholder for anything but writing it out,
+            // or refused with placeholders or answers in hand, is planned
+            // again with the values.
+            let stamped = settings.stamped();
+            if !stamped.is_empty()
+                && result
+                    .as_ref()
+                    .map_or(true, |planned| !stamped.clean(planned))
+            {
+                if crate::timing::enabled() {
+                    eprintln!(
+                        "chipwise-cam timing: {} planned again without placeholders",
+                        operation.id
+                    );
+                }
+                settings = &plain;
+                result = run(
+                    planner,
+                    PlanOperation::new(operation, settings),
+                    target,
+                    inputs,
+                    stock,
+                    &reads,
+                );
+            }
+            let plan_operation = PlanOperation::new(operation, settings);
             // A canceled plan can surface as any refusal. None of it is kept.
             if inputs.cancellation.is_cancelled() {
                 let result = result.and_then(|_| {
@@ -641,8 +687,11 @@ impl OperationCache {
             {
                 return (Err(error), OperationPlanning::planned(start.elapsed()));
             }
-            let result =
-                result.and_then(|planned| CachedOperation::new(planned, &inputs, plan_operation));
+            let stamped = settings.stamped();
+            let result = result.and_then(|planned| {
+                CachedOperation::new(planned, &inputs, plan_operation)
+                    .map(|cached| CachedOperation { stamped, ..cached })
+            });
             drop(timing);
             let activity = OperationPlanning::planned(start.elapsed());
             if let (Some((store, key)), Ok(cached)) = (store, &result)
@@ -650,7 +699,10 @@ impl OperationCache {
                 // The in-memory refusal carries the witness used to retry with a longer stickout.
                 && cached.planned.collision_refusal.is_none()
             {
-                store.store(key, &cached.planned);
+                // A stored path is keyed by every setting: it keeps the values.
+                let mut planned = cached.planned.clone();
+                cached.stamped.apply(operation, &mut planned);
+                store.store(key, &planned);
             }
             (result, activity)
         };
@@ -701,8 +753,10 @@ fn publish(
         mut planned,
         sweep,
         path_digest,
+        stamped,
         ..
     } = result?;
+    stamped.apply(operation, &mut planned);
     super::spindle::emit(operation, &mut planned);
     // Only a path without known contacts can supply stock for a later operation.
     if planned.collisions.is_empty()
@@ -737,6 +791,7 @@ impl CachedOperation {
             fingerprint,
             sweep,
             path_digest,
+            stamped: Stamped::default(),
         })
     }
 
@@ -773,7 +828,13 @@ fn verify_reuse(
         stock,
         &Reads::new(),
     );
-    let reused = reused.as_ref().map(|cached| digest(&cached.planned));
+    // The fresh plan is made with the values, so this also checks that
+    // writing the values in place of placeholders gives the same plan.
+    let reused = reused.as_ref().map(|cached| {
+        let mut planned = cached.planned.clone();
+        cached.stamped.apply(operation, &mut planned);
+        digest(&planned)
+    });
     let fresh = fresh.as_ref().map(digest);
     match (reused, fresh) {
         (Ok(reused), Ok(fresh)) => assert!(

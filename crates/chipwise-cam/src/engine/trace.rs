@@ -230,7 +230,19 @@ impl NextPlanner for Planner {
             })
         })?;
         let plunge = number(&PLUNGE)?;
-        let rpm = number(&SPINDLE_RPM)?;
+        // The spindle speed is only written out: a valid one is a placeholder.
+        let rpm = match operation.stamp_spindle_speed(std::sync::Arc::new(|op| {
+            SPINDLE_RPM
+                .first_number([
+                    op.overrides().get(SPINDLE_RPM.key()),
+                    SPINDLE_RPM.get_resolved(op.params()),
+                    SPINDLE_RPM.get(op.calculated()),
+                ])
+                .filter(|rpm| *rpm > 0.0)
+        })) {
+            Some(rpm) => rpm,
+            None => number(&SPINDLE_RPM)?,
+        };
         if feed <= 0.0 || plunge <= 0.0 || rpm <= 0.0 {
             return Err(invalid(
                 "Trace feeds and spindle speed must be positive".into(),

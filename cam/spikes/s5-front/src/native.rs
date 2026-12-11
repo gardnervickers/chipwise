@@ -4,7 +4,7 @@ mod inputs;
 mod prepared;
 mod region;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use chipwise_cam::engine::{
     AdaptiveGap, AdaptiveGapReason, NextPlanError, NextPlanInput, NextPlanner, PlanChain,
@@ -21,7 +21,7 @@ use chipwise_ops_prismatic::adaptive::link_options;
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
-use crate::section::{Level, LevelPlan, PostedModel};
+use crate::section::{Level, LevelPlan};
 
 /// Plans one chronological level in physical chart millimetres. The adapter
 /// offers what it proposes to the judge.
@@ -73,9 +73,14 @@ impl NextPlanner for NativeAdapter {
                 "Adaptive Wavefront only cuts at a constant feed with steady engagement.".into(),
             ));
         }
-        let rpm = resolved(op, "spindle_rpm")
-            .as_f64()
-            .filter(|rpm| rpm.is_finite() && *rpm > 0.0)
+        // The spindle speed is only written out: the plan carries a
+        // placeholder and is not keyed by it.
+        let rpm = op
+            .stamp_spindle_speed(Arc::new(|op| {
+                resolved(op, "spindle_rpm")
+                    .as_f64()
+                    .filter(|rpm| rpm.is_finite() && *rpm > 0.0)
+            }))
             .ok_or_else(|| {
                 invalid("Adaptive Wavefront requires a positive spindle speed.".into())
             })?;
@@ -101,6 +106,15 @@ impl NextPlanner for NativeAdapter {
         options.stock_linking = StockLinking::Rolling;
         options.allow_partial_coverage = false;
         let clearance_margin = options.safe_distance + options.retract_distance;
+        let machine_feed = input.machine.max_feed_mm_min;
+        // Never slower in air than in the cut.
+        let travel_feed = op
+            .stamp(Arc::new(move |op| {
+                inputs::feeds(op, machine_feed)
+                    .ok()
+                    .map(|[cut, ..]| machine_feed.max(cut))
+            }))
+            .ok_or_else(|| invalid("Cut and entry feed must be positive".into()))?;
         let pattern = LivePattern {
             recipe: &recipe,
             planner: self.planner.as_ref(),
@@ -116,6 +130,8 @@ impl NextPlanner for NativeAdapter {
                     .unwrap_or(input.machine.max_feed_mm_min),
             ),
             gaps: Mutex::new(None),
+            travel_feed,
+            choices: Mutex::new(Vec::new()),
         };
         let operation = OpInput {
             op: OpId(op.id().to_owned()),
@@ -143,6 +159,17 @@ impl NextPlanner for NativeAdapter {
         };
         let result = chain(&operation, options);
         let gaps = pattern.gaps.into_inner().expect("prepared gap collection");
+        // The links were chosen with the feeds' values. The plan stands while
+        // every arrival, tried in the order the feeds as they are give, comes
+        // out on the way it did.
+        let choices = pattern.choices.into_inner().expect("arrival choices");
+        let machine_rates = pattern.machine_rates;
+        op.ask(Arc::new(move |op| {
+            inputs::feeds(op, machine_feed).is_ok_and(|feeds| {
+                let now = rates(machine_rates, feeds);
+                choices.iter().all(|choice| choice.holds(now))
+            })
+        }));
         match (result, gaps) {
             (Err(_), Some(GapReport::NoCuts(gaps))) if !gaps.is_empty() => {
                 Err(NextPlanError::NoAdaptiveCuts {
@@ -179,6 +206,10 @@ struct LivePattern<'a> {
     // The synchronous chain receives motion through Pattern and hands the
     // operation's certified level sidecars back to the caller here.
     gaps: Mutex<Option<GapReport>>,
+    /// Feed for level travel in air, or its placeholder.
+    travel_feed: f64,
+    /// How each arrival was chosen with the feeds' values.
+    choices: Mutex<Vec<drive::Choice>>,
 }
 
 impl Pattern for LivePattern<'_> {
@@ -250,16 +281,10 @@ const NO_MATERIAL: &str = "Nothing left to rough.";
 const FRAGMENT_REMOVAL_MM2: f64 = 0.5;
 
 impl LivePattern<'_> {
-    fn rates(&self, model: PostedModel) -> drive::Rates {
-        let (feed, rapid) = self.machine_rates;
-        drive::Rates {
-            rapid,
-            // Never slower in air than in the cut.
-            travel: feed.max(model.cut_feed_mm_min),
-            cut: model.cut_feed_mm_min,
-            entry: model.entry_feed_mm_min,
-            ramp: model.ramp_feed_mm_min,
-        }
+    /// The rates links are chosen with: the feeds' values, never the
+    /// placeholders the path is written with.
+    fn rates(&self) -> drive::Rates {
+        rates(self.machine_rates, self.recipe.real_feeds)
     }
 
     fn generate(
@@ -354,7 +379,7 @@ impl LivePattern<'_> {
                 // The judge holds the real stock after every accepted leg
                 // and decides each arrival. The enclosure only records the
                 // cuts for the planner's next level.
-                prepared.travel_feed = Some(self.rates(model).travel);
+                prepared.travel_feed = Some(self.travel_feed);
                 let heights = drive::Heights {
                     blank_top: model.blank_max[2],
                     above_blank: model.blank_max[2] + self.clearance_margin,
@@ -362,7 +387,8 @@ impl LivePattern<'_> {
                     retract: self.heights.retract,
                     feed: self.heights.feed,
                     full_retraction: self.heights.full_retraction,
-                    rates: self.rates(model),
+                    rates: self.rates(),
+                    choices: Some(&self.choices),
                 };
                 let driven = clock.time(4, || {
                     drive::level(
@@ -457,7 +483,8 @@ impl LivePattern<'_> {
                 retract: self.heights.retract,
                 feed: self.heights.feed,
                 full_retraction: self.heights.full_retraction,
-                rates: self.rates(model),
+                rates: self.rates(),
+                choices: Some(&self.choices),
             };
             if let Some(path) = drive::retract(tail, heights) {
                 prepared
@@ -469,6 +496,19 @@ impl LivePattern<'_> {
         *self.gaps.lock().expect("prepared gap collection") =
             Some(GapReport::Generated(prepared.gaps));
         Ok(prepared.stream)
+    }
+}
+
+/// The rates a level's links are timed with, from the machine's top feed
+/// and rapid rate and the cut, entry and ramp feeds.
+fn rates((feed, rapid): (f64, f64), [cut, entry, ramp]: [f64; 3]) -> drive::Rates {
+    drive::Rates {
+        rapid,
+        // Never slower in air than in the cut.
+        travel: feed.max(cut),
+        cut,
+        entry,
+        ramp,
     }
 }
 
