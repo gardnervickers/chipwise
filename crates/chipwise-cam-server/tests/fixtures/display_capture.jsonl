@@ -341,7 +341,9 @@
 {"case":"unit/retract_mm","unit":""}
 {"case":"unit/rise_per_mm","unit":""}
 {"case":"unit/rotaryExtent","unit":""}
+{"case":"unit/rotaryLayout","unit":""}
 {"case":"unit/rotary_extent","unit":""}
+{"case":"unit/rotary_layout","unit":""}
 {"case":"unit/roughingFeed","unit":"mm/min"}
 {"case":"unit/roughingStepdown","unit":"mm"}
 {"case":"unit/roughingStepover","unit":"mm"}

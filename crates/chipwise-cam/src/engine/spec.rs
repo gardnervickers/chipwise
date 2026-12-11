@@ -1464,6 +1464,8 @@ static SPECS: &[StrategySpec] = &[
                 TOOL_PLUNGE,
                 &[
                     &ROTARY_EXTENT,
+                    &ROTARY_LAYOUT,
+                    &LINKING,
                     &STEPOVER,
                     &BAND_START_FROM,
                     &BAND_START,
