@@ -3,6 +3,7 @@
 // time in Fusion's order of tabs: where the work zero is (WCS), the stock,
 // and what holds the part. Every press goes to panelAction in app/setup.ts.
 import '../../styles/jobpanel.css';
+import { CornerBlend } from '../CornerBlend.tsx';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { axisMap, barSize, lineAxis, needsPartBody, relativeRows, reimportLines, rotaryWords, stockKind, toSetup } from '../../../contracts/setuppanel.js';
@@ -99,7 +100,11 @@ function MachinePanel() {
           <button type="button" class="btn primary small" title={`Switch the job to ${m.name}`} onClick={act('machine-yes', m.id)}>Switch machine</button>
         </div>}
       </div>)}
-    </div></div></div>
+    </div></div>
+    {current && <Sec label="Corner blending">
+      <CornerBlend profile={current} value={S.job!.settings.machine.cornerBlendMm} commit={(v) => panelAction('corner-blend', v)} />
+    </Sec>}
+    </div>
   </>;
 }
 

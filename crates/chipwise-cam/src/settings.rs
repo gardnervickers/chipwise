@@ -22,10 +22,20 @@ pub struct MachineOverrides {
     /// How far the controller may round a corner, in mm, where the post
     /// leaves path control to it. `None` keeps the machine profile's, which
     /// for every built-in profile is a bare G64 with no limit.
-    pub corner_blend_mm: Option<f64>,
+    /// An explicit `"unbounded"` overrides even a profile with a limit.
+    pub corner_blend_mm: Option<chipwise_tools::ControllerBlend>,
 }
 
 impl MachineOverrides {
+    pub(crate) fn validate_corner_blend(&self) -> Result<(), String> {
+        if let Some(chipwise_tools::ControllerBlend::Tolerance(mm)) = self.corner_blend_mm
+            && (!mm.is_finite() || mm <= 0.)
+        {
+            return Err("Corner blending must be a positive tolerance in mm or unbounded".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn resolve(&self, id: &str) -> Result<MachineProfile, String> {
         let mut p = cutting::machine_profile(id)?;
         if let Some(power) = self.power_kw {
@@ -40,12 +50,7 @@ impl MachineOverrides {
         p.min_rpm = self.rpm_min.unwrap_or(p.min_rpm);
         p.max_rpm = self.rpm_max.unwrap_or(p.max_rpm);
         p.max_feed_mm_min = self.max_feed.unwrap_or(p.max_feed_mm_min);
-        if self
-            .corner_blend_mm
-            .is_some_and(|mm| !mm.is_finite() || mm <= 0.)
-        {
-            return Err("corner blending must be a positive tolerance in mm".into());
-        }
+        self.validate_corner_blend()?;
         if !p.spindle_power_kw.is_finite()
             || p.spindle_power_kw <= 0.
             || !p.min_rpm.is_finite()
