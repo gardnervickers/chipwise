@@ -550,7 +550,7 @@ impl OperationCache {
                     let held = valid(result)
                         .then(|| stock.query_view())
                         .flatten()
-                        .and_then(|view| log.held_by(view.as_ref()));
+                        .and_then(|view| log.held_by(view.as_ref(), keyed(key, shape)));
                     costly |= log.costs_more_than_its_plan(start.elapsed().as_secs_f64() * 1000.0);
                     if timing.is_some() {
                         drop(timing);
@@ -558,6 +558,8 @@ impl OperationCache {
                             "chipwise-cam timing: {} reuse check {} ({} tile footprint)",
                             operation.id,
                             match held {
+                                Some(HeldBy::Material) =>
+                                    "held by the stock key and history answers",
                                 Some(HeldBy::Tiles) => "held by the material of the tiles read",
                                 Some(HeldBy::Answers) => "held by the recorded answers",
                                 None => "failed",
@@ -760,7 +762,7 @@ impl OperationCache {
                     self.paths.insert(key, beyond, result.clone(), bytes);
                 }
                 if let (Some(local), Some(log)) = (keyed(local, &shape), reads.finish()) {
-                    let log = log.planned_in(activity.time_ms);
+                    let log = log.planned_in(activity.time_ms, key);
                     let charge = bytes.saturating_add(log.retained_bytes());
                     self.reads
                         .insert(local, (log, observed), result.clone(), charge);

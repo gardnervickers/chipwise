@@ -21,10 +21,11 @@ use crate::traces::input_key;
 use chipwise_contact::ContactBackend;
 use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point2, Point3, TriMesh, Unit3};
 use chipwise_stockview::{
-    Bitmap, CommitOptions, CommitRecord, CutterColumnAudit, Engagement, EngagementBand,
-    EngagementDensity, FlatCutterSweep, Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection,
-    Pose, Presence, Profile, Region, RestRegion, SourceLog, StockDistance, StockError,
-    StockReadTiles, StockScenes, StockSnapshot, StockView, ToolTable, Toolpath,
+    Bitmap, CommitOptions, CommitRecord, ContactHeights, CutterColumnAudit, Engagement,
+    EngagementBand, EngagementDensity, FlatCutterSweep, Grid2, HeightField, Occupancy, PlaneFrame,
+    PlaneSection, Pose, Presence, Profile, Region, RestRegion, RoundFootprint, SourceLog,
+    StockDistance, StockError, StockReadTiles, StockScenes, StockSnapshot, StockView, ToolTable,
+    Toolpath,
 };
 
 mod inputs;
@@ -45,15 +46,43 @@ const MAX_EVIDENCE_BYTES: usize = 16 * 1024 * 1024;
 // Replaying so long a chain would cost about as much as planning again.
 const MAX_TRIAL_DEPTH: usize = 64;
 
+// A matching operation key certifies material queries, even if a different
+// sequence of cuts produced it. Trial commits, cutting history and the last
+// commit record still require the candidate's answers.
+enum Evidence {
+    Material(Check),
+    Replay(Check),
+}
+
+impl Evidence {
+    fn holds(&self, stock: &dyn StockView, same_material: bool) -> bool {
+        match self {
+            Self::Material(check) => same_material || check(stock),
+            Self::Replay(check) => check(stock),
+        }
+    }
+}
+
 struct SizedCheck {
-    verify: Check,
+    verify: Evidence,
     bytes: usize,
 }
 
 impl SizedCheck {
     fn new(verify: Check, heap_bytes: usize) -> Self {
         let bytes = size_of_val(&*verify).saturating_add(heap_bytes);
-        Self { verify, bytes }
+        Self {
+            verify: Evidence::Material(verify),
+            bytes,
+        }
+    }
+
+    fn replay(verify: Check, heap_bytes: usize) -> Self {
+        let bytes = size_of_val(&*verify).saturating_add(heap_bytes);
+        Self {
+            verify: Evidence::Replay(verify),
+            bytes,
+        }
     }
 }
 
@@ -143,8 +172,10 @@ impl Reads {
         self.recording.lock().expect("stock read log").is_some()
     }
 
-    fn push(&self, check: Check) {
-        self.push_local(check, 0, |_| false);
+    fn push_replay(&self, check: Check) {
+        let check = SizedCheck::replay(check, 0);
+        let bytes = check.bytes;
+        self.enqueue(PendingCheck::Ready(check), bytes, |_| false);
     }
 
     fn push_local(
@@ -204,7 +235,7 @@ impl Reads {
         let recording = self.recording.lock().expect("stock read log").take()?;
         let mut bytes = size_of::<ReadLog>()
             + 2 * size_of::<usize>()
-            + recording.checks.len() * size_of::<Check>();
+            + recording.checks.len() * size_of::<Evidence>();
         if let Some(tiles) = &recording.tiles {
             bytes = bytes.saturating_add(2 * size_of::<usize>() + tiles.retained_bytes());
         }
@@ -227,6 +258,7 @@ impl Reads {
             checks: checks.into(),
             tiles: recording.tiles.map(Arc::new),
             bytes,
+            material_key: None,
             plan_ms: None,
         })
     }
@@ -235,7 +267,8 @@ impl Reads {
 /// Every stock question an operation's planner asked, with its answer.
 #[derive(Clone)]
 pub(crate) struct ReadLog {
-    checks: Arc<[Check]>,
+    checks: Arc<[Evidence]>,
+    material_key: Option<[u8; 32]>,
     tiles: Option<Arc<StockReadTiles>>,
     bytes: usize,
     /// How long the plan took that this log records, when it was planned.
@@ -244,8 +277,9 @@ pub(crate) struct ReadLog {
 
 impl ReadLog {
     /// This log, recording that its plan took `plan_ms`.
-    pub(crate) fn planned_in(self, plan_ms: f64) -> Self {
+    pub(crate) fn planned_in(self, plan_ms: f64, material_key: [u8; 32]) -> Self {
         Self {
+            material_key: Some(material_key),
             plan_ms: Some(plan_ms),
             ..self
         }
@@ -263,7 +297,7 @@ impl ReadLog {
 
     /// Whether this stock answers every recorded question as before.
     pub(crate) fn holds(&self, stock: &dyn StockView) -> bool {
-        self.checks.iter().all(|check| check(stock))
+        self.checks.iter().all(|check| check.holds(stock, false))
     }
 
     /// Every read must have a complete footprint before the material of the
@@ -271,11 +305,22 @@ impl ReadLog {
     /// the original log.
     #[cfg(test)]
     pub(crate) fn holds_snapshot(&self, stock: &dyn StockSnapshot) -> bool {
-        self.held_by(stock).is_some()
+        self.held_by(stock, None).is_some()
     }
 
     /// Which check certified the stock, for the timing log.
-    pub(crate) fn held_by(&self, stock: &dyn StockSnapshot) -> Option<HeldBy> {
+    pub(crate) fn held_by(
+        &self,
+        stock: &dyn StockSnapshot,
+        material_key: Option<[u8; 32]>,
+    ) -> Option<HeldBy> {
+        if material_key.is_some() && material_key == self.material_key {
+            return self
+                .checks
+                .iter()
+                .all(|check| check.holds(stock, true))
+                .then_some(HeldBy::Material);
+        }
         if self.tiles.as_ref().is_some_and(|tiles| tiles.holds(stock)) {
             Some(HeldBy::Tiles)
         } else if self.holds(stock) {
@@ -294,6 +339,8 @@ impl ReadLog {
 /// The level of [ReadLog::held_by].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HeldBy {
+    /// Same material, with any history-dependent questions replayed.
+    Material,
     /// Every tile read holds the same material.
     Tiles,
     /// Every recorded question has the same answer.
@@ -415,7 +462,7 @@ impl Recorder<'_> {
         self.reads().defer(heap, move || {
             let successor = child.seal()?;
             let bytes = heap.saturating_add(successor.retained_bytes());
-            Some(SizedCheck::new(
+            Some(SizedCheck::replay(
                 Box::new(move |stock| {
                     match (expected_error, inputs.commit(stock, options, prepared)) {
                         (None, Ok(next)) => successor.holds(next.as_ref()),
@@ -559,6 +606,19 @@ impl StockView for Recorder<'_> {
         )
     }
 
+    fn contact_heights(
+        &self,
+        frame: &PlaneFrame,
+        grid: Grid2,
+        footprint: RoundFootprint,
+    ) -> Answer<ContactHeights> {
+        let frame = *frame;
+        self.ask_local(
+            move |stock| stock.contact_heights(&frame, grid, footprint),
+            |tiles| tiles.heightfield(&frame, grid),
+        )
+    }
+
     fn top_height(&self, frame: &PlaneFrame, grid: Grid2) -> Answer<Option<f64>> {
         let frame = *frame;
         self.ask_local(
@@ -577,6 +637,38 @@ impl StockView for Recorder<'_> {
         let frame = *frame;
         self.ask_local(
             move |stock| stock.top_within(&frame, grid, center, reach),
+            |tiles| tiles.heightfield(&frame, grid),
+        )
+    }
+
+    fn top_below(
+        &self,
+        frame: &PlaneFrame,
+        grid: Grid2,
+        center: Point2,
+        reach: f64,
+        origin: f64,
+        limit: f64,
+    ) -> Answer<bool> {
+        let frame = *frame;
+        self.ask_local(
+            move |stock| stock.top_below(&frame, grid, center, reach, origin, limit),
+            |tiles| tiles.heightfield(&frame, grid),
+        )
+    }
+
+    fn top_along(
+        &self,
+        frame: &PlaneFrame,
+        grid: Grid2,
+        from: Point2,
+        to: Point2,
+        steps: usize,
+        reach: f64,
+    ) -> Answer<Option<f64>> {
+        let frame = *frame;
+        self.ask_local(
+            move |stock| stock.top_along(&frame, grid, from, to, steps, reach),
             |tiles| tiles.heightfield(&frame, grid),
         )
     }
@@ -782,7 +874,11 @@ impl StockView for Recorder<'_> {
 
     fn cutting_history_covers_box(&self, bounds: Aabb3) -> bool {
         self.reads().seen.cutting.store(true, Ordering::Relaxed);
-        self.ask(move |stock| stock.cutting_history_covers_box(bounds))
+        let expected = self.inner().cutting_history_covers_box(bounds);
+        self.reads().push_replay(Box::new(move |stock| {
+            stock.cutting_history_covers_box(bounds) == expected
+        }));
+        expected
     }
 
     fn commit(
@@ -811,7 +907,7 @@ impl StockView for Recorder<'_> {
         let record = self.inner().last_commit();
         let full = self.reads().full_record;
         let expected = record.map(|value| commit_answer(value, full));
-        self.reads().push(Box::new(move |stock| {
+        self.reads().push_replay(Box::new(move |stock| {
             expected != Some(None)
                 && stock.last_commit().map(|value| commit_answer(value, full)) == expected
         }));
@@ -821,7 +917,7 @@ impl StockView for Recorder<'_> {
     fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
         let audit = self.inner().audit_flat_cutter(motion);
         let expected = input_key(&audit);
-        self.reads().push(Box::new(move |stock| {
+        self.reads().push_replay(Box::new(move |stock| {
             expected.is_some() && input_key(&stock.audit_flat_cutter(motion)) == expected
         }));
         audit

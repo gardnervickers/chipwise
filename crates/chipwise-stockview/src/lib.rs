@@ -113,6 +113,23 @@ pub use chipwise_dexel::stock::planning::{
     CutTileStats, CutTiles, CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep,
 };
 
+/// A round footprint on a height field. The tip rises by `slope` per mm
+/// from its centre (zero for a flat end). Exclude the uncertain edge band
+/// from the tip contact only, never from the surface used for retraction.
+#[derive(Clone, Copy, Debug)]
+pub struct RoundFootprint {
+    pub center: Point2,
+    pub radius: f64,
+    pub edge_tolerance: f64,
+    pub slope: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct ContactHeights {
+    pub surface: Option<f64>,
+    pub tip_at_contact: Option<f64>,
+}
+
 /// Part-frame planning queries. Returned views share immutable cached data.
 pub trait StockView: Send + Sync {
     fn occupied(&self, point: Point3) -> Result<Occupancy>;
@@ -123,6 +140,45 @@ pub trait StockView: Send + Sync {
     }
 
     fn heightfield(&self, frame: &PlaneFrame, grid: Grid2) -> Result<Arc<HeightField>>;
+
+    /// Highest sampled surface and first tip contact. A planner using only
+    /// these two extrema need not depend on every height in the square grid.
+    fn contact_heights(
+        &self,
+        frame: &PlaneFrame,
+        grid: Grid2,
+        footprint: RoundFootprint,
+    ) -> Result<ContactHeights> {
+        let heights = self.heightfield(frame, grid)?;
+        let RoundFootprint {
+            center,
+            radius,
+            edge_tolerance,
+            slope,
+        } = footprint;
+        let side = grid.dimensions()[0];
+        let mut surface = None;
+        let mut tip_at_contact = None;
+        for (index, height) in heights.heights_mm.iter().copied().enumerate() {
+            let Some(height) = height else { continue };
+            let Some(at) = grid.center(index % side, index / side) else {
+                continue;
+            };
+            let distance = at.distance(center);
+            if distance <= radius {
+                surface = Some(surface.map_or(height, |top: f64| top.max(height)));
+                if distance <= (radius - edge_tolerance).max(0.0) {
+                    let contact = height - distance * slope;
+                    tip_at_contact =
+                        Some(tip_at_contact.map_or(contact, |top: f64| top.max(contact)));
+                }
+            }
+        }
+        Ok(ContactHeights {
+            surface,
+            tip_at_contact,
+        })
+    }
 
     /// The greatest height in [Self::heightfield] over this grid, or `None`
     /// when no sample holds material. Ask this when only the top matters:
@@ -147,6 +203,44 @@ pub trait StockView: Send + Sync {
         views::top_within(grid, center, reach, false, |window| {
             self.heightfield(frame, window)
         })
+    }
+
+    /// Is the highest sample under the disc strictly below `limit` relative
+    /// to `origin`? Subtract the origin before comparing, as rounding at
+    /// the limit matters. Empty discs have height negative infinity.
+    fn top_below(
+        &self,
+        frame: &PlaneFrame,
+        grid: Grid2,
+        center: Point2,
+        reach: f64,
+        origin: f64,
+        limit: f64,
+    ) -> Result<bool> {
+        let height = self.top_within(frame, grid, center, reach)?;
+        Ok(height.unwrap_or(f64::NEG_INFINITY) - origin < limit)
+    }
+
+    /// The peak across equally spaced disc queries including both ends
+    /// of the run. A lower disc changing height cannot change this answer.
+    fn top_along(
+        &self,
+        frame: &PlaneFrame,
+        grid: Grid2,
+        from: Point2,
+        to: Point2,
+        steps: usize,
+        reach: f64,
+    ) -> Result<Option<f64>> {
+        let steps = steps.max(1);
+        let mut top = None;
+        for i in 0..=steps {
+            let center = from.lerp(to, i as f64 / steps as f64);
+            if let Some(z) = self.top_within(frame, grid, center, reach)? {
+                top = Some(top.map_or(z, |prior: f64| prior.max(z)));
+            }
+        }
+        Ok(top)
     }
 
     fn section(

@@ -294,7 +294,7 @@ fn local_pages_verify_a_trace_across_branches_without_replaying() {
     // by their content, without asking the questions again.
     let rebuilt = local_cut(&local_cut(&wide_block(), 30.0, 70.0), 22.0, 50.0);
     assert!(pages.holds(&rebuilt), "independently allocated pages");
-    assert_eq!(recorded_log.held_by(&rebuilt), Some(HeldBy::Tiles));
+    assert_eq!(recorded_log.held_by(&rebuilt, None), Some(HeldBy::Tiles));
     assert!(!pages.holds(&local_cut(&rebuilt, 5.5, 5.0)));
     assert!(!pages.holds(&block()), "different grids");
 
@@ -374,7 +374,7 @@ fn a_check_slower_than_its_plan_is_reported() {
     Recorder::new(&block(), &reads).sampling_pitch();
     let log = reads.finish().unwrap();
     assert!(!log.costs_more_than_its_plan(1e9), "an unplanned log");
-    let log = log.planned_in(5.0);
+    let log = log.planned_in(5.0, [0; 32]);
     assert!(!log.costs_more_than_its_plan(4.0));
     assert!(log.costs_more_than_its_plan(6.0));
 }
@@ -465,4 +465,144 @@ fn a_chain_of_trial_commits_past_the_depth_limit_keeps_no_log() {
     assert!(chain(MAX_TRIAL_DEPTH).is_some());
     assert!(chain(MAX_TRIAL_DEPTH + 1).is_none());
     assert!(chain(4 * MAX_TRIAL_DEPTH).is_none());
+}
+
+#[test]
+fn a_material_match_still_rechecks_commit_records_and_trials() {
+    let once = cut(&block(), 7.);
+    let twice = cut(&once, 7.);
+    let key = once.material_fingerprint();
+    assert_eq!(key, twice.material_fingerprint());
+    let history = log(&once, |stock| {
+        stock.distance_source().unwrap().contains(Point3::ZERO);
+        assert!(stock.last_commit().unwrap().removed_mm3 > 0.);
+    })
+    .unwrap()
+    .planned_in(1., key);
+    assert_eq!(history.held_by(&once, Some(key)), Some(HeldBy::Material));
+    assert_eq!(history.held_by(&twice, Some(key)), None);
+    // An external planner can read a trial's absolute clock. The two
+    // predecessor histories put the trial at different times.
+    let reads = Reads::exact();
+    {
+        let view = Recorder::new(&once, &reads);
+        let next = view
+            .commit(&slot(17.), &tools(), CommitOptions::default())
+            .unwrap();
+        assert!(next.last_commit().is_some());
+    }
+    let trial = reads.finish().unwrap().planned_in(1., key);
+    assert_eq!(trial.held_by(&once, Some(key)), Some(HeldBy::Material));
+    assert_eq!(trial.held_by(&twice, Some(key)), None);
+}
+
+#[test]
+fn only_a_matching_key_skips_material_questions() {
+    let stock = block();
+    let reads = Reads::new();
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = count.clone();
+    let recorder = Recorder::new(&stock, &reads);
+    recorder.ask(move |_| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        true
+    });
+    recorder.cutting_history_covers_box(Aabb3 {
+        min: Point3::ZERO,
+        max: Point3::ONE,
+    });
+    let key = stock.material_fingerprint();
+    let log = reads.finish().unwrap().planned_in(1., key);
+    assert_eq!(log.held_by(&stock, Some(key)), Some(HeldBy::Material));
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    for other in [None, Some(cut(&stock, 7.).material_fingerprint())] {
+        assert_eq!(log.held_by(&stock, other), Some(HeldBy::Answers));
+    }
+    assert_eq!(count.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn a_hole_depends_on_the_surface_and_tip_contact_not_every_sample() {
+    let blank = block();
+    let footprint = RoundFootprint {
+        center: Point2::new(7., 10.),
+        radius: 4.5,
+        edge_tolerance: 0.25,
+        slope: 1.,
+    };
+    let frame = level(0.);
+    let grid = Grid2::new(
+        Aabb2 {
+            min: Point2::new(2.5, 5.5),
+            max: Point2::new(11.5, 14.5),
+        },
+        [9, 9],
+    )
+    .unwrap();
+    let field = log(&blank, |stock| {
+        stock.heightfield(&frame, grid).unwrap();
+    })
+    .unwrap();
+    let contact = log(&blank, |stock| {
+        let heights = stock.contact_heights(&frame, grid, footprint).unwrap();
+        assert_eq!(
+            (heights.surface, heights.tip_at_contact),
+            (Some(10.), Some(10.))
+        );
+    })
+    .unwrap();
+    // The side cut changes the field, but leaves the centre high. A
+    // centre cut lowers first contact even with the same outside rim.
+    let side = cut(&blank, 11.);
+    assert!(!field.holds(&side));
+    assert!(contact.holds_snapshot(&side));
+    let center = cut(&blank, 7.);
+    assert!(!contact.holds_snapshot(&center));
+    let levels = center.contact_heights(&frame, grid, footprint).unwrap();
+    assert_eq!(levels.surface, Some(10.));
+    assert!(levels.tip_at_contact.unwrap() < 10.);
+}
+
+#[test]
+fn a_run_depends_only_on_the_highest_disc_including_its_endpoints() {
+    let blank = block();
+    let frame = level(0.);
+    let grid = Grid2::new(near(), [16, 32]).unwrap();
+    let start = Point2::new(4., 10.);
+    let end = Point2::new(7., 10.);
+    let disc = log(&blank, |stock| {
+        stock.top_within(&frame, grid, end, 0.5).unwrap();
+    })
+    .unwrap();
+    let run = log(&blank, |stock| {
+        assert_eq!(
+            stock.top_along(&frame, grid, start, end, 6, 0.5).unwrap(),
+            Some(10.)
+        );
+    })
+    .unwrap();
+    let slot = cut(&blank, 7.);
+    assert!(!disc.holds(&slot));
+    assert!(run.holds_snapshot(&slot), "the start is still high");
+    let both = cut(&slot, 4.);
+    assert!(!run.holds_snapshot(&both));
+}
+
+#[test]
+fn a_height_test_changes_only_when_the_disc_crosses_the_limit() {
+    let blank = block();
+    let slot = cut(&blank, 7.);
+    let frame = level(0.);
+    let grid = Grid2::new(near(), [16, 32]).unwrap();
+    let point = Point2::new(7., 10.);
+    let above = log(&blank, |stock| {
+        assert!(stock.top_below(&frame, grid, point, 0.5, 9., 1.1).unwrap());
+    })
+    .unwrap();
+    assert!(above.holds_snapshot(&slot));
+    let touching = log(&blank, |stock| {
+        assert!(!stock.top_below(&frame, grid, point, 0.5, 9., 1.).unwrap());
+    })
+    .unwrap();
+    assert!(!touching.holds_snapshot(&slot));
 }
