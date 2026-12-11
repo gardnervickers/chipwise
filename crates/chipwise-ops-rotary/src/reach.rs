@@ -144,11 +144,16 @@ impl ReachMap {
                         .map(|face| face.0),
                     inside: contact.feature == ContactFeature::Facet || facing,
                     cutting: contact.role == SegmentRole::Cutting,
-                    tilt: contact.cc_normal.filter(|_| contact.touched).map_or(0.0, |normal| {
+                    // Only a touch inside a facet says how the surface leans;
+                    // an edge's normal is an average across a corner.
+                    tilt: contact
+                        .cc_normal
+                        .filter(|_| contact.touched && contact.feature == ContactFeature::Facet)
+                        .map_or(0.0, |normal| {
                         let around = axis.direction.get().cross(query.axis.get());
                         chipwise_trig::atan2(
                             normal.get().dot(around).abs(),
-                            normal.get().dot(query.axis.get()).max(0.0),
+                            normal.get().dot(query.axis.get()).abs(),
                         )
                     }),
                 })

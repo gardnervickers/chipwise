@@ -383,6 +383,9 @@ fn open_edges(
     Ok((open, faces))
 }
 
+/// Readout key for the finish's rows and time estimated from the reach map.
+pub(super) const ROTARY_ESTIMATE: &str = "rotaryEstimate";
+
 /// Ridge left between rows when the operation gives none and the stepover
 /// leaves a lower one on a plane, in millimetres.
 const DEFAULT_RIDGE_MM: f64 = 0.01;
@@ -662,6 +665,23 @@ impl NextPlanner for Planner {
             [LEAST_STEP_SHARE * most, most],
         )
         .map_err(invalid)?;
+        // The cost of these rows, from the map alone: shown on the
+        // toolpath so a poor tool for the surface is visible as such.
+        let estimate = rows::estimate(&map, &placed, sector.map(|_| sweep / envelope));
+        // A full turn adds a ring at the far end at the cutting feed and a
+        // turn of ramp in at the plunge feed.
+        let turn_mm = std::f64::consts::TAU * envelope;
+        let minutes = match sector {
+            Some(_) => estimate.cut_mm / feed,
+            None => (estimate.cut_mm + turn_mm) / feed + turn_mm / plunge,
+        };
+        let estimate_readout = serde_json::json!({
+            "rows": estimate.rows,
+            "minutes": crate::plan::r(minutes),
+            "smallestStepMm": crate::plan::r(estimate.steps[0].min(most)),
+            "largestStepMm": crate::plan::r(estimate.steps[1]),
+            "ridgeMm": crate::plan::r(ridge),
+        });
         let placed_rows;
         let turning;
         let pattern: &dyn Pattern = match sector {
@@ -716,6 +736,13 @@ impl NextPlanner for Planner {
             },
         )?;
         planned.spindle_rpm = Some(rpm);
+        let execution = planned
+            .execution
+            .get_or_insert_with(|| super::OperationExecution {
+                readouts: serde_json::json!({}),
+                notes: Vec::new(),
+            });
+        execution.readouts[ROTARY_ESTIMATE] = estimate_readout;
         Ok(picked.annotate(planned))
     }
 }
