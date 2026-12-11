@@ -386,7 +386,7 @@ impl LivePattern<'_> {
                     rapid_floor,
                     retract: self.heights.retract,
                     feed: self.heights.feed,
-                    full_retraction: self.heights.full_retraction,
+                    retraction: self.heights.retraction,
                     rates: self.rates(),
                     choices: Some(&self.choices),
                 };
@@ -482,7 +482,7 @@ impl LivePattern<'_> {
                 rapid_floor,
                 retract: self.heights.retract,
                 feed: self.heights.feed,
-                full_retraction: self.heights.full_retraction,
+                retraction: self.heights.retraction,
                 rates: self.rates(),
                 choices: Some(&self.choices),
             };
