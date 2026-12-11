@@ -119,10 +119,11 @@ const JOURNAL_STEP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-jo
 const GROOVE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-groove.step");
 const SLOT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-slot.step");
 
-/// Every coupon plans with a ball mill. Faces across the axis are left
-/// out, and so are faces the tool cannot reach held radial to the axis,
-/// such as the slot's walls along it (A1, #319).
-fn ball_mill(name: &str, step: &[u8], across: &str, unreached: Option<&str>) {
+/// Every coupon plans with a ball mill and with a flat end mill, whatever
+/// the tool's kind. Faces across the axis are left out, and so are faces
+/// the tool cannot reach held radial to the axis, such as the slot's walls
+/// along it (A1, #319).
+fn finishes(name: &str, step: &[u8], tool: &str, across: &str, unreached: Option<&str>) {
     let mut notes = vec![format!("Left out {across}: not around the rotary axis")];
     notes.extend(unreached.map(|faces| {
         format!(
@@ -130,9 +131,10 @@ fn ball_mill(name: &str, step: &[u8], across: &str, unreached: Option<&str>) {
         )
     }));
     let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
+    let stepover = if tool == "bm3" { 0.5 } else { 2.0 };
     check(
         name,
-        &finish(&coupon(step), "bm3", 0.5),
+        &finish(&coupon(step), tool, stepover),
         "planned",
         "",
         &notes,
@@ -140,45 +142,43 @@ fn ball_mill(name: &str, step: &[u8], across: &str, unreached: Option<&str>) {
 }
 
 #[test]
-fn coupon_rotary_finish_ball_mill_eccentric() {
-    ball_mill("eccentric", ECCENTRIC, "face 1, face 2 and face 4", None);
+fn coupon_rotary_finish_eccentric_ball_mill() {
+    finishes("eccentric", ECCENTRIC, "bm3", "face 1, face 2 and face 4", None);
 }
 
 #[test]
-fn coupon_rotary_finish_ball_mill_journal_step() {
-    ball_mill(
-        "journal step",
-        JOURNAL_STEP,
-        "face 1, face 2 and face 4",
-        None,
-    );
+fn coupon_rotary_finish_eccentric_flat_end_mill() {
+    finishes("eccentric", ECCENTRIC, "em6", "face 1, face 2 and face 4", None);
 }
 
 #[test]
-fn coupon_rotary_finish_ball_mill_groove() {
-    ball_mill("groove", GROOVE, "face 1, face 2, face 4 and face 6", None);
+fn coupon_rotary_finish_journal_step_ball_mill() {
+    finishes("journal step", JOURNAL_STEP, "bm3", "face 1, face 2 and face 4", None);
 }
 
 #[test]
-fn coupon_rotary_finish_ball_mill_slot() {
-    ball_mill("slot", SLOT, "face 1 and face 3", Some("face 2 and face 4"));
+fn coupon_rotary_finish_journal_step_flat_end_mill() {
+    finishes("journal step", JOURNAL_STEP, "em6", "face 1, face 2 and face 4", None);
 }
 
-/// Today a flat end mill is refused by its kind (A2, #320).
 #[test]
-fn coupon_rotary_finish_flat_end_mill() {
-    for (name, step) in [
-        ("eccentric", ECCENTRIC),
-        ("journal step", JOURNAL_STEP),
-        ("groove", GROOVE),
-        ("slot", SLOT),
-    ] {
-        check(
-            name,
-            &finish(&coupon(step), "em6", 2.0),
-            "refused",
-            "Tool em6 is unsuitable for rotary_finish",
-            &[],
-        );
-    }
+fn coupon_rotary_finish_groove_ball_mill() {
+    finishes("groove", GROOVE, "bm3", "face 1, face 2, face 4 and face 6", None);
+}
+
+/// The 6 mm flat is wider than the 5 mm groove: its floor is named.
+#[test]
+fn coupon_rotary_finish_groove_flat_end_mill() {
+    finishes("groove", GROOVE, "em6", "face 1, face 2, face 4 and face 6", Some("face 3"));
+}
+
+#[test]
+fn coupon_rotary_finish_slot_ball_mill() {
+    finishes("slot", SLOT, "bm3", "face 1 and face 3", Some("face 2 and face 4"));
+}
+
+/// The 6 mm flat is wider than the 4 mm slot: its floor is named too.
+#[test]
+fn coupon_rotary_finish_slot_flat_end_mill() {
+    finishes("slot", SLOT, "em6", "face 1 and face 3", Some("face 2, face 4 and face 5"));
 }
