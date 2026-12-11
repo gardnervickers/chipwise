@@ -447,9 +447,11 @@ A posted LinuxCNC wear contour stops before compensation if the tool-table diame
 
 LinuxCNC export accepts `options.path_mode` with `off`, `blend` and
 `exact`. The default `off`, like Fusion's LinuxCNC post, writes no G64 or
-G61: the controller's startup mode applies, given by the machine
-profile's `controller_blend` (mm, or `unbounded` for a bare G64, which is
-also what an absent value means). Each corner's rounding, at most that
+G61: the controller's startup mode applies, given by the job's
+`settings.machine.cornerBlendMm` (the Shop's Corner blending), else the
+machine profile's `controller_blend` (mm, or `unbounded` for a bare G64,
+which is also what an absent value means and what every built-in profile
+uses). Each corner's rounding, at most that
 far and never past half of either block, is swept against the part and
 stock as the chord across the corner; an operation with a corner that
 cannot be shown clear gets a located `post.blend_unchecked` warning in

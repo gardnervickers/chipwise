@@ -135,7 +135,8 @@ function Form({sec, record, inJob}: {sec: any, record: any, inJob: boolean}) {
     {sec.groups.map((group: any) => {
       // A group for some record types only, such as a tap's thread.
       if (group.types && !group.types.includes(record.type)) return null;
-      const fields = group.fields.filter((f: any) => canEdit(f) || (record[f.key] != null && record[f.key] !== ''));
+      // A field with a name for no value shows it rather than hiding.
+      const fields = group.fields.filter((f: any) => canEdit(f) || f.empty || (record[f.key] != null && record[f.key] !== ''));
       if (!fields.length) return null;
       return <div class="sec" key={group.label}>
         <span class="label">{group.label}</span>
@@ -171,10 +172,11 @@ function ShopField({sec, f, record, editable, all}: {sec: any, f: any, record: a
   } else if (f.type === 'bool' && editable) {
     return <div class="fld wide"><Check checked={Boolean(value)} onChange={commit}>{f.label}</Check></div>;
   } else if (!editable) {
-    const shown = f.type === 'bool' ? (value ? 'Yes' : 'No') : f.type === 'number' ? `${num(value, 2)}${f.unit ? ` ${f.unit}` : ''}` : value;
+    const shown = value == null && f.empty ? f.empty
+      : f.type === 'bool' ? (value ? 'Yes' : 'No') : f.type === 'number' ? `${num(value, 2)}${f.unit ? ` ${f.unit}` : ''}` : value;
     control = <div class={cx('ro', f.type === 'number' && 'num')}>{shown}</div>;
   } else if (f.type === 'number') {
-    control = <NumberBox id={id} value={num(value, 3)} unit={f.unit} onCommit={commitText} />;
+    control = <NumberBox id={id} value={num(value, 3)} unit={f.unit} placeholder={f.empty} onCommit={commitText} />;
   } else {
     control = <Input id={id} value={value ?? ''} onCommit={commitText} />;
   }

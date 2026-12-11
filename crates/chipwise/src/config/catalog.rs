@@ -69,7 +69,8 @@ pub fn libraries() -> &'static Value {
                 "travelZ":motion["travel_mm"][2],
                 "toolSlots":machine["tool_changer"]["capacity"],
                 "toolChangeSeconds":machine["tool_changer"]["tool_change_time_s"],
-                "coolant":machine["coolant"], "rigidTap":machine["rigid_tapping"]});
+                "coolant":machine["coolant"], "rigidTap":machine["rigid_tapping"],
+                "cornerBlendMm":machine["controller_blend"].as_f64()});
                 let rotaries: BTreeSet<_> = rows(&machine["rotaries"])
                     .chain(machine.get("rotary"))
                     .filter_map(|axis| axis["name"].as_str())

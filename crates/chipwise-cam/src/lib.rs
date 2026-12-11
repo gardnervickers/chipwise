@@ -1144,6 +1144,7 @@ fn plan_job(
             "rpmMax":machine_profile.max_rpm,
             "maxFeed":machine_profile.max_feed_mm_min,
             "rigidTap":rigid_tap,
+            "cornerBlendMm":job.machine_overrides.corner_blend_mm,
         },"source":"job"},
         "shortestStickout":{"value":shortest_stickout,"source":if job.tools.shortest_stickout.is_some() {"job"} else {"auto"}},
         "maxStickout":{"value":job.tools.max_stickout,"source":if job.tools.max_stickout.is_some() {"job"} else {"auto"}},
@@ -1241,8 +1242,7 @@ fn plan_job(
         if plans_paths && let Err(error) = job_stock.settle(&mut cache.operations.commits) {
             failed_sweeps.push(error);
         }
-        if plans_paths {
-        }
+        if plans_paths {}
         if plans_paths
             && cache
                 .setups
@@ -1432,9 +1432,10 @@ fn plan_job(
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
             let suggested = production_registry && suggestions.contains(&id);
             let operation = &job.operations[operation_index];
-            let selection_issues = finish_selection::issues(operation.kind.as_str(), Some(part), |key| {
-                operation.overrides.get(key)
-            });
+            let selection_issues =
+                finish_selection::issues(operation.kind.as_str(), Some(part), |key| {
+                    operation.overrides.get(key)
+                });
             if let Some((_, reason)) = selection_issues.first() {
                 target["refusal"] = json!(reason);
                 outcome["diagnostic"] = json!({
@@ -1454,23 +1455,25 @@ fn plan_job(
                 });
             }
             let refused_inputs = !selection_issues.is_empty() || option_problem.is_some();
-            let operation_index_result =
-                if !operation.enabled || !registry.supports(operation.kind.as_str()) || refused_inputs {
-                    Ok(None)
-                } else if engine::spec::turns_during_cut(operation.kind) {
-                    // The rotary turns while it cuts, so lowering chooses its
-                    // angles along the path instead of holding one index.
-                    Ok(None)
-                } else if let Some(mount) = &mount {
-                    engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
-                } else if operation.orientation.is_some() {
-                    Err(engine::NextPlanError::Input {
-                        operation: id.clone(),
-                        message: "Indexed operations require a rotary profile with TCP".into(),
-                    })
-                } else {
-                    Ok(None)
-                };
+            let operation_index_result = if !operation.enabled
+                || !registry.supports(operation.kind.as_str())
+                || refused_inputs
+            {
+                Ok(None)
+            } else if engine::spec::turns_during_cut(operation.kind) {
+                // The rotary turns while it cuts, so lowering chooses its
+                // angles along the path instead of holding one index.
+                Ok(None)
+            } else if let Some(mount) = &mount {
+                engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
+            } else if operation.orientation.is_some() {
+                Err(engine::NextPlanError::Input {
+                    operation: id.clone(),
+                    message: "Indexed operations require a rotary profile with TCP".into(),
+                })
+            } else {
+                Ok(None)
+            };
             let (index, operation_setup) = match operation_index_result {
                 Ok(Some(index)) if !target["refusal"].is_string() => {
                     match engine::indexed::prepare(
@@ -2010,9 +2013,10 @@ fn plan_job(
             // besides the located issues verification reports.
             if let Some(warning) = engine::stock_left_warning(
                 &adaptive_gaps,
-                operation.calculated.as_ref().and_then(|cut| {
-                    cut["readouts"]["cuttingLoad"]["effectiveDiameterMm"].as_f64()
-                }),
+                operation
+                    .calculated
+                    .as_ref()
+                    .and_then(|cut| cut["readouts"]["cuttingLoad"]["effectiveDiameterMm"].as_f64()),
             ) {
                 outcome["stockLeft"] = warning;
             }
@@ -2076,9 +2080,7 @@ fn plan_job(
             ..
         }
     );
-    if final_stock
-        && let Err(error) = job_stock.settle(&mut cache.operations.commits)
-    {
+    if final_stock && let Err(error) = job_stock.settle(&mut cache.operations.commits) {
         failed_sweeps.push(error);
     }
     for (id, failure) in failed_sweeps {
@@ -2509,7 +2511,8 @@ fn publish_operation(operation: &mut Operation, outcome: &Value) {
 /// its regions.
 fn declined_cutting_data(operation: &Operation) -> Option<String> {
     let calculated = operation.calculated.as_ref()?;
-    if calculated["tool"].is_string() || operation.regions.iter().any(|region| region.tool.is_some())
+    if calculated["tool"].is_string()
+        || operation.regions.iter().any(|region| region.tool.is_some())
     {
         return None;
     }
@@ -2776,7 +2779,11 @@ fn normalize_geometry(
             // An existing pocket floor keeps its saved identity and
             // settings. New jobs mill the same geometry as a slot.
             if geometry.get("replaces_slot_floor").is_some_and(|floor| {
-                authored.contains_key(&operation_id(&id, strategy_targets::FLAT_FINISH.as_str(), floor))
+                authored.contains_key(&operation_id(
+                    &id,
+                    strategy_targets::FLAT_FINISH.as_str(),
+                    floor,
+                ))
             }) || geometry["slot_floor_fallback"] == true && !authored.contains_key(&template_id)
             {
                 continue;
@@ -2926,8 +2933,7 @@ fn normalize_geometry(
                 if saved.is_none() {
                     suggestions.insert(target_id.clone());
                 }
-                let mut operation =
-                    saved.unwrap_or_else(|| Operation::new(spec::OpKind::Roughing));
+                let mut operation = saved.unwrap_or_else(|| Operation::new(spec::OpKind::Roughing));
                 operation.id = target_id;
                 operation.setup.clone_from(&id);
                 operation.kind = spec::OpKind::Roughing;
@@ -3757,11 +3763,17 @@ fn skipped_left_out(error: &engine::NextPlanError, setup: &Value) -> Value {
     let identity = |xyz: [f64; 3]| xyz;
     let (pieces, to_setup): (Vec<_>, &dyn Fn([f64; 3]) -> [f64; 3]) = match &to_setup {
         Ok(to_setup) => (
-            pieces.iter().map(|piece| (piece.location, piece.message.as_str())).collect(),
+            pieces
+                .iter()
+                .map(|piece| (piece.location, piece.message.as_str()))
+                .collect(),
             to_setup,
         ),
         Err(_) => (
-            pieces.iter().map(|piece| (None, piece.message.as_str())).collect(),
+            pieces
+                .iter()
+                .map(|piece| (None, piece.message.as_str()))
+                .collect(),
             &identity,
         ),
     };
@@ -3885,9 +3897,7 @@ pub(crate) fn coverage_warning(
                 let [x, y, z] = to_setup(at.to_array()).map(plan::r);
                 format!(" At setup X{x:.3}, Y{y:.3}, Z{z:.3} mm:")
             });
-            format!(
-                "{finished}% of the faces finished; the rest have no clear entry.{place} {why}"
-            )
+            format!("{finished}% of the faces finished; the rest have no clear entry.{place} {why}")
         }
     })
 }

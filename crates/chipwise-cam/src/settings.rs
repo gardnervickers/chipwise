@@ -19,6 +19,10 @@ pub struct MachineOverrides {
     /// right hand about its axis, -1 the other way. Replaces the profile's
     /// sign, which is not measured on the machine.
     pub rotary_sign: Option<f64>,
+    /// How far the controller may round a corner, in mm, where the post
+    /// leaves path control to it. `None` keeps the machine profile's, which
+    /// for every built-in profile is a bare G64 with no limit.
+    pub corner_blend_mm: Option<f64>,
 }
 
 impl MachineOverrides {
@@ -36,6 +40,12 @@ impl MachineOverrides {
         p.min_rpm = self.rpm_min.unwrap_or(p.min_rpm);
         p.max_rpm = self.rpm_max.unwrap_or(p.max_rpm);
         p.max_feed_mm_min = self.max_feed.unwrap_or(p.max_feed_mm_min);
+        if self
+            .corner_blend_mm
+            .is_some_and(|mm| !mm.is_finite() || mm <= 0.)
+        {
+            return Err("corner blending must be a positive tolerance in mm".into());
+        }
         if !p.spindle_power_kw.is_finite()
             || p.spindle_power_kw <= 0.
             || !p.min_rpm.is_finite()
