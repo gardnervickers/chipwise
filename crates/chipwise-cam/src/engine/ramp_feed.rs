@@ -94,6 +94,14 @@ pub(super) fn planar(
             &[Cut, Lead, Link, Retract],
             Arc::new(move |op| Some(resolve(op)?.0.cut)),
         );
+        // The linker raises proved air links to machine feed. A link
+        // that could not be proved keeps the ordinary cutting rate.
+        if feeds.link < machine {
+            op.stamp(
+                &[Link],
+                Arc::new(move |op| Some(machine.max(resolve(op)?.0.link))),
+            );
+        }
         op.stamp(&[Plunge], Arc::new(move |op| Some(resolve(op)?.0.plunge)));
         op.stamp(&[Ramp], Arc::new(move |op| Some(resolve(op)?.0.ramp)));
         op.stamp_spindle_speed(Arc::new(move |op| Some(resolve(op)?.1)));

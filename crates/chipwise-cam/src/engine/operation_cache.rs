@@ -64,9 +64,9 @@ pub(crate) fn scope(
     // invalidate the prefix or an unchanged suffix.
     let mut settings = serde_json::to_value(job).ok()?;
     let settings = settings.as_object_mut()?;
-    // A post writes the planned toolpaths. It reaches the plan only through
-    // the coolant it can command, which is keyed as the coolant the cut
-    // calculations are given. The stock accuracy is the simulation's alone.
+    // The post affects planning through available coolant and whether
+    // transfer corners are exact. Key those two decisions separately.
+    // Stock accuracy is the simulation's alone.
     for field in [
         "operations",
         "setups",
@@ -91,6 +91,7 @@ pub(crate) fn scope(
         super::uses_swarf(job),
         // A plan made on one stock model is never reused on another.
         stock_builder,
+        job.post_options.path_mode != chipwise_post::PathMode::Off,
         coolant,
     ))
 }

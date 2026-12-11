@@ -268,7 +268,37 @@ fn compact_straight_moves(moves: Vec<Move>, aligned: [bool; 3]) -> Vec<Move> {
 
 type Leg = ([f64; 3], [f64; 3], Feed);
 
-fn polyline_seconds(machine: Option<MachineAdmissible<'_>>, legs: &[Leg], rapid: f64) -> f64 {
+/// Time a run from rest to rest in the same controller mode as the
+/// post. Without a jerk profile retain the axis-limited block estimate.
+pub(super) fn polyline_seconds(
+    machine: Option<MachineAdmissible<'_>>,
+    exact: bool,
+    legs: &[Leg],
+    rapid: f64,
+) -> f64 {
+    if let Some(machine) = machine {
+        let deviation = if exact {
+            0.0
+        } else {
+            machine
+                .model
+                .machine()
+                .controller_blend_mm()
+                .unwrap_or(f64::INFINITY)
+        };
+        // Lowering ends the blend run at each feed/rapid transition.
+        let runs = legs.chunk_by(|a, b| (a.2 == Feed::Rapid) == (b.2 == Feed::Rapid));
+        let time = runs
+            .map(|run| {
+                chipwise_kinematics::jerk_time::polyline_seconds(machine.model, run, deviation)
+                    .ok()
+                    .flatten()
+            })
+            .sum::<Option<f64>>();
+        if let Some(time) = time {
+            return time;
+        }
+    }
     legs.iter()
         .map(|&(from, to, feed)| {
             let rate = match feed {
@@ -353,8 +383,9 @@ fn transfer(
             checks.job.feeds.for_kind(motion.kind),
         )
     }));
+    let exact = checks.options.exact_link_corners;
     let quicker = move |machine: Option<MachineAdmissible<'_>>, route: &[Leg], rapid| {
-        let time = |legs: &[Leg]| polyline_seconds(machine, legs, rapid);
+        let time = |legs: &[Leg]| polyline_seconds(machine, exact, legs, rapid);
         time(&route[..split]) > 1.10 * time(&route[split..])
     };
     let lift = quicker(machine, &route, super::timing::rapid_rate(checks));

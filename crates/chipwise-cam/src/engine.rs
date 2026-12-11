@@ -1181,6 +1181,8 @@ impl OperationChain<'_> {
         let fixtures = fixture_meshes(resolved_setup, &[operation.id()]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
         let mut link_options = link_options;
+        link_options.air_feed_mm_min = Some(self.inputs.machine.max_feed_mm_min);
+        link_options.exact_link_corners = job.post_options.path_mode != chipwise_post::PathMode::Off;
         raise_transfers_over_keep_outs(&mut link_options, op, resolved_setup, operation.id())
             .map_err(invalid)?;
         let rolling_blank;

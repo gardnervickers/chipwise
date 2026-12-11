@@ -298,3 +298,22 @@ fn closed_guide_starts_midway_along_its_longest_straight() {
     start_on_a_straight(&mut open);
     assert_eq!(open.points, points);
 }
+
+#[test]
+fn a_collapsed_peak_does_not_send_a_singleton_to_axis_policy() {
+    let ring = |size: f64| {
+        let points = vec![
+            Point3::ZERO,
+            size * Point3::X,
+            size * Point3::Y,
+            Point3::ZERO,
+        ];
+        cutting_pass(PassInfo::cut(0, 0.0), finish_guide(points, 0.001).unwrap())
+    };
+    assert!(ring(0.0005).is_none());
+    let Some(Pass::Guide { path, .. }) = ring(0.1) else {
+        panic!("a neighbouring ring with usable tangents must survive");
+    };
+    assert_eq!(path.points().len(), 4);
+    assert!(path.tangent_at(0.0).is_ok());
+}
