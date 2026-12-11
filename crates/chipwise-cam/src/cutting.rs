@@ -301,6 +301,34 @@ pub fn resolve_tool(
     Ok((family_name, family, tool_profile(tool, family)?))
 }
 
+/// A cut the user sized whose only fault is that the cutter bends more
+/// than its limit is theirs to run (#358): the best one found is taken,
+/// with a warning that says by how much and what keeps within it. Every
+/// other limit (power, torque, breakage, reach) still refuses.
+fn accept_deflection(outcome: &mut CalculationOutcome) {
+    if outcome.result.as_ref().is_some_and(|result| result.valid) {
+        return;
+    }
+    let Some(best) = outcome.best_attempt.as_ref().filter(|best| {
+        !best.violations.is_empty() && best.violations.keys().all(|name| name == "deflection_max")
+    }) else {
+        return;
+    };
+    let tool = &outcome.request.profiles.tool;
+    let limit = best.deflection_mm / (1.0 + best.violations["deflection_max"]);
+    outcome.warnings.push(format!(
+        "The cutter bends {:.3} mm, above its {limit:.3} mm limit at {:.0} mm stickout ({:.1} × its diameter): expect chatter and a poorer wall. A shallower stepdown or a narrower stepover keeps within it.",
+        best.deflection_mm,
+        tool.stickout_mm,
+        tool.stickout_mm / tool.diameter_mm,
+    ));
+    let mut taken = best.clone();
+    taken.valid = true;
+    taken.violations.clear();
+    outcome.result = Some(taken);
+    outcome.error = None;
+}
+
 fn recommendation(outcome: CalculationOutcome) -> Result<(CutResult, Vec<String>), String> {
     let notes = outcome.warnings;
     if let Some(result) = outcome.result.filter(|result| result.valid) {
@@ -1084,7 +1112,32 @@ fn calculate_cut(
             options.fixed_doc_mm = Some(doc);
             options.min_doc_mm = None;
         }
-        calculate_profiled_with_cam_defaults(profiles, options, coolant, adaptive)
+        // The job's own first ask, not the budget's narrower retries, which
+        // need a cut that is valid as it stands.
+        let first = std::ptr::eq(profiles, &snapshot) && preserve_doc.is_none();
+        let shallow =
+            first && long && options.fixed_doc_mm.is_none() && options.min_doc_mm.is_none();
+        let mut outcome =
+            calculate_profiled_with_cam_defaults(profiles, options.clone(), coolant, adaptive);
+        // A slender cutter no cut at an ordinary depth suits, such as a
+        // long-reach 3 mm one into a narrow slot (#358), takes the deepest
+        // pass its deflection limit allows, down to a shallow one, as rest
+        // clearing does.
+        if shallow
+            && !outcome
+                .as_ref()
+                .is_ok_and(|outcome| outcome.outcome.result.as_ref().is_some_and(|cut| cut.valid))
+        {
+            options.min_doc_mm = Some(max_doc.min(diameter * 0.025));
+            outcome = calculate_profiled_with_cam_defaults(profiles, options, coolant, adaptive);
+        }
+        outcome
+            .map(|mut outcome| {
+                if first && (authored_doc.is_some() || authored_width.is_some()) {
+                    accept_deflection(&mut outcome.outcome);
+                }
+                outcome
+            })
             .map_err(|error| error.to_string())
     };
     let can_reduce_width =
@@ -1564,6 +1617,44 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|note| note.as_str().unwrap().contains("above the recommended")),
+            "{values}"
+        );
+    }
+
+    /// Dev's GoPro mount (#358): a 3 mm long-reach cutter (21 mm stickout)
+    /// into 3.3 mm slots. Left to itself it takes a shallow cut within its
+    /// deflection limit; sized by hand past that limit it still cuts, with
+    /// a warning saying by how much.
+    #[test]
+    fn a_long_reach_cutter_cuts_shallow_or_as_sized_with_a_warning() {
+        let job = crate::Job::default();
+        let library = default_library();
+        let mut tool = library["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == "em3")
+            .unwrap()
+            .clone();
+        tool["stickout"] = json!(21.0);
+        tool["flute_length"] = json!(18.0);
+        let slot = json!({"kind": CutKind::Adaptive.as_str(), "top_z_mm": 0.0, "floor_z_mm": -8.5});
+        let auto = calculate(&job.material, &job.machine, &tool, &slot).unwrap();
+        let doc = auto["stepdown_mm"].as_f64().unwrap();
+        assert!(doc > 0.0 && doc < 1.0, "{auto}");
+        assert!(auto["feed_mm_min"].as_f64().is_some_and(|feed| feed > 0.0));
+
+        let mut sized = slot.clone();
+        sized["authored_stepdown_mm"] = json!(1.0);
+        sized["authored_stepover_mm"] = json!(0.45);
+        let values = calculate(&job.material, &job.machine, &tool, &sized).unwrap();
+        assert_eq!(values["stepdown_mm"], json!(1.0), "{values}");
+        assert!(
+            values["notes"].as_array().unwrap().iter().any(|note| {
+                note.as_str().is_some_and(|note| {
+                    note.starts_with("The cutter bends") && note.contains("7.0 × its diameter")
+                })
+            }),
             "{values}"
         );
     }
