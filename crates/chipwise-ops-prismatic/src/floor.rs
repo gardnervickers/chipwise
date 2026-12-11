@@ -20,8 +20,8 @@ use chipwise_camcore::{
 };
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{
-    Point2,
-    plane2d::{BooleanOp, OffsetOptions, Plane2dError, Region2, Seg2},
+    Point2, Vec2,
+    plane2d::{BooleanOp, Containment, OffsetOptions, Plane2dError, Region2, Seg2},
     tolerance::ToleranceStage,
 };
 
@@ -206,6 +206,16 @@ impl FloorFinish {
         let mut passes = Vec::new();
         let mut cleanup = Vec::new();
         let one_way = self.one_way();
+        // One-way rows carry on past open edges until the cutter is clear of
+        // the face and the wall stock beside it, as a face toolpath does, so
+        // the tool comes in from outside the part. Zigzag rows, offset loops
+        // and a boundary cleanup follow the floor's own outline.
+        let run_out = match options.pattern {
+            FloorPattern::Parallel { zigzag: false, .. } if !options.boundary_cleanup => {
+                ctx.cutter.profile().max_radius() + options.wall_allowance_mm
+            }
+            _ => 0.0,
+        };
         for level in levels {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let depth = level.z + options.floor_allowance_mm;
@@ -216,13 +226,14 @@ impl FloorFinish {
             {
                 continue;
             }
-            let mut region = geometry.region(
+            let (mut region, mut run_out) = geometry.region(
                 ctx,
                 level,
                 depth,
                 corner,
                 options.wall_allowance_mm,
                 options.cut_over_holes_mm,
+                run_out,
                 geom_options,
             )?;
             if region.components().is_empty() {
@@ -241,6 +252,9 @@ impl FloorFinish {
                     BooleanOp::Intersection,
                     geom_options,
                 )?;
+                if let Some(grown) = &mut run_out {
+                    *grown = combine(ctx, grown, explicit, BooleanOp::Intersection, geom_options)?;
+                }
             }
             if region.components().is_empty() {
                 continue;
@@ -249,13 +263,25 @@ impl FloorFinish {
                 Err(error) if error.kind == PlanErrorKind::RegionEmpty => continue,
                 result => result?,
             };
+            // The run-out keeps to the same containment as the rows.
+            let run_out = match run_out.map(|grown| clip_pattern_region(job, env, grown, depth)) {
+                Some(Ok((grown, _))) => Some(grown),
+                Some(Err(error)) if error.kind != PlanErrorKind::RegionEmpty => return Err(error),
+                _ => None,
+            };
             let level_ctx = PatternCtx {
                 region: Some(&region),
                 depth,
                 ..*ctx
             };
             if trace.is_empty() {
-                self.fill(&level_ctx, &region, geom_options, &mut passes)?;
+                self.fill(
+                    &level_ctx,
+                    &region,
+                    run_out.as_ref(),
+                    geom_options,
+                    &mut passes,
+                )?;
                 if one_way && options.boundary_cleanup {
                     contours(&level_ctx, &region, !self.climb(), &mut cleanup)?;
                 }
@@ -320,28 +346,38 @@ impl FloorFinish {
         &self,
         ctx: &PatternCtx<'_>,
         region: &Region2,
+        run_out: Option<&Region2>,
         options: OffsetOptions,
         passes: &mut Vec<Pass>,
     ) -> Result<(), PlanError> {
         let first = passes.len();
         let stepover = self.options.stepover_mm;
         match self.options.pattern {
-            FloorPattern::Parallel { angle_rad, zigzag } => {
-                let angle = match angle_rad {
-                    Some(angle) => angle,
-                    None => longest_row_angle(ctx, region, stepover)?,
-                };
-                let rows = ParallelLines {
+            FloorPattern::Parallel {
+                angle_rad,
+                zigzag: true,
+            } => {
+                let rows = |angle| ParallelLines {
                     angle,
                     stepover,
-                    direction: if zigzag {
-                        LineDirection::Zigzag
-                    } else {
-                        LineDirection::OneWay
-                    },
+                    direction: LineDirection::Zigzag,
                     extend: 0.0,
                 };
-                match rows.generate(ctx) {
+                let angle = match angle_rad {
+                    Some(angle) => angle,
+                    None => longest_row_angle(region, |angle| {
+                        let rows = ParallelLines {
+                            direction: LineDirection::OneWay,
+                            ..rows(angle)
+                        };
+                        match rows.generate(ctx) {
+                            Ok(rows) => Ok(rows.len()),
+                            Err(error) if error.kind == PlanErrorKind::RegionEmpty => Ok(0),
+                            Err(error) => Err(error),
+                        }
+                    })?,
+                };
+                match rows(angle).generate(ctx) {
                     Ok(rows) => {
                         for row in rows {
                             let Pass::Chart { info, mut path, .. } = row else {
@@ -363,6 +399,40 @@ impl FloorFinish {
                     }
                     Err(error) if error.kind == PlanErrorKind::RegionEmpty => {}
                     Err(error) => return Err(error),
+                }
+            }
+            FloorPattern::Parallel {
+                angle_rad,
+                zigzag: false,
+            } => {
+                // One-way rows are all there is, unless a boundary cleanup
+                // follows: each floor gets its own, so a narrow one beside a
+                // wider one is not passed over, and they reach its walls.
+                let floors = components(ctx, region, options)?;
+                let angle = match angle_rad {
+                    Some(angle) => angle,
+                    None => longest_row_angle(region, |angle| {
+                        let mut count = 0;
+                        for floor in &floors {
+                            count += rows(ctx, floor, run_out, angle, stepover, options)?.len();
+                        }
+                        Ok(count)
+                    })?,
+                };
+                for floor in &floors {
+                    for row in rows(ctx, floor, run_out, angle, stepover, options)? {
+                        let mut segments = vec![row];
+                        if let Some(grown) = run_out {
+                            segments = carry_on(ctx, grown, segments)?;
+                        }
+                        if self.climb() {
+                            segments.reverse();
+                            for segment in &mut segments {
+                                *segment = segment.reversed();
+                            }
+                        }
+                        push(ctx, passes, segments, self.climb())?;
+                    }
                 }
             }
             FloorPattern::Offset { inside_out } => {
@@ -427,14 +497,13 @@ impl FloorFinish {
     }
 }
 
-/// Row direction that covers `region` with the fewest row pieces: across a
-/// strip rather than along it. Tries the setup axes and the direction of
-/// each component's longest straight boundary edge; ties keep the earlier
-/// candidate, so X wins over Y.
+/// Row direction that covers `region` with the fewest row pieces, as
+/// `count` counts them at an angle: across a strip rather than along it.
+/// Tries the setup axes and the direction of each component's longest
+/// straight boundary edge; ties keep the earlier candidate, so X wins over Y.
 fn longest_row_angle(
-    ctx: &PatternCtx<'_>,
     region: &Region2,
-    stepover: f64,
+    count: impl Fn(f64) -> Result<usize, PlanError>,
 ) -> Result<f64, PlanError> {
     let mut candidates = vec![0.0, std::f64::consts::FRAC_PI_2];
     for component in region.components() {
@@ -457,22 +526,171 @@ fn longest_row_angle(
     }
     let mut best = (usize::MAX, 0.0);
     for angle in candidates {
-        let rows = ParallelLines {
-            angle,
-            stepover,
-            direction: LineDirection::OneWay,
-            extend: 0.0,
-        };
-        let count = match rows.generate(ctx) {
-            Ok(rows) => rows.len(),
-            Err(error) if error.kind == PlanErrorKind::RegionEmpty => continue,
-            Err(error) => return Err(error),
-        };
+        let count = count(angle)?;
+        if count == 0 {
+            continue;
+        }
         if count < best.0 {
             best = (count, angle);
         }
     }
     Ok(best.1)
+}
+
+/// Row pieces across `floor` at `angle`, no more than `stepover` apart. The
+/// first and last rows run on the floor's own edges, so the cutter reaches
+/// the walls there; beside an edge that `run_out` carries on past, the
+/// cutter already reaches over it from half a stepover in. Each piece runs
+/// along `angle`.
+fn rows(
+    ctx: &PatternCtx<'_>,
+    floor: &Region2,
+    run_out: Option<&Region2>,
+    angle: f64,
+    stepover: f64,
+    options: OffsetOptions,
+) -> Result<Vec<Seg2>, PlanError> {
+    let bounds = floor.bounds();
+    if bounds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (sin, cos) = chipwise_trig::sin_cos(angle);
+    let tangent = Point2::new(cos, sin) - Point2::ZERO;
+    let across = tangent.perp();
+    // How far the floor reaches each way across the rows. Arcs are sampled
+    // finely enough that a row set on the extreme still meets the floor.
+    let mut low = (f64::INFINITY, Point2::ZERO);
+    let mut high = (f64::NEG_INFINITY, Point2::ZERO);
+    for component in floor.components() {
+        for segment in component.outer.segments() {
+            let samples = if matches!(segment, Seg2::Line { .. }) {
+                1
+            } else {
+                64
+            };
+            for sample in 0..=samples {
+                let point = segment.point_at(f64::from(sample) / f64::from(samples));
+                let offset = (point - Point2::ZERO).dot(across);
+                if offset < low.0 {
+                    low = (offset, point);
+                }
+                if offset > high.0 {
+                    high = (offset, point);
+                }
+            }
+        }
+    }
+    let inset = 4.0 * options.tolerance_mm;
+    let open = |(_, point): (f64, Point2), outward: Vec2| {
+        run_out.is_some_and(|grown| {
+            grown.contains(point + outward * (0.5 * stepover), inset) == Containment::Inside
+        })
+    };
+    let (open_low, open_high) = (open(low, -across), open(high, across));
+    let (low, high) = (low.0 + inset, high.0 - inset);
+    let first = if open_low { low + 0.5 * stepover } else { low };
+    let last = if open_high {
+        high - 0.5 * stepover
+    } else {
+        high
+    };
+    let offsets: Vec<f64> = if last <= first {
+        vec![match (open_low, open_high) {
+            (true, false) => high,
+            (false, true) => low,
+            _ => 0.5 * (low + high),
+        }]
+    } else {
+        let count = ((last - first) / stepover).ceil() as usize + 1;
+        let spacing = (last - first) / (count - 1) as f64;
+        (0..count).map(|row| first + row as f64 * spacing).collect()
+    };
+    let middle = bounds.center() - Point2::ZERO;
+    let reach = bounds.extent().length() + 1.0;
+    let mut pieces = Vec::new();
+    for offset in offsets {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let centre = Point2::ZERO + across * offset + tangent * middle.dot(tangent);
+        let line = Seg2::Line {
+            from: centre - tangent * reach,
+            to: centre + tangent * reach,
+        };
+        for interval in floor
+            .segment_intervals(line)
+            .map_err(|error| planar(ctx, error))?
+        {
+            let from = line.point_at(interval.start);
+            let to = line.point_at(interval.end);
+            if from.distance(to) > inset {
+                pieces.push(Seg2::Line { from, to });
+            }
+        }
+    }
+    Ok(pieces)
+}
+
+/// Each filled component of `region` on its own.
+fn components(
+    ctx: &PatternCtx<'_>,
+    region: &Region2,
+    options: OffsetOptions,
+) -> Result<Vec<Region2>, PlanError> {
+    if region.components().len() < 2 {
+        return Ok(vec![region.clone()]);
+    }
+    region
+        .components()
+        .iter()
+        .map(|component| {
+            let contours = std::iter::once(component.outer.clone())
+                .chain(component.holes.iter().cloned())
+                .collect();
+            Region2::from_contours(contours, options.tolerance_mm)
+                .map_err(|error| planar(ctx, error))
+        })
+        .collect()
+}
+
+/// A straight row carried on along its line, both ways, as far as `grown`
+/// holds it unbroken. Other rows are returned unchanged.
+fn carry_on(
+    ctx: &PatternCtx<'_>,
+    grown: &Region2,
+    segments: Vec<Seg2>,
+) -> Result<Vec<Seg2>, PlanError> {
+    let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+        return Ok(segments);
+    };
+    let (from, to) = (first.from(), last.to());
+    let length = from.distance(to);
+    if length <= 0.0
+        || segments
+            .iter()
+            .any(|segment| !matches!(segment, Seg2::Line { .. }))
+    {
+        return Ok(segments);
+    }
+    let tangent = (to - from) / length;
+    let reach = grown.bounds().extent().length() + length;
+    let start = from - tangent * reach;
+    let span = 2.0 * reach + length;
+    let line = Seg2::Line {
+        from: start,
+        to: to + tangent * reach,
+    };
+    let middle = (reach + 0.5 * length) / span;
+    let Some(interval) = grown
+        .segment_intervals(line)
+        .map_err(|error| planar(ctx, error))?
+        .into_iter()
+        .find(|interval| interval.start <= middle && middle <= interval.end)
+    else {
+        return Ok(segments);
+    };
+    Ok(vec![Seg2::Line {
+        from: start + tangent * (interval.start * span).min(reach),
+        to: start + tangent * (interval.end * span).max(reach + length),
+    }])
 }
 
 /// Rotate a closed loop so it starts at its point closest to `near`,
@@ -588,7 +806,7 @@ fn order_zigzag_rows(
 
 impl Pattern for FloorFinish {
     fn fingerprint(&self, h: &mut FingerprintHasher) {
-        h.write_str("chipwise/floor-finish/2");
+        h.write_str("chipwise/floor-finish/3");
         let options = self.options;
         h.write_f64(options.stepover_mm);
         h.write_f64(options.wall_allowance_mm);
@@ -810,6 +1028,85 @@ mod tests {
         }
     }
 
+    /// Two 1.15 mm strips of tool-centre area at the outer edges of a 20 mm
+    /// part, each with a wall on its inner side, as a 12 mm cutter sees the
+    /// side lands of a thermistor mount. Rows set across the whole width at
+    /// a 7.2 mm stepover missed both strips, and rows across the strips
+    /// started at the walls, so a one-way finish had no way in from outside.
+    /// Each strip now gets one row along it, on its wall side, run out past
+    /// both ends of the part until the cutter is clear of it.
+    #[test]
+    fn narrow_open_lands_get_a_row_each_run_out_past_the_part() {
+        let chart = PlaneChart::new(
+            Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+        );
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 12.0 }, 20.0).unwrap();
+        let op = OpId("test-floor-lands".into());
+        let budget = ToleranceBudget::finishing();
+        let cancellation = Default::default();
+        let ctx = PatternCtx {
+            op: &op,
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &budget,
+            stock: None,
+            depth: -0.4,
+            cancellation: &cancellation,
+        };
+        let options = OffsetOptions::default();
+        let two = |[a, b]: [(f64, f64, f64, f64); 2]| {
+            let [a, b] = [a, b].map(|(x0, y0, x1, y1)| {
+                Region2::rectangle(Point2::new(x0, y0), Point2::new(x1, y1)).unwrap()
+            });
+            combine(&ctx, &a, &b, BooleanOp::Union, options).unwrap()
+        };
+        let region = two([(2.0, 2.0, 3.15, 22.0), (20.85, 2.0, 22.0, 22.0)]);
+        let grown = two([(-4.3, -4.3, 3.15, 28.3), (20.85, -4.3, 28.3, 28.3)]);
+        let ctx = PatternCtx {
+            region: Some(&region),
+            ..ctx
+        };
+        let mut passes = Vec::new();
+        FloorFinish::new(FloorOptions {
+            stepover_mm: 7.2,
+            wall_allowance_mm: 0.3,
+            floor_allowance_mm: 0.0,
+            pattern: FloorPattern::Parallel {
+                angle_rad: None,
+                zigzag: false,
+            },
+            boundary_cleanup: false,
+            direction: FloorDirection::Climb,
+            detect_z: None,
+            cut_over_holes_mm: 0.0,
+        })
+        .fill(&ctx, &region, Some(&grown), options, &mut passes)
+        .unwrap();
+        let rows: Vec<_> = passes
+            .iter()
+            .map(|pass| {
+                let Pass::Chart { path, .. } = pass else {
+                    panic!("expected chart pass")
+                };
+                let [Seg2::Line { from, to }] = path.segments.as_slice() else {
+                    panic!("expected one straight row: {:?}", path.segments)
+                };
+                (*from, *to)
+            })
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        for ((from, to), wall_side) in rows.into_iter().zip([3.15, 20.85]) {
+            assert!(
+                near(from.x, wall_side) && near(to.x, wall_side),
+                "{from:?} {to:?}"
+            );
+            let (low, high) = (from.y.min(to.y), from.y.max(to.y));
+            assert!(near(low, -4.3) && near(high, 28.3), "{from:?} {to:?}");
+        }
+    }
+
     #[test]
     fn floor_fill_preserves_cut_direction_and_finishes_with_wall_loop() {
         let chart = PlaneChart::new(
@@ -839,7 +1136,7 @@ mod tests {
                 detect_z: None,
                 cut_over_holes_mm: 0.0,
             })
-            .fill(&ctx, &region, OffsetOptions::default(), &mut passes)
+            .fill(&ctx, &region, None, OffsetOptions::default(), &mut passes)
             .unwrap();
             passes
                 .into_iter()

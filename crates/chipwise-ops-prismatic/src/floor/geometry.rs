@@ -167,6 +167,8 @@ impl<'a> Floors<'a> {
         Ok(levels)
     }
 
+    /// The tool-centre area over a floor level and, when `run_out` is
+    /// positive, that area grown by `run_out` past open edges.
     pub(super) fn region(
         &self,
         ctx: &PatternCtx<'_>,
@@ -175,8 +177,9 @@ impl<'a> Floors<'a> {
         corner: f64,
         wall: f64,
         max_opening: f64,
+        run_out: f64,
         options: OffsetOptions,
-    ) -> Result<Region2, PlanError> {
+    ) -> Result<(Region2, Option<Region2>), PlanError> {
         let mut region = Region2::from_projected_triangles(
             level.triangles.into_iter().map(|index| {
                 self.mesh.triangles()[index].map(|vertex| self.local[vertex as usize].truncate())
@@ -187,7 +190,30 @@ impl<'a> Floors<'a> {
         if max_opening > 0.0 {
             region = fill_openings_in(ctx, &region, max_opening, options)?;
         }
+        let centres = self.reachable(ctx, region, tip, corner, wall, options)?;
+        if run_out <= 0.0 || centres.components().is_empty() {
+            return Ok((centres, None));
+        }
+        // Where nothing stands above the floor past its outline, the cutter
+        // can carry on until it is clear of the face and the wall stock
+        // beside it, and come in from outside the part. What stands above
+        // the floor is taken out of that again.
+        let grown = grow(ctx, &centres, run_out, options)?;
+        let grown = self.reachable(ctx, grown, tip, corner, wall, options)?;
+        Ok((centres, Some(grown)))
+    }
 
+    /// The tool-centre area over `region` clear of the part that stands
+    /// above the tip, by the cutter's radius and the wall allowance.
+    fn reachable(
+        &self,
+        ctx: &PatternCtx<'_>,
+        mut region: Region2,
+        tip: f64,
+        corner: f64,
+        wall: f64,
+        options: OffsetOptions,
+    ) -> Result<Region2, PlanError> {
         // Free edges stay open: only the part that stands above the tip
         // gets a cutter offset. Vertical faces have zero projected area.
         // On a closed part their material-side projection is already
@@ -308,6 +334,31 @@ impl<'a> Floors<'a> {
             .region;
         combine(ctx, &region, &exclusion, BooleanOp::Difference, options)
     }
+}
+
+/// `region` grown by `reach`, with its holes kept: [fill_openings_in] alone
+/// decides which openings the cutter crosses.
+fn grow(
+    ctx: &PatternCtx<'_>,
+    region: &Region2,
+    reach: f64,
+    options: OffsetOptions,
+) -> Result<Region2, PlanError> {
+    let grown = region
+        .offset(reach, options)
+        .map_err(|error| planar_at(ctx, "floor run-out past open edges", error))?
+        .region;
+    let holes: Vec<_> = region
+        .components()
+        .iter()
+        .flat_map(|component| component.holes.iter().cloned())
+        .collect();
+    if holes.is_empty() {
+        return Ok(grown);
+    }
+    let holes = Region2::from_contours(holes, options.tolerance_mm)
+        .map_err(|error| planar_at(ctx, "floor holes", error))?;
+    combine(ctx, &grown, &holes, BooleanOp::Difference, options)
 }
 
 /// Openings in the flat no wider than `max_width` become tool-centre area:
@@ -452,13 +503,110 @@ mod tests {
                 .unwrap()
                 .remove(0);
             let region = geometry
-                .region(&ctx, level, axial, 0.5, 0.15, 0.0, OffsetOptions::default())
-                .unwrap();
+                .region(
+                    &ctx,
+                    level,
+                    axial,
+                    0.5,
+                    0.15,
+                    0.0,
+                    0.0,
+                    OffsetOptions::default(),
+                )
+                .unwrap()
+                .0;
             assert!(region.signed_clearance(Point2::new(x_boundary - 0.002, 5.0)) > 0.0);
             assert!(region.signed_clearance(Point2::new(x_boundary + 0.002, 5.0)) < 0.0);
             assert!(
                 region.signed_clearance(Point2::new(0.01, 5.0)) > 0.0,
                 "Free edge stays accessible"
+            );
+        }
+    }
+
+    /// A 10 mm square floor with a block standing 2 mm above it along its
+    /// +X edge, its other three edges open. With a 2 mm cutter and 0.15 mm
+    /// left on walls, the run-out carries the cutter 1.15 mm past each open
+    /// edge, clear of the face and the wall stock, and stops short of the
+    /// block as the floor's own area does.
+    #[test]
+    fn run_out_passes_open_edges_and_stops_at_walls() {
+        let rectangle = |x0, x1, z| {
+            [
+                Point3::new(x0, 0.0, z),
+                Point3::new(x1, 0.0, z),
+                Point3::new(x1, 10.0, z),
+                Point3::new(x0, 10.0, z),
+            ]
+        };
+        let mesh = TriMesh::new(
+            [rectangle(0.0, 10.0, 0.0), rectangle(10.0, 14.0, 2.0)].concat(),
+            vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+            vec![FaceId(1), FaceId(1), FaceId(2), FaceId(2)],
+            [FaceId(1), FaceId(2)]
+                .into_iter()
+                .map(|id| FaceInfo {
+                    id,
+                    hint: SurfaceHint::Freeform,
+                })
+                .collect(),
+            Default::default(),
+        )
+        .unwrap();
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2.0 }, 3.0).unwrap();
+        let budget = ToleranceBudget::finishing();
+        let ctx = PatternCtx {
+            op: &OpId("test-floor-run-out".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &budget,
+            stock: None,
+            depth: 0.0,
+            cancellation: &Default::default(),
+        };
+        let geometry = Floors::new(&mesh, frame.inverse());
+        let level = geometry
+            .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
+            .unwrap()
+            .remove(0);
+        let (centres, grown) = geometry
+            .region(
+                &ctx,
+                level,
+                0.0,
+                0.0,
+                0.15,
+                0.0,
+                1.15,
+                OffsetOptions::default(),
+            )
+            .unwrap();
+        let grown = grown.expect("a run-out was asked for");
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        let bounds = centres.bounds();
+        assert!(
+            near(bounds.min.x, 0.0) && near(bounds.max.x, 8.85),
+            "{bounds:?}"
+        );
+        assert!(
+            near(bounds.min.y, 0.0) && near(bounds.max.y, 10.0),
+            "{bounds:?}"
+        );
+        let bounds = grown.bounds();
+        assert!(near(bounds.min.x, -1.15), "{bounds:?}");
+        assert!(
+            near(bounds.min.y, -1.15) && near(bounds.max.y, 11.15),
+            "{bounds:?}"
+        );
+        // Beside the block the run-out ends where the floor's area does.
+        for (x, inside) in [(8.8, true), (8.9, false)] {
+            assert_eq!(
+                grown.signed_clearance(Point2::new(x, 5.0)) > 0.0,
+                inside,
+                "{x}"
             );
         }
     }
@@ -547,8 +695,18 @@ mod tests {
                 .unwrap()
                 .remove(0);
             let region = geometry
-                .region(&ctx, level, 0.0, 0.0, 0.0, fill, OffsetOptions::default())
-                .unwrap();
+                .region(
+                    &ctx,
+                    level,
+                    0.0,
+                    0.0,
+                    0.0,
+                    fill,
+                    0.0,
+                    OffsetOptions::default(),
+                )
+                .unwrap()
+                .0;
             assert_eq!(
                 region.signed_clearance(centre) > 0.0,
                 open,
@@ -613,8 +771,18 @@ mod tests {
                 .unwrap()
                 .remove(0);
             let region = geometry
-                .region(&ctx, level, 0.0, 0.0, 0.0, fill, OffsetOptions::default())
-                .unwrap();
+                .region(
+                    &ctx,
+                    level,
+                    0.0,
+                    0.0,
+                    0.0,
+                    fill,
+                    0.0,
+                    OffsetOptions::default(),
+                )
+                .unwrap()
+                .0;
             assert_eq!(
                 region.signed_clearance(Point2::new(10.0, 5.0)) > 0.0,
                 fill > 0.0
