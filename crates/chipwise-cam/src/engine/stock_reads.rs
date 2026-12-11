@@ -215,6 +215,7 @@ impl Reads {
             checks: checks.into(),
             tiles: recording.tiles.map(Arc::new),
             bytes,
+            plan_ms: None,
         })
     }
 }
@@ -225,9 +226,25 @@ pub(crate) struct ReadLog {
     checks: Arc<[Check]>,
     tiles: Option<Arc<StockReadTiles>>,
     bytes: usize,
+    /// How long the plan took that this log records, when it was planned.
+    plan_ms: Option<f64>,
 }
 
 impl ReadLog {
+    /// This log, recording that its plan took `plan_ms`.
+    pub(crate) fn planned_in(self, plan_ms: f64) -> Self {
+        Self {
+            plan_ms: Some(plan_ms),
+            ..self
+        }
+    }
+
+    /// Whether checking this log took `check_ms`, longer than planning
+    /// again would have.
+    pub(crate) fn costs_more_than_its_plan(&self, check_ms: f64) -> bool {
+        self.plan_ms.is_some_and(|plan_ms| check_ms > plan_ms)
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
         self.bytes
     }

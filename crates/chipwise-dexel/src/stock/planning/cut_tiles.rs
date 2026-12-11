@@ -214,13 +214,44 @@ impl TileCut {
 /// Whether two rays have the same envelope and live runs, the part of a ray
 /// the solver reads.
 fn same_live(a: &Ray, b: &Ray) -> bool {
-    let bits = |interval: Interval| (interval.range.low.to_bits(), interval.range.high.to_bits());
+    let bits = |range: Range| (range.low.to_bits(), range.high.to_bits());
     Arc::ptr_eq(&a.0, &b.0)
         || (a.material_key() == b.material_key()
-            && a.intervals
-                .filtered(|source| source == UNCUT)
-                .map(bits)
-                .eq(b.intervals.filtered(|source| source == UNCUT).map(bits)))
+            && live_runs(a).map(bits).eq(live_runs(b).map(bits)))
+}
+
+/// A ray's live runs in order, read through its live slots where it keeps
+/// them rather than past its whole history of removals.
+fn live_runs(ray: &Ray) -> impl Iterator<Item = Range> + '_ {
+    let (envelope, slots, search) = match ray.live_check {
+        // The one live run is the envelope.
+        LiveCheck::Envelope => (ray.material, None, None),
+        LiveCheck::Slots([first, middle, last]) => {
+            // Fewer live runs repeat a slot.
+            let mut slots = [Some(first), None, None];
+            if middle != first {
+                slots[1] = Some(middle);
+            }
+            if last != middle {
+                slots[2] = Some(last);
+            }
+            (None, Some(slots), None)
+        }
+        LiveCheck::Search => (
+            None,
+            None,
+            Some(ray.intervals.filtered(|source| source == UNCUT)),
+        ),
+    };
+    envelope
+        .into_iter()
+        .chain(slots.into_iter().flatten().flatten().map(|slot| {
+            ray.intervals
+                .get(usize::from(slot))
+                .expect("live slot")
+                .range
+        }))
+        .chain(search.into_iter().flatten().map(|interval| interval.range))
 }
 
 /// Names the complete sweep list of one commit on one grid. `None` when a
@@ -270,8 +301,8 @@ fn tile_key(commit: &Key, axis: usize, bin: usize, tile: &[Ray]) -> u64 {
                 Some((low, high)) => words.extend([1, low, high]),
                 None => words.push(0),
             }
-            for interval in ray.intervals.filtered(|source| source == UNCUT) {
-                words.extend([interval.range.low.to_bits(), interval.range.high.to_bits()]);
+            for range in live_runs(ray) {
+                words.extend([range.low.to_bits(), range.high.to_bits()]);
             }
             words.push(2);
         }

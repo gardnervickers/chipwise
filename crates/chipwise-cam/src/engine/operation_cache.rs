@@ -10,7 +10,7 @@ use crate::{
     traces::{Trace, TraceStore},
 };
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     sync::Arc,
     time::Instant,
 };
@@ -138,6 +138,10 @@ pub(crate) struct OperationCache {
     /// The inputs, settings and incoming stock content each operation was
     /// last planned with, to say in the timing log why a plan ran again.
     last_planned: HashMap<String, [Option<Key>; 3]>,
+    /// Operations, by their key without stock, whose recorded reads took
+    /// longer to check than the plan took to make. They are planned again
+    /// instead of checked: an availability rule, outputs are the same.
+    costly_checks: HashSet<Key>,
 }
 
 impl Default for OperationCache {
@@ -149,6 +153,7 @@ impl Default for OperationCache {
             commits: CommitCache::default(),
             shapes: Shapes::default(),
             last_planned: HashMap::new(),
+            costly_checks: HashSet::new(),
         }
     }
 }
@@ -478,16 +483,22 @@ impl OperationCache {
         // Cuts elsewhere changed the stock. Reuse the result if the stock
         // still answers every question its planner asked.
         let local = key.and_then(|_| local_key(&inputs, unstocked));
+        let mut costly = false;
         for shape in &shapes {
+            if local.is_some_and(|local| self.costly_checks.contains(&local)) {
+                break;
+            }
             let Some(trace) = keyed(local, shape).and_then(|local| {
                 self.reads.verified(&local, |(log, _), result| {
                     let label =
                         crate::timing::enabled().then(|| format!("{} reuse check", operation.id));
                     let timing = label.as_deref().map(crate::timing::stage);
+                    let start = Instant::now();
                     let held = valid(result)
                         .then(|| stock.query_view())
                         .flatten()
                         .and_then(|view| log.held_by(view.as_ref()));
+                    costly |= log.costs_more_than_its_plan(start.elapsed().as_secs_f64() * 1000.0);
                     if timing.is_some() {
                         drop(timing);
                         eprintln!(
@@ -510,6 +521,9 @@ impl OperationCache {
             }) else {
                 continue;
             };
+            if costly && let Some(local) = local {
+                self.costly_checks.insert(local);
+            }
             let result = trace.value.clone();
             verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
             if let Some(key) = keyed(key, shape)
@@ -523,6 +537,9 @@ impl OperationCache {
                 );
             }
             return (publish(result, operation, stock), OperationPlanning::REUSED);
+        }
+        if costly && let Some(local) = local {
+            self.costly_checks.insert(local);
         }
         let plan_operation = PlanOperation::new(operation, &settings);
         let inputs = JobInputs {
@@ -658,6 +675,7 @@ impl OperationCache {
                     self.paths.insert(key, beyond, result.clone(), bytes);
                 }
                 if let (Some(local), Some(log)) = (keyed(local, &shape), reads.finish()) {
+                    let log = log.planned_in(activity.time_ms);
                     let charge = bytes.saturating_add(log.retained_bytes());
                     self.reads
                         .insert(local, (log, observed), result.clone(), charge);
