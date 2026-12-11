@@ -15,6 +15,7 @@ import { enqueueAdded, openAdder, select, setFocus } from './select.ts';
 import { openDrawer, showShop } from './shop.ts';
 import { list, set } from '../lib/format.ts';
 import { update } from './view.ts';
+import { closeDial, dialAvailable, openDial } from './angle.ts';
 
 export interface Target {type: string, op?: any, entity?: any, id?: string}
 
@@ -167,8 +168,9 @@ export function lookUpAngles(op: any) {
 // request is a pick ({face} or {edge}) or a whole orientation.
 export function orient(opId: string, request: any, label: string) {
   const body = request.kind ? {orientation:request} : request;
-  void enqueue(label, async (id) => {
+  const edit = enqueue(label, async (id) => {
     const preview = await api.axisPreview(id, opId, body);
+    if (S.jobId !== id) return;
     if (!preview.inTravel) {
       const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round((v as number) * 10) / 10}°`).join(', ');
       toast(preview.codes?.includes('rotary_required') ? 'Out of reach: this machine has no rotary axis.'
@@ -184,6 +186,7 @@ export function orient(opId: string, request: any, label: string) {
     return api.editOp(id, opId, {orientation:preview.orientation});
   });
   update();
+  return edit;
 }
 
 // An action on the open toolpath.
@@ -247,7 +250,11 @@ export function opAction(op: any, name: string, data: any = {}) {
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
   if (name === 'toggle') void enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
   else if (name === 'duplicate') void enqueueAdded('Duplicate', (id) => api.duplicateOp(id, op.id));
-  else if (name === 'direction') {
+  else if (name === 'duplicate-angle' && dialAvailable(op)) {
+    void enqueueAdded('Duplicate at angle', (id) => api.duplicateOp(id, op.id), openDial);
+  } else if (name === 'direction') {
+    if (data.value === 'angles' && dialAvailable(op)) { openDial(op); return; }
+    closeDial();
     pauseChain();
     S.valuePick = S.live = S.heightGhost = null;
     const o = op.orientation;

@@ -259,6 +259,7 @@ pub(crate) fn features(
         let mut row = json!({
             "id":id, "kind":FACE, "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
             "looks":facing, "shape":face["kind"],
+            "normal":plane.then_some(normal),
             // A cylinder's radius, or a fillet's (a torus's minor radius):
             // a corner radius or diameter can be read off it.
             "radius":face["radius"].as_f64().filter(|radius| *radius > 0.0).map(|radius| rounded(radius, 1000.)),

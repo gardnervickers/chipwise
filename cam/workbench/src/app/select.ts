@@ -13,6 +13,7 @@ import { featureById, selectionFaces, setupOfFeature, syncSnaps } from './pickin
 import { pauseChain } from './chains.ts';
 import { disarm } from './setup.ts';
 import { switchKind } from './edits.ts';
+import { dial } from './angle.ts';
 import { store, stored } from '../lib/format.ts';
 import { update } from './view.ts';
 import type { Panel } from './state.ts';
@@ -21,18 +22,21 @@ import type { Panel } from './state.ts';
 
 // Only the latest request to open a toolpath may take over the panel.
 // An edit can finish after a row click, another addition, or a job switch.
-export function enqueueAdded(label: string, run: (id: string) => Promise<any>) {
+export function enqueueAdded(label: string, run: (id: string) => Promise<any>, onOpen?: (op: any) => void) {
   const job = S.jobId, request = S.openRequest = {};
   return enqueue(label, run).then((result) => {
     if (S.openRequest !== request || S.jobId !== job) return;
     const added = result?.op?.id ?? result?.opId;
-    if (!added || !S.doc?.ops.has(added)) return;
+    const op = added && S.doc?.ops.get(added);
+    if (!op) return;
     select(added);
     S.fresh = added;
+    onOpen?.(op);
   });
 }
 
 export function select(id: string | null) {
+  dial.value = null;
   S.openRequest = null;
   S.adding = S.suggestion = S.switching = null;
   S.fresh = S.anglesPending = null;

@@ -1,0 +1,115 @@
+// Run against an isolated candidate workbench with the sample STEP jobs.
+// Set CHIPWISE_DIAL_SCREENSHOT to save the bearing block dial before the drag.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+
+const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
+const url = process.env.CHIPWISE_WB_URL;
+
+test('drag and type A on the bearing block, then duplicate roughing for four sides', {skip:!url && 'set CHIPWISE_WB_URL', timeout:1800000}, async () => {
+  const { chromium } = require('playwright');
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
+    args:['--enable-unsafe-swiftshader', '--use-angle=swiftshader']});
+  try {
+    const page = await browser.newPage({viewport:{width:1600, height:1000}});
+    page.setDefaultTimeout(180000);
+    await page.goto(url);
+    await page.locator('[data-sample="bearing-block"]').click();
+    await page.waitForFunction(() => sessionStorage.getItem('chipwise.workbench.job'));
+    const jobId = await page.evaluate(() => sessionStorage.getItem('chipwise.workbench.job'));
+    const api = new URL(`/api/jobs/${jobId}`, url);
+    const get = async (path = '') => {
+      const response = await page.request.get(api.href + path);
+      assert.ok(response.ok(), await response.text());
+      return response.json();
+    };
+    const settled = async (check = () => true) => {
+      for (let i = 0; i < 750; i++) {
+        const snapshot = await get();
+        if (snapshot.planError) throw new Error(JSON.stringify(snapshot.planError));
+        if (snapshot.planRevision === snapshot.rev && !snapshot.planning && check(snapshot)) return snapshot;
+        await page.waitForTimeout(400);
+      }
+      throw new Error('the job did not publish the requested edit');
+    };
+    const edit = async (method, path, body, rev) => {
+      const response = await page.request.fetch(api.href + path, {
+        method, data:body, headers:{'If-Match':String(rev), Prefer:'respond-async'},
+      });
+      assert.ok(response.ok(), await response.text());
+    };
+    const snapshot = await settled();
+    const setup = snapshot.setups[0];
+    const isRoughing = (op) => op.kind === 'adaptive' && (op.readouts?.rotaryIndex?.A ?? 0) === 0;
+    const source = setup.ops.find(isRoughing);
+    assert.ok(source, 'bearing block starts with roughing at setup Z');
+    const byId = (job, id) => job.setups[0].ops.find((op) => op.id === id);
+    const remove = setup.ops.filter((op) => op.id !== source.id);
+    if (remove.length) await edit('POST', '/commands', {
+      commands:remove.map((op) => ({action:'delete', target:op.id, body:{}})),
+    }, snapshot.rev);
+    const start = await settled((job) => job.setups[0].ops.length === 1);
+    const rows = page.locator('.orow');
+    await page.waitForFunction(() => document.querySelectorAll('.orow').length === 1);
+    await rows.first().click();
+    await page.getByRole('button', {name:'Angles', exact:true}).click();
+    const dial = page.locator('.angle-handle');
+    await dial.waitFor({state:'visible'});
+    if (process.env.CHIPWISE_DIAL_SCREENSHOT) await page.screenshot({path:process.env.CHIPWISE_DIAL_SCREENSHOT});
+
+    await page.locator('[data-v="right"]').click();
+    await page.waitForFunction(() => !window.__workbench.viewport.tween);
+    const knob = await dial.boundingBox();
+    const tick = await page.locator('.angle-ticks').evaluate((path) => {
+      const ticks = [...path.getAttribute('d').matchAll(/M([\d.-]+) ([\d.-]+)L([\d.-]+) ([\d.-]+)/g)];
+      const [,x,y,toX,toY] = ticks[1].map(Number);
+      const svg = path.ownerSVGElement.getBoundingClientRect();
+      return {x:svg.left + (x + toX) / 2, y:svg.top + (y + toY) / 2};
+    });
+    await page.mouse.move(knob.x + knob.width / 2, knob.y + knob.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(tick.x, tick.y, {steps:20});
+    assert.equal(await dial.getAttribute('aria-label'), 'A angle 90 degrees');
+    assert.equal((await get()).rev, start.rev, 'planning waits for release');
+    await page.mouse.up();
+    await settled((job) => byId(job, source.id).orientation?.a === 90);
+    const type = async (id, angle) => {
+      const value = page.locator('#dir-A');
+      await value.fill(String(angle));
+      await value.press('Enter');
+      return settled((job) => byId(job, id)?.orientation?.a === angle);
+    };
+    await type(source.id, 37.5);
+    await type(source.id, 0);
+
+    const ids = [source.id];
+    for (const angle of [90, 180, 270]) {
+      await rows.nth(ids.length - 1).click({button:'right'});
+      await page.getByRole('menuitem', {name:'Duplicate at angle'}).click();
+      const copied = await settled((job) => job.setups[0].ops.length === ids.length + 1);
+      const id = copied.setups[0].ops.at(-1).id;
+      ids.push(id);
+      await dial.waitFor({state:'visible'});
+      await type(id, angle);
+    }
+    const four = await settled();
+    assert.deepEqual(four.setups[0].ops.map((op) => op.id), ids);
+    assert.deepEqual(ids.map((id) => byId(four, id).orientation.a), [0, 90, 180, 270]);
+    assert.ok(ids.every((id) => byId(four, id).status === 'generated'), JSON.stringify(four.setups[0].ops.map(({name,status,reason}) => ({name,status,reason}))));
+
+    // A90's planner sees the material A0 removed. Compare the same unchanged
+    // A90 operation after switching A0 off, leaving A90 first on the bar.
+    const paths = (rev) => get(`/toolpaths?setup=${setup.id}&rev=${rev}`);
+    const before = (await paths(four.rev)).ops.find((op) => op.id === ids[1]);
+    await edit('PATCH', `/ops/${source.id}`, {enabled:false}, four.rev);
+    const fresh = await settled((job) => byId(job, source.id).enabled === false);
+    const after = (await paths(fresh.rev)).ops.find((op) => op.id === ids[1]);
+    assert.ok(before && after);
+    const cutSegments = (path) => path.kinds.flatMap((kind, i) =>
+      kind === 'cut' ? [path.segments.slice(32 * i, 32 * (i + 1))] : []);
+    assert.notDeepEqual(cutSegments(before), cutSegments(after), 'A90 cuts different material with no preceding A0 cut');
+  } finally {
+    await browser.close();
+  }
+});
