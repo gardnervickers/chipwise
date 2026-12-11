@@ -1238,7 +1238,16 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     if invalid && let Some(frame) = op.readouts.get("selectionFrame") {
         readouts["selectionFrame"] = frame.clone();
     }
-    if let Some(heights) = heights_readout {
+    if let Some(mut heights) = heights_readout {
+        // The indexed roughing plane is the programmed limit, normally
+        // the axis. The deepest cut can sit higher by the floor allowance.
+        if whole_part_roughing
+            && op.readouts["rotaryIndex"]["A"].is_number()
+            && heights["levels"].is_object()
+            && let Some(floor) = op.params[fields::FLOOR_Z.native]["value"].as_f64()
+        {
+            heights["levels"]["bottomLimit"] = json!(floor);
+        }
         readouts[spec::heights::KEY] = heights;
     }
     if client_display.feed_from_pitch

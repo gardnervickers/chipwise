@@ -6,7 +6,7 @@ import { STOCK_SCALE, scalePosition } from '../../view/volume.js';
 import { S, lensSig, redraw, tagsSig, toastSig, viewport, version } from '../app/state.ts';
 import { setFocus } from '../app/select.ts';
 import { chainAction } from '../app/chains.ts';
-import { openOp, pickChip, pickDone, syncSnaps } from '../app/picking.ts';
+import { dragBottom, openOp, pickChip, pickDone, syncSnaps } from '../app/picking.ts';
 import { store } from '../lib/format.ts';
 import { Icon, IconButton, cx } from './kit.tsx';
 
@@ -129,7 +129,8 @@ function PlaneTags() {
   return <div class="planetags" ref={box} aria-hidden="true">
     <svg width={tags.w} height={tags.h}>{tags.rows.map((t: any, i: number) =>
       <line key={i} x1={t.ax.toFixed(1)} y1={t.ay.toFixed(1)} x2={tags.x.toFixed(1)} y2={t.y.toFixed(1)} stroke={t.color} stroke-width="1.5" />)}</svg>
-    {tags.rows.map((t: any, i: number) => <div key={i} class={cx('ptag', t.strong && 'on', t.ghost && 'ghost')}
+    {tags.rows.map((t: any, i: number) => <div key={t.key ?? i} onPointerDown={t.draggable ? dragBottom : undefined}
+      class={cx('ptag', t.draggable && 'movable', t.strong && 'on', t.ghost && 'ghost')}
       style={{left:`${tags.x.toFixed(1)}px`, top:`${(t.y - 11).toFixed(1)}px`, '--hc':t.color} as any}><b>{t.label}</b><span>{t.text}</span></div>)}
   </div>;
 }

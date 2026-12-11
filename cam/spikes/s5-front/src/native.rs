@@ -400,6 +400,7 @@ impl LivePattern<'_> {
                         heights,
                         pass_count,
                         &mut |from, path, pass| {
+                            self.recipe.check_landing(ctx, judge, &level, from, path)?;
                             prepared.offer(
                                 judge,
                                 from,

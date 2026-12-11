@@ -11,7 +11,7 @@ import { chainEnds, chainPreview, chainsFor } from '../../contracts/chains.js';
 import { Ladder, RUNG_WORDS, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../../contracts/ladder.js';
 import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
-import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from '../../contracts/planes.js';
+import { chartToModel, dragLevel, movedBottom, heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from '../../contracts/planes.js';
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../contracts/snaps.js';
 import { toModel, toWork } from '../../contracts/items.js';
 import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
@@ -984,8 +984,14 @@ export function syncPlanes() {
     return {corners:work(s.corners), triangles:work(s.triangles), loops:s.loops.map(work), lines:s.lines.map(work)};
   };
   const rows = heightLevels(info.block, info.value, info.readout);
+  const bottom = rows.find((row: any) => row.key === 'bottom');
+  if (line && !radial(chart) && bottom?.z != null && info.field.editable !== false
+      && !S.live && Number.isFinite(info.readout.levels?.stockTop)) {
+    bottom.draggable = true;
+    if (S.bottomDrag?.op === op.id) bottom.z = S.bottomDrag.z;
+  }
   const planes = rows.filter((row: any) => row.z != null).map((row: any) => ({
-    ...surface(row, row.z), color:row.color, label:row.label, text:levelText(row),
+    ...surface(row, row.z), draggable:row.draggable, key:row.key, color:row.color, label:row.label, text:levelText(row),
     strong:S.heightHover === row.key || live === row.key,
   }));
   const ghost = S.heightGhost?.op === op.id && rows.find((row: any) => row.key === S.heightGhost.key);
@@ -995,6 +1001,53 @@ export function syncPlanes() {
   viewport.setPlanes(planes);
   S.planeTags = planes;
   placeTags();
+}
+
+// A pointer drag previews the bottom locally. Only release edits the job.
+export function dragBottom(e: PointerEvent) {
+  const op = openOp();
+  const info = op && heightsOf(withPending(op));
+  if (!info || e.button !== 0 || S.bottomDrag) return;
+  const {field, value, block, readout, frame} = info;
+  const start = heightLevels(block, value, readout).find((row: any) => row.key === 'bottom')?.z;
+  if (start == null || !readout?.chart) return;
+  const axis = viewport.projectAll([start, start + 1].map((z) =>
+    toWork(frame, chartToModel(readout.chart, [0, 0, z]))));
+  const at = (p: PointerEvent) => dragLevel(start, axis, p.clientX - e.clientX, p.clientY - e.clientY);
+  if (at(e) == null) return;
+  const job = S.jobId, rev = S.job?.rev;
+  // Rows reorder as the plane crosses other heights. Keep capture on
+  // their stationary container, even when a row moves in the DOM.
+  const overlay = (e.currentTarget as HTMLElement).parentElement!;
+  e.preventDefault();
+  overlay.setPointerCapture(e.pointerId);
+  const move = (p: PointerEvent) => {
+    if (p.pointerId !== e.pointerId) return;
+    S.bottomDrag = {op:op.id, z:at(p)};
+    syncPlanes();
+  };
+  const finish = (p: PointerEvent) => {
+    if (p.pointerId !== e.pointerId) return;
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', finish);
+    window.removeEventListener('pointercancel', finish);
+    window.removeEventListener('lostpointercapture', finish);
+    S.bottomDrag = null;
+    syncPlanes();
+    const z = at(p);
+    if (p.type !== 'pointerup' || Math.hypot(p.clientX - e.clientX, p.clientY - e.clientY) < 2 || z === start || z == null || S.jobId !== job ||
+        S.job?.rev !== rev || openOp()?.id !== op.id || !stepOpen(field.step)) return;
+    const heights = movedBottom(value, readout.levels.stockTop, start, z);
+    S.drafts.delete(`${op.id}:${field.key}`);
+    void enqueue('Move bottom height', async (id) => {
+      if (id === job) return api.editOp(id, op.id, {params:{[field.key]:heights}});
+    });
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', finish);
+  window.addEventListener('pointercancel', finish);
+  window.addEventListener('lostpointercapture', finish);
+  move(e);
 }
 
 // Plane labels sit in a column beside the planes, stacked so none covers
@@ -1016,7 +1069,7 @@ export function placeTags() {
   if (over > 0) for (const t of order) t.y -= over;
   const width = S.tagWidth ?? 150;
   const x = Math.max(12, Math.min(Math.max(...xs) + 28, r.width - 12 - width));
-  const next = {w:r.width, h:r.height, x, rows:order.map((t: any) => ({label:t.tag.label, text:t.tag.text, color:t.tag.color, strong:Boolean(t.tag.strong), ghost:Boolean(t.tag.ghost),
+  const next = {w:r.width, h:r.height, x, rows:order.map((t: any) => ({key:t.tag.key, draggable:t.tag.draggable, label:t.tag.label, text:t.tag.text, color:t.tag.color, strong:Boolean(t.tag.strong), ghost:Boolean(t.tag.ghost),
     ax:Math.min(t.at.x, r.width - 12), ay:t.at.y, y:t.y}))};
   const before = tagsSig.value;
   if (JSON.stringify(before) !== JSON.stringify(next)) tagsSig.value = next;
