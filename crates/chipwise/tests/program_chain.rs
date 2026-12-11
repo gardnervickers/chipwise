@@ -162,7 +162,13 @@ fn check_chain(machine: &str, indexed: bool) {
     slower(&mut planned.programs[0].toolpaths[0]);
     let decoded = memo.trace_stats()["decoded_stretch"].hits;
     let posted = memo.trace_stats()["posted_stretch"].hits;
+    let checked = memo.trace_stats()["clearance_findings"].hits;
     expect(compare(part, &planned, &memo), 2);
+    // The third toolpath decodes as before, and its clearance findings
+    // are kept.
+    if enabled {
+        assert!(memo.trace_stats()["clearance_findings"].hits > checked);
+    }
     // The third toolpath is posted from the state the second leaves, as
     // before, and its posted stretch is kept.
     if enabled {

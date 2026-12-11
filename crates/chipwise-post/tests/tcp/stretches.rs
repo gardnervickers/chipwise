@@ -23,7 +23,9 @@ fn three_operations(profile: &str) -> Job {
             rpm: 6000.,
             direction: SpindleDirection::Cw,
         }));
-        items.push(LoweredItem::Event(MachineEvent::Coolant(CoolantMode::Flood)));
+        items.push(LoweredItem::Event(MachineEvent::Coolant(
+            CoolantMode::Flood,
+        )));
         let y = 10. * op as f64;
         let points: Vec<Joints> = (0..8)
             .map(|i| {
@@ -71,8 +73,16 @@ fn jobs() -> Vec<(&'static str, Job, Options)> {
     vec![
         ("linuxcnc-tcp", three_operations("xyz"), Options::default()),
         ("linuxcnc-tcp", three_operations("xyz"), blend),
-        ("linuxcnc-tcp", three_operations("xyza-table"), Options::default()),
-        ("linuxcnc-pivot", three_operations("xyza-table"), Options::default()),
+        (
+            "linuxcnc-tcp",
+            three_operations("xyza-table"),
+            Options::default(),
+        ),
+        (
+            "linuxcnc-pivot",
+            three_operations("xyza-table"),
+            Options::default(),
+        ),
     ]
 }
 

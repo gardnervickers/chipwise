@@ -521,7 +521,6 @@ pub fn verify_text(
         checks.axis_departure = readback::join_axis_departures([readback.axis]);
         checks
     })
-
 }
 
 fn xyz(j: Joints) -> Point {

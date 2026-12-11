@@ -706,7 +706,6 @@ pub fn post_with_blocks(
         store,
         stretches,
     )?)
-
 }
 
 /// Jerk-limited seconds for each lowered move as the controller would run

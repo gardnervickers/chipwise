@@ -1626,6 +1626,7 @@ mod tests;
 
 mod stretch;
 pub use stretch::{
-    ControllerState, DecodedStretch, Stretch, StretchInput, StretchStore, decode_by_operation,
-    decode_stretch, first_length_change_tcp, interpret_stretch, split_by_operation,
+    ControllerState, DecodedStretch, MotionStretch, Stretch, StretchInput, StretchStore,
+    decode_by_operation, decode_by_operation_with_stretches, decode_stretch,
+    first_length_change_tcp, interpret_stretch, split_by_operation,
 };

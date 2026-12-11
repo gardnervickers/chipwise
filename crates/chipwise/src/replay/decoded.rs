@@ -11,12 +11,11 @@
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use chipwise_cam::traces::{TraceStore, input_key};
-
 use chipwise_kinematics::Setup;
 use chipwise_post::tcp::Posted;
 use chipwise_sim::motion::{
-    ControllerState, DecodeState, DecodedStretch, MotionProgram, OperationLines, Stretch,
-    StretchInput, StretchStore, decode_by_operation,
+    ControllerState, DecodeState, DecodedStretch, MotionProgram, MotionStretch, OperationLines,
+    Stretch, StretchInput, StretchStore, decode_by_operation_with_stretches,
 };
 use chipwise_verify::{PlannedAxis, positioning_lines};
 
@@ -112,7 +111,7 @@ impl StretchStore for Stretches<'_> {
         state: &DecodeState,
         later_length_tcp: Option<bool>,
         decode: &dyn Fn() -> Option<DecodedStretch>,
-    ) -> Option<Arc<DecodedStretch>> {
+    ) -> Option<(Arc<DecodedStretch>, Option<[u8; 32]>)> {
         let key = input_key(&(self.context, input, entry, state, later_length_tcp));
         kept(
             &self.store.stretches,
@@ -120,12 +119,15 @@ impl StretchStore for Stretches<'_> {
             decode,
             DecodedStretch::estimated_bytes,
         )
+        .map(|stretch| (stretch, key))
     }
 }
 
 #[derive(Clone)]
 pub(super) struct DecodedProgram {
     pub(super) motion: MotionProgram,
+    /// The program's stretches, one operation each, as decoded.
+    pub(super) stretches: Vec<MotionStretch>,
     pub(super) axes: Vec<PlannedAxis>,
     pub(super) identity: String,
 }
@@ -213,7 +215,7 @@ impl DecodedProgram {
                 context: input_key(&(machine, &posted.gauge_lengths))?,
             })
         });
-        let motion = decode_by_operation(
+        let (motion, stretches) = decode_by_operation_with_stretches(
             &posted.text,
             &config,
             machine.as_ref(),
@@ -241,7 +243,9 @@ impl DecodedProgram {
             .collect();
         Ok(Self {
             motion,
+            stretches,
             axes,
+
             identity: crate::post::program_identity(&posted.text),
         })
     }

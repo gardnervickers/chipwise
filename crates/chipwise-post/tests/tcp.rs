@@ -30,10 +30,10 @@ mod events;
 mod pivot;
 #[path = "tcp/simultaneous.rs"]
 mod simultaneous;
-#[path = "tcp/stretches.rs"]
-mod stretches;
 #[path = "tcp/spline.rs"]
 mod spline;
+#[path = "tcp/stretches.rs"]
+mod stretches;
 #[path = "tcp/timing.rs"]
 mod timing;
 #[path = "tcp/wear.rs"]

@@ -246,6 +246,7 @@ impl Replay {
         let mut left_out = Vec::new();
         let mut planned_axes = Vec::new();
         let mut decoded_inputs = None;
+        let mut decoded_stretches = Vec::new();
         let (lowered, mut motion, program_identity, lowering) = match replay {
             Ok(((posted, program_key), lowering)) => {
                 let lowered = Arc::clone(&lowering.setup);
@@ -256,6 +257,7 @@ impl Replay {
                 )?;
                 decoded_inputs = program_key;
                 planned_axes = decoded.axes;
+                decoded_stretches = decoded.stretches;
                 (
                     lowered,
                     decoded.motion,
@@ -332,6 +334,7 @@ impl Replay {
                     context: &context,
                     removal: Some(&program.authorized_removal),
                     entry: program.entry_stock.as_ref(),
+                    stretches: &decoded_stretches,
                 }
                 .run(&verified.evidence, decoded_inputs, memo, canceled)?,
             );
@@ -1057,6 +1060,7 @@ pub fn clearance_findings(
         context,
         removal: program.map(|program| &program.authorized_removal),
         entry: program.and_then(|program| program.entry_stock.as_ref()),
+        stretches: &[],
     }
     .finish(&geometry.part, &geometry.stock, memo, canceled, findings)
 }

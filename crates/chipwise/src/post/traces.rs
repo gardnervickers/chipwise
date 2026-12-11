@@ -113,31 +113,34 @@ impl PostingTraces {
             return Ok((Arc::clone(known), Some(key)));
         }
         let lowered = &lowering.setup.lowering;
-        let stretches = lowering
-            .evidence
-            .operations
-            .as_ref()
-            .and_then(|(lowering_scope, operations)| {
-                let scope = input_key(&(
-                    input.dialect.id(),
-                    options_key(input.options)?,
-                    input.assignments,
-                    input.work_offset,
-                    input.header_comments,
-                    lowering_scope,
-                    &lowered.lowered.tools,
-                ))?;
-                Some(Stretches {
-                    store: &self.stretches,
-                    scope,
-                    operations,
-                })
-            });
+        let stretches =
+            lowering
+                .evidence
+                .operations
+                .as_ref()
+                .and_then(|(lowering_scope, operations)| {
+                    let scope = input_key(&(
+                        input.dialect.id(),
+                        options_key(input.options)?,
+                        input.assignments,
+                        input.work_offset,
+                        input.header_comments,
+                        lowering_scope,
+                        &lowered.lowered.tools,
+                    ))?;
+                    Some(Stretches {
+                        store: &self.stretches,
+                        scope,
+                        operations,
+                    })
+                });
         let posted = Arc::new(chain::post_with_blocks(
             lowered,
             input,
             Some(self),
-            stretches.as_ref().map(|store| store as &dyn tcp::StretchStore),
+            stretches
+                .as_ref()
+                .map(|store| store as &dyn tcp::StretchStore),
         )?);
 
         if let Some(key) = key {

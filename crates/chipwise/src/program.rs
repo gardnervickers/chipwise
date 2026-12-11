@@ -375,9 +375,9 @@ impl LoweredSetup {
         }
         let evidence = LoweringEvidence {
             motion: key,
-            operations: keys.as_ref().and_then(|keys| {
-                Some((keys.scope(), keys.operation_keys(&lowering.lowered)?))
-            }),
+            operations: keys
+                .as_ref()
+                .and_then(|keys| Some((keys.scope(), keys.operation_keys(&lowering.lowered)?))),
             proof,
             replay_part: env.part,
             replay_blank: env.stock,

@@ -95,8 +95,8 @@ pub trait StretchStore {
     ) -> Arc<Stretch>;
 
     /// The decoding of the stretch interpreted from `entry`, from the
-    /// decoder state `state`, from the store or from `decode`. `None` when
-    /// decoding was canceled.
+    /// decoder state `state`, from the store or from `decode`, with the key
+    /// the store holds it under. `None` when decoding was canceled.
     fn decoded(
         &self,
         input: &StretchInput,
@@ -104,7 +104,48 @@ pub trait StretchStore {
         state: &DecodeState,
         later_length_tcp: Option<bool>,
         decode: &dyn Fn() -> Option<DecodedStretch>,
-    ) -> Option<Arc<DecodedStretch>>;
+    ) -> Option<(Arc<DecodedStretch>, Option<[u8; 32]>)>;
+}
+
+/// One stretch of a program decoded by operation, and where the program
+/// puts it: on its clock, its lines and its operations.
+#[derive(Clone, Debug)]
+pub struct MotionStretch {
+    pub decoded: Arc<DecodedStretch>,
+    /// The key a store holds the stretch under, which names its content.
+    pub key: Option<[u8; 32]>,
+    pub offset: f64,
+    pub line_offset: usize,
+    pub first_op: usize,
+}
+
+impl MotionStretch {
+    /// The stretch's moves on its own clock and lines, with operations
+    /// and tools numbered as in `joined`, the program it is part of.
+    pub fn local(&self, joined: &MotionProgram) -> MotionProgram {
+        let moves = self
+            .decoded
+            .moves
+            .iter()
+            .zip(&self.decoded.tool_numbers)
+            .map(|(motion, number)| {
+                let mut motion = *motion;
+                motion.op = motion.op.map(|op| op + self.first_op);
+                motion.tool = number.and_then(|number| joined.tools.binary_search(&number).ok());
+                motion
+            })
+            .collect();
+        MotionProgram {
+            moves,
+            tools: joined.tools.clone(),
+            findings: Vec::new(),
+            total: self.decoded.total,
+            timing: joined.timing,
+            max_tip_feed_ratio: self.decoded.max_tip_feed_ratio,
+            winding_turns: 0.0,
+            winding_turns_by_axis: self.decoded.winding_turns_by_axis.clone(),
+        }
+    }
 }
 
 /// Cut `source` at the operation comments after its first, into stretches
@@ -325,6 +366,31 @@ pub fn decode_by_operation(
     store: Option<&dyn StretchStore>,
     canceled: &AtomicBool,
 ) -> Option<MotionProgram> {
+    decode_by_operation_with_stretches(
+        source,
+        config,
+        machine,
+        lines,
+        tool_change_seconds,
+        gauge_lengths,
+        store,
+        canceled,
+    )
+    .map(|(program, _)| program)
+}
+
+/// [decode_by_operation], with each decoded stretch and its place.
+#[allow(clippy::too_many_arguments)]
+pub fn decode_by_operation_with_stretches(
+    source: &str,
+    config: &MachineConfig,
+    machine: &dyn Kinematics,
+    lines: &[OperationLines],
+    tool_change_seconds: Option<f64>,
+    gauge_lengths: &BTreeMap<u32, f64>,
+    store: Option<&dyn StretchStore>,
+    canceled: &AtomicBool,
+) -> Option<(MotionProgram, Vec<MotionStretch>)> {
     let lines = if lines.is_empty() {
         comment_operations(source)
             .into_iter()
@@ -391,10 +457,10 @@ pub fn decode_by_operation(
         };
         let part = match store {
             Some(store) => store.decoded(input, entry, &state, later[index], &decode),
-            None => decode().map(Arc::new),
+            None => decode().map(|decoded| (Arc::new(decoded), None)),
         }?;
-        state = part.exit;
-        let broke = part.broke;
+        state = part.0.exit;
+        let broke = part.0.broke;
         decoded.push(part);
         if broke {
             break;
@@ -422,7 +488,7 @@ fn decode_by_operation_whole(
     gauge_lengths: &BTreeMap<u32, f64>,
     store: Option<&dyn StretchStore>,
     canceled: &AtomicBool,
-) -> Option<MotionProgram> {
+) -> Option<(MotionProgram, Vec<MotionStretch>)> {
     let input = StretchInput {
         text: source.to_owned(),
         line_offset: 0,
@@ -451,7 +517,7 @@ fn decode_by_operation_whole(
     };
     let part = match store {
         Some(store) => store.decoded(&input, None, &state, None, &decode),
-        None => decode().map(Arc::new),
+        None => decode().map(|decoded| (Arc::new(decoded), None)),
     }?;
     join(
         std::slice::from_ref(&input),
@@ -488,12 +554,13 @@ fn empty_program(machine: &dyn Kinematics) -> MotionProgram {
 fn join(
     inputs: &[StretchInput],
     interpreted: &[Arc<Stretch>],
-    decoded: &[Arc<DecodedStretch>],
+    decoded: &[(Arc<DecodedStretch>, Option<[u8; 32]>)],
     lines: &[OperationLines],
     machine: &dyn Kinematics,
     tool_change_seconds: Option<f64>,
     canceled: &AtomicBool,
-) -> Option<MotionProgram> {
+) -> Option<(MotionProgram, Vec<MotionStretch>)> {
+    let mut stretches = Vec::with_capacity(decoded.len());
     let tool_change_seconds = tool_change_seconds.filter(|value| value.is_finite() && *value > 0.0);
     let mut output = empty_program(machine);
     let mut tool_numbers = Vec::new();
@@ -507,7 +574,7 @@ fn join(
             finding.line = finding.line.map(line);
             finding
         }));
-        let Some(part) = decoded.get(index) else {
+        let Some((part, key)) = decoded.get(index) else {
             pending_tool_changes += stretch
                 .program
                 .events
@@ -517,7 +584,15 @@ fn join(
             continue;
         };
         let offset = output.total;
+        stretches.push(MotionStretch {
+            decoded: Arc::clone(part),
+            key: *key,
+            offset,
+            line_offset: input.line_offset,
+            first_op: input.first_op,
+        });
         let op = |op: Option<usize>| op.map(|op| op + input.first_op);
+
         output.moves.extend(part.moves.iter().map(|motion| {
             let mut motion = *motion;
             motion.t0 += offset;
@@ -560,7 +635,7 @@ fn join(
     let mut lines = lines.to_vec();
     lines.sort_by_key(|range| range.first);
     finish(&mut output, tool_numbers, &diagnostics, &lines);
-    (!canceled.load(Ordering::Relaxed)).then_some(output)
+    (!canceled.load(Ordering::Relaxed)).then_some((output, stretches))
 }
 
 #[cfg(test)]
@@ -644,18 +719,19 @@ M2
             state: &DecodeState,
             later_length_tcp: Option<bool>,
             decode: &dyn Fn() -> Option<DecodedStretch>,
-        ) -> Option<Arc<DecodedStretch>> {
+        ) -> Option<(Arc<DecodedStretch>, Option<[u8; 32]>)> {
             let key = serde_json::to_vec(&(input, entry, state, later_length_tcp)).unwrap();
             let known = self.decoded.lock().unwrap().get(&key).cloned();
             let mut counts = self.counts.lock().unwrap();
             if let Some(known) = known {
                 counts[0] += 1;
-                return Some(known);
+                return Some((known, None));
             }
             counts[1] += 1;
             let fresh = Arc::new(decode()?);
             self.decoded.lock().unwrap().insert(key, fresh.clone());
-            Some(fresh)
+            Some((fresh, None))
+
         }
     }
 
