@@ -153,7 +153,7 @@ function Targets({op}: {op: any}) {
         </div>}
         {holeOnly && <Check checked={Boolean(S.sameDia)} onChange={(on) => opAction(op, 'same-dia', {value:on})}>Same diameter</Check>}
       </div>
-      {t?.chainClosures?.length > 0 && <div class={cx('pick', stockLive && 'live')} onClick={box('__stock')}>
+      {t?.stockContours && <div class={cx('pick', stockLive && 'live')} onClick={box('__stock')}>
         <div class="phd"><span class="label">Stock contours</span>{stockLive && <span class="live-hint">Picking loops</span>}</div>
         <div class="chips">{stockChains.length ? stockChains.map((c: any, i: number) =>
           <Chip key={i} label={geo?.chainName?.(c) ?? `Loop · ${c.edges.length} edges`} onRemove={() => opAction(op, 'stock-remove', {index:i})} removeLabel="Remove stock contour" />)
@@ -168,7 +168,7 @@ function Targets({op}: {op: any}) {
         return <div key={f.key} class={cx('pick', live && 'live')} onClick={box(f.key)}>
           <div class="phd"><span class="label">{control.title}</span>{live && <span class="live-hint">Picking</span>}</div>
           <div class="chips">{chips.length ? chips.map((chip) => <Chip key={chip.op} label={chip.label} onRemove={() => chipAction(c, widget, chip.op)} />) : <span class="empty">None</span>}</div>
-          {control.editor && c.state.value != null && <details><summary>Setup XY limits</summary><CompoundControl c={c} widget={widget} /></details>}
+          {control.editor && (widget === 'boundary' || c.state.value != null) && <details><summary>{widget === 'boundary' ? 'Machining boundary' : 'Setup XY limits'}</summary><CompoundControl c={c} widget={widget} /></details>}
         </div>;
       })}
     </div>

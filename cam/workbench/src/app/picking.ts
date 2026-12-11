@@ -151,15 +151,26 @@ export function aimAtCursor(detail: any): any {
   const all = ladder.rungs(hit?.face, edge);
   if (!all.length) return {hit};
   let {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op)) : {rungs:all, start:0};
-  // Faces takes the one face; Tab steps out to its smooth region.
-  if (op && !S.live && pickMode(op) === 'faces') { const faces = rungs.filter((r: any) => r.rung === 'oneFace' || r.rung === 'group'); if (faces.length) { rungs = faces; start = Math.max(0, faces.findIndex((r: any) => r.rung === 'oneFace')); } }
+  // Faces starts at the face. Tab can take a tangent or same-surface group.
+  if (op && !S.live && pickMode(op) === 'faces') {
+    rungs = rungs.filter((r: any) => ['oneFace', 'group', 'sameSurface'].includes(r.rung));
+    start = Math.max(0, rungs.findIndex((r: any) => r.rung === 'oneFace'));
+    if (detail.shift) {
+      const single = rungs.find((r: any) => r.rung === 'oneFace');
+      if (single) return {hit, ...single, rungs, index:start};
+    }
+  }
   // Edges takes the tangent chain at the cursor; Tab steps to the one edge.
   if (op && !S.live && pickMode(op) === 'edges') { rungs = all.filter((r: any) => r.rung === 'chain' || r.rung === 'oneEdge'); start = 0; if (!rungs.length) return {hit}; }
-  const spot = `${hit?.face}|${edge?.id}|${op?.id}`;
+  const spot = `${hit?.face}|${edge?.id}|${op?.id}|${op && pickMode(op)}`;
   if (S.rung?.spot !== spot) S.rung = {spot, index:start};
   if (detail.alt) S.rung.index = rungs.length - 1;
   const index = rungs.length ? Math.min(S.rung.index, rungs.length - 1) : -1;
-  const at = rungs[index] ?? {rung:all[0].rung, feature:all[0].feature};
+  // With an explicit Faces mode, an ineligible face remains visible with
+  // the refusal tag. Never substitute a feature or a nearby edge.
+  const at = rungs[index] ?? (op && !S.live && pickMode(op) === 'faces'
+    ? {rung:'oneFace', feature:ladder.faceOf.get(hit?.face)}
+    : all[0]);
   for (const r of all) if (r.feature.synthetic) S.made.set(r.feature.id, r.feature);
   return {hit, feature:at.feature, rung:at.rung, rungs, index};
 }

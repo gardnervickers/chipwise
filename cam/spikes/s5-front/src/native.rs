@@ -130,6 +130,7 @@ impl NextPlanner for NativeAdapter {
                     .unwrap_or(input.machine.max_feed_mm_min),
             ),
             gaps: Mutex::new(None),
+            omitted_floor: Mutex::new(None),
             travel_feed,
             choices: Mutex::new(Vec::new()),
         };
@@ -159,6 +160,7 @@ impl NextPlanner for NativeAdapter {
         };
         let result = chain(&operation, options);
         let gaps = pattern.gaps.into_inner().expect("prepared gap collection");
+        let omitted_floor = pattern.omitted_floor.into_inner().expect("omitted roughing floor");
         // The links were chosen with the feeds' values. The plan stands while
         // every arrival, tried in the order the feeds as they are give, comes
         // out on the way it did.
@@ -178,7 +180,12 @@ impl NextPlanner for NativeAdapter {
                 })
             }
             (result, gaps) => result.map(|planned| {
-                let planned = planned.with_spindle_rpm(rpm);
+                let mut planned = planned.with_spindle_rpm(rpm);
+                if let Some(depth) = omitted_floor {
+                    planned = planned.with_execution_note(format!(
+                        "Picked roughing floor at Z{depth:.3} mm omitted. The tool cannot reach that level with the programmed allowances."
+                    ));
+                }
                 match gaps {
                     Some(GapReport::Generated(gaps)) => planned.with_adaptive_gaps(gaps),
                     _ => planned,
@@ -206,6 +213,8 @@ struct LivePattern<'a> {
     // The synchronous chain receives motion through Pattern and hands the
     // operation's certified level sidecars back to the caller here.
     gaps: Mutex<Option<GapReport>>,
+    /// Picked floor refused by the section solver after shallower cuts were kept.
+    omitted_floor: Mutex<Option<f64>>,
     /// Feed for level travel in air, or its placeholder.
     travel_feed: f64,
     /// How each arrival was chosen with the feeds' values.
@@ -311,7 +320,7 @@ impl LivePattern<'_> {
         let mut prepared =
             prepared::Schedule::new(ctx.op.clone(), self.tool.clone(), self.recipe.frame.axis);
         let mut clock = StageClock::default();
-        let schedule = clock.time(0, || self.recipe.schedule(ctx))?;
+        let (schedule, omitted_floor) = clock.time(0, || self.recipe.schedule(ctx))?;
         let removable = schedule
             .iter()
             .any(|scheduled| !scheduled.section.removable.components().is_empty());
@@ -457,6 +466,9 @@ impl LivePattern<'_> {
         // refusal reports it. Nor is stock the tool cannot reach inside a
         // picked area: that area is what the operation was asked to cut.
         let picked = self.recipe.clearing_region().is_some();
+        if pass_count == 0 && omitted_floor.is_some() {
+            return Err(chipwise_ops_prismatic::adaptive::UNREACHABLE_PICKED_FLOOR.into());
+        }
         if pass_count == 0
             && (!removable
                 || prepared.gaps.iter().all(|gap| {
@@ -476,6 +488,7 @@ impl LivePattern<'_> {
                 Some(GapReport::NoCuts(prepared.gaps));
             return Err("Native adapter did not generate a cutting pass".into());
         }
+        *self.omitted_floor.lock().expect("omitted roughing floor") = omitted_floor;
         {
             let heights = drive::Heights {
                 blank_top: model.blank_max[2],

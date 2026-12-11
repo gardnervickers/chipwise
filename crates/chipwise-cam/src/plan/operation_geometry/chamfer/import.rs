@@ -223,6 +223,39 @@ pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) {
         })
         .collect();
     mesh["face_wires"] = json!(face_wires);
+    // A split toroidal fillet can have disjoint trims on the same surface.
+    // Retain the torus geometry for grouping such trims in the picker.
+    mesh["face_tori"] = json!(
+        part.faces
+            .iter()
+            .map(|face| match &face.surface {
+                Surface::Torus {
+                    frame,
+                    major,
+                    minor,
+                } => {
+                    let mut axis = frame.z;
+                    if axis
+                        .iter()
+                        .find(|v| v.abs() > 1e-8)
+                        .is_some_and(|v| *v < 0.0)
+                    {
+                        axis = scale(axis, -1.0);
+                    }
+                    Some(
+                        frame
+                            .origin
+                            .into_iter()
+                            .chain(axis)
+                            .chain([*major, *minor])
+                            .map(|v| (v * 1e6).round() as i64)
+                            .collect::<Vec<_>>(),
+                    )
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    );
     mesh["edge_face_ids"] = json!(face_ids);
     mesh["edge_vertices"] = json!(vertices);
     mesh["chamfer_edges"] = json!(chamfers);

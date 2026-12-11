@@ -82,6 +82,21 @@ test('a kind that takes faces takes the face a one-face feature stands for', () 
   assert.equal(ladder.options(rungs, 'clear', {}).rungs[0].feature.id, 'bore:2');
 });
 
+test('a split fillet has independent face picks and a same-surface rung', () => {
+  const trims = Array.from({length:8}, (_, n) => ({...face(n), shape:'torus', looks:'curved', surfaceKey:'fillet'}));
+  const other = {...face(8), shape:'torus', looks:'curved', surfaceKey:'other'};
+  const ladder = new Ladder(manifest, [...trims, other]);
+  let targets = {};
+  for (const trim of trims) {
+    const {rungs, start} = ladder.options(ladder.rungs(trim.id), 'surf', targets);
+    assert.equal(rungs[start].feature.id, trim.id);
+    targets = withTarget(manifest, targets, rungs[start].feature);
+  }
+  assert.deepEqual(targets.faces, trims.map((f) => f.id));
+  const same = ladder.rungs('face-0').find((r) => r.rung === 'sameSurface');
+  assert.deepEqual(featureTargets(manifest, same.feature), targets);
+});
+
 test('edges snap within the radius and only on the face under the cursor', () => {
   const ladder = new Ladder(manifest, features);
   const project = ([x, y]) => ({x:x*10, y:y*10, behind:false});

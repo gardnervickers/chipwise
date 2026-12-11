@@ -457,6 +457,15 @@ impl PlannedOperation {
         self
     }
 
+    /// Present a strategy decision on this generated operation.
+    pub fn with_execution_note(mut self, note: String) -> Self {
+        self.execution
+            .get_or_insert_with(|| OperationExecution { readouts: Value::Null, notes: Vec::new() })
+            .notes
+            .push(note);
+        self
+    }
+
     /// Record the stock a prepared adaptive path deliberately leaves behind.
     /// Verification reports it once as located stock-left issues, so it is
     /// not repeated level by level among the operation's notes.

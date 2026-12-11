@@ -15,7 +15,7 @@ const TANGENT_DEG = 1;
 // Edges continue a chain when their directions differ by less than this.
 const CHAIN_DEG = 8;
 
-export const RUNG_WORDS = {feature:'feature', parent:'whole feature', group:'tangent faces', oneFace:'single face', chain:'tangent chain', oneEdge:'single edge'};
+export const RUNG_WORDS = {feature:'feature', parent:'whole feature', group:'tangent faces', sameSurface:'same surface', oneFace:'single face', chain:'tangent chain', oneEdge:'single edge'};
 
 export class Ladder {
   constructor(manifest, features) {
@@ -23,11 +23,20 @@ export class Ladder {
     this.features = features ?? [];
     this.faceOf = new Map();
     this.owners = new Map();
+    this.surfaces = new Map();
     this.edges = [];
     for (const f of this.features) {
       const kind = manifest.feature(f.kind);
       if (kind.address === 'edges') { if (f.points?.length > 1) this.edges.push(f); continue; }
-      if (kind.generic) { for (const face of f.faces ?? []) this.faceOf.set(face, f); continue; }
+      if (kind.generic) {
+        for (const face of f.faces ?? []) {
+          this.faceOf.set(face, f);
+          if (!f.surfaceKey) continue;
+          if (!this.surfaces.has(f.surfaceKey)) this.surfaces.set(f.surfaceKey, []);
+          this.surfaces.get(f.surfaceKey).push(face);
+        }
+        continue;
+      }
       for (const face of f.faces ?? []) {
         if (!this.owners.has(face)) this.owners.set(face, []);
         this.owners.get(face).push(f);
@@ -67,9 +76,11 @@ export class Ladder {
     if (face) {
       const owners = (this.owners.get(face) ?? []).slice().sort((a, b) => a.faces.length - b.faces.length);
       owners.forEach((f, i) => add(i ? 'parent' : 'feature', f));
+      const single = this.faceOf.get(face);
+      const same = this.surfaces.get(single?.surfaceKey);
+      if (same?.length > 1) add('sameSurface', {id:`surface:${same[0]}`, kind:single.kind, name:single.name, faces:same, synthetic:true});
       const group = this.group(face);
       if (group) add('group', group);
-      const single = this.faceOf.get(face);
       if (single) add('oneFace', single);
     }
     if (edge) {
@@ -93,7 +104,8 @@ export class Ladder {
       const single = r.feature.faces?.length === 1 && this.faceOf.get(r.feature.faces[0]);
       return kind && single && !accepts(this.manifest, kind, r.feature) ? {rung:'oneFace', feature:single} : r;
     };
-    const taken = kind ? rungs.map(asFace).filter((r) => accepts(this.manifest, kind, r.feature) && (r.rung !== 'group' || bends)) : rungs;
+    const taken = kind ? rungs.map(asFace).filter((r) => accepts(this.manifest, kind, r.feature) &&
+      (!['group', 'sameSurface'].includes(r.rung) || bends)) : rungs;
     if (!taken.length) return {rungs:taken, start:-1};
     // Surface toolpaths take the face clicked, as Fusion does; Tab reaches
     // the tangent faces round it.

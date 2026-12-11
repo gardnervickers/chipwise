@@ -265,6 +265,9 @@ pub(crate) fn features(
             "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags":tags,
         });
+        if let Some(torus) = part.mesh["face_tori"][index].as_array() {
+            row["surfaceKey"] = json!(format!("torus:{torus:?}"));
+        }
         // Expose only complete B-rep wires. Legacy meshes without wire data
         // still support single edges through their vertex incidence.
         if let Ok(chains) = part.face_chains(index) {
