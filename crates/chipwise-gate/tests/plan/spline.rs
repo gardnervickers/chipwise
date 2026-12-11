@@ -194,17 +194,21 @@ fn spline_link_posts_and_replays_with_lower_jerk_time_than_its_chords() {
         lowering_options: Some(&lower_options),
     };
     let dialect = tcp::lookup("linuxcnc-tcp").unwrap();
-    let post = |native_splines| {
+    let post_in = |native_splines, path_mode| {
         tcp::post(
             &request,
             dialect.as_ref(),
             &tcp::Options {
                 native_splines,
+                path_mode,
                 ..tcp::Options::default()
             },
         )
         .unwrap()
     };
+    // The default post writes no path mode, and the spline posts in the
+    // controller's own (#363).
+    let post = |native_splines| post_in(native_splines, None);
     let native = post(true);
     let fallback = post(false);
     let g5 = |line: &str| line.split_ascii_whitespace().any(|word| word == "G5");
@@ -253,7 +257,18 @@ fn spline_link_posts_and_replays_with_lower_jerk_time_than_its_chords() {
     let (native_summary, native_s, native_origins) = replay(native);
     let (fallback_summary, fallback_s, fallback_origins) = replay(fallback);
     eprintln!("spline {native_s:.6} s, {chord_count} chords {fallback_s:.6} s");
-    assert!(native_s < fallback_s);
+    // Blending without a limit, the controller runs the chords through
+    // their corners at feed, as fast as the spline.
+    assert!((native_s - fallback_s).abs() <= 1e-4 * fallback_s);
+    // In exact path the chords stop at every corner and the spline does not.
+    let exact = |native_splines| {
+        post_in(native_splines, Some(chipwise_post::PathMode::Exact))
+            .cycle_time_jerk_s
+            .unwrap()
+    };
+    let (exact_native_s, exact_fallback_s) = (exact(true), exact(false));
+    eprintln!("exact path: spline {exact_native_s:.6} s, chords {exact_fallback_s:.6} s");
+    assert!(exact_native_s < exact_fallback_s);
     assert_eq!(native_summary.collisions, 0);
     assert_eq!(fallback_summary.collisions, 0);
     assert!(native_summary.remaining_mm3 < (max - min).element_product() - 1.0);
