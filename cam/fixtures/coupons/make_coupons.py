@@ -77,6 +77,18 @@ split-bore.step - bearing-block.step at half size, for rotary work on 23 mm
                   bar along X: an 18 mm square body 24 long with R4 corners
                   split from the top by a slot 8 wide and 9 deep along X, and
                   an 11 mm bore along Y at x 12, z 3 through both blocks.
+rot-eccentric.step - a 12 mm collar 3 long along +X from the origin, then an
+                  eccentric round 7.6 across centred 2 mm above the axis to
+                  x 15: a cam lobe whose distance from the axis runs from 1.8
+                  to 5.8, for rotary finishing on 12.4 mm bar.
+rot-journal-step.step - a 12 mm bar 12 long along +X from the origin, then an
+                  8 mm journal to x 24: two rounds and a square shoulder.
+rot-groove.step - a 12 mm bar 24 long along +X from the origin with a groove
+                  5 wide and 2 deep around it from x 9.5 to x 14.5: two
+                  shoulders facing each other across a 4 mm floor round.
+rot-slot.step   - a 12 mm bar 24 long along +X from the origin with a slot 4
+                  wide and 3 deep along its whole +Z side: two walls along
+                  the axis and a flat floor 3 from it.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -344,6 +356,28 @@ def split_bore():
     return cut(body, bore)
 
 
+def bar_x(x0, radius, length, z=0.0):
+    """A round along +X, seam on top."""
+    axes = gp_Ax2(gp_Pnt(x0, 0, z), gp_Dir(1, 0, 0), gp_Dir(0, 0, 1))
+    return BRepPrimAPI_MakeCylinder(axes, radius, length).Shape()
+
+
+def rot_eccentric():
+    return unified(fuse(bar_x(0, 6, 3), bar_x(3, 3.8, 12, z=2)))
+
+
+def rot_journal_step():
+    return unified(fuse(bar_x(0, 6, 12), bar_x(12, 4, 12)))
+
+
+def rot_groove():
+    return cut(bar_x(0, 6, 24), cut(bar_x(9.5, 7, 5), bar_x(9, 4, 6)))
+
+
+def rot_slot():
+    return cut(bar_x(0, 6, 24), box(12, 0, 3, 26, 4, 4))
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
@@ -355,7 +389,9 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "bar-flat-short": bar_flat_short, "pocket-hole": pocket_hole,
            "filleted-slot": filleted_slot, "chamfered-plate": chamfered_plate,
            "bar-cross-bore": bar_cross_bore, "bar-flat-keyway": bar_flat_keyway, "dish": dish,
-           "step-holes": step_holes, "split-bore": split_bore}
+           "step-holes": step_holes, "split-bore": split_bore,
+           "rot-eccentric": rot_eccentric, "rot-journal-step": rot_journal_step,
+           "rot-groove": rot_groove, "rot-slot": rot_slot}
 
 
 def write(shape, path, name):
