@@ -1985,6 +1985,10 @@ impl<'a> Writer<'a> {
                         self.bad("A turning block is too slow for the inverse-time feed word")
                     );
                 }
+                // Measured against the lowered move's exact-stop time, which
+                // the plan's cycle time sums.
+                let share = motion.achievable_duration_s() * span * (local[1] - local[0]);
+                self.plan.posted.checks.pivot_stop_s += 60.0 / per_minute - share;
                 Rate::Inverse {
                     per_minute,
                     seconds: 60.0 / per_minute,

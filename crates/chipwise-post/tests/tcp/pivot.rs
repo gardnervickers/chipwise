@@ -62,6 +62,9 @@ fn turning_blocks_follow_the_pivot_in_inverse_time() {
     // The blocks take at least the lowered two seconds between them. Each
     // starts and ends at rest, so they may take longer.
     assert!(seconds >= 2.0 - 1e-6, "{seconds}");
+    // The post reports what the stops add to the plan's time (#361).
+    assert!(post.checks.pivot_stop_s > 0.0);
+    assert!(post.checks.pivot_stop_s < seconds);
     // With the table still the programmed path has the tip's own length,
     // so the cut along the axis is an ordinary feed-per-minute block.
     let still = post.move_lines[1].lines.unwrap();
