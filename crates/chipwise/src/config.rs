@@ -175,6 +175,7 @@ impl Draft {
         operations
     }
 
+    /// Project the draft's settings and edits into the native job.
     pub fn prepare(&self, part: &Part) -> Result<Job, String> {
         if self.settings["tools"]["shopOnly"] != true {
             return self.prepare_job(part);
@@ -203,6 +204,16 @@ impl Draft {
         job.tools.restrict = true;
         job.tools.allowed = allowed;
         Ok(job)
+    }
+
+    /// Prepare a plan input, seeding setups if the job requested suggestions.
+    pub fn prepare_for_plan(&self, part: &Part) -> Result<Job, String> {
+        let job = self.prepare(part)?;
+        if self.every_face {
+            chipwise_cam::Planner::default().with_suggested_setups(part, job)
+        } else {
+            Ok(job)
+        }
     }
 
     fn prepare_job(&self, part: &Part) -> Result<Job, String> {
@@ -424,11 +435,7 @@ impl Draft {
                 }
             }
         }
-        if self.every_face {
-            chipwise_cam::Planner::default().with_suggested_setups(part, job)
-        } else {
-            Ok(job)
-        }
+        Ok(job)
     }
 
     pub fn reconcile(&mut self, planned: &Planned) {

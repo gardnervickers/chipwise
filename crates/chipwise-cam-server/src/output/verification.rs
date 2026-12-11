@@ -256,7 +256,7 @@ fn shallow_dome_parallel_has_clear_withdrawals() {
     let part = analyse_step(dome).unwrap();
     let mut draft = Draft::new("dome.step", "");
     let mut planner = Planner::default();
-    let job = draft.prepare(&part).unwrap();
+    let job = draft.prepare_for_plan(&part).unwrap();
     draft.engine = planner
         .plan_preview_with_registry(&part, job, &NextRegistry::default())
         .unwrap()
