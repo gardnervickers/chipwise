@@ -845,10 +845,11 @@ impl App {
             };
             drop(foreground);
             let _ = done.send(published);
-            if cause != "resume" {
-                app.start_playbacks(&job, rev);
+            // Verification shares the workers with playback, so it waits
+            // for the setup on screen.
+            if cause == "resume" || !app.start_playbacks(&job, rev) {
+                app.start_verification(&job, rev);
             }
-            app.start_verification(&job, rev);
         });
         result
     }
@@ -859,25 +860,29 @@ impl App {
     /// A setup's playback plays the setups before it as it needs them, but
     /// they are announced after it. Each setup takes the playback lane on
     /// its own, so a request for another setup waits for one setup at
-    /// most, and a newer revision stops the rest.
-    pub fn start_playbacks(self: &Arc<Self>, job: &Arc<Session>, rev: u64) {
+    /// most, and a newer revision stops the rest. Verification starts once
+    /// the first setup has played. False when there is nothing to play.
+    pub fn start_playbacks(self: &Arc<Self>, job: &Arc<Session>, rev: u64) -> bool {
         let Ok(state) = job.lock() else {
-            return;
+            return false;
         };
         if state.rev != rev || state.working || state.error.is_some() {
-            return;
+            return false;
         }
         let (Some(plan), Some(part)) = (state.plan.clone(), state.part.clone()) else {
-            return;
+            return false;
         };
         let order = playback_order(&plan, state.focus.as_deref());
+        if order.is_empty() {
+            return false;
+        }
         let run = state.verification_run();
         let simulations = self.simulation_cache(&job.id, rev, &run, &plan);
         drop(state);
         let app = self.clone();
         let job = job.clone();
         tokio::spawn(async move {
-            for setup in order {
+            for (index, setup) in order.into_iter().enumerate() {
                 let (simulations, part, plan) = (simulations.clone(), part.clone(), plan.clone());
                 let id = setup.clone();
                 let played = app
@@ -889,6 +894,9 @@ impl App {
                             .ok()
                     })
                     .await;
+                if index == 0 {
+                    app.start_verification(&job, rev);
+                }
                 if !run.is_current() {
                     return;
                 }
@@ -908,6 +916,7 @@ impl App {
                 );
             }
         });
+        true
     }
 
     /// Read the STEP file and publish the part, its setups and the operations
