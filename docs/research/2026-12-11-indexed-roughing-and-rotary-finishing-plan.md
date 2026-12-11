@@ -47,7 +47,7 @@ Thickest stock left, Fusion defaults, read in the simulator at the end of the fo
 - Shaft: about 2 mm in a strip along one side, and about 1.7 mm on the two flats. A small hole the 6 mm tool cannot enter keeps about 2.5 mm.
 - Bearing block: the round outer faces keep about 5 mm, which is the whole Ø46-over-Ø36 allowance, so they were never cut. The cross bore along Y (the A90/A270 direction) is left with more than 10 mm. Everything else is about 1.5 mm or less.
 
-None of the three parts meets "nothing thicker than the stepdown" at Chipwise's 2.1 mm stepdown on the block. The lobe and shaft leave 1.7 to 2 mm, well above Fusion's own 0.3 mm stock to leave.
+Against this plan's rule of nothing thicker than the stepdown (2.1 mm on em6): the lobe passes, the shaft is at the limit (2.5 mm in the small hole), and the block fails. All three leave far more than the 0.3 mm stock to leave that was asked for.
 
 "Fusion defaults" is what a user gets by picking the tool and its aluminium preset: stepdown min(0.75 × flute, 2.5 × D) = 15 mm on both tools, optimal load 0.4 × D (2.4 mm; 3.2 mm on em8), 2388 mm/min at 12000 rpm on em6 and 3177 mm/min on em8. "Chipwise's engagement" sets only stepdown 2.1 mm, optimal load 0.47 mm and 897 mm/min, the calculator's values for em6 on the PM728 quoted above. The em8 values were not at hand on the Mac, so the block has no matched run.
 
