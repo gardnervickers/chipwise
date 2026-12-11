@@ -379,35 +379,176 @@ pub fn from_interpreted_with_tools_until(
     // Preserve source ordering when ranges coincide.
     lines.sort_by_key(|range| range.first);
     let tool_change_seconds = tool_change_seconds.filter(|value| value.is_finite() && *value > 0.0);
-    let mut events = program.events.iter().peekable();
+    let mut state = DecodeState::default();
+    let SegmentRun {
+        found_motion,
+        next_event,
+        tool_numbers,
+        ..
+    } = decode_segments(
+        program,
+        config,
+        machine,
+        &lines,
+        tool_change_seconds,
+        gauge_lengths,
+        &mut state,
+        None,
+        &mut output,
+        canceled,
+    )?;
+    if !found_motion {
+        output.timing = Timing::Feed;
+    }
+    let pending_tool_changes = program.events[next_event..]
+        .iter()
+        .filter(|event| event.kind == EventKind::ToolChange)
+        .count();
+    output.total += pending_tool_changes as f64 * tool_change_seconds.unwrap_or(0.0);
+    finish(&mut output, tool_numbers, &program.diagnostics, &lines);
+    (!canceled.load(Ordering::Relaxed)).then_some(output)
+}
+
+/// Number the tools used in ascending order and add the interpreter's
+/// diagnostics, each at the time of the first move on or after its line.
+fn finish(
+    output: &mut MotionProgram,
+    tool_numbers: Vec<Option<u32>>,
+    diagnostics: &[chipwise_gcode::contract::Finding],
+    lines: &[OperationLines],
+) {
+    output.tools = tool_numbers
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    for (motion, number) in output.moves.iter_mut().zip(tool_numbers) {
+        motion.tool = number.and_then(|number| output.tools.binary_search(&number).ok());
+    }
+    let mut first_time_by_line = BTreeMap::new();
+    if !diagnostics.is_empty() {
+        for motion in &output.moves {
+            first_time_by_line.entry(motion.line).or_insert(motion.t0);
+        }
+    }
+    for finding in diagnostics {
+        output.findings.push(MotionFinding {
+            code: finding.code.clone(),
+            message: finding.message.clone(),
+            line: finding.line,
+            source: None,
+            op: finding
+                .line
+                .and_then(|line| operation_at(lines, line))
+                .map(|range| range.op),
+            t: finding.line.map_or(0.0, |line| {
+                first_time_by_line
+                    .range(line..)
+                    .next()
+                    .map_or(output.total, |(_, &time)| time)
+            }),
+            // The interpreter reports machine XYZ, which is not the part-frame location.
+            location: None,
+            severity: finding.severity,
+        });
+    }
+}
+
+/// Whether a tool length change turns TCP on with it. TCP G words are
+/// kept in tenths: G43.4 is 434.
+fn length_change_turns_tcp_on(
+    config: &MachineConfig,
+    event: &chipwise_gcode::contract::Event,
+) -> bool {
+    config.tcp.as_ref().is_some_and(|codes| {
+        codes.on.iter().any(|&on| {
+            let word = if on % 10 == 0 {
+                format!("G{}", on / 10)
+            } else {
+                format!("G{}.{}", on / 10, on % 10)
+            };
+            event.code.as_deref() == Some(word.as_str())
+        })
+    })
+}
+
+/// What the decoder carries from one segment to the next besides the
+/// clock: the path control in force, the blend the last move ended in,
+/// and whether the last TCP move held a singular pose.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct DecodeState {
+    blend_mm: f64,
+    incoming_blend_mm: f64,
+    naive_mm: f64,
+    incoming_naive_mm: f64,
+    singular: bool,
+}
+
+impl DecodeState {
+    fn event(
+        &mut self,
+        event: &chipwise_gcode::contract::Event,
+        total: &mut f64,
+        tool_change_seconds: Option<f64>,
+    ) {
+        if event.kind == EventKind::ToolChange {
+            *total += tool_change_seconds.unwrap_or(0.0);
+            self.incoming_blend_mm = 0.0;
+            self.incoming_naive_mm = 0.0;
+        }
+        if event.kind == EventKind::PathControl {
+            self.blend_mm = event.blend_deviation_mm();
+            self.naive_mm = event.naive_cam_tolerance_mm.unwrap_or_default();
+        }
+    }
+}
+
+/// What [decode_segments] leaves besides the moves in its output.
+struct SegmentRun {
+    found_motion: bool,
+    /// Decoding stopped at a move it cannot replay.
+    broke: bool,
+    /// The first event not yet applied.
+    next_event: usize,
+    /// Controller tool numbers, by move.
+    tool_numbers: Vec<Option<u32>>,
+}
+
+/// Time and check `program`'s segments into `output`, from `state`.
+/// `later_length_tcp` says whether the first tool length change after
+/// `program`, in a later stretch, also turns TCP on.
+#[allow(clippy::too_many_arguments)]
+fn decode_segments(
+    program: &InterpretedProgram,
+    config: &MachineConfig,
+    machine: &dyn Kinematics,
+    lines: &[OperationLines],
+    tool_change_seconds: Option<f64>,
+    gauge_lengths: &BTreeMap<u32, f64>,
+    state: &mut DecodeState,
+    later_length_tcp: Option<bool>,
+    output: &mut MotionProgram,
+    canceled: &AtomicBool,
+) -> Option<SegmentRun> {
     // Where each length offset comes on, and whether TCP comes on with it.
     let length_changes: Vec<_> = program
         .events
         .iter()
         .filter(|event| event.kind == EventKind::ToolLengthOffsetChange)
         .map(|event| {
-            // TCP G words are kept in tenths: G43.4 is 434.
-            let tcp = config.tcp.as_ref().is_some_and(|codes| {
-                codes.on.iter().any(|&on| {
-                    let word = if on % 10 == 0 {
-                        format!("G{}", on / 10)
-                    } else {
-                        format!("G{}.{}", on / 10, on % 10)
-                    };
-                    event.code.as_deref() == Some(word.as_str())
-                })
-            });
-            (event.before_segment, tcp)
+            (
+                event.before_segment,
+                length_change_turns_tcp_on(config, event),
+            )
         })
         .collect();
-    let mut blend_mm = 0.0;
-    let mut incoming_blend_mm = 0.0_f64;
-    let mut naive_mm = 0.0;
-    let mut incoming_naive_mm = 0.0_f64;
     let mut found_motion = false;
+    let mut broke = false;
+    let mut next_event = 0;
     let mut exceeded_feed_by_op = BTreeSet::new();
     let mut tripped_limits = BTreeSet::new();
-    let mut singular = false;
     let mut tool_numbers = Vec::with_capacity(program.segments.len());
     let mut missing_speed_lines: BTreeSet<_> = program
         .diagnostics
@@ -419,27 +560,24 @@ pub fn from_interpreted_with_tools_until(
         if canceled.load(Ordering::Relaxed) {
             return None;
         }
-        while let Some(event) = events.next_if(|event| event.before_segment <= index) {
-            if event.kind == EventKind::ToolChange {
-                output.total += tool_change_seconds.unwrap_or(0.0);
-                incoming_blend_mm = 0.0;
-                incoming_naive_mm = 0.0;
-            }
-            if event.kind == EventKind::PathControl {
-                blend_mm = event.blend_deviation_mm();
-                naive_mm = event.naive_cam_tolerance_mm.unwrap_or_default();
-            }
+        while let Some(event) = program
+            .events
+            .get(next_event)
+            .filter(|event| event.before_segment <= index)
+        {
+            next_event += 1;
+            state.event(event, &mut output.total, tool_change_seconds);
         }
         if segment.is_dwell() {
             output.total += segment.dwell_seconds.unwrap_or(0.0);
-            incoming_blend_mm = 0.0;
-            incoming_naive_mm = 0.0;
+            state.incoming_blend_mm = 0.0;
+            state.incoming_naive_mm = 0.0;
             continue;
         }
-        let bound = incoming_blend_mm.max(blend_mm);
-        let naive_bound = incoming_naive_mm.max(naive_mm);
-        incoming_blend_mm = blend_mm;
-        incoming_naive_mm = naive_mm;
+        let bound = state.incoming_blend_mm.max(state.blend_mm);
+        let naive_bound = state.incoming_naive_mm.max(state.naive_mm);
+        state.incoming_blend_mm = state.blend_mm;
+        state.incoming_naive_mm = state.naive_mm;
         let kind = if let Some(arc) = &segment.arc {
             MoveKind::Arc {
                 center: arc.center_work,
@@ -504,9 +642,10 @@ pub fn from_interpreted_with_tools_until(
         // with Z throughout, as a hand-written one with no tool table
         // lengths does.
         let next_length = length_changes.partition_point(|(before, _)| *before <= index);
-        let plain_offset_follows = length_changes
-            .get(next_length)
-            .is_some_and(|(_, tcp)| !*tcp);
+        let plain_offset_follows = match length_changes.get(next_length) {
+            Some((_, tcp)) => !*tcp,
+            None => later_length_tcp.is_some_and(|tcp| !tcp),
+        };
         if motion.interp == Interpolation::Joint
             && plain_offset_follows
             && segment.tool.is_some()
@@ -541,6 +680,7 @@ pub fn from_interpreted_with_tools_until(
                 "Replay cannot bound the programmed blend for this motion.".into(),
                 Severity::Error,
             ));
+            broke = true;
             break;
         }
         if let Some(message) = motion.unsupported_rotary(machine) {
@@ -551,6 +691,7 @@ pub fn from_interpreted_with_tools_until(
                 message,
                 Severity::Error,
             ));
+            broke = true;
             break;
         }
         let mut machine_from = joints(segment.start_machine, segment.start_machine_rotary());
@@ -569,6 +710,7 @@ pub fn from_interpreted_with_tools_until(
                     output.findings.push(motion.finding(machine, 0.0, "tcp_ik_budget",
                         "The TCP block exceeds the joint-path verification budget or has an invalid IK solution.".into(),
                         Severity::Error));
+                    broke = true;
                     break;
                 }
             }
@@ -585,6 +727,7 @@ pub fn from_interpreted_with_tools_until(
                 "The programmed move exceeds the supported timing range.".into(),
                 Severity::Error,
             ));
+            broke = true;
             break;
         }
         motion.profile = profile;
@@ -611,9 +754,9 @@ pub fn from_interpreted_with_tools_until(
             ));
         }
         if let Some(trace) = &trace {
-            motion.check_tcp(machine, trace, &mut singular, &mut output.findings);
+            motion.check_tcp(machine, trace, &mut state.singular, &mut output.findings);
         } else {
-            singular = false;
+            state.singular = false;
         }
         for joint in machine.joints() {
             let i = joint.name.index();
@@ -689,51 +832,12 @@ pub fn from_interpreted_with_tools_until(
         tool_numbers.push(segment.tool);
         found_motion = true;
     }
-    if !found_motion {
-        output.timing = Timing::Feed;
-    }
-    let pending_tool_changes = events
-        .filter(|event| event.kind == EventKind::ToolChange)
-        .count();
-    output.total += pending_tool_changes as f64 * tool_change_seconds.unwrap_or(0.0);
-    output.tools = tool_numbers
-        .iter()
-        .flatten()
-        .copied()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    for (motion, number) in output.moves.iter_mut().zip(tool_numbers) {
-        motion.tool = number.and_then(|number| output.tools.binary_search(&number).ok());
-    }
-    let mut first_time_by_line = BTreeMap::new();
-    if !program.diagnostics.is_empty() {
-        for motion in &output.moves {
-            first_time_by_line.entry(motion.line).or_insert(motion.t0);
-        }
-    }
-    for finding in &program.diagnostics {
-        output.findings.push(MotionFinding {
-            code: finding.code.clone(),
-            message: finding.message.clone(),
-            line: finding.line,
-            source: None,
-            op: finding
-                .line
-                .and_then(|line| operation_at(&lines, line))
-                .map(|range| range.op),
-            t: finding.line.map_or(0.0, |line| {
-                first_time_by_line
-                    .range(line..)
-                    .next()
-                    .map_or(output.total, |(_, &time)| time)
-            }),
-            // The interpreter reports machine XYZ, which is not the part-frame location.
-            location: None,
-            severity: finding.severity,
-        });
-    }
-    (!canceled.load(Ordering::Relaxed)).then_some(output)
+    Some(SegmentRun {
+        found_motion,
+        broke,
+        next_event,
+        tool_numbers,
+    })
 }
 
 fn operation_at(lines: &[OperationLines], line: usize) -> Option<OperationLines> {
@@ -1519,3 +1623,10 @@ fn lerp(from: f64, to: f64, f: f64) -> f64 {
 
 #[cfg(test)]
 mod tests;
+
+mod stretch;
+pub use stretch::{
+    ControllerState, DecodedStretch, MotionStretch, Stretch, StretchInput, StretchStore,
+    decode_by_operation, decode_by_operation_with_stretches, decode_stretch,
+    first_length_change_tcp, interpret_stretch, split_by_operation,
+};

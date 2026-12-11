@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 
 use chipwise_gcode::contract::{Interpolation, Plane, Severity};
+use chipwise_gcode::linuxcnc::ControllerState;
+
 use chipwise_kinematics::{TcpMotion, lower::timing::TcpPath};
 
 use super::{
@@ -13,22 +15,29 @@ use super::{
     readback::{decode, located},
 };
 
+/// Limit one stretch's feeds, reading the stretch as emitted from `entry`,
+/// the state the stretch before it left as emitted. Returns the state this
+/// stretch leaves: `Err` where the program cannot be cut after it.
 pub(super) fn apply(
     request: &Request<'_>,
     plan: &mut Plan<'_>,
     policy: FeedLimit,
-) -> Result<(), Error> {
+    entry: Option<&ControllerState>,
+    last: bool,
+) -> Result<Result<Option<ControllerState>, ()>, Error> {
     if !plan.multi {
-        return Ok(());
+        return Ok(Ok(None));
     }
-    let decoded = decode(plan, &plan.posted.text).program;
+    let read = decode(plan, &plan.posted.text, entry, last);
+    let exit = read.exit.filter(|_| !read.ended).map(Some).ok_or(());
+    let decoded = read.traced.program;
     if decoded
         .diagnostics
         .iter()
         .any(|f| f.severity == Severity::Error)
     {
         // Verification reports the interpreter's error with its source location.
-        return Ok(());
+        return Ok(exit);
     }
     let fail = |line, message: &str| {
         located(
@@ -203,5 +212,5 @@ pub(super) fn apply(
         }
     }
     plan.posted.joint_velocity_warnings = warnings.into_values().collect();
-    Ok(())
+    Ok(exit)
 }

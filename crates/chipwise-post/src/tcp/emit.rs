@@ -6,6 +6,8 @@ mod cycle;
 
 use std::collections::BTreeMap;
 
+use serde::Serialize;
+
 use chipwise_gcode::contract::{
     Coolant, Cubic, EventKind, MachineConfig, MoveSemantic, Plane, RotaryAxis,
     SpindleDirection as DecodedDirection, TcpCodes, Tool,
@@ -15,8 +17,8 @@ use chipwise_geom::{
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{
-    IDENTITY, JointName, Joints, Kinematics, LoweredItem, LoweredSpline, Point, Setup, TcpMotion,
-    TcpMove, add, norm, scale, sub,
+    IDENTITY, JointName, Joints, Kinematics, Lowered, LoweredItem, LoweredSpline, Point, Setup,
+    TcpMotion, TcpMove, add, norm, scale, sub,
 };
 use chipwise_toolpath::{
     CompensationChange, CompensationSide, CubicSpline, Feed, MAX_WEAR_RADIUS_MM, MachineEvent,
@@ -128,7 +130,8 @@ impl ModalEvent {
 pub(super) struct Plan<'a> {
     pub posted: Posted,
     pub pieces: Vec<Piece>,
-    pub moves: Vec<(usize, &'a TcpMove)>,
+    /// Every move of the program, with its item, in execution order.
+    pub moves: &'a [(usize, &'a TcpMove)],
     pub dwells: Vec<(usize, f64)>,
     pub frame: Frame,
     pub kin: Box<dyn Kinematics>,
@@ -144,8 +147,46 @@ pub(super) struct Plan<'a> {
     pub lever: f64,
     pub events: Vec<ModalEvent>,
     pub item_context: Vec<Option<&'a TcpMove>>,
+    /// The work offset block, `usize::MAX` in a stretch without the header.
     pub work_offset_line: usize,
     pub xyz_entry_blocks: BTreeMap<usize, String>,
+    /// Warnings about one block, by its line, which the joined program
+    /// numbers in the whole program.
+    pub line_warnings: Vec<(usize, String)>,
+    /// Blocks converted from feed per revolution to G94, by operation.
+    pub converted_feeds: BTreeMap<usize, usize>,
+    /// Lines of the operation comments, which carry the operation's number.
+    pub operation_comment_lines: Vec<usize>,
+}
+
+/// What emitting one stretch of a program hands the next: the loaded
+/// tool, coolant, rotary angles, path control and spindle in force.
+#[derive(Clone, Debug, Serialize)]
+pub struct Modal {
+    current_tool: Option<usize>,
+    wear_checked: bool,
+    coolant: Coolant,
+    angles: Point,
+    active_blend_mm: f64,
+    spindle: Option<(f64, SpindleDirection)>,
+}
+
+/// The items one stretch emits, and whether it starts or ends the program.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Stretch {
+    pub items: (usize, usize),
+    pub first: bool,
+    pub last: bool,
+}
+
+/// Every move of `lowered`, with its item, in execution order.
+pub(super) fn program_moves(lowered: &Lowered) -> Vec<(usize, &TcpMove)> {
+    lowered
+        .items
+        .iter()
+        .enumerate()
+        .flat_map(|(i, item)| item_moves(item).iter().map(move |motion| (i, motion)))
+        .collect()
 }
 
 struct Writer<'a> {
@@ -163,9 +204,10 @@ struct Writer<'a> {
     wear_active: Option<(usize, usize)>,
     wear_checked: bool,
     coolant: Coolant,
-    converted_feeds: BTreeMap<usize, usize>,
     angles: Point,
+    spindle: Option<(f64, SpindleDirection)>,
     pending_m6: Option<usize>,
+    stretch: Stretch,
     line: usize,
     move_index: usize,
     at: Option<At<'a>>,
@@ -202,19 +244,20 @@ fn item_moves(item: &LoweredItem) -> &[TcpMove] {
     }
 }
 
+/// Emit the items of one stretch of the program, from `modal`, the state
+/// the stretch before it left, or from the program's start. `moves` are
+/// [program_moves]. Lines count from the stretch's first. The exit state
+/// is `None` where the program cannot be cut after the stretch: with wear
+/// compensation on, or a tool change no motion has followed yet.
 pub(super) fn emit<'a>(
     request: &'a Request<'a>,
     dialect: &'a dyn Dialect,
     options: &'a Options,
     store: Option<&dyn super::BlockStore>,
-) -> Result<Plan<'a>, Error> {
-    let moves: Vec<_> = request
-        .lowered
-        .items
-        .iter()
-        .enumerate()
-        .flat_map(|(i, item)| item_moves(item).iter().map(move |motion| (i, motion)))
-        .collect();
+    moves: &'a [(usize, &'a TcpMove)],
+    stretch: Stretch,
+    modal: Option<&Modal>,
+) -> Result<(Plan<'a>, Option<Modal>), Error> {
     let first = moves.first().copied();
     let invalid = |message: String| error(request, first, None, ErrorKind::Input, message);
     let machine = request.machine;
@@ -345,7 +388,7 @@ pub(super) fn emit<'a>(
         })
         .map_err(|e| invalid(e.to_string()))?;
     let frame = Frame(request.setup.work_from_part);
-    let (tool_table, tools, gauge_lengths) = tool_records(request, &moves)?;
+    let (tool_table, tools, gauge_lengths) = tool_records(request, moves)?;
     let start = first.map_or([0.0; 6], |(_, m)| m.from);
     if request.setup.start_joints.is_some_and(|joints| {
         joints
@@ -359,17 +402,24 @@ pub(super) fn emit<'a>(
         ));
     }
     let config = machine_config(request, switch, desc, start, tools);
-    let native_splines = if options.native_splines && !multi && dialect.supports_xy_cubic_splines()
-    {
-        request
-            .lowered
-            .splines
-            .iter()
-            .map(|s| ((s.op, s.source.span, s.source.index), s))
-            .collect()
-    } else {
-        BTreeMap::new()
-    };
+    let mut native_splines =
+        if options.native_splines && !multi && dialect.supports_xy_cubic_splines() {
+            request
+                .lowered
+                .splines
+                .iter()
+                .map(|s| ((s.op, s.source.span, s.source.index), s))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+    // Blending and native splines rely on the start blocks' exact path.
+    let (exact, baseline, _) = start_path_control(desc, options);
+    let mut blend_mm = blend_mm;
+    if !exact {
+        native_splines.clear();
+        blend_mm = 0.0;
+    }
     let mut writer = Writer {
         blocks: store.map(|s| super::blocks::Run::new(&request.lowered.ops, s)),
         request,
@@ -387,11 +437,12 @@ pub(super) fn emit<'a>(
             mist: false,
             flood: false,
         },
-        converted_feeds: BTreeMap::new(),
         angles: abc(start),
+        spindle: None,
         pending_m6: None,
+        stretch,
         line: 0,
-        move_index: 0,
+        move_index: moves.partition_point(|(item, _)| *item < stretch.items.0),
         at: first.map(|(item, motion)| At { item, motion }),
         native_splines,
         blend_mm,
@@ -408,8 +459,11 @@ pub(super) fn emit<'a>(
             dwells: Vec::new(),
             events: Vec::new(),
             item_context: Vec::new(),
-            work_offset_line: 0,
+            work_offset_line: usize::MAX,
             xyz_entry_blocks: BTreeMap::new(),
+            line_warnings: Vec::new(),
+            converted_feeds: BTreeMap::new(),
+            operation_comment_lines: Vec::new(),
             rotary_epsilon: rotary.quantum() * 0.5001 + 1e-9,
             feed_epsilon: num(desc.feed_decimals).quantum() * 0.5001 + 1e-9,
             feed_format: num(desc.feed_decimals),
@@ -437,7 +491,13 @@ pub(super) fn emit<'a>(
                 spindle_speeds_rpm: Vec::new(),
                 operation_heights: vec![OperationHeights::default(); request.lowered.ops.len()],
                 readback: Default::default(),
-                path_control: Vec::new(),
+                path_control: vec![
+                    OperationPathControl {
+                        mode: baseline,
+                        tolerance_mm: None
+                    };
+                    request.lowered.ops.len()
+                ],
                 cycle_time_jerk_s: None,
                 machine_config: config,
                 gauge_lengths,
@@ -445,14 +505,46 @@ pub(super) fn emit<'a>(
             },
         },
     };
+    if let Some(modal) = modal {
+        writer.restore(modal);
+    }
     writer.program()?;
     if let Some((blocks, store)) = writer.blocks.take().zip(store) {
         blocks.publish(&request.lowered.ops, store);
     }
-    Ok(writer.plan)
+    let exit = writer.modal();
+    Ok((writer.plan, exit))
+}
+
+/// Whether the program's start sets exact path and nothing else, the path
+/// control every operation starts in, and whether a G61 block follows the
+/// dialect's start blocks.
+pub(super) fn start_path_control(
+    desc: Descriptor,
+    options: &Options,
+) -> (bool, &'static str, bool) {
+    let mut controls: Vec<&str> = desc
+        .start
+        .iter()
+        .flat_map(|block| block.split_ascii_whitespace())
+        .filter(|word| matches!(*word, "G61" | "G61.1" | "G64"))
+        .collect();
+    // Only an explicit path mode is written after the start blocks.
+    let write = matches!(options.path_mode, Some(PathMode::Exact | PathMode::Blend))
+        && controls.is_empty();
+    if write {
+        controls.push("G61");
+    }
+    let baseline = match controls.last().copied() {
+        Some("G61") => "G61",
+        Some("G61.1") => "G61.1",
+        _ => "off",
+    };
+    (controls == ["G61"], baseline, write)
 }
 
 type ToolRecords<'a> = (
+
     Vec<&'a ToolAssignment>,
     BTreeMap<u32, Tool>,
     BTreeMap<u32, f64>,
@@ -656,11 +748,14 @@ impl<'a> Writer<'a> {
                 _ => ' ',
             })
             .collect();
-        let max = self
-            .desc
-            .max_line_bytes
-            .saturating_sub(prefix.len() + 3)
-            .max(1);
+        // An operation's comment wraps as if its number had ten digits, so
+        // the number, given when the program is joined, never moves a line.
+        let width = if prefix.starts_with("OP ") {
+            prefix.len().max("OP 0000000000:".len())
+        } else {
+            prefix.len()
+        };
+        let max = self.desc.max_line_bytes.saturating_sub(width + 3).max(1);
         if clean.is_empty() {
             self.block(format!("({prefix})"))?;
         } else {
@@ -675,7 +770,39 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// The state the stretch leaves, where the program can be cut.
+    fn modal(&self) -> Option<Modal> {
+        (self.wear_active.is_none() && self.pending_m6.is_none()).then_some(Modal {
+            current_tool: self.current_tool,
+            wear_checked: self.wear_checked,
+            coolant: self.coolant,
+            angles: self.angles,
+            active_blend_mm: self.active_blend_mm,
+            spindle: self.spindle,
+        })
+    }
+
+    fn restore(&mut self, modal: &Modal) {
+        self.current_tool = modal.current_tool;
+        self.wear_checked = modal.wear_checked;
+        self.coolant = modal.coolant;
+        self.angles = modal.angles;
+        self.active_blend_mm = modal.active_blend_mm;
+        self.spindle = modal.spindle;
+    }
+
     fn program(&mut self) -> Result<(), Error> {
+        if self.stretch.first {
+            self.header()?;
+        }
+        self.items()?;
+        if self.stretch.last {
+            self.footer()?;
+        }
+        Ok(())
+    }
+
+    fn header(&mut self) -> Result<(), Error> {
         for header in self.request.header_comments {
             self.comment("PROGRAM", header)?;
         }
@@ -686,10 +813,9 @@ impl<'a> Writer<'a> {
                 &format!("T{} H{} {info}", tool.number, tool.length_register),
             )?;
         }
-        let mut path_control = Vec::new();
         for block in self.desc.start {
             let line = self.block(block)?;
-            path_control.extend(
+            self.plan.events.extend(
                 block
                     .split_ascii_whitespace()
                     .filter(|word| matches!(*word, "G61" | "G61.1" | "G64"))
@@ -698,35 +824,27 @@ impl<'a> Writer<'a> {
         }
         // Only an explicit path mode is written; otherwise the controller's
         // startup mode applies.
-        if matches!(
-            self.options.path_mode,
-            Some(PathMode::Exact | PathMode::Blend)
-        ) && path_control.is_empty()
-        {
+        if start_path_control(self.desc, self.options).2 {
             let line = self.block("G61")?;
-            path_control.push(ModalEvent::new(line, EventKind::PathControl, "G61"));
+            self.plan
+                .events
+                .push(ModalEvent::new(line, EventKind::PathControl, "G61"));
         }
-        if path_control.len() != 1 || path_control[0].code != "G61" {
-            self.native_splines.clear();
-            self.blend_mm = 0.0;
-        }
-        let baseline = match path_control.last().map(|event| event.code.as_str()) {
-            Some("G61") => "G61",
-            Some("G61.1") => "G61.1",
-            _ => "off",
-        };
-        self.plan.posted.path_control = vec![
-            OperationPathControl {
-                mode: baseline,
-                tolerance_mm: None
-            };
-            self.request.lowered.ops.len()
-        ];
-        self.plan.events.extend(path_control);
         self.plan.work_offset_line = self.block(self.request.work_offset.code())?;
+        Ok(())
+    }
+
+    fn items(&mut self) -> Result<(), Error> {
+        let (start, end) = self.stretch.items;
         let mut prior_op = None;
-        let mut spindle = None;
-        let mut items = self.request.lowered.items.iter().enumerate();
+        let mut items = self
+            .request
+            .lowered
+            .items
+            .iter()
+            .enumerate()
+            .take(end)
+            .skip(start);
         while let Some((i, item)) = items.next() {
             let start = self.line + 1;
             let here = self.plan.moves.get(self.move_index).copied().or_else(|| {
@@ -752,7 +870,9 @@ impl<'a> Writer<'a> {
                     .get(motion.op)
                     .ok_or_else(|| self.bad("Unknown operation index"))?;
                 let name = self.request.operation_names.get(&op.0).unwrap_or(&op.0);
+                let first = self.line + 1;
                 self.comment(&format!("OP {}:", motion.op + 1), name)?;
+                self.plan.operation_comment_lines.extend(first..=self.line);
                 prior_op = Some(motion.op);
             }
             let mut spline = None;
@@ -783,7 +903,12 @@ impl<'a> Writer<'a> {
                         && self.current_tool == Some(motion.tool)
                         && self.wear_active.is_none()
                         && self.blend_line(motion)?
-                        && let Some(LoweredItem::Move(next)) = self.request.lowered.items.get(i + 1)
+                        && let Some(LoweredItem::Move(next)) = self
+                            .request
+                            .lowered
+                            .items
+                            .get(i + 1)
+                            .filter(|_| i + 1 < end)
                         && next.op == motion.op
                         && next.tool == motion.tool
                         && next.from == motion.to
@@ -811,7 +936,7 @@ impl<'a> Writer<'a> {
                         self.motion(motion)?;
                     }
                 }
-                LoweredItem::Cycle(cycle) => self.cycle(cycle, spindle)?,
+                LoweredItem::Cycle(cycle) => self.cycle(cycle, self.spindle)?,
                 LoweredItem::Event(event) => {
                     if let MachineEvent::Spindle { rpm, .. } = event
                         && let Some((next_item, motion)) = here
@@ -826,7 +951,9 @@ impl<'a> Writer<'a> {
                     {
                         self.tool_change(motion.tool)?;
                     }
+                    let mut spindle = self.spindle;
                     self.event(event, &mut spindle)?;
+                    self.spindle = spindle;
                 }
             }
             self.plan.posted.item_lines.push(self.range(start));
@@ -840,6 +967,10 @@ impl<'a> Writer<'a> {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn footer(&mut self) -> Result<(), Error> {
         if self.wear_active.is_some() {
             return Err(self.bad_wear("Cancel wear compensation with G40 before program end"));
         }
@@ -855,31 +986,9 @@ impl<'a> Writer<'a> {
         for block in self.desc.end {
             self.block(block)?;
         }
-        for (&op, &count) in &self.converted_feeds {
-            let name = &self.request.lowered.ops[op].0;
-            let unit = if count == 1 { "block" } else { "blocks" };
-            self.plan.posted.warnings.push(format!(
-                "Operation {name}: converted feed per revolution to G94 on {count} {unit}."
-            ));
-        }
-        if self.plan.multi
-            && self.request.setup.start_joints.is_none()
-            && !self.plan.moves.is_empty()
-        {
-            self.plan.posted.warnings.push("Initial rotary angles are a setup precondition. Supply start_joints to lowering to generate a checked Start reposition.".into());
-        }
-        if self.request.setup.work_offset.is_none()
-            || self
-                .request
-                .lowered
-                .tools
-                .iter()
-                .any(|tool| tool.gauge_length.is_none())
-        {
-            self.plan.posted.warnings.push("Absolute linear travel was checked only for tools with a gauge length and a measured carriage work offset.".into());
-        }
         Ok(())
     }
+
 
     fn set_blend(&mut self, blend_mm: f64) -> Result<(), Error> {
         if self.active_blend_mm == blend_mm {
@@ -1000,14 +1109,19 @@ impl<'a> Writer<'a> {
             length_line,
             number: tool.number,
         });
-        self.plan.posted.warnings.push(format!(
-            "Line {line}: unchecked controller-managed M6 route and arrival pose.{}",
-            if retract_line.is_some() {
-                " G28 retract is unchecked."
-            } else {
-                ""
-            }
+        self.plan.line_warnings.push((
+            line,
+            format!(
+                "unchecked controller-managed M6 route and arrival pose.{}",
+                if retract_line.is_some() {
+                    " G28 retract is unchecked."
+                } else {
+                    ""
+                }
+            ),
         ));
+
+
         self.current_tool = Some(index);
         self.wear_checked = false;
         self.pending_m6 = Some(line);
@@ -1921,7 +2035,7 @@ impl<'a> Writer<'a> {
                     if self.desc.per_rev {
                         Rate::PerRev { feed, rpm }
                     } else {
-                        *self.converted_feeds.entry(motion.op).or_default() += 1;
+                        *self.plan.converted_feeds.entry(motion.op).or_default() += 1;
                         Rate::Linear(feed * rpm)
                     }
                 }

@@ -1,18 +1,20 @@
-//! Lowering carries the previous operation's joints, spindle, active tool and
-//! clock into the next. The ordered paths of the setup are one stage input.
+//! Lowering one toolpath reads the setup-wide inputs, its own path, the
+//! stock it starts on in an indexed setup, and the joints, spindle and tool
+//! position the toolpath before it leaves. Each toolpath's lowering is kept
+//! under the content of those inputs, so an edit to one toolpath relowers
+//! only the toolpaths whose inputs it changes.
 
 use super::*;
 use chipwise_cam::traces::{TraceStore, input_key};
 use chipwise_geom::TriMesh;
-use chipwise_kinematics::lower::{LowerPrefix, OperationBoundary};
+use chipwise_kinematics::lower::{Carried, OperationLowering, OperationStore};
 use chipwise_kinematics::{Joints, LoweringError, MachineModel, Setup};
 use chipwise_stockview::StockSnapshot;
 use chipwise_toolpath::Toolpath;
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex, Weak, atomic::Ordering};
+use std::sync::{Arc, Mutex, atomic::Ordering};
 
 type Stocks = BTreeMap<String, Arc<dyn StockSnapshot>>;
-pub(super) type StockReads = BTreeMap<String, Weak<dyn StockSnapshot>>;
 
 pub(super) struct MotionInputs<'a> {
     pub env: &'a ProgramGeometry,
@@ -90,13 +92,29 @@ impl MotionInputs<'_> {
                     .collect::<Vec<_>>()
             }),
         ))?;
-        let paths = self
+        // An indexed toolpath clears its repositions against the material
+        // it starts on, named by its content.
+        let operations = self
             .paths
             .iter()
-            .map(input_key)
+            .map(|path| {
+                let material = if self.indexes.is_empty() {
+                    None
+                } else {
+                    match self.incoming.get(&path.op.0) {
+                        Some(stock) => Some(stock.material_fingerprint()?),
+                        None => None,
+                    }
+                };
+                input_key(&(path, material))
+            })
             .collect::<Option<Vec<_>>>()?;
-        let full = input_key(&(scope, &paths))?;
-        Some(MotionKeys { scope, paths, full })
+        let motion = input_key(&(scope, &operations))?;
+        Some(MotionKeys {
+            scope,
+            operations,
+            motion,
+        })
     }
 
     pub(super) fn lower(
@@ -104,7 +122,7 @@ impl MotionInputs<'_> {
         canceled: Option<&AtomicBool>,
         memo: Option<&ReplayMemo>,
         keys: Option<&MotionKeys>,
-    ) -> Result<(chain::LowerOutput, Option<Arc<()>>), ChainError> {
+    ) -> Result<chain::LowerOutput, ChainError> {
         let check_cancel = || {
             if canceled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 Err(ChainError::Lowering(LoweringError::Canceled))
@@ -115,27 +133,13 @@ impl MotionInputs<'_> {
         check_cancel()?;
         // Preview may retry all operations without machine bodies. It always
         // runs from the beginning so strict and nominal motion cannot mix.
-        let cache = memo
+        let store = memo
             .zip(keys)
             .filter(|_| !self.preview)
-            .map(|(memo, keys)| (&memo.lowerings, keys));
-        let previous = cache.and_then(|(cache, keys)| {
-            let mut entries = cache.entries.lock().expect("lowering traces");
-            entries.best_verified(|_, reads, saved| {
-                if saved.keys.scope != keys.scope || !self.still_reads(reads) {
-                    return None;
-                }
-                let matched = saved
-                    .keys
-                    .paths
-                    .iter()
-                    .zip(&keys.paths)
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                let exact = saved.keys.full == keys.full;
-                (exact || matched > 0).then(|| ((matched, exact), (Arc::clone(saved), matched)))
-            })
-        });
+            .map(|(memo, keys)| Keyed {
+                traces: &memo.lowerings,
+                keys,
+            });
         let scene = chain::clearance_scene(&self.env.part, self.fixtures, self.allowance)
             .map_err(|error| error.to_string())?;
         let built_from = self.blend_scene();
@@ -154,15 +158,8 @@ impl MotionInputs<'_> {
             cancel: canceled,
             progress: None,
         };
-        let mut boundaries = Vec::new();
-        let mut output = if cache.is_some() {
-            let prefix = LowerPrefix {
-                previous: previous
-                    .as_ref()
-                    .map(|(saved, count)| (&saved.lowered, &saved.boundaries[..*count])),
-                record: &mut boundaries,
-            };
-            chain::lower_operations(input, &control, self.indexes, self.incoming, prefix)
+        let mut output = if let Some(store) = &store {
+            chain::lower_operations(input, &control, self.indexes, self.incoming, store)
         } else if self.preview {
             chain::lower_collision_preview(input, &control, self.indexes, self.incoming)
         } else if self.indexes.is_empty() {
@@ -174,125 +171,100 @@ impl MotionInputs<'_> {
             output.require_xyz_rapid_clearance(operation, requested);
         }
         check_cancel()?;
-        let identity = cache.map(|(cache, keys)| {
-            let matched = previous.as_ref().map_or(0, |(_, n)| *n);
-            cache.reused.fetch_add(matched, Ordering::Relaxed);
-            cache
-                .lowered
-                .fetch_add(keys.paths.len() - matched, Ordering::Relaxed);
-            if let Some((saved, _)) = previous
-                && saved.keys.full == keys.full
-            {
-                return Arc::clone(&saved.identity);
-            }
-            let id = Arc::new(());
-            let reads = self.stock_reads();
-            let bytes = retained_bytes(&output.lowered, &boundaries, keys, &reads);
-            if bytes <= LOWER_BYTES {
-                let saved = SavedMotion {
-                    keys: keys.clone(),
-                    lowered: output.lowered.clone(),
-                    boundaries,
-                    identity: Arc::clone(&id),
-                };
-                cache.entries.lock().expect("lowering traces").insert(
-                    keys.full,
-                    reads,
-                    Arc::new(saved),
-                    bytes,
-                );
-            }
-            id
-        });
-        Ok((output, identity))
-    }
-
-    pub(super) fn stock_reads(&self) -> StockReads {
-        if self.indexes.is_empty() {
-            BTreeMap::new()
-        } else {
-            self.incoming
-                .iter()
-                .map(|(op, stock)| (op.clone(), Arc::downgrade(stock)))
-                .collect()
-        }
-    }
-
-    pub(super) fn still_reads(&self, reads: &StockReads) -> bool {
-        self.indexes.is_empty()
-            || (self.incoming.len() == reads.len()
-                && self.incoming.iter().all(|(op, current)| {
-                    reads
-                        .get(op)
-                        .is_some_and(|known| known.ptr_eq(&Arc::downgrade(current)))
-                }))
+        Ok(output)
     }
 }
 
-const LOWER_BYTES: usize = 32 * 1024 * 1024;
+const LOWER_BYTES: usize = 64 * 1024 * 1024;
 
+/// Content keys of one setup's lowering inputs.
 #[derive(Clone)]
 pub(super) struct MotionKeys {
     scope: [u8; 32],
-    paths: Vec<[u8; 32]>,
-    pub full: [u8; 32],
+    operations: Vec<[u8; 32]>,
+    /// The whole lowering's inputs, which name its motion.
+    pub motion: [u8; 32],
 }
 
-struct SavedMotion {
-    keys: MotionKeys,
-    lowered: chipwise_kinematics::Lowered,
-    boundaries: Vec<OperationBoundary>,
-    identity: Arc<()>,
+/// One setup's view of the lowering store: an operation's entry is keyed
+/// by the setup-wide inputs, the operation's own inputs and the state it
+/// is entered with, never by its position.
+struct Keyed<'a> {
+    traces: &'a LoweringTraces,
+    keys: &'a MotionKeys,
 }
 
-// The trace stores only motion, with offsets into its arrays for each
-// boundary. Machine/part/fixture meshes and stock snapshots stay with
-// their owners. Vector clones retain the used elements.
-fn retained_bytes(
-    motion: &chipwise_kinematics::Lowered,
-    boundaries: &[OperationBoundary],
-    keys: &MotionKeys,
-    reads: &StockReads,
-) -> usize {
-    use chipwise_kinematics::LoweredItem;
-    use std::mem::{size_of, size_of_val};
-    let mut bytes = size_of::<SavedMotion>()
-        + size_of_val(boundaries)
-        + size_of_val(keys.paths.as_slice())
-        + size_of_val(motion.items.as_slice())
-        + size_of_val(motion.splines.as_slice())
-        + size_of_val(motion.findings.as_slice())
-        + size_of_val(motion.tools.as_slice())
-        + size_of_val(motion.ops.as_slice());
-    bytes += motion.ops.iter().map(|op| op.0.len()).sum::<usize>()
-        + motion
-            .tools
-            .iter()
-            .map(|tool| tool.id.0.len())
-            .sum::<usize>()
-        + reads.keys().map(|id| id.len() + 96).sum::<usize>();
-    for item in &motion.items {
-        bytes += match item {
-            LoweredItem::Move(_) => 0,
-            LoweredItem::Cycle(cycle) => {
-                size_of_val(cycle.expanded.as_slice()) + size_of_val(cycle.holes.as_slice())
-            }
-            LoweredItem::Reposition(reposition) => size_of_val(reposition.expanded.as_slice()),
-            LoweredItem::Event(MachineEvent::ToolChange { tool, .. }) => tool.0.len(),
-            LoweredItem::Event(MachineEvent::Comment(text)) => text.len(),
-            LoweredItem::Event(_) => 0,
-        };
+impl Keyed<'_> {
+    fn key(&self, op: usize, carried: &Carried) -> Option<[u8; 32]> {
+        self.keys.operation(op, carried)
     }
-    bytes
-        + motion
-            .moves()
-            .filter_map(|movement| movement.tag.as_ref())
-            .map(|tag| size_of_val(tag.source.as_slice()))
-            .sum::<usize>()
+}
+
+impl MotionKeys {
+    /// The key of operation `op`'s lowering from `carried`, which names
+    /// that lowering's content.
+    fn operation(&self, op: usize, carried: &Carried) -> Option<[u8; 32]> {
+        input_key(&(self.scope, self.operations.get(op)?, carried))
+    }
+
+    /// The setup-wide part of every operation's key.
+    pub(super) fn scope(&self) -> [u8; 32] {
+        self.scope
+    }
+
+    /// The key of each operation's lowering in `lowered`, when it was
+    /// lowered one operation at a time.
+    pub(super) fn operation_keys(
+        &self,
+        lowered: &chipwise_kinematics::Lowered,
+    ) -> Option<Vec<[u8; 32]>> {
+        (lowered.spans.len() == self.operations.len())
+            .then(|| {
+                lowered
+                    .spans
+                    .iter()
+                    .enumerate()
+                    .map(|(op, span)| self.operation(op, &span.entry))
+                    .collect()
+            })
+            .flatten()
+    }
+}
+
+
+impl OperationStore for Keyed<'_> {
+    fn load(&self, op: usize, carried: &Carried) -> Option<Arc<OperationLowering>> {
+        let known = self.key(op, carried).and_then(|key| {
+            self.traces
+                .entries
+                .lock()
+                .expect("lowering traces")
+                .get(&key, |_, _| true)
+                .cloned()
+        });
+        let counter = match known {
+            Some(_) => &self.traces.reused,
+            None => &self.traces.lowered,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        known
+    }
+
+    fn save(&self, op: usize, carried: &Carried, lowered: &Arc<OperationLowering>) {
+        if let Some(key) = self.key(op, carried) {
+            let bytes = lowered.estimated_bytes() + size_of::<[u8; 32]>();
+            self.traces.entries.lock().expect("lowering traces").insert(
+                key,
+                (),
+                Arc::clone(lowered),
+                bytes,
+            );
+        }
+    }
 }
 
 pub(crate) struct LoweringTraces {
-    entries: Mutex<TraceStore<[u8; 32], StockReads, Arc<SavedMotion>>>,
+    entries: Mutex<TraceStore<[u8; 32], (), Arc<OperationLowering>>>,
     reused: AtomicUsize,
     lowered: AtomicUsize,
 }
@@ -313,7 +285,7 @@ impl LoweringTraces {
 impl Default for LoweringTraces {
     fn default() -> Self {
         Self {
-            entries: Mutex::new(TraceStore::new(4, LOWER_BYTES)),
+            entries: Mutex::new(TraceStore::new(1024, LOWER_BYTES)),
             reused: Default::default(),
             lowered: Default::default(),
         }

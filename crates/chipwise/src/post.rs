@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Weak, atomic::Ordering},
+    sync::{Arc, atomic::Ordering},
 };
 
 use chipwise_cam::{
@@ -84,18 +84,21 @@ pub fn post_setup_reusing(
 /// A setup lowered and certified for one post and its requested options.
 /// Lowering certifies blends against the stock, the slowest part of posting,
 /// so an export with the replay's options reuses the replay's lowering.
+/// Its lowered setup cannot be replaced: the evidence names it.
 #[derive(Clone)]
 pub struct Lowering {
-    pub setup: Arc<LoweredSetup>,
+    pub(crate) setup: Arc<LoweredSetup>,
     pub(crate) evidence: Arc<LoweringEvidence>,
     dialect: &'static str,
-    // Pins the original allocation identity and makes Arc::get_mut refuse
-    // mutation while the certified program can be supplied for reuse.
-    original: Weak<LoweredSetup>,
     certified: tcp::Options,
 }
 
 impl Lowering {
+    /// The lowered setup.
+    pub fn setup(&self) -> &Arc<LoweredSetup> {
+        &self.setup
+    }
+
     /// Post options with the per-operation blend caps this lowering certified.
     pub fn certified(&self) -> &tcp::Options {
         &self.certified
@@ -143,9 +146,11 @@ pub fn post_setup_for_replay(
     memo: Option<&crate::replay::ReplayMemo>,
 ) -> Result<(tcp::Posted, Lowering), ChainError> {
     post_setup_for_replay_shared(part, planned, program, operation_names, canceled, memo)
-        .map(|(posted, lowering)| (Arc::unwrap_or_clone(posted), lowering))
+        .map(|((posted, _), lowering)| (Arc::unwrap_or_clone(posted), lowering))
 }
 
+/// [post_setup_for_replay] sharing the program with the posting store,
+/// with the content key of all the program's inputs when reuse is on.
 pub(crate) fn post_setup_for_replay_shared(
     part: &Part,
     planned: &Planned,
@@ -153,7 +158,7 @@ pub(crate) fn post_setup_for_replay_shared(
     operation_names: &BTreeMap<String, String>,
     canceled: &std::sync::atomic::AtomicBool,
     memo: Option<&crate::replay::ReplayMemo>,
-) -> Result<(Arc<tcp::Posted>, Lowering), ChainError> {
+) -> Result<((Arc<tcp::Posted>, Option<[u8; 32]>), Lowering), ChainError> {
     let memo = memo.filter(|memo| memo.is_enabled());
     let dialect = lookup(&planned.job.postprocessor)?;
     let options = tcp_options(planned, None)?;
@@ -183,7 +188,7 @@ pub(crate) fn post_setup_for_replay_shared(
             }
             match memo {
                 Some(memo) => memo.postings.post(lowering, input),
-                None => post_fresh(lowering, input).map(Arc::new),
+                None => post_fresh(lowering, input).map(|posted| (Arc::new(posted), None)),
             }
         },
     )
@@ -245,9 +250,7 @@ fn post_lowered_setup<P>(
         return Err("Resolve the toolpath collision before posting.".into());
     }
     let mut options = for_dialect(dialect, options);
-    let previous = replayed.filter(|prior| {
-        prior.dialect == dialect.id() && prior.original.ptr_eq(&Arc::downgrade(&prior.setup))
-    });
+    let previous = replayed.filter(|prior| prior.dialect == dialect.id());
     let (setup, evidence) = LoweredSetup::for_output(
         part,
         planned,
@@ -260,8 +263,8 @@ fn post_lowered_setup<P>(
     let setup = Arc::new(setup);
     let lowering = Lowering {
         evidence: Arc::new(evidence),
-        original: Arc::downgrade(&setup),
         setup,
+
         dialect: dialect.id(),
         certified: options,
     };

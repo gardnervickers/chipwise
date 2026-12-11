@@ -1,34 +1,20 @@
-//! Clearance findings for a decoded posted program. The lowering trace
-//! establishes the part, blank, mount, kinematics, assemblies, fixture
-//! meshes and their clearances. Replay also reads the actual tool number
-//! assignments, fixture applicability, authorized removals and carried stock.
+//! Clearance findings for a decoded posted program. The posted program's
+//! key covers the lowering's: the part, blank, mount, kinematics,
+//! assemblies, fixture meshes and their clearances. Replay also reads the
+//! actual tool number assignments, fixture applicability, authorized
+//! removals and the material of the carried stock.
 
 use chipwise_cam::traces::{TraceStore, input_key};
 use chipwise_geom::removal::RemovalVolumes;
 use chipwise_stockview::StockSnapshot;
-use std::sync::{Arc, Mutex, Weak};
+use chipwise_sim::motion::MotionStretch;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
 
 use super::*;
 
-struct Key {
-    decoded: decoded::Inputs,
-    checks: [u8; 32],
-    entry: Option<Weak<dyn StockSnapshot>>,
-}
-
-impl PartialEq for Key {
-    fn eq(&self, other: &Self) -> bool {
-        self.decoded == other.decoded
-            && self.checks == other.checks
-            && match (&self.entry, &other.entry) {
-                (Some(a), Some(b)) => a.ptr_eq(b),
-                (None, None) => true,
-                _ => false,
-            }
-    }
-}
-
-pub(super) struct Findings(Mutex<TraceStore<Key, (), Arc<[Finding]>>>);
+pub(super) struct Findings(Mutex<TraceStore<[u8; 32], (), Arc<[Finding]>>>);
 
 impl Findings {
     pub(super) fn stats(&self) -> chipwise_cam::traces::TraceStats {
@@ -38,7 +24,7 @@ impl Findings {
 
 impl Default for Findings {
     fn default() -> Self {
-        Self(Mutex::new(TraceStore::new(32, 8 << 20)))
+        Self(Mutex::new(TraceStore::new(1024, 32 << 20)))
     }
 }
 
@@ -50,10 +36,19 @@ pub(super) struct Query<'a> {
     pub(super) context: &'a Context<'a>,
     pub(super) removal: Option<&'a BTreeMap<String, RemovalVolumes>>,
     pub(super) entry: Option<&'a Arc<dyn StockSnapshot>>,
+    /// The decoded program's stretches, one operation each, whose findings
+    /// are checked and kept one stretch at a time.
+    pub(super) stretches: &'a [MotionStretch],
 }
 
 impl Query<'_> {
-    fn key(&self, decoded: decoded::Inputs) -> Option<Key> {
+    fn key(&self, program: [u8; 32]) -> Option<[u8; 32]> {
+        input_key(&(program, self.checks()?))
+    }
+
+    /// Everything the checks read besides the decoded motion and what the
+    /// lowering's inputs name.
+    fn checks(&self) -> Option<[u8; 32]> {
         let fixtures: Vec<_> = self
             .lowered
             .fixtures
@@ -61,9 +56,13 @@ impl Query<'_> {
             .map(|f| (&f.name, &f.operations))
             .collect();
         let context = self.context;
-        Some(Key {
-            decoded,
-            checks: input_key(&(
+        let entry = match self.entry {
+            Some(stock) => Some(stock.material_fingerprint()?),
+            None => None,
+        };
+        input_key(&(
+            entry,
+            (
                 context.setup,
                 context.ops,
                 context.tolerance,
@@ -75,22 +74,21 @@ impl Query<'_> {
                 &self.lowered.assignments,
                 fixtures,
                 self.lowered.fixture_clearance_mm,
-            ))?,
-            entry: self.entry.map(Arc::downgrade),
-        })
+            ),
+        ))
     }
 
     pub(super) fn run(
         &self,
         evidence: &crate::program::LoweringEvidence,
-        decoded: Option<decoded::Inputs>,
+        program: Option<[u8; 32]>,
         memo: Option<&ReplayMemo>,
         canceled: &AtomicBool,
     ) -> Result<Vec<Finding>, String> {
         if canceled.load(Ordering::Relaxed) {
             return Err(SUPERSEDED.into());
         }
-        let cache = memo.zip(decoded.and_then(|id| self.key(id)));
+        let cache = memo.zip(program.and_then(|key| self.key(key)));
         if let Some((memo, key)) = &cache {
             let known = memo
                 .findings
@@ -103,21 +101,11 @@ impl Query<'_> {
                 return Ok(known.to_vec());
             }
         }
-        let findings = fixture_findings(
-            self.lowered,
-            self.machine,
-            self.motion,
-            self.frame,
-            self.context,
-            canceled,
-        )?;
-        let findings = self.finish(
-            &evidence.replay_part,
-            &evidence.replay_blank,
-            memo.map(|memo| &memo.gouges),
-            canceled,
-            findings,
-        )?;
+        let findings = if self.stretches.is_empty() {
+            self.of_motion(evidence, memo, canceled)?
+        } else {
+            self.by_stretch(evidence, memo, canceled)?
+        };
         if let Some((memo, key)) = cache {
             // Serialized size charges strings and other variable-size fields.
             let bytes = serde_json::to_vec(&findings).map_or(usize::MAX, |v| {
@@ -132,6 +120,101 @@ impl Query<'_> {
             );
         }
         Ok(findings)
+    }
+
+    /// The findings of this query's motion, sorted by time.
+    fn of_motion(
+        &self,
+        evidence: &crate::program::LoweringEvidence,
+        memo: Option<&ReplayMemo>,
+        canceled: &AtomicBool,
+    ) -> Result<Vec<Finding>, String> {
+        let findings = fixture_findings(
+            self.lowered,
+            self.machine,
+            self.motion,
+            self.frame,
+            self.context,
+            canceled,
+        )?;
+        self.finish(
+            &evidence.replay_part,
+            &evidence.replay_blank,
+            memo.map(|memo| &memo.gouges),
+            canceled,
+            findings,
+        )
+    }
+
+    /// The findings of each stretch on its own clock and lines, kept under
+    /// the stretch's decoding, the lowering's setup-wide inputs and the
+    /// checks, then put on the program's clock and lines and merged in time
+    /// order, operation by operation.
+    fn by_stretch(
+        &self,
+        evidence: &crate::program::LoweringEvidence,
+        memo: Option<&ReplayMemo>,
+        canceled: &AtomicBool,
+    ) -> Result<Vec<Finding>, String> {
+        let scope = evidence
+            .operations
+            .as_ref()
+            .map(|(scope, _)| *scope)
+            .zip(self.checks());
+        let mut all = Vec::new();
+        for stretch in self.stretches {
+            let local = stretch.local(self.motion);
+            let ops: BTreeSet<&String> = local
+                .moves
+                .iter()
+                .filter_map(|motion| self.context.ops.get(motion.op?))
+                .collect();
+            let cache = memo
+                .zip(scope.zip(stretch.key))
+                .and_then(|(memo, ((scope, checks), key))| {
+                    Some((memo, input_key(&(key, scope, checks, &ops))?))
+                });
+            let known = cache.and_then(|(memo, key)| {
+                memo.findings
+                    .0
+                    .lock()
+                    .expect("clearance findings")
+                    .get(&key, |_, _| true)
+                    .cloned()
+            });
+            let found = match known {
+                Some(known) => known,
+                None => {
+                    let query = Query {
+                        motion: &local,
+                        stretches: &[],
+                        ..*self
+                    };
+                    let found: Arc<[Finding]> =
+                        query.of_motion(evidence, memo, canceled)?.into();
+                    if let Some((memo, key)) = cache {
+                        let bytes = serde_json::to_vec(&*found).map_or(usize::MAX, |v| {
+                            v.len().saturating_add(std::mem::size_of_val(&*found))
+                        });
+                        memo.findings.0.lock().expect("clearance findings").insert(
+                            key,
+                            (),
+                            Arc::clone(&found),
+                            bytes,
+                        );
+                    }
+                    found
+                }
+            };
+            all.extend(found.iter().map(|finding| {
+                let mut finding = finding.clone();
+                finding.t = finding.t.map(|t| t + stretch.offset);
+                finding.line = finding.line.map(|line| line + stretch.line_offset);
+                finding
+            }));
+        }
+        all.sort_by(|a, b| a.t.unwrap_or(0.).total_cmp(&b.t.unwrap_or(0.)));
+        Ok(all)
     }
 }
 
@@ -152,6 +235,7 @@ impl Query<'_> {
             context,
             removal,
             entry,
+            ..
         } = *self;
         let superseded = || SUPERSEDED.to_owned();
         let tip_to_part = |tip: [f64; 3]| frame.model(tip);

@@ -125,9 +125,10 @@ fn check_facing() {
     let edited_stats = memo.trace_stats();
     if memo.is_enabled() {
         assert_eq!(edited_stats["decoded"].hits, stats["decoded"].hits + 1);
+        // The program's findings and its one operation's are both checked.
         assert_eq!(
             edited_stats["clearance_findings"].key_misses,
-            stats["clearance_findings"].key_misses + 1
+            stats["clearance_findings"].key_misses + 2
         );
         // The swept stock is the same; its verdict is judged anew.
         assert_eq!(
