@@ -1,0 +1,17 @@
+--- a/crates/haecceity/src/mass.rs
++++ b/crates/haecceity/src/mass.rs
+@@ -742,6 +742,14 @@
+                 total[k] += direction * sum[k];
+             }
+         }
++        // Every caller's first term is the area density |S_u x S_v|, so a face bounded by one
++        // loop has a positive first total. A negative one means the loop's direction was misread:
++        // on a small B-spline corner blend with a collapsed side, the swept parameter area came
++        // out with the wrong sign although the terms were resolved (SLM_V2_Z_joint face 192).
++        // One loop's direction only multiplies the whole sum, so it is read from the area there.
++        if loops.len() == 1 && total[0] < 0.0 {
++            total = total.map(|x| -x);
++        }
+         Some(total)
+     }
+ 

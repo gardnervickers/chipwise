@@ -9,6 +9,10 @@
       {
         "path": "patches/haecceity-uniform-units-v1.patch",
         "sha256": "da0f271cd1bebaeb6f03bd6456e1406eaf8b54478ee1d08839fc289d230cadb6"
+      },
+      {
+        "path": "patches/haecceity-single-loop-area.patch",
+        "sha256": "1af650f9bbff4111bc42a2f689eea508ede19003e040b43d5bb3a3cf8ea9193d"
       }
     ],
     "repository": "https://github.com/pzfreo/quiddity"
