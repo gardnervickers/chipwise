@@ -142,6 +142,12 @@ function alongX(setup: Setup, direction: number[]) {
   return {...(upright ? {z:{direction:rows[1]}} : {}), x:{direction}};
 }
 
+// An explicit X0 survives axis changes. Entering rotary mode from
+// a Cartesian setup starts at the stock end opposite the chuck.
+function barOrigin(setup: Setup) {
+  return rotaryOf(setup).on ? {} : {origin:null};
+}
+
 // The part held on the rotary as a bar along one of its own axes: the A
 // axis through the middle of the part, the setup's X along it, a chuck and
 // tailstock instead of the vise, and stock a round bar along it.
@@ -150,7 +156,7 @@ function turnOnBar(setup: Setup, axis: string, label: string) {
   if (!candidate) return;
   const {point, direction} = candidate;
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
-  void editSetup(label, {threeAxis:false, ...alongX(setup, direction), rotaryAxis:{point, direction}, fixture:'none', chuck});
+  void editSetup(label, {threeAxis:false, ...barOrigin(setup), ...alongX(setup, direction), rotaryAxis:{point, direction}, fixture:'none', chuck});
   barStock(axis);
 }
 
@@ -170,7 +176,7 @@ function barStock(axis: string) {
 export async function aFromPick(setup: Setup, pick: string) {
   const rotaryAxis = pick.startsWith('edge-') ? {edge:pick} : {face:pick};
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
-  await editSetup('A axis from the part', {threeAxis:false, x:{pick}, rotaryAxis, fixture:'none', chuck});
+  await editSetup('A axis from the part', {threeAxis:false, ...barOrigin(setup), x:{pick}, rotaryAxis, fixture:'none', chuck});
   // A bar follows its axis when that runs along one of the part's.
   const axis = lineAxis(setupOf()?.rotaryAxis?.direction);
   if (axis) barStock(axis);
@@ -202,7 +208,10 @@ export function panelNumber(key: string, value: number) {
   if (name === 'shift') {
     const offset = [...(setup.origin?.offset ?? [0, 0, 0])];
     offset[+at] = value;
-    void editSetup('Shift the zero', {origin:{...originOf(setup), offset}});
+    const origin = rotaryOf(setup).on
+      ? {x:setup.origin?.x, y:'center', z:'center', ref:'stock'}
+      : originOf(setup);
+    void editSetup('Shift the zero', {origin:{...origin, offset}});
   } else if (name === 'chuck') {
     void editSetup('Chuck size', {chuck:{...setup.chuck, [at]:Math.max(0, value)}});
   } else if (name === 'rel') {

@@ -344,6 +344,17 @@ impl LoweredSetup {
             .then(|| inputs.keys())
             .flatten();
         let key = keys.as_ref().map(|keys| keys.motion);
+        // Table indexing after M6 assumes a withdrawn tool. Resolve the
+        // job's stored retract policy before keying the post certificate.
+        let axes = machine.rotaries();
+        if !axes.is_empty()
+            && axes
+                .iter()
+                .all(|axis| axis.side == chipwise_tools::RotarySide::Table)
+            && let Some(options) = post.as_deref_mut()
+        {
+            options.g28 |= planned.effective_post_options.g28;
+        }
         let certificate = post.as_deref().and_then(crate::post::options_key);
         let prior = previous.filter(|lowering| {
             lowering.evidence.proof.as_ref().is_some_and(|known| {

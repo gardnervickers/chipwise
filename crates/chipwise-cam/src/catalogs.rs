@@ -99,13 +99,27 @@ fn job_profile(job: &crate::Job) -> Result<Option<Machine>, String> {
 /// The job's machine with the rotary's full kinematics, as
 /// [`rotary_machine_model`] gives them, and the job's overrides.
 pub(crate) fn job_rotary_model(job: &crate::Job) -> Result<MachineModel, String> {
-    match job_profile(job)? {
+    let mut model = match job_profile(job)? {
         Some(record) => rotary_model_of(&record),
         None => rotary_machine_model(&job.machine),
+    }?;
+    if turns_on_axis(job) {
+        model.zero_on_a_axis();
     }
+    Ok(model)
+}
+
+fn turns_on_axis(job: &crate::Job) -> bool {
+    job.setups.iter().any(|setup| {
+        !setup.three_axis
+            && (setup.rotary_axis.is_some() || matches!(job.stock, crate::Stock::Round { .. }))
+    })
 }
 
 pub(crate) fn job_machine_model(job: &crate::Job) -> Result<MachineModel, String> {
+    if turns_on_axis(job) {
+        return job_rotary_model(job);
+    }
     let overridden = job_profile(job)?;
     let definition = match &overridden {
         Some(record) => record,

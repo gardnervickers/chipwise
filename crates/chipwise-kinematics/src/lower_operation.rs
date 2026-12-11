@@ -17,6 +17,9 @@ pub struct Carried {
     pub(super) spindle: Option<f64>,
     pub(super) positioned_tool: Option<ToolId>,
     pub(super) started: bool,
+    // Whether this operation must finish above the swept table before
+    // handoff. Part of the store key even when a path becomes last.
+    pub(super) park_after: bool,
 }
 
 /// One operation's place in a joined program: how many items it has, and

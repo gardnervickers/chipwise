@@ -519,3 +519,147 @@ fn modal_readback_rejects_event_feed_offset_and_tcp_mutations_at_the_source_line
         }
     }
 }
+
+#[test]
+fn table_indexes_at_clearance_and_approaches_the_new_tools_own_start() {
+    use chipwise_toolpath::{Clearance, Pose, RepositionReason};
+    for (profile, dialect, index, home) in [
+        ("xyza-table", "linuxcnc-pivot", "G0 A28", "G0 A0"),
+        ("xyzac-table-table", "linuxcnc-tcp", "G0 C0 A28", "G0 C0 A0"),
+        ("xyzac-table-table", "iso-tcp", "G0 C0 A28", "G0 C0 A0"),
+    ] {
+        let mut job = Job::new(profile, Vec::new());
+        job.machine = job.machine.without_bodies();
+        job.tools.extend(program().tools);
+        job.setup.work_offset = Some([0.1, 0.2, 0.3]);
+        job.setup.gauge_lengths.insert("tool-b".into(), 48.);
+        job.options.table_clearance_z = Some(60.);
+        let kin = job.machine.kinematics(&job.setup).unwrap();
+        let mut paths = Vec::<Toolpath>::new();
+        for (name, tool, a, x) in [
+            ("first", "tool", 0., 3.),
+            ("bore", "tool-b", 28., 8.),
+            ("last", "tool-b", 47., 13.),
+        ] {
+            let joints = [x, 7., 32., a, 0., 0.];
+            let start = kin.forward(joints);
+            let axis = Unit3::new(Point3::from_array(start.axis)).unwrap();
+            let tip = Point3::from_array(start.tip);
+            let mut spans = vec![Span::Event(MachineEvent::Spindle {
+                rpm: 1200.,
+                direction: SpindleDirection::Cw,
+            })];
+            if let Some(previous) = paths.last() {
+                spans.push(Span::Reposition {
+                    from: previous.end_pose().unwrap(),
+                    to: Pose { tip, axis },
+                    via: Clearance::Sphere {
+                        center: Point3::new(0., 0., 20.),
+                        radius: 20.,
+                    },
+                    reason: RepositionReason::OrientationChange,
+                });
+            }
+            spans.push(Span::ConstantAxis {
+                axis,
+                moves: vec![Move {
+                    curve: Curve3::line(tip, tip - axis.get()).unwrap(),
+                    kind: MoveKind::Plunge,
+                    feed: Feed::PerMinute(120.),
+                    tag: Default::default(),
+                }],
+            });
+            paths.push(Toolpath {
+                op: OpId(name.into()),
+                tool: ToolId(tool.into()),
+                spans,
+                tolerance: Default::default(),
+            });
+            job.options
+                .indexed_rotaries
+                .insert(name.into(), [0., 0., 0., a, 0., 0.]);
+        }
+        job.lowered = lower(
+            &paths,
+            &job.machine,
+            &job.setup,
+            &job.options,
+            Some(&EntryClearance(-200.)),
+        )
+        .unwrap();
+        let mut turns = 0;
+        for motion in job.lowered.moves().filter(|m| m.from[3] != m.to[3]) {
+            // The new tool arrives at A28. Only the same-tool index
+            // from 28 to 47 turns in the lowered path.
+            assert_eq!(motion.op, 2);
+            let projected = |j: [f64; 6]| kin.joints_for_tip([j[0], j[1], j[2]], j, 48.);
+            let from = projected(motion.from);
+            let to = projected(motion.to);
+            assert!(from[2] >= 60. - 1e-8);
+            assert!((0..3).all(|i| (from[i] - to[i]).abs() < 1e-8));
+            turns += 1;
+        }
+        assert!(turns > 0);
+        let exit = job.lowered.moves().last().unwrap().to;
+        assert!((kin.joints_for_tip([exit[0], exit[1], exit[2]], exit, 48.)[2] - 60.).abs() < 1e-8);
+        let posted = job.post(dialect, &options());
+        let blocks: Vec<_> = posted.text.lines().collect();
+        assert_eq!(posted.tool_changes.len(), 2);
+        for change in &posted.tool_changes {
+            let line = change.line;
+            assert_eq!(&blocks[line - 3..line - 1], &["G91 G28 Z0", "G90"]);
+            assert_eq!(blocks[line + 2], "G0 Z60");
+            if change.number == 8 {
+                assert_eq!(blocks[line], index);
+                assert_eq!(blocks[line + 3], "G0 X8 Y7");
+                if dialect == "linuxcnc-tcp" {
+                    assert_eq!(blocks[line + 4], "M428");
+                }
+            }
+        }
+        let return_line = *posted.rotary_position_lines.last().unwrap();
+        assert_eq!(blocks[return_line - 1], home);
+        let simulation = decode_with_tools(
+            &posted.text,
+            &posted.machine_config,
+            kin.as_ref(),
+            &[],
+            None,
+            &posted.gauge_lengths,
+        );
+        assert!(
+            simulation
+                .findings
+                .iter()
+                .all(|f| f.severity != Severity::Error),
+            "{:?}",
+            simulation.findings
+        );
+        let returned = simulation.move_at_line(return_line).unwrap();
+        assert!(
+            (returned.from[2] - 60.).abs() < 0.001,
+            "{dialect} {:?}",
+            returned.from
+        );
+        assert_eq!(returned.from[..3], returned.to[..3]);
+        assert_eq!(returned.to[3], 0.);
+        let changed = mutate(&posted.text, return_line, |_| "G0 A1".into());
+        assert_eq!(
+            job.verify(dialect, &options(), &changed).kind,
+            ErrorKind::Readback
+        );
+        // Independent posting must reject a lowered program missing its
+        // final withdrawal even if the preceding tool changes all parked.
+        job.lowered.items.pop().unwrap();
+        let bad = chipwise_post::tcp::post(
+            &job.request(),
+            chipwise_post::tcp::lookup(dialect).unwrap().as_ref(),
+            &options(),
+        )
+        .unwrap_err();
+        assert!(
+            bad.message.contains("Retract above table clearance"),
+            "{bad}"
+        );
+    }
+}

@@ -308,11 +308,18 @@ Resolved setup (what the viewport draws):
   holds the part still even on round stock (no turning line, zero not
   seated on the bar; clears the setup's rotaryAxis). `{"chuck":{...}}`
   (null clears) holds a turning setup in a chuck: `diameter` 125, `length`
-  60 behind the stock's chuck end, `grip` 10 into the stock, `tailstock`
-  false, `tailstockDiameter` 40, `tailstockLength` 80 beyond the other end
-  (defaults in mm). Both are boxes round their cylinders in the collision
-  checks; a chuck on a setup that does not turn is refused at planning, and
-  a vise and a chuck together are refused.
+  60 behind the stock's chuck end, `grip` 10 into the stock, `stickOut`
+  25 beyond the jaws, `tailstock` false, `tailstockDiameter` 40 and
+  `tailstockLength` 80 beyond the other end (defaults in mm). The live
+  centre tapers to the stock. Planning refuses a chuck on a setup that
+  does not turn and refuses a vise and a chuck together.
+
+- On a single table A, the setup's Y0 and Z0 are the rotation line.
+  The profile's original pivot locates the chuck in the machine body
+  model. Work coordinates use the touched-off line through Y0 Z0 for
+  both pivot posting and TCP. X0 defaults to the stock end opposite
+  the chuck. An explicit end or middle and any axial shift remain the
+  setup's choices when the stock or chuck changes.
 
 - A+ sense is a machine setting: the profile's rotary `sign` (1 = right
   hand about its axis), reported as `settings.rotarySignStatus {value,

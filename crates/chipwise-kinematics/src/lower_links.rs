@@ -43,22 +43,35 @@ fn reposition_movement(
 }
 
 impl Context<'_> {
-    pub(super) fn xyz_entry(
+    /// Return the physical tip height before any controller work offset.
+    /// With table-only rotation the spindle stays parallel to machine Z.
+    fn height(&self, state: &State, tip: Point3) -> f64 {
+        self.kin
+            .joints_for_tip(tip.to_array(), state.joints, self.gauge)[2]
+    }
+
+    pub(super) fn vertical_clearance(
         &mut self,
         start: &State,
         clearance_z: f64,
         at: &Location,
+        entry: bool,
     ) -> Result<(), LoweringError> {
-        let [x, y, z, offset] = self.setup.work_from_part[8..12].try_into().unwrap();
-        let normal = Vec3::new(x, y, z);
-        let lift = clearance_z - (normal.dot(start.pose.tip) + offset);
-        if lift <= 0.0 {
+        let lift = clearance_z - self.height(start, start.pose.tip);
+        if lift <= PHANTOM {
             return Ok(());
         }
-        let from = with_tip(start.joints, start.pose.tip + normal * lift);
-        let to = start.joints;
-        let provider = self.clearance.expect("validated XYZ clearance provider");
-        if let Err(tip) = self.reposition_clear(&[(from, to, MoveKind::Rapid)], provider, from)? {
+        let normal = self
+            .orientation(start.joints)
+            .ok_or_else(|| LoweringError::UnreachableOrientation { at: at.clone() })?;
+        let high = with_tip(start.joints, start.pose.tip + normal.get() * lift);
+        let (from, to, semantic) = if entry {
+            (high, start.joints, MoveKind::Rapid)
+        } else {
+            (start.joints, high, MoveKind::Retract)
+        };
+        let provider = self.clearance.expect("validated clearance provider");
+        if let Err(tip) = self.reposition_clear(&[(from, to, semantic)], provider, from)? {
             return Err(LoweringError::RepositionBlocked {
                 at: Location { tip, ..at.clone() },
             });
@@ -67,7 +80,7 @@ impl Context<'_> {
             Motion {
                 from,
                 to,
-                semantic: MoveKind::Rapid,
+                semantic,
                 feed: Feed::Rapid,
                 curve: None,
                 tag: None,
@@ -172,6 +185,7 @@ impl Context<'_> {
         let pinned = self.options.indexed_rotaries.contains_key(&at.op_id.0);
         let indexed = from.joints[3..] != to.joints[3..]
             && match reason {
+                _ if self.options.table_clearance_z.is_some() => true,
                 RepositionReason::OrientationChange => {
                     pinned || matches!(via, Clearance::Cylinder { .. } | Clearance::Sphere { .. })
                 }
@@ -191,6 +205,22 @@ impl Context<'_> {
                 continue;
             };
 
+            // A radial exit on its own can leave the carriage low and
+            // off to the side. Hold machine Z throughout the turn and
+            // lateral transfer, while respecting any higher requested exit.
+            let table = self.options.table_clearance_z.filter(|_| indexed);
+            let (retract, approach) = match table {
+                Some(floor) => {
+                    let before = self.height(from, retract);
+                    let after = self.height(to, approach);
+                    let z = (floor + lift).max(before).max(after);
+                    (
+                        retract + from_axis.get() * (z - before),
+                        approach + to_axis.get() * (z - after),
+                    )
+                }
+                None => (retract, approach),
+            };
             let parked_before = with_tip(from.joints, retract);
             let mut chain = vec![(from.joints, parked_before, MoveKind::Retract)];
             let mut current = parked_before;
@@ -219,7 +249,11 @@ impl Context<'_> {
                 current = with_tip(to.joints, retract);
                 chain.push((parked_before, current, MoveKind::Link));
             }
-            let Some(waypoints) = transfer(raised, tip(current), approach) else {
+            let waypoints = if table.is_some() {
+                vec![approach]
+            } else if let Some(waypoints) = transfer(raised, tip(current), approach) {
+                waypoints
+            } else {
                 continue;
             };
             for point in waypoints {

@@ -288,6 +288,12 @@ fn post_lowered_setup<P>(
     let mut comments = vec![format!("Program O{number}")];
     comments.extend(comment.and_then(header_comment));
     comments.push(format!("Work offset = {}", work_offset.code()));
+    if options.g28 {
+        comments.push(
+            "Requires G28 Z set above the setup for the longest tool. M6 must leave Z retracted."
+                .into(),
+        );
+    }
     if let Some(context) = SetupContext::find(planned, &program.setup) {
         comments.extend(context.operator_note(work_offset.code()));
         comments.push(context.touch_off());
