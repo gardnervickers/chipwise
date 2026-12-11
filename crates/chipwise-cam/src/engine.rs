@@ -89,8 +89,9 @@ pub struct AuthoredHeights {
     pub retract: Option<f64>,
     /// No rapid descends below this.
     pub feed: Option<f64>,
-    /// Every transfer goes up to the retract height.
-    pub full_retraction: bool,
+    /// How transfers between passes are chosen. Unset, each one takes
+    /// whichever proven way is quickest.
+    pub retraction: Option<spec::heights::Retraction>,
 }
 
 /// Resolved job inputs for one operation's canonical toolpath.
@@ -193,7 +194,7 @@ impl NextPlanInput<'_> {
     /// The heights authored on this operation, as levels along its own
     /// axis, for a planner that links its own motion.
     pub fn authored_heights(&self) -> Result<AuthoredHeights, String> {
-        use spec::heights::{HeightSurface, Retraction, Slot};
+        use spec::heights::{HeightSurface, Slot};
         let resolved = spec::heights::resolve_for(
             self.operation.kind(),
             self.operation.overrides(),
@@ -204,7 +205,7 @@ impl NextPlanInput<'_> {
             resolved.map_or_else(AuthoredHeights::default, |resolved| AuthoredHeights {
                 retract: resolved.at(Slot::Retract),
                 feed: resolved.at(Slot::Feed),
-                full_retraction: resolved.retraction == Some(Retraction::Full),
+                retraction: resolved.retraction,
             }),
         )
     }
