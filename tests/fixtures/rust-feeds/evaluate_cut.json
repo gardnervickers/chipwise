@@ -7,17 +7,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 0.7519131169695843,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -37,7 +37,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -210,17 +210,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 92.34177941666097,
+          "bending_stress_mpa": 95.21376920969573,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.49546111831458156,
+            "deflection": 0.5108708200079443,
             "feed": 0.015038262339391685,
             "power": 0.009506131241090959,
             "rpm": 0.7519131169695843,
             "torque": 0.009506131241090957
           },
           "cutting_force_n": 6.382416515268471,
-          "deflection_mm": 0.01258471240519037,
+          "deflection_mm": 0.012976118828201785,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -240,7 +240,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.2706887221090503,
-          "peak_cutting_force_n": 67.91273512544427,
+          "peak_cutting_force_n": 70.02493919308819,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.00638241651526847,
           "radial_chip_thinning_factor": 1.0,
@@ -413,17 +413,17 @@
           "adjusted_chipload_mm": 0.05569318422599634,
           "available_torque_nm": 1.1482706706173418,
           "axial_chip_thinning_factor": 0.5386655551649472,
-          "bending_stress_mpa": 75.46093319888362,
+          "bending_stress_mpa": 53.80224221195639,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.4132052620230947,
+            "deflection": 0.2946076684743456,
             "feed": 0.15548213671285155,
             "power": 0.0163808109815765,
             "rpm": 1.3958811915110068,
             "torque": 0.016380810981576503
           },
           "cutting_force_n": 10.998076493030462,
-          "deflection_mm": 0.010495413655386605,
+          "deflection_mm": 0.007483034779248378,
           "doc_mm": 0.5,
           "effective_diameter_mm": 3.4205262752974144,
           "feed_correction_factor": 0.5386655551649472,
@@ -431,8 +431,8 @@
             "axial_feed_multiplier": 1.8564394741998782,
             "feed_per_revolution_mm": 0.16707955267798902,
             "feed_per_tooth_mm": 0.05569318422599634,
-            "max_chip_thickness_mm": 0.02185518142907788,
-            "mean_chip_thickness_mm": 0.011577468639406067,
+            "max_chip_thickness_mm": 0.027290608558185863,
+            "mean_chip_thickness_mm": 0.015352914933122243,
             "radial_chip_thinning_enabled": false,
             "radial_feed_multiplier": 1.0
           },
@@ -443,7 +443,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.46644641013855465,
-          "peak_cutting_force_n": 51.79787351900775,
+          "peak_cutting_force_n": 36.930920663132824,
           "plunge_mm_min": 167.50574298132082,
           "power_kw": 0.010998076493030463,
           "radial_chip_thinning_factor": 1.0,
@@ -461,7 +461,7 @@
           },
           "surface_speed_m_min": 60.0,
           "thrust_force_n": null,
-          "tool_engagement_angle_deg": 46.76129653898797,
+          "tool_engagement_angle_deg": 65.46212639527313,
           "torque_nm": 0.018809604811070767,
           "valid": false,
           "violations": {
@@ -469,7 +469,7 @@
             "rpm_max": 0.3958811915110068
           },
           "warnings": [
-            "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
+            "Actual maximum chip thickness 0.0273 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
           ],
           "woc_mm": 1.0,
           "workholding_diagnostics": null
@@ -619,17 +619,17 @@
           "adjusted_chipload_mm": 0.034641016151377546,
           "available_torque_nm": 2.041744456100872,
           "axial_chip_thinning_factor": 0.8660254037844386,
-          "bending_stress_mpa": 27.438338777037444,
+          "bending_stress_mpa": 27.23472359273602,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.15024550430568923,
+            "deflection": 0.14913055830628838,
             "feed": 0.054389111127024915,
             "power": 0.0057301614684724935,
             "rpm": 0.7850391987543076,
             "torque": 0.005730161468472493
           },
           "cutting_force_n": 3.847230409932432,
-          "deflection_mm": 0.0038162358093645063,
+          "deflection_mm": 0.003787916180979725,
           "doc_mm": 0.5,
           "effective_diameter_mm": 6.082050807568876,
           "feed_correction_factor": 0.8660254037844386,
@@ -637,8 +637,8 @@
             "axial_feed_multiplier": 1.1547005383792517,
             "feed_per_revolution_mm": 0.10392304845413264,
             "feed_per_tooth_mm": 0.034641016151377546,
-            "max_chip_thickness_mm": 0.02185518142907788,
-            "mean_chip_thickness_mm": 0.011577468639406067,
+            "max_chip_thickness_mm": 0.022239279236860525,
+            "mean_chip_thickness_mm": 0.011814213503094743,
             "radial_chip_thinning_enabled": false,
             "radial_feed_multiplier": 1.0
           },
@@ -649,7 +649,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.16316733338107475,
-          "peak_cutting_force_n": 18.834217141190848,
+          "peak_cutting_force_n": 18.69445166101586,
           "plunge_mm_min": 94.2047038505169,
           "power_kw": 0.0038472304099324323,
           "radial_chip_thinning_factor": 1.0,
@@ -660,21 +660,21 @@
           "spindle_range": null,
           "surface_diagnostics": {
             "feed_mark_height_mm": 3.6994100693798255e-05,
-            "max_cusp_height_mm": 0.1339745962155614,
+            "max_cusp_height_mm": 3.6994100693798255e-05,
             "relative_tool_life": 1.0,
-            "stepover_scallop_height_mm": 0.1339745962155614,
+            "stepover_scallop_height_mm": 0.0,
             "taylor_exponent": 0.25
           },
           "surface_speed_m_min": 60.0,
           "thrust_force_n": null,
-          "tool_engagement_angle_deg": 46.76129653898797,
+          "tool_engagement_angle_deg": 47.84306826307476,
           "torque_nm": 0.011699525410816545,
           "valid": false,
           "violations": {
             "doc_mm_min": 0.8333333333333334
           },
           "warnings": [
-            "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
+            "Actual maximum chip thickness 0.0222 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
           ],
           "woc_mm": 1.0,
           "workholding_diagnostics": null
@@ -824,17 +824,17 @@
           "adjusted_chipload_mm": 0.04242640687119285,
           "available_torque_nm": 0.83925,
           "axial_chip_thinning_factor": 0.7071067811865476,
-          "bending_stress_mpa": 128.51689463811854,
+          "bending_stress_mpa": 83.62445698663873,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.7010266623624024,
+            "deflection": 0.45614994151768024,
             "feed": 0.1620569369082791,
             "power": 0.034146997306197524,
             "rpm": 1.9098593171027443,
             "torque": 0.03414699730619752
           },
           "cutting_force_n": 22.92629399138102,
-          "deflection_mm": 0.01780607722400502,
+          "deflection_mm": 0.011586208514549078,
           "doc_mm": 1.0,
           "effective_diameter_mm": 2.5,
           "feed_correction_factor": 0.7071067811865476,
@@ -842,8 +842,8 @@
             "axial_feed_multiplier": 1.414213562373095,
             "feed_per_revolution_mm": 0.12727922061357855,
             "feed_per_tooth_mm": 0.04242640687119285,
-            "max_chip_thickness_mm": 0.02185518142907788,
-            "mean_chip_thickness_mm": 0.011577468639406067,
+            "max_chip_thickness_mm": 0.029393876913398138,
+            "mean_chip_thickness_mm": 0.017525432246362736,
             "radial_chip_thinning_enabled": false,
             "radial_feed_multiplier": 1.0
           },
@@ -854,7 +854,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.9723416214496745,
-          "peak_cutting_force_n": 89.4086476361839,
+          "peak_cutting_force_n": 58.17717296654919,
           "plunge_mm_min": 229.1831180523293,
           "power_kw": 0.022926293991381016,
           "radial_chip_thinning_factor": 1.0,
@@ -872,7 +872,7 @@
           },
           "surface_speed_m_min": 60.0,
           "thrust_force_n": null,
-          "tool_engagement_angle_deg": 46.76129653898797,
+          "tool_engagement_angle_deg": 78.46304096718453,
           "torque_nm": 0.028657867489226267,
           "valid": false,
           "violations": {
@@ -880,7 +880,7 @@
             "rpm_max": 0.9098593171027441
           },
           "warnings": [
-            "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
+            "Actual maximum chip thickness 0.0294 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
           ],
           "woc_mm": 1.0,
           "workholding_diagnostics": null
@@ -1030,17 +1030,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 6.411397727513913,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 0.042052848418619435,
+          "bending_stress_mpa": 0.04068019140649352,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 3.6555507998542325e-05,
+            "deflection": 3.536229098060051e-05,
             "feed": 0.00954929658551372,
             "power": 0.0010060655563487932,
             "rpm": 0.15707963267948966,
             "torque": 0.002107098773903398
           },
           "cutting_force_n": 0.6754724145325798,
-          "deflection_mm": 9.285099031629751e-07,
+          "deflection_mm": 8.982021909072529e-07,
           "doc_mm": 0.5,
           "effective_diameter_mm": 40.0,
           "feed_correction_factor": 1.0,
@@ -1060,7 +1060,7 @@
             "torque"
           ],
           "mrr_cm3_min": 0.028647889756541162,
-          "peak_cutting_force_n": 7.215126918728907,
+          "peak_cutting_force_n": 6.979616247494883,
           "plunge_mm_min": 14.32394487827058,
           "power_kw": 0.0006754724145325798,
           "radial_chip_thinning_factor": 1.0,
@@ -1632,17 +1632,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 31.54531961435443,
+          "bending_stress_mpa": 32.29575041758812,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.1692568567819797,
+            "deflection": 0.17328330382834004,
             "feed": 0.045114787018175055,
             "power": 0.008555518116981863,
             "rpm": 0.7519131169695843,
             "torque": 0.008555518116981862
           },
           "cutting_force_n": 5.744174863741622,
-          "deflection_mm": 0.004299124162262284,
+          "deflection_mm": 0.004401395917239837,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -1662,7 +1662,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.24361984989814528,
-          "peak_cutting_force_n": 23.19999624168602,
+          "peak_cutting_force_n": 23.75190036018938,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.005744174863741623,
           "radial_chip_thinning_factor": 1.0,
@@ -1837,17 +1837,17 @@
           "adjusted_chipload_mm": 0.07070118121215078,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 74.34304528165623,
+          "bending_stress_mpa": 76.11159008854308,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.39888865675805996,
+            "deflection": 0.4083778088335885,
             "feed": 0.10632229107731941,
             "power": 0.02016284122508579,
             "rpm": 0.7519131169695843,
             "torque": 0.020162841225085788
           },
           "cutting_force_n": 13.5373315985226,
-          "deflection_mm": 0.010131771881654723,
+          "deflection_mm": 0.010372796344373146,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 0.42432105780496016,
@@ -1867,7 +1867,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.5741403718175248,
-          "peak_cutting_force_n": 54.675571280155346,
+          "peak_cutting_force_n": 55.97624704995664,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.013537331598522601,
           "radial_chip_thinning_factor": 0.42432105780496016,
@@ -2040,17 +2040,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 176.91600126042317,
+          "bending_stress_mpa": 177.34783280998337,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.9492452970471764,
+            "deflection": 0.9515622953097201,
             "feed": 0.045114787018175055,
             "power": 0.09054590007139139,
             "rpm": 0.7519131169695843,
             "torque": 0.09054590007139138
           },
           "cutting_force_n": 60.79251730793218,
-          "deflection_mm": 0.02411083054499828,
+          "deflection_mm": 0.024169682300866892,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -2070,7 +2070,7 @@
             "power"
           ],
           "mrr_cm3_min": 2.5783100780887045,
-          "peak_cutting_force_n": 130.11282226692805,
+          "peak_cutting_force_n": 130.43041265590858,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.060792517307932184,
           "radial_chip_thinning_factor": 1.0,
@@ -2243,17 +2243,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 176.91600126042317,
+          "bending_stress_mpa": 177.34783280998337,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.9492452970471764,
+            "deflection": 0.9515622953097201,
             "feed": 0.045114787018175055,
             "power": 0.09054590007139139,
             "rpm": 0.7519131169695843,
             "torque": 0.09054590007139138
           },
           "cutting_force_n": 60.79251730793218,
-          "deflection_mm": 0.02411083054499828,
+          "deflection_mm": 0.024169682300866892,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -2273,7 +2273,7 @@
             "power"
           ],
           "mrr_cm3_min": 2.5783100780887045,
-          "peak_cutting_force_n": 130.11282226692805,
+          "peak_cutting_force_n": 130.43041265590858,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.060792517307932184,
           "radial_chip_thinning_factor": 1.0,
@@ -2446,17 +2446,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 184.04561630610877,
+          "bending_stress_mpa": 184.1560841065787,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.9874993470124566,
+            "deflection": 0.9880920635520809,
             "feed": 0.045114787018175055,
             "power": 0.18109180014278278,
             "rpm": 0.7519131169695843,
             "torque": 0.18109180014278276
           },
           "cutting_force_n": 121.58503461586436,
-          "deflection_mm": 0.025082483414116397,
+          "deflection_mm": 0.025097538414222853,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -2476,7 +2476,7 @@
             "power"
           ],
           "mrr_cm3_min": 5.156620156177409,
-          "peak_cutting_force_n": 135.35629560264618,
+          "peak_cutting_force_n": 135.43753911474437,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.12158503461586437,
           "radial_chip_thinning_factor": 1.0,
@@ -2649,17 +2649,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 184.04561630610877,
+          "bending_stress_mpa": 184.1560841065787,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.9874993470124566,
+            "deflection": 0.9880920635520809,
             "feed": 0.045114787018175055,
             "power": 0.18109180014278278,
             "rpm": 0.7519131169695843,
             "torque": 0.18109180014278276
           },
           "cutting_force_n": 121.58503461586436,
-          "deflection_mm": 0.025082483414116397,
+          "deflection_mm": 0.025097538414222853,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -2679,7 +2679,7 @@
             "power"
           ],
           "mrr_cm3_min": 5.156620156177409,
-          "peak_cutting_force_n": 135.35629560264618,
+          "peak_cutting_force_n": 135.43753911474437,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.12158503461586437,
           "radial_chip_thinning_factor": 1.0,
@@ -2852,17 +2852,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 102.3554481317171,
+          "bending_stress_mpa": 103.26940721184283,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5443103790183436,
+            "deflection": 0.5491706714833847,
             "feed": 0.045114787018175055,
             "power": 0.038024524964363836,
             "rpm": 0.7519131169695843,
             "torque": 0.03802452496436383
           },
           "cutting_force_n": 25.529666061073883,
-          "deflection_mm": 0.013825483627065925,
+          "deflection_mm": 0.013948935055677972,
           "doc_mm": 4.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -2882,7 +2882,7 @@
             "feed"
           ],
           "mrr_cm3_min": 1.0827548884362013,
-          "peak_cutting_force_n": 77.49132269445961,
+          "peak_cutting_force_n": 78.18326337080167,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.02552966606107388,
           "radial_chip_thinning_factor": 1.0,
@@ -3057,17 +3057,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 75.23802875752259,
+          "bending_stress_mpa": 75.35312355502391,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.40712499352079934,
+            "deflection": 0.4077477898574501,
             "feed": 0.045114787018175055,
             "power": 0.019012262482181918,
             "rpm": 0.7519131169695843,
             "torque": 0.019012262482181914
           },
           "cutting_force_n": 12.764833030536941,
-          "deflection_mm": 0.010340974835428302,
+          "deflection_mm": 0.010356793862379232,
           "doc_mm": 2.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -3087,7 +3087,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.5413774442181006,
-          "peak_cutting_force_n": 53.79673699185159,
+          "peak_cutting_force_n": 53.87903213770481,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.01276483303053694,
           "radial_chip_thinning_factor": 1.0,
@@ -3098,9 +3098,9 @@
           "spindle_range": null,
           "surface_diagnostics": {
             "feed_mark_height_mm": 3.5433070866141735e-05,
-            "max_cusp_height_mm": 0.1339745962155614,
+            "max_cusp_height_mm": 3.5433070866141735e-05,
             "relative_tool_life": 1.0,
-            "stepover_scallop_height_mm": 0.1339745962155614,
+            "stepover_scallop_height_mm": 0.0,
             "taylor_exponent": 0.25
           },
           "surface_speed_m_min": 60.0,
@@ -3262,17 +3262,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.39220408473317253,
+            "deflection": 0.399902930378474,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 0.7519131169695843,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.009961983752222582,
+          "deflection_mm": 0.01015753443161324,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -3292,7 +3292,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -3465,17 +3465,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 276.09406632306786,
+          "bending_stress_mpa": 281.5137079916421,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 4.117617598868055,
+            "deflection": 4.198445166846161,
             "feed": 0.045114787018175055,
             "power": 0.08431888401899952,
             "rpm": 0.7519131169695843,
             "torque": 0.08431888401899951
           },
           "cutting_force_n": 56.611698730356274,
-          "deflection_mm": 0.10458748701124858,
+          "deflection_mm": 0.10664050723789249,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -3495,13 +3495,13 @@
             "power"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 203.05330170540643,
+          "peak_cutting_force_n": 207.03917561251347,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.05661169873035628,
           "radial_chip_thinning_factor": 1.0,
           "recommendation_diagnostics": null,
           "rpm": 3007.652467878337,
-          "score": 4.117617598868055,
+          "score": 4.198445166846161,
           "specific_cutting_energy_kw_per_cm3_min": 0.0697131601805333,
           "spindle_range": null,
           "surface_diagnostics": {
@@ -3517,7 +3517,7 @@
           "torque_nm": 0.1797421434688812,
           "valid": false,
           "violations": {
-            "deflection_max": 3.117617598868055
+            "deflection_max": 3.1984451668461618
           },
           "warnings": [
             "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
@@ -3670,17 +3670,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 140.07110114775372,
+          "bending_stress_mpa": 142.82065381454356,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.9543393937499226,
+            "deflection": 0.973072782747413,
             "feed": 0.045114787018175055,
             "power": 0.04277759058490932,
             "rpm": 0.7519131169695843,
             "torque": 0.04277759058490931
           },
           "cutting_force_n": 28.72087431870812,
-          "deflection_mm": 0.024240220601248034,
+          "deflection_mm": 0.02471604868178429,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -3700,7 +3700,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 103.01525107128678,
+          "peak_cutting_force_n": 105.03740878963227,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.02872087431870812,
           "radial_chip_thinning_factor": 1.0,
@@ -3879,7 +3879,7 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
             "deflection": 1.0000000000000002,
@@ -3889,7 +3889,7 @@
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -3909,7 +3909,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -3931,7 +3931,7 @@
           "torque_nm": 0.060792517307932184,
           "valid": false,
           "violations": {
-            "deflection_max": 1.3631006220634673e-16
+            "deflection_max": 1.3368585005607587e-16
           },
           "warnings": [
             "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
@@ -3963,7 +3963,7 @@
             "max_bending_stress_mpa": null,
             "max_cusp_height_mm": null,
             "max_cutting_force_n": null,
-            "max_deflection_mm": 0.012726305365122464,
+            "max_deflection_mm": 0.012976118828201787,
             "min_relative_tool_life": null,
             "pilot_diameter_mm": null,
             "plunge_rate_scale": 1.0,
@@ -4084,7 +4084,7 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
             "deflection": 1.0,
@@ -4094,7 +4094,7 @@
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -4114,7 +4114,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -4166,7 +4166,7 @@
             "max_bending_stress_mpa": null,
             "max_cusp_height_mm": null,
             "max_cutting_force_n": null,
-            "max_deflection_mm": 0.012726305365122466,
+            "max_deflection_mm": 0.012976118828201788,
             "min_relative_tool_life": null,
             "pilot_diameter_mm": null,
             "plunge_rate_scale": 1.0,
@@ -4287,7 +4287,7 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
             "deflection": 0.9999999999999999,
@@ -4297,7 +4297,7 @@
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -4317,7 +4317,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -4369,7 +4369,7 @@
             "max_bending_stress_mpa": null,
             "max_cusp_height_mm": null,
             "max_cutting_force_n": null,
-            "max_deflection_mm": 0.012726305365122467,
+            "max_deflection_mm": 0.01297611882820179,
             "min_relative_tool_life": null,
             "pilot_diameter_mm": null,
             "plunge_rate_scale": 1.0,
@@ -4490,10 +4490,10 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "bending_stress": 0.10672083896971717,
+            "bending_stress": 0.10881573623965228,
             "deflection": 1.0000000000000002,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
@@ -4501,7 +4501,7 @@
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -4521,7 +4521,7 @@
             "bending_stress"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -4543,7 +4543,7 @@
           "torque_nm": 0.060792517307932184,
           "valid": false,
           "violations": {
-            "deflection_max": 1.3631006220634673e-16
+            "deflection_max": 1.3368585005607587e-16
           },
           "warnings": [
             "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
@@ -4575,7 +4575,7 @@
             "max_bending_stress_mpa": null,
             "max_cusp_height_mm": null,
             "max_cutting_force_n": null,
-            "max_deflection_mm": 0.012726305365122464,
+            "max_deflection_mm": 0.012976118828201787,
             "min_relative_tool_life": null,
             "pilot_diameter_mm": null,
             "plunge_rate_scale": 1.0,
@@ -4696,10 +4696,10 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "bending_stress": 0.10672083896971717,
+            "bending_stress": 0.10881573623965228,
             "deflection": 1.0,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
@@ -4707,7 +4707,7 @@
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -4727,7 +4727,7 @@
             "bending_stress"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -4779,7 +4779,7 @@
             "max_bending_stress_mpa": null,
             "max_cusp_height_mm": null,
             "max_cutting_force_n": null,
-            "max_deflection_mm": 0.012726305365122466,
+            "max_deflection_mm": 0.012976118828201788,
             "min_relative_tool_life": null,
             "pilot_diameter_mm": null,
             "plunge_rate_scale": 1.0,
@@ -4900,10 +4900,10 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "bending_stress": 0.10672083896971717,
+            "bending_stress": 0.10881573623965228,
             "deflection": 0.9999999999999999,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
@@ -4911,7 +4911,7 @@
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -4931,7 +4931,7 @@
             "bending_stress"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -4983,7 +4983,7 @@
             "max_bending_stress_mpa": null,
             "max_cusp_height_mm": null,
             "max_cutting_force_n": null,
-            "max_deflection_mm": 0.012726305365122467,
+            "max_deflection_mm": 0.01297611882820179,
             "min_relative_tool_life": null,
             "pilot_diameter_mm": null,
             "plunge_rate_scale": 1.0,
@@ -5104,17 +5104,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 0.0023685500000000005,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 0.7519131169695843,
             "torque": 25.66655435094559
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -5134,7 +5134,7 @@
             "deflection"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -5309,17 +5309,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 25.666554350945592,
             "rpm": 0.7519131169695843,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -5339,7 +5339,7 @@
             "deflection"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -5514,17 +5514,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 270.68872210905033,
             "power": 0.028518393723272882,
             "rpm": 0.7519131169695843,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -5544,7 +5544,7 @@
             "deflection"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -5719,17 +5719,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 1.1636982787672192,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -5749,7 +5749,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -5924,17 +5924,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 3.007652467878337,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -5954,7 +5954,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -6129,17 +6129,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 12726.305365122465,
+            "deflection": 12976.118828201788,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 0.7519131169695843,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -6159,13 +6159,13 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
           "recommendation_diagnostics": null,
           "rpm": 3007.652467878337,
-          "score": 12726.305365122467,
+          "score": 12976.11882820179,
           "specific_cutting_energy_kw_per_cm3_min": 0.023578435279979024,
           "spindle_range": null,
           "surface_diagnostics": {
@@ -6181,7 +6181,7 @@
           "torque_nm": 0.060792517307932184,
           "valid": false,
           "violations": {
-            "deflection_max": 12725.305365122467
+            "deflection_max": 12975.11882820179
           },
           "warnings": [
             "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
@@ -6334,18 +6334,18 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
             "cutting_force": 1914.7249545805414,
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 0.7519131169695843,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -6365,7 +6365,7 @@
             "deflection"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -6540,17 +6540,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "bending_stress": 9338.07340985025,
+            "bending_stress": 9521.376920969575,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 0.7519131169695843,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -6570,13 +6570,13 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
           "recommendation_diagnostics": null,
           "rpm": 3007.652467878337,
-          "score": 9338.07340985025,
+          "score": 9521.376920969573,
           "specific_cutting_energy_kw_per_cm3_min": 0.023578435279979024,
           "spindle_range": null,
           "surface_diagnostics": {
@@ -6592,7 +6592,7 @@
           "torque_nm": 0.060792517307932184,
           "valid": false,
           "violations": {
-            "bending_stress_max": 9337.07340985025
+            "bending_stress_max": 9520.376920969573
           },
           "warnings": [
             "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
@@ -6745,18 +6745,18 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
             "cusp": 354.33070866141736,
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 0.7519131169695843,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -6776,7 +6776,7 @@
             "deflection"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -6951,10 +6951,10 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 0.7519131169695843,
@@ -6962,7 +6962,7 @@
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -6982,7 +6982,7 @@
             "deflection"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -7561,17 +7561,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 21.371325758379708,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850249,
+          "bending_stress_mpa": 95.21376920969573,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.50103564429616,
+            "deflection": 0.5108708200079443,
             "feed": 0.0045,
             "power": 0.0028445833447695874,
             "rpm": 0.3333333333333333,
             "torque": 0.0028445833447695874
           },
           "cutting_force_n": 19.147249545805412,
-          "deflection_mm": 0.012726305365122464,
+          "deflection_mm": 0.012976118828201785,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -7591,7 +7591,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.081,
-          "peak_cutting_force_n": 68.67683404752452,
+          "peak_cutting_force_n": 70.02493919308819,
           "plunge_mm_min": 9.0,
           "power_kw": 0.001909853257678301,
           "radial_chip_thinning_factor": 1.0,
@@ -7781,17 +7781,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 6.411397727513912,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.015,
             "power": 0.009481944482565292,
             "rpm": 0.25,
             "torque": 0.00948194448256529
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -7811,7 +7811,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.27,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 30.0,
           "power_kw": 0.006366177525594337,
           "radial_chip_thinning_factor": 1.0,
@@ -8001,17 +8001,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 5.342831439594927,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850249,
+          "bending_stress_mpa": 95.21376920969573,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.50103564429616,
+            "deflection": 0.5108708200079443,
             "feed": 0.018,
             "power": 0.01137833337907835,
             "rpm": 0.3,
             "torque": 0.01137833337907835
           },
           "cutting_force_n": 19.147249545805412,
-          "deflection_mm": 0.012726305365122464,
+          "deflection_mm": 0.012976118828201785,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -8031,7 +8031,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.324,
-          "peak_cutting_force_n": 68.67683404752452,
+          "peak_cutting_force_n": 70.02493919308819,
           "plunge_mm_min": 36.0,
           "power_kw": 0.007639413030713204,
           "radial_chip_thinning_factor": 1.0,
@@ -8222,17 +8222,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 4.274265151675942,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.0225,
             "power": 0.014222916723847939,
             "rpm": 0.375,
             "torque": 0.014222916723847937
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -8252,7 +8252,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.405,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 45.0,
           "power_kw": 0.009549266288391506,
           "radial_chip_thinning_factor": 1.0,
@@ -8442,17 +8442,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.8575000000000004,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 0.02127472171756157,
             "rpm": 0.7519131169695843,
             "torque": 0.021274721717561566
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -8472,7 +8472,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -8660,17 +8660,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 5.715000000000001,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 0.010637360858780785,
             "rpm": 0.7519131169695843,
             "torque": 0.010637360858780783
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -8690,7 +8690,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -8885,17 +8885,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 64.07544623439438,
+          "bending_stress_mpa": 65.61072815298006,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.3437977094263236,
+            "deflection": 0.3520352861886073,
             "feed": 0.045114787018175055,
             "power": 0.01775995709824244,
             "rpm": 0.7519131169695843,
             "torque": 0.017759957098242435
           },
           "cutting_force_n": 11.924035195759974,
-          "deflection_mm": 0.008732461819428619,
+          "deflection_mm": 0.008941696269190625,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -8915,7 +8915,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.5057178330185861,
-          "peak_cutting_force_n": 47.12426851258981,
+          "peak_cutting_force_n": 48.25339115824874,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.011924035195759972,
           "radial_chip_thinning_factor": 1.0,
@@ -9090,17 +9090,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 67.20714603479331,
+          "bending_stress_mpa": 68.60380187056516,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.36060088882283464,
+            "deflection": 0.36809466538490143,
             "feed": 0.045114787018175055,
             "power": 0.018711007800076642,
             "rpm": 0.7519131169695843,
             "torque": 0.018711007800076635
           },
           "cutting_force_n": 12.562570636971456,
-          "deflection_mm": 0.009159262576099999,
+          "deflection_mm": 0.009349604500776496,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -9120,7 +9120,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.5327991653304753,
-          "peak_cutting_force_n": 49.42747623048793,
+          "peak_cutting_force_n": 50.45464636339385,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.012562570636971457,
           "radial_chip_thinning_factor": 1.0,
@@ -11085,17 +11085,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 267.3883975651333,
+          "bending_stress_mpa": 272.6371496315453,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 1.4346762139398601,
+            "deflection": 1.462838467093401,
             "feed": 0.045114787018175055,
             "power": 0.08166018046885087,
             "rpm": 0.7519131169695843,
             "torque": 0.08166018046885086
           },
           "cutting_force_n": 54.826645166786484,
-          "deflection_mm": 0.036440775834072445,
+          "deflection_mm": 0.03715609706417238,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -11115,13 +11115,13 @@
             "power"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 196.65072012010083,
+          "peak_cutting_force_n": 200.51091331842522,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.05482664516678648,
           "radial_chip_thinning_factor": 1.0,
           "recommendation_diagnostics": null,
           "rpm": 3007.652467878337,
-          "score": 1.4346762139398601,
+          "score": 1.462838467093401,
           "specific_cutting_energy_kw_per_cm3_min": 0.0675149974721381,
           "spindle_range": null,
           "surface_diagnostics": {
@@ -11137,7 +11137,7 @@
           "torque_nm": 0.1740745984045471,
           "valid": false,
           "violations": {
-            "deflection_max": 0.4346762139398601
+            "deflection_max": 0.46283846709340093
           },
           "warnings": [
             "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
@@ -11290,17 +11290,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 49.74667861676899,
+          "bending_stress_mpa": 50.7231906291247,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.26691650491904373,
+            "deflection": 0.27215599387784206,
             "feed": 0.045114787018175055,
             "power": 0.015192591715135048,
             "rpm": 0.7519131169695843,
             "torque": 0.015192591715135047
           },
           "cutting_force_n": 10.200306077541672,
-          "deflection_mm": 0.006779679224943711,
+          "deflection_mm": 0.006912762244497188,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -11320,7 +11320,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 36.586180487460624,
+          "peak_cutting_force_n": 37.304355966218644,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.010200306077541672,
           "radial_chip_thinning_factor": 1.0,
@@ -11493,17 +11493,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 0.7519131169695843,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -11523,7 +11523,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -11696,17 +11696,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 93.38073409850251,
+          "bending_stress_mpa": 95.21376920969574,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.5010356442961601,
+            "deflection": 0.5108708200079445,
             "feed": 0.045114787018175055,
             "power": 0.028518393723272882,
             "rpm": 0.7519131169695843,
             "torque": 0.028518393723272875
           },
           "cutting_force_n": 19.147249545805415,
-          "deflection_mm": 0.012726305365122466,
+          "deflection_mm": 0.012976118828201788,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -11726,7 +11726,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 68.67683404752454,
+          "peak_cutting_force_n": 70.0249391930882,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.019147249545805413,
           "radial_chip_thinning_factor": 1.0,
@@ -11889,17 +11889,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 143.02170102321085,
+          "bending_stress_mpa": 145.82917305873352,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.7673849516422507,
+            "deflection": 0.7824484823987959,
             "feed": 0.045114787018175055,
             "power": 0.04367870118101327,
             "rpm": 0.7519131169695843,
             "torque": 0.04367870118101326
           },
           "cutting_force_n": 29.325879972932306,
-          "deflection_mm": 0.01949157777171317,
+          "deflection_mm": 0.019874191452929416,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -11919,7 +11919,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 105.18526890144929,
+          "peak_cutting_force_n": 107.2500234028786,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.029325879972932307,
           "radial_chip_thinning_factor": 1.0,
@@ -12092,17 +12092,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 247.98579227831442,
+          "bending_stress_mpa": 252.8536771660443,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 1.3305712619414019,
+            "deflection": 1.3566899668823003,
             "feed": 0.045114787018175055,
             "power": 0.0757346419499196,
             "rpm": 0.7519131169695843,
             "torque": 0.07573464194991959
           },
           "cutting_force_n": 50.84823860517602,
-          "deflection_mm": 0.03379651005331161,
+          "deflection_mm": 0.034459925158810426,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -12122,13 +12122,13 @@
             "power"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 182.38107963979698,
+          "peak_cutting_force_n": 185.9611641810518,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.050848238605176024,
           "radial_chip_thinning_factor": 1.0,
           "recommendation_diagnostics": null,
           "rpm": 3007.652467878337,
-          "score": 1.3305712619414019,
+          "score": 1.3566899668823003,
           "specific_cutting_energy_kw_per_cm3_min": 0.06261588120972297,
           "spindle_range": null,
           "surface_diagnostics": {
@@ -12144,7 +12144,7 @@
           "torque_nm": 0.16144315757143388,
           "valid": false,
           "violations": {
-            "deflection_max": 0.3305712619414019
+            "deflection_max": 0.35668996688230026
           },
           "warnings": [
             "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
@@ -12297,17 +12297,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 31.09167413548061,
+          "bending_stress_mpa": 31.70199414320294,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 0.1668228155744023,
+            "deflection": 0.17009749617365127,
             "feed": 0.045114787018175055,
             "power": 0.009495369821959405,
             "rpm": 0.7519131169695843,
             "torque": 0.009495369821959403
           },
           "cutting_force_n": 6.375191298463545,
-          "deflection_mm": 0.004237299515589818,
+          "deflection_mm": 0.004320476402810742,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -12327,7 +12327,7 @@
             "feed"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 22.866362804662884,
+          "peak_cutting_force_n": 23.315222478886653,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.006375191298463544,
           "radial_chip_thinning_factor": 1.0,
@@ -12500,17 +12500,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 441.3785080278493,
+          "bending_stress_mpa": 450.0426324894079,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 2.368222602693779,
+            "deflection": 2.414710084547156,
             "feed": 0.045114787018175055,
             "power": 0.13479660654253547,
             "rpm": 0.7519131169695843,
             "torque": 0.13479660654253545
           },
           "cutting_force_n": 90.50244163265832,
-          "deflection_mm": 0.06015285410842199,
+          "deflection_mm": 0.061333636147497754,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -12530,13 +12530,13 @@
             "power"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 324.61169684099417,
+          "peak_cutting_force_n": 330.98372468547325,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.09050244163265832,
           "radial_chip_thinning_factor": 1.0,
           "recommendation_diagnostics": null,
           "rpm": 3007.652467878337,
-          "score": 2.3682226026937796,
+          "score": 2.414710084547156,
           "specific_cutting_energy_kw_per_cm3_min": 0.11144712756841821,
           "spindle_range": null,
           "surface_diagnostics": {
@@ -12552,7 +12552,7 @@
           "torque_nm": 0.28734525218369017,
           "valid": false,
           "violations": {
-            "deflection_max": 1.3682226026937794
+            "deflection_max": 1.4147100845471559
           },
           "warnings": [
             "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
@@ -12705,17 +12705,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 276.09406632306786,
+          "bending_stress_mpa": 281.5137079916421,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 1.4813866023006925,
+            "deflection": 1.5104657660220233,
             "feed": 0.045114787018175055,
             "power": 0.08431888401899952,
             "rpm": 0.7519131169695843,
             "torque": 0.08431888401899951
           },
           "cutting_force_n": 56.611698730356274,
-          "deflection_mm": 0.03762721969843759,
+          "deflection_mm": 0.03836583045695939,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -12735,13 +12735,13 @@
             "power"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 203.05330170540643,
+          "peak_cutting_force_n": 207.03917561251347,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.05661169873035628,
           "radial_chip_thinning_factor": 1.0,
           "recommendation_diagnostics": null,
           "rpm": 3007.652467878337,
-          "score": 1.4813866023006925,
+          "score": 1.5104657660220233,
           "specific_cutting_energy_kw_per_cm3_min": 0.0697131601805333,
           "spindle_range": null,
           "surface_diagnostics": {
@@ -12757,7 +12757,7 @@
           "torque_nm": 0.1797421434688812,
           "valid": false,
           "violations": {
-            "deflection_max": 0.4813866023006925
+            "deflection_max": 0.5104657660220233
           },
           "warnings": [
             "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
@@ -12910,17 +12910,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 313.4040752856446,
+          "bending_stress_mpa": 319.55610096348556,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 1.6815739809899752,
+            "deflection": 1.7145827614304046,
             "feed": 0.045114787018175055,
             "power": 0.0957133278053508,
             "rpm": 0.7519131169695843,
             "torque": 0.09571332780535077
           },
           "cutting_force_n": 64.26192828851252,
-          "deflection_mm": 0.04271197911714537,
+          "deflection_mm": 0.043550402140332276,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -12940,13 +12940,13 @@
             "power"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 230.49293707100188,
+          "peak_cutting_force_n": 235.0174425871774,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.06426192828851253,
           "radial_chip_thinning_factor": 1.0,
           "recommendation_diagnostics": null,
           "rpm": 3007.652467878337,
-          "score": 1.6815739809899752,
+          "score": 1.7145827614304046,
           "specific_cutting_energy_kw_per_cm3_min": 0.07913385750222698,
           "spindle_range": null,
           "surface_diagnostics": {
@@ -12962,7 +12962,7 @@
           "torque_nm": 0.20403162231602728,
           "valid": false,
           "violations": {
-            "deflection_max": 0.6815739809899751
+            "deflection_max": 0.7145827614304047
           },
           "warnings": [
             "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
@@ -13115,17 +13115,17 @@
           "adjusted_chipload_mm": 0.03,
           "available_torque_nm": 2.1316950000000006,
           "axial_chip_thinning_factor": 1.0,
-          "bending_stress_mpa": 221.58610396114346,
+          "bending_stress_mpa": 225.9357710807534,
           "chipload_mm": 0.03,
           "constraint_utilization": {
-            "deflection": 1.1889233623729656,
+            "deflection": 1.2122615625786815,
             "feed": 0.045114787018175055,
             "power": 0.06767220045308368,
             "rpm": 0.7519131169695843,
             "torque": 0.06767220045308367
           },
           "cutting_force_n": 45.43511538420038,
-          "deflection_mm": 0.030198653404273326,
+          "deflection_mm": 0.030791443689498505,
           "doc_mm": 3.0,
           "effective_diameter_mm": 6.35,
           "feed_correction_factor": 1.0,
@@ -13145,13 +13145,13 @@
             "power"
           ],
           "mrr_cm3_min": 0.812066166327151,
-          "peak_cutting_force_n": 162.96543645635154,
+          "peak_cutting_force_n": 166.16439788902048,
           "plunge_mm_min": 90.22957403635012,
           "power_kw": 0.045435115384200385,
           "radial_chip_thinning_factor": 1.0,
           "recommendation_diagnostics": null,
           "rpm": 3007.652467878337,
-          "score": 1.1889233623729656,
+          "score": 1.2122615625786812,
           "specific_cutting_energy_kw_per_cm3_min": 0.055950016474268775,
           "spindle_range": null,
           "surface_diagnostics": {
@@ -13167,7 +13167,7 @@
           "torque_nm": 0.14425649134483623,
           "valid": false,
           "violations": {
-            "deflection_max": 0.18892336237296561
+            "deflection_max": 0.21226156257868134
           },
           "warnings": [
             "Actual maximum chip thickness 0.0219 mm is below the chipload range minimum 0.0300 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
@@ -13326,7 +13326,7 @@
       "mymill_feeds/data/generic_drilling_speeds.yaml": "c192344b6e302530314540fe75616bd3465571251ee4555199237e40384da18b",
       "mymill_feeds/data/tapping_speeds.yaml": "b0abd8c72726098325d156cd584e5d65b19808b7c80c1e5c3a97a9d727bbdd6e",
       "mymill_feeds/drill_feeds.py": "78fc1126170e89a56afb14557b61d6680f3d3289832c2e1e86a5c36e1e555c12",
-      "mymill_feeds/engine.py": "4029479f43a3f25f96a698ed661a24bf0a6d9e74ecf711d6a919f9c26deea7e3",
+      "mymill_feeds/engine.py": "6f7da52067c655cdbf25a73205112244712bd3e4be1fa28be0d3a5a2aa272708",
       "mymill_feeds/facing_limits.py": "ad7a428c683b99a7b26a4694cc17d7a0896e8fa6ab6209247e1c3cc92606e3c8",
       "mymill_feeds/holemaking.py": "5d10a75678270a9d196f750173eb36dd0376e7ec235ebb10a295759712b83893",
       "mymill_feeds/models.py": "c3c04a50569d06135cc77688300e32e9a489bac85997771d1d0cc9f82eba7488",

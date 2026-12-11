@@ -1,57 +1,21 @@
 from dataclasses import replace
-import math
 
 import pytest
 
-from mymill_feeds.calculator import calculate, resolve_defaults
 from mymill_feeds.models import Range, ToolMaterialOverride
-from mymill_feeds.profiles import load_machine_profile, load_material_profile, load_strategy_profile, resolve_tool_by_id, default_constraints
+from mymill_feeds.profiles import default_constraints, load_machine_profile, load_material_profile, resolve_tool_by_id
 
 
-def setup():
-    return (load_machine_profile('mymill'),
-            replace(resolve_tool_by_id('face_mill_50mm_apkt1604'), family='face_mill'),
-            load_material_profile('aluminum'), load_strategy_profile('facing'))
-
-
-def test_face_defaults_require_both_sources():
-    m,t,mat,s=setup()
-    with pytest.raises(ValueError, match='generic end-mill'):
-        resolve_defaults(m,t,mat,s)
-    with pytest.raises(ValueError, match='chipload'):
-        resolve_defaults(m,t,mat,s,surface_speed=Range.fixed(300))
-    with pytest.raises(ValueError, match='explicit'):
-        default_constraints(m,t,mat)
-
-
-def test_explicit_face_baseline_is_preserved_without_strategy_rescaling():
-    m,t,mat,s=setup()
-    speed=Range.fixed(math.pi*50*2000/1000)
-    outcome=calculate(m,t,mat,s,doc_mm=Range.fixed(.5),woc_mm=Range.fixed(25),
-                      surface_speed=speed,chipload=Range.fixed(.0375))
-    assert outcome.result.valid
-    assert outcome.result.rpm == pytest.approx(2000)
-    assert outcome.result.feed_mm_min == pytest.approx(300)
-    assert outcome.defaults['chipload'].input_source == 'explicit'
-    assert outcome.defaults['chipload'].strategy_scale == 1
-
-
-def test_face_override_does_not_scale_with_body_diameter():
-    m,t,mat,s=setup()
-    t=replace(t,material_overrides={'aluminum':ToolMaterialOverride(Range.fixed(300),Range.fixed(.1))})
-    a=resolve_defaults(m,t,mat,s)
-    b=resolve_defaults(m,replace(t,diameter_mm=100),mat,s)
-    assert a['chipload'].final_range == b['chipload'].final_range
-    assert a['chipload'].final_range.minimum == pytest.approx(.09)
-    assert default_constraints(m,t,mat)[1] == Range.fixed(.1)
-
-
-def test_explicit_input_wins_over_face_override():
-    m,t,mat,s=setup()
-    t=replace(t,material_overrides={'aluminum':ToolMaterialOverride(Range.fixed(300),Range.fixed(.1))})
-    data=resolve_defaults(m,t,mat,s,chipload=Range.fixed(.0375))
-    assert data['chipload'].final_range == Range.fixed(.0375)
-    assert data['surface_speed'].final_range == Range.fixed(285)
+def test_face_catalog_requires_explicit_data_or_tool_override():
+    machine = load_machine_profile("mymill")
+    material = load_material_profile("aluminum")
+    tool = resolve_tool_by_id("face_mill_50mm_apkt1604")
+    assert tool.family == "face_mill"
+    with pytest.raises(ValueError, match="explicit"):
+        default_constraints(machine, tool, material)
+    override = ToolMaterialOverride(Range.fixed(300), Range.fixed(0.1))
+    tool = replace(tool, material_overrides={"aluminum": override})
+    assert default_constraints(machine, tool, material)[1] == Range.fixed(0.1)
 
 
 def test_missing_face_data_does_not_abort_recipe_batch(tmp_path):

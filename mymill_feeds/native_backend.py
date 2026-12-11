@@ -1,6 +1,5 @@
 """Python interface to the native feeds calculator.
 
-Set FUSION_CAM_FEEDS_BACKEND=rust to use Rust. A Rust failure never selects Python math.
 The wire protocol carries explicit profile snapshots, never configuration paths.
 """
 from __future__ import annotations
@@ -9,6 +8,7 @@ import atexit
 import hashlib
 import inspect
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -30,8 +30,14 @@ class NativeBackendError(RuntimeError):
 
 def source_digest(root=ROOT):
     """Match the build's path-delimited SHA-256, including embedded tables."""
-    crate = Path(root) / "crates/chipwise-feeds"
+    root = Path(root)
+    pin = root / "mymill_feeds" / "_native.sha256"
+    if pin.is_file():
+        return pin.read_text(encoding="ascii").strip()
+    crate = root / "crates/chipwise-feeds"
     paths = [Path(root) / "Cargo.toml", Path(root) / "Cargo.lock", crate / "Cargo.toml", crate / "build.rs", *sorted((crate / "src").rglob("*"))]
+    trig = root / "crates/chipwise-trig"
+    paths.extend([trig / "Cargo.toml", *(trig / "src").rglob("*")])
     digest = hashlib.sha256()
     for path in sorted(path for path in paths if path.is_file()):
         digest.update(path.relative_to(root).as_posix().encode())
@@ -114,11 +120,12 @@ class NativeCalculator:
             self._pid, self._process = os.getpid(), None
             self._lock = threading.Lock()
         with self._lock:
+            # Reject non-JSON call arguments as input errors before starting the worker.
+            self._serial += 1
+            text = json.dumps({"id": self._serial, "kind": kind, "input": inputs}, allow_nan=False) + "\n"
             try:
                 deadline = time.monotonic() + self.timeout
                 self._start(deadline)
-                self._serial += 1
-                text = json.dumps({"id": self._serial, "kind": kind, "input": inputs}, allow_nan=False) + "\n"
                 written = queue.Queue()
                 process = self._process
                 def write():
@@ -156,7 +163,13 @@ def _calculator(binary, binary_hash):
 
 
 def dispatch(kind, inputs):
+    backend = os.environ.get("FUSION_CAM_FEEDS_BACKEND")
+    if backend not in (None, "rust"):
+        raise NativeBackendError(f"Unknown feeds backend: {backend}")
     binary = os.environ.get("FUSION_CAM_FEEDS_NATIVE")
+    if binary is None and backend is None:
+        target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+        binary = str(target / "release" / "chipwise-feeds-native")
     if not binary:
         raise NativeBackendError("Rust feeds calculator is not configured; set FUSION_CAM_FEEDS_NATIVE to the chipwise-feeds-native executable")
     return _calculator(binary, os.environ.get("FUSION_CAM_FEEDS_NATIVE_SHA256")).dispatch(kind, inputs)
@@ -169,6 +182,8 @@ def _decode(annotation, value):
     origin, args = get_origin(annotation), get_args(annotation)
     if origin in (Union, types.UnionType):
         return _decode(next(item for item in args if item is not type(None)), value)
+    if origin is tuple and args and args[-1] is not Ellipsis:
+        return tuple(_decode(kind, item) for kind, item in zip(args, value, strict=True))
     if origin in (tuple, list):
         result = [_decode(args[0], item) for item in value] if args else list(value)
         return tuple(result) if origin is tuple else result
@@ -189,6 +204,10 @@ def _hints(annotation):
 def _plain(value):
     if is_dataclass(value):
         return asdict(value)
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_plain(item) for item in value]
     return value
 
 
@@ -201,8 +220,36 @@ def _profiles(values):
 
 
 def _inputs(kind, values):
-    values = {key: _plain(value) for key, value in values.items()}
-    if kind in {"calculate", "resolve_defaults", "resolve_automatic_surface_speed", "calculate_thread_milling"}:
+    # Preserve field-specific input diagnostics for Python-only types and
+    # non-finite numbers that cannot be sent through the JSON protocol.
+    if kind == "adaptive_ramp_feed" and isinstance(values.get("context"), dict):
+        # Non-finite optional geometry is unknown. The native resolver
+        # preserves the source feed when it cannot establish the ramp.
+        values["context"] = {
+            key: None if isinstance(v, float) and not math.isfinite(v) else v
+            for key, v in values["context"].items()
+        }
+    if kind == "resolve_operation_mode":
+        if not isinstance(values["calculation_mode"], str):
+            raise ValueError("calculation_mode must be a string")
+        flag = values["radial_chip_thinning"]
+        if flag is not None and not isinstance(flag, bool):
+            raise ValueError("radial_chip_thinning must be a boolean or None")
+    if kind == "estimate_shallow_ramp_feed":
+        angle = values["ramp_angle_deg"]
+        if (values["ramp_capable"] is not True or type(angle) not in (int, float)
+                or not math.isfinite(angle)):
+            raise ValueError("Ramp capability or angle unknown; preserve source ramp feed")
+    if kind in {"planar_circular_feed", "resolve_automatic_surface_speed"}:
+        for key, value in values.items():
+            if isinstance(value, bool) or isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(f"{key} must be finite and positive")
+    if kind == "drill_pilot_advice":
+        from .engine import request_snapshot
+        return {"request": request_snapshot(values["request"]), "best": _plain(values["best"])}
+    values = _plain(values)
+    if kind in {"calculate", "resolve_defaults", "resolve_surface_speed",
+                "resolve_automatic_surface_speed", "calculate_thread_milling"}:
         return {"profiles": _profiles(values), "options": values}
     if kind in {"calculate_tapping", "calculate_reaming"}:
         return {"machine": values.pop("machine"), "material": values.pop("material"), "options": values}
@@ -217,27 +264,32 @@ def _raise(error):
     category, message = error.get("type"), error.get("message", "Rust feeds calculation failed")
     if category == "NoValidCutError":
         # The Rust error already includes the compatibility diagnostic text.
-        exception = NoValidCutError(message)
-        exception.best_attempt = _decode(CutResult | None, error.get("best_attempt"))
-        raise exception
+        raise NoValidCutError(message, _decode(CutResult | None, error.get("best_attempt")))
     raise {"MissingDrillingSpeed": MissingDrillingSpeed,
            "DrillBelowSpindleMinimum": DrillBelowSpindleMinimum,
            "MissingDrillFeed": MissingDrillFeed}.get(category, ValueError)(message)
 
 
+def invoke(kind, inputs, result_type):
+    """Send one explicit snapshot and restore the declared result type."""
+    answer = dispatch(kind, inputs)
+    if not answer["ok"]:
+        _raise(answer["error"])
+    result = _decode(result_type, answer["result"])
+    if kind == "adaptive_ramp_feed" and "limiting_factors" in result:
+        result["limiting_factors"] = tuple(result["limiting_factors"])
+    return result
+
+
 def native(function):
-    """Keep the Python call contract, selecting Rust only when explicitly required."""
+    """Bind a typed Python signature to its same-named Rust operation."""
     signature = inspect.signature(function)
+
     @wraps(function)
     def call(*args, **kwargs):
-        backend = os.environ.get("FUSION_CAM_FEEDS_BACKEND", "python")
-        if backend == "python":
-            return function(*args, **kwargs)
-        if backend != "rust":
-            raise NativeBackendError(f"Unknown feeds backend: {backend}")
         bound = signature.bind(*args, **kwargs)
-        answer = dispatch(function.__name__, _inputs(function.__name__, dict(bound.arguments)))
-        if not answer["ok"]:
-            _raise(answer["error"])
-        return _decode(_hints(function).get("return", Any), answer["result"])
+        bound.apply_defaults()
+        kind = function.__name__
+        return invoke(kind, _inputs(kind, bound.arguments), _hints(function).get("return", Any))
+
     return call

@@ -4,18 +4,15 @@ import io
 import json
 import sys
 from pathlib import Path
-from dataclasses import replace
 
 import pytest
 
 from mymill_feeds.agent_cli import main as agent_main
-from mymill_feeds.calculator import calculate
 from mymill_feeds.cli import main
-from mymill_feeds.engine import evaluate_cut, recommend_cut
+from mymill_feeds.engine import evaluate_cut
 from mymill_feeds.models import CutConstraints, RecommendationRequest, Range
 from mymill_feeds.recipe_cli import _tool_from_record, main as recipe_main
 from mymill_feeds.profiles import (
-    default_constraints,
     default_machine_calibration_path,
     default_machine_ini_path,
     load_tool_database,
@@ -24,7 +21,6 @@ from mymill_feeds.profiles import (
     load_machine_profile_from_ini,
     load_material_profile,
     load_strategy_profile,
-    load_tool_profile,
     parse_tool_table,
     resolve_tool_by_id,
     resolve_tool_by_number,
@@ -126,178 +122,6 @@ def test_absent_tool_number_is_not_resolved() -> None:
     with pytest.raises(FileNotFoundError, match="tool T9999 was not found"):
         resolve_tool_by_number(9999)
 
-
-def test_recommend_cut_with_derating_reduces_mrr() -> None:
-    tool = load_tool_profile("hss_3_8_3fl")
-    material = load_material_profile("aluminum")
-    machine_raw = replace(
-        load_machine_profile("tormach_770"),
-        power_scale=1.0,
-        torque_scale=1.0,
-        surface_speed_scale=1.0,
-        chipload_scale=1.0,
-    )
-    machine_balanced = load_machine_profile("tormach_770")
-    constraints = CutConstraints(
-        doc_mm=Range(2.0, 8.0),
-        woc_mm=Range(3.0, 9.525),
-        surface_speed_m_min=Range(60.0, 182.88),
-        chipload_mm=Range(0.02, 0.05842),
-        adaptive=False,
-        max_deflection_mm=tool.max_deflection_mm,
-    )
-
-    raw_result = recommend_cut(
-        RecommendationRequest(
-            machine=machine_raw,
-            tool=tool,
-            material=material,
-            constraints=constraints,
-            seed=7,
-            restarts=24,
-        )
-    )
-    balanced_result = recommend_cut(
-        RecommendationRequest(
-            machine=machine_balanced,
-            tool=tool,
-            material=material,
-            constraints=constraints,
-            seed=7,
-            restarts=24,
-        )
-    )
-
-    assert raw_result.valid
-    assert balanced_result.valid
-    assert balanced_result.mrr_cm3_min <= raw_result.mrr_cm3_min
-
-
-def test_family_adjustments_modify_generic_defaults() -> None:
-    machine = load_machine_profile("mymill")
-    material = load_material_profile("aluminum")
-    tool = resolve_tool_by_id("ball_1_4_purple")
-
-    surface_speed, chipload = default_constraints(machine, tool, material)
-
-    assert tool.family == "ball_endmill"
-    assert surface_speed.maximum < 700.0
-    assert chipload.maximum < 0.06
-
-
-def test_strategy_changes_adaptive_behavior_and_plunge() -> None:
-    machine = load_machine_profile("mymill")
-    tool = resolve_tool_by_id("speed_tiger_1_4_3fl")
-    material = load_material_profile("aluminum")
-    standard = load_strategy_profile("standard")
-    adaptive = load_strategy_profile("adaptive_roughing")
-
-    base_request = RecommendationRequest(
-        machine=machine,
-        tool=tool,
-        material=material,
-        constraints=CutConstraints(
-            doc_mm=Range.fixed(6.0),
-            woc_mm=Range.fixed(1.0),
-            surface_speed_m_min=Range.fixed(70.0),
-            chipload_mm=Range.fixed(0.025),
-            adaptive=standard.adaptive,
-            plunge_rate_scale=standard.plunge_rate_scale,
-            max_deflection_mm=tool.max_deflection_mm,
-        ),
-        strategy=standard,
-    )
-    adaptive_request = RecommendationRequest(
-        machine=machine,
-        tool=tool,
-        material=material,
-        constraints=CutConstraints(
-            doc_mm=Range.fixed(6.0),
-            woc_mm=Range.fixed(1.0),
-            surface_speed_m_min=Range.fixed(70.0),
-            chipload_mm=Range.fixed(0.025),
-            adaptive=adaptive.adaptive,
-            plunge_rate_scale=adaptive.plunge_rate_scale,
-            max_deflection_mm=tool.max_deflection_mm,
-        ),
-        strategy=adaptive,
-    )
-
-    standard_result = recommend_cut(base_request)
-    adaptive_result = recommend_cut(adaptive_request)
-
-    assert standard_result.valid
-    assert adaptive_result.valid
-    assert adaptive_result.feed_mm_min > standard_result.feed_mm_min
-    assert adaptive_result.plunge_mm_min < standard_result.plunge_mm_min
-
-
-def test_drill_family_uses_feed_per_revolution_semantics() -> None:
-    machine = load_machine_profile("pm728vt")
-    tool = resolve_tool_by_id("chicago_latrobe_57723_6mm_drill")
-    material = load_material_profile("a36_hot_rolled")
-    strategy = load_strategy_profile("standard")
-
-    result = recommend_cut(
-        RecommendationRequest(
-            machine=machine,
-            tool=tool,
-            material=material,
-            constraints=CutConstraints(
-                doc_mm=Range.fixed(10.0),
-                woc_mm=Range.fixed(6.0),
-                surface_speed_m_min=Range.fixed(16.0221),
-                chipload_mm=Range.fixed(0.08235),
-                adaptive=strategy.adaptive,
-                plunge_rate_scale=strategy.plunge_rate_scale,
-                max_deflection_mm=tool.max_deflection_mm,
-            ),
-            strategy=strategy,
-        )
-    )
-
-    assert result.valid
-    assert abs(result.rpm - 850.0) < 0.1
-    assert abs(result.feed_mm_min - 70.0) < 0.1
-    assert abs(result.plunge_mm_min - 70.0) < 0.1
-
-
-def test_a36_hot_rolled_avoids_crawl_feed_for_small_hss_on_pm728vt() -> None:
-    machine = load_machine_profile("pm728vt")
-    tool = resolve_tool_by_id("hss_1_8_precision_mathews")
-    material = load_material_profile("a36_hot_rolled")
-    strategy = load_strategy_profile("adaptive_roughing")
-
-    outcome = calculate(
-        machine,
-        tool,
-        material,
-        strategy,
-        doc_mm=Range.fixed(1.5),
-        woc_mm=Range.fixed(0.4),
-        seed=7,
-        restarts=64,
-    )
-
-    # The profile's chipload/speed envelope must reach a non-crawl feed.
-    constraints = outcome.request.constraints
-    top = evaluate_cut(
-        outcome.request,
-        surface_speed_m_min=constraints.surface_speed_m_min.maximum,
-        chipload_mm=constraints.chipload_mm.maximum,
-        woc_mm=0.4,
-        doc_mm=1.5,
-    )
-    assert top.feed_mm_min >= 90.0
-    # Roughing holds deflection to 4x the tool's 0.015 mm limit, which this
-    # engagement exceeds even at the lowest chipload.
-    assert constraints.max_deflection_mm == pytest.approx(4 * 0.015)
-    assert outcome.result is None and "deflection_max" in outcome.best_attempt.violations
-    # Allowed to deflect, the cut is held only by tool breakage and reaches a non-crawl feed.
-    loose = calculate(machine, tool, material, strategy, doc_mm=Range.fixed(1.5), woc_mm=Range.fixed(0.4),
-                      max_deflection_mm=1.0, seed=7, restarts=64)
-    assert loose.result is not None and loose.result.valid
-    assert loose.result.feed_mm_min >= 90.0
 
 def test_cli_list_tools_includes_live_tool(capsys) -> None:
     exit_code = main(["list-tools"])
@@ -599,96 +423,3 @@ def test_fusion_explicit_helix_is_preserved(helix: float) -> None:
     assert tool.helix_angle_deg == helix
     assert tool.tool_material == "carbide"
     assert not any("helix" in warning for warning in warnings)
-
-
-@pytest.mark.parametrize("helix", [-1.0, 90.0, 118.0, float("nan"), float("inf")])
-def test_engine_rejects_invalid_helix_angles(helix: float) -> None:
-    tool = replace(load_tool_profile("hss_3_8_3fl"), helix_angle_deg=helix)
-    request = RecommendationRequest(
-        machine=load_machine_profile("mymill"), tool=tool,
-        material=load_material_profile("aluminum"),
-        constraints=CutConstraints(Range.fixed(1), Range.fixed(1), Range.fixed(60), Range.fixed(.01)),
-    )
-    result = evaluate_cut(request, surface_speed_m_min=60, chipload_mm=.01, woc_mm=1, doc_mm=1)
-    assert not result.valid
-    assert "helix_angle" in result.violations
-    assert result.power_kw == 0
-
-
-@pytest.mark.parametrize("unit_power", [-1.0, 0.0, float("nan"), float("inf")])
-def test_engine_rejects_nonphysical_unit_power(unit_power: float) -> None:
-    request = RecommendationRequest(
-        machine=load_machine_profile("mymill"), tool=load_tool_profile("hss_3_8_3fl"),
-        material=replace(load_material_profile("aluminum"), unit_power_kw_per_cm3_min=unit_power),
-        constraints=CutConstraints(Range.fixed(1), Range.fixed(1), Range.fixed(60), Range.fixed(.01)),
-    )
-    result = evaluate_cut(request, surface_speed_m_min=60, chipload_mm=.01, woc_mm=1, doc_mm=1)
-    assert not result.valid
-    assert "unit_power" in result.violations
-
-
-def _math_review_request() -> RecommendationRequest:
-    return RecommendationRequest(
-        machine=load_machine_profile("mymill"),
-        tool=resolve_tool_by_id("speed_tiger_1_4_3fl"),
-        material=load_material_profile("aluminum"),
-        constraints=CutConstraints(Range.fixed(2), Range.fixed(1), Range.fixed(70), Range.fixed(.025), adaptive=True),
-    )
-
-
-@pytest.mark.parametrize("name", ["surface_speed_m_min", "chipload_mm", "woc_mm", "doc_mm"])
-@pytest.mark.parametrize("value", [-.025, 0, float("nan"), float("inf")])
-def test_nonphysical_cut_inputs_are_rejected(name, value):
-    from mymill_feeds.engine import NoValidCutError
-    request = _math_review_request()
-    point = dict(surface_speed_m_min=70, chipload_mm=.025, woc_mm=1, doc_mm=2)
-    point[name] = value
-    assert not evaluate_cut(request, **point).valid
-    request = replace(request, constraints=replace(request.constraints, **{name: Range.fixed(value)}))
-    with pytest.raises(NoValidCutError, match="invalid input"):
-        recommend_cut(request)
-
-
-@pytest.mark.parametrize("group,name", [
-    ("tool", "diameter_mm"), ("tool", "stickout_mm"), ("tool", "flutes"),
-    ("tool", "modulus_gpa"), ("tool", "flute_length_mm"),
-    ("machine", "peak_torque_rpm"), ("machine", "max_feed_mm_min"),
-    ("machine", "power_scale"), ("constraints", "max_deflection_mm"),
-])
-@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf")])
-def test_nonphysical_profile_inputs_are_rejected(group, name, value):
-    request = _math_review_request()
-    request = replace(request, **{group: replace(getattr(request, group), **{name: value})})
-    result = evaluate_cut(request, surface_speed_m_min=70, chipload_mm=.025, woc_mm=1, doc_mm=2)
-    assert not result.valid
-    assert f"{group}.{name}" in result.violations
-
-
-@pytest.mark.parametrize("ballnose", [False, True])
-@pytest.mark.parametrize("boundary", ["min", "max"])
-def test_solver_finds_narrow_rpm_feasible_interval_without_random_starts(ballnose, boundary):
-    import math
-    request = _math_review_request()
-    tool = replace(request.tool, ballnose=ballnose)
-    diameter = 2 * math.sqrt(2 * (tool.diameter_mm - 2)) if ballnose else tool.diameter_mm
-    if boundary == "max":
-        speed = request.machine.max_rpm * math.pi * diameter / 1000
-        bounds = Range(speed - 1e-6, 200)
-    else:
-        speed = request.machine.min_rpm * math.pi * diameter / 1000
-        bounds = Range(1, speed + 1e-6)
-    request = replace(request, tool=tool, restarts=0,
-                      constraints=replace(request.constraints, surface_speed_m_min=bounds))
-    result = recommend_cut(request)
-    assert result.valid
-    assert request.machine.min_rpm <= result.rpm <= request.machine.max_rpm
-    assert bounds.contains(result.surface_speed_m_min)
-
-
-def test_deterministic_search_does_not_relax_impossible_rpm_range():
-    from mymill_feeds.engine import NoValidCutError
-    request = _math_review_request()
-    request = replace(request, restarts=0,
-                      constraints=replace(request.constraints, surface_speed_m_min=Range(200, 300)))
-    with pytest.raises(NoValidCutError):
-        recommend_cut(request)

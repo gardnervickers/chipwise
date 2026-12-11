@@ -270,8 +270,8 @@ fn surface_entries_ramp_at_the_finishing_angle_unless_the_toolpath_sets_one() {
     for (overrides, angle) in [(json!({}), 10.0), (json!({"ramp_angle_deg": 5.0}), 5.0)] {
         for library in ["Parallel", "Waterline", "Scallop"] {
             let mut operation = baseline(library);
-            // Slot data makes the ramp feed depend on the angle: the axial
-            // rate holds at the plunge feed.
+            // Both requested angles exceed the shallow-ramp model's domain.
+            operation["calculated"]["ramp_capable"] = json!(true);
             operation["calculated"]["feed_mm_min"] = json!(5000.);
             operation["calculated"]["slotting_feed_mm_min"] = json!(3000.);
             operation["calculated"]["slotting_spindle_rpm"] = json!(1000.);
@@ -287,7 +287,7 @@ fn surface_entries_ramp_at_the_finishing_angle_unless_the_toolpath_sets_one() {
                     for entry in angles {
                         assert!((entry - angle).abs() < 1e-9, "{library}: {entry}");
                     }
-                    let ramp = 50.0 / chipwise_trig::sin(angle.to_radians());
+                    let ramp = 50.0;
                     assert!(
                         (input.feeds.ramp - ramp).abs() < 1e-9,
                         "{library}: {}",

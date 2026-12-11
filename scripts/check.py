@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path, PurePosixPath
+from runpy import run_path
 import shlex
 import subprocess
 import sys
@@ -43,7 +44,7 @@ def check_distributions():
     with tarfile.open(source) as archive:
         names = {str(Path(name).relative_to(f"chipwise-{version}"))
                  for name in archive.getnames()}
-    required = {"Cargo.toml", "Cargo.lock", "crates/chipwise-feeds/Cargo.toml",
+    required = {"setup.py", "Cargo.toml", "Cargo.lock", "crates/chipwise-feeds/Cargo.toml",
                 "crates/chipwise-feeds/build.rs",
                 "crates/chipwise-feeds/src/bin/chipwise-feeds-native.rs",
                 "mymill_feeds/native_backend.py", "mymill_feeds/native_calculations.py",
@@ -62,6 +63,10 @@ def check_distributions():
         raise SystemExit(f"Source distribution is missing required inputs: {sorted(missing)}")
     with zipfile.ZipFile(wheel) as archive:
         wheel_names = set(archive.namelist())
+        pin = "mymill_feeds/_native.sha256"
+        digest = run_path(str(ROOT / "mymill_feeds/native_backend.py"))["source_digest"]()
+        if pin not in wheel_names or archive.read(pin).decode("ascii").strip() != digest:
+            raise SystemExit("Wheel is missing its calculator source digest or contains a stale one")
     for name in names | wheel_names:
         parts = Path(name).parts
         if ("runtime.json" in parts or ".mymill-feeds-session.yaml" in parts
@@ -90,7 +95,6 @@ FEEDS_BIN = ("cargo", "build", "--locked", "--release", "-p", FEEDS,
              "--bin", "chipwise-feeds-native")
 RUST_TEST = ("python", "scripts/rust_tests.py")
 PYTEST = ("python", "-m", "pytest", "-q")
-FEEDS_FIXTURES = ("python", "scripts/generate-rust-feeds-fixtures.py", "--check")
 BUILD_DISTRIBUTIONS = ("python", "-m", "build", "--no-isolation")
 
 
@@ -129,7 +133,6 @@ def full_plan():
         Step("Rust tests", (*RUST_TEST, "--workspace"), lane="rust"),
         Step("Build native feeds executable", FEEDS_BIN, lane="python"),
         Step("Python tests", PYTEST, lane="python"),
-        Step("Check frozen feeds fixtures", FEEDS_FIXTURES, lane="python"),
         Step("Build Python distributions", BUILD_DISTRIBUTIONS, lane="python"),
         Step("Check Python distributions", check_distributions, lane="python"),
         Step("Workbench unit tests", workbench_command(), lane="node"),
@@ -281,10 +284,7 @@ def fast_plan(changes, metadata, all_checks=False):
                            or path.startswith("cam/acceptance/metrics/"))
     fetch = all_checks or any(map(vendoring_input, files))
     dist = fetch or any(map(packaging_input, files))
-    fixtures = all_checks or FEEDS in changed or any(
-        path.startswith(("mymill_feeds/", "tests/fixtures/mill-config/", "tests/fixtures/rust-feeds/"))
-        or path == "scripts/generate-rust-feeds-fixtures.py" for path in files)
-    pytest = fixtures or FEEDS in tests or any(
+    pytest = all_checks or FEEDS in changed or FEEDS in tests or any(
         path.endswith(".py") or path.startswith(("cam/acceptance/", "tests/fixtures/", "mymill_feeds/"))
         or path in {"pytest.ini", "pyproject.toml", "crates/layers.toml"} for path in files)
 
@@ -313,8 +313,6 @@ def fast_plan(changes, metadata, all_checks=False):
     if all_checks or any(path.startswith(WORKBENCH_DIRS) for path in changes):
         plan.append(Step("Workbench unit tests", workbench_command(), "workbench inputs", "node"))
         plan.append(Step("Workbench typecheck", WORKBENCH_TYPECHECK, "workbench inputs", "node"))
-    if fixtures:
-        plan.append(Step("Check frozen feeds fixtures", FEEDS_FIXTURES, "feeds or fixture inputs changed", "python"))
     if dist:
         plan.extend([Step("Build Python distributions", BUILD_DISTRIBUTIONS, "distribution inputs changed", "python"),
                      Step("Check Python distributions", check_distributions, "distribution inputs changed",

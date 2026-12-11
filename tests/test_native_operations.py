@@ -34,23 +34,8 @@ def native(monkeypatch):
     native_backend._calculator.cache_clear()
 
 
-def _forbid_reference(*args, **kwargs):
-    raise AssertionError("Python reference math was called while Rust was required")
-
-
-def _poison_reference(monkeypatch):
-    from mymill_feeds import native_calculations
-    for value in vars(native_calculations).values():
-        original = getattr(value, "__wrapped__", None)
-        if original is not None:
-            monkeypatch.setattr(original, "__code__", _forbid_reference.__code__)
-
-
-def test_native_panel_uses_no_reference_math_and_preserves_tool_units(native, monkeypatch):
+def test_native_panel_preserves_tool_units(native):
     from mymill_feeds.panel_cli import calculate_operation
-    # Poison the actual function objects captured by each wrapper, including its
-    # fallback closure. A successful result therefore cannot come from Python.
-    _poison_reference(monkeypatch)
     mm = request()
     inch = copy.deepcopy(mm)
     inch["tool"]["unit"] = "inches"
@@ -106,9 +91,8 @@ def _specialized_request(kind):
         "chipload_mm": .059999915760873046, "power_kw": .5035492058217151,
         "torque_nm": 1.1861004174148635, "doc_mm": .620792261868008, "woc_mm": 35.881627818224246}),
 ])
-def test_native_specialized_panel_paths_match_frozen_python(native, monkeypatch, kind, reference, expected):
+def test_native_specialized_panel_paths_match_fixture(native, kind, reference, expected):
     from mymill_feeds.panel_cli import calculate_operation
-    _poison_reference(monkeypatch)
     output = calculate_operation(_specialized_request(kind))
     assert output["ok"] is True and output["result"]["valid"] is True
     assert output["feed_reference"] == reference

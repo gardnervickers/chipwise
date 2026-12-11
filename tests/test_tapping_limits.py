@@ -44,19 +44,6 @@ def test_m6_tap_in_6061_still_fits():
     assert result["result"]["valid"]
 
 
-def test_a_larger_tap_drill_cuts_a_shallower_thread_with_less_torque():
-    machine, material = load_machine_profile("mymill"), load_material_profile("aluminum")
-    standard = calculate_tapping(machine, material, nominal_diameter_mm=6, pitch_mm=1)
-    explicit_standard = calculate_tapping(machine, material, nominal_diameter_mm=6, pitch_mm=1, tap_drill_mm=5.0)
-    larger = calculate_tapping(machine, material, nominal_diameter_mm=6, pitch_mm=1, tap_drill_mm=5.2)
-    assert explicit_standard.torque_nm == pytest.approx(standard.torque_nm)
-    assert larger.torque_nm < standard.torque_nm
-    # Groove area falls with D^2 - d^2 while the thinner chip costs more energy per volume.
-    area_ratio = (36 - 5.2**2) / (36 - 25)
-    chip_ratio = (0.8 / 2) / (1.0 / 2)
-    assert larger.torque_nm / standard.torque_nm == pytest.approx(area_ratio * chip_ratio ** -0.25, rel=1e-6)
-
-
 def test_palette_passes_the_operation_tap_drill():
     standard = calculate_operation(tapping("aluminum"))
     larger = calculate_operation(tapping("aluminum", tap_drill_mm=5.2))

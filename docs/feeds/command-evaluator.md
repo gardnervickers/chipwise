@@ -1,0 +1,85 @@
+# Cutting physics at a commanded feed
+
+Design proposal for #414 and future engagement-aware scheduling (#82). The implemented starting point is [programmed.rs](../../crates/chipwise-feeds/src/programmed.rs). The band evaluator and scheduler below are proposed.
+
+## Decision
+
+Keep one Rust load model. Give it the actual motion and a description of material in contact. The operation optimizer chooses a strategy and candidate dimensions. A scheduler working on an existing path may choose rates, but it cannot change the cut width or depth by editing a feed. If the path cannot meet a constraint, return the location and cause to the planner.
+
+Today `evaluate_programmed_cut` evaluates a steady cut at explicit RPM and tool-center feed. The contour-to-center ratio is center distance divided by contour distance over the same time. A straight cut uses 1. For a helix specify which distance includes axial motion. The returned feed refers to the contour. Machine limits use the center rate. Use `command_status()` and `command_violations()` for an edited cut. The older `valid` field also includes search bounds. A positive status only describes limits supplied to this model. The STEP notice retains its separate deflection policy.
+
+The long-term interface should eliminate the need to pass a recommendation request to evaluate a command. Retain three pure operations.
+
+| Operation | Inputs | Outputs |
+| --- | --- | --- |
+| Prepare | Snapshot of cutter and assembly, material coefficients, calibration, spindle curve, selected range | Checked immutable model with explicit units, identities and applicability |
+| Evaluate | Model, contact at one station, physical motion | Predictions and coverage, including quantities that exceed a limit |
+| Assess | Predictions, commanded motion, process and machine limits | Signed margins, unavailable checks, warnings and controlling constraints |
+
+Search and scheduling should use the same evaluation and assessment. Put objectives, material advice, finish preferences, compensation and fallback rules in their callers. A chip target can generate a feed. Replaying that feed cannot apply thinning a second time. Use typed limit identifiers internally and format diagnostics only when exporting a result.
+
+## First supported case
+
+Use a fixed-axis cylindrical end mill in lateral peripheral cutting at constant spindle speed. Assume a rigid stock and tool path, equally spaced teeth, negligible runout, quasi-static forces, negligible change of engagement over one tooth period and small advance relative to cutter radius. Estimate worst phase over a revolution. The model does not predict chatter, fixture slip, elastic redistribution of stock or bottom-edge cutting.
+
+Proposed Rust types, shown without profile details or constructors.
+
+```rust
+struct Motion {
+    rpm: PositiveRpm,
+    center_mm_min: PositiveFeed,
+}
+
+struct Band<'a> {
+    z_from_tip_mm: [f64; 2],
+    radius_mm: f64,
+    arcs: &'a [AngleInterval],
+}
+
+enum Contact<'a> {
+    Air,
+    StraightWall { width_mm: f64, depth_mm: f64 },
+    Lateral(&'a [Band<'a>]),
+    Unresolved(ResolutionReason),
+    Unsupported(MotionKind),
+}
+
+fn evaluate(model: &PreparedCut, motion: Motion, contact: Contact<'_>)
+    -> Result<Prediction, InputError>;
+fn assess(prediction: &Prediction, limits: &Limits) -> Assessment;
+```
+
+Use checked constructors for finite dimensions, ordered non-overlapping bands and signed angular intervals. Represent zero speed, spindle stops, dwells and rapid motion separately. Keep the feeds crate independent of CAM and stock storage. A CAM adapter maps StockView samples into borrowed bands and preserves station identity, stock ancestry, coordinate frame, resolution and uncertainty. Air requires positive evidence of clearance. A missing or ambiguous sample cannot justify a speedup. For unresolved contact report unknown even when other rings are resolved unless the unresolved contribution has a conservative bound.
+
+A station belongs to a lowered move and an interval in path distance. Elapsed time changes with the schedule. Reuse contact by distance only while ordered geometry, cutter, stock snapshot and interpolation stay unchanged. Build contacts against the stock immediately before each cut, then advance stock in path order. Parallel evaluation of independent rate candidates is valid after those contacts are fixed. Multiple workers must see the same immutable snapshot and reduce ties deterministically. Invalidate the affected suffix after geometry, setup, tool or starting stock changes. If rate changes alter blending or the swept path, replay that geometry.
+
+## Physical quantities and invariants
+
+In the local frame, angle zero is forward travel. For straight lateral motion the first-order normal advance is `h(θ) = Fcenter/(n z) max(0, cos θ)`. Clip each interval to the leading half and split wraparound before integration. For a cylindrical band of height Δz and radius R, its contribution to removed area per unit path length is `Δz R Σ(sin β − sin α)` for disjoint leading intervals [α,β]. Integrate over actual bands, preserving axial gaps. Multiply by center feed and divide by 1000 for cm³/min. Compare this integral against independent swept-stock volume over the same travel. Curved or moving-axis contact needs the local velocity of the cutter surface relative to stock. Do not combine a contour correction with the same local velocity correction.
+
+For R = 5 mm the intervals [60°,90°] and [−15°,15°] have equal angular span. Projected widths are 0.670 and 2.588 mm. Maximum chip fractions are 0.5 and 1. This example should fail any adapter that reduces a band to its total angle. Straight-wall contact must reproduce the existing closed forms, including the half-diameter transition and zero-lag one-sided peak.
+
+For a first load estimate, apply the existing energy law to the in-contact mean and report the assumptions. For directional peaks integrate forces over active flutes at each phase with the axial helix offset, summing vectors and moments before taking extrema. Preserve the axial point of application. Derive mean spindle power from mean spindle torque and angular velocity. Check agreement with the area-based calculation in the constant-coefficient case. Keep edge force, radial coefficient, wear margin and calibration separate. A spindle power fit alone cannot identify all of them. Until measured coefficients are available, label scalar resultant and centroid estimates as such.
+
+Return actual advance per tooth, in-contact mean and maximum thickness, MRR, mean torque and power, force and moment envelopes, deflection, stress, coverage and the basis of each estimate. Report numerical error or resolution where available. Finish scallop needs adjacent pass spacing and local surface geometry. It cannot be inferred from instantaneous immersion. Tool life comparisons require a common reference speed across candidates.
+
+## Scheduling one path
+
+1. Enumerate legal spindle range and RPM pairs for an uninterrupted run. Hold a manual range fixed. Choose a single RPM first. Use the same scaled power and torque limits at every station.
+2. Solve for admissible center feed at each station. Preserve lower bounds such as chip thickness separately from upper bounds such as force, feed and torque. Use bisection only on intervals with a proven monotone constraint. Keep disconnected feasible sets when necessary. An empty set is a planning result with a location and cause.
+3. Refine around entry, corners, contact changes, residual islands and re-entry. Bound the contact between stations or flag the interval as unverified. Samples alone cannot prove an absence of engagement spikes. Split blocks or hold a single conservative rate for the whole interval.
+4. Reuse the forward/backward pass in [cycle_time/jerk.rs](../../crates/chipwise-feeds/src/cycle_time/jerk.rs). Expose entry, exit and attainable rates alongside durations. Brake before the limit. Under constant acceleration alone the minimum braking distance is (v₀² − v₁²)/(2a). Jerk limits can increase it. Include axis projections, curvature, controller block rate, interpolation tolerance, rotary motion and exact stops as the machine model supports them. The scalar timing estimator is insufficient for joint feasibility.
+5. Minimize total predicted elapsed time over the fixed path. Include spindle transitions, entries, links and pass count when comparing different paths. Coalesce only if the replacement respects all local ceilings. Lower, post, replay rounded commands, and assess achieved rates with the same contact model. Report intervals where a chip floor is unattainable during acceleration or braking. Never raise feed through a hard ceiling to satisfy a floor.
+6. Later, model spindle dynamics with time-indexed actual RPM, rate limits, settling and synchronization before allowing within-cut RPM changes. Online feedback would additionally require latency bounds, stale-sensor handling and defined authority over overrides.
+
+## Failure handling and acceptance
+
+**Correctness within the model.** A feasible claim covers the named constraints, motion assumptions and contact resolution only. Stale geometry, unsupported contact, nonfinite inputs and missing required checks cannot yield a verified schedule. Distinguish a search that exhausted candidates from a proof of infeasibility.
+
+**Availability.** A failed optimization may return the unchanged original path with an explicit status and diagnostic. It cannot promote an unverified baseline to a verified result. Reuse a prior verified schedule only with the same input identity.
+
+**Operational improvements.** Cache prepared models and ordered contact snapshots, batch numerical evaluations, and keep formatting and interprocess calls outside the station loop. Measure against the uncached evaluator before adding approximation or parallelism.
+
+**Safeguards against misuse.** Preserve authored feeds unless the chosen policy allows replacement. Distinguish tap pitch, per-minute center feed and contour feed in the type system. Report chip-floor conflicts separately from machine overloads. Keep a move-level explanation of each rate change.
+
+Start acceptance with a straight wall, inside corner, residual island, air gap, re-entry and short collinear blocks. Compare constant feed, constant chip and constrained look-ahead at equal RPM. Record time, peak load, volume error, length below chip floor, unverified distance, braking location and posted block count. Require convergence under sample refinement, invariance to splitting a straight block, and no new hard violations after post rounding. Verify controller traces and measured loads separately before relying on predicted margins on a machine.

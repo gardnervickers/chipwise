@@ -10,7 +10,10 @@ use chipwise_feeds::{
     calculate_with_intent, coolant_effect, evaluate_cut, explain_cut,
     path_feed::{PlanarFeedInput, PlanarFeedReference, Side, planar_circular_feed},
 };
-use chipwise_feeds::{EngagementRequest, deflection_limited_engagement};
+use chipwise_feeds::{
+    CommandStatus, EngagementRequest, ProgrammedCut, deflection_limited_engagement,
+    evaluate_programmed_cut,
+};
 use chipwise_ops_prismatic::holes::BoreOrbits;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -380,7 +383,9 @@ impl CutData {
         let stepdown = op[setting::STEPDOWN.native].as_f64().unwrap_or(base.doc_mm);
         let doc = match kind {
             // A contour's geometric span may include air above the faced part.
-            Contour if overrides.get(setting::STEPDOWN.native).is_none() => stepdown.min(base.doc_mm),
+            Contour if overrides.get(setting::STEPDOWN.native).is_none() => {
+                stepdown.min(base.doc_mm)
+            }
             Contour | Facing | Roughing | Adaptive | AdaptivePocket | Bore | Pocket | Slot => {
                 stepdown
             }
@@ -403,9 +408,16 @@ impl CutData {
         }
         .unwrap_or(base.woc_mm);
         let rpm = op[setting::SPINDLE_RPM.native].as_f64().unwrap_or(base.rpm);
-        let programmed_feed = op[setting::FEED.native].as_f64();
-        let feed = programmed_feed.map_or(base.feed_mm_min, |feed| feed / conversion);
-        let result = cut_at_feed(request, base, doc, width, rpm, feed);
+        let command = ProgrammedCut {
+            doc_mm: doc,
+            woc_mm: width,
+            rpm,
+            feed_mm_min: op[setting::FEED.native]
+                .as_f64()
+                .unwrap_or(base.feed_mm_min * conversion),
+            contour_to_center: *conversion,
+        };
+        let result = evaluate_programmed_cut(request, command);
         let mut values = readouts(&result, machine);
         let check_deflection = long_roughing(&request.profiles.tool, kind);
         let mut exceeds = exceeds_load(&result, check_deflection);
@@ -414,7 +426,13 @@ impl CutData {
         if opens_slot && width < base.woc_mm {
             // Adjacent passes see the programmed stepover. A new passage still
             // has to open at full width, so keep its separate limit check.
-            let peak = cut_at_feed(request, base, doc, base.woc_mm, rpm, feed);
+            let peak = evaluate_programmed_cut(
+                request,
+                ProgrammedCut {
+                    woc_mm: base.woc_mm,
+                    ..command
+                },
+            );
             values["peakPowerKw"] = json!(peak.power_kw);
             values["peakPowerPct"] = json!(100. * peak.power_kw / machine.spindle_power_kw);
             values["cuttingLoad"]["peakResultantN"] =
@@ -434,9 +452,15 @@ impl CutData {
         let number = |field: &str| self.values[field].as_f64().unwrap_or_default();
         let baseline_feed = number("feed_mm_min");
         let baseline_rpm = number("spindle_rpm");
-        let feed = operation[setting::FEED.native].as_f64().unwrap_or(baseline_feed);
-        let rpm = operation[setting::SPINDLE_RPM.native].as_f64().unwrap_or(baseline_rpm);
-        let radial_passes = operation[setting::RADIAL_PASSES.native].as_u64().unwrap_or(0);
+        let feed = operation[setting::FEED.native]
+            .as_f64()
+            .unwrap_or(baseline_feed);
+        let rpm = operation[setting::SPINDLE_RPM.native]
+            .as_f64()
+            .unwrap_or(baseline_rpm);
+        let radial_passes = operation[setting::RADIAL_PASSES.native]
+            .as_u64()
+            .unwrap_or(0);
         let min_passes = self.values["radial_passes"].as_u64().unwrap_or(0);
         if radial_passes < min_passes {
             return (readouts, true);
@@ -464,42 +488,13 @@ impl CutData {
     }
 }
 
-fn cut_at_feed(
-    request: &RecommendationRequest,
-    base: &CutResult,
-    doc: f64,
-    width: f64,
-    rpm: f64,
-    feed: f64,
-) -> CutResult {
-    let mut point = CutPoint {
-        doc_mm: doc,
-        woc_mm: width,
-        chipload_mm: base.chipload_mm,
-        surface_speed_m_min: base.surface_speed_m_min,
-    };
-    if doc == base.doc_mm && width == base.woc_mm && rpm == base.rpm && feed == base.feed_mm_min {
-        return base.clone();
-    }
-    let reference = evaluate_cut(request, &point);
-    point.surface_speed_m_min =
-        reference.effective_diameter_mm * std::f64::consts::PI * rpm / 1000.;
-    // Hold the programmed feed and RPM fixed as the geometry changes. The
-    // reference at the new width captures its chip-thinning factor, so that
-    // factor does not increase feed a second time in the edited power check.
-    point.chipload_mm *= (feed / reference.feed_mm_min) * (reference.rpm / rpm);
-    evaluate_cut(request, &point)
-}
-
 fn exceeds_load(cut: &CutResult, deflection: bool) -> bool {
-    cut.rpm <= 0.
-        || cut.violations.iter().any(|(key, excess)| {
-            *excess > 1e-7
-                && (matches!(
-                    key.as_str(),
-                    "power_max" | "torque_max" | "rpm_range_gap" | "thrust_max"
-                ) || (deflection && key == "deflection_max"))
-        })
+    // Respect manually sized cuts (#358). The calculator still reports
+    // deflection; the policy for the STEP load notice is operation-specific.
+    cut.command_status() == CommandStatus::Unmodeled
+        || cut
+            .command_violations()
+            .any(|(key, excess)| excess > 1e-7 && (deflection || key != "deflection_max"))
 }
 
 impl TapLoad {
@@ -728,6 +723,9 @@ fn calculate_with_kind(
             adaptive_clearing(operation),
         )?
     };
+    if let Some(capable) = tool["ramp_capable"].as_bool() {
+        cut.values[setting::RAMP_CAPABLE.native] = json!(capable);
+    }
     if material == "titanium" {
         let value = cut.values["spindle_rpm"].as_f64().expect("calculated RPM");
         cut.values["explanations"].as_array_mut().expect("cut explanations").push(json!(
@@ -1068,7 +1066,8 @@ fn calculate_cut(
         .map(|doc| doc.min(depth.unwrap_or(reach)))
         .or(fixed_doc);
     let authored_width = operation["authored_stepover_mm"].as_f64();
-    let min_doc_mm = if operation[setting::PROFILE_ENTRY.native].is_object() && fixed_doc.is_none() {
+    let min_doc_mm = if operation[setting::PROFILE_ENTRY.native].is_object() && fixed_doc.is_none()
+    {
         // An exterior pass can open into the whole stock allowance. Let the
         // calculator find a shallow pass that meets the deflection limit.
         Some(max_doc.min(diameter * 0.025))
@@ -1174,8 +1173,13 @@ fn calculate_cut(
     let mut bore_ramp_feed = None;
     if kind == Bore {
         let target = required_number(operation, "diameter_mm")?
-            - 2.0 * operation[setting::LEAVE_WALLS.native].as_f64().unwrap_or(0.0);
-        let planned_bore = operation.get(setting::BORE_FINISH_ALLOWANCE.native).is_some();
+            - 2.0
+                * operation[setting::LEAVE_WALLS.native]
+                    .as_f64()
+                    .unwrap_or(0.0);
+        let planned_bore = operation
+            .get(setting::BORE_FINISH_ALLOWANCE.native)
+            .is_some();
         let fit_tolerance = operation["bore_fit_tolerance_mm"].as_f64().unwrap_or(0.0);
         let matched = planned_bore && (target - diameter).abs() <= fit_tolerance;
         if matched {
@@ -1461,12 +1465,18 @@ fn thread_milling(
     snapshot.machine.surface_speed_scale *= effect.speed_scale;
     snapshot.machine.chipload_scale *= effect.chipload_scale;
     reserve_power(&mut snapshot.machine);
+    let thread = chipwise_camcore::feeds::ThreadFeed {
+        major_diameter_mm: required_number(operation, "diameter_mm")?,
+        cutter_diameter_mm: snapshot.tool.diameter_mm,
+        pitch_mm: required_number(operation, setting::PITCH.native)?,
+        internal: operation["internal"].as_bool().unwrap_or(true),
+    };
     let mut result = calculate_thread_milling(
         &snapshot,
         &ThreadMillOptions {
-            major_diameter_mm: required_number(operation, "diameter_mm")?,
-            pitch_mm: required_number(operation, setting::PITCH.native)?,
-            internal: operation["internal"].as_bool().unwrap_or(true),
+            major_diameter_mm: thread.major_diameter_mm,
+            pitch_mm: thread.pitch_mm,
+            internal: thread.internal,
             engaged_length_mm: snapshot.tool.flute_length_mm,
             max_radial_passes: 4,
             surface_speed: None,
@@ -1491,12 +1501,15 @@ fn thread_milling(
         result.warnings.push(hint.text.clone());
         explanations.push(hint);
     }
+    let feed = thread
+        .nominal(result.contour_feed_mm_min, snapshot.machine.max_feed_mm_min)
+        .map_err(|error| error.to_string())?;
     Ok(CutData {
         kind: CutKind::ThreadMill,
         values: json!({
             "spindle_rpm": result.rpm,
-            "feed_mm_min": result.tool_center_feed_mm_min,
-            "plunge_mm_min": result.tool_center_feed_mm_min,
+            "feed_mm_min": feed,
+            "plunge_mm_min": feed,
             "radial_passes": result.radial_passes,
             "power_kw": result.power_kw,
             "explanations": explanations,
@@ -1641,7 +1654,11 @@ mod tests {
         sized["authored_stepover_mm"] = json!(0.45);
         let values = calculate(&job.material, &job.machine, &tool, &sized).unwrap();
         assert_eq!(values["stepdown_mm"], json!(1.0), "{values}");
-        assert!(values["feed_mm_min"].as_f64().is_some_and(|feed| feed > 0.0));
+        assert!(
+            values["feed_mm_min"]
+                .as_f64()
+                .is_some_and(|feed| feed > 0.0)
+        );
     }
 
     #[test]
@@ -1667,5 +1684,36 @@ mod tests {
                 .as_f64()
                 .is_some_and(|feed| feed > 0.0)
         );
+    }
+}
+
+#[cfg(test)]
+mod programmed_tests {
+    use super::*;
+
+    #[test]
+    fn edited_cuts_report_limit_failures_outside_search_bounds() {
+        let mut cut = CutResult {
+            rpm: 1000.0,
+            feed_mm_min: 100.0,
+            ..Default::default()
+        };
+        cut.violations.insert("doc_mm_max".into(), 1.0);
+        assert!(!exceeds_load(&cut, false));
+        cut.violations.insert("deflection_max".into(), 1.0);
+        assert!(!exceeds_load(&cut, false));
+        assert!(exceeds_load(&cut, true));
+        for key in [
+            "feed_max",
+            "rpm_min",
+            "rpm_max",
+            "bending_stress_max",
+            "cutting_force_max",
+            "doc_vs_flute_length",
+        ] {
+            cut.violations.insert(key.into(), 1.0);
+            assert!(exceeds_load(&cut, false), "{key}");
+            cut.violations.remove(key);
+        }
     }
 }

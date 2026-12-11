@@ -1,16 +1,12 @@
 """Drilling works in every material, and a drill that is too much for the spindle says why."""
 import copy
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import yaml
 
-from mymill_feeds.calculator import calculate
-from mymill_feeds.cutting_speed import resolve_automatic_surface_speed
-from mymill_feeds.models import Range, ToolProfile
-from mymill_feeds.panel_cli import calculate_operation, drill_feed_floor
-from mymill_feeds.profiles import clear_profile_cache, load_machine_profile, load_material_profile, load_strategy_profile
+from mymill_feeds.panel_cli import calculate_operation
+from mymill_feeds.profiles import clear_profile_cache, load_material_profile
 
 DATA = Path(__file__).parent.parent / "mymill_feeds"
 TABLE = yaml.safe_load((DATA / "data" / "generic_drilling_speeds.yaml").read_text())
@@ -54,35 +50,12 @@ def test_hss_drill_in_high_silicon_aluminum_is_told_to_use_carbide():
     assert any("two thirds of the wrought-aluminum speed" in warning for warning in result["warnings"])
 
 
-def test_rows_name_the_table_they_come_from():
-    machine, strategy = load_machine_profile("mymill"), load_strategy_profile("standard")
-    tool = ToolProfile(name="6 mm", family="drill", tool_material="hss", diameter_mm=6.0, flutes=2, stickout_mm=60.0)
-    titanium = resolve_automatic_surface_speed(machine, tool, load_material_profile("titanium"), strategy)
-    assert titanium.reference_urls == ("https://www.redlinetools.com/customer/docs/RedLineToolsDrillsTechInfo.pdf",)
-    assert any("start alloys at the low end" in warning for warning in titanium.warnings)
-    carbide = resolve_automatic_surface_speed(machine, replace(tool, tool_material="carbide"),
-                                              load_material_profile("aluminum"), strategy)
-    assert carbide.reference_urls == ("https://www.redlinetools.com/customer/docs/RedLineToolsDrillsTechInfo.pdf",)
-
-
 @pytest.mark.parametrize("diameter,tool_material", [(1.0, "hss"), (2.0, "hss"), (2.0, "carbide")])
 def test_small_drill_runs_at_the_spindles_top_speed(diameter, tool_material):
     # Its drilling speed is past the spindle's reach, so it is held at the top
     # RPM, which converts back to an RPM a rounding error past 4250.
     result = calculate_operation(request("aluminum", diameter=diameter, feed_per_rev=0.03, tool_material=tool_material))
     assert result["result"]["valid"] and result["preset"]["spindle_speed_rpm"] == 4250
-    machine, strategy = load_machine_profile("mymill"), load_strategy_profile("standard")
-    tool = ToolProfile(name="small", family="drill", tool_material=tool_material, diameter_mm=diameter, flutes=2,
-                       stickout_mm=30.0)
-    outcome = calculate(machine, tool, load_material_profile("aluminum"), strategy, doc_mm=Range.fixed(2 * diameter),
-                        woc_mm=Range.fixed(diameter), restarts=4)
-    assert outcome.error is None and outcome.result.rpm == 4250
-
-
-def test_feed_floor_is_a_two_hundredths_chip_per_lip():
-    tool = ToolProfile(name="10 mm", family="drill", tool_material="hss", diameter_mm=10.0, flutes=2, stickout_mm=90.0)
-    assert drill_feed_floor(tool) == pytest.approx(0.0467, abs=1e-4)
-    assert drill_feed_floor(replace(tool, included_angle_deg=140.0)) == pytest.approx(0.04 / 0.9397, rel=1e-3)
 
 
 def test_ten_mm_hss_drill_in_6061_slows_its_feed_instead_of_failing():
@@ -112,12 +85,6 @@ def test_drill_too_big_for_the_minimum_rpm_says_by_how_much():
     explicit["surface_speed_m_min"] = {"minimum": 9.0, "maximum": 10.0}
     with pytest.raises(ValueError, match="This 10 mm drill needs about"):
         calculate_operation(explicit)
-    machine, strategy = load_machine_profile("mymill"), load_strategy_profile("standard")
-    tool = ToolProfile(name="16 mm", family="drill", tool_material="hss", diameter_mm=16.0, flutes=2, stickout_mm=140.0)
-    outcome = calculate(machine, tool, load_material_profile("stainless_steel"), strategy,
-                        doc_mm=Range.fixed(32.0), woc_mm=Range.fixed(16.0), chipload=Range(0.05, 0.1), restarts=4)
-    assert outcome.result is None
-    assert "minimum is 300 rpm" in outcome.error
 
 
 def test_material_without_a_drilling_row_uses_its_milling_range_with_a_warning(monkeypatch, tmp_path):

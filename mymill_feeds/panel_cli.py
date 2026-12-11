@@ -7,7 +7,7 @@ from .native_calculations import (calculate, resolve_defaults, resolve_operation
     resolve_automatic_surface_speed, generic_drill_feed, adaptive_ramp_feed)
 from .models import Range
 from .cutting_speed import MissingDrillingSpeed
-from .drill_feeds import MIN_DRILL_CHIP_PER_LIP_MM, MissingDrillFeed, drill_feed_floor, slowed_feed_reason
+from .drill_feeds import minimum_drill_chip_per_lip_mm, MissingDrillFeed, drill_feed_floor, slowed_feed_reason
 from .fusion_tool_types import PALETTE_FAMILIES, TAP_TYPES, THREAD_MILL, normalized_type
 from .profiles import builtin_override_notes, load_machine_profile, load_material_profile, load_strategy_profile
 from .recipe_cli import _tool_from_record, _default_envelope, _machine_limited_surface_speed, _slowed_surface_speed, _fusion_preset
@@ -155,9 +155,8 @@ def calculate_tapping_operation(data):
     if not tap.valid:
         if "torque_max" in tap.violations:raise ValueError(_tap_torque_message(machine,tap,diameter,pitch))
         raise ValueError("Tapping is outside machine limits: "+", ".join(sorted(tap.violations)))
-    power=tap.torque_nm*tap.rpm/9549.296585513721
     result={"rpm":tap.rpm,"feed_mm_min":tap.feed_mm_min,"surface_speed_m_min":tap.surface_speed_m_min,"chipload_mm":pitch,
-            "power_kw":power,"torque_nm":tap.torque_nm,"valid":True,"spindle_range":tap.spindle_range,
+            "power_kw":tap.power_kw,"torque_nm":tap.torque_nm,"valid":True,"spindle_range":tap.spindle_range,
             "constraint_utilization":{"rpm":tap.rpm/machine.max_rpm,"torque":tap.torque_nm/max(tap.available_torque_nm,1e-9)},
             "recommendation_diagnostics":{"fixed_variables":[]}}
     preset={"spindle_speed_rpm":tap.rpm,"cutting_feedrate_mm_min":tap.feed_mm_min,"plunge_feedrate_mm_min":tap.feed_mm_min,
@@ -170,17 +169,12 @@ def calculate_tapping_operation(data):
 
 def _tap_torque_message(machine,tap,diameter,pitch):
     """How far a tap is beyond the spindle's torque, and what would cut the thread instead."""
-    from .engine import TORQUE_CONSTANT
+    from .holemaking import tapping_alternative
     steps=["thread-mill it, which takes a small fraction of a tap's torque because the cutter takes one thin chip at a time"]
-    for spindle_range in machine.speed_ranges:
-        # Tapping slower is safe, so a range that tops out below the tap's RPM still works.
-        if spindle_range.min_rpm>tap.rpm:continue
-        rpm=min(tap.rpm,spindle_range.max_rpm)
-        power=spindle_range.spindle_power_kw or machine.spindle_power_kw
-        torque=min(1.0,spindle_range.peak_torque_rpm/rpm)*power*TORQUE_CONSTANT/spindle_range.peak_torque_rpm*machine.torque_scale
-        if torque>=tap.torque_nm:
-            steps.append(f"or tap at {rpm:.0f} rpm in the {spindle_range.name} belt range ({torque:.2f} N m)")
-            break
+    alternative=tapping_alternative(machine,tap)
+    if alternative:
+        name,rpm,torque=alternative
+        steps.append(f"or tap at {rpm:.0f} rpm in the {name} belt range ({torque:.2f} N m)")
     return (f"This {diameter:g} x {pitch:g} mm tap needs about {tap.torque_nm:.2f} N m and the spindle has "
             f"{tap.available_torque_nm:.2f} N m at {tap.rpm:.0f} rpm, {tap.torque_nm/max(tap.available_torque_nm,1e-9)*100-100:.0f}% short. "
             "To cut this thread: "+", ".join(steps)+".")
@@ -539,7 +533,7 @@ def calculate_operation(data):
             chip=Range(face_chip*.5,face_chip*budget)
         else:
             # The feed may drop below half the operation's feed per rev, down to a
-            # chip of MIN_DRILL_CHIP_PER_LIP_MM per lip, so a drill that is heavy
+            # minimum modeled chip per lip, so a drill that is heavy
             # for the spindle slows its feed before it fails on torque.
             chip=Range(min(drill_feed*.5,drill_feed_floor(tool)),drill_feed*budget)
         if drilling and data.get("hole_depth_mm") is not None:
@@ -664,12 +658,15 @@ def calculate_operation(data):
                         "Cycle, peck depth and hole depth stay unchanged.")
         if preset["feed_per_revolution_mm"]<drill_feed*.5-1e-9:
             warnings.append(f"Drill feed {preset['feed_per_revolution_mm']:.3f} mm/rev is below half {drill_feed_source} {drill_feed:.3f} mm/rev, "
-                            f"{slowed_feed_reason(result)}. Each lip still takes at least a {MIN_DRILL_CHIP_PER_LIP_MM:g} mm chip.")
+                            f"{slowed_feed_reason(result)}. Each lip still takes at least a {minimum_drill_chip_per_lip_mm():g} mm chip.")
     if data["strategy"]=="bore":
-        factor=(hole-tool.diameter_mm)/hole
-        preset["circular_feed_factor"]=factor
+        from .path_feed import planar_circular_feed
+        circular=planar_circular_feed(feed_mm_min=result.feed_mm_min,input_reference="contour",
+            contour_diameter_mm=hole,cutter_diameter_mm=tool.diameter_mm,side="internal",
+            max_feed_mm_min=machine.max_feed_mm_min)
+        preset["circular_feed_factor"]=circular.contour_to_center_multiplier
         preset["cut_contour_diameter_mm"]=hole
-        preset["cutting_feedrate_mm_min"]*=factor
+        preset["cutting_feedrate_mm_min"]=circular.tool_center_feed_mm_min
         preset["ramp_feedrate_mm_min"]=min(preset["ramp_feedrate_mm_min"],preset["cutting_feedrate_mm_min"])
         preset["lead_in_feedrate_mm_min"]=preset["cutting_feedrate_mm_min"]*.6
         preset["lead_out_feedrate_mm_min"]=preset["cutting_feedrate_mm_min"]*.6

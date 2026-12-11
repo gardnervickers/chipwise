@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod calculator;
+pub mod calibration;
 pub mod coolant;
 pub mod cut_profiles;
 pub mod cutting_speed;
@@ -22,6 +23,7 @@ pub mod models;
 pub mod operation_modes;
 pub mod operations;
 pub mod path_feed;
+mod programmed;
 pub mod ramp_feed;
 pub mod reach;
 pub mod surface_finish;
@@ -63,6 +65,7 @@ pub use operation_modes::{
     OperationModeResolution,
 };
 pub use operations::{dispatch, dispatch_result};
+pub use programmed::{evaluate_programmed_cut, CommandStatus, ProgrammedCut};
 pub use reach::{
     deflection_at_force, deflection_limited_engagement, reach_plan, DeflectionAtForceRequest,
     EngagementPlan, EngagementRequest, ForceDeflection, ReachPlan, ReachRequest, StickoutSeverity,

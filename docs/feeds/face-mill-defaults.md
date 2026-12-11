@@ -8,4 +8,4 @@ The panel owns source selection and passes explicit values before consulting gen
 
 Both human and agent CLIs accept explicit speed and chipload bounds. Recipe-library export has no explicit baseline input, so face recipes without material overrides report `MissingCuttingData`, with no generated preset; other tools continue processing.
 
-Tests: `tests/test_face_defaults.py` covers classification, explicit inputs, material overrides independent of cutter body diameter, batch isolation, and CLI entry points. `tests/test_face_envelope.py` preserves the historical misclassification only to reproduce the original torque failure.
+The native [speed and facing tests](../../crates/chipwise-feeds/tests/solver_limits/automatic_speed.rs) check explicit inputs, material overrides independent of body diameter, and the historical T14 torque failure. The [Python adapter tests](../../tests/test_face_defaults.py) cover classification, catalog defaults, batch isolation, and both CLI entry points.

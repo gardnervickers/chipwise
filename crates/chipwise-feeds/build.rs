@@ -15,7 +15,9 @@ fn collect(path: &Path, paths: &mut Vec<PathBuf>) {
     }
 }
 fn main() {
-    let crate_root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let crate_root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
+        .canonicalize()
+        .expect("resolve feeds crate root");
     let root = crate_root.parent().unwrap().parent().unwrap();
     let mut paths = vec![
         root.join("Cargo.toml"),
@@ -24,6 +26,9 @@ fn main() {
         crate_root.join("build.rs"),
     ];
     collect(&crate_root.join("src"), &mut paths);
+    let trig = root.join("crates/chipwise-trig");
+    paths.push(trig.join("Cargo.toml"));
+    collect(&trig.join("src"), &mut paths);
     paths.sort();
     let mut hash = Sha256::new();
     for path in paths {

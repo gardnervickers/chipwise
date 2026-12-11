@@ -270,7 +270,7 @@ pub fn deflection_limited_engagement(
         limit: input.max_deflection_mm,
         width_tolerance: tool.diameter_mm * RELATIVE_WIDTH_TOLERANCE,
     };
-    let selected = search.find_width(tool.diameter_mm)?;
+    let selected = search.find_width()?;
     let at_geometry_limit = selected.woc_mm == upper;
     let peak = selected.peak_cutting_force_n;
     let deflection = selected.deflection_mm;
@@ -371,39 +371,19 @@ impl WidthSearch<'_> {
         Ok(result)
     }
 
-    fn find_width(&mut self, diameter: f64) -> Result<CutResult, FeedsError> {
-        let mut edges = vec![0.0];
-        // The engine rounds engagement angles to integer degrees before looking
-        // up its peak-force ratio. A global bisection can miss a feasible width
-        // above a jump. Visit the constant-ratio intervals from widest to narrowest.
-        edges.extend(
-            (0..180)
-                .map(|degrees| {
-                    let radians = (f64::from(degrees) + 0.5).to_radians();
-                    diameter / 2.0 * (1.0 - radians.cos())
-                })
-                .take_while(|width| *width < self.point.woc_mm),
-        );
-        edges.push(self.point.woc_mm);
-        let padding = self.width_tolerance / 1024.0;
-
-        for interval in edges.windows(2).rev() {
-            let [low, high] = [interval[0], interval[1]];
-            let cap = self.evaluate(high)?;
-            if cap.deflection_mm <= self.limit {
-                return Ok(cap);
-            }
-            // Stay inside the interval despite roundoff in the inverse cosine.
-            let inset = padding.min((high - low) / 4.0);
-            let top = self.evaluate(high - inset)?;
-            let bottom = self.evaluate(low + inset)?;
-            if let Some(selected) = self.find_in_interval(bottom, top)? {
-                return Ok(selected);
-            }
+    fn find_width(&mut self) -> Result<CutResult, FeedsError> {
+        let top = self.evaluate(self.point.woc_mm)?;
+        if top.deflection_mm <= self.limit {
+            return Ok(top);
         }
-        Err(FeedsError::new(
-            "no positive width could be modeled within the requested deflection limit",
-        ))
+        // Width zero is air. Start well below the resolution of the search,
+        // while keeping the contact angle distinguishable from zero.
+        let bottom = self.evaluate((self.width_tolerance / 1024.0).min(top.woc_mm))?;
+        self.find_in_interval(bottom, top)?.ok_or_else(|| {
+            FeedsError::new(
+                "no positive width could be modeled within the requested deflection limit",
+            )
+        })
     }
 
     fn find_in_interval(
@@ -431,15 +411,13 @@ impl WidthSearch<'_> {
         if bottom.deflection_mm <= self.limit {
             return true;
         }
-        // At a fixed DOC and peak-force ratio, uncompensated load q rises
-        // with width, including when radial chip thinning is enabled. The
-        // Kienzle term is a nonincreasing function of mean chip, which is
-        // proportional to q / angle. For exponent <= 1 the load is
-        // nondecreasing in q and angle. For larger custom exponents, bound
-        // the minimum load using q(bottom) and an upper bound on mean chip.
-        if self.exponent <= 1.0 {
-            return false;
-        }
+        // At fixed DOC the unscaled peak load cannot decrease: increasing
+        // immersion adds nonnegative tooth contributions. Under compensation
+        // (phi < pi/2), shift the old peak phase by the added angle. A tooth
+        // at distance d from entry contributes sin(phi-d)/sin(phi), which
+        // increases with phi. This argument applies at each helical slice.
+        // Beyond full contact, MRR grows while the contact geometry is fixed.
+        // The energy correction can still fall, so bound it over the interval.
         let mean = |result: &CutResult| {
             result
                 .feed_diagnostics
@@ -447,12 +425,20 @@ impl WidthSearch<'_> {
                 .and_then(|d| d.mean_chip_thickness_mm)
                 .unwrap_or(0.0)
         };
-        let upper_mean =
-            mean(top) * (top.tool_engagement_angle_deg / bottom.tool_engagement_angle_deg);
+        // (1-cos(phi))/phi reaches its maximum at tan(phi/2) = phi.
+        // Compensation substitutes tan(phi/2)/phi below pi/2, also increasing.
+        const PEAK_ANGLE: f64 = 2.331_122_370_414_423;
+        let upper_mean = if bottom.tool_engagement_angle_deg.to_radians() < PEAK_ANGLE
+            && PEAK_ANGLE < top.tool_engagement_angle_deg.to_radians()
+        {
+            self.point.chipload_mm * chipwise_trig::sin(PEAK_ANGLE)
+        } else {
+            mean(top).max(mean(bottom))
+        };
         let min_factor = chip_thickness_power_factor(upper_mean, self.exponent);
         let bottom_factor = chip_thickness_power_factor(mean(bottom), self.exponent);
         let lower_bound = bottom.deflection_mm * (min_factor / bottom_factor);
-        lower_bound <= self.limit * (1.0 + 1e-12)
+        lower_bound <= self.limit
     }
 }
 
@@ -575,15 +561,26 @@ mod tests {
     }
 
     #[test]
-    fn engagement_finds_a_feasible_width_above_a_peak_load_drop() {
-        let width = |degrees: f64| 6.35 / 2.0 * (1.0 - degrees.to_radians().cos());
-        let mut input = engagement_input(width(49.49));
-        let expected = width(48.7);
+    fn engagement_finds_a_feasible_island_between_two_infeasible_widths() {
+        // One straight tooth with radial compensation has constant unscaled peak.
+        // Its mean chip varies as (1-cos(phi))/phi beyond half immersion. This
+        // peaks around 0.84D, so the energy correction makes a load valley.
+        let diameter = 6.35;
+        let mut input = engagement_input(diameter);
+        input.request.profiles.tool.flutes = 1;
+        input.request.profiles.tool.helix_angle_deg = 0.0;
+        input.request.constraints.radial_chip_thinning = Some(true);
+        input.chipload_mm = 0.1;
+        // A narrow valley wholly inside the former 133.5°..134.5° lookup bin.
+        let expected = diameter * (1.0 - chipwise_trig::cos(133.60_f64.to_radians())) / 2.0;
         input.max_deflection_mm = evaluate_width(&input, expected).deflection_mm;
-        assert!(evaluate_width(&input, width(48.499)).deflection_mm > input.max_deflection_mm);
-        assert!(evaluate_width(&input, width(48.501)).deflection_mm < input.max_deflection_mm);
+        for fraction in [0.5, 1.0] {
+            assert!(
+                evaluate_width(&input, diameter * fraction).deflection_mm > input.max_deflection_mm
+            );
+        }
         let selected = deflection_limited_engagement(&input).unwrap();
-        assert!(expected - selected.max_woc_mm < 1e-8);
+        assert!((expected - selected.max_woc_mm).abs() < 1e-8);
         assert!(selected.deflection_mm <= input.max_deflection_mm);
     }
 

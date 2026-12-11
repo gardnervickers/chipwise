@@ -270,7 +270,12 @@ impl Holes {
                 CutMode::ThreadMill {
                     pilot_orbit,
                     finish_orbit,
-                    pitch,
+                    feed: chipwise_camcore::feeds::ThreadFeed {
+                        major_diameter_mm: thread.major_diameter_mm,
+                        cutter_diameter_mm: tool,
+                        pitch_mm: pitch,
+                        internal: true,
+                    },
                     settings,
                 },
                 finish_orbit + tool / 2.0,

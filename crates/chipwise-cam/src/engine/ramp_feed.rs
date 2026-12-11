@@ -1,18 +1,15 @@
-//! The feed for entry ramps and helices.
-//!
-//! A ramp loads the cutter like a shallow slot, not a plunge, so entries
-//! are fed from the cutter's slot feed in the cutting data: the feeds
-//! engine's shallow-ramp share of it, held so the axial rate never passes
-//! the plunge feed, within the machine's feed limit. The result is never
-//! below the plunge feed nor above the toolpath's cutting feed. Without a
-//! slot reference entries ramp at the plunge feed.
+//! Default entry rates. Only confirmed shallow ramps may accelerate above
+//! the source plunge rate. Slot, cutting and machine ceilings always apply.
 
 use super::PlanOperation;
 use super::spec::params::{
-    FEED, PLUNGE, Param, SLOTTING_FEED, SLOTTING_SPINDLE_RPM, SPINDLE_RPM, SettingSource,
+    FEED, PLUNGE, Param, RAMP_CAPABLE, SLOTTING_FEED, SLOTTING_SPINDLE_RPM, SPINDLE_RPM,
+    SettingSource,
 };
 use chipwise_camcore::{link::TimingLog, pipeline::MoveFeeds};
-use chipwise_feeds::ramp_feed::{RampFeedInput, SHALLOW_RAMP_FEED_FRACTION, select_ramp_feed};
+use chipwise_feeds::ramp_feed::{
+    SHALLOW_RAMP_FEED_FRACTION, ShallowRampInput, estimate_shallow_ramp_feed,
+};
 use chipwise_toolpath::MoveKind;
 use std::sync::Arc;
 
@@ -30,6 +27,7 @@ pub fn entry_ramp_feed<'a>(
     machine_feed: f64,
     angle_deg: f64,
 ) -> f64 {
+    let ceiling = machine_feed.min(feed);
     let slot = SLOTTING_FEED.decode(SLOTTING_FEED.get(cut));
     let slot_rpm = SLOTTING_SPINDLE_RPM.decode(SLOTTING_SPINDLE_RPM.get(cut));
     let rpm = rpm
@@ -40,19 +38,22 @@ pub fn entry_ramp_feed<'a>(
         .zip(slot_rpm)
         .filter(|&(slot, slot_rpm)| slot > 0.0 && slot_rpm > 0.0 && rpm > 0.0)
     else {
-        return plunge;
+        return plunge.min(ceiling);
     };
-    select_ramp_feed(&RampFeedInput {
-        cutting_feed_ceiling_mm_min: SHALLOW_RAMP_FEED_FRACTION * slot * (rpm / slot_rpm).min(1.0),
+    let reference = slot * (rpm / slot_rpm).min(1.0);
+    let fallback = plunge
+        .min(ceiling)
+        .min(reference * SHALLOW_RAMP_FEED_FRACTION);
+    estimate_shallow_ramp_feed(&ShallowRampInput {
+        slotting_feed_mm_min: reference,
+        ramp_capable: RAMP_CAPABLE.decode(RAMP_CAPABLE.get(cut)),
         axial_feed_ceiling_mm_min: plunge,
         ramp_angle_deg: angle_deg,
         machine_feed_ceiling_mm_min: machine_feed,
-        tool_feed_ceiling_mm_min: None,
+        tool_feed_ceiling_mm_min: Some(feed),
         tool_max_ramp_angle_deg: None,
     })
-    .map_or(plunge, |ramp| {
-        ramp.path_feed_mm_min.clamp(plunge, feed.max(plunge))
-    })
+    .map_or(fallback, |ramp| ramp.path_feed_mm_min)
 }
 
 /// Facing and flat finishing use one cutting rate for ordinary transfers.
@@ -125,21 +126,28 @@ mod tests {
 
     #[test]
     fn shallow_ramps_take_half_the_slot_feed_within_the_axial_limit() {
-        let cut = json!({"slotting_feed_mm_min": 3000.0, "slotting_spindle_rpm": 10000.0});
+        let cut = json!({"ramp_capable":true,"slotting_feed_mm_min": 3000.0, "slotting_spindle_rpm": 10000.0});
         // 3 degrees: half the slot feed, the axial limit 276/sin 3° is higher.
         assert_eq!(
             entry_ramp_feed(&cut, Some(10000.0), 276.0, 5000.0, 5000.0, 3.0),
             1500.0
         );
-        // 8 degrees: the axial rate holds at the plunge feed.
-        let steep = entry_ramp_feed(&cut, Some(10000.0), 200.0, 5000.0, 5000.0, 8.0);
-        assert!((steep - 200.0 / chipwise_trig::sin(8.0_f64.to_radians())).abs() < 1e-9);
+        // A steep entry or an unknown tool cannot use the shallow estimate.
+        assert_eq!(
+            entry_ramp_feed(&cut, None, 200.0, 5000.0, 5000.0, 8.0),
+            200.0
+        );
+        let unknown = json!({"slotting_feed_mm_min":3000.0,"slotting_spindle_rpm":10000.0});
+        assert_eq!(
+            entry_ramp_feed(&unknown, None, 200.0, 5000.0, 5000.0, 3.0),
+            200.0
+        );
         // A slower spindle scales the slot feed down.
         assert_eq!(
             entry_ramp_feed(&cut, Some(5000.0), 276.0, 5000.0, 5000.0, 3.0),
             750.0
         );
-        // Never above the cutting feed or below the plunge feed.
+        // Never above the cutting feed even with a higher slot allowance.
         assert_eq!(
             entry_ramp_feed(&cut, Some(10000.0), 276.0, 900.0, 5000.0, 3.0),
             900.0
@@ -147,6 +155,23 @@ mod tests {
         assert_eq!(
             entry_ramp_feed(&json!({}), Some(10000.0), 276.0, 5000.0, 5000.0, 3.0),
             276.0
+        );
+    }
+
+    #[test]
+    fn plunge_cannot_raise_the_slot_or_machine_ceiling() {
+        let cut = json!({"slotting_feed_mm_min": 3000.0, "slotting_spindle_rpm": 10000.0});
+        assert_eq!(
+            entry_ramp_feed(&cut, Some(1000.0), 276.0, 5000.0, 5000.0, 3.0),
+            150.0
+        );
+        assert_eq!(
+            entry_ramp_feed(&cut, None, 276.0, 5000.0, 100.0, 3.0),
+            100.0
+        );
+        assert_eq!(
+            entry_ramp_feed(&json!({}), None, 276.0, 90.0, 100.0, 3.0),
+            90.0
         );
     }
 }

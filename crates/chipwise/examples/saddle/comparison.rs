@@ -6,19 +6,25 @@ use chipwise::strategy::curvature::{ball_rows, planar_pitch};
 pub(super) enum Coupon {
     Saddle,
     Inflection,
+    Quadratic(f64, f64, f64),
 }
 
 impl Coupon {
     pub(super) fn faces(self) -> &'static [u32] {
         match self {
             Self::Saddle => &[0, 1],
-            Self::Inflection => &[0],
+            Self::Inflection | Self::Quadratic(..) => &[0],
         }
     }
 
     // For the measurement only. Guides get their normals from the actual STEP.
     pub(super) fn design(self, x: f64, y: f64) -> (f64, f64) {
         let (height, zx, zy) = match self {
+            Self::Quadratic(k, b, l) => {
+                let u = x + b * y;
+                let slope = 2. * k * u + l;
+                (k * u * u + l * u, slope, b * slope)
+            }
             Self::Saddle => (0.04 * x * y, 0.04 * y, 0.04 * x),
             Self::Inflection => (0.009 * y * y * y - 0.135 * y, 0., 0.027 * y * y - 0.135),
         };

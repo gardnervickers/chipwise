@@ -20,9 +20,7 @@ def native_only(monkeypatch):
     assert binary.is_file(), "Build the source-compatible release native backend before these tests"
     monkeypatch.setenv("FUSION_CAM_FEEDS_NATIVE", str(binary))
     monkeypatch.delenv("FUSION_CAM_FEEDS_NATIVE_SHA256", raising=False)
-    # The new facade requires native transport even when this legacy switch
-    # requests Python.  A missing native implementation must not call references.
-    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "python")
+    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
     def poisoned(*args, **kwargs):
         pytest.fail("Specialized profile called Python cutting math")
     for name in ("calculate_tapping", "calculate_thread_milling", "calculate_reaming"):

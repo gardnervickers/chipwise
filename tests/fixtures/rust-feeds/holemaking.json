@@ -5129,6 +5129,7 @@
           "basis": "tap_speed_table_feed_equals_pitch",
           "feed_mm_min": 1455.2066963368964,
           "pitch_mm": 1.0,
+          "power_kw": 0.13667484040425992,
           "reference_url": "https://ecomm.productivity.com/customer/docs/skudocs/NAA3%20-%20TP%202021%20Catalog%20Standard%20Tapping%20Speeds%20-%20P232.pdf",
           "rpm": 1455.2066963368964,
           "spindle_range": null,
@@ -5208,6 +5209,7 @@
           "basis": "tap_speed_table_feed_equals_pitch",
           "feed_mm_min": 1091.4050222526723,
           "pitch_mm": 2.5,
+          "power_kw": 0.7542412902832031,
           "reference_url": "https://ecomm.productivity.com/customer/docs/skudocs/NAA3%20-%20TP%202021%20Catalog%20Standard%20Tapping%20Speeds%20-%20P232.pdf",
           "rpm": 436.5620089010689,
           "spindle_range": null,
@@ -5219,6 +5221,7 @@
           "torque_nm": 16.4981689453125,
           "valid": false,
           "violations": {
+            "power_max": 0.12338589556628402,
             "torque_max": 1.5732561988023537
           },
           "warnings": [
@@ -5289,6 +5292,7 @@
           "basis": "tap_speed_table_feed_equals_pitch",
           "feed_mm_min": 265.25823848649225,
           "pitch_mm": 1.0,
+          "power_kw": 0.023229772034830565,
           "reference_url": "https://ecomm.productivity.com/customer/docs/skudocs/NAA3%20-%20TP%202021%20Catalog%20Standard%20Tapping%20Speeds%20-%20P232.pdf",
           "rpm": 265.25823848649225,
           "spindle_range": null,
@@ -5751,18 +5755,19 @@
         "ok": true,
         "result": {
           "constraint_utilization": {
-            "deflection": 0.08136306824136526,
+            "deflection": 0.08089365825955559,
             "feed": 0.10902050947539949,
             "power": 0.03711113098737089,
             "rpm": 1.0,
             "torque": 0.037111130987370886
           },
           "contour_feed_mm_min": 654.1230568523969,
-          "deflection_mm": 0.00826648773332271,
+          "cutting_force_n": 26.437135653100093,
+          "deflection_mm": 0.008218795679170847,
           "engagement_angle_deg": 68.2368271323037,
           "equivalent_woc_mm": 1.4157653169642856,
           "feed_per_tooth_mm": 0.05451025473769974,
-          "peak_cutting_force_n": 81.40046184933742,
+          "peak_cutting_force_n": 80.9308361316513,
           "power_kw": 0.024916413344920816,
           "radial_depth_per_pass_mm": 0.676625,
           "radial_passes": 1,
@@ -5896,18 +5901,19 @@
         "ok": true,
         "result": {
           "constraint_utilization": {
-            "deflection": 0.07080155528289298,
+            "deflection": 0.07087000554144386,
             "feed": 0.16028735550041126,
             "power": 0.019929128546344498,
             "rpm": 1.0,
             "torque": 0.019929128546344498
           },
           "contour_feed_mm_min": 961.7241330024675,
-          "deflection_mm": 0.007193438016741926,
+          "cutting_force_n": 14.197063274818415,
+          "deflection_mm": 0.007200392563010696,
           "engagement_angle_deg": 39.174032895304585,
           "equivalent_woc_mm": 0.505730582911594,
           "feed_per_tooth_mm": 0.08014367775020563,
-          "peak_cutting_force_n": 70.83409493090889,
+          "peak_cutting_force_n": 70.90257664847661,
           "power_kw": 0.013380416906015696,
           "radial_depth_per_pass_mm": 0.7667499999999999,
           "radial_passes": 1,
@@ -6042,18 +6048,19 @@
         "ok": true,
         "result": {
           "constraint_utilization": {
-            "deflection": 8.77633039442997,
+            "deflection": 8.74038588706384,
             "feed": 0.16648008626866698,
             "power": 0.01900591298970153,
             "rpm": 1.0,
             "torque": 0.019005912989701525
           },
           "contour_feed_mm_min": 998.8805176120019,
-          "deflection_mm": 0.14042128631087952,
+          "cutting_force_n": 13.539385261277724,
+          "deflection_mm": 0.13984617419302142,
           "engagement_angle_deg": 37.45808232883934,
           "equivalent_woc_mm": 0.4639533780746204,
           "feed_per_tooth_mm": 0.08324004313433349,
-          "peak_cutting_force_n": 70.13584682640857,
+          "peak_cutting_force_n": 69.84859710476161,
           "power_kw": 0.012760569981285606,
           "radial_depth_per_pass_mm": 0.16915625,
           "radial_passes": 4,
@@ -6063,7 +6070,7 @@
           "torque_nm": 0.03046361683787488,
           "valid": false,
           "violations": {
-            "deflection_max": 7.77633039442997
+            "deflection_max": 7.740385887063839
           },
           "warnings": [
             "Spindle maximum 4000 rpm limits cutting speed to 56.5 m/min, below the profile minimum of 381.0 m/min.",
@@ -6629,7 +6636,7 @@
       "mymill_feeds/data/generic_drilling_speeds.yaml": "c192344b6e302530314540fe75616bd3465571251ee4555199237e40384da18b",
       "mymill_feeds/data/tapping_speeds.yaml": "b0abd8c72726098325d156cd584e5d65b19808b7c80c1e5c3a97a9d727bbdd6e",
       "mymill_feeds/drill_feeds.py": "78fc1126170e89a56afb14557b61d6680f3d3289832c2e1e86a5c36e1e555c12",
-      "mymill_feeds/engine.py": "4029479f43a3f25f96a698ed661a24bf0a6d9e74ecf711d6a919f9c26deea7e3",
+      "mymill_feeds/engine.py": "6f7da52067c655cdbf25a73205112244712bd3e4be1fa28be0d3a5a2aa272708",
       "mymill_feeds/facing_limits.py": "ad7a428c683b99a7b26a4694cc17d7a0896e8fa6ab6209247e1c3cc92606e3c8",
       "mymill_feeds/holemaking.py": "5d10a75678270a9d196f750173eb36dd0376e7ec235ebb10a295759712b83893",
       "mymill_feeds/models.py": "c3c04a50569d06135cc77688300e32e9a489bac85997771d1d0cc9f82eba7488",

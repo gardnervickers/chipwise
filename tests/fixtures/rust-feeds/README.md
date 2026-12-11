@@ -1,25 +1,10 @@
-# Frozen Python feeds oracle
+# Native feeds regression cases
 
-These fixtures contain inputs and expected outputs from the current Python
-implementation. Rust native and WASM tests consume the same JSON; fixture
-generation never executes Rust. This checks migration compatibility, not physical
-machining validation.
-
-Regenerate from the repository root:
-
-```sh
-nix develop -c python scripts/generate-rust-feeds-fixtures.py
-nix develop -c python scripts/generate-rust-feeds-fixtures.py --check
-```
-
-The generator overwrites `FUSION_CAM_CONFIG_ROOT` with
-`tests/fixtures/mill-config` before importing the calculator. Profiles, materials,
-families and tables are bundled data or frozen test inputs. It never reads the
-live machine/catalog workspace. Fixture metadata records SHA-256 hashes of the
-generator, the Python modules it imports from `mymill_feeds`, and the bundled and
-frozen configuration files opened during generation. Local session preferences
-are excluded. There is no time, checkout path, random machine state, Rust output
-or Git revision in the generated document, so regeneration is byte reproducible.
+These JSON cases preserve the migration corpus at the retirement of the Python solver.
+The historical oracle hashes identify the original inputs. The maintained tests run
+directly in Rust in crates/chipwise-feeds/tests/parity.rs. Add new mathematical
+checks in Rust with independent expected values. When an intentional change affects
+a frozen case, review the changed fields against the model before updating them.
 
 Each document has `schema_version`, `oracle`, `tolerances` and `cases`. Every case
 has a stable `id`, `kind`, explicit `input`, and `expected`. Successful API calls

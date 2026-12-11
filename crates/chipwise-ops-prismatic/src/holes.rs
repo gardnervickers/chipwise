@@ -260,7 +260,7 @@ enum CutMode {
     ThreadMill {
         pilot_orbit: f64,
         finish_orbit: f64,
-        pitch: f64,
+        feed: chipwise_camcore::feeds::ThreadFeed,
         settings: ThreadMill,
     },
 }

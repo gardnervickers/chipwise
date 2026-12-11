@@ -156,6 +156,7 @@ pub const ROUGHING_STEPDOWN: Param<f64> = Param::new(&settings::ROUGHING_STEPDOW
 pub const ROUGHING_STEPOVER: Param<f64> = Param::new(&settings::ROUGHING_STEPOVER);
 pub const SLOTTING_SPINDLE_RPM: Param<f64> = Param::new(&settings::SLOTTING_SPINDLE_RPM);
 pub const SLOTTING_STEPDOWN: Param<f64> = Param::new(&settings::SLOTTING_STEPDOWN);
+pub const RAMP_CAPABLE: Param<bool> = Param::new(&settings::RAMP_CAPABLE);
 pub const SLOTTING_FEED: Param<f64> = Param::new(&settings::SLOTTING_FEED);
 
 pub const LEAD_IN_RADIUS: Param<f64> = Param::new(&settings::LEAD_IN_RADIUS);

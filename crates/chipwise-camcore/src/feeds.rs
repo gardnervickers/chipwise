@@ -3,6 +3,8 @@
 mod assignment;
 mod nominal;
 pub mod rotary;
+mod thread;
+pub use thread::ThreadFeed;
 
 pub use assignment::{AssignmentMode, AssignmentPolicy, assign_feeds, cycle_feed};
 pub use chipwise_feeds::{SurfaceRates, SurfaceRatesInput, surface_rates};

@@ -446,7 +446,12 @@ fn flat_tool(tool: &Tool, library: &Library, row: &Value) -> Value {
         .as_ref()
         .and_then(Value::as_object)
     {
-        for key in ["material_overrides", "facing_limits", "tooth_height"] {
+        for key in [
+            "material_overrides",
+            "facing_limits",
+            "tooth_height",
+            "ramp_capable",
+        ] {
             if let Some(value) = overrides.get(key) {
                 flat.insert(key.into(), value.clone());
             }

@@ -50,7 +50,7 @@ def native_calls(monkeypatch):
             return helical_circular_feed(**options)
         if kind == "calculate_tapping":
             rpm = 1000 + 1000 * options["speed_fraction"]
-            return TappingResult(rpm=rpm, feed_mm_min=rpm * options["pitch_mm"],
+            return TappingResult(rpm=rpm, power_kw=.5*rpm/9549.29658551372, feed_mm_min=rpm * options["pitch_mm"],
                 pitch_mm=options["pitch_mm"], surface_speed_m_min=30 * rpm / 2000,
                 surface_speed_range_m_min=Range(15, 30), torque_nm=.5,
                 available_torque_nm=2, spindle_range=None, valid=True,
@@ -64,7 +64,7 @@ def native_calls(monkeypatch):
                 radial_passes=1 if force > 90 else 4,
                 radial_depth_per_pass_mm=.5413 if force > 90 else .5413 / 4,
                 engagement_angle_deg=30, equivalent_woc_mm=.1,
-                deflection_mm=.01, power_kw=force * 60 / 60000, torque_nm=.1,
+                deflection_mm=.01, cutting_force_n=force, power_kw=force * 60 / 60000, torque_nm=.1,
                 valid=True, violations={}, warnings=[], peak_cutting_force_n=force * 2)
         if kind == "calculate_reaming":
             rpm = 500 + 500 * options["speed_fraction"]
@@ -254,7 +254,7 @@ def test_null_auto_fields_use_explicit_operation_context_pilot_and_depth(native_
 
 def test_direct_specialized_transport_does_not_use_python_backend_fallback(monkeypatch):
     from mymill_feeds import holemaking
-    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "python")
+    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
     monkeypatch.delenv("FUSION_CAM_FEEDS_NATIVE", raising=False)
     monkeypatch.setattr(holemaking, "calculate_tapping", lambda *a, **k: pytest.fail("Python fallback"))
     with pytest.raises(NativeBackendError, match="not configured"):
@@ -267,14 +267,14 @@ def test_native_errors_are_not_replaced_with_source_data_or_python_math(monkeypa
         holes._native("calculate_tapping", TappingResult, machine=None, material=None)
 
 
-def test_thread_average_force_property_preserves_legacy_serialized_result_keys():
+def test_thread_average_force_is_part_of_the_native_result():
     thread = ThreadMillResult(rpm=4000, surface_speed_m_min=60, feed_per_tooth_mm=.03,
         contour_feed_mm_min=1000, tool_center_feed_mm_min=700, radial_passes=1,
         radial_depth_per_pass_mm=.5, engagement_angle_deg=30, equivalent_woc_mm=.1,
-        deflection_mm=.01, power_kw=.1, torque_nm=.1, valid=True, violations={}, warnings=[])
+        deflection_mm=.01, cutting_force_n=100, power_kw=.1, torque_nm=.1, valid=True, violations={}, warnings=[])
     assert thread.cutting_force_n == 100
-    assert "cutting_force_n" not in asdict(thread)
-    assert "cutting_force_n" not in thread.as_dict()
+    assert "cutting_force_n" in asdict(thread)
+    assert "cutting_force_n" in thread.as_dict()
 
 
 @pytest.mark.parametrize("percent", [-1, 101, float("nan"), float("inf"), True])

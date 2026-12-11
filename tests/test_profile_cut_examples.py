@@ -16,8 +16,8 @@ import pytest
 
 from mymill_feeds.cut_profiles import calculate_profiled, resolve_cut_profile
 from mymill_feeds.models import Range
-from mymill_feeds.native_backend import NativeBackendError, native
-from mymill_feeds.path_feed import helical_circular_feed as reference_helical_circular_feed
+from mymill_feeds.native_backend import NativeBackendError
+from mymill_feeds.path_feed import helical_circular_feed
 from mymill_feeds.panel_cli import calculate_operation
 from mymill_feeds.profiles import (
     load_machine_profile,
@@ -38,9 +38,7 @@ DECLARED_FACING_LIMITS = {
     "basis": "user_assumption",
 }
 
-# Exercise the existing native protocol endpoint even though the application
-# compatibility facade does not currently expose this audit helper.
-helical_circular_feed = native(reference_helical_circular_feed)
+
 
 
 @dataclass(frozen=True)

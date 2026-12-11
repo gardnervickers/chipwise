@@ -29,4 +29,4 @@ For example, a three-flute cutter at 2,000 RPM with input chipload 0.025 mm and 
 
 Choose a single owner for each compensation before adopting the override. If CAM later modifies the feed, the calculator's load and feed-limit checks describe only the engine output, not the post-correction toolpath. This API does not model circular travel, helix pitch, stock-dependent engagement or ballnose contact bands. Those require separate operation inputs and validation.
 
-Implementation: `mymill_feeds/models.py`, `engine.py`, and `calculator.py`. Independent regression examples are in `tests/test_feed_corrections.py`.
+The [Rust evaluator](../../crates/chipwise-feeds/src/engine.rs) computes corrections. See [cutting physics tests](../../crates/chipwise-feeds/tests/cutting_physics.rs) and the [command evaluator design](command-evaluator.md).

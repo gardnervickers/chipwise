@@ -1,6 +1,7 @@
 //! Python steady-cut model port. Search order, arithmetic order, penalty order
 //! and tie rules intentionally follow the reference rather than a new solver.
 use crate::models::*;
+use crate::ProgrammedCut;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -187,7 +188,6 @@ pub(crate) struct Evaluator<'a> {
     tool: ToolProfile,
     error: Option<String>,
     beam: Cantilever,
-    peaks: BTreeMap<(i32, i32, i32), f64>,
     depth_preference_weight: f64,
 }
 impl<'a> Evaluator<'a> {
@@ -216,15 +216,46 @@ impl<'a> Evaluator<'a> {
             tool,
             error,
             beam,
-            peaks: BTreeMap::new(),
             depth_preference_weight: 0.0,
         }
     }
+    pub(crate) fn programmed(&mut self, command: ProgrammedCut) -> CutResult {
+        let point = CutPoint {
+            doc_mm: command.doc_mm,
+            woc_mm: command.woc_mm,
+            // Rates are derived after the contact geometry is resolved.
+            surface_speed_m_min: 0.0,
+            chipload_mm: 0.0,
+        };
+        for (name, value) in [
+            ("rpm", command.rpm),
+            ("feed_mm_min", command.feed_mm_min),
+            ("contour_to_center", command.contour_to_center),
+        ] {
+            if !value.is_finite() || value <= 0.0 {
+                return invalid(point, name);
+            }
+        }
+        self.evaluate_rates(point, true, Some(command))
+    }
+
     pub(crate) fn evaluate(&mut self, point: CutPoint, full: bool) -> CutResult {
+        self.evaluate_rates(point, full, None)
+    }
+
+    fn evaluate_rates(
+        &mut self,
+        mut point: CutPoint,
+        full: bool,
+        command: Option<ProgrammedCut>,
+    ) -> CutResult {
         if let Some(error) = &self.error {
             return invalid(point, error);
         }
         for (name, value) in POINT_NAMES.iter().zip(point.values()) {
+            if command.is_some() && matches!(*name, "surface_speed_m_min" | "chipload_mm") {
+                continue;
+            }
             if !value.is_finite() || value <= 0.0 {
                 return invalid(point, name);
             }
@@ -248,40 +279,64 @@ impl<'a> Evaluator<'a> {
             && constraints
                 .radial_chip_thinning
                 .unwrap_or(constraints.adaptive);
-        let radial_geometry = if drill_like || point.woc_mm >= effective_diameter_mm / 2.0 {
+        // Use the same contact radius for compensation and physical loads.
+        // sin²(phi/2) = w/D avoids losing small widths to 1 - cos(phi).
+        let immersion = if drill_like {
             1.0
         } else {
-            (1.0 - (1.0 - 2.0 * point.woc_mm / effective_diameter_mm).powi(2))
-                .max(0.0)
-                .sqrt()
-                .min(1.0)
+            (point.woc_mm / effective_diameter_mm).min(1.0)
+        };
+        // Retain the established angle conversion for ordinary cuts, including
+        // exact machine-limit comparisons. Switch before cancellation consumes
+        // half the significand at extremely small engagements.
+        let engagement = if immersion < f64::EPSILON.sqrt() {
+            2.0 * chipwise_trig::asin(immersion.sqrt()).to_degrees()
+        } else {
+            (1.0 - 2.0 * immersion).acos().to_degrees()
+        };
+        let engagement_rad = engagement.to_radians();
+        let radial_geometry = if immersion >= 0.5 {
+            1.0
+        } else {
+            2.0 * (immersion * (1.0 - immersion)).sqrt()
         };
         let radial_factor = if radial_enabled { radial_geometry } else { 1.0 };
         let feed_factor = axial_factor * radial_factor;
         if feed_factor <= 0.0 {
             return invalid(point, "feed_factor");
         }
-        // Use the contact diameter consistently when enforcing the actual chip floor.
-        let engagement_radius = if constraints.enforce_min_chip_thickness {
-            effective_diameter_mm / 2.0
-        } else {
-            radius
-        };
-        let engagement = if drill_like {
-            180.0
-        } else {
-            (1.0 - point.woc_mm.min(engagement_radius * 2.0) / engagement_radius)
-                .clamp(-1.0, 1.0)
-                .acos()
-                .to_degrees()
-        };
-        let mut rpm = point.surface_speed_m_min * 1000.0 / (PI * effective_diameter_mm);
-        for limit in [machine.min_rpm, machine.max_rpm] {
-            if rpm.is_finite() && (rpm - limit).abs() <= 1e-9 * rpm.abs().max(limit.abs()) {
-                rpm = limit;
+        let (rpm, adjusted, feed) = if let Some(command) = command {
+            // A command fixes both rates. Invert the target compensation only
+            // for reporting and range checks, never to change the actual fz.
+            let feed = command.feed_mm_min / command.contour_to_center;
+            let teeth = if drill_like { 1.0 } else { tool.flutes as f64 };
+            let adjusted = feed / (command.rpm * teeth);
+            point.surface_speed_m_min = command.rpm * PI * effective_diameter_mm / 1000.0;
+            point.chipload_mm = adjusted * feed_factor;
+            if !point.surface_speed_m_min.is_finite()
+                || point.surface_speed_m_min <= 0.0
+                || !point.chipload_mm.is_finite()
+                || point.chipload_mm <= 0.0
+            {
+                return invalid(point, "numeric_range");
             }
-        }
-        let adjusted = point.chipload_mm / feed_factor;
+            (command.rpm, adjusted, feed)
+        } else {
+            let mut rpm = point.surface_speed_m_min * 1000.0 / (PI * effective_diameter_mm);
+            for limit in [machine.min_rpm, machine.max_rpm] {
+                if rpm.is_finite() && (rpm - limit).abs() <= 1e-9 * rpm.abs().max(limit.abs()) {
+                    rpm = limit;
+                }
+            }
+            let adjusted = point.chipload_mm / feed_factor;
+            let feed = if drill_like {
+                adjusted * rpm
+            } else {
+                adjusted * tool.flutes as f64 * rpm
+            };
+            (rpm, adjusted, feed)
+        };
+        let center_feed = command.map_or(feed, |cut| cut.feed_mm_min);
         let pilot_radius = constraints.pilot_diameter_mm.unwrap_or(0.0) / 2.0;
         let sin_half_point = (tool
             .included_angle_deg
@@ -290,31 +345,21 @@ impl<'a> Evaluator<'a> {
             / 2.0)
             .to_radians()
             .sin();
-        let (feed, plunge, mrr, max_chip, mean_chip) = if drill_like {
-            let feed = adjusted * rpm;
+        let (plunge, mrr, max_chip, mean_chip) = if drill_like {
             let chip = adjusted / tool.flutes.max(1) as f64 * sin_half_point;
             (
-                feed,
                 feed * constraints.plunge_rate_scale,
                 feed * PI * (radius.powi(2) - pilot_radius.powi(2)) / 1000.0,
                 chip,
                 chip,
             )
         } else {
-            let feed = adjusted * tool.flutes as f64 * rpm;
-            let engagement_rad = engagement.to_radians();
             let tooth_feed = adjusted * axial_factor;
             (
-                feed,
                 rpm * point.chipload_mm * constraints.plunge_rate_scale,
                 feed * point.woc_mm * point.doc_mm / 1000.0,
-                tooth_feed
-                    * if engagement_rad < PI / 2.0 {
-                        engagement_rad.sin()
-                    } else {
-                        1.0
-                    },
-                tooth_feed * (1.0 - engagement_rad.cos()) / engagement_rad,
+                tooth_feed * radial_geometry,
+                tooth_feed * (2.0 * immersion) / engagement_rad,
             )
         };
         let chip_factor = chip_thickness_power_factor(mean_chip, material.chip_thickness_exponent);
@@ -352,15 +397,7 @@ impl<'a> Evaluator<'a> {
             if !lag.is_finite() {
                 return invalid(point, "numeric_range");
             }
-            let key = (
-                tool.flutes.max(1),
-                python_round(engagement) as i32,
-                (python_round(lag.to_degrees() / 2.0) * 2.0) as i32,
-            );
-            let ratio = *self
-                .peaks
-                .entry(key)
-                .or_insert_with(|| peak_ratio(key.0, key.1, key.2));
+            let ratio = peak_ratio(tool.flutes, engagement_rad, lag);
             let peak = force * ratio * RESULTANT_FORCE_FACTOR;
             let load_from_tip = point.doc_mm / 2.0;
             (
@@ -458,7 +495,7 @@ impl<'a> Evaluator<'a> {
         push_upper(
             &mut violations,
             "feed_max",
-            feed,
+            center_feed,
             Some(machine.max_feed_mm_min),
             true,
         );
@@ -544,7 +581,7 @@ impl<'a> Evaluator<'a> {
             },
             point,
             constraints.surface_speed_m_min.minimum,
-            feed,
+            center_feed,
             machine,
         ) else {
             return invalid(point, "numeric_range");
@@ -590,7 +627,10 @@ impl<'a> Evaluator<'a> {
                 "rpm".to_string(),
                 (rpm / machine.max_rpm.max(1.0)).max(machine.min_rpm / rpm.max(1.0)),
             ),
-            ("feed".into(), feed / machine.max_feed_mm_min.max(1.0)),
+            (
+                "feed".into(),
+                center_feed / machine.max_feed_mm_min.max(1.0),
+            ),
             ("power".into(), power / effective_power.max(1e-6)),
             ("torque".into(), torque / available_torque.max(1e-6)),
         ];
@@ -625,7 +665,7 @@ impl<'a> Evaluator<'a> {
             .and_then(|v| v.as_f64())
         {
             if radius > tool.diameter_mm {
-                warnings.push(format!("At {:.0} mm/s^2 the machine holds {feed:.0} mm/min only on arcs of radius >= {radius:.1} mm; tighter corners and adaptive arcs will run slower than programmed.", machine.max_accel_mm_s2.unwrap()));
+                warnings.push(format!("At {:.0} mm/s^2 the machine holds {center_feed:.0} mm/min only on arcs of radius >= {radius:.1} mm; tighter corners and adaptive arcs will run slower than programmed.", machine.max_accel_mm_s2.unwrap()));
             }
         }
         if constraints.deflection_policy == "report"
@@ -796,6 +836,7 @@ pub(crate) fn spindle_capability(
         );
     }
     let mut best: Option<(f64, f64, Option<String>, f64)> = None;
+    let mut best_kw = f64::NEG_INFINITY;
     for range in &machine.speed_ranges {
         if range.min_rpm <= rpm && rpm <= range.max_rpm {
             let power = range
@@ -803,7 +844,10 @@ pub(crate) fn spindle_capability(
                 .filter(|v| *v != 0.0)
                 .unwrap_or(machine.spindle_power_kw);
             let torque = torque_at(machine, rpm, power, range.peak_torque_rpm);
-            if best.as_ref().is_none_or(|best| torque > best.0) {
+            // A range with more torque may hit its scaled power ceiling sooner.
+            let usable_kw = (power * machine.power_scale).min(torque * rpm / TORQUE_CONSTANT);
+            if usable_kw > best_kw {
+                best_kw = usable_kw;
                 best = Some((torque, power, Some(range.name.clone()), 0.0));
             }
         }
@@ -856,16 +900,13 @@ fn surface_diagnostics(
         } else {
             tool.corner_radius_mm.unwrap_or(0.0)
         };
-        let scallop = if corner > 0.0 && point.woc_mm < 2.0 * corner {
-            Some(
-                corner
-                    - (corner.powi(2) - (point.woc_mm / 2.0).powi(2))
-                        .max(0.0)
-                        .sqrt(),
-            )
-        } else {
-            None
-        };
+        // Parallel passes on a plane. Only the gap between the flat lands
+        // spans the corner. At a full diameter the two arcs meet at height R.
+        let scallop = (corner > 0.0).then(|| {
+            let flat = tool.diameter_mm - 2.0 * corner;
+            let half_gap = (point.woc_mm - flat).max(0.0) / 2.0;
+            corner - (corner.powi(2) - half_gap.powi(2)).max(0.0).sqrt()
+        });
         if !mark.is_finite() || scallop.is_some_and(|value| !value.is_finite()) {
             return None;
         }
@@ -983,54 +1024,97 @@ impl Cantilever {
     }
 }
 
-fn python_round(value: f64) -> f64 {
-    value.round_ties_even()
-}
-fn peak_ratio(flutes: i32, engagement_deg: i32, lag_deg: i32) -> f64 {
-    let engagement = (engagement_deg.clamp(1, 180) as f64).to_radians();
-    let lag = (lag_deg.max(0) as f64).to_radians();
-    let pitch = 2.0 * PI / flutes as f64;
-    let start = PI - engagement;
-    let mean = flutes as f64 * (1.0 - engagement.cos()) / (2.0 * PI);
-    let mut peak: f64 = 0.0;
-    for step in 0..180 {
-        let rotation = pitch * step as f64 / 180.0;
-        let mut force = 0.0;
-        for tooth in 0..flutes {
-            let angle = rotation + tooth as f64 * pitch;
-            if lag < 1e-9 {
-                let wrapped = angle.rem_euclid(2.0 * PI);
-                force += if start <= wrapped && wrapped <= PI {
-                    wrapped.sin()
-                } else {
-                    0.0
-                };
-            } else {
-                let low = angle - lag;
-                let mut total = 0.0;
-                let mut turn = ((low - start) / (2.0 * PI)).floor();
-                let mut offset = turn * (2.0 * PI);
-                while start + offset <= angle {
-                    let a = (start + offset).max(low);
-                    let b = (PI + offset).min(angle);
-                    if b > a {
-                        total += (a - offset).cos() - (b - offset).cos();
-                    }
-                    turn += 1.0;
-                    offset = turn * (2.0 * PI);
-                }
-                force += total / lag;
+// Reflect the immersed arc to [0, engagement]. Over one pitch, the straight
+// flutes contribute sum(sin(x + j*pitch)), with one change of tooth count.
+// A helical edge averages that periodic function over a window of length lag.
+fn peak_ratio(flutes: i32, engagement: f64, lag: f64) -> f64 {
+    let pitch = 2.0 * PI / f64::from(flutes);
+    let area = 2.0 * chipwise_trig::sin(engagement / 2.0).powi(2);
+    let mean = area / pitch;
+    let split = engagement % pitch;
+    let count = (engagement / pitch).floor();
+    // Finite sine progression as amplitude and phase.
+    let wave = |n: f64| {
+        let amplitude = if n <= 1.0 {
+            n
+        } else {
+            chipwise_trig::sin(n * pitch / 2.0) / chipwise_trig::sin(pitch / 2.0)
+        };
+        (amplitude, (n - 1.0) * pitch / 2.0)
+    };
+    let left = wave(count + 1.0);
+    let right = wave(count);
+    let pieces = [(0.0, split, left), (split, pitch, right)];
+    // At machine precision a vanishing window is bounded above by the
+    // straight peak. Include the one-sided limit at the contact edge.
+    if lag <= 1e-10 * pitch.min(engagement) {
+        let mut peak = 0.0_f64;
+        for (lo, hi, (amp, phase)) in pieces {
+            if hi > lo {
+                let x = (PI / 2.0 - phase).clamp(lo, hi);
+                peak = peak.max(amp * chipwise_trig::sin(x + phase));
             }
         }
-        peak = peak.max(force);
+        return (peak / mean).max(1.0);
     }
-    if mean > 0.0 {
-        (peak / mean).max(1.0)
-    } else {
-        1.0
-    }
-}
 
+    // Complete pitches contribute exactly their mean, regardless of phase.
+    let width = lag % pitch;
+    if width == 0.0 {
+        return 1.0;
+    }
+    let integral = |x: f64| {
+        let mut total = 0.0;
+        for offset in [0.0, pitch] {
+            for (lo, hi, (amp, phase)) in pieces {
+                let a = (lo + offset - x).max(0.0);
+                let b = (hi + offset - x).min(width);
+                if b > a {
+                    // Difference of cosines in a form stable for thin slices.
+                    total += 2.0
+                        * amp
+                        * chipwise_trig::sin((b - a) / 2.0)
+                        * chipwise_trig::sin(x - offset + (a + b) / 2.0 + phase);
+                }
+            }
+        }
+        total
+    };
+    let value_slope = |t: f64| {
+        let x = t % pitch;
+        let (amp, phase) = if x < split { left } else { right };
+        (
+            amp * chipwise_trig::sin(x + phase),
+            amp * chipwise_trig::cos(x + phase),
+        )
+    };
+    // Between entry/exit events of either end, the derivative of the
+    // integral is a sinusoid g(x+width)-g(x). Check its maximum crossing.
+    let mut events = [
+        0.0,
+        split,
+        pitch - width,
+        (split - width).rem_euclid(pitch),
+        pitch,
+    ];
+    events.sort_by(f64::total_cmp);
+    let mut best = integral(0.0);
+    for pair in events.windows(2) {
+        let (lo, hi) = (pair[0], pair[1]);
+        if hi <= lo {
+            continue;
+        }
+        best = best.max(integral(hi));
+        let mid = (lo + hi) / 2.0;
+        let (a, da) = value_slope(mid);
+        let (b, db) = value_slope(mid + width);
+        let x = mid + chipwise_trig::atan2(b - a, da - db);
+        if x > lo && x < hi {
+            best = best.max(integral(x));
+        }
+    }
+    (1.0 + (best / mean - width) / lag).max(1.0)
+}
 fn ranges(c: &CutConstraints) -> [Range; 4] {
     [c.surface_speed_m_min, c.chipload_mm, c.woc_mm, c.doc_mm]
 }
@@ -1431,7 +1515,7 @@ fn explain(request: &RecommendationRequest, mut result: CutResult) -> CutResult 
         "power",
         result.power_kw,
         None,
-        p.machine.spindle_power_kw * p.machine.power_scale,
+        spindle_capability(&p.machine, result.rpm).1 * p.machine.power_scale,
         "kW",
         "machine",
     );
@@ -1671,10 +1755,26 @@ mod tests {
         }
     }
     #[test]
-    fn python_angle_rounding_uses_even_ties() {
-        assert_eq!(python_round(2.5), 2.0);
-        assert_eq!(python_round(3.5), 4.0);
-        assert_eq!(python_round(-2.5), -2.0);
+    fn straight_peak_includes_one_sided_contact_edges() {
+        for angle in [0.4_f64, 1.0, 3.0, 3.25, 73.7] {
+            let phi = angle.to_radians();
+            let expected = 2.0 * PI / chipwise_trig::tan(phi / 2.0);
+            assert!((peak_ratio(1, phi, 0.0) / expected - 1.0).abs() < 1e-12);
+        }
+        assert!((peak_ratio(3, PI, 0.0) - PI / 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn helical_peak_resolves_short_and_wrapped_contacts() {
+        let peak = |z, a: f64, b: f64| peak_ratio(z, a.to_radians(), b.to_radians());
+        assert!((peak(1, 0.5, 1.25) - 288.0).abs() < 1e-10);
+        assert!((peak(3, 72.2, 240.0) - 1.0).abs() < 1e-12);
+        // Two full pitches plus a window covering the entire short contact.
+        assert!((peak(4, 3.1, 185.0) - 270.0 / 185.0).abs() < 1e-12);
+        // Interior maximum of a moving average centered on the sine peak.
+        let width = 37.5_f64.to_radians();
+        let expected = 2.0 * chipwise_trig::sin(width / 2.0) / width * PI;
+        assert!((peak(1, 180.0, 37.5) - expected).abs() < 1e-12);
     }
     #[test]
     fn fixed_resultant_force_coefficient_is_identical_on_all_targets() {
