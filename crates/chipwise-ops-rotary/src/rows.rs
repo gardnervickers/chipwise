@@ -96,7 +96,8 @@ impl Bottom {
             (0..=LEAN_SAMPLES)
                 .filter_map(|index| {
                     let t = -across + 2.0 * across * index as f64 / LEAN_SAMPLES as f64;
-                    let z = self.at(chipwise_trig::hypot(along, t))?;
+                    // Rounding can put the rim a hair past the radius.
+                    let z = self.at(chipwise_trig::hypot(along, t).min(radius))?;
                     Some(z * cos - t * sin)
                 })
                 .fold(f64::INFINITY, f64::min)
@@ -117,6 +118,18 @@ impl Bottom {
     /// taken as the straight line between the tips. A gap the profile does
     /// not cover is infinite.
     pub fn ridge(&self, heights: [f64; 2], step: f64) -> f64 {
+        self.ridge_along(step, |at| {
+            heights[0] + (heights[1] - heights[0]) * at / step
+        })
+    }
+
+    /// The ridge two rows a step apart leave between them, with the tip's
+    /// reach at each position from the first row given by `height`: the
+    /// rows' tips sit at its two ends, and in between it is the lowest the
+    /// tool could get, so a step down between the rows counts as standing
+    /// stock where the rows cannot reach it.
+    pub fn ridge_along(&self, step: f64, height: impl Fn(f64) -> f64) -> f64 {
+        let heights = [height(0.0), height(step)];
         let mut ridge = 0.0_f64;
         for index in 0..=RIDGE_SAMPLES {
             let at = step * index as f64 / RIDGE_SAMPLES as f64;
@@ -130,8 +143,7 @@ impl Bottom {
                 [None, Some(b)] => b,
                 [None, None] => return f64::INFINITY,
             };
-            let surface = heights[0] + (heights[1] - heights[0]) * at / step;
-            ridge = ridge.max(top - surface);
+            ridge = ridge.max(top - height(at));
         }
         ridge
     }
@@ -139,8 +151,7 @@ impl Bottom {
     /// The largest step from `steps` whose ridge stays within the limit,
     /// given the tip height at a step from here.
     pub fn step(&self, limit: f64, [least, most]: [f64; 2], height: impl Fn(f64) -> f64) -> f64 {
-        let here = height(0.0);
-        let fits = |step: f64| self.ridge([here, height(step)], step) <= limit;
+        let fits = |step: f64| self.ridge_along(step, &height) <= limit;
         if fits(most) {
             return most;
         }
@@ -229,6 +240,48 @@ pub fn place_rows(
     Ok(rows)
 }
 
+/// What a finish over placed rows will take, from the reach map alone,
+/// before any toolpath is laid out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Estimate {
+    /// Rows along the axis.
+    pub rows: usize,
+    /// Length of the cut around the rows, in millimetres.
+    pub cut_mm: f64,
+    /// Smallest and largest step between rows, in millimetres.
+    pub steps: [f64; 2],
+}
+
+/// The length of cut over `rows`, each a turn (or `sweep` radians of one)
+/// at the mean distance of the tool's tip from the axis there.
+pub fn estimate(map: &ReachMap, rows: &[f64], sweep: Option<f64>) -> Estimate {
+    let pitch = (map.axial[1] - map.axial[0]) / (map.rows - 1).max(1) as f64;
+    let turn = sweep.unwrap_or(std::f64::consts::TAU);
+    let cut_mm = rows
+        .iter()
+        .map(|&along| {
+            let row =
+                (((along - map.axial[0]) / pitch).round().max(0.0) as usize).min(map.rows - 1);
+            let mean = (0..map.columns)
+                .map(|column| map.at(row, column).radius)
+                .sum::<f64>()
+                / map.columns as f64;
+            turn * mean
+        })
+        .sum();
+    let steps = rows
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .fold([f64::INFINITY, 0.0_f64], |[low, high], step| {
+            [low.min(step), high.max(step)]
+        });
+    Estimate {
+        rows: rows.len(),
+        cut_mm,
+        steps,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chipwise_cutter::{Cutter, CutterShape};
@@ -289,10 +342,14 @@ mod tests {
         let lean = 30f64.to_radians();
         let flat = bottom(CutterShape::Flat { diameter: 6.0 }).leaning(lean);
         for along in [0.5, 1.5, 2.7] {
-            let ellipse = 3.0 * chipwise_trig::sin(lean) * (1.0 - (1.0 - (along / 3.0_f64).powi(2)).sqrt());
+            let ellipse =
+                3.0 * chipwise_trig::sin(lean) * (1.0 - (1.0 - (along / 3.0_f64).powi(2)).sqrt());
             let got = flat.at(along).unwrap();
             assert!((got - ellipse).abs() < 0.01, "{along}: {got} vs {ellipse}");
         }
+        // Near the rim the lean stays smooth: no sample falls off the edge.
+        let steep = bottom(CutterShape::Flat { diameter: 6.0 }).leaning(1.27);
+        assert!(steep.ridge([12.0, 12.0], 0.27) < 0.005);
         // Rows 5.4 mm apart leave over a millimetre between them.
         assert!(flat.ridge([0.0, 0.0], 5.4) > 0.8);
         let ball = bottom(CutterShape::Ball { diameter: 3.0 });
@@ -300,6 +357,19 @@ mod tests {
             let leaning = ball.leaning(lean).at(along).unwrap();
             assert!((leaning - ball.at(along).unwrap()).abs() < 0.005);
         }
+    }
+
+    /// The estimate is a turn at the tip's mean distance from the axis per
+    /// row, or the sweep's share of one.
+    #[test]
+    fn the_estimate_is_a_turn_per_row_at_the_tips_distance() {
+        let map = level_map([0.0, 30.0], 61);
+        let full = estimate(&map, &[0.0, 10.0, 30.0], None);
+        assert_eq!(full.rows, 3);
+        assert!((full.cut_mm - 3.0 * std::f64::consts::TAU * 6.0).abs() < 1e-9);
+        assert_eq!(full.steps, [10.0, 20.0]);
+        let quarter = estimate(&map, &[0.0, 10.0], Some(0.5 * std::f64::consts::PI));
+        assert!((quarter.cut_mm - std::f64::consts::PI * 6.0).abs() < 1e-9);
     }
 
     #[test]
