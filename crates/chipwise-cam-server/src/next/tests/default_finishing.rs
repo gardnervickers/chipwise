@@ -455,7 +455,8 @@ fn finishes_after_roughing(
 
 /// The split-bore coupon, the bearing block at half size on 23 mm bar: an
 /// 11 mm bore along Y through both blocks across the slot is cut halfway
-/// from each end, each operation 0.5 mm past the middle. Each one is
+/// from each end by two bores the user set at A90 and A270, each down to
+/// 0.5 mm past the middle. Each one is
 /// authorized to cut the modelled wall from its own end face, 9 mm from the
 /// middle, down to its floor: 9.5 mm. With the wall running on past that
 /// floor neither was authorized anything, and the replay counted the wall's
@@ -472,22 +473,41 @@ fn a_bore_cut_halfway_from_each_end_authorizes_its_half_of_the_wall() {
     draft
         .setup_settings
         .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
-    let job = draft.prepare(&part).unwrap();
-    let mut planner = Planner::default();
-    let mut job = planner
-        .outline(&part, job, NextRegistry::production())
+    let mut job = draft.prepare(&part).unwrap();
+    job.setups[0].suggest = false;
+    let hole = part.analysis["features"]
+        .as_array()
         .unwrap()
-        .job;
-    for operation in &mut job.operations {
-        operation.enabled &= operation.name == "Machine 1 × Ø11 mm";
-    }
-    let bores: Vec<_> = job
-        .operations
         .iter()
-        .filter(|op| op.enabled)
-        .map(|op| op.id.clone())
-        .collect();
-    assert_eq!(bores.len(), 2, "{bores:?}");
+        .find(|feature| feature["record"]["diameter"].as_f64() == Some(11.))
+        .and_then(|feature| feature["id"].as_str())
+        .unwrap()
+        .to_owned();
+    // The bore from each end, turned to it, down to 0.5 mm past the middle.
+    let bore = |id: &str, a: f64| {
+        let mut operation = Operation {
+            id: id.into(),
+            setup: "top".into(),
+            orientation: Some(chipwise_cam::Orientation::Rotary {
+                a: Some(a),
+                b: None,
+                c: None,
+            }),
+            targets: Some(chipwise_cam::OperationTargets {
+                features: vec![hole.clone()],
+                ..Default::default()
+            }),
+            ..Operation::new(OpKind::Bore)
+        };
+        operation.overrides.insert("floor_z_mm".into(), json!(-0.5));
+        operation
+    };
+    let bores = [
+        "0f3b1c52-8f43-4a77-9d0a-2d1f0b7a5e01".to_owned(),
+        "0f3b1c52-8f43-4a77-9d0a-2d1f0b7a5e02".to_owned(),
+    ];
+    job.operations = vec![bore(&bores[0], 90.), bore(&bores[1], 270.)];
+    let mut planner = Planner::default();
     let planned = planner
         .plan_with_final_stock_with_registry(&part, job, crate::sessions::application_registry())
         .unwrap();
