@@ -64,6 +64,8 @@ mod boundary;
 mod clearance;
 mod read_tiles;
 pub use read_tiles::RayTileReads;
+mod cut_tiles;
+pub use cut_tiles::{CutTileStats, CutTiles};
 mod cutter_contact;
 pub use cutter_contact::{CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep};
 mod columns;
@@ -206,7 +208,7 @@ pub fn sweep_with_cutting_inset(
         settings,
         previous,
         cutting_inset_mm,
-        false,
+        None,
     )
 }
 
@@ -227,7 +229,30 @@ pub fn sweep_prepared_with_cutting_inset(
         settings,
         Some(previous),
         cutting_inset_mm,
-        true,
+        Some(None),
+    )
+}
+
+/// [sweep_prepared_with_cutting_inset], taking from `tiles` each tile that
+/// an earlier commit already cut from the same live material with the same
+/// sweeps, and keeping there the tiles it sweeps.
+pub fn sweep_prepared_reusing(
+    moves: &[PoseMove],
+    shape: StockShape,
+    slabs: &BTreeMap<u32, Vec<ProfileSlab>>,
+    settings: Settings,
+    previous: &PlanningStock,
+    cutting_inset_mm: Option<f64>,
+    tiles: &CutTiles,
+) -> Result<PlanningSweep, String> {
+    sweep_continuation(
+        moves,
+        shape,
+        slabs,
+        settings,
+        Some(previous),
+        cutting_inset_mm,
+        Some(Some(tiles)),
     )
 }
 
@@ -238,7 +263,8 @@ fn sweep_continuation(
     settings: Settings,
     previous: Option<&PlanningStock>,
     cutting_inset_mm: Option<f64>,
-    prepared: bool,
+    // Present for a sparse continuation, with any tiles it may reuse.
+    prepared: Option<Option<&CutTiles>>,
 ) -> Result<PlanningSweep, String> {
     if cutting_inset_mm.is_some_and(|inset| !inset.is_finite() || inset < 0.0) {
         return Err("Planning cutting inset must be finite and nonnegative".into());
@@ -297,7 +323,7 @@ fn sweep_continuation(
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     // Prepared replay times compilation as part of the stock view's sweep total.
-    let profiling = !prepared && std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
+    let profiling = prepared.is_none() && std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
     let start = profiling.then(std::time::Instant::now);
     let sweeps = pose::compile(moves, &layers, grid, &NEVER_CANCELED)?;
     if let Some(start) = start {
@@ -324,10 +350,10 @@ fn sweep_continuation(
         removed_mm3: 0.0,
         collisions: BTreeMap::new(),
     };
-    let (rays, sparse_remaining) = if prepared {
+    let (rays, sparse_remaining) = if let Some(tiles) = prepared {
         let predecessor =
             planning_predecessor.ok_or("Prepared replay requires predecessor stock")?;
-        let (rays, summary) = sparse::continue_rays(predecessor, &mut totals)?;
+        let (rays, summary) = sparse::continue_rays(predecessor, &mut totals, tiles)?;
         (rays, Some(summary))
     } else {
         // The axes read the same immutable input but own disjoint ray grids.
@@ -1191,29 +1217,37 @@ fn hash_ray(hash: &mut Sha256, ray: &Ray) {
     } else {
         hash.update([0]);
     }
-    let write_run = |hash: &mut Sha256, (range, live): (Range, bool)| {
+    for (range, live) in material_runs(ray) {
         hash.update([if live { 1 } else { 2 }]);
         hash.update(range.low.to_le_bytes());
         hash.update(range.high.to_le_bytes());
-    };
-    let mut run: Option<(Range, bool)> = None;
-    for interval in ray.intervals.iter() {
-        let live = interval.source == UNCUT;
-        match &mut run {
-            Some((range, was_live)) if *was_live == live && range.high == interval.range.low => {
-                range.high = interval.range.high;
-            }
-            _ => {
-                if let Some(previous) = run.replace((interval.range, live)) {
-                    write_run(hash, previous);
-                }
-            }
-        }
-    }
-    if let Some(last) = run {
-        write_run(hash, last);
     }
     hash.update([0]);
+}
+
+/// A ray's live and removed runs, whichever sweeps removed them: adjacent
+/// intervals of one kind joined.
+fn material_runs(ray: &Ray) -> impl Iterator<Item = (Range, bool)> + '_ {
+    let mut intervals = ray.intervals.iter().peekable();
+    std::iter::from_fn(move || {
+        let first = intervals.next()?;
+        let live = first.source == UNCUT;
+        let mut range = first.range;
+        while let Some(next) =
+            intervals.next_if(|next| (next.source == UNCUT) == live && range.high == next.range.low)
+        {
+            range.high = next.range.high;
+        }
+        Some((range, live))
+    })
+}
+
+/// Whether two rays hold the same material as [hash_ray] names it.
+fn same_material(a: &Ray, b: &Ray) -> bool {
+    let bits = |(range, live): (Range, bool)| (range.low.to_bits(), range.high.to_bits(), live);
+    Arc::ptr_eq(&a.0, &b.0)
+        || (a.material_key() == b.material_key()
+            && material_runs(a).map(bits).eq(material_runs(b).map(bits)))
 }
 
 /// The grid axis a unit direction runs along, when it does to within

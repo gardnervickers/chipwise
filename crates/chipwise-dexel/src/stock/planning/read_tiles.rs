@@ -1,11 +1,11 @@
 //! Native ray pages on which a local material read depends.
 
-use super::{Grid, PlanningStock, Point, axes};
+use super::{Grid, PlanningStock, Point, axes, same_material};
 use crate::stock::replay_vec::PAGE_LEN;
 use std::sync::Arc;
 
 /// A set of projected ray pages on the immutable grid of its recording stock.
-/// Both stocks must still own the exact same pages for the proof to succeed.
+/// The proof succeeds when both stocks hold the same material on every page.
 pub struct RayTileReads {
     grid: Grid,
     // One bit per 64-ray page. Even a footprint covering two million
@@ -60,8 +60,13 @@ impl RayTileReads {
         true
     }
 
-    /// Distinct branches may share pages. Comparing their live Arcs avoids
-    /// both ancestry assumptions and address reuse after a snapshot is dropped.
+    /// Whether every page read holds the same material in both stocks: the
+    /// same shared page, or rays whose envelopes and live and removed runs
+    /// are the same bits ([super::material_runs]), which is all a read with
+    /// a known footprint sees of them. Comparing live Arcs first avoids both
+    /// ancestry assumptions and address reuse after a snapshot is dropped,
+    /// and the content of a page is compared only when the stocks are
+    /// different branches, so the cost grows with the pages read.
     pub fn unchanged_between(&self, recorded: &PlanningStock, candidate: &PlanningStock) -> bool {
         let same_grid = |grid: Grid| {
             self.grid.dims == grid.dims
@@ -76,11 +81,16 @@ impl RayTileReads {
                     let mut pending = bits;
                     while pending != 0 {
                         let page = 64 * word + pending.trailing_zeros() as usize;
-                        if !recorded.stock.rays[axis]
-                            .page(page)
-                            .zip(candidate.stock.rays[axis].page(page))
-                            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
-                        {
+                        let (a, b) = (&recorded.stock.rays[axis], &candidate.stock.rays[axis]);
+                        let same = match a.page(page).zip(b.page(page)) {
+                            Some((a, b)) if Arc::ptr_eq(a, b) => true,
+                            _ => {
+                                let rays = page * PAGE_LEN..((page + 1) * PAGE_LEN).min(a.len());
+                                a.len() == b.len()
+                                    && rays.into_iter().all(|ray| same_material(&a[ray], &b[ray]))
+                            }
+                        };
+                        if !same {
                             return false;
                         }
                         pending &= pending - 1;

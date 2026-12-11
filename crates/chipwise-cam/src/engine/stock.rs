@@ -18,8 +18,9 @@ use chipwise_cutter::{Assembly, CutterShape};
 use chipwise_finding::{Class, Code, Finding, Severity};
 use chipwise_geom::{Aabb3, Curve3, Point3, tolerance::ToleranceBudget};
 use chipwise_stockview::{
-    AnalyticStock, Built, CommitOptions, Component, CutterColumnVerdict, DexelSettings, DexelStock,
-    FlatCutterSweep, StockBlank, StockBuilder, StockContact, StockModel, StockSnapshot, ToolTable,
+    AnalyticStock, Built, CommitOptions, Component, CutTiles, CutterColumnVerdict, DexelSettings,
+    DexelStock, FlatCutterSweep, StockBlank, StockBuilder, StockContact, StockModel, StockSnapshot,
+    ToolTable,
 };
 use chipwise_toolpath::{Feed, MachineEvent, Span, Toolpath, ValidateOptions};
 use serde::Serialize;
@@ -317,15 +318,17 @@ impl JobStock {
             })
         });
         let commits = self.committed.as_ref().map_or(0, |state| state.commits) + 1;
+        let tiles = cache.tiles();
         let run = || {
-            self.commit(&path, &sweep).map(|(stock, coarse)| Committed {
-                key,
-                stock,
-                commits,
-                content: Arc::default(),
-                coarse,
-                view: Arc::default(),
-            })
+            self.commit_with(&path, &sweep, tiles.as_deref())
+                .map(|(stock, coarse)| Committed {
+                    key,
+                    stock,
+                    commits,
+                    content: Arc::default(),
+                    coarse,
+                    view: Arc::default(),
+                })
         };
         let next = match key {
             Some(key) => cache.get_or_commit(key, &path.op.0, run),
@@ -522,6 +525,17 @@ impl JobStock {
     }
 
     pub(super) fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<Reported, SweepFailure> {
+        self.commit_with(path, sweep, None)
+    }
+
+    /// [Self::commit], taking from `tiles` the ray tiles an earlier commit
+    /// already cut the same way.
+    fn commit_with(
+        &self,
+        path: &Toolpath,
+        sweep: &Sweep,
+        tiles: Option<&CutTiles>,
+    ) -> Result<Reported, SweepFailure> {
         let label = crate::timing::enabled().then(|| format!("{} stock commit", path.op.0));
         let _timing = label.as_deref().map(crate::timing::stage);
         let (incoming, coarse) = match &self.committed {
@@ -535,16 +549,16 @@ impl JobStock {
         };
         let mut tools = ToolTable::new();
         tools.insert(path.tool.clone(), sweep.assembly.clone());
-        let (next, contacts) = incoming
-            .commit_with_contacts(
-                &untimed(path),
-                &tools,
-                CommitOptions {
-                    budget: sweep.budget,
-                    ..CommitOptions::default()
-                },
-            )
-            .map_err(|error| SweepFailure::Invalid(error.to_string()))?;
+        let fixed = untimed(path);
+        let options = CommitOptions {
+            budget: sweep.budget,
+            ..CommitOptions::default()
+        };
+        let (next, contacts) = match tiles {
+            Some(tiles) => incoming.commit_reusing(&fixed, &tools, options, tiles),
+            None => incoming.commit_with_contacts(&fixed, &tools, options),
+        }
+        .map_err(|error| SweepFailure::Invalid(error.to_string()))?;
         let tolerance = sweep.budget.total();
         let contacts: Vec<_> = contacts
             .into_iter()

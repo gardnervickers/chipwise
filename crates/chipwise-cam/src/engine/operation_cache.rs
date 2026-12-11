@@ -15,7 +15,7 @@ use std::{
     time::Instant,
 };
 
-use chipwise_stockview::StockSnapshot;
+use chipwise_stockview::{CutTiles, StockSnapshot};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,7 +25,7 @@ use super::{
     run,
     spec::params::{LEAD_IN_LINE, LEAD_IN_PERPENDICULAR, LEAD_IN_RADIUS},
     stock::{self, Committed, JobStock, StockKey, Sweep, SweepFailure},
-    stock_reads::{Observed, ReadLog, Reads},
+    stock_reads::{HeldBy, Observed, ReadLog, Reads},
 };
 use crate::{Job, Operation, OperationPlanning};
 
@@ -153,6 +153,9 @@ type CommitEntry = Trace<StockKey, (), Result<Committed, SweepFailure>>;
 
 pub(crate) struct CommitCache {
     entries: TraceStore<StockKey, (), Result<Committed, SweepFailure>>,
+    /// What each commit did to each ray tile, so a commit on stock that
+    /// differs elsewhere sweeps only the tiles that differ.
+    tiles: Option<Arc<CutTiles>>,
     // References from retained states and history blocks. A shared parent
     // contributes its own child references only once.
     allocations: HashMap<usize, usize>,
@@ -173,13 +176,19 @@ impl CommitCache {
 
 impl Default for CommitCache {
     fn default() -> Self {
+        // Snapshot charges depend on which other entries still share the
+        // same allocations. Evict below using that shared accounting.
+        let entries = TraceStore::new(usize::MAX, usize::MAX);
+        let max_bytes = stock_cache_limit::max_bytes();
         Self {
-            // Snapshot charges depend on which other entries still share the
-            // same allocations. Evict below using that shared accounting.
-            entries: TraceStore::new(usize::MAX, usize::MAX),
+            tiles: entries
+                .is_enabled()
+                // The rays it keeps are mostly those of the snapshots above.
+                .then(|| Arc::new(CutTiles::new(max_bytes as usize))),
+            entries,
             allocations: HashMap::new(),
             bytes: 0,
-            max_bytes: stock_cache_limit::max_bytes(),
+            max_bytes,
             #[cfg(test)]
             hits: 0,
             #[cfg(test)]
@@ -189,6 +198,14 @@ impl Default for CommitCache {
 }
 
 impl CommitCache {
+    /// The tile record commits may reuse, checking each reuse against a
+    /// fresh sweep in the recompute-on-hit test mode.
+    pub(super) fn tiles(&self) -> Option<Arc<CutTiles>> {
+        let tiles = self.tiles.clone()?;
+        tiles.set_verify(VERIFY_READ_REUSE.load(std::sync::atomic::Ordering::Relaxed));
+        Some(tiles)
+    }
+
     pub(super) fn get_or_commit(
         &mut self,
         key: StockKey,
@@ -222,6 +239,7 @@ impl CommitCache {
         }
         #[cfg(test)]
         self.misses.push(operation.to_owned());
+        let tiles_before = self.tiles.as_ref().map(|tiles| tiles.stats());
         let result = commit();
         let cached = result.clone();
         self.retain(&cached);
@@ -233,10 +251,24 @@ impl CommitCache {
             self.release(&oldest);
         }
         if crate::timing::enabled() {
+            let tiles = self
+                .tiles
+                .as_ref()
+                .zip(tiles_before)
+                .map(|(tiles, before)| {
+                    let now = tiles.stats();
+                    format!(
+                        ", {} of {} ray tiles reused, {} tile bytes",
+                        now.hits - before.hits,
+                        now.hits + now.misses - before.hits - before.misses,
+                        tiles.bytes()
+                    )
+                });
             eprintln!(
-                "chipwise-cam timing: {operation} commit cache miss ({} entries, {} bytes, {before_eviction} before eviction)",
+                "chipwise-cam timing: {operation} commit cache miss ({} entries, {} bytes, {before_eviction} before eviction{})",
                 self.entries.entries.len(),
                 self.bytes,
+                tiles.unwrap_or_default(),
             );
         }
         result
@@ -425,11 +457,29 @@ impl OperationCache {
             && let Some(trace) = self.reads.verified(&local, |(log, _), result| {
                 let label =
                     crate::timing::enabled().then(|| format!("{} reuse check", operation.id));
-                let _timing = label.as_deref().map(crate::timing::stage);
-                valid(result)
-                    && stock
-                        .query_view()
-                        .is_some_and(|view| log.holds_snapshot(view.as_ref()))
+                let timing = label.as_deref().map(crate::timing::stage);
+                let held = valid(result)
+                    .then(|| stock.query_view())
+                    .flatten()
+                    .and_then(|view| log.held_by(view.as_ref()));
+                if timing.is_some() {
+                    drop(timing);
+                    eprintln!(
+                        "chipwise-cam timing: {} reuse check {} ({} tile footprint)",
+                        operation.id,
+                        match held {
+                            Some(HeldBy::Tiles) => "held by the material of the tiles read",
+                            Some(HeldBy::Answers) => "held by the recorded answers",
+                            None => "failed",
+                        },
+                        if log.has_tiles() {
+                            "with a"
+                        } else {
+                            "without a"
+                        },
+                    );
+                }
+                held.is_some()
             })
         {
             let result = trace.value.clone();

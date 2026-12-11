@@ -8,7 +8,7 @@ use chipwise_cutter::{Assembly, BandSurface, ComponentKind, CutterShape, Segment
 use chipwise_dexel::{
     stock::{
         Collision, PoseMove, Settings, StockShape,
-        planning::{self, OrientedBox, PlanningStock, ProfileSlab, SlabRadius},
+        planning::{self, CutTiles, OrientedBox, PlanningStock, ProfileSlab, SlabRadius},
     },
     tool::{Component, RevolvedTool},
 };
@@ -448,7 +448,30 @@ impl DexelStock {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Result<(Self, Vec<StockContact>)> {
-        let (next, replay) = self.apply(path, tools, options)?;
+        self.contacts_after(path, tools, options, None)
+    }
+
+    /// [Self::commit_with_contacts], taking from `tiles` each ray tile an
+    /// earlier commit cut from the same live material with the same sweeps.
+    /// The result is the same bits.
+    pub fn commit_with_contacts_reusing(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        tiles: &CutTiles,
+    ) -> Result<(Self, Vec<StockContact>)> {
+        self.contacts_after(path, tools, options, Some(tiles))
+    }
+
+    fn contacts_after(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        tiles: Option<&CutTiles>,
+    ) -> Result<(Self, Vec<StockContact>)> {
+        let (next, replay) = self.apply_with_replay(path, tools, options, true, tiles)?;
         let mut contacts = Vec::new();
         for hit in &next
             .last_commit()
@@ -568,7 +591,7 @@ impl DexelStock {
     ) -> Result<(Self, Replay)> {
         // Sweep only the rays the path reaches. The full pass gives the same
         // stock and totals, and costs a pass over every ray of the stock.
-        self.apply_with_replay(path, tools, options, true)
+        self.apply_with_replay(path, tools, options, true, None)
     }
 
     /// Whether a tool shoulder of this radius, this far above the tip,
@@ -588,6 +611,7 @@ impl DexelStock {
         tools: &ToolTable,
         options: CommitOptions,
         prepared: bool,
+        tiles: Option<&CutTiles>,
     ) -> Result<(Self, Replay)> {
         let op = self.history.as_ref().map_or(0, |h| h.index + 1);
         let assembly = tools
@@ -637,7 +661,17 @@ impl DexelStock {
                 let poses = replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>();
                 let shape = shape(self.state.blank);
                 let slabs = BTreeMap::from([(1, slabs)]);
-                if prepared {
+                if let Some(tiles) = tiles {
+                    planning::sweep_prepared_reusing(
+                        &poses,
+                        shape,
+                        &slabs,
+                        self.state.settings,
+                        &self.state.sim,
+                        cutting_inset,
+                        tiles,
+                    )
+                } else if prepared {
                     planning::sweep_prepared_with_cutting_inset(
                         &poses,
                         shape,
@@ -881,7 +915,7 @@ impl StockModel for DexelStock {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Result<Arc<dyn crate::StockView>> {
-        self.apply_with_replay(path, tools, options, true)
+        self.apply_with_replay(path, tools, options, true, None)
             .map(|(next, _)| Arc::new(next) as Arc<dyn crate::StockView>)
     }
 
