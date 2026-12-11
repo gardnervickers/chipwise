@@ -842,13 +842,19 @@ impl Pattern for SectorRows {
         if self.entries.len() != self.rows.len() {
             return Err(invalid("Give one entry for each row."));
         }
-        // The arcs of every row, each from its start to its end.
+        // The arcs of every row, each from its start to its end, running on
+        // past the sector's open edges.
+        let [before, after] = self.finish.run_off;
         let arcs: Vec<[Point2; 2]> = layout
             .generate_at(ctx, Some(&self.rows))?
             .iter()
             .filter_map(|pass| match pass {
                 Pass::Chart { path, .. } => {
-                    Some([path.segments.first()?.from(), path.segments.last()?.to()])
+                    let [from, to] = [path.segments.first()?.from(), path.segments.last()?.to()];
+                    Some([
+                        Point2::new(from.x, from.y - before),
+                        Point2::new(to.x, to.y + after),
+                    ])
                 }
                 _ => None,
             })
