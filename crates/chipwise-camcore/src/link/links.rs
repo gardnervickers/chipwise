@@ -107,6 +107,36 @@ impl Connection {
         }
     }
 
+    /// Only promote the chosen connection. A retrace may have been accepted
+    /// on scene clearance alone, and a layer return as a cutting move. Require
+    /// the same full sweep as travel even for these. The stock proof cache
+    /// can reuse the original check for an ordinary straight connection.
+    fn travel_feeds(&mut self, checks: &Checks<'_, '_, '_>) -> Result<(), PlanError> {
+        let Some(feed) = checks.options.air_feed_mm_min else {
+            return Ok(());
+        };
+        if checks.virtual_stock || checks.entry_screen.is_some() || feed <= checks.job.feeds.link {
+            return Ok(());
+        }
+        let margin = checks.travel_margin(checks.options.stock_margin);
+        for span in &mut self.spans {
+            let Span::ConstantAxis { axis, moves } = span else {
+                continue;
+            };
+            for movement in moves.iter_mut().filter(|m| m.kind == MoveKind::Link) {
+                let motion = Motion {
+                    axis: *axis,
+                    curve: movement.curve,
+                    kind: movement.kind,
+                };
+                if checks.stock_clear(motion, false, margin)? {
+                    movement.feed = chipwise_toolpath::Feed::PerMinute(feed);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn add(
         &mut self,
         motions: impl IntoIterator<Item = Motion>,
@@ -183,7 +213,7 @@ impl State {
         {
             return Err(checks.no_entry(at(&pass.samples[0])));
         }
-        let Some((lead, connection)) = selected else {
+        let Some((lead, mut connection)) = selected else {
             if checks.options.allow_partial_coverage && wear.is_none() {
                 let refusal = self.refusal(checks, pass, without_machine)?;
                 self.entry_refusals.push(refusal);
@@ -259,6 +289,7 @@ impl State {
                 .push(Span::Event(MachineEvent::Comment(section.name().into())));
         }
         self.section = pass.info.section;
+        connection.travel_feeds(checks)?;
         self.spans.extend(connection.spans);
         if let Some(wear) = wear {
             let lead_moves = |lead: Lead, incoming: bool, transition: CompensationChange| {

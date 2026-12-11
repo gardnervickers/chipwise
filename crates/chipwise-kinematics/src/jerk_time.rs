@@ -331,15 +331,18 @@ pub fn polyline_seconds(
             })
         })
         .collect();
-    jerk::estimate(
+    // An unbounded controller has infinite deviation at each corner.
+    // The per-corner API handles this just as it does for lowered moves.
+    jerk::durations(
         &segments,
         Limits {
             acceleration_mm_s2,
             jerk_mm_s3,
-            deviation_mm,
+            deviation_mm: 0.0,
         },
+        |_| deviation_mm,
     )
-    .map(Some)
+    .map(|times| Some(times.into_iter().sum()))
 }
 
 struct Geometry {
