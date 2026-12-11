@@ -1058,6 +1058,16 @@ fn certify<'scene>(
                     hash.update(value.to_bits().to_le_bytes());
                 }
             }
+            // Equal chords can span different programmed legs. Their
+            // clearance decides whether a blocked chord is due to rounding.
+            hash.update((corners.len() as u64).to_le_bytes());
+            for &first in &corners {
+                for point in [moves[first].from, moves[first].to, moves[first + 1].to] {
+                    for value in &point[..3] {
+                        hash.update(value.to_bits().to_le_bytes());
+                    }
+                }
+            }
             Some(digest(hash))
         });
         let sweep = |segments: &[[Joints; 2]]| -> Option<Vec<bool>> {

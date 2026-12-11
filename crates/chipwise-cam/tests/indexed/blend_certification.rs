@@ -45,6 +45,16 @@ fn certified_with(
     edit: impl FnOnce(&mut tcp::Options),
     memo: Option<&product::BlendMemo>,
 ) -> tcp::Options {
+    certify_moves(machine, gap, edit, memo, |_| {})
+}
+
+fn certify_moves(
+    machine: &MachineModel,
+    gap: Option<f64>,
+    edit: impl FnOnce(&mut tcp::Options),
+    memo: Option<&product::BlendMemo>,
+    set_moves: impl FnOnce(&mut chipwise_kinematics::Lowered),
+) -> tcp::Options {
     let mut case = four_flat();
     let mut setup = Setup::default();
     let stock = blank(&case);
@@ -86,7 +96,7 @@ fn certified_with(
         scene.add_part("coupon", &case.part, 0.0, 0.0).unwrap();
         scene
     };
-    let lowering = product::lower(
+    let mut lowering = product::lower(
         product::LowerInput {
             paths: &paths,
             machine,
@@ -135,6 +145,7 @@ fn certified_with(
             .add_mesh(&fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
             .unwrap();
     }
+    set_moves(&mut lowering.lowered);
     let mut options = tcp::Options {
         path_mode: Some(PathMode::Blend),
         ..tcp::Options::default()
@@ -173,6 +184,48 @@ fn certified_with(
         Some(memo),
     );
     options
+}
+
+#[test]
+fn a_fast_link_rounds_into_the_part_only_without_a_limit() {
+    // At Z1 the block ends at X1.8 Y1.3. Both legs clear it by
+    // 0.3 mm after the cutter radius. A 3 mm setback crosses the
+    // part, while the 0.05 mm cap keeps the chord clear.
+    let memo = product::BlendMemo::default();
+    let check = |machine: &MachineModel, start| {
+        certify_moves(
+            machine,
+            None,
+            |opts| opts.path_mode = None,
+            Some(&memo),
+            |lowered| {
+                let mut leg = lowered.moves().next().unwrap().clone();
+                leg.motion = chipwise_kinematics::TcpMotion::Linear;
+                leg.semantic = MoveKind::Link;
+                leg.feed = chipwise_toolpath::Feed::PerMinute(6000.);
+                leg.from = [start, 2., 1., 0., 0., 0.];
+                leg.to = [2.5, 2., 1., 0., 0., 0.];
+                let mut next = leg.clone();
+                next.from = leg.to;
+                next.to[1] = -4.;
+                lowered.items = vec![LoweredItem::Move(leg), LoweredItem::Move(next)];
+            },
+        )
+        .unchecked_blends
+    };
+    let mut machine = bare_xyz();
+    let warnings = check(&machine, -3.5);
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].operation, OP);
+    assert!(warnings[0].at.is_some());
+    assert_eq!(check(&machine, -3.5).len(), 1);
+    assert_eq!(memo.counts(), (1, 1));
+    // Extending the incoming leg leaves this chord unchanged, but
+    // the programmed path checked against it is a different one.
+    assert_eq!(check(&machine, -9.).len(), 1);
+    assert_eq!(memo.counts(), (1, 2));
+    machine.set_controller_blend(chipwise_tools::ControllerBlend::Tolerance(0.05));
+    assert!(check(&machine, -3.5).is_empty());
 }
 
 #[test]
