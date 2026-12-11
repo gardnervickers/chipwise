@@ -1,5 +1,4 @@
 {
   "crates/chipwise-adaptive/src/bitmap.rs": ["Bitmap"],
-  "crates/chipwise-ops-prismatic/src/contour/stock.rs": ["StockContour", "StockCutting", "StockReport"],
-  "crates/chipwise-ops-prismatic/src/holes/stock.rs": ["StockLevels"]
+  "crates/chipwise-ops-prismatic/src/contour/stock.rs": ["StockContour", "StockCutting", "StockReport"]
 }

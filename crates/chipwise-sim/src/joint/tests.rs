@@ -146,7 +146,7 @@ fn oblique_remount_inherits_the_cut_and_clips_the_blank() {
     };
     let first = simulate(&machine, &motion.moves, SHAPE, &tools, None, settings).unwrap();
     for angle in [0.61_f64, -2.32] {
-        let (s, c) = angle.sin_cos();
+        let (s, c) = chipwise_trig::sin_cos(angle);
         let transform = [c, -s, 0., 3., s, c, 0., 2., 0., 0., 1., 3., 0., 0., 0., 1.];
         let transfer = StockTransfer::new(&first, transform).unwrap();
         let second =
