@@ -1585,10 +1585,10 @@ impl CutContext<'_> {
             cut["radial_allowance_mm"] = json!(radial_stock);
         }
         if kind == Roughing {
-            // Entry into solid stock favors the existing shallow roughing
-            // envelope. The solver still picks the stepdown and respects overrides.
-            cut["axial_step_limit_mm"] =
-                json!(diameter(tool) * cutting::SOLID_ENTRY_ROUGHING_STEP_RATIO);
+            // Adaptive Wavefront holds the radial engagement, so the solver
+            // picks the stepdown up to the roughing profile's depth: deep
+            // cuts with thin steps, as deep as the tool's deflection and
+            // reach allow (#310). Overrides still win.
             cut["adaptive_rest"] = target["generated_rest"].clone();
             let (mut walls, mut floors) = self.preferences.finish_allowance.values();
             if target["tight_wall_stock"] == true {
