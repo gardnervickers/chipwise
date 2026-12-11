@@ -22,7 +22,8 @@ use std::{
 
 use axum::body::Bytes;
 use chipwise::replay::{
-    Handover, Playback, PlaybackInput, Previous, Replay, ReplayError, ReplayInput, ReplayMemo,
+    Handover, Playback, PlaybackInput, Previous, PreviousPlayback, Replay, ReplayError,
+    ReplayInput, ReplayMemo, StockCoverage, StockHandover, previous_program,
 };
 use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
 use chipwise_dexel::{stock::SweptStock, tool::Tool};
@@ -175,15 +176,10 @@ impl Simulations {
         entry
             .get_or_init(|| {
                 let started = Instant::now();
-                let previous_id = planned.plan["setups"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .take_while(|setup| setup["id"] != setup_id)
-                    .last()
-                    .and_then(|setup| setup["id"].as_str());
+                let previous_id =
+                    previous_program(planned, setup_id).map(|program| program.setup.as_str());
                 // Played beside this setup's own lowering.
-                let previous = || -> Option<Handover> {
+                let previous = || -> Option<StockHandover> {
                     let id = previous_id?;
                     // Stock removed during a collision preview cannot establish
                     // the incoming material for a subsequent setup.
@@ -241,13 +237,8 @@ impl Simulations {
         entry
             .get_or_init(|| {
                 let started = Instant::now();
-                let previous_id = planned.plan["setups"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .take_while(|setup| setup["id"] != setup_id)
-                    .last()
-                    .and_then(|setup| setup["id"].as_str());
+                let previous_id =
+                    previous_program(planned, setup_id).map(|program| program.setup.as_str());
                 // Replayed beside this setup's own posting and decoding.
                 let previous = || -> Option<Handover> {
                     let id = previous_id?;
@@ -259,15 +250,10 @@ impl Simulations {
                     let result = self.get(rev, id, part, planned).ok()?;
                     let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
                     let other = geometry::display_frame(planned, Some(id)).ok()?;
-                    // Nor can a replay that could not run a toolpath, or
-                    // stopped short of the program's end.
-                    (!result.issues.iter().any(|issue| {
-                        (issue["severity"] == "error" && issue["kind"] == "limit")
-                            || issue["code"]
-                                .as_str()
-                                .is_some_and(|code| chipwise_verify::STOPS_DECODING.contains(&code))
-                    }))
-                    .then(|| (result as _, this.transform_into(other)))
+                    result.can_transfer_stock.then(|| Handover {
+                        coverage: result.stock_coverage.clone(),
+                        stock: (result as _, this.transform_into(other)),
+                    })
                 };
                 let before = (self.memo.blends.counts(), self.memo.gouges.counts());
                 let result = SetupSimulation::build(
@@ -309,6 +295,8 @@ pub(crate) struct SetupSimulation {
     /// options reuses.
     pub(crate) lowering: Option<output::Lowering>,
     pub(crate) transferred: bool,
+    stock_coverage: StockCoverage,
+    can_transfer_stock: bool,
     /// Jerk-limited seconds as the post's controller blends the program,
     /// beside the playback clock's exact-stop timing: the total and each
     /// operation's motion. Only a posted replay has the certified blends.
@@ -376,23 +364,7 @@ impl SetupSimulation {
             .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
             .ok_or(NO_TOOLPATHS)?;
         let labels = DiagnosticLabels::new(None, Some(planned));
-        let Replay {
-            stock,
-            tolerance,
-            program_findings,
-            stock_findings,
-            blank_note,
-            program: program_identity,
-            lowering,
-            transferred,
-            machine_total,
-            machine_ops,
-            motion,
-            #[cfg(test)]
-            machine,
-            ops: op_ids,
-            ..
-        } = Replay::build(ReplayInput {
+        let replay = Replay::build(ReplayInput {
             setup: setup_id,
             part,
             planned,
@@ -402,6 +374,25 @@ impl SetupSimulation {
             canceled,
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
+        let can_transfer_stock = replay.can_transfer_stock();
+        let Replay {
+            stock,
+            tolerance,
+            program_findings,
+            stock_findings,
+            blank_note,
+            program: program_identity,
+            lowering,
+            transferred,
+            stock_coverage,
+            machine_total,
+            machine_ops,
+            motion,
+            #[cfg(test)]
+            machine,
+            ops: op_ids,
+            ..
+        } = replay;
         // Rows keep the order the replay finds them in: the program's own
         // findings, the faces left with stock, then the stock's other findings.
         let mut issues: Vec<_> = program_findings.iter().map(issue).collect();
@@ -424,6 +415,8 @@ impl SetupSimulation {
             machine_total,
             machine_ops,
             transferred,
+            stock_coverage,
+            can_transfer_stock,
             #[cfg(test)]
             machine,
             ops,
@@ -471,7 +464,7 @@ impl SetupPlayback {
         setup_id: &str,
         part: &Part,
         planned: &Planned,
-        previous: Previous<'_>,
+        previous: PreviousPlayback<'_>,
         rev: u64,
         canceled: &AtomicBool,
         memo: &ReplayMemo,
