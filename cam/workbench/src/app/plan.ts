@@ -181,7 +181,7 @@ async function simulateBuilt() {
     for (const id of setups) {
       if (!current()) break;
       try {
-        const url = `${api.simUrl(jobId, rev, id, 192)}&built=0`;
+        const url = `${api.simUrl(jobId, rev, id)}&built=0`;
         const result = await loadSimulationManifest(url, {rev, setup:id, timeline:true}, signal);
         if (result.empty || !current()) continue;
         const decoded = result.volume && viewport.canRenderVolume
@@ -342,7 +342,7 @@ export async function syncChecks() {
       const sim = S.sims.get(id);
       if (!sim) continue;
       sim.asked = true;
-      const result = await loadSimulationManifest(api.simUrl(job!.jobId, job!.rev, id, 192), {rev:job!.rev, setup:id, timeline:true}, signal);
+      const result = await loadSimulationManifest(api.simUrl(job!.jobId, job!.rev, id), {rev:job!.rev, setup:id, timeline:true}, signal);
       if (signal.aborted) return;
       if (result.empty || !result.timeline.verified || S.sims.get(id) !== sim) continue;
       sim.timeline.problems = result.timeline.problems;

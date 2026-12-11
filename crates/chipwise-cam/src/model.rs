@@ -982,6 +982,8 @@ pub struct Job {
     pub prefs: JobPreferences,
     /// Signed stock-deviation threshold in millimetres.
     pub finish_tolerance_mm: f64,
+    #[serde(skip_serializing_if = "StockAccuracy::is_normal")]
+    pub stock_accuracy: StockAccuracy,
     pub postprocessor: String,
     pub post_options: PostOptions,
     pub stock: Stock,
@@ -1033,6 +1035,7 @@ impl Default for Job {
             tools: ToolSelection::default(),
             prefs: JobPreferences::default(),
             finish_tolerance_mm: DEFAULT_FINISH_TOLERANCE_MM,
+            stock_accuracy: StockAccuracy::Normal,
             postprocessor: "linuxcnc".into(),
             post_options: PostOptions::default(),
             stock: Stock::default(),
@@ -1053,6 +1056,42 @@ impl Default for Job {
 }
 
 pub const DEFAULT_FINISH_TOLERANCE_MM: f64 = 0.1;
+
+/// How finely the simulation samples the stock: the grid the posted program
+/// is replayed on and the volume drawn from it. Planning keeps the stock its
+/// tolerance asks for, so the choice never changes a toolpath.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StockAccuracy {
+    #[default]
+    Normal,
+    Fine,
+    Finest,
+}
+
+impl StockAccuracy {
+    fn is_normal(&self) -> bool {
+        *self == Self::Normal
+    }
+
+    /// How many times finer than Normal the replay grid is along each axis.
+    pub fn refinement(self) -> f64 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Fine => 1.5,
+            Self::Finest => 2.0,
+        }
+    }
+
+    /// Cells along the longest side of the drawn stock volume.
+    pub fn volume_resolution(self) -> usize {
+        match self {
+            Self::Normal => 192,
+            Self::Fine => 288,
+            Self::Finest => 384,
+        }
+    }
+}
 
 fn ignore_engine<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
     serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())

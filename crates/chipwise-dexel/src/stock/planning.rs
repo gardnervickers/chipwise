@@ -282,7 +282,7 @@ fn sweep_continuation(
     let longest = (0..3).map(|i| max[i] - min[i]).fold(0.0, f64::max);
     let spacing = settings
         .spacing
-        .unwrap_or_else(|| 0.2f64.max(longest / 256.0));
+        .unwrap_or_else(|| super::default_spacing(longest));
     let grid = Grid::with_pitch(min, max, spacing)?;
     if planning_rays(grid.dims) > MAX_PLANNING_RAYS {
         return Err(format!(

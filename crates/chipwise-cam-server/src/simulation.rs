@@ -40,8 +40,6 @@ use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timi
 
 mod threads;
 
-pub(crate) const DEFAULT_RESOLUTION: usize = 192;
-
 type SetupResult = Result<Arc<SetupSimulation>, SimulationError>;
 type SetupCell = Arc<OnceLock<SetupResult>>;
 type PlaybackResult = Result<Arc<SetupPlayback>, SimulationError>;

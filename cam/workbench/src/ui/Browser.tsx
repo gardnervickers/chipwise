@@ -63,9 +63,10 @@ function JobLine() {
     {sum.unmachined > 0 && <button class="open" onClick={() => { setAddView('fits'); openAdder(sum.open[0].setup); }}>{sum.unmachined} not machined yet</button>}
     {fields.map((field: any) => {
       const value = S.typed.get(field.key)?.value ?? valueOf(get(job.settings ?? {}, field.read)) ?? field.default;
-      return <Seg key={field.key} label={field.label} value={value}
-        choices={field.choices.map((c: any) => ({value:c.value, label:c.label}))}
-        onPick={(v) => edit({type:'job'}, field, v)} />;
+      return <span class="jf" key={field.key}><small>{field.label}</small>
+        <Seg label={field.label} value={value}
+          choices={field.choices.map((c: any) => ({value:c.value, label:c.label}))}
+          onPick={(v) => edit({type:'job'}, field, v)} /></span>;
     })}
   </div>;
 }

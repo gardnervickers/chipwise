@@ -34,7 +34,7 @@ use crate::{
     event_log::{ClientBatch, MAX_CLIENT_BODY},
     geometry, output, presentation,
     sessions::{App, JobState, Session, log_timing, problem_key},
-    simulation::{self, Checked, DEFAULT_RESOLUTION, SetupPlayback, SetupSimulation},
+    simulation::{self, Checked, SetupPlayback, SetupSimulation},
 };
 
 #[path = "next.rs"]
@@ -1465,9 +1465,14 @@ struct SimulationQuery {
 }
 
 impl SimulationQuery {
-    fn resolution(&self) -> usize {
-        self.resolution
-            .map_or(DEFAULT_RESOLUTION, |value| value.clamp(32, 384) as usize)
+    /// The asked volume resolution, or the one the job's stock accuracy draws.
+    fn resolution(&self, job: &Session) -> Result<usize, ApiError> {
+        Ok(match self.resolution {
+            Some(value) => value.clamp(32, 384) as usize,
+            None => chipwise::config::stock_accuracy(&job.lock()?.draft.settings)
+                .unwrap_or_default()
+                .volume_resolution(),
+        })
     }
 }
 
@@ -1718,7 +1723,7 @@ async fn partial_simulation(
     job: Arc<Session>,
     query: SimulationQuery,
 ) -> Result<Response, ApiError> {
-    let resolution = query.resolution();
+    let resolution = query.resolution(&job)?;
     let draft = job.lock()?.draft.clone();
     let id = id.to_owned();
     let bytes = with_partial_simulation(app, job, query, move |rev, setup, version, simulation, planned, _| {
@@ -1760,7 +1765,7 @@ async fn simulation(
             .into_response());
         }
     }
-    let resolution = query.resolution();
+    let resolution = query.resolution(&job)?;
     let bytes = with_playback(
         &app,
         job,
@@ -1793,7 +1798,7 @@ async fn simulation_volume(
     Query(query): Query<SimulationQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find_job(&id).await?;
-    let resolution = query.resolution();
+    let resolution = query.resolution(&job)?;
     let bytes = if wants_partial(&job, &query)? {
         with_partial_simulation(
             &app,

@@ -113,7 +113,7 @@ impl<'a> StockSource<'a> {
 }
 
 impl StockShape {
-    fn bounds(self) -> Result<(Point, Point), String> {
+    pub fn bounds(self) -> Result<(Point, Point), String> {
         let (min, max) = match self {
             Self::Box { min, max } => (min, max),
             Self::Cylinder { start, end, radius } => {
@@ -154,6 +154,12 @@ impl StockShape {
         };
         Some(Sweep::new(pose, pose, axis, layer))
     }
+}
+
+/// The dexel pitch used when [Settings::spacing] is `None`: 256 cells along
+/// the longest side of the stock, and no finer than 0.2 mm.
+pub fn default_spacing(longest: f64) -> f64 {
+    0.2f64.max(longest / 256.0)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1079,7 +1085,7 @@ pub fn sweep_input_remembering(
     let longest = (0..3).map(|i| max[i] - min[i]).reduce(f64::max).unwrap();
     let spacing = settings
         .spacing
-        .unwrap_or_else(|| 0.2f64.max(longest / 256.0));
+        .unwrap_or_else(|| default_spacing(longest));
     if !settings.finish_tolerance.is_finite() || settings.finish_tolerance < 0.0 {
         return Err("Finish tolerance must be finite and nonnegative".into());
     }
