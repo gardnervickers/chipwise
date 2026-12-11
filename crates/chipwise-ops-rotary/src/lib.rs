@@ -8,5 +8,6 @@
 pub mod finish;
 pub mod index_move;
 pub mod indexed;
+pub mod reach;
 pub mod rough;
 pub mod wrapped;

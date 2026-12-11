@@ -119,38 +119,49 @@ const JOURNAL_STEP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-jo
 const GROOVE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-groove.step");
 const SLOT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-slot.step");
 
-/// Today every coupon plans with a ball mill. Only faces across the axis
-/// are left out: the slot's walls along the axis are still finished from
-/// above, which the tool cannot reach (A1, #319).
-fn ball_mill(name: &str, step: &[u8], left_out: &str) {
-    let note = format!("Left out {left_out}: not around the rotary axis");
+/// Every coupon plans with a ball mill. Faces across the axis are left
+/// out, and so are faces the tool cannot reach held radial to the axis,
+/// such as the slot's walls along it (A1, #319).
+fn ball_mill(name: &str, step: &[u8], across: &str, unreached: Option<&str>) {
+    let mut notes = vec![format!("Left out {across}: not around the rotary axis")];
+    notes.extend(unreached.map(|faces| {
+        format!(
+            "Left out {faces}: this tool cannot reach them from around the axis; finish them at an index"
+        )
+    }));
+    let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
     check(
         name,
         &finish(&coupon(step), "bm3", 0.5),
         "planned",
         "",
-        &[note.as_str()],
+        &notes,
     );
 }
 
 #[test]
 fn coupon_rotary_finish_ball_mill_eccentric() {
-    ball_mill("eccentric", ECCENTRIC, "face 1, face 2 and face 4");
+    ball_mill("eccentric", ECCENTRIC, "face 1, face 2 and face 4", None);
 }
 
 #[test]
 fn coupon_rotary_finish_ball_mill_journal_step() {
-    ball_mill("journal step", JOURNAL_STEP, "face 1, face 2 and face 4");
+    ball_mill(
+        "journal step",
+        JOURNAL_STEP,
+        "face 1, face 2 and face 4",
+        None,
+    );
 }
 
 #[test]
 fn coupon_rotary_finish_ball_mill_groove() {
-    ball_mill("groove", GROOVE, "face 1, face 2, face 4 and face 6");
+    ball_mill("groove", GROOVE, "face 1, face 2, face 4 and face 6", None);
 }
 
 #[test]
 fn coupon_rotary_finish_ball_mill_slot() {
-    ball_mill("slot", SLOT, "face 1 and face 3");
+    ball_mill("slot", SLOT, "face 1 and face 3", Some("face 2 and face 4"));
 }
 
 /// Today a flat end mill is refused by its kind (A2, #320).
