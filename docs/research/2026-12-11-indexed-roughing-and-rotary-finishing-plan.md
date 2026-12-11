@@ -1,4 +1,4 @@
-# 4th axis: indexed roughing at angles the user picks, and tool-agnostic rotary finishing
+# 4th axis: one angle per toolpath, picked by the user, and tool-agnostic rotary finishing
 
 Dec 11, 2026. A plan for another agent to pick up; nothing here is built. Written against main `7750413a`; check file references before acting.
 
@@ -9,7 +9,15 @@ Dec 11, 2026. A plan for another agent to pick up; nothing here is built. Writte
 - Angle choice belongs to the user at first, on every toolpath. An automatic helper can come later. "Automated toolpath selection and configuration has gotten us into trouble in the past."
 - "Aim to have a better adaptive toolpath than Fusion, especially when it comes to doing so in an indexed manner."
 
-Three workstreams follow. They are independent enough to hand to three agents. A is the rotary thread's, B is the "Indexed any toolpath" thread's (branch `claude/project-thread-mm1gge`, on hold), C is the adaptive owner's.
+Revised the same day after Gardner read the first version (Dec 11, 03:40Z):
+
+- **One angle per toolpath.** No toolpath that cuts from several angles. Four sides are four toolpaths.
+- **The angle picker is a visual control**, "really intuitive and visual", with typing any angle as the fallback.
+- **No suggested angles.** "We should remove all of that crap and save it for last."
+- Rotary finish defaults to rows around the axis, with lines along it as the other choice.
+- On rotary finishing for any tool: good, but "think through if it'll cause a lot of frustration if users pick the wrong tool".
+
+Three workstreams follow. They are independent enough to hand to three agents. A is the rotary thread's, B is the "Indexed any toolpath" thread's (branch `claude/project-thread-mm1gge`, on hold) with the workbench owner, C is the adaptive owner's.
 
 ## Baselines to beat (main 7750413a, PM728 profile, aluminium)
 
@@ -65,6 +73,29 @@ Rows are then placed as far apart as the cusp limit allows at each place. A flat
 
 **Walls, later.** Shoulders and groove walls square to the axis need the tool's flank at cylinder levels (Fusion's Rotary Contour). Build only when a part needs it; indexed contours already reach most shoulders.
 
+### When the user picks the wrong tool
+
+Accepting every tool moves a failure from "refused" to "planned but poor". That is only better if the user can see it is poor and why, before they cut. The ways a tool can be wrong, and what the op does about each:
+
+| Wrong how | What happens | What the user sees |
+| --- | --- | --- |
+| Too small or too pointed for the surface (a 3 mm ball on a Ø24 round) | Correct part, hundreds of rows, an hour of machining | Rows, time and step on the toolpath before planning finishes, with the cause in words: "0.36 mm steps: the ball's tip sets the ridge" |
+| Too large for a concave corner or a narrow groove | The corner or groove keeps stock | The unreached area drawn on the part and named once ("groove floor: tool is wider than the groove"); the rest is finished |
+| Flat tool across a steep or sharply curved surface | Steps collapse to the smallest allowed | The same readout, and the share of rows at the smallest step |
+| Holder or shank too short to reach down | The deep part is unreached | Unreached area, with "holder would hit" as the reason |
+| Tool that cannot cut where it must (a flat mill's centre plunging) | Entry refused for that region only | One note; other regions finish |
+
+Design rules that follow:
+
+1. **Never refuse by tool kind.** Refuse only what cannot be entered or would collide, region by region.
+2. **Always show the cost before the wait.** Row count, total row length and machining time come from the reach map and the cusp routine alone, in milliseconds, before any toolpath is laid out. Show them as soon as the tool is chosen.
+3. **Say why, in one line, from the numbers**: what sets the step here (tip radius, corner radius, flat width, surface curvature) and how much of the area is unreached.
+4. **Compare, do not choose.** In the tool picker, show the same three numbers (reach, rows, time) for each tool in the library that could run this op. The user sees that the 6 mm flat takes 6 minutes and the 3 mm ball 59, and picks. The app does not switch tools. This is information, not automation, and it is cheap because the estimate needs no planning.
+5. **Bound the damage of a bad pick.** A largest row count and a plan-time budget: past them the op stops with the estimate and the reason, not a spinner. A smallest step keeps a hopeless tool from planning forever.
+6. **Ready means the surface is within the ridge limit where reached**, judged from the stock on the faces (the #258 measure). An unreached area is reported as left, never as finished.
+
+Open risk: the estimate and the real plan must agree, or the readout becomes one more thing to distrust. Acceptance for the readout is that estimated time is within 15% of planned time on the coupons and the three samples.
+
 ### Pieces, in order
 
 | Piece | What | Files | Done when |
@@ -72,6 +103,7 @@ Rows are then placed as far apart as the cusp limit allows at each place. A flat
 | A0 | Coupons and baselines first: eccentric round, journal step, shoulder, slotted bar. Record today's result on each (some will fail by design). | `chipwise-ops-rotary` tests, `chipwise-gate` coupons | Tests exist and their current results are written down |
 | A1 | Reach map and reachable-face filter in the planner | `engine/rotary_finish.rs`, new `chipwise-ops-rotary/src/reach.rs` | Bearing block, all faces: plans in under 10 s, zero collision findings, one note naming the unreached faces |
 | A2 | Profile-driven cusp and row placement; lift the tool gate for flat and bull mills | `finish.rs` (`Stepover::Cusp` path), `job.rs` `tool_kind` | Shaft full turn with em6: ready; scallop within the limit; machining time at most a quarter of the bm3 time (59 min) |
+| A2b | Cost and reach readout from the map (rows, time, unreached area, what sets the step), on the op and per tool in the tool picker | planner, server op summary, workbench tool picker | Estimate within 15% of planned time; a 3 mm ball on the shaft shows its hour before planning; no tool is switched automatically |
 | A3 | Lines along the axis as a user layout; one-way cutting | `engine/rotary_finish.rs`, spec setting | A flat on a bar finished by lines with A locked; no conventional cutting unless asked |
 | A4 | Contact offset setting | `finish.rs`, planner, spec | Ball mill finish whose contact never includes the tool's centre |
 | A5 | Wall passes at cylinder levels | new pattern | Only if asked for |
@@ -80,38 +112,55 @@ Dependencies: verification of turning moves is slow (15 to 17 s; #236, the verif
 
 Unknowns to settle in A2 before committing to numbers: the "at most a quarter" target is an estimate from the turn-milling model (no cusp up to a step of about 2·√(R² − e²) for tool radius R and offset e); measure it on the shaft first. The turbine blade cannot be loaded yet (the STEP reader rejects the rotated file: "requires exactly one global 3D context, found 2"); fix that so the hardest sample can be run.
 
-## B. Angles on every toolpath, picked by the user
+## B. One angle per toolpath, picked with a visual control
 
 ### Principle
 
-Every toolpath can run at a locked angle, and a roughing toolpath can run at a list of angles. The user enters them. The app helps by showing what each angle reaches and what the list leaves, and never adds or changes an angle on its own.
+Every toolpath runs at one locked angle that the user sets. A part roughed from four sides has four roughing toolpaths. Nothing chooses, suggests or adds an angle.
 
 ### What exists
 
-- `Operation.orientation` on every op: setup axis, rotary angles, or a tool axis picked from a face or edge that stays linked (`chipwise_ops_rotary::indexed::Orientation`, `chipwise_cam::tool_axis::relink`, endpoint `ops/{op}/axis-preview`).
-- 3+2 Roughing: override `orientations` on a roughing op, a list or `"auto"`. `chipwise-cam/src/visits.rs` expands the op into one visit per angle with stock carried and folds the result back into one op. `visits/auto.rs` scores angles by the stock each reaches (about 30 ms).
-- The workbench has a "Tool orientation" block in the Geometry step; an "Angles" setting on roughing has no real picker yet.
+- `Operation.orientation` on every op: setup axis, rotary angles, or a tool axis picked from a face or edge that stays linked (`chipwise_ops_rotary::indexed::Orientation`, `chipwise_cam::tool_axis::relink`, endpoint `ops/{op}/axis-preview`, which reports travel limits and the A value without editing).
+- Stock is carried between toolpaths whatever their angle, so a later side cuts only what earlier ones left.
+- `ops/{op}/duplicate` copies a toolpath.
+- The workbench has a "Tool orientation" block in the Geometry step with From selection.
 
-### Design
+### The angle control
 
-- **One control, "Tool direction", on every toolpath**: Setup axis, From selection, or Angle. On roughing it takes an ordered list. The list order is the cutting order.
-- **Automatic choice is not offered.** `"auto"` stays as an engine value for tests only, out of the UI and out of every default plan. A later helper is a "Suggest angles" button whose result the user sees and accepts; it never runs unasked.
-- **Help the user choose.** Reuse the scorer in `visits/auto.rs` as a display, not a chooser: for the angle under the cursor, shade the stock it can reach; for the current list, shade the stock left. Show travel limits and the A value as today's axis preview does.
-- **The same list on other toolpaths** (finishing a face at several angles) is the generalisation of `visits.rs` from roughing to any kind. Do it after the single-angle control is solid on every kind.
-- **Sim and readiness** show each angle as its own step of the one op, as they do now.
+A dial in the 3D view, not a form field.
+
+- **A ring around the rotary axis**, drawn at the part, with a handle on it. The handle carries the tool: a silhouette of the cutter and holder coming in from that side. Dragging the handle around the ring sets the angle.
+- **Snapping.** The handle snaps to 0, 90, 180 and 270, and to any direction that squarely faces a flat on the part; the face lights up when it snaps. Holding a modifier turns snapping off.
+- **Click a face** to point the tool at it (today's From selection), and the handle jumps there.
+- **Typing.** The angle shows as a number beside the handle and in the panel. Any value can be typed. Arrow keys step 1°, with shift 15°.
+- **Live feedback while dragging**: the cutter and holder at the new side, a red ring segment where the machine cannot go (from the axis preview), and the A value. Planning waits until the handle is released.
+- **Two views of the same thing**: the tool moves around a still part (default, how people think about the part), or the part turns under a vertical tool (how the machine looks). One toggle.
+- **On the toolpath list** each row carries its angle as a chip ("A90"), so four sides read as four rows at a glance.
+- **"Duplicate at angle"** on any toolpath: copy it and open the dial on the copy. This is the whole workflow for doing another side.
+- Machines with two rotaries keep face and edge picks, and later get a second ring.
+
+### Remove
+
+Everything that picks or suggests angles, and the multi-angle toolpath. Saved jobs may break; the standing project rule is no migrations and no shims.
+
+- The `orientations` setting on roughing, list and `"auto"`: `chipwise-cam/src/visits.rs`, `visits/auto.rs`, the "Angles" setting, and the visit mapping in job_policy, the server's geometry, simulation, diagnostics and oracle code, and the `chipwise` crate's program, output and verify modules.
+- Suggested and split indexes: routes `setups/suggest-indexes` and `ops/{op}/split-indexes`, `chipwise-cam-server/src/auto_index.rs`, `chipwise-cam/src/auto_index.rs`, `chipwise-ops-rotary/src/auto_index.rs`, and the workbench's "index-setup" entry.
+- Angles in default plans: the automatic indexed flats and holes for rotary bars in `chipwise-cam/src/rotary_plan.rs`. After this a rotary bar opens with its A0 toolpaths only, and the user adds sides.
+
+Keep `index_move` and the heights between orientations: they are how any two toolpaths at different angles are joined.
 
 ### Pieces, in order
 
 | Piece | What | Done when |
 | --- | --- | --- |
 | B0 | Audit: which toolpath kinds plan at an arbitrary angle today, and which refuse or misbehave | A table of kinds by result on one indexed coupon each |
-| B1 | "Tool direction" control on every kind; fix the kinds B0 found broken | Every kind in the picker plans at A90 on a coupon, or refuses with a stated reason |
-| B2 | Angle list editor on roughing: add, remove, reorder, type a value, pick from a face | Four angles entered by hand on the bearing block plan as one op |
-| B3 | Reach and leftover shading while editing | Hovering an angle shades what it reaches in under 100 ms |
-| B4 | Remove `"auto"` from the UI and default plans | No default plan or suggestion sets angles |
-| B5 | Angle lists on other kinds | After B1 to B4, only if wanted |
+| B1 | Removal, as listed above | No code path sets or proposes an angle; the samples still open; goldens re-blessed by the lane |
+| B2 | The dial: ring, handle, snapping, typing, live preview, angle chip | A user sets A90 on a roughing toolpath by dragging, and A37.5 by typing, on the bearing block |
+| B3 | "Duplicate at angle" | Four sides of the bearing block made from one toolpath in three duplications |
+| B4 | Fix the kinds B0 found broken at an angle | Every kind in the picker plans at A90 on a coupon, or refuses with a stated reason |
+| last | Any helper that proposes angles | Only when Gardner asks |
 
-Owner: the "Indexed any toolpath" thread, which already holds the context and is on hold awaiting this direction.
+Owner: the "Indexed any toolpath" thread. The dial is workbench work and needs the workbench owner.
 
 ## C. An indexed Adaptive that is better than Fusion's
 
@@ -125,17 +174,26 @@ Fusion users rough a 4th-axis part with one 3D Adaptive per side and report the 
 | --- | --- | --- | --- |
 | C1 | **Links with a real margin.** The final stay-down link check keeps the link clearance, not one fine cell. | 3+2 from round bar is blocked on the lobe and shaft today. | Cause traced by the indexing thread to `chipwise-adaptive` `fn link`; draft issue in `chipwise-wt/rotaround/issue-3plus2-round-bar-links.md` |
 | C2 | **Deep cuts with thin steps.** Cut at 1 to 2 tool diameters deep with a small stepover, and add intermediate levels only where a floor or a slope needs them. | The lobe runs 7 shallow levels at 2.1 mm with half its length in light engagement. | Calculator and level scheduling; needs the feeds owner |
-| C3 | **Each angle stops where the next angle does better.** An angle roughs down to the surface where its neighbours meet it, not to the rotary axis. | A0 alone runs to the axis and the other angles then find little to cut, but pay for the links. | New: a depth limit per angle from the angle list (the bisector between neighbouring angles), user-overridable |
+| C3 | **A depth the user can see and set on each side.** A side roughs down to its own bottom height, shown as a plane in the view and draggable, defaulting to the rotary axis as today. | A0 alone runs 7 levels to the axis and the other sides then find little to cut, but pay for the links. With one angle per toolpath the user decides where each side stops. | The axis-level default exists (`rotary_plan::axis_level`); the visible, draggable bottom is new |
 | C4 | **Enter from outside the stock.** On bar stock every side is open, so no helix or plunge is needed. | Entries and their links are a large share of 24 m of links on the lobe. | Open-side entry exists for floors; extend to bar sides |
 | C5 | **Fine steps on slopes only** (step-ups between levels where the part is curved). | 3+2 leaves stairs up to 2.4 mm on the lobe and blade in the prototype. | Fusion's "fine stepdown"; new for Wavefront |
-| C6 | **Angle order that turns A the least**, as the user listed unless they ask for shortest. | Index moves are slow and each one retracts to the safe cylinder. | `index_move` exists; ordering is a small change |
+| C6 | **Cheap moves between sides.** The toolpaths run in the user's order; the move between two angles retracts only as far as the stock and machine need. | Index moves are slow and each one retracts to the safe cylinder. | `index_move` exists |
 | C7 | **No fins where two angles meet.** | Thin walls between two sides chatter and break off. | Seam handling exists (be38084e); add a coupon |
-| C8 | **Reuse an angle's plan when only another angle changed.** | Editing one angle should not replan all. | Incremental planning (#212) already reuses downstream ops; check it holds for visits |
-| C9 | **Report what is left per angle and overall**, from stock on faces. | The user picking angles needs to see the effect of each. | Readiness measure exists (#258); surface it per visit |
+| C8 | **Changing one side replans only what it must.** | Editing one angle should not replan the sides before it. | Incremental planning (#212) already reuses unaffected toolpaths; confirm it across angles |
+| C9 | **Show what is left after each toolpath**, from stock on faces. | The user picking angles needs to see the effect of each side. | Readiness measure exists (#258); show it per toolpath |
 
 ### Judging "better than Fusion"
 
-Run the same three samples in Fusion with 3D Adaptive at 0/90/180/270 (and 3+2 Roughing if the extension is available) with the same tool and material, and record machining time, air-cut share and the thickest stock left. Gardner has Fusion; this is a half-day measurement, and it sets the targets. Until it is done, the internal targets are: lobe and shaft unblocked (C1), then machining time on the lobe halved from 34 min (C2 to C4), with nothing left thicker than the stepdown.
+Compare against what Fusion users actually do: one 3D Adaptive per side at 0, 90, 180 and 270, each set to rest-machine from the previous one. Gardner's Fusion has no continuous 4th-axis finishing, which does not matter here: indexed Adaptive is in the base product.
+
+Recipe, for an agent that can drive Fusion on Gardner's Mac (the planning thread ran on the NixOS box, which has no Fusion):
+
+1. Import `cam/samples/lobe.step`, `shaft.step` and `bearing-block.step`. Stock: round bar Ø26, Ø28 and Ø46 along X, the same as the baselines above.
+2. Four 3D Adaptive operations per part with Tool Orientation at A0, A90, A180 and A270, the same tool (6 mm flat; 8 mm on the block), aluminium, Fusion's own feeds for that tool, 0.3 mm stock to leave, rest machining from the previous operation.
+3. Record per part: machining time from the simulation, cutting distance and rapid distance, the thickest stock left (Compare in simulation), and whether rest machining between sides worked or cut air.
+4. Put the numbers beside the baseline table in this note.
+
+Until that is done the internal targets stand: the lobe and shaft unblocked (C1), then roughing time on the lobe halved from 34 min (C2 to C4), with nothing left thicker than the stepdown.
 
 ### Pieces, in order
 
@@ -150,11 +208,11 @@ Owner: the adaptive thread (owns `chipwise-adaptive` and camcore `link/*`). The 
 - A toolpath that is broken or takes minutes to plan stays out of the picker.
 - Climb preferred, no thin fins, a little air rather than retract-and-reverse.
 - Do not edit camcore `link/*` or `chipwise-adaptive` unless you are their owner.
-- No setting or toolpath is chosen automatically in a default plan. New automation arrives as a suggestion the user accepts.
+- No angle, tool or toolpath is chosen or suggested automatically. Helpers of that kind come last, and only when Gardner asks.
 - Deferred items become GitHub issues. Filing needs Gardner's own go-ahead in the thread.
 
-## Open questions for Gardner
+## Still open
 
-1. Rotary finish layout default: rows around the axis, with lines along it as the other choice. Agreed?
-2. Should the existing automatic angles be removed outright, or kept behind the scenes for a later "Suggest angles" button?
-3. Can someone run the Fusion comparison for workstream C, or should the internal targets stand?
+- The Fusion comparison has no one to run it yet. It needs an agent with Fusion on Gardner's Mac.
+- The removal in B1 takes away the automatic indexed flats and holes that a rotary bar opens with today. That follows from "no suggested angles", but it changes what the bearing block sample shows on opening; confirm before it lands.
+- Filing an issue for C1 (links with a real margin) still needs Gardner's go-ahead. Draft: `chipwise-wt/rotaround/issue-3plus2-round-bar-links.md`.
