@@ -187,7 +187,9 @@ mod tests {
         let mut job = Planner::default()
             .outline(
                 &part,
-                Draft::new("cube.step", "").prepare(&part).unwrap(),
+                Draft::new("cube.step", "")
+                    .prepare_for_plan(&part)
+                    .unwrap(),
                 chipwise_cam::engine::NextRegistry::production(),
             )
             .unwrap()
@@ -281,7 +283,7 @@ mod tests {
         let part = analyse_step(cube).unwrap();
         let draft = Draft::new("cube.step", "");
         let mut planned = Planner::default()
-            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
         let program = &mut planned.programs[0];
         let setup = program.setup.clone();
@@ -358,7 +360,7 @@ mod tests {
         let part = analyse_step(cube).unwrap();
         let draft = Draft::new("cube.step", "");
         let mut planned = Planner::default()
-            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
         let (min, max) = (part.bbox.min, part.bbox.max);
         let station = |x: f64| Point3::new(x, 0.5 * (min[1] + max[1]), max[2] + 0.2);
@@ -477,7 +479,7 @@ mod tests {
         let part = analyse_step(cube).unwrap();
         let draft = Draft::new("cube.step", "");
         let mut planner = Planner::default();
-        let mut job = draft.prepare(&part).unwrap();
+        let mut job = draft.prepare_for_plan(&part).unwrap();
         job.finish_tolerance_mm = 0.05;
         let mut plan = || planner.plan_preview(&part, job.clone()).unwrap();
         let planned = plan();
@@ -552,7 +554,7 @@ mod tests {
         let mut job = Planner::default()
             .outline(
                 &part,
-                draft.prepare(&part).unwrap(),
+                draft.prepare_for_plan(&part).unwrap(),
                 chipwise_cam::engine::NextRegistry::production(),
             )
             .unwrap()
@@ -741,7 +743,7 @@ mod tests {
         let mut job = Planner::default()
             .outline(
                 &part,
-                draft.prepare(&part).unwrap(),
+                draft.prepare_for_plan(&part).unwrap(),
                 chipwise_cam::engine::NextRegistry::production(),
             )
             .unwrap()

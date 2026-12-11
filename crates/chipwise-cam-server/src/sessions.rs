@@ -977,7 +977,7 @@ impl App {
         };
         let started = Instant::now();
         // The plan reports any error here with its operation context.
-        let outline = draft.prepare(&analyzed.part).and_then(|input| {
+        let outline = draft.prepare_for_plan(&analyzed.part).and_then(|input| {
             let part = &analyzed.part;
             let registry = self.registry();
             match analyzed.engine.try_lock() {
@@ -1037,7 +1037,7 @@ impl App {
         let part = machined.as_ref().unwrap_or(&analyzed.part);
 
         let started = Instant::now();
-        let input = draft.prepare(part)?;
+        let input = draft.prepare_for_plan(part)?;
         let prepared = PreparedInput::new(&input, self.reuse_plans).map_err(|error| error.to_string())?;
         let ordered = prepared.ordered;
         log_timing(rev, "prepare", started);

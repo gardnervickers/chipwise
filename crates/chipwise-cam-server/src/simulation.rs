@@ -774,7 +774,7 @@ mod tests {
         let part = analyse_step(plate).unwrap();
         let draft = Draft::new("drilled-plate.step", "");
         let planned = Planner::default()
-            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
         let program = &planned.programs[0];
         let setup = program.setup.as_str();
@@ -876,7 +876,7 @@ mod tests {
         let part = analyse_step(plate).unwrap();
         let draft = Draft::new("drilled-plate.step", "");
         let planned = Planner::default()
-            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
         let program = &planned.programs[0];
         let setup = program.setup.as_str();
@@ -968,7 +968,7 @@ mod tests {
         let part = analyse_step(cube).unwrap();
         let draft = Draft::new("cube.step", "");
         let planned = Planner::default()
-            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
         let program = &planned.programs[0];
         let setup = program.setup.as_str();
@@ -1055,7 +1055,7 @@ mod tests {
         let part = analyse_step(plate).unwrap();
         let draft = Draft::new("holes.step", "");
         let planned = Planner::default()
-            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
         let mut replayed = 0;
         for program in planned.programs.iter().filter(|p| !p.toolpaths.is_empty()) {

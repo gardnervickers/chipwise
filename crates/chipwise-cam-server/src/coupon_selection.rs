@@ -35,7 +35,11 @@ impl Bench {
         let part = analyse_step(step).unwrap();
         let mut draft = Draft::new(name, &part.sha256);
         let outline = Planner::default()
-            .outline(&part, draft.prepare(&part).unwrap(), application_registry())
+            .outline(
+                &part,
+                draft.prepare_for_plan(&part).unwrap(),
+                application_registry(),
+            )
             .unwrap();
         draft.reconcile(&outline);
         Self {
