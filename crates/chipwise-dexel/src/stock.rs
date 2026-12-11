@@ -23,6 +23,8 @@ use std::{
 };
 
 const TILE: usize = 16;
+/// Rays per side of a replay tile.
+pub const REPLAY_TILE: usize = TILE;
 /// Sparse continuations with at least this many active tiles sweep them in parallel.
 const SPARSE_PARALLEL_TILES: usize = 4;
 /// A cancellation flag that is never set.
@@ -189,9 +191,10 @@ pub struct Collision {
 /// part. `chipwise-sim`'s `Simulation` judges one against a part; the planning stock holds
 /// one and nothing else of a replay.
 pub struct SweptStock {
-    // Identity of the complete ray-solver input, when a replay traced it.
-    // A remount reads only these final rays and the immutable grid.
-    replay_geometry: Option<[u8; 32]>,
+    // The names of the replay's tiles, when a replay named them. A remount
+    // reads only these final rays and the immutable grid, so the name of the
+    // whole replay also names the material it hands on.
+    replay_geometry: Option<Arc<ReplayNames>>,
     grid: Grid,
     rays: [ReplayVec<Ray>; 3],
     sweeps: ReplayVec<RecordedSweep>,
@@ -979,12 +982,44 @@ struct RecordedSweep {
     rotary: bool,
 }
 
-#[derive(Debug)]
 struct Tile {
     begin: [usize; 2],
     end: [usize; 2],
     rays: TileRays,
     sweeps: Vec<u32>,
+    /// A replay's name for the tile, when it has one.
+    name: Option<TileName>,
+    /// A replay's summary of the tile: kept by a store, or made by this sweep.
+    kept: Option<Arc<ReplayTile>>,
+}
+
+/// A replay tile read ray by ray in row order.
+struct TileReader {
+    columns: std::ops::Range<usize>,
+    rays: std::vec::IntoIter<Ray>,
+    kept: Arc<ReplayTile>,
+    sources: Vec<u32>,
+    /// The next ray, live run and contact.
+    ray: u32,
+    live: usize,
+    contact: usize,
+}
+
+impl TileReader {
+    fn new(tile: Tile) -> Self {
+        let TileRays::Dense(rays) = tile.rays else {
+            unreachable!("dense sweep")
+        };
+        Self {
+            columns: tile.begin[0]..tile.end[0],
+            rays: rays.into_iter(),
+            kept: tile.kept.expect("replay tile summary"),
+            sources: tile.sweeps,
+            ray: 0,
+            live: 0,
+            contact: 0,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1022,17 +1057,20 @@ pub fn sweep_input(
     sweep_input_remembering(input, stock, settings, canceled, None)
 }
 
-/// Sweep the program with optional operation checkpoints. Only the intermediate
-/// ray geometry is reused. Motion attribution, times and volume reductions come
-/// from this invocation in exactly the same traversal order as a fresh sweep.
+/// Sweep the program, reusing the tiles a store kept from earlier replays.
+/// A tile is reused when its blank and its ordered sweeps are the same, so
+/// only the tiles an edited toolpath reaches are swept again. Motion
+/// attribution, times, volume and contacts come from this invocation, summed
+/// in the same axis and ray order as a sweep without a store.
 pub fn sweep_input_remembering(
     input: ReplayInput<'_>,
     stock: StockSource<'_>,
     settings: Settings,
     canceled: &AtomicBool,
-    store: Option<&dyn ReplayCheckpointStore>,
+    store: Option<&dyn ReplayTileStore>,
 ) -> Result<(SweptStock, Vec<Collision>), String> {
     check_canceled(canceled)?;
+    let compile_started = std::time::Instant::now();
     let (min, max) = match &stock {
         StockSource::Shape(shape) => shape.bounds()?,
         StockSource::Mesh(mesh) => mesh.bounds(),
@@ -1101,8 +1139,10 @@ pub fn sweep_input_remembering(
             (sweeps, moves)
         }
     };
-    let checkpoints = store
-        .and_then(|store| checkpoint::Run::new(&stock, grid, &sweeps, &moves, canceled, store));
+    profile_phase("replay compile", compile_started);
+    let started = std::time::Instant::now();
+    let run = tiles::Run::new(&stock, grid, &sweeps, &moves, canceled, store)?;
+    profile_phase("replay toolpath digests", started);
     check_canceled(canceled)?;
     let initial = match &stock {
         StockSource::Transferred(transfer) => InitialStock::Transferred(transfer),
@@ -1117,11 +1157,12 @@ pub fn sweep_input_remembering(
     // The longest run of stock each contact removes along one ray.
     let mut reach = BTreeMap::new();
     let intervals = AtomicUsize::new(0);
+    let mut names = [Vec::new(), Vec::new(), Vec::new()];
     let sweep_started = std::time::Instant::now();
     for axis in 0..3 {
         let (u, v) = axes(axis);
         let limits = Range::new(min[axis], max[axis]);
-        let grid_rays = sweep_grid(
+        let tiles = sweep_tiles(
             grid,
             axis,
             limits,
@@ -1130,52 +1171,68 @@ pub fn sweep_input_remembering(
             0,
             Some(&intervals),
             canceled,
-            checkpoints.as_ref(),
+            false,
+            Some(&run),
         )?;
+        names[axis] = tiles.iter().map(|tile| tile.name).collect();
+        // Read each tile's sums in axis and ray order, the order of one pass
+        // over the whole grid, so the totals do not depend on what was kept.
         let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
-        for (index, ray) in grid_rays.iter().enumerate() {
-            if index % 1024 == 0 {
+        let ntu = grid.dims[u].div_ceil(TILE);
+        let mut tiles: Vec<_> = tiles.into_iter().map(TileReader::new).collect();
+        let mut grid_rays = Vec::with_capacity(grid.dims[u] * grid.dims[v]);
+        for (band, tile_row) in tiles.chunks_mut(ntu).enumerate() {
+            let first = band * TILE;
+            for row in first..(first + TILE).min(grid.dims[v]) {
                 check_canceled(canceled)?;
-            }
-            for interval in ray.intervals.iter() {
-                let length = interval.range.high - interval.range.low;
-                let volume = length * ray_area;
-                if interval.source == UNCUT {
-                    remaining_mm3 += volume;
-                    continue;
-                }
-                let record = &sweeps[interval.source as usize];
-                if !record.collision {
-                    continue;
-                }
-                let m = &moves[record.motion];
-                let mut origin = ray_point(grid, axis, index % grid.dims[u], index / grid.dims[u]);
-                origin[axis] = (interval.range.low + interval.range.high) * 0.5;
-                let time = contact_time(record, m, origin);
-                let key = (record.motion, record.component);
-                let longest: &mut f64 = reach.entry(key).or_default();
-                *longest = longest.max(length);
-                let collision = collisions.entry(key).or_insert(Collision {
-                    t: time,
-                    line: m.line,
-                    source: m.source,
-                    op: m.op,
-                    rotary: record.rotary,
-                    component: record.component,
-                    location: origin,
-                    volume_mm3: 0.0,
-                });
-                collision.volume_mm3 += volume;
-                if time < collision.t {
-                    collision.t = time;
-                    collision.location = origin;
+                for tile in tile_row.iter_mut() {
+                    for column in tile.columns.clone() {
+                        grid_rays.push(tile.rays.next().expect("tile ray"));
+                        while let Some(&(ray, volume)) = tile.kept.live().get(tile.live)
+                            && ray == tile.ray
+                        {
+                            remaining_mm3 += volume;
+                            tile.live += 1;
+                        }
+                        while let Some(found) = tile.kept.contacts().get(tile.contact)
+                            && found.ray == tile.ray
+                        {
+                            tile.contact += 1;
+                            let length = found.range.high - found.range.low;
+                            let volume = length * ray_area;
+                            let record = &sweeps[tile.sources[found.ordinal as usize] as usize];
+                            let m = &moves[record.motion];
+                            let mut origin = ray_point(grid, axis, column, row);
+                            origin[axis] = (found.range.low + found.range.high) * 0.5;
+                            let time = contact_time(record, m, origin);
+                            let key = (record.motion, record.component);
+                            let longest: &mut f64 = reach.entry(key).or_default();
+                            *longest = longest.max(length);
+                            let collision = collisions.entry(key).or_insert(Collision {
+                                t: time,
+                                line: m.line,
+                                source: m.source,
+                                op: m.op,
+                                rotary: record.rotary,
+                                component: record.component,
+                                location: origin,
+                                volume_mm3: 0.0,
+                            });
+                            collision.volume_mm3 += volume;
+                            if time < collision.t {
+                                collision.t = time;
+                                collision.location = origin;
+                            }
+                        }
+                        tile.ray += 1;
+                    }
                 }
             }
         }
         rays[axis] = grid_rays;
     }
     profile_phase("replay sweep grids", sweep_started);
-    let replay_geometry = checkpoints.map(checkpoint::Run::publish);
+    let replay_geometry = run.publish(names);
     collisions.retain(|key, _| reach[key] >= CONTACT_NOISE_MM);
     let collisions: Vec<_> = collisions.into_values().collect();
     Ok((
@@ -1260,7 +1317,7 @@ fn sweep_grid(
     source_offset: u32,
     interval_budget: Option<&AtomicUsize>,
     canceled: &AtomicBool,
-    checkpoints: Option<&checkpoint::Run<'_>>,
+    replay: Option<&tiles::Run<'_>>,
 ) -> Result<Vec<Ray>, String> {
     let tiles = sweep_tiles(
         grid,
@@ -1272,7 +1329,7 @@ fn sweep_grid(
         interval_budget,
         canceled,
         false,
-        checkpoints,
+        replay,
     )?;
     let (u, v) = axes(axis);
     let ntu = grid.dims[u].div_ceil(TILE);
@@ -1321,7 +1378,7 @@ fn sweep_tiles(
     interval_budget: Option<&AtomicUsize>,
     canceled: &AtomicBool,
     sparse_bins: bool,
-    checkpoints: Option<&checkpoint::Run<'_>>,
+    replay: Option<&tiles::Run<'_>>,
 ) -> Result<Vec<Tile>, String> {
     let sparse_predecessor = match initial {
         InitialStock::Continued(previous) if sparse_bins => Some(previous),
@@ -1345,6 +1402,8 @@ fn sweep_tiles(
                 TileRays::Dense(Vec::new())
             },
             sweeps: Vec::new(),
+            name: None,
+            kept: None,
         }
     };
     let mut tiles: Vec<_> = if sparse_bins {
@@ -1385,33 +1444,6 @@ fn sweep_tiles(
             });
         rows_to_prepare.push(rows);
     }
-    let transverse_rows: Vec<_> = sweeps
-        .par_iter()
-        .zip(rows_to_prepare)
-        .map(|(record, rows)| {
-            let Some((spindle, across, rows)) = rows else {
-                return Ok(None);
-            };
-            check_canceled(canceled)?;
-            let swept = record.sweep;
-            let middle = swept.min[spindle].midpoint(swept.max[spindle]);
-            let first = *rows.start();
-            let intersection = swept.along(axis);
-            let sections = rows
-                .map(|index| {
-                    let mut point = [0.0; 3];
-                    point[spindle] = middle;
-                    point[across] = grid.coordinate(across, index);
-                    intersection.at(point, limits)
-                })
-                .collect();
-            Ok::<_, String>(Some(TransverseRows {
-                across,
-                first,
-                sections,
-            }))
-        })
-        .collect::<Result<_, _>>()?;
     let coordinates = [u, v].map(|axis| {
         (0..grid.dims[axis])
             .map(|index| grid.coordinate(axis, index))
@@ -1463,6 +1495,58 @@ fn sweep_tiles(
         }
         ray_ranges.push([columns, rows]);
     }
+    if sparse_bins {
+        tiles.extend(active_tiles.into_values());
+    }
+    // A replay names each tile and takes the tiles a store kept before it
+    // prepares any sweep, so a sweep that reaches only kept tiles costs
+    // nothing more.
+    let mut needed = None;
+    if let Some(run) = replay {
+        let transverse: Vec<bool> = rows_to_prepare.iter().map(Option::is_some).collect();
+        tiles.par_iter_mut().for_each(|tile| {
+            tile.name = run.name(axis, tile.begin, tile.end, &tile.sweeps, &transverse);
+            tile.kept = tile.name.and_then(|name| run.find(&name.key));
+        });
+        let mut mask = vec![false; sweeps.len()];
+        for tile in tiles.iter().filter(|tile| tile.kept.is_none()) {
+            for &source in &tile.sweeps {
+                mask[source as usize] = true;
+            }
+        }
+        needed = Some(mask);
+    }
+    let transverse_rows: Vec<_> = sweeps
+        .par_iter()
+        .zip(rows_to_prepare)
+        .enumerate()
+        .map(|(index, (record, rows))| {
+            let Some((spindle, across, rows)) = rows else {
+                return Ok(None);
+            };
+            if needed.as_ref().is_some_and(|needed| !needed[index]) {
+                return Ok(None);
+            }
+            check_canceled(canceled)?;
+            let swept = record.sweep;
+            let middle = swept.min[spindle].midpoint(swept.max[spindle]);
+            let first = *rows.start();
+            let intersection = swept.along(axis);
+            let sections = rows
+                .map(|index| {
+                    let mut point = [0.0; 3];
+                    point[spindle] = middle;
+                    point[across] = grid.coordinate(across, index);
+                    intersection.at(point, limits)
+                })
+                .collect();
+            Ok::<_, String>(Some(TransverseRows {
+                across,
+                first,
+                sections,
+            }))
+        })
+        .collect::<Result<_, _>>()?;
     let empty = Ray::default();
     let track_intervals = interval_budget.is_some();
     // Planning retains many snapshots and their interval history. Use the
@@ -1512,7 +1596,7 @@ fn sweep_tiles(
         };
         if sources.is_empty() {
             charge_archive(interval_budget, seeded_bytes)?;
-            return Ok(Some(TileRays::Dense(rays)));
+            return Ok(Some((TileRays::Dense(rays), seeded_bytes)));
         }
         // Most sweeps only reach a subset of the binned rays. Keep the
         // original archived intervals until a ray actually loses material.
@@ -1535,17 +1619,7 @@ fn sweep_tiles(
         changed.resize_with(count, || None::<RaySweep>);
         let mut axial_rows = BTreeMap::<[u64; 2], [u32; TILE]>::new();
         let mut tile_intervals = 0;
-        let tile_key = [axis, a0, b0, a1, b1];
-        let start = checkpoints.map_or(0, |run| {
-            run.restore(
-                tile_key,
-                sources,
-                &mut changed,
-                &mut axial_rows,
-                &mut tile_intervals,
-            )
-        });
-        for (i, &source) in sources.iter().enumerate().skip(start) {
+        for (i, &source) in sources.iter().enumerate() {
             if i % 32 == 0 {
                 check_canceled(canceled)?;
             }
@@ -1664,9 +1738,6 @@ fn sweep_tiles(
                     rows[b - b0] = completed;
                 }
             }
-            if let Some(run) = checkpoints {
-                run.save_boundary(tile_key, sources, i, &changed, &axial_rows, tile_intervals);
-            }
         }
         check_canceled(canceled)?;
         let mut bytes = 0;
@@ -1685,15 +1756,34 @@ fn sweep_tiles(
             }
         }
         charge_archive(interval_budget, seeded_bytes + bytes)?;
-        Ok::<_, String>(Some(if sparse_predecessor.is_some() {
+        let rays = if sparse_predecessor.is_some() {
             TileRays::Changed(changed_rays)
         } else {
             TileRays::Dense(rays)
-        }))
+        };
+        Ok::<_, String>(Some((rays, seeded_bytes + bytes)))
     };
-    if sparse_bins {
-        tiles.extend(active_tiles.into_values());
-    }
+    let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
+    // A replay summarizes each tile it sweeps, and keeps the named ones.
+    let summarize = |tile: &mut Tile, charged: usize| {
+        let Some(run) = replay else { return };
+        let TileRays::Dense(rays) = &tile.rays else {
+            unreachable!("a replay sweeps dense tiles")
+        };
+        let keep = tile.name.is_some() && run.keeps();
+        let kept = Arc::new(ReplayTile::new(
+            &tile.sweeps,
+            rays,
+            charged,
+            sweeps,
+            ray_area,
+            keep,
+        ));
+        if let Some(name) = tile.name.filter(|_| keep) {
+            run.swept(name.key, Arc::clone(&kept));
+        }
+        tile.kept = Some(kept);
+    };
     let sweep_one_tile = |tile: &mut Tile| {
         if interval_budget.is_none()
             && matches!(initial, InitialStock::Continued(_))
@@ -1703,9 +1793,16 @@ fn sweep_tiles(
             // The caller retains untouched planning rays.
             return Ok(());
         }
+        if let Some(kept) = &tile.kept {
+            check_canceled(canceled)?;
+            charge_archive(interval_budget, kept.charged())?;
+            tile.rays = TileRays::Dense(kept.rays_for(&tile.sweeps));
+            return Ok(());
+        }
         let [[a0, b0], [a1, b1]] = [tile.begin, tile.end];
-        if let Some(rays) = sweep_tile(tile.begin, tile.end, &tile.sweeps)? {
+        if let Some((rays, charged)) = sweep_tile(tile.begin, tile.end, &tile.sweeps)? {
             tile.rays = rays;
+            summarize(tile, charged);
             return Ok(());
         }
         // A dense cut history can overflow the working tile even when its
@@ -1725,17 +1822,20 @@ fn sweep_tiles(
             Ok(())
         };
         split(b0, b1, &mut pending)?;
+        let mut charged = 0;
         while let Some((low, high)) = pending.pop() {
-            if let Some(rays) = sweep_tile([a0, low], [a1, high], &tile.sweeps)? {
+            if let Some((rays, bytes)) = sweep_tile([a0, low], [a1, high], &tile.sweeps)? {
                 let (TileRays::Dense(tile_rays), TileRays::Dense(rays)) = (&mut tile.rays, rays)
                 else {
                     unreachable!("a sparse tile has no archive budget")
                 };
                 tile_rays.extend(rays);
+                charged += bytes;
             } else {
                 split(low, high, &mut pending)?;
             }
         }
+        summarize(tile, charged);
         Ok::<(), String>(())
     };
     // A short continuation touches only a few tiles. Spawning costs more
@@ -1911,6 +2011,18 @@ impl SweptStock {
         self.grid
     }
 
+    /// A name for the content of tile `[a, b]` of the rays along `axis`, the
+    /// rays `a * REPLAY_TILE..` across the first of [axes] and
+    /// `b * REPLAY_TILE..` across the second, when a replay named it. Two
+    /// replays with the same name for a tile hold the same runs there, with
+    /// removals by sweeps of the same operations in the same order relative to
+    /// every other named tile's.
+    pub fn tile_order(&self, axis: usize, [a, b]: [usize; 2]) -> Option<[u8; 32]> {
+        let (u, _) = axes(axis);
+        let ntu = self.grid.dims[u].div_ceil(TILE);
+        self.replay_geometry.as_ref()?.order(axis, a + b * ntu)
+    }
+
     /// What removed the run whose source this is.
     #[inline]
     pub fn removal(&self, source: u32) -> Removal<'_> {
@@ -2014,8 +2126,9 @@ impl Removal<'_> {
 pub type StockMesh = (Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u8>);
 
 mod archive;
-mod checkpoint;
-pub use checkpoint::{ReplayCheckpoint, ReplayCheckpointStore};
+mod tiles;
+use tiles::TileName;
+pub use tiles::{ReplayNames, ReplayTile, ReplayTileStore};
 mod machine;
 pub mod mesh;
 pub mod planning;

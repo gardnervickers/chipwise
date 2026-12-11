@@ -115,6 +115,29 @@ impl Archive {
         Self::Plain(intervals)
     }
 
+    /// The same history with each removed run's source mapped. The form and
+    /// the retained capacity are kept.
+    pub(super) fn map_sources(&self, map: impl Fn(u32) -> u32) -> Self {
+        let mapped = |source| if source == UNCUT { source } else { map(source) };
+        match self {
+            Self::Plain(entries) => {
+                let mut copy = Vec::with_capacity(entries.capacity());
+                copy.extend(entries.iter().map(|interval| Interval {
+                    range: interval.range,
+                    source: mapped(interval.source),
+                }));
+                Self::Plain(copy)
+            }
+            Self::Contiguous { low, entries } => Self::Contiguous {
+                low: *low,
+                entries: entries
+                    .iter()
+                    .map(|&[a, b, source]| [a, b, mapped(source)])
+                    .collect(),
+            },
+        }
+    }
+
     pub(super) fn bytes(&self) -> usize {
         let storage = match self {
             Self::Plain(entries) => entries.capacity() * size_of::<Interval>(),

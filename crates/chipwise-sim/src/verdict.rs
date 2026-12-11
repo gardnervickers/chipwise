@@ -22,9 +22,9 @@ use chipwise_dexel::{
     part::{PartMesh, SurfaceHit},
     stock::{
         AIR, COLLISION, COLLISION_GOUGE, Collision, DENSE_CLASS_LIMIT, GOUGE, Grid, LEFTOVER,
-        MachineMoves, Material, MoveSource, NEVER_CANCELED, PoseMove, Removal, ReplayInput, STOCK,
-        Settings, StockMesh, StockShape, StockSource, StockTransfer, SweptStock, THIN, UNCUT, axes,
-        check_canceled, mesh, profile_phase, ray_point, sweep_input,
+        MachineMoves, Material, MoveSource, NEVER_CANCELED, PoseMove, REPLAY_TILE, Removal,
+        ReplayInput, STOCK, Settings, StockMesh, StockShape, StockSource, StockTransfer,
+        SweptStock, THIN, UNCUT, axes, check_canceled, mesh, profile_phase, ray_point, sweep_input,
     },
     sweep::Range,
     tool::Tool,
@@ -38,8 +38,8 @@ mod surface_gouge;
 
 pub use crate::joint::{
     simulate, simulate_from, simulate_from_until, simulate_from_with_removal_until,
-    simulate_with_checkpoints, simulate_with_transfer, simulate_with_transfer_and_removal_until,
-    simulate_with_transfer_until, sweep_with_checkpoints, sweep_with_transfer_and_removal_until,
+    simulate_with_tiles, simulate_with_transfer, simulate_with_transfer_and_removal_until,
+    simulate_with_transfer_until, sweep_with_tiles, sweep_with_transfer_and_removal_until,
 };
 pub use metrics::{DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope};
 
@@ -100,13 +100,23 @@ pub struct Volume {
 /// is a point in the replay's stock frame. This query affects gouge
 /// classification for cutting sweeps only and must be deterministic.
 #[derive(Clone)]
-pub struct RemovalAuthorization(Arc<dyn Fn(usize, Point) -> f64 + Send + Sync>);
+pub struct RemovalAuthorization(
+    Arc<dyn Fn(usize, Point) -> f64 + Send + Sync>,
+    Option<[u8; 32]>,
+);
 
 impl RemovalAuthorization {
     /// Supply zero for a permitted point, its distance to permitted removal
     /// if known, or positive infinity if there is no local permission.
     pub fn distance(query: impl Fn(usize, Point) -> f64 + Send + Sync + 'static) -> Self {
-        Self(Arc::new(query))
+        Self(Arc::new(query), None)
+    }
+
+    /// Name the query by its content: two queries with the same key give the
+    /// same answer for every operation index and point. A judge reuses the
+    /// verdicts kept for a named query only.
+    pub fn keyed(self, key: [u8; 32]) -> Self {
+        Self(self.0, Some(key))
     }
 
     /// Use an exact membership predicate when a distance query is unavailable.
@@ -357,10 +367,29 @@ impl Simulation {
         removal: Option<RemovalAuthorization>,
         canceled: &AtomicBool,
     ) -> Result<Self, String> {
+        Self::judge_keeping(swept, part, finish_tolerance, removal, canceled, None)
+    }
+
+    /// As [Self::judge], reusing the verdicts on blocks of cells a store kept
+    /// from earlier judgements of the same content.
+    pub(crate) fn judge_keeping(
+        swept: (SweptStock, Vec<Collision>),
+        part: Option<&PartMesh>,
+        finish_tolerance: f64,
+        removal: Option<RemovalAuthorization>,
+        canceled: &AtomicBool,
+        verdicts: Option<&dyn VerdictStore>,
+    ) -> Result<Self, String> {
         let mut result = Self::unjudged(swept, part, finish_tolerance, removal);
-        result.classify(part, finish_tolerance, canceled)?;
+        let judged = result.classify(part, finish_tolerance, canceled, verdicts)?;
         if let Some(part) = part {
             result.find_surface_gouges(part, finish_tolerance, canceled)?;
+        }
+        // A judgement that stops keeps nothing.
+        if let Some(store) = verdicts {
+            for (key, block) in judged {
+                store.insert(key, block);
+            }
         }
         Ok(result)
     }
@@ -389,6 +418,49 @@ impl Simulation {
             finish_tolerance,
             removal,
         }
+    }
+
+    /// What every block name of this judgement starts with: the part, the
+    /// tolerance and the removal authorization. `None` when the stock's
+    /// tiles are not named or the authorization has no key.
+    fn verdict_prefix(&self, part: Option<&PartMesh>, tolerance: f64) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        self.tile_order(0, [0, 0])?;
+        let mut hash = Sha256::new();
+        hash.update(b"chipwise verdict block 1");
+        match part {
+            Some(part) => {
+                hash.update([1]);
+                hash.update(part.surface_fingerprint());
+            }
+            None => hash.update([0]),
+        }
+        hash.update(tolerance.to_bits().to_le_bytes());
+        match &self.removal {
+            Some(removal) => {
+                hash.update([1]);
+                hash.update(removal.1?);
+            }
+            None => hash.update([0]),
+        }
+        Some(hash.finalize().into())
+    }
+
+    /// The name of the block of cells `REPLAY_TILE * at..`: what the
+    /// judgement's prefix, and the three tiles of rays through it, hold.
+    fn block_key(&self, prefix: [u8; 32], [x, y, z]: [usize; 3]) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(prefix);
+        for at in [x, y, z] {
+            hash.update((at as u64).to_le_bytes());
+        }
+        // The rays along X cross Y then Z, along Y cross Z then X, and along
+        // Z cross X then Y.
+        for (axis, tile) in [[y, z], [z, x], [x, y]].into_iter().enumerate() {
+            hash.update(self.tile_order(axis, tile)?);
+        }
+        Some(hash.finalize().into())
     }
 
     fn authorized_distance(&self, removal: Removal<'_>, point: Point) -> f64 {
@@ -869,9 +941,9 @@ impl Simulation {
         part: Option<&PartMesh>,
         tolerance: f64,
         canceled: &AtomicBool,
-    ) -> Result<(), String> {
+        verdicts: Option<&dyn VerdictStore>,
+    ) -> Result<Vec<Judged>, String> {
         let grid = self.grid();
-        let xy = grid.dims[0] * grid.dims[1];
         let started = std::time::Instant::now();
         let crossings = part
             .map(|part| part_crossings(grid, part, canceled))
@@ -883,35 +955,77 @@ impl Simulation {
                 self.classify_runs(part, &crossings, tolerance, canceled)?;
             }
             self.part_columns = crossings;
-            return Ok(());
+            return Ok(Vec::new());
         }
         let started = std::time::Instant::now();
-        let mut cells = vec![Cell::default(); grid.count()];
-        self.final_deviation = cells
-            .par_chunks_mut(xy)
-            .enumerate()
-            .map(|(z, layer)| {
-                let mut samples = Samples::default();
-                for (index, cell) in layer.iter_mut().enumerate() {
-                    if index % 1024 == 0 {
-                        check_canceled(canceled)?;
-                    }
-                    let indices = [index % grid.dims[0], index / grid.dims[0], z];
-                    let point = grid.point(indices);
-                    *cell = self.classify_cell(
-                        indices,
-                        point,
-                        part.map(|part| (part, crossings[index].as_slice())),
-                        tolerance,
-                        &mut samples,
-                    );
+        // Each block of cells is judged on its own: a cell's verdict reads
+        // only its three rays, its column of part crossings and the part.
+        let prefix = verdicts.and_then(|_| self.verdict_prefix(part, tolerance));
+        let counts = grid.dims.map(|n| n.div_ceil(REPLAY_TILE));
+        // A block's place, and its first and last cells plus one.
+        let place = |block: usize| {
+            let at = [
+                block % counts[0],
+                block / counts[0] % counts[1],
+                block / (counts[0] * counts[1]),
+            ];
+            let begin: [usize; 3] = std::array::from_fn(|i| at[i] * REPLAY_TILE);
+            let end: [usize; 3] =
+                std::array::from_fn(|i| (begin[i] + REPLAY_TILE).min(grid.dims[i]));
+            (at, begin, end)
+        };
+        let blocks = (0..counts.iter().product())
+            .into_par_iter()
+            .map(|block| {
+                let (at, begin, end) = place(block);
+                let key = prefix.and_then(|prefix| self.block_key(prefix, at));
+                if let Some(kept) = key
+                    .as_ref()
+                    .and_then(|key| verdicts.and_then(|store| store.lookup(key)))
+                {
+                    check_canceled(canceled)?;
+                    return Ok((kept, None));
                 }
-                Ok::<_, String>(samples)
+                let mut samples = Samples::default();
+                let mut cells = Vec::with_capacity((0..3).map(|i| end[i] - begin[i]).product());
+                for z in begin[2]..end[2] {
+                    check_canceled(canceled)?;
+                    for y in begin[1]..end[1] {
+                        for x in begin[0]..end[0] {
+                            let indices = [x, y, z];
+                            let column = x + grid.dims[0] * y;
+                            cells.push(self.classify_cell(
+                                indices,
+                                grid.point(indices),
+                                part.map(|part| (part, crossings[column].as_slice())),
+                                tolerance,
+                                &mut samples,
+                            ));
+                        }
+                    }
+                }
+                let judged = Arc::new(VerdictBlock {
+                    cells: cells.into(),
+                    samples,
+                });
+                Ok::<_, String>((judged, key))
             })
-            .try_reduce(Samples::default, |mut a, b| {
-                a.merge(b);
-                Ok(a)
-            })?;
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut cells = vec![Cell::default(); grid.count()];
+        let mut samples = Samples::default();
+        for (block, (judged, _)) in blocks.iter().enumerate() {
+            let (_, begin, end) = place(block);
+            let width = end[0] - begin[0];
+            let mut rows = judged.cells.chunks_exact(width);
+            for z in begin[2]..end[2] {
+                for y in begin[1]..end[1] {
+                    let start = grid.index([begin[0], y, z]);
+                    cells[start..start + width].copy_from_slice(rows.next().expect("a judged row"));
+                }
+            }
+            samples.merge(judged.samples);
+        }
+        self.final_deviation = samples;
         self.classes = Classes::Dense(cells.iter().map(|cell| cell.class).collect());
         profile_phase("part classification", started);
         let started = std::time::Instant::now();
@@ -919,7 +1033,10 @@ impl Simulation {
         profile_phase("region grouping", started);
         self.part_columns = crossings;
         self.summarize_regions();
-        Ok(())
+        Ok(blocks
+            .into_iter()
+            .filter_map(|(judged, key)| Some((key?, judged)))
+            .collect())
     }
 
     fn classify_cell(
@@ -1198,6 +1315,30 @@ fn part_crossings(
 struct Cell {
     class: u8,
     distance: f32,
+}
+
+/// The verdict on one block of cells, at most `REPLAY_TILE` a side: each
+/// cell's class and distance in X-fast order, and the deviation it samples.
+pub struct VerdictBlock {
+    cells: Box<[Cell]>,
+    samples: Samples,
+}
+
+impl VerdictBlock {
+    /// Conservative charge for a store's eviction policy.
+    pub fn estimated_bytes(&self) -> usize {
+        size_of::<Self>() + size_of_val(self.cells.as_ref())
+    }
+}
+
+/// A block judged by this judgement, under its name.
+type Judged = ([u8; 32], Arc<VerdictBlock>);
+
+/// A process-local, bounded store of judged blocks, keyed by their names.
+/// A lookup must return only a block previously inserted under that key.
+pub trait VerdictStore: Sync {
+    fn lookup(&self, key: &[u8; 32]) -> Option<Arc<VerdictBlock>>;
+    fn insert(&self, key: [u8; 32], block: Arc<VerdictBlock>);
 }
 
 struct RegionCells {

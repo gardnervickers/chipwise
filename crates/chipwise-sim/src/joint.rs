@@ -5,8 +5,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 use chipwise_dexel::{
     part::PartMesh,
     stock::{
-        Collision, MachineMoves, MoveClock, MoveRecord, ReplayCheckpointStore, ReplayInput,
-        Settings, StockShape, StockSource, StockTransfer, SweepCompiler, SweepSpan, SweptStock,
+        Collision, MachineMoves, MoveClock, MoveRecord, ReplayInput, ReplayTileStore, Settings,
+        StockShape, StockSource, StockTransfer, SweepCompiler, SweepSpan, SweptStock,
         sweep_input_remembering,
     },
     tool::Tool,
@@ -15,7 +15,7 @@ use chipwise_kinematics::Kinematics;
 
 use crate::{
     motion::JointMove,
-    verdict::{RemovalAuthorization, Simulation, Unjudged, simulate_machine},
+    verdict::{RemovalAuthorization, Simulation, Unjudged, VerdictStore, simulate_machine},
 };
 
 static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
@@ -162,15 +162,15 @@ pub fn simulate_with_transfer_and_removal_until(
     removal: Option<RemovalAuthorization>,
     canceled: &AtomicBool,
 ) -> Result<Simulation, String> {
-    simulate_with_checkpoints(
-        machine, moves, shape, tools, part, settings, transfer, removal, canceled, None,
+    simulate_with_tiles(
+        machine, moves, shape, tools, part, settings, transfer, removal, canceled, None, None,
     )
 }
 
-/// Verify the current motion while reusing ray-solver state at operation
-/// boundaries. The final stock is judged anew for this part and authorization.
+/// Verify the current motion, reusing the stock tiles and the verdicts on
+/// blocks of cells that stores kept from earlier replays of the same content.
 #[allow(clippy::too_many_arguments)]
-pub fn simulate_with_checkpoints(
+pub fn simulate_with_tiles(
     machine: &dyn Kinematics,
     moves: &[JointMove],
     shape: StockShape,
@@ -180,19 +180,20 @@ pub fn simulate_with_checkpoints(
     transfer: Option<StockTransfer<'_>>,
     removal: Option<RemovalAuthorization>,
     canceled: &AtomicBool,
-    checkpoints: Option<&dyn ReplayCheckpointStore>,
+    tiles: Option<&dyn ReplayTileStore>,
+    verdicts: Option<&dyn VerdictStore>,
 ) -> Result<Simulation, String> {
     let swept = sweep_joints(
-        machine,
-        moves,
-        shape,
-        tools,
-        settings,
-        transfer,
-        canceled,
-        checkpoints,
+        machine, moves, shape, tools, settings, transfer, canceled, tiles,
     )?;
-    Simulation::judge(swept, part, settings.finish_tolerance, removal, canceled)
+    Simulation::judge_keeping(
+        swept,
+        part,
+        settings.finish_tolerance,
+        removal,
+        canceled,
+        verdicts,
+    )
 }
 
 /// Sweep timed joints as [simulate_with_transfer_and_removal_until] does,
@@ -209,15 +210,15 @@ pub fn sweep_with_transfer_and_removal_until(
     removal: Option<RemovalAuthorization>,
     canceled: &AtomicBool,
 ) -> Result<Unjudged, String> {
-    sweep_with_checkpoints(
+    sweep_with_tiles(
         machine, moves, shape, tools, part, settings, transfer, removal, canceled, None,
     )
 }
 
-/// Build an unjudged playback volume from the current motion and reusable
-/// ray-solver prefixes. A prefix may originate from any matching compiled sweep.
+/// Build an unjudged playback volume from the current motion, reusing the
+/// stock tiles a store kept from earlier replays.
 #[allow(clippy::too_many_arguments)]
-pub fn sweep_with_checkpoints(
+pub fn sweep_with_tiles(
     machine: &dyn Kinematics,
     moves: &[JointMove],
     shape: StockShape,
@@ -227,17 +228,10 @@ pub fn sweep_with_checkpoints(
     transfer: Option<StockTransfer<'_>>,
     removal: Option<RemovalAuthorization>,
     canceled: &AtomicBool,
-    checkpoints: Option<&dyn ReplayCheckpointStore>,
+    tiles: Option<&dyn ReplayTileStore>,
 ) -> Result<Unjudged, String> {
     let swept = sweep_joints(
-        machine,
-        moves,
-        shape,
-        tools,
-        settings,
-        transfer,
-        canceled,
-        checkpoints,
+        machine, moves, shape, tools, settings, transfer, canceled, tiles,
     )?;
     Ok(Unjudged::new(
         swept,
@@ -256,7 +250,7 @@ fn sweep_joints(
     settings: Settings,
     transfer: Option<StockTransfer<'_>>,
     canceled: &AtomicBool,
-    checkpoints: Option<&dyn ReplayCheckpointStore>,
+    tiles: Option<&dyn ReplayTileStore>,
 ) -> Result<(SweptStock, Vec<Collision>), String> {
     let program = Joints { machine, moves };
     sweep_input_remembering(
@@ -264,7 +258,7 @@ fn sweep_joints(
         StockSource::from_shape_and_transfer(shape, transfer),
         settings,
         canceled,
-        checkpoints,
+        tiles,
     )
 }
 
