@@ -69,7 +69,8 @@ fn finish_lobe_runs(
         preparation: &[],
         case: &case,
         operation: &op,
-        machine: "xyza-table",
+        // The table with TCP, so TCP and pivot posts both run as chosen.
+        machine: "xyza-table-tcp",
         dialect: dialects[0],
         setup: Default::default(),
         assembly: None,

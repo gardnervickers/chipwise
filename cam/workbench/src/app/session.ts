@@ -141,6 +141,12 @@ export function apply(job: Job) {
   // plan itself: it would start the sim waiting for a plan that is done.
   if (S.job?.jobId === job.jobId && S.published! >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
   S.job = job;
+  // A STEP that could not be read leaves the job without a part for good:
+  // say why where the file was opened, once, instead of a read that never ends.
+  if (job.readError && S.readError !== job.jobId) {
+    S.readError = job.jobId;
+    showStart(job.readError);
+  }
   // Typed values show as the job has them once the server has answered and
   // a plan with them is in: snapshots taken while planning lag behind.
   if (!job.planning) {

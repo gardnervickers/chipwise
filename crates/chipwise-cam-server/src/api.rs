@@ -950,10 +950,7 @@ async fn mutate(
                     "Wait for the current plan before editing",
                 ));
             }
-            let part = state
-                .part
-                .clone()
-                .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+            let part = state.read_part()?;
             // A geometry pick is checked against the features of the last plan
             // with the same setups, so picking goes on while a plan is made.
             // Accepting a finding needs that finding's own plan. Any other edit
@@ -1288,10 +1285,7 @@ async fn bodies(
 ) -> Result<Json<Value>, ApiError> {
     let job = app.find_job(&id).await?;
     let state = job.lock()?;
-    let part = state
-        .part
-        .clone()
-        .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+    let part = state.read_part()?;
     Ok(Json(json!({
         "rev": state.rev,
         "bodies": chipwise_cam::bodies::summary(&part),
@@ -1322,10 +1316,7 @@ async fn setup_preview(
 ) -> Result<Json<Value>, ApiError> {
     let job = app.find_job(&id).await?;
     let state = job.lock()?;
-    let part = state
-        .part
-        .clone()
-        .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+    let part = state.read_part()?;
     let mut preview = state
         .draft
         .setup_preview(&setup, &body, &part)
@@ -1649,10 +1640,7 @@ async fn with_partial_simulation<T: Send + 'static>(
         let mut state = job.lock()?;
         check_rev(&state, query.rev)?;
         let rev = state.rev;
-        let part = state
-            .part
-            .clone()
-            .ok_or_else(|| ApiError::new(StatusCode::TOO_EARLY, "The part is still being read"))?;
+        let part = state.read_part()?;
         let run = state.verification_run();
         let partial = state.partial_simulation()?;
         if query

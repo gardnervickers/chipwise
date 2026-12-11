@@ -296,7 +296,9 @@ fn l4_coupons_pass_existing_gates_mutations_and_l5_on_each_machine_family() {
         (sphere, "xyz", None, "iso-tcp"),
         (pocket, "xyzac-table-table", Some("side-90-x"), "iso-tcp"),
         (sphere, "xyzac-table-table", Some("oblique-30"), "iso-tcp"),
-        (groove, "xyza-table", None, "iso-tcp"),
+        (groove, "xyza-table-tcp", None, "iso-tcp"),
+        // The generic fourth axis has no TCP: the same groove with pivot math.
+        (groove, "xyza-table", None, "linuxcnc-pivot"),
         (
             pocket,
             "xyzbc-head-table",
@@ -352,7 +354,7 @@ fn l4_coupons_pass_existing_gates_mutations_and_l5_on_each_machine_family() {
             metrics.cycle_time_s,
             &format!("{profile}/{}", case.id),
         );
-        if profile == "xyza-table" {
+        if profile.starts_with("xyza-table") {
             let extrema = posted
                 .lowered
                 .moves()
@@ -436,10 +438,13 @@ fn assert_timing_agrees(posted: &PostedCase, achievable: f64, label: &str) {
         .filter(|motion| post.rotary_position_lines.contains(&motion.line))
         .map(|motion| motion.t1 - motion.t0)
         .sum::<f64>();
-    let error = (achievable - lowered - positioning).abs() / achievable;
+    // A pivot post stops at each end of its turning blocks; the post says
+    // how much time that adds to the plan (#361).
+    let stops = post.checks.pivot_stop_s;
+    let error = (achievable - lowered - positioning - stops).abs() / achievable;
     assert!(
         error <= 0.01,
-        "{label}: lowered {lowered:.6} s + positioning {positioning:.6} s, decoded {achievable:.6} s ({:.3}% difference)",
+        "{label}: lowered {lowered:.6} s + positioning {positioning:.6} s + pivot stops {stops:.6} s, decoded {achievable:.6} s ({:.3}% difference)",
         100.0 * error
     );
 }
@@ -660,7 +665,7 @@ fn posted_program_bytes_are_repeatable_with_one_or_default_rayon_threads() {
         .into_iter()
         .find(|case| case.id.contains("groove"))
         .unwrap();
-    let options = selected_machine("xyza-table", None);
+    let options = selected_machine("xyza-table-tcp", None);
     let post = || post_case(&case, options).unwrap().program.text;
     let serial_pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
@@ -683,7 +688,7 @@ fn l4_collision_witness_maps_to_its_physical_nc_line_and_canonical_sample() {
         .find(|m| m.name == "reverse-radial-tool-axis")
         .unwrap();
     let edited = mutation.apply(&groove).unwrap();
-    let options = selected_machine("xyza-table", None);
+    let options = selected_machine("xyza-table-tcp", None);
     let report = run_case_with_l4(&edited, &RunOptions::default(), options).unwrap();
     assert!(!report.passed);
     let posted = post_case(&edited, options).unwrap();

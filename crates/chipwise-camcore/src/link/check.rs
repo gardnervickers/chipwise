@@ -28,12 +28,16 @@ use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
     ClearedPlane, LeadObstacle, LinkOptions,
+    clearance::Turn,
     live::LiveStock,
     stock::{LocalStock, corners, stock_height},
 };
 
 pub(super) const ANGULAR_EPS: f64 = 1.0e-12;
 pub(super) const CURVE_EPS: f64 = 1.0e-8;
+/// Largest angle between the poses a turn about the rotary is asked of the
+/// machine at, in radians (2.5 degrees, as lowering turns in steps).
+const TURN_STEP: f64 = 2.5 * std::f64::consts::PI / 180.0;
 /// Start of the clause an entry refusal gives the incoming stock height in.
 pub(super) const INCOMING_STOCK: &str = " Incoming stock stands ";
 const MAX_AXIAL_BAND_SPLITS: u8 = 4;
@@ -2867,6 +2871,34 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(true);
         }
         self.stock_sweep(path, false, self.options.stock_margin)
+    }
+
+    /// Certify a rigid turn about the rotary: against stock, the fixed scene
+    /// and the machine, along the turn itself rather than with the 2R ball
+    /// a reorientation at a station needs.
+    pub(super) fn turn(&self, turn: &Turn) -> Result<bool, PlanError> {
+        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        let poses = turn.poses(TURN_STEP);
+        if let Some(obstacles) = self.machine_provider() {
+            stats::record(|work| work.machine_chord_checks += 1);
+            let seed = self.machine.seed_or(poses[0]);
+            if self
+                .machine_found(obstacles.path_hit_from(seed, &poses))
+                .is_some()
+            {
+                return Ok(false);
+            }
+        }
+        let margin = self.travel_margin(self.options.stock_margin);
+        let swept = turn.bounds(TURN_STEP).expanded(margin);
+        if self
+            .stock_bounds
+            .is_some_and(|bounds| swept.intersects(&bounds))
+            && !self.stock_sweep(turn, false, margin)?
+        {
+            return Ok(false);
+        }
+        self.scene_clear(turn)
     }
 
     pub(super) fn park(&self, pose: ToolPose) -> Result<bool, PlanError> {

@@ -700,6 +700,23 @@ fn cylinder_clearance_transfers_around_actual_cylinder_stock() {
                 reason,
                 RepositionReason::OrientationChange | RepositionReason::BetweenPasses
             ));
+            // A change of angle turns the tool about the bar, tip and axis
+            // together, at one radius (#340): nothing on that arc is
+            // closer to the axis than its ends.
+            let offset = |tip: Point3| {
+                let delta = tip - *point;
+                delta - axis.get() * delta.dot(axis.get())
+            };
+            if *reason == RepositionReason::OrientationChange && from.tip != to.tip {
+                let (a, b) = (offset(from.tip), offset(to.tip));
+                assert!((a.length() - b.length()).abs() < 1e-9, "{span:?}");
+                assert!(
+                    a.length() + 1e-8 >= *radius,
+                    "turn inside clearance: {span:?}"
+                );
+                requests += 1;
+                continue;
+            }
             for i in 0..=32 {
                 let delta = from.tip.lerp(to.tip, f64::from(i) / 32.0) - *point;
                 let radial = delta - axis.get() * delta.dot(axis.get());
@@ -1201,3 +1218,78 @@ fn link_mold_window_timing() {
 
 #[path = "link/prepared.rs"]
 mod prepared;
+
+/// Rows at two angles around a bar, cut by a tool on a long shank: the
+/// change of angle turns the tool about the bar at the first clearance
+/// rung, pointing away from the axis all the way round, instead of
+/// climbing until a ball of twice the tool's reach clears the stock (#340).
+#[test]
+fn a_turn_about_the_bar_stays_at_the_first_clearance_rung() {
+    let stock = stock(StockBlank::Cylinder {
+        start: Point3::new(-1.5, 0.0, 0.0),
+        end: Point3::new(1.5, 0.0, 0.0),
+        radius: 2.0,
+    });
+    let part = box_mesh(Point3::splat(-0.85), Point3::splat(0.85));
+    let scene = part_scene(&part);
+    let bvh = Bvh::new(&part);
+    let long = Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 0.45 }, 3.0).unwrap(),
+        AssemblyGeometry {
+            stickout: 20.0,
+            shank_diameter: 0.45,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let env = env(&bvh, &scene, &long);
+    let radius = 1.82;
+    let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, radius, Unit3::Y).unwrap();
+    let passes = [-2.0, 2.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, angle)| {
+            Pass::chart_polyline(
+                PassInfo::cut(i as u32, 0.0),
+                Polyline2::new(vec![Point2::new(-1.0, angle), Point2::new(0.9, angle)]).unwrap(),
+            )
+        })
+        .collect();
+    let rows = Rows(passes);
+    let job = job("two rows round a bar", &chart, &rows);
+    let options = cutting_options();
+    let retract = options.retract_distance;
+    let (path, report, _) = make_path(&job, &env, &stock, options);
+    assert!(audit(&path, &scene, &long, &stock).unwrap() > 0.0);
+    let Clearance::Cylinder {
+        radius: surface, ..
+    } = report.clearance
+    else {
+        panic!("{:?}", report.clearance)
+    };
+    let radial = |pose: &chipwise_toolpath::Pose| {
+        let out = Vec3::new(0.0, pose.tip.y, pose.tip.z);
+        (out.length(), pose.axis.get().dot(out.normalize()))
+    };
+    let mut turns = 0;
+    for span in &path.spans {
+        if let Span::Reposition {
+            from,
+            to,
+            via: Clearance::Cylinder { radius: via, .. },
+            reason: RepositionReason::OrientationChange,
+        } = span
+        {
+            // The first rung of the ladder, not twice the tool's 20 mm reach.
+            assert!(*via <= surface + retract + 1e-6, "{via} {span:?}");
+            let ((r0, c0), (r1, c1)) = (radial(from), radial(to));
+            assert!(c0 > 1.0 - 1e-9 && c1 > 1.0 - 1e-9, "{span:?}");
+            assert!((r0 - r1).abs() < 1e-9 && r0 <= via + 1e-6, "{r0} {r1}");
+            turns += 1;
+        }
+    }
+    assert_eq!(turns, 1);
+}

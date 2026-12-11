@@ -72,7 +72,7 @@ fn compare(job: &Job, store: &Blocks) -> Posted {
 
 #[test]
 fn edited_blocks_preserve_text_modal_state_and_readback() {
-    for profile in ["xyz", "xyza-table"] {
+    for profile in ["xyz", "xyza-table-tcp"] {
         let blocks = Blocks::default();
         let job = raster(profile, 4, false);
         compare(&job, &blocks);

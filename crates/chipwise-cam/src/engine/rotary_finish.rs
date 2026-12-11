@@ -52,6 +52,23 @@ pub(super) struct PickedBand {
     /// The sector the faces span, as a start angle from the seam and a
     /// sweep in radians, or `None` when they go all the way around.
     pub sector: Option<[f64; 2]>,
+    /// How the band stops short of the chuck, when it does.
+    pub chuck_note: Option<String>,
+}
+
+/// Distance every part of the tool keeps from the chuck beyond the setup's
+/// own fixture clearance, in mm, as Adaptive keeps off it.
+const KEEP_OFF_MM: f64 = 1.0;
+
+/// The widest radius of the assembly within `reach` of its tip, in mm.
+fn holder_width(assembly: &chipwise_cutter::Assembly, reach: f64) -> f64 {
+    if !(reach > 0.0) {
+        return 0.0;
+    }
+    let steps = (reach / 0.25).ceil().min(4096.0) as usize;
+    (0..=steps)
+        .filter_map(|i| assembly.radius_at(reach * i as f64 / steps as f64))
+        .fold(0.0, f64::max)
 }
 
 impl PickedBand {
@@ -197,6 +214,7 @@ impl PickedBand {
             axial,
             radial,
             sector: finish::covered_sector(corners),
+            chuck_note: None,
         })
     }
 }
@@ -217,6 +235,7 @@ impl PickedBand {
                 face_list(&self.unreached)
             ));
         }
+        notes.extend(self.chuck_note.clone());
         notes
     }
 
@@ -252,6 +271,72 @@ impl PickedBand {
             unreached,
             ..Self::measure_faces(input, machine, mount, seam, verb, faces)?
         })
+    }
+
+    /// The band shortened so the tool, held radial to the axis, keeps off
+    /// the chuck and tailstock holding the bar: an end of the band near one
+    /// stops short of it by the widest part of the assembly that comes
+    /// within its reach of the axis, and the fixture clearance (#343).
+    /// Refuses when nothing of the band is left.
+    pub fn clear_of_chuck(
+        mut self,
+        input: &NextPlanInput<'_>,
+        machine: &chipwise_kinematics::MachineModel,
+        mount: &chipwise_kinematics::Setup,
+        seam: Unit3,
+        assembly: &chipwise_cutter::Assembly,
+        verb: &str,
+    ) -> Result<Self, NextPlanError> {
+        let invalid = |message: String| super::input_error(input.operation, message);
+        let holders = environment::collect_fixture_meshes(input.resolved_setup, |item| {
+            item["source"] == "chuck"
+        })
+        .map_err(invalid)?;
+        if holders.is_empty() {
+            return Ok(self);
+        }
+        let probe = WrapFrame::about_part_rotary(machine, mount, 1.0, seam)
+            .map_err(|error| invalid(error.to_string()))?;
+        let [low, high] = self.axial;
+        let mut axial = self.axial;
+        for holder in &holders {
+            let [start, end] = along_range(&probe, holder.mesh.vertices().iter().copied());
+            let reach = holder
+                .mesh
+                .vertices()
+                .iter()
+                .map(|&point| probe.cylindrical(point).1)
+                .fold(0.0, f64::max);
+            // The tool points away from the axis from the band's nearest
+            // radius, so only the part of it within the holder's reach of
+            // the axis can meet it.
+            let width = holder_width(assembly, reach - self.radial[0]);
+            if width <= 0.0 {
+                continue;
+            }
+            let keep_off = width + holder.clearance_mm.max(KEEP_OFF_MM);
+            // A chuck or tailstock holds one end of the bar.
+            if start + end < low + high {
+                axial[0] = axial[0].max(end + keep_off);
+            } else {
+                axial[1] = axial[1].min(start - keep_off);
+            }
+        }
+        if axial == self.axial {
+            return Ok(self);
+        }
+        if axial[0] >= axial[1] {
+            return Err(invalid(format!(
+                "The chuck leaves no room for {verb}: the tool would reach its jaws everywhere on the picked faces. Stick the bar out further or pick a shorter tool"
+            )));
+        }
+        let short = (axial[0] - self.axial[0]) + (self.axial[1] - axial[1]);
+        self.chuck_note = Some(format!(
+            "Stops {} mm short of the chuck: the tool would reach its jaws. Stick the bar out further to finish there",
+            crate::plan::r(short)
+        ));
+        self.axial = axial;
+        Ok(self)
     }
 
     /// The planned operation with the notes on faces left out, if any.
@@ -596,14 +681,23 @@ impl NextPlanner for Planner {
             )));
         }
         let map = reach_map(&input, tool, &machine, &mount, seam, picked.axial, offset)?;
-        let picked = picked.keep_reached(
-            &map.reached_faces(),
-            &input,
-            &machine,
-            &mount,
-            seam,
-            "the finish",
-        )?;
+        let picked = picked
+            .keep_reached(
+                &map.reached_faces(),
+                &input,
+                &machine,
+                &mount,
+                seam,
+                "the finish",
+            )?
+            .clear_of_chuck(
+                &input,
+                &machine,
+                &mount,
+                seam,
+                &input.assembly(tool).map_err(invalid)?,
+                "the finish",
+            )?;
         // A suggested finish around the whole bar is a full turn unless the
         // operation says otherwise.
         let suggested = ROTARY_EXTENT
@@ -1079,6 +1173,7 @@ mod tests {
             axial: [0.0, 1.0],
             radial: [0.0, 1.0],
             sector: None,
+            chuck_note: None,
         };
         assert_eq!(
             band.notes(),

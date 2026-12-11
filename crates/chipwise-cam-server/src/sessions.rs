@@ -363,10 +363,7 @@ impl App {
         let job = self.find(id)?;
         let (mut draft, part, rev) = {
             let state = job.lock()?;
-            let part = state
-                .part
-                .clone()
-                .ok_or_else(|| ApiError::invalid("The job's STEP is still being read"))?;
+            let part = state.read_part()?;
             (state.draft.clone(), part, state.rev)
         };
         let present: BTreeSet<String> = draft
@@ -415,6 +412,7 @@ impl App {
         let job = self.find(id)?;
         let (draft, old) = {
             let state = job.lock()?;
+            state.read_part()?;
             let analyzed = state
                 .analyzed
                 .as_ref()
@@ -952,7 +950,15 @@ impl App {
         job.phase(&mut state, "features", 0);
         drop(state);
 
-        let analyzed = self.part(rev, sha, draft.engine.step.product, bytes)?;
+        let analyzed = match self.part(rev, sha, draft.engine.step.product, bytes) {
+            Ok(analyzed) => analyzed,
+            Err(detail) => {
+                let message = unreadable_step(&detail);
+                let mut state = job.lock().map_err(|error| error.message)?;
+                state.read_error = Some(message.clone());
+                return Err(message);
+            }
+        };
         let started = Instant::now();
         // The plan reports any error here with its operation context.
         let outline = draft.prepare(&analyzed.part).and_then(|input| {
@@ -1414,6 +1420,19 @@ fn read_step(path: &Path) -> io::Result<Option<Vec<u8>>> {
     })
 }
 
+/// What the workbench says when a STEP file cannot be read: in plain words,
+/// what to do, and the reader's own reason.
+fn unreadable_step(detail: &str) -> String {
+    // The reader names the file "uploaded STEP", which says nothing here.
+    let detail = detail
+        .rsplit_once("uploaded STEP: ")
+        .map_or(detail, |(_, reason)| reason);
+    format!(
+        "This STEP file could not be read. Export the part again from your CAD program \
+        as STEP AP214 or AP242 and open that. ({detail})"
+    )
+}
+
 fn step_error(status: StatusCode, message: &str, name: &str, sha: &str) -> ApiError {
     let mut error = ApiError::new(status, message);
     error.details = Some(json!({"file": {"name":name, "sha256":sha}}));
@@ -1473,6 +1492,8 @@ pub(crate) struct JobState {
     pub rev: u64,
     pub draft: Draft,
     pub part: Option<Arc<Part>>,
+    /// Why the job's STEP could not be read: it has no part, and never will.
+    pub read_error: Option<String>,
     analyzed: Option<Analyzed>,
     pub plan: Option<Arc<Planned>>,
     outline: Option<Outline>,
@@ -1610,6 +1631,18 @@ impl JobState {
         Arc::clone(self.operation_previews.entry(operation.into()).or_default())
     }
 
+    /// The job's part, or why there is none: its STEP is still being read,
+    /// or could not be read.
+    pub(crate) fn read_part(&self) -> Result<Arc<Part>, ApiError> {
+        if let Some(part) = &self.part {
+            return Ok(part.clone());
+        }
+        Err(match &self.read_error {
+            Some(message) => ApiError::invalid(message.clone()),
+            None => ApiError::new(StatusCode::TOO_EARLY, "The job's STEP is still being read"),
+        })
+    }
+
     pub(crate) fn verification_run(&self) -> VerificationRun {
         self.verification_run.clone()
     }
@@ -1656,6 +1689,7 @@ impl JobState {
             });
             snapshot["planError"] = json!({"message":message, "op":operation, "setup":setup});
         }
+        snapshot["readError"] = json!(self.read_error);
         snapshot["outline"] = json!(outline.is_some());
         snapshot["history"] = json!({
             "undo":self.undo.back().map(|(label, _)| label),
@@ -1924,6 +1958,7 @@ impl Session {
                 input: None,
                 plan_cache_keys: None,
                 error: None,
+                read_error: None,
                 error_operation: None,
                 verification: None,
                 verification_error: None,
@@ -3112,6 +3147,22 @@ mod tests {
             ]
         );
         assert_eq!(events.last().unwrap()["by_revision"], 2);
+    }
+
+    #[test]
+    fn an_unreadable_step_says_why_instead_of_still_being_read() {
+        let app = App::open_with_registry(None, None).unwrap();
+        let job = Session::new("test".into(), 1, Draft::new("bad.step", ""), None);
+        let still_reading = job.lock().unwrap().read_part().err().unwrap();
+        assert_eq!(still_reading.status, StatusCode::TOO_EARLY);
+        let error = app.analyze(&job, 1, "bad", b"not a STEP file").unwrap_err();
+        assert!(
+            error.starts_with("This STEP file could not be read."),
+            "{error}"
+        );
+        let state = job.lock().unwrap();
+        assert_eq!(state.read_part().err().unwrap().message, error);
+        assert_eq!(state.snapshot(&job.id)["readError"], error.as_str());
     }
 
     #[tokio::test]

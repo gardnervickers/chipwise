@@ -283,7 +283,7 @@ fn xyz_uses_plain_length_and_preserves_xy_helix() {
 
 #[test]
 fn both_angle_dialects_and_iso_vector_use_configured_transitions() {
-    let job = Job::new("xyza-table", vec![line([0.; 6], [4., 3., 2., 20., 0., 0.])]);
+    let job = Job::new("xyza-table-tcp", vec![line([0.; 6], [4., 3., 2., 20., 0., 0.])]);
     let linux = Options {
         tcp_on_m: Some(151),
         tcp_off_m: Some(152),
@@ -334,7 +334,7 @@ fn tilted_arc(theta: f64) -> Job {
         [5., 0., 0., 90., 0., 0.],
         [0., 5., 3., 90., 0., 0.],
     ));
-    let mut job = Job::new("xyza-table", vec![item]);
+    let mut job = Job::new("xyza-table-tcp", vec![item]);
     job.setup.work_from_part = mount_rx(theta, [1.0, -2.0, 3.0]);
     job
 }
@@ -446,7 +446,7 @@ fn tilted_part_axis_cans_only_if_the_program_plane_and_stationary_rotaries_agree
 fn rotary_feed_time_and_unwrapped_word_mutations() {
     let options = Options::default();
     let job = Job::new(
-        "xyza-table",
+        "xyza-table-tcp",
         vec![
             LoweredItem::Move(TcpMove {
                 duration_s: 8.1,
@@ -470,7 +470,7 @@ fn rotary_feed_time_and_unwrapped_word_mutations() {
 #[test]
 fn tcp_length_and_work_frame_mutations_report_physical_lines() {
     let options = Options::default();
-    let mut job = Job::new("xyza-table", vec![line([0.; 6], [5., 6., 7., 20., 0., 0.])]);
+    let mut job = Job::new("xyza-table-tcp", vec![line([0.; 6], [5., 6., 7., 20., 0., 0.])]);
     job.setup.work_from_part = mount_rx(0.2, [10., 2., 4.]);
     let post = job.post("linuxcnc-tcp", &options);
     let h = post.tool_changes[0].length_line;
@@ -560,7 +560,7 @@ fn vector_winding_and_solution_flip_are_rejected() {
         ..Options::default()
     };
     for (profile, target) in [
-        ("xyza-table", [5., 0., 0., 380., 0., 0.]),
+        ("xyza-table-tcp", [5., 0., 0., 380., 0., 0.]),
         ("xyzac-table-table", [5., 0., 0., -20., 0., 180.]),
     ] {
         let job = Job::new(profile, vec![line([0.; 6], target)]);
@@ -666,7 +666,7 @@ fn g95_and_converted_revolution_feed_decode_to_the_same_tip_speed() {
         ..motion.clone()
     };
     let mut job = Job::new(
-        "xyza-table",
+        "xyza-table-tcp",
         vec![
             LoweredItem::Event(chipwise_toolpath::MachineEvent::Spindle {
                 rpm: 1920.,

@@ -477,9 +477,12 @@ pub struct PostOutput {
     pub arcs: ArcCounts,
 }
 
-/// Emit and independently read back TCP G-code with the lowering configuration.
+/// Emit and independently read back TCP G-code with the lowering
+/// configuration. A machine with one rotary and no TCP posts with the
+/// chosen controller's pivot post instead (`tcp::pivot_for`).
 pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<PostOutput, Failure> {
-    let dialect = lookup_dialect(input.dialect)?;
+    let chosen = lookup_dialect(input.dialect)?;
+    let dialect = tcp::pivot_for(chosen.as_ref(), &lowering.machine).unwrap_or(chosen);
     let request = tcp::Request {
         lowered: &lowering.lowered,
         machine: &lowering.machine,

@@ -429,3 +429,89 @@ fn stale_joint_replay_observes_cancellation() {
 }
 
 mod tiles;
+
+/// A table turn of a short cutter on a long holder: each layer is cut into
+/// as many pieces as its own reach needs, so the replay holds far fewer
+/// sweeps than one piece count for every layer, and cuts the same stock as
+/// the turn programmed one degree at a time (#362).
+#[test]
+fn a_turn_sweeps_each_layer_only_as_finely_as_its_reach() {
+    let model = chipwise_kinematics::profiles::named("xyza-table").unwrap();
+    let machine = model.kinematics(&Default::default()).unwrap();
+    let config = MachineConfig {
+        // The tip 4 mm above the A axis, which is 20 mm above the origin.
+        initial_machine_xyz: [3.0, 0.0, 24.0],
+        initial_tool: Some(1),
+        rotary_a: Some(chipwise_gcode::contract::RotaryAxis::default()),
+        ..MachineConfig::default()
+    };
+    let tools = [Tool {
+        id: "T1".to_owned(),
+        number: 1,
+        kind: ToolKind::Flat,
+        diameter: 2.0,
+        corner_radius: 0.0,
+        flute_length: 2.0,
+        stickout: 6.0,
+        gauge_length: None,
+        shank_diameter: 2.0,
+        holder: vec![HolderSegment {
+            diameter: 10.0,
+            length: 30.0,
+        }],
+        tip_angle: 118.0,
+        tip_diameter: 0.0,
+        neck_diameter: None,
+        neck_length: None,
+        revolved: None,
+    }];
+    // Stock within 5.7 mm of the axis: the shank, 6 mm out, never meets it.
+    let shape = StockShape::Box {
+        min: [0.0, -4.0, 16.0],
+        max: [6.0, 4.0, 24.0],
+    };
+    let sweep = |program: &str| {
+        let motion = decode(program, &config, machine.as_ref(), &[], None);
+        assert!(motion.findings.is_empty(), "{:?}", motion.findings);
+        let (swept, collisions) = sweep_joints(
+            machine.as_ref(),
+            &motion.moves,
+            shape,
+            &tools,
+            Settings::default(),
+            None,
+            &NEVER_CANCELED,
+            None,
+        )
+        .unwrap();
+        assert!(collisions.is_empty(), "{collisions:?}");
+        (swept, motion.moves)
+    };
+    let (turn, moves) = sweep("G90 G93\nG1 A90 F6\nM2\n");
+    let steps: String = (1..=90).map(|a| format!("G1 A{a} F600\n")).collect();
+    let (dense, _) = sweep(&format!("G90 G93\n{steps}M2\n"));
+    let blank = 6.0 * 8.0 * 8.0;
+    assert!(turn.remaining_mm3() < blank - 1.0);
+    let error = (turn.remaining_mm3() - dense.remaining_mm3()).abs();
+    assert!(
+        error < 0.01 * blank,
+        "{} vs {}",
+        turn.remaining_mm3(),
+        dense.remaining_mm3()
+    );
+    // One piece count from the holder's reach for every layer.
+    let spacing = turn.grid().pitch.into_iter().reduce(f64::min).unwrap();
+    let layers = tools[0].layer_reaches().unwrap();
+    let reach = layers.iter().copied().reduce(f64::max).unwrap();
+    let pieces = moves[0]
+        .samples_with_extent_until(machine.as_ref(), spacing, reach, &NEVER_CANCELED)
+        .unwrap()
+        .len()
+        - 1;
+    assert!(
+        3 * turn.sweep_count() < pieces * layers.len(),
+        "{} sweeps, {pieces} pieces of {} layers",
+        turn.sweep_count(),
+        layers.len()
+    );
+}

@@ -43,6 +43,10 @@ The gate runs the same plan, link, lower and post chain as the app, from
 [`chipwise-chain`](../chipwise-chain/README.md). `decode_posted` stays here
 because it uses camcheck's independent decoder.
 
+`xyza-table` declares no TCP, like a LinuxCNC trivkins fourth axis, so a
+TCP post named for it posts with that controller's pivot post instead
+(`tcp::pivot_for`). `xyza-table-tcp` is the same table with TCP.
+
 ## Status
 
 | Slice | Machine and post | Evidence |

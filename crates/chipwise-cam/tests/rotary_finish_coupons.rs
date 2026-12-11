@@ -486,3 +486,55 @@ fn coupon_rotary_finish_sector_rows_turn_back_just_clear_of_the_bar() {
         "{down} {around}"
     );
 }
+
+/// The finish keeps the tool off the chuck holding the bar: with the bar
+/// stuck out only 1 mm, the band stops short of the jaws by the width of
+/// the tool that comes within their reach, and says so (#343).
+#[test]
+fn coupon_rotary_finish_stops_short_of_the_chuck() {
+    use chipwise_toolpath::{MoveKind, Span};
+    let part = coupon(JOURNAL_STEP);
+    let nearest_cut = |chuck: Option<f64>| {
+        let (mut job, id) = finish_job(&part, "em6", Some(2.0));
+        if let Some(stick_out) = chuck {
+            job.setups[0].chuck =
+                Some(serde_json::from_value(json!({"stickOut": stick_out})).unwrap());
+        }
+        let planned = Planner::default()
+            .plan_preview_with_registry(&part, job, &NextRegistry::with_builtin_strategies())
+            .unwrap();
+        let outcome = outcome(&planned, &id, Duration::ZERO);
+        assert_eq!(outcome.status, "planned", "{}", outcome.reason);
+        let path = planned.programs[0]
+            .toolpaths
+            .iter()
+            .find(|path| path.op.0 == id)
+            .unwrap();
+        let nearest = path
+            .spans
+            .iter()
+            .flat_map(|span| match span {
+                Span::Simultaneous { samples, .. } => samples
+                    .iter()
+                    .filter(|sample| sample.kind == MoveKind::Cut)
+                    .map(|sample| sample.tip.x)
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .fold(f64::INFINITY, f64::min);
+        (nearest, outcome.notes)
+    };
+    let (free, notes) = nearest_cut(None);
+    assert!(
+        notes.iter().all(|note| !note.contains("chuck")),
+        "{notes:?}"
+    );
+    let (held, notes) = nearest_cut(Some(1.0));
+    let note = notes
+        .iter()
+        .find(|note| note.contains("short of the chuck"))
+        .unwrap_or_else(|| panic!("{notes:?}"));
+    // The holder is far wider than the 1 mm of bar between the
+    // jaws and the part.
+    assert!(held > free + 1.0, "{free} {held} {note}");
+}
