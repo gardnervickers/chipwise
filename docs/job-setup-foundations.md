@@ -265,12 +265,11 @@ Resolved setup (what the viewport draws):
 
 - Bodies (#191): `GET /api/jobs/{id}/bodies` lists the part's solids
   (`id`, `faces`, `bounds`) and the job's `selection`; `PUT .../bodies`
-  `{"part":i,"stock":j,"fixture":k}` picks them (null = generated). A stock
-  body becomes the job's stock (its bounds, `Stock::Bounds`); a fixture body
-  becomes a model-frame fixture box, which replaces the automatic vise; the
-  part is the picked body, or every body not picked as stock or fixture.
-  Faces keep their numbers, so picks stay valid. Solids of one STEP product
-  only: a STEP assembly (one product per body) is still refused on upload.
+  assigns the string body IDs to the part, stock, and fixture roles for the
+  job. Before the first setup, the workbench asks for a part if multiple
+  solids in the same product remain unassigned. Faces keep their numbers
+  when a solid is picked within a product. Selecting another product of a
+  STEP assembly as the part uses the model comparison and re-import flow.
 
 - Re-import (#192): `POST /api/jobs/{id}/model`, multipart `file` and
   optional `apply=true`. Faces are matched by kind, area, radius and
