@@ -55,7 +55,7 @@ fn check_facing() {
             part,
             planned,
             operation_names: names,
-            transfer: None,
+            previous: None,
             memo,
             canceled: &canceled,
             timing: &|stage, start| {
@@ -251,7 +251,7 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
             part: document.part().inner(),
             planned: plan.planned(),
             operation_names: &names,
-            transfer: None,
+            previous: None,
             memo: cache,
             canceled: &AtomicBool::new(false),
             timing: &|stage, start| {
@@ -332,7 +332,7 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
             setup: &setup,
             part: document.part().inner(),
             planned: plan.planned(),
-            transfer: None,
+            previous: None,
             memo: cache,
             canceled: &canceled,
             timing: &|_, _| {},

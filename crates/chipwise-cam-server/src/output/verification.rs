@@ -59,6 +59,12 @@ pub(crate) fn simulation_evidence(
     // Each setup's key covers what its findings consumed, including the
     // stock it received from the setup before.
     let mut incoming: Option<String> = None;
+    // A setup asks for the replay of the setup before it beside its own
+    // posting, so asking for the last one first runs the setups' posting
+    // and replays side by side. Their rows are read in machining order.
+    if let Some(last) = programs.last() {
+        let _ = simulations.get(rev, &last.setup, part, planned);
+    }
     for (index, setup) in programs.iter().enumerate() {
         if !simulations.is_current() {
             return None;

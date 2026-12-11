@@ -1018,6 +1018,7 @@ async fn mutate(
                 }
             }
             job.begin_revision(&mut state, draft, rev);
+            state.focus = edit.target.clone();
             let replanning = respond_async.then(|| job.client_snapshot(&mut state, "edit"));
             Ok((rev, before, extra, replanning))
         })
@@ -1509,9 +1510,6 @@ async fn with_playback<T: Send + 'static>(
             cache,
         )
     };
-    if with_checks {
-        app.start_verification(&job, rev);
-    }
     let still_current = || check_rev(&*job.lock()?, Some(rev));
     let work_job = job.clone();
     let result = app
@@ -1558,6 +1556,11 @@ async fn with_playback<T: Send + 'static>(
                 .map_err(ApiError::invalid)
         })
         .await;
+    // The playback on screen comes first; verification shares the
+    // workers, so it starts once the playback is made.
+    if with_checks {
+        app.start_verification(&job, rev);
+    }
     still_current()?;
     result
         .map_err(ApiError::internal)?

@@ -22,9 +22,11 @@ use std::{
 
 use axum::body::Bytes;
 pub(crate) use chipwise::replay::simulation_tools;
-use chipwise::replay::{Playback, PlaybackInput, Replay, ReplayError, ReplayInput, ReplayMemo};
+use chipwise::replay::{
+    Handover, Playback, PlaybackInput, Previous, Replay, ReplayError, ReplayInput, ReplayMemo,
+};
 use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
-use chipwise_dexel::{stock::StockTransfer, tool::Tool};
+use chipwise_dexel::{stock::SweptStock, tool::Tool};
 use chipwise_finding::{Body, Class, Finding, Frame, code};
 use chipwise_kinematics::Kinematics;
 use chipwise_sim::{
@@ -183,7 +185,9 @@ impl Simulations {
                     .take_while(|setup| setup["id"] != setup_id)
                     .last()
                     .and_then(|setup| setup["id"].as_str());
-                let previous = previous_id.and_then(|id| {
+                // Played beside this setup's own lowering.
+                let previous = || -> Option<Handover> {
+                    let id = previous_id?;
                     // Stock removed during a collision preview cannot establish
                     // the incoming material for a subsequent setup.
                     if crate::program::has_collision(planned, id) {
@@ -192,21 +196,13 @@ impl Simulations {
                     let result = self.playback(rev, id, part, planned).ok()?;
                     let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
                     let other = geometry::display_frame(planned, Some(id)).ok()?;
-                    Some((result, this.transform_into(other)))
-                });
-                let transfer = previous
-                    .as_ref()
-                    .and_then(|(result, transform)| StockTransfer::new(&result.stock, *transform));
-                if !self.is_current() {
-                    return Err(SimulationError::Unavailable(
-                        "Simulation revision was superseded".into(),
-                    ));
-                }
+                    Some((result as _, this.transform_into(other)))
+                };
                 let result = SetupPlayback::build(
                     setup_id,
                     part,
                     planned,
-                    transfer,
+                    Some(&previous),
                     rev,
                     self.canceled(),
                     &self.memo,
@@ -255,7 +251,9 @@ impl Simulations {
                     .take_while(|setup| setup["id"] != setup_id)
                     .last()
                     .and_then(|setup| setup["id"].as_str());
-                let previous = previous_id.and_then(|id| {
+                // Replayed beside this setup's own posting and decoding.
+                let previous = || -> Option<Handover> {
+                    let id = previous_id?;
                     // Stock removed during a collision preview cannot establish
                     // the incoming material for a subsequent setup.
                     if crate::program::has_collision(planned, id) {
@@ -272,22 +270,14 @@ impl Simulations {
                                 .as_str()
                                 .is_some_and(|code| chipwise_verify::STOPS_DECODING.contains(&code))
                     }))
-                    .then(|| (result, this.transform_into(other)))
-                });
-                let transfer = previous
-                    .as_ref()
-                    .and_then(|(result, transform)| StockTransfer::new(&result.stock, *transform));
-                if !self.is_current() {
-                    return Err(SimulationError::Unavailable(
-                        "Simulation revision was superseded".into(),
-                    ));
-                }
+                    .then(|| (result as _, this.transform_into(other)))
+                };
                 let before = (self.memo.blends.counts(), self.memo.gouges.counts());
                 let result = SetupSimulation::build(
                     setup_id,
                     part,
                     planned,
-                    transfer,
+                    Some(&previous),
                     rev,
                     &self.memo,
                     self.canceled(),
@@ -361,12 +351,24 @@ pub(crate) struct SetupPlayback {
     volume: Mutex<VecDeque<(usize, Bytes)>>,
 }
 
+impl AsRef<SweptStock> for SetupSimulation {
+    fn as_ref(&self) -> &SweptStock {
+        self.stock.as_ref()
+    }
+}
+
+impl AsRef<SweptStock> for SetupPlayback {
+    fn as_ref(&self) -> &SweptStock {
+        self.stock.as_ref()
+    }
+}
+
 impl SetupSimulation {
     fn build(
         setup_id: &str,
         part: &Part,
         planned: &Planned,
-        transfer: Option<StockTransfer<'_>>,
+        previous: Previous<'_>,
         rev: u64,
         memo: &ReplayMemo,
         canceled: &AtomicBool,
@@ -398,7 +400,7 @@ impl SetupSimulation {
             part,
             planned,
             operation_names: &output::operation_names(&labels, program),
-            transfer,
+            previous,
             memo: Some(memo),
             canceled,
             timing: &|stage, started| log_timing(rev, stage, started),
@@ -472,7 +474,7 @@ impl SetupPlayback {
         setup_id: &str,
         part: &Part,
         planned: &Planned,
-        transfer: Option<StockTransfer<'_>>,
+        previous: Previous<'_>,
         rev: u64,
         canceled: &AtomicBool,
         memo: &ReplayMemo,
@@ -493,7 +495,7 @@ impl SetupPlayback {
             setup: setup_id,
             part,
             planned,
-            transfer,
+            previous,
             memo: Some(memo),
             canceled,
             timing: &|stage, started| log_timing(rev, stage, started),
@@ -1146,5 +1148,70 @@ mod tests {
         assert_eq!(row["message"], "Holder contacts remaining stock");
         assert_eq!(row["contact_body"], "stock");
         assert!(row.get("bounds").is_none());
+    }
+
+    /// A setup is posted beside the replay of the setup before it, and a
+    /// program's stretches are checked, and its stock swept, at once. What
+    /// comes out is the same at one thread and at four, with and without
+    /// what earlier replays kept.
+    #[test]
+    fn two_setups_replay_and_play_the_same_at_one_and_four_threads() {
+        use crate::{draft::Draft, release};
+        let flip = include_bytes!("../../../cam/fixtures/coupons/flip.step");
+        let part = chipwise_cam::analyse_step(flip).unwrap();
+        let mut draft = Draft::new("flip.step", "");
+        draft.add_setup("top", None).unwrap();
+        draft.add_setup("bottom", None).unwrap();
+        let planned = chipwise_cam::Planner::default()
+            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .unwrap();
+        let setups: Vec<_> = planned
+            .programs
+            .iter()
+            .filter(|program| !program.toolpaths.is_empty())
+            .map(|program| program.setup.clone())
+            .collect();
+        assert_eq!(
+            setups.len(),
+            2,
+            "the flip coupon is machined from both sides"
+        );
+        let labels = DiagnosticLabels::new(Some(&draft), Some(&planned));
+        let memo = Arc::new(ReplayMemo::default());
+        let run = |threads: usize, memo: Arc<ReplayMemo>| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let simulations = Simulations::new(Arc::default(), memo);
+                let rev = release::ONE_SHOT_REV;
+                let report =
+                    release::verify(&part, &planned, &draft, &simulations, rev, "", |_| {})
+                        .unwrap();
+                let mut evidence = vec![report];
+                let mut volumes = Vec::new();
+                // The last setup first, as the view of an edit to it asks.
+                for setup in setups.iter().rev() {
+                    let playback = simulations.playback(rev, setup, &part, &planned).unwrap();
+                    evidence.push(playback.manifest(rev, setup, String::new(), 64, None, &labels));
+                    volumes.push(playback.volume(rev, 64, &AtomicBool::new(false)).unwrap());
+                    let replay = simulations.completed(setup).expect("replayed");
+                    evidence.push(json!([replay.issues, replay.program, replay.stock.summary]));
+                }
+                (evidence, volumes)
+            })
+        };
+        let one = run(1, Arc::default());
+        assert!(
+            one == run(4, Arc::default()),
+            "four threads differ from one"
+        );
+        // Fill what is kept on four threads, then take from it on one.
+        assert!(one == run(4, memo.clone()), "a run that keeps differs");
+        assert!(
+            one == run(1, memo),
+            "a run that takes what was kept differs"
+        );
     }
 }

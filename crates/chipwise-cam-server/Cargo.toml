@@ -42,6 +42,7 @@ uuid = { version = "1", features = ["v4"] }
 sha2.workspace = true
 
 [dev-dependencies]
+rayon.workspace = true
 chipwise-camcore = { path = "../chipwise-camcore" }
 chipwise-gcode-cli = { path = "../chipwise-gcode-cli" }
 chipwise-trig = { path = "../chipwise-trig" }

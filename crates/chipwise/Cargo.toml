@@ -23,12 +23,10 @@ chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
 chipwise-tools = { path = "../chipwise-tools" }
 chipwise-verify = { path = "../chipwise-verify" }
+rayon.workspace = true
 serde.workspace = true
 sha2.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-rayon.workspace = true
 
 [[example]]
 name = "coupon"

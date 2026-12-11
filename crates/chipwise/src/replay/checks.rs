@@ -6,11 +6,11 @@
 
 use chipwise_cam::traces::{TraceStore, input_key};
 use chipwise_geom::removal::RemovalVolumes;
-use chipwise_stockview::StockSnapshot;
 use chipwise_sim::motion::MotionStretch;
+use chipwise_stockview::StockSnapshot;
+use rayon::prelude::*;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
-
 
 use super::*;
 
@@ -149,7 +149,8 @@ impl Query<'_> {
     /// The findings of each stretch on its own clock and lines, kept under
     /// the stretch's decoding, the lowering's setup-wide inputs and the
     /// checks, then put on the program's clock and lines and merged in time
-    /// order, operation by operation.
+    /// order, operation by operation. The stretches are checked at once;
+    /// they are merged in program order whatever order they finish in.
     fn by_stretch(
         &self,
         evidence: &crate::program::LoweringEvidence,
@@ -161,52 +162,14 @@ impl Query<'_> {
             .as_ref()
             .map(|(scope, _)| *scope)
             .zip(self.checks());
+        let found: Vec<_> = self
+            .stretches
+            .par_iter()
+            .map(|stretch| self.stretch(stretch, scope, evidence, memo, canceled))
+            .collect();
         let mut all = Vec::new();
-        for stretch in self.stretches {
-            let local = stretch.local(self.motion);
-            let ops: BTreeSet<&String> = local
-                .moves
-                .iter()
-                .filter_map(|motion| self.context.ops.get(motion.op?))
-                .collect();
-            let cache = memo
-                .zip(scope.zip(stretch.key))
-                .and_then(|(memo, ((scope, checks), key))| {
-                    Some((memo, input_key(&(key, scope, checks, &ops))?))
-                });
-            let known = cache.and_then(|(memo, key)| {
-                memo.findings
-                    .0
-                    .lock()
-                    .expect("clearance findings")
-                    .get(&key, |_, _| true)
-                    .cloned()
-            });
-            let found = match known {
-                Some(known) => known,
-                None => {
-                    let query = Query {
-                        motion: &local,
-                        stretches: &[],
-                        ..*self
-                    };
-                    let found: Arc<[Finding]> =
-                        query.of_motion(evidence, memo, canceled)?.into();
-                    if let Some((memo, key)) = cache {
-                        let bytes = serde_json::to_vec(&*found).map_or(usize::MAX, |v| {
-                            v.len().saturating_add(std::mem::size_of_val(&*found))
-                        });
-                        memo.findings.0.lock().expect("clearance findings").insert(
-                            key,
-                            (),
-                            Arc::clone(&found),
-                            bytes,
-                        );
-                    }
-                    found
-                }
-            };
-            all.extend(found.iter().map(|finding| {
+        for (stretch, found) in self.stretches.iter().zip(found) {
+            all.extend(found?.iter().map(|finding| {
                 let mut finding = finding.clone();
                 finding.t = finding.t.map(|t| t + stretch.offset);
                 finding.line = finding.line.map(|line| line + stretch.line_offset);
@@ -215,6 +178,57 @@ impl Query<'_> {
         }
         all.sort_by(|a, b| a.t.unwrap_or(0.).total_cmp(&b.t.unwrap_or(0.)));
         Ok(all)
+    }
+
+    /// The findings of one stretch on its own clock and lines.
+    fn stretch(
+        &self,
+        stretch: &MotionStretch,
+        scope: Option<([u8; 32], [u8; 32])>,
+        evidence: &crate::program::LoweringEvidence,
+        memo: Option<&ReplayMemo>,
+        canceled: &AtomicBool,
+    ) -> Result<Arc<[Finding]>, String> {
+        let local = stretch.local(self.motion);
+        let ops: BTreeSet<&String> = local
+            .moves
+            .iter()
+            .filter_map(|motion| self.context.ops.get(motion.op?))
+            .collect();
+        let cache = memo
+            .zip(scope.zip(stretch.key))
+            .and_then(|(memo, ((scope, checks), key))| {
+                Some((memo, input_key(&(key, scope, checks, &ops))?))
+            });
+        let known = cache.and_then(|(memo, key)| {
+            memo.findings
+                .0
+                .lock()
+                .expect("clearance findings")
+                .get(&key, |_, _| true)
+                .cloned()
+        });
+        if let Some(known) = known {
+            return Ok(known);
+        }
+        let query = Query {
+            motion: &local,
+            stretches: &[],
+            ..*self
+        };
+        let found: Arc<[Finding]> = query.of_motion(evidence, memo, canceled)?.into();
+        if let Some((memo, key)) = cache {
+            let bytes = serde_json::to_vec(&*found).map_or(usize::MAX, |v| {
+                v.len().saturating_add(std::mem::size_of_val(&*found))
+            });
+            memo.findings.0.lock().expect("clearance findings").insert(
+                key,
+                (),
+                Arc::clone(&found),
+                bytes,
+            );
+        }
+        Ok(found)
     }
 }
 

@@ -100,7 +100,7 @@ fn replay(
         part,
         planned,
         operation_names: &names,
-        transfer: None,
+        previous: None,
         memo,
         canceled: &canceled,
         timing: &|_, _| {},
