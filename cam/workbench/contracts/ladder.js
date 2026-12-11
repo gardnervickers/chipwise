@@ -33,6 +33,23 @@ export class Ladder {
         this.owners.get(face).push(f);
       }
     }
+    // A counterbore's floor is in no recognized feature: it is the ring
+    // between two walls of one hole. A face of nothing that meets two faces
+    // of the same hole stands for that hole, so a click on the floor picks
+    // the counterbored hole (#346). A top face meets only the hole's mouth.
+    for (const [face, single] of this.faceOf) {
+      if (this.owners.has(face)) continue;
+      const met = new Map();
+      for (const n of single.adjacent ?? []) {
+        for (const owner of this.owners.get(n.face) ?? []) {
+          if (owner.dia == null) continue;
+          if (!met.has(owner)) met.set(owner, new Set());
+          met.get(owner).add(n.face);
+        }
+      }
+      const holes = [...met].filter(([, faces]) => faces.size >= 2).map(([hole]) => hole);
+      if (holes.length) this.owners.set(face, holes);
+    }
     this.groups = new Map();
     this.chains = new Map();
   }

@@ -194,3 +194,20 @@ test('a 45° chamfer 0.5 mm wide reads 0.5 across its edge; level and upright fa
   assert.equal(chamferWidth([0, 0, 1], face), null);
   assert.equal(chamferWidth([1, 0, 0], face), null);
 });
+
+test('a counterbore floor picks the hole it steps (#346)', () => {
+  // Hole 9 is a pilot wall (face 9) under a counterbore wall (face 10); face
+  // 11 is the counterbore floor between them, face 12 the top it opens in.
+  const cbore = [
+    face(9, [crease(11)]), face(10, [crease(11), crease(12)]),
+    face(11, [crease(9), crease(10)]), face(12, [crease(10)]),
+    {id:'bore:9', kind:'f1', faces:['face-9', 'face-10'], dia:3.4, depth:6.7},
+  ];
+  const ladder = new Ladder(manifest, cbore);
+  assert.deepEqual(ladder.rungs('face-11').map((r) => [r.rung, r.feature.id]), [
+    ['feature', 'bore:9'], ['oneFace', 'face-11'],
+  ]);
+  assert.equal(ladder.options(ladder.rungs('face-11'), 'clear', {}).rungs[0].feature.id, 'bore:9');
+  // The top face only meets the hole's mouth, so it stays a face.
+  assert.deepEqual(ladder.rungs('face-12').map((r) => r.rung), ['oneFace']);
+});
