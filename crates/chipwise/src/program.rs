@@ -15,7 +15,7 @@ use chipwise_cam::{
     },
 };
 use chipwise_cutter::Assembly;
-use chipwise_kinematics::lower::LowerControl;
+use chipwise_kinematics::{Lowered, TcpMove, jerk_time::MoveTimes, lower::LowerControl};
 use chipwise_post::{
     PathMode,
     tcp::{self, ToolAssignment},
@@ -41,6 +41,138 @@ pub struct LoweredSetup {
     pub fixtures: Vec<ResolvedFixture>,
     /// How far every tool must stay from those fixtures, in mm.
     pub fixture_clearance_mm: f64,
+}
+
+/// The clock for a setup's planned motion. Timing remains separate from the
+/// exact-stop lowering, which is also used to audit and post the program.
+pub struct PlaybackProgram {
+    pub(crate) setup: LoweredSetup,
+    pub(crate) controller: Option<MoveTimes>,
+}
+
+impl PlaybackProgram {
+    /// Match the post's path mode without emitting or decoding a program.
+    /// Only an explicit blend needs to sweep for per-operation caps. A
+    /// preview that cannot be posted still has the lowering's own clock.
+    pub fn build(
+        part: &Part,
+        planned: &Planned,
+        program: &SetupProgram,
+        canceled: Option<&AtomicBool>,
+        memo: Option<&ReplayMemo>,
+        preview: bool,
+    ) -> Result<Self, ChainError> {
+        let preview = preview || has_collision(planned, &program.setup);
+        let mut model = (!preview)
+            .then(|| {
+                let dialect = crate::post::lookup(&planned.job.postprocessor).ok()?;
+                let options = crate::post::tcp_options(planned, None).ok()?;
+                let options = crate::post::for_dialect(dialect.as_ref(), &options);
+                Some((dialect, options))
+            })
+            .flatten();
+        let certify = model
+            .as_mut()
+            .map(|(_, options)| options)
+            .filter(|options| options.path_mode == Some(PathMode::Blend));
+        let (setup, _) = LoweredSetup::build_inner(
+            part, planned, program, canceled, certify, memo, preview, None,
+        )?;
+        let controller = model.and_then(|(dialect, options)| {
+            chain::controller_times(&setup.lowering, dialect.as_ref(), &options)
+                .ok()
+                .flatten()
+        });
+        Ok(Self { setup, controller })
+    }
+
+    pub fn lowered(&self) -> &Lowered {
+        &self.setup.lowering.lowered
+    }
+
+    /// Setup seconds, including dwell before, between and after moves.
+    pub fn total_s(&self) -> f64 {
+        self.controller
+            .as_ref()
+            .map_or(self.lowered().total_time_s, |times| times.total_s)
+    }
+
+    /// Each move's start and duration on the playback clock. Preserve
+    /// pauses at their original boundaries, including inside canned cycles.
+    pub fn moves(&self) -> impl Iterator<Item = (&TcpMove, f64, f64)> {
+        scheduled_moves(self.lowered(), self.controller.as_ref())
+    }
+}
+
+fn scheduled_moves<'a>(
+    lowered: &'a Lowered,
+    controller: Option<&'a MoveTimes>,
+) -> impl Iterator<Item = (&'a TcpMove, f64, f64)> {
+    let mut nominal_end = 0.;
+    let mut played_end = 0.;
+    lowered.moves().enumerate().map(move |(index, motion)| {
+        let exact = motion.achievable_duration_s();
+        let Some(times) = controller else {
+            return (motion, motion.start_s, exact);
+        };
+        let start = played_end + (motion.start_s - nominal_end).max(0.);
+        nominal_end = motion.start_s + exact;
+        let duration = times.moves[index];
+        played_end = start + duration;
+        (motion, start, duration)
+    })
+}
+
+#[test]
+fn playback_preserves_dwell_gaps_and_times_achieved_feed_per_move() {
+    use chipwise_kinematics::{LoweredItem, TcpMotion, lower::Source};
+    use chipwise_toolpath::{Feed, MoveKind};
+    let line = |start_s| {
+        LoweredItem::Move(TcpMove {
+            motion: TcpMotion::Linear,
+            semantic: MoveKind::Cut,
+            from: [0.; 6],
+            to: [10., 0., 0., 0., 0., 0.],
+            feed: Feed::PerMinute(600.),
+            spindle_rpm: None,
+            duration_s: 1.,
+            achievable_duration_s: Some(2.),
+            start_s,
+            op: 0,
+            tool: 0,
+            source: Source { span: 0, index: 0 },
+            tag: None,
+            flags: Default::default(),
+        })
+    };
+    let program = Lowered {
+        items: vec![line(1.), line(6.)],
+        total_time_s: 8.,
+        ..Default::default()
+    };
+    let controller = MoveTimes {
+        moves: vec![1.5, 4.],
+        total_s: 9.5,
+    };
+    let moves = |times| {
+        scheduled_moves(&program, times)
+            .map(|(motion, start, duration)| {
+                let movement =
+                    chipwise_sim::lowered::timed_joint_move(&program, motion, start, duration);
+                (
+                    movement.t0,
+                    movement.time_at(0.5),
+                    movement.t1,
+                    movement.mean_feed(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        moves(Some(&controller)),
+        [(1., 1.75, 2.5, 400.), (5.5, 7.5, 9.5, 150.)]
+    );
+    assert_eq!(moves(None), [(1., 2., 3., 300.), (6., 7., 8., 300.)]);
 }
 
 pub(crate) struct LoweringEvidence {

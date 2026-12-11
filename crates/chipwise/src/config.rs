@@ -1657,6 +1657,9 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
         ("simulation", &["tolerance"][..]),
     ] {
         for field in fields {
+            if *field == "cornerBlendMm" && settings[group][field] == "unbounded" {
+                continue;
+            }
             let Some(value) = optional_number(&settings[group], field)? else {
                 continue;
             };

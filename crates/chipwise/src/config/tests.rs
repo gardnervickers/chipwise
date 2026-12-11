@@ -341,6 +341,44 @@ fn fixture_edits_preserve_scope_labels_and_corner_geometry() {
 }
 
 #[test]
+fn corner_blend_override_survives_projection_and_clears_to_profile() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
+    for value in [json!(0.05), json!("unbounded"), Value::Null] {
+        draft
+            .edit(
+                "settings",
+                None,
+                &json!({"machine":{"cornerBlendMm":value}}),
+                None,
+                &part,
+            )
+            .unwrap();
+        draft.engine = draft.prepare(&part).unwrap();
+        assert_eq!(
+            serde_json::to_value(draft.engine.machine_overrides.corner_blend_mm).unwrap(),
+            value
+        );
+    }
+    for value in [json!(0), json!(-1), json!("unlimited")] {
+        assert!(
+            draft
+                .edit(
+                    "settings",
+                    None,
+                    &json!({"machine":{"cornerBlendMm":value}}),
+                    None,
+                    &part
+                )
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn settings_patch_projects_e3_job_fields() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);

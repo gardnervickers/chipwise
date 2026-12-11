@@ -237,6 +237,10 @@ export function panelAction(act: string, v?: any) {
   const panel = S.panel;
   if (!panel) return;
   if (act === 'machine-no') { S.panel = {...panel, asking:null}; redraw(); return; }
+  if (act === 'corner-blend') {
+    void enqueue('Corner blending', (id) => api.settings(id, {machine:{...S.job!.settings.machine, cornerBlendMm:v}}));
+    return;
+  }
   if (act === 'machine' || act === 'machine-yes') {
     const was = S.job!.settings?.machine?.profileId;
     const first = !was;

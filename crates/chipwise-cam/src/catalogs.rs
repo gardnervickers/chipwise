@@ -63,37 +63,29 @@ pub(crate) fn machine_model(id: &str) -> Result<MachineModel, String> {
     crate::engine::environment::machine_model(definition)
 }
 
-/// The machine a job plans, lowers and posts on.
-///
-/// A rotary profile whose controller has no TCP stays the plain XYZ model
-/// for a job that never turns the rotary, so three-axis jobs on such a
-/// machine plan and post exactly as before. Once an operation asks for an
-/// orientation the job uses the full kinematic model, and the post does the
-/// pivot arithmetic the controller does not.
-/// The job's machine profile with its overrides of the profile's
-/// kinematics: the rotary's sign of rotation and the controller's corner
-/// blending.
+/// Only the rotary sign changes the machine's kinematics.
 fn job_profile(job: &crate::Job) -> Result<Option<Machine>, String> {
-    let overrides = &job.machine_overrides;
-    if overrides.rotary_sign.is_none() && overrides.corner_blend_mm.is_none() {
+    let Some(sign) = job.machine_overrides.rotary_sign else {
         return Ok(None);
+    };
+    if sign != 1. && sign != -1. {
+        return Err("The rotary's sign must be 1 or -1".into());
     }
     let mut record = machine_profile(&job.machine)?.clone();
-    if let Some(sign) = overrides.rotary_sign {
-        if sign != 1. && sign != -1. {
-            return Err("The rotary's sign must be 1 or -1".into());
-        }
-        for rotary in record.rotary.iter_mut().chain(record.rotaries.iter_mut()) {
-            rotary.sign = sign;
-        }
-    }
-    if let Some(mm) = overrides.corner_blend_mm {
-        if !mm.is_finite() || mm <= 0. {
-            return Err("Corner blending must be a positive tolerance in mm".into());
-        }
-        record.controller_blend = Some(chipwise_tools::ControllerBlend::Tolerance(mm));
+    for rotary in record.rotary.iter_mut().chain(record.rotaries.iter_mut()) {
+        rotary.sign = sign;
     }
     Ok(Some(record))
+}
+
+/// Apply the override to the model with its loaded collision meshes. An
+/// external profile's relative mesh paths need its original directory.
+fn job_controller(job: &crate::Job, mut model: MachineModel) -> Result<MachineModel, String> {
+    job.machine_overrides.validate_corner_blend()?;
+    if let Some(blend) = job.machine_overrides.corner_blend_mm {
+        model.set_controller_blend(blend);
+    }
+    Ok(model)
 }
 
 /// The job's machine with the rotary's full kinematics, as
@@ -106,7 +98,7 @@ pub(crate) fn job_rotary_model(job: &crate::Job) -> Result<MachineModel, String>
     if turns_on_axis(job) {
         model.zero_on_a_axis();
     }
-    Ok(model)
+    job_controller(job, model)
 }
 
 fn turns_on_axis(job: &crate::Job) -> bool {
@@ -116,6 +108,9 @@ fn turns_on_axis(job: &crate::Job) -> bool {
     })
 }
 
+/// The machine a job plans, lowers and posts on. A rotary profile whose
+/// controller has no TCP stays the plain XYZ model for a job that never
+/// turns the rotary. Otherwise the post performs the pivot arithmetic.
 pub(crate) fn job_machine_model(job: &crate::Job) -> Result<MachineModel, String> {
     if turns_on_axis(job) {
         return job_rotary_model(job);
@@ -130,7 +125,7 @@ pub(crate) fn job_machine_model(job: &crate::Job) -> Result<MachineModel, String
         || job.operations.iter().any(|operation| {
             operation.orientation.is_some() || crate::engine::spec::turns_during_cut(operation.kind)
         });
-    match (
+    let model = match (
         &overridden,
         definition.tcp.is_none() && !definition.rotary_axes().is_empty() && turns,
     ) {
@@ -138,7 +133,8 @@ pub(crate) fn job_machine_model(job: &crate::Job) -> Result<MachineModel, String
         (None, false) => machine_model(&job.machine),
         (Some(record), true) => rotary_model_of(record),
         (Some(record), false) => crate::engine::environment::machine_model(record),
-    }
+    }?;
+    job_controller(job, model)
 }
 
 /// The full kinematic model of a profile, including a rotary that its
@@ -300,11 +296,35 @@ mod tests {
         // Built-in profiles leave the controller's G64 without a limit.
         let model = job_machine_model(&job).unwrap();
         assert_eq!(model.machine().controller_blend_mm(), None);
-        job.machine_overrides.corner_blend_mm = Some(0.05);
+        job.machine_overrides.corner_blend_mm =
+            Some(chipwise_tools::ControllerBlend::Tolerance(0.05));
         let model = job_machine_model(&job).unwrap();
         assert_eq!(model.machine().controller_blend_mm(), Some(0.05));
-        job.machine_overrides.corner_blend_mm = Some(0.);
+        job.machine_overrides = serde_json::from_str(r#"{"cornerBlendMm":"unbounded"}"#).unwrap();
+        let model = job_machine_model(&job).unwrap();
+        assert_eq!(model.machine().controller_blend_mm(), None);
+        assert!(matches!(
+            model.machine().controller_blend,
+            Some(chipwise_tools::ControllerBlend::Unbounded(_))
+        ));
+        job.machine_overrides.corner_blend_mm =
+            Some(chipwise_tools::ControllerBlend::Tolerance(0.));
         assert!(job_machine_model(&job).is_err());
+    }
+
+    #[test]
+    fn corner_blend_override_replaces_a_profile_limit_and_keeps_mesh_bodies() {
+        let directory =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../chipwise-kinematics/tests/fixtures");
+        let mut profile = machines_in_directory(&directory).unwrap().pop().unwrap();
+        profile.set_controller_blend(chipwise_tools::ControllerBlend::Tolerance(0.05));
+        let mut job = crate::Job::default();
+        let inherited = job_controller(&job, profile.clone()).unwrap();
+        assert_eq!(inherited.machine().controller_blend_mm(), Some(0.05));
+        job.machine_overrides = serde_json::from_str(r#"{"cornerBlendMm":"unbounded"}"#).unwrap();
+        let unbounded = job_controller(&job, profile).unwrap();
+        assert_eq!(unbounded.machine().controller_blend_mm(), None);
+        assert_eq!(unbounded.bodies()[0].mesh.triangles().len(), 4);
     }
 
     #[test]

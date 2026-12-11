@@ -288,6 +288,12 @@ impl MachineModel {
         &self.source
     }
 
+    /// Set the job's validated controller override without reopening the
+    /// profile's collision meshes or changing the machine kinematics.
+    pub fn set_controller_blend(&mut self, blend: chipwise_tools::ControllerBlend) {
+        self.source.controller_blend = Some(blend);
+    }
+
     /// Set the post's cycle capabilities on an already validated profile.
     pub fn set_cycle_options(&mut self, rigid_tapping: bool, canned_cycles: Option<bool>) {
         self.source.rigid_tapping = rigid_tapping;
