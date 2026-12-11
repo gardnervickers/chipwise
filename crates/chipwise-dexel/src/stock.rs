@@ -267,11 +267,14 @@ pub struct PoseMove {
     pub t1: f64,
 }
 
-/// Final stock from a previous setup, remounted by a rigid axis permutation.
+mod remount;
+
+/// Final stock from a previous setup, remounted by a rigid transform.
 pub struct StockTransfer<'a> {
     previous: &'a SweptStock,
     /// For each new axis, the corresponding previous axis and its sign.
-    axes: [(usize, f64); 3],
+    axes: Option<[(usize, f64); 3]>,
+    transform: Transform,
     shift: Point,
 }
 
@@ -287,24 +290,31 @@ impl<'a> StockTransfer<'a> {
         {
             return None;
         }
-        let mut axes = [(0, 0.0); 3];
-        let mut used = [false; 3];
-        for (new, axis) in axes.iter_mut().enumerate() {
-            let mut selected = None;
-            for old in 0..3 {
-                let value = new_to_previous[old * 4 + new];
-                if (value.abs() - 1.0).abs() < 1e-9 && selected.is_none() && !used[old] {
-                    selected = Some((old, value.signum()));
-                } else if value.abs() > 1e-9 {
-                    return None;
-                }
+        let basis: [Point; 3] =
+            std::array::from_fn(|i| std::array::from_fn(|j| new_to_previous[j * 4 + i]));
+        for i in 0..3 {
+            if (dot(basis[i], basis[i]) - 1.).abs() > 1e-9
+                || dot(basis[i], basis[(i + 1) % 3]).abs() > 1e-9
+            {
+                return None;
             }
-            *axis = selected?;
-            used[axis.0] = true;
         }
+        let axes = basis.map(|column| {
+            let axis = (0..3)
+                .find(|&i| column[i].abs() > 0.5)
+                .expect("unit vector");
+            (axis, column[axis].signum())
+        });
+        let aligned = (0..3).all(|i| {
+            (0..3).all(|j| {
+                let expected = if axes[i].0 == j { axes[i].1 } else { 0. };
+                (basis[i][j] - expected).abs() <= 1e-9
+            })
+        });
         Some(Self {
             previous,
-            axes,
+            axes: aligned.then_some(axes),
+            transform: new_to_previous,
             shift: [new_to_previous[3], new_to_previous[7], new_to_previous[11]],
         })
     }
@@ -334,24 +344,34 @@ impl<'a> StockTransfer<'a> {
     }
 
     fn remount_bounds(&self, min: Point, max: Point) -> (Point, Point) {
-        let map = |new: usize| {
-            let (axis, sign) = self.axes[new];
-            let a = (min[axis] - self.shift[axis]) * sign;
-            let b = (max[axis] - self.shift[axis]) * sign;
-            [a.min(b), a.max(b)]
+        // The inverse rotation is the transpose. Project the full box,
+        // taking the smaller and larger contribution of each old axis.
+        let bound = |new: usize, pick: fn(f64, f64) -> f64| {
+            (0..3)
+                .map(|old| {
+                    let factor = self.transform[4 * old + new];
+                    pick(
+                        (min[old] - self.shift[old]) * factor,
+                        (max[old] - self.shift[old]) * factor,
+                    )
+                })
+                .sum()
         };
         (
-            std::array::from_fn(|i| map(i)[0]),
-            std::array::from_fn(|i| map(i)[1]),
+            std::array::from_fn(|i| bound(i, f64::min)),
+            std::array::from_fn(|i| bound(i, f64::max)),
         )
     }
 
     fn ray(&self, direction: usize, origin: Point) -> Ray {
         let old = self.previous.grid;
-        let (old_axis, sign) = self.axes[direction];
+        let Some(permutation) = self.axes else {
+            return self.oblique_ray(direction, origin);
+        };
+        let (old_axis, sign) = permutation[direction];
         let (u, v) = axes(old_axis);
         let mut position = self.shift;
-        for (new, (axis, sign)) in self.axes.into_iter().enumerate() {
+        for (new, (axis, sign)) in permutation.into_iter().enumerate() {
             position[axis] += origin[new] * sign;
         }
         let indices = old.coord_index(position);
@@ -1083,19 +1103,18 @@ pub fn sweep_input_remembering(
         StockSource::Transferred(transfer) => transfer.bounds(),
     };
     let longest = (0..3).map(|i| max[i] - min[i]).reduce(f64::max).unwrap();
-    let spacing = settings
-        .spacing
-        .unwrap_or_else(|| default_spacing(longest));
+    let spacing = settings.spacing.unwrap_or_else(|| default_spacing(longest));
     if !settings.finish_tolerance.is_finite() || settings.finish_tolerance < 0.0 {
         return Err("Finish tolerance must be finite and nonnegative".into());
     }
     let grid = match (&stock, settings.spacing) {
-        (StockSource::Transferred(transfer), None) => {
-            let dims = transfer
-                .axes
-                .map(|(axis, _)| transfer.previous.grid.dims[axis]);
-            Grid::with_dims(min, max, dims)?
-        }
+        (StockSource::Transferred(transfer), None) => match transfer.axes {
+            Some(axes) => {
+                let dims = axes.map(|(axis, _)| transfer.previous.grid.dims[axis]);
+                Grid::with_dims(min, max, dims)?
+            }
+            None => Grid::with_pitch(min, max, spacing)?,
+        },
         _ => Grid::with_pitch(min, max, spacing)?,
     };
     let (sweeps, moves) = match input {

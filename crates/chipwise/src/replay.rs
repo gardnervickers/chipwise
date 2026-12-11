@@ -391,6 +391,7 @@ impl<'a> ReplayProgram<'a> {
                 let decoded = decoded::DecodedProgram::for_replay(
                     &posted,
                     &lowering,
+                    post::post_work_offset(planned, program)?,
                     memo.map(|memo| &memo.decoded).zip(program_key),
                 )?;
                 decoded_inputs = program_key;
@@ -606,6 +607,25 @@ impl<'a> ReplayProgram<'a> {
         let (clearance, (sweep, controller)) =
             rayon::join(clearance, || rayon::join(sweep, controller));
         program_findings.extend(clearance?);
+        // Expose each exception to the independent comparison. Only record
+        // volumes for operations in the actual replayed motion.
+        for op in &program.toolpaths {
+            if program
+                .authorized_removal
+                .get(&op.op.0)
+                .is_some_and(|volume| !volume.is_empty())
+            {
+                program_findings.push(Finding {
+                    setup: Some(setup_id.to_owned()),
+                    op: Some(op.op.0.clone()),
+                    ..Finding::new(
+                        code::AUTHORIZED_REMOVAL,
+                        Class::AuthorizedRemoval,
+                        Severity::Note,
+                    )
+                });
+            }
+        }
         let (tools, stock) = sweep?;
         let motion = swept;
         let mut stock_findings = stock_findings(&stock, &context);
