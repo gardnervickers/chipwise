@@ -1,9 +1,6 @@
-from types import SimpleNamespace
-
 import pytest
 
 from mymill_feeds.panel_cli import calculate_operation
-from fusion_addins.MymillCuttingData.operation_contract import apply_cutting_result
 
 
 def contour(**changes):
@@ -85,56 +82,6 @@ def test_adaptive_can_reach_deeper_depth_by_reducing_radial_engagement():
     assert plan['modeled_peak_woc_mm']<3.8974342
     assert plan['nominal_woc_mm']+plan['load_deviation_mm']==pytest.approx(result['result']['woc_mm'])
     assert plan['load_deviation_mm']/plan['nominal_woc_mm']==pytest.approx(.1)
-
-
-class Parameter:
-    def __init__(self,bank,name,expression='1'):
-        self.bank,self.name,self.expression=bank,name,expression
-    @property
-    def value(self):
-        if self.name=='maximumLoad':
-            number=self.bank['optimalLoad'].value.value+self.bank['loadDeviation'].value.value
-            if self.bank.get('_mismatch'):number*=1.2
-        elif self.expression in self.bank:number=self.bank[self.expression].value.value
-        elif self.expression=='tool_feedCutting * 0.6':number=self.bank['tool_feedCutting'].value.value*.6
-        elif self.expression in ['true','false']:number=self.expression=='true'
-        elif self.expression=='optimalLoad * 0.1':number=self.bank['optimalLoad'].value.value*.1
-        else:
-            number=float(self.expression.split()[0])
-            if self.name in ['optimalLoad','loadDeviation','maximumStepdown']:number/=10
-        return SimpleNamespace(value=number)
-
-
-def bank():
-    b={}
-    for n in ['tool_spindleSpeed','tool_feedCutting','tool_feedPlunge','tool_feedEntry','tool_feedExit',
-              'tool_feedTransition','maximumStepdown','optimalLoad','loadDeviation','maximumLoad','doMultipleDepths']:
-        b[n]=Parameter(b,n)
-    b['optimalLoad'].expression='3.543122 mm';b['loadDeviation'].expression='optimalLoad * 0.1'
-    b['maximumStepdown'].expression='10.26014 mm'
-    return b
-
-
-def test_optimized_radial_apply_writes_nominal_and_deviation_and_is_stable():
-    b=bank();op=SimpleNamespace(strategy='adaptive2d',parameters=SimpleNamespace(itemByName=b.get))
-    last=None
-    for _ in range(3):
-        result=calculate_operation(adaptive(nominal=b['optimalLoad'].value.value*10,
-            peak=b['maximumLoad'].value.value*10,depth=b['maximumStepdown'].value.value*10))
-        apply_cutting_result(op,{'capabilities':{},'operation_context':{}},result,None)
-        actual=(b['optimalLoad'].value.value,b['loadDeviation'].value.value,b['maximumStepdown'].value.value)
-        if last is not None:assert actual==pytest.approx(last)
-        assert sum(actual[:2])*10==pytest.approx(result['result']['woc_mm'])
-        last=actual
-
-
-def test_optimized_radial_peak_mismatch_restores_every_attempted_expression():
-    b=bank();old={k:v.expression for k,v in b.items()};result=calculate_operation(adaptive())
-    b['_mismatch']=True
-    op=SimpleNamespace(strategy='adaptive2d',parameters=SimpleNamespace(itemByName=b.get))
-    with pytest.raises(ValueError,match='maximumLoad.*operation restored'):
-        apply_cutting_result(op,{'capabilities':{},'operation_context':{}},result,None)
-    assert {k:v.expression for k,v in b.items() if k!='_mismatch'}==old
 
 
 def test_new_adaptive_without_a_prior_stepdown_still_plans_nominal_and_peak_separately():

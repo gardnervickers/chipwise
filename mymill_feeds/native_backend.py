@@ -1,7 +1,6 @@
-"""Explicit native feeds boundary used by Fusion's headless Python adapters.
+"""Python interface to the native feeds calculator.
 
-Fusion requests Rust through FUSION_CAM_FEEDS_BACKEND=rust. Other Python callers
-retain their existing implementation. A Rust failure never selects Python math.
+Set FUSION_CAM_FEEDS_BACKEND=rust to use Rust. A Rust failure never selects Python math.
 The wire protocol carries explicit profile snapshots, never configuration paths.
 """
 from __future__ import annotations
@@ -45,8 +44,7 @@ def source_digest(root=ROOT):
 class NativeCalculator:
     """One native process per Python worker; serialized, bounded JSONL requests.
 
-    The timeout starts after acquiring the serialization lock. Fusion's outer
-    calculator client separately bounds the complete operation, including queueing.
+    The timeout starts after acquiring the serialization lock.
     """
     def __init__(self, binary, *, timeout=120, expected_digest=None, expected_binary_hash=None):
         self.binary = str(Path(binary).resolve())
@@ -100,7 +98,7 @@ class NativeCalculator:
             return
         self.close()
         if self.expected_binary_hash and hashlib.sha256(Path(self.binary).read_bytes()).hexdigest() != self.expected_binary_hash:
-            raise NativeBackendError("Rust feeds binary hash differs from runtime.json; rebuild/configure the add-ins")
+            raise NativeBackendError("Rust feeds binary hash differs from FUSION_CAM_FEEDS_NATIVE_SHA256")
         self._process = subprocess.Popen([self.binary], stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                          text=True, encoding="utf-8")
@@ -160,7 +158,7 @@ def _calculator(binary, binary_hash):
 def dispatch(kind, inputs):
     binary = os.environ.get("FUSION_CAM_FEEDS_NATIVE")
     if not binary:
-        raise NativeBackendError("Rust feeds calculator is not configured; configure the Fusion add-ins with scripts/install_fusion_addins.py")
+        raise NativeBackendError("Rust feeds calculator is not configured; set FUSION_CAM_FEEDS_NATIVE to the chipwise-feeds-native executable")
     return _calculator(binary, os.environ.get("FUSION_CAM_FEEDS_NATIVE_SHA256")).dispatch(kind, inputs)
 
 

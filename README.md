@@ -1,17 +1,15 @@
 # Chipwise
 
-Machine-aware feeds and speeds for Fusion CAM, backed by a native Rust calculator. The Fusion add-ins read the operation's tool and engagement limits, calculate cutting data, and apply isolated operation overrides. Python keeps profile/catalog loading, orchestration and the compatible public APIs; configured Fusion calculations use the Rust backend.
+Chipwise provides machine-aware feeds and speeds and a local STEP-to-CAM workbench. See the [calculator documentation](docs-feeds-and-speeds.md) for standalone commands and offline tool-library recipes.
 
 - `crates/chipwise-feeds/`: pure Rust calculations and the `chipwise-feeds-native` JSONL executable.
 - `mymill_feeds/`: profiles, catalog tools, calculator adapters and command-line interfaces.
-- `fusion_addins/MymillCuttingData/`: cutting-data palette for an open operation.
-- `fusion_addins/MymillRecipeGenerator/`: recipe preview and explicit operation updates.
 - `docs/feeds/` and `tests/`: calculation contracts and source/headless validation with frozen offline fixtures.
 
 - `cam/`: the native STEP-to-CAM app's web workbench, samples, tools and dependency pins.
 - `crates/chipwise-cam/`, `crates/chipwise-post/`, and `crates/chipwise-cam-server/`: STEP job authoring, canonical toolpaths and TCP posting, and the local server and CLI.
 
-The active project includes feeds and speeds, the Fusion add-ins and native STEP-to-CAM under `cam/`. The earlier browser/WASM CAM and GPU prototypes are preserved in Git history.
+The earlier browser/WASM CAM and GPU prototypes are preserved in Git history.
 
 ## Local STEP CAM
 
@@ -49,13 +47,12 @@ nix develop -c scripts/check.sh
 nix develop -c python cam/scripts/fetch_camlib.py
 nix develop -c cargo build --locked --release -p chipwise-feeds --bin chipwise-feeds-native
 nix develop -c python -m pytest -q
-nix develop -c node --test tests/dashboard_*.test.cjs
 nix run .#chipwise-agent -- list-profiles
 ```
 
-The full check command prepares the pinned CAM dependencies, builds the native calculator, runs Rust, Python/Fusion and embedded palette tests, checks the frozen feeds fixtures, and builds/verifies the Python distribution inputs. The reviewer runs it once on a frozen candidate; workers use focused checks. The Fusion palette's HTML/JavaScript stays part of the add-in.
+The full check command prepares the pinned CAM dependencies, builds the native calculator, runs Rust, Python and workbench tests, checks the frozen feeds fixtures, and builds/verifies the Python distribution inputs. The reviewer runs it once on a frozen candidate; workers use focused checks.
 
-Source/headless checks do not establish live Fusion Apply/Cancel behavior, toolpath acceptance or physical machining validation.
+Source checks do not establish toolpath acceptance or physical machining validation.
 
 ## Local machine configuration
 
@@ -68,31 +65,17 @@ nix run .#chipwise-agent -- list-tools
 
 That root owns machine profiles, calibration, live tool catalogs, `mymill.ini` and `tool.tbl`. External profiles override built-ins by name. Keep only intended overrides there; a copied built-in profile hides later built-in corrections. Without a configured root, portable profiles remain available and the bundled tool catalog is empty. No sibling checkout is guessed. The catalog editor writes only to the selected configuration root. Frozen test fixtures never read live controller files.
 
-## Fusion installation
-
-From a source checkout, when you intend to update the local Fusion installation:
-
-```sh
-nix develop -c python scripts/install_fusion_addins.py --config-root /Users/gardnervickers/src/github.com/gardnervickers/mymill
-```
-
-The installer builds/probes `chipwise-feeds-native`, pins a Nix Python runtime, and records native executable identity and the external configuration path in ignored `runtime.json` files. `--native /absolute/path/to/chipwise-feeds-native` selects an already built executable. A missing, stale or incompatible configured native backend fails the calculation visibly.
-
-Add each `fusion_addins/<name>` folder once with the + button in Utilities > Add-Ins. Reload/restart the add-ins after updating loaded add-in code. The older `fusion_addins/MymillCuttingData/install.py` command forwards to the shared installer. Installation changes runtime configuration; ordinary source checks do not run it.
-
-The source distribution includes the Rust workspace and native build inputs. A Python wheel contains Python modules and add-in assets; it does not bundle the native executable or configure Fusion. Use a source checkout/source distribution for the supported native build and installation workflow.
-
-See [calculator documentation](docs-feeds-and-speeds.md), [cutting-data panel](fusion_addins/MymillCuttingData/README.md), and [migration provenance](docs/migration.md).
+The source distribution includes the Rust workspace and native build inputs. Build the native executable separately when using a Python wheel.
 
 ## Compatibility
 
-The public commands remain `chipwise`, `chipwise-agent`, `chipwise-recipes` and `chipwise-tui`, with the original `mymill-*` aliases. Python `mymill_feeds` imports, Fusion add-in identifiers and saved tool metadata remain compatible. Select local machine and tool configuration with `FUSION_CAM_CONFIG_ROOT`.
+The public commands remain `chipwise`, `chipwise-agent`, `chipwise-recipes` and `chipwise-tui`, with the original `mymill-*` aliases. Python `mymill_feeds` imports and saved tool metadata remain compatible. Select local machine and tool configuration with `FUSION_CAM_CONFIG_ROOT`.
 
 ## Preserved work
 
 The main history contains two WIP source checkpoints before this refocus:
 
-- `c6e716a7797ca0492515eae94162be40bd3d4281`: the original local browser/GPU source, current Fusion policy work, example geometry and unique source variants from twelve managed worker checkouts.
+- `c6e716a7797ca0492515eae94162be40bd3d4281`: the original local browser/GPU source, historical Fusion policy work, example geometry and unique source variants from twelve managed worker checkouts.
 - `4747d6ae66e814db878e84228a884b66c40d8fd6`: the coherent later browser source, merged with published main `8b517f052b5b1188afd4f25f822bb5493ed3486c`. Its `archive/checkpoint-inventory.json` records source hashes, executable flags and reconstruction references for the worker variants.
 
 These are preservation checkpoints with full-suite validation pending at capture. Generated bundles, downloaded vendor dependencies, credentials, runtime configuration and native caches are excluded. The active scope commit follows these checkpoints on `main`.

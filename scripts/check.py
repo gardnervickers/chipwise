@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and check Chipwise through its native and Fusion entry points."""
+"""Build and check Chipwise through its native and Python entry points."""
 import argparse
 from dataclasses import dataclass
 import json
@@ -47,8 +47,6 @@ def check_distributions():
                 "crates/chipwise-feeds/build.rs",
                 "crates/chipwise-feeds/src/bin/chipwise-feeds-native.rs",
                 "mymill_feeds/native_backend.py", "mymill_feeds/native_calculations.py",
-                "fusion_addins/MymillCuttingData/dashboard.js",
-                "scripts/install_fusion_addins.py",
                 "cam/scripts/fetch_camlib.py", "cam/upstream-sources.json",
                 "cam/lab/index.html", "cam/lab/vendor/three.module.min.js",
                 "cam/lab/vendor/LICENSE",
@@ -70,13 +68,6 @@ def check_distributions():
                 or "archive" in parts or "stepcam" in parts
                 or "target" in parts or "node_modules" in parts or ".cache" in parts or parts[:2] == ("cam", "vendor")):
             raise SystemExit(f"Distribution contains excluded runtime/archive content: {name}")
-
-
-def dashboard_command():
-    dashboards = sorted(str(path.relative_to(ROOT)) for path in (ROOT / "tests").glob("dashboard_*.test.cjs"))
-    if not dashboards:
-        raise SystemExit("No Fusion dashboard tests were found")
-    return ("node", "--test", *dashboards)
 
 
 WORKBENCH_DIRS = ("cam/lab/", "cam/workbench/")
@@ -141,7 +132,6 @@ def full_plan():
         Step("Check frozen feeds fixtures", FEEDS_FIXTURES, lane="python"),
         Step("Build Python distributions", BUILD_DISTRIBUTIONS, lane="python"),
         Step("Check Python distributions", check_distributions, lane="python"),
-        Step("Fusion dashboard tests", dashboard_command(), lane="node"),
         Step("Workbench unit tests", workbench_command(), lane="node"),
         Step("Workbench typecheck", WORKBENCH_TYPECHECK, lane="node"),
         Step(CAM_FAST_STEP, CHECK_CAM_FAST, lane="cam"),
@@ -178,7 +168,7 @@ def vendoring_input(path):
 
 def packaging_input(path):
     return path.startswith("MANIFEST") or path in {
-        "pyproject.toml", "setup.py", "setup.cfg", "scripts/install_fusion_addins.py",
+        "pyproject.toml", "setup.py", "setup.cfg",
     }
 
 
@@ -297,9 +287,6 @@ def fast_plan(changes, metadata, all_checks=False):
     pytest = fixtures or FEEDS in tests or any(
         path.endswith(".py") or path.startswith(("cam/acceptance/", "tests/fixtures/", "mymill_feeds/"))
         or path in {"pytest.ini", "pyproject.toml", "crates/layers.toml"} for path in files)
-    dashboards = all_checks or any(
-        path.startswith("fusion_addins/") or PurePosixPath(path).match("tests/dashboard_*.test.cjs")
-        for path in files)
 
     plan = [Step("Check crate layers", ("python", "scripts/check_crate_layers.py"), "always")]
     if fetch:
@@ -323,8 +310,6 @@ def fast_plan(changes, metadata, all_checks=False):
         plan.append(Step(CAM_FAST_STEP, CHECK_CAM_FAST, reason, "cam"))
     if pytest:
         plan.append(Step("Python tests", PYTEST, "Python tests or their inputs changed", "python"))
-    if dashboards:
-        plan.append(Step("Fusion dashboard tests", dashboard_command(), "Fusion or dashboard test inputs changed", "node"))
     if all_checks or any(path.startswith(WORKBENCH_DIRS) for path in changes):
         plan.append(Step("Workbench unit tests", workbench_command(), "workbench inputs", "node"))
         plan.append(Step("Workbench typecheck", WORKBENCH_TYPECHECK, "workbench inputs", "node"))

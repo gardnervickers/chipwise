@@ -112,13 +112,9 @@ def test_unrelated_feeds_change_selects_fixtures_and_python_with_native_prerequi
     plan = plan_for("crates/chipwise-feeds/src/lib.rs", metadata)
     assert {"Python tests", "Build native feeds executable", "Check frozen feeds fixtures"} <= plan.keys()
     assert CAM_FAST_STEP not in plan
-    assert "Fusion dashboard tests" not in plan
 
 
-def test_fusion_and_packaging_inputs_select_their_own_checks(metadata):
-    fusion = plan_for("fusion_addins/MymillCuttingData/dashboard.js", metadata)
-    assert "Fusion dashboard tests" in fusion
-    assert "Build Python distributions" not in fusion
+def test_packaging_and_dependency_inputs_select_their_own_checks(metadata):
     package = plan_for("MANIFEST.in", metadata)
     assert {"Build Python distributions", "Check Python distributions"} <= package.keys()
     assert "Verify pinned CAM dependencies" not in package

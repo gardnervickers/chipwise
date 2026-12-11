@@ -17,7 +17,6 @@ The extracted `fusion-cam-tools` checkout was renamed to `chipwise` on
 2026-10-05, preserving its Git history and current calculator/add-in work.
 The former checkout path is a compatibility symlink to the same project.
 The private GitHub repository is `gardnervickers/chipwise`. Machine configuration
-remains external in `mymill`; Fusion registrations and ignored runtime metadata
-are refreshed by the installer. Python imports, legacy CLI commands, add-in IDs,
-and tool-attribute namespaces stay compatible. No controller deployment is part
-of this move.
+remains external in `mymill`. The rename preserved Python imports, legacy CLI
+commands, add-in IDs and tool-attribute namespaces. The Fusion add-ins and
+installer have since been retired. No controller deployment was part of this move.

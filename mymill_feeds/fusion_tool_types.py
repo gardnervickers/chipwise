@@ -1,11 +1,7 @@
 """Fusion tool types, and the chipwise tool family each one is calculated as.
 
-Shared by the engine's tool import (recipe_cli._tool_from_record) and the
-Fusion add-in, which loads this file by path, so it imports nothing from the
-package. A type maps to a family, or to None when no load model fits the tool:
-the palette then tunes the operation's existing feeds (baseline mode) and the
-recipe generator skips the tool with a note. The family comes from the type
-alone, never from the tool's name or description.
+The recipe importer uses the type alone to select a load model. It skips
+tools with no matching model and reports the reason.
 """
 from __future__ import annotations
 

@@ -12,7 +12,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from fusion_addins.MymillCuttingData.capabilities import discover
 from mymill_feeds import profile_cli
 from mymill_feeds.native_backend import _profiles
 from mymill_feeds.profiles import load_machine_profile, load_material_profile, load_strategy_profile
@@ -103,14 +102,6 @@ def test_family_filters_do_not_treat_every_tool_as_an_endmill():
         assert family in PROFILES["slotting"]["families"]  # User can declare a heavy/full-width contour.
     for family in ("turning general", "laser cutter", "probe", "tapered mill", "unknown future tool"):
         assert family not in CATALOG["family_defaults"]
-
-
-def test_legacy_load_model_absence_does_not_make_a_recognized_surface_operation_unknown():
-    row = next(row for row in FROZEN if row["name"] == "parallel")
-    capabilities = discover(row["name"], row["category"], row["parameters"], TOOL)
-    assert capabilities["supported"] and capabilities["model_profile"] is None
-    assert capabilities["feeds"] and capabilities["profile_controls"]["woc"]["role"] == "command"
-    assert applicable_hints(row["name"], "ball_endmill") == {"surface_finishing"}
 
 
 @pytest.mark.parametrize("tool_type,family", [

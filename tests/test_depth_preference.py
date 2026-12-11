@@ -75,83 +75,11 @@ def test_adaptive_ui_cap_below_existing_depth_is_still_honored():
     assert out["depth_preference"]["target_mm"]==3
 
 
-def test_adaptive_apply_preserves_radial_controls_and_checks_derived_peak(monkeypatch):
-    from fusion_addins.MymillCuttingData import operation_contract as contract
-    out=panel.calculate_operation(request(strategy="adaptive2d",max_doc_mm=6,max_woc_mm=2,
-        operation_engagement={"doc_mm":3,"woc_mm":1},operation_context={"maximum_load_mm":1.1}))
-    captured={}
-    monkeypatch.setattr(contract,"apply_parameters",lambda parameters,updates,checks:captured.update(updates=updates,checks=checks))
-    op=SimpleNamespace(strategy="adaptive2d",parameters=SimpleNamespace(itemByName=lambda name:object()))
-    contract.apply_cutting_result(op,{"capabilities":{},"operation_context":{}},out,None)
-    assert "optimalLoad" not in captured["updates"]
-    assert "loadDeviation" not in captured["updates"]
-    assert captured["checks"]["optimalLoad"]==.1
-    assert captured["checks"]["maximumLoad"]==pytest.approx(.11)
-
-
 def test_failed_preference_does_not_swallow_solver_protocol_or_input_errors(monkeypatch):
     def broken(*args,**kwargs):raise RuntimeError("native protocol error")
     monkeypatch.setattr(panel,"calculate",broken)
     with pytest.raises(RuntimeError,match="native protocol"):
         panel.calculate_depth_preferred(doc_mm=Range(2,10))
-
-
-class NativeParameter:
-    def __init__(self,bank,name,expression="1",depth_dependent_peak=False):
-        self.bank,self.name,self.expression=bank,name,expression
-        self.depth_dependent_peak=depth_dependent_peak
-
-    @property
-    def value(self):
-        if self.name=="loadDeviation":value=self.bank["optimalLoad"].value.value*.1
-        elif self.name=="maximumLoad":
-            factor=1.2 if self.depth_dependent_peak and self.bank["maximumStepdown"].value.value>.3+1e-9 else 1.1
-            value=self.bank["optimalLoad"].value.value*factor
-        elif self.expression in self.bank:value=self.bank[self.expression].value.value
-        elif self.expression=="tool_feedCutting * 0.6":value=self.bank["tool_feedCutting"].value.value*.6
-        else:
-            value=float(self.expression.split()[0])
-            if self.name in {"maximumStepdown","optimalLoad"}:value/=10
-        return SimpleNamespace(value=value)
-
-
-def native_bank(depth_dependent_peak=False):
-    names=["tool_spindleSpeed","tool_feedCutting","tool_feedPlunge","tool_feedEntry","tool_feedExit",
-           "tool_feedTransition","maximumStepdown","optimalLoad","loadDeviation","maximumLoad"]
-    bank={}
-    bank.update({n:NativeParameter(bank,n,depth_dependent_peak=depth_dependent_peak) for n in names})
-    bank["optimalLoad"].expression="1 mm";bank["maximumStepdown"].expression="3 mm"
-    bank["loadDeviation"].expression="optimalLoad * 0.1"
-    bank["maximumLoad"].expression="optimalLoad + loadDeviation"
-    return bank
-
-
-def adaptive_native_request(bank):
-    return request(strategy="adaptive2d",max_doc_mm=6,max_woc_mm=2,
-                   operation_engagement={"doc_mm":bank["maximumStepdown"].value.value*10,"woc_mm":bank["optimalLoad"].value.value*10},
-                   operation_context={"maximum_load_mm":bank["maximumLoad"].value.value*10})
-
-
-def test_repeated_adaptive_calculate_apply_does_not_ratchet_nonzero_deviation():
-    from fusion_addins.MymillCuttingData.operation_contract import apply_cutting_result
-    bank=native_bank();op=SimpleNamespace(strategy="adaptive2d",parameters=SimpleNamespace(itemByName=bank.get))
-    for _ in range(2):
-        out=panel.calculate_operation(adaptive_native_request(bank))
-        apply_cutting_result(op,{"capabilities":{},"operation_context":{}},out,None)
-        assert bank["optimalLoad"].expression=="1 mm"
-        assert bank["loadDeviation"].expression=="optimalLoad * 0.1"
-        assert bank["maximumLoad"].value.value==pytest.approx(.11)
-
-
-def test_changed_derived_peak_rejects_apply_and_restores_written_parameters():
-    from fusion_addins.MymillCuttingData.operation_contract import apply_cutting_result
-    bank=native_bank(depth_dependent_peak=True)
-    old={name:p.expression for name,p in bank.items()}
-    op=SimpleNamespace(strategy="adaptive2d",parameters=SimpleNamespace(itemByName=bank.get))
-    out=panel.calculate_operation(adaptive_native_request(bank))
-    with pytest.raises(ValueError,match="maximumLoad.*operation restored"):
-        apply_cutting_result(op,{"capabilities":{},"operation_context":{}},out,None)
-    assert {name:p.expression for name,p in bank.items()}==old
 
 
 @pytest.mark.parametrize("peak",[None,0,-1,.9,True,float('nan'),float('inf'),'1.1'])

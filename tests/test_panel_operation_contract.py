@@ -1,26 +1,16 @@
 import pytest
-from fusion_addins.MymillCuttingData.operation_contract import operation_updates
 from mymill_feeds.panel_cli import calculate_operation
 
 def request(strategy):
     return {"strategy":strategy,"surface_speed_m_min":{"minimum":50,"maximum":100},"face_feed_per_tooth_mm":.0375,"aggressiveness":50,"max_doc_mm":.5 if strategy=="bore" else 3,"max_woc_mm":1.27,"material":"aluminum","machine_profile":"mymill","machine_limits":{},"operation_context":{"hole_diameter_mm":12.7127,"cycle_type":"chip-breaking"},"tool":{"type":"flat end mill","BMC":"carbide","unit":"millimeters","geometry":{"DC":6.35,"NOF":3,"LCF":18,"LB":25}}}
 
-@pytest.mark.parametrize("strategy,depth,width",[("adaptive2d","maximumStepdown","optimalLoad"),("face","maximumStepdown","stepover"),("contour2d","maximumStepdown","maximumStepover"),("bore","threadPitch",None)])
-def test_strategy_maps_actual_pass_controls(strategy,depth,width):
-    result=calculate_operation(request(strategy));u=operation_updates(strategy,result["preset"])
-    assert depth in u
-    assert (width in u) if width else "stepover" not in u
-    if strategy=="bore":assert "doMultipleDepths" not in u and u["useAngle"]=="false"
-    assert not any(n in u for n in ["cycleType","peckingDepth","finishingStepover","numberOfFinishingStepovers"])
-
-def test_drill_uses_explicit_feed_per_revolution_and_leaves_cycle_alone():
+def test_drill_uses_explicit_feed_per_revolution():
     r=request("drill");r.update(drill_rpm=2500,drill_feed_per_rev_mm=.08)
     r["tool"].update(type="drill",BMC="hss");r["tool"]["geometry"]["NOF"]=2
     result=calculate_operation(r);p=result["preset"]
     assert p["spindle_speed_rpm"]>2500
     assert .04<=p["feed_per_revolution_mm"]<=.06+1e-9
     assert p["plunge_feedrate_mm_min"]==pytest.approx(p["feed_per_revolution_mm"]*p["spindle_speed_rpm"])
-    assert set(operation_updates("drill",p))=={"tool_spindleSpeed","tool_feedPlunge"}
 
 @pytest.mark.parametrize("cycle",["tapping","reaming","boring"])
 def test_drill_rejects_cycles_requiring_different_tool_model(cycle):
@@ -136,17 +126,9 @@ def test_drill_hole_depth_derates_automatic_speed_and_feed():
 
 
 def test_tapping_baseline_reports_tap_table_reference_without_new_writes():
-    from fusion_addins.MymillCuttingData.capabilities import discover
-    import json
-    from pathlib import Path
-    rows=json.loads((Path(__file__).parent/"fixtures/fusion_capability_survey.json").read_text())
-    row=json.loads(json.dumps(next(x for x in rows if x["name"]=="drill")))
-    for p in row["parameters"]:
-        if p["name"]=="cycleType":p["value"]="tapping"
-        if p["name"]=="pitch":p["enabled"]=True
     tool={"type":"tap right hand","unit":"millimeters","geometry":{"DC":6,"NOF":3}}
-    caps=discover("drill",row["category"],row["parameters"],tool)
-    assert caps["synchronized"]
+    caps={"mode":"baseline","supported":True,"synchronized":True,"pitch_mm":1,
+          "speed":{"name":"tool_spindleSpeed","value":1200},"feeds":[],"passes":[]}
     result=calculate_operation({"strategy":"drill","capabilities":caps,"aggressiveness":50,"machine_profile":"mymill",
                                 "machine_limits":{},"pass_values":{},"material":"aluminum","tool":tool})
     assert any(w.startswith("Tap speed table reference") for w in result["warnings"])
@@ -157,7 +139,7 @@ THREAD_MILL = {"type": "thread mill", "unit": "inches", "BMC": "carbide",
                "geometry": {"DC": 0.29, "NOF": 3, "LCF": 0.0625, "LB": 2.0, "SFDM": 0.3125, "shoulder-length": 0.75, "TP": 0.0625}}
 
 
-def test_tapping_calculates_rpm_only_and_writes_spindle_speed():
+def test_tapping_calculates_feed_from_limited_spindle_speed():
     request = {"strategy": "drill", "aggressiveness": 0, "material": "aluminum", "machine_profile": "pm728vt",
                "machine_limits": {"max_rpm": 1500}, "operation_context": {"cycle_type": "tapping"},
                "capabilities": {"mode": "model"}, "tool": TAP}
@@ -165,22 +147,15 @@ def test_tapping_calculates_rpm_only_and_writes_spindle_speed():
     preset = out["preset"]
     assert preset["tapping"] and preset["spindle_speed_rpm"] <= 1500
     assert preset["cutting_feedrate_mm_min"] == pytest.approx(preset["spindle_speed_rpm"] * 0.0178571 * 25.4)
-    assert operation_updates("drill", preset) == {"tool_spindleSpeed": f"{preset['spindle_speed_rpm']} rpm"}
 
 
-def test_thread_milling_writes_center_feed_and_passes_only_when_needed():
+def test_thread_milling_calculates_center_feed_and_pass_count():
     request = {"strategy": "thread", "aggressiveness": 50, "material": "aluminum", "machine_profile": "pm728vt",
                "machine_limits": {}, "capabilities": {"mode": "model"}, "tool": THREAD_MILL,
                "operation_context": {"compensation_type": "computer", "pitch_mm": 1.5875, "internal": True, "major_diameter_mm": 15.72}}
     out = calculate_operation(request)
     preset = out["preset"]
     assert out["feed_reference"] == "tool_center_xy" and preset["radial_passes"] >= 1
-    updates = operation_updates("thread", preset)
-    assert updates["tool_feedCutting"] == f"{preset['cutting_feedrate_mm_min']} mm/min"
-    assert ("numberOfStepovers" in updates) == (preset["radial_passes"] > 1)
-    assert "tool_feedPlunge" not in updates
-    multi = operation_updates("thread", {**preset, "radial_passes": 3, "radial_stepover_mm": 0.3})
-    assert (multi["doMultiplePasses"], multi["numberOfStepovers"], multi["stepover"]) == ("true", "3", "0.3 mm")
 
 
 def test_thread_without_thread_mill_or_with_cam_compensation_is_rejected():

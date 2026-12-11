@@ -1,5 +1,5 @@
 {
-  description = "Chipwise: native Rust feeds, speeds, and Fusion CAM add-ins";
+  description = "Chipwise: native Rust feeds, speeds, and STEP CAM";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.05";
   inputs.rust-overlay = {
     url = "github:oxalica/rust-overlay";
