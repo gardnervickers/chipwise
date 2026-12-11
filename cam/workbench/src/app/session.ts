@@ -187,10 +187,13 @@ export function syncOpenWork() {
   for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}: any) => feature.faces ?? []));
 }
 
-// Part, fixtures and features only change when setups do.
+// Part, fixtures and features only change when setups or the part do; another
+// part of an assembly picked as the part changes its bounds and its bodies.
 async function loadGeometry(job: Job) {
-  const key = JSON.stringify(job.setups.map((s) => [s.id, s.frame, s.stockBounds, s.fixtures, s.wcs]));
+  const model = JSON.stringify(job.file?.modelBounds ?? null);
+  const key = JSON.stringify([model, job.setups.map((s) => [s.id, s.frame, s.stockBounds, s.fixtures, s.wcs])]);
   if (key === S.sceneKey) return;
+  if (S.sceneKey && JSON.parse(S.sceneKey)[0] !== model) void loadBodies();
   S.sceneKey = key;
   viewport.clearSetups(job.setups.map((s) => s.id));
   if (!job.setups.length) { void loadModel(job); return; }

@@ -12,6 +12,10 @@ use crate::settings::{JobPreferences, MachineOverrides, ToolSelection};
 pub struct StepReference {
     pub filename: String,
     pub sha256: String,
+    /// Which product of an assembly STEP is the part; the one with the most
+    /// faces when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]

@@ -763,7 +763,7 @@ function bodyBoxes() {
     return {min:p.map((v: number, i: number) => Math.min(v, q[i])), max:p.map((v: number, i: number) => Math.max(v, q[i]))};
   };
   const sel = S.bodies.selection ?? {};
-  const of = (id: number) => S.bodies.bodies.find((b: any) => b.id === id)?.bounds;
+  const of = (id: string) => S.bodies.bodies.find((b: any) => b.id === id)?.bounds;
   const out: any[] = [];
   for (const [role, ref] of [['stock', 'stock'], ['fixture', 'fixture']]) if (sel[role] != null && of(sel[role])) out.push({box:inView(of(sel[role])), ref});
   if (S.bodyHot != null && of(S.bodyHot)) out.push({box:inView(of(S.bodyHot)), ref:'body'});

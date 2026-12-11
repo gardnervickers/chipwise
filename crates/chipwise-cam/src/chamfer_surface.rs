@@ -13,14 +13,17 @@ use crate::Part;
 
 pub struct ChamferSurface {
     source: Arc<Vec<u8>>,
+    /// Which of the file's products the part is.
+    product: usize,
     mesh: OnceLock<Result<TriMesh, String>>,
     source_key: Arc<OnceLock<[u8; 32]>>,
 }
 
 impl ChamferSurface {
-    pub fn new(source: Arc<Vec<u8>>) -> Self {
+    pub fn new(source: Arc<Vec<u8>>, product: usize) -> Self {
         Self {
             source,
+            product,
             mesh: OnceLock::new(),
             source_key: Arc::default(),
         }
@@ -30,6 +33,7 @@ impl ChamferSurface {
     pub(crate) fn reopened(&self) -> Self {
         Self {
             source: self.source.clone(),
+            product: self.product,
             mesh: OnceLock::new(),
             source_key: self.source_key.clone(),
         }
@@ -51,7 +55,7 @@ impl ChamferSurface {
 
     fn build(&self, part: &Part) -> Result<TriMesh, String> {
         let source = File::of_shared(Path::new("chamfer STEP"), self.source.clone())
-            .and_then(|file| file.load(None))
+            .and_then(|file| file.load(Some(self.product)))
             .map_err(|e| e.to_string())?;
         let face_count = part.mesh["faces"].as_array().map(Vec::len);
         if face_count != Some(source.binding.face_count) || !source.unresolved_faces.is_empty() {

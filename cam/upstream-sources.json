@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/haecceity-uniform-units-v1.patch",
-        "sha256": "35fef49ee5ee0507f21f3dfa23da65bc8a1f50939cc3e0bfa87614ee6b8dcc42"
+        "sha256": "da0f271cd1bebaeb6f03bd6456e1406eaf8b54478ee1d08839fc289d230cadb6"
       }
     ],
     "repository": "https://github.com/pzfreo/quiddity"

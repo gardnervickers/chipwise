@@ -248,10 +248,10 @@ export function panelAction(act: string, v?: any) {
   if (act === 'body' || act === 'unbody') {
     const role = act === 'body' ? panel.role! : v;
     const selection = {...(S.bodies?.selection ?? {})};
-    for (const r of ['part', 'stock', 'fixture']) if (act === 'body' && selection[r] === +v) selection[r] = null;
-    selection[role] = act === 'body' ? +v : null;
-    S.bodyHot = act === 'body' ? +v : null;
-    void enqueue(act === 'body' ? `Body ${+v + 1} is the ${role}` : `No ${role} body`, (id) => api.pickBodies(id, selection)).then(loadBodies);
+    for (const r of ['part', 'stock', 'fixture']) if (act === 'body' && selection[r] === v) selection[r] = null;
+    selection[role] = act === 'body' ? v : null;
+    S.bodyHot = act === 'body' ? v : null;
+    void enqueue(act === 'body' ? `Pick the ${role} body` : `No ${role} body`, (id) => api.pickBodies(id, selection)).then(loadBodies);
     syncSnaps();
     return;
   }
@@ -417,7 +417,7 @@ export function changeItems(setup: Setup | undefined, change: any) {
 }
 
 // The body under the pointer in the Bodies panel is outlined in the view.
-export function hoverBody(id: number | null) {
+export function hoverBody(id: string | null) {
   if (S.panel?.kind !== 'bodies' || id === (S.bodyHot ?? null)) return;
   S.bodyHot = id;
   syncSnaps();
