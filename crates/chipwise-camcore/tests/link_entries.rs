@@ -591,7 +591,10 @@ fn supplied_link_can_retrace_a_cut_but_cannot_cross_uncut_stock() {
             Some(&stock),
             &[],
             DQuat::IDENTITY,
-            entry_options(Vec::new()),
+            LinkOptions {
+                air_feed_mm_min: Some(3500.0),
+                ..entry_options(Vec::new())
+            },
             None,
             &row,
         )
@@ -600,6 +603,7 @@ fn supplied_link_can_retrace_a_cut_but_cannot_cross_uncut_stock() {
     assert_eq!(report.stock_commits, 1);
     assert!(fixed_moves(&path).any(|movement| {
         movement.kind == MoveKind::Link
+            && movement.feed == Feed::PerMinute(120.0)
             && movement.curve
                 == Curve3::Line {
                     from: END,
@@ -759,6 +763,7 @@ fn a_helix_turns_only_as_far_as_its_rise_after_a_fed_drop_through_air() {
     let tool = tool(CutterShape::Flat { diameter: 0.8 });
     let ramp_angle = 0.5_f64;
     let options = LinkOptions {
+        air_feed_mm_min: Some(3500.0),
         entry: vec![EntryStyle::Helix {
             radius_fraction: 0.6,
             ramp_angle,
@@ -774,7 +779,9 @@ fn a_helix_turns_only_as_far_as_its_rise_after_a_fed_drop_through_air() {
     // Below where a rapid is proved, the drop to the top of the helix is
     // in air over the stock and fed as a link, not as a plunge.
     assert_eq!(drop.kind, MoveKind::Link);
-    assert_eq!(drop.feed, Feed::PerMinute(180.0));
+    assert_eq!(drop.feed, Feed::PerMinute(3500.0));
+    assert_eq!(helix.feed, Feed::PerMinute(65.0));
+    assert_eq!(cut.feed, Feed::PerMinute(120.0));
     assert_eq!(drop.curve.end(), helix.curve.start());
     assert!(drop.curve.end().z >= 0.6 + 0.4 - 1e-6, "{drop:?}");
     assert_eq!(helix.kind, MoveKind::Ramp);

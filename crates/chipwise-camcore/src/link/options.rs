@@ -421,6 +421,14 @@ pub struct LinkOptions {
     /// long retraces between previously cut flat-tool stations.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rapid_air_links: bool,
+    /// Travel feed in mm/min for linked motions whose complete tool sweep
+    /// clears the incoming stock by the travel margin. Default is the link feed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_feed_mm_min: Option<f64>,
+    /// Time transfers with exact corners when the post overrides the
+    /// controller's default blending on links.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exact_link_corners: bool,
     /// Periodically withdraw from deep enclosed flat-tool roughing cuts.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub chip_clearance: bool,
@@ -493,6 +501,8 @@ impl Default for LinkOptions {
             stock_margin: 0.4,
             allow_rapids_inside_stock_bound: false,
             rapid_air_links: false,
+            air_feed_mm_min: None,
+            exact_link_corners: false,
             chip_clearance: false,
             join_contact_transitions: false,
         }
@@ -545,6 +555,7 @@ impl LinkOptions {
                     && limit.skin_mm <= limit.max_depth_mm
                     && positive(limit.max_width_mm)
             })
+            && self.air_feed_mm_min.is_none_or(positive)
             && positive(self.min_lift_height)
             && nonnegative(self.min_lift_stock_gap)
             && nonnegative(self.reposition_axis_change)

@@ -850,20 +850,35 @@ fn strategy(op: &Op, include_tabs: bool) -> String {
     if let Some(plunge) = p.number(P::Plunge) {
         items.push(format!("plunge {} mm/min", integer(plunge)));
     }
-    // The lead a toolpath enters on, set or left at its default.
-    let line = p.number(P::LeadInLine).filter(|line| *line > 0.0);
-    match (
-        p.number(P::LeadInRadius).filter(|radius| *radius > 0.0),
-        line,
-    ) {
-        (Some(radius), Some(line)) => items.push(format!(
-            "lead-in arc {} mm with a {} mm line",
-            length(radius),
-            length(line)
-        )),
-        (Some(radius), None) => items.push(format!("lead-in arc {} mm", length(radius))),
-        (None, Some(line)) => items.push(format!("lead-in line {} mm", length(line))),
-        (None, None) => {}
+    // Show the active lead shapes, ignoring hidden exit settings when mirrored.
+    let mut lead = |name: &str, arc, line, vertical| {
+        let positive = |key| p.number(key).filter(|v| *v > 0.0);
+        let shape = match (positive(arc), positive(line)) {
+            (Some(radius), Some(line)) => {
+                format!("arc {} mm with a {} mm line", length(radius), length(line))
+            }
+            (Some(radius), None) => format!("arc {} mm", length(radius)),
+            (None, Some(line)) => format!("line {} mm", length(line)),
+            (None, None) => String::new(),
+        };
+        if !shape.is_empty() {
+            items.push(format!("{name} {shape}"));
+        }
+        if let Some(radius) = positive(vertical) {
+            items.push(format!(
+                "vertical {name} arc {} mm",
+                posted_length(radius, 3)
+            ));
+        }
+    };
+    lead("lead-in", P::LeadInRadius, P::LeadInLine, P::LeadInVertical);
+    if p.flag(P::LeadOutDifferent) {
+        lead(
+            "lead-out",
+            P::LeadOutRadius,
+            P::LeadOutLine,
+            P::LeadOutVertical,
+        );
     }
     if let Some(value) = p.number(P::Engagement) {
         items.push(format!("{} % engagement", compact(value)));

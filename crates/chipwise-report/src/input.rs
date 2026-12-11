@@ -594,6 +594,11 @@ pub(crate) enum ProgramParam {
     ParallelsClearX,
     LeadInRadius,
     LeadInLine,
+    LeadInVertical,
+    LeadOutDifferent,
+    LeadOutRadius,
+    LeadOutLine,
+    LeadOutVertical,
 }
 
 impl ProgramParam {
@@ -630,6 +635,11 @@ impl ProgramParam {
             Self::ParallelsClearX => &["parallelsClearX"],
             Self::LeadInRadius => &["leadInRadius"],
             Self::LeadInLine => &["leadInLine"],
+            Self::LeadInVertical => &["leadInVertical"],
+            Self::LeadOutDifferent => &["leadOutDifferent"],
+            Self::LeadOutRadius => &["leadOutRadius"],
+            Self::LeadOutLine => &["leadOutLine"],
+            Self::LeadOutVertical => &["leadOutVertical"],
         }
     }
 }
