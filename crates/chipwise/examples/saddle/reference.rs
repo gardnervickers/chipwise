@@ -8,7 +8,7 @@ type Point = [f64; 3];
 // Lowest hemisphere at this XY along one linear tool-tip segment. In the
 // plane of travel, minimize z(s) - sqrt(q² - s²) with s measured from
 // the perpendicular foot and q the sphere's radius in that section.
-fn height([x, y]: [f64; 2], a: Point, b: Point, r: f64) -> f64 {
+pub(super) fn height([x, y]: [f64; 2], a: Point, b: Point, r: f64) -> f64 {
     let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     let (u, v) = (x - a[0], y - a[1]);
     let l2 = dx * dx + dy * dy;
@@ -33,7 +33,13 @@ fn height([x, y]: [f64; 2], a: Point, b: Point, r: f64) -> f64 {
 const N: usize = 100;
 const CELL: f64 = 10.0 / N as f64;
 
-fn sample(segments: &[(Point, Point)], r: f64, offset: f64) -> Value {
+fn sample(
+    segments: &[(Point, Point)],
+    r: f64,
+    offset: f64,
+    coupon: super::Coupon,
+    top: f64,
+) -> Value {
     let mut worst = (f64::NEG_INFINITY, [0.; 2]);
     let mut low = (f64::INFINITY, [0.; 2]);
     let mut excess = 0.;
@@ -42,8 +48,8 @@ fn sample(segments: &[(Point, Point)], r: f64, offset: f64) -> Value {
         let x = (i as f64 + offset) * CELL - 5.;
         for j in 0..N {
             let y = (j as f64 + offset) * CELL - 5.;
-            let target = 0.04 * x * y;
-            let mut z = 1.0_f64; // top of the tight rectangular blank
+            let target = coupon.design(x, y).0;
+            let mut z = top; // top of the tight rectangular blank
             for &(a, b) in segments {
                 if x < a[0].min(b[0]) - r
                     || x > a[0].max(b[0]) + r
@@ -72,10 +78,16 @@ fn sample(segments: &[(Point, Point)], r: f64, offset: f64) -> Value {
       "area_over_50um_mm2":missed as f64*CELL*CELL})
 }
 
-pub fn measure(setup: &Simulation, r: f64, spacing: f64) -> Result<Value, String> {
+pub fn measure(
+    setup: &Simulation,
+    r: f64,
+    spacing: f64,
+    trial: &super::Trial,
+    top: f64,
+) -> Result<Value, String> {
     let mut segments = Vec::new();
     for motion in &setup.motion().moves {
-        if motion.tool.is_none() {
+        if motion.is_non_cutting() || motion.tool.is_none() {
             continue;
         }
         let points = motion
@@ -88,7 +100,7 @@ pub fn measure(setup: &Simulation, r: f64, spacing: f64) -> Result<Value, String
         }
         for pair in points.windows(2) {
             let (a, b) = (pair[0].pose.tip, pair[1].pose.tip);
-            if a[2].min(b[2]) <= 1.0 {
+            if a[2].min(b[2]) <= top {
                 segments.push((a, b));
             }
         }
@@ -96,8 +108,18 @@ pub fn measure(setup: &Simulation, r: f64, spacing: f64) -> Result<Value, String
     if segments.is_empty() {
         return Err("no decoded motion reaches the blank".into());
     }
+    let relief = trial.target.map(|h| {
+        super::relief::measure(
+            &segments,
+            r,
+            trial.pitch,
+            h,
+            |x, y| trial.coupon.design(x, y),
+            spacing / 50.,
+        )
+    });
     Ok(
-        json!({"spacing_mm":spacing,"grid_mm":CELL,"grids":[sample(&segments,r,0.5),sample(&segments,r,0.25)]}),
+        json!({"relief":relief,"spacing_mm":spacing,"grid_mm":CELL,"grids":[sample(&segments,r,0.5,trial.coupon,top),sample(&segments,r,0.25,trial.coupon,top)]}),
     )
 }
 
@@ -121,7 +143,7 @@ fn narrow_gouge_is_detected_even_after_shifting_the_grid() {
     // A 0.1 mm spherical probe intrudes 0.04 mm below the seam at the origin.
     let p = [0., 0., -0.04];
     for offset in [0.25, 0.5] {
-        let grid = sample(&[(p, p)], 0.1, offset);
+        let grid = sample(&[(p, p)], 0.1, offset, super::Coupon::Saddle, 1.);
         assert!(grid["max_gouge_mm"].as_f64().unwrap() > 0.);
     }
 }

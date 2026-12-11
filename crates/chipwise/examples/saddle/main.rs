@@ -1,8 +1,12 @@
 //! Compare finishing patterns against a known two-patch saddle after NC replay.
 //! cargo run --profile quick -p chipwise --example saddle
-
+//!
+//! Add -- --compare to compare finishing on both parts at 5 and 10 µm.
+mod comparison;
+use comparison::{Coupon, Trial};
 mod engagement;
 mod reference;
+mod relief;
 use chipwise::{
     Document, Engine, EngineOptions, Job, Part, PlanControl,
     freeform::{FaceId, FreeformFace},
@@ -30,15 +34,20 @@ enum Raster {
     Diagonal,
     EdgeRows,
     NormalOffset,
+    Adaptive,
+    TightUniform,
+    UniformIntervals(u32),
+    Scallop,
 }
 use Raster::*;
 
-// For this specific saddle and setup, locate rows by the desired contact
+// For these coupons and this setup, locate rows by the desired contact
 // point instead of the ball center. Only XY comes from the STEP face normal.
 // The production mesh locator still decides the tip height and clearance.
 fn edge_rows(
     ctx: &PatternCtx<'_>,
-    faces: Option<&[FreeformFace<'_>; 2]>,
+    faces: &[FreeformFace<'_>],
+    rows: &[f64],
 ) -> Result<Vec<Pass>, PlanError> {
     let invalid = |msg| {
         PlanError::new(
@@ -53,20 +62,16 @@ fn edge_rows(
         return Err(invalid("expected a ball tool"));
     };
     let reach = *diameter / 2.;
-    let count = (10.0 / PITCH).ceil() as u32;
-    (0..=count)
-        .map(|row| {
-            let y = -5. + 10. * f64::from(row) / f64::from(count);
+    rows.iter()
+        .enumerate()
+        .map(|(row, &y)| {
             let points = (0..=20)
                 .map(|i| {
                     let x = (-5. + 0.5 * f64::from(i)) * if row % 2 == 0 { 1. } else { -1. };
-                    let Some(faces) = faces else {
+                    if faces.is_empty() {
                         return Ok(Point3::new(x, y, -2.));
                     };
-                    // The two STEP patches meet at x=0. Use the left face on
-                    // the seam. Refuse a missed station instead of inventing a normal.
-                    let face = &faces[usize::from(x > 0.)];
-                    let hit = face.project([x, y, 2.], [0., 0., -1.], 4.).map_err(|err| {
+                    let hit = comparison::project(faces, x, y).map_err(|err| {
                         PlanError::new(
                             ctx.op,
                             Stage::Pattern,
@@ -80,7 +85,7 @@ fn edge_rows(
                 })
                 .collect::<Result<Vec<_>, PlanError>>()?;
             Ok(Pass::Guide {
-                info: PassInfo::cut(row, ctx.depth),
+                info: PassInfo::cut(row as u32, ctx.depth),
                 path: Polyline3::new(points).map_err(|_| invalid("invalid saddle guide"))?,
                 projection: None,
             })
@@ -88,28 +93,29 @@ fn edge_rows(
         .collect()
 }
 enum Guides<'a> {
-    Diagonal,
-    Edges(Option<[FreeformFace<'a>; 2]>),
+    Diagonal(f64),
+    Edges(Vec<FreeformFace<'a>>, &'a [f64]),
 }
 impl Pattern for Guides<'_> {
     fn requires_containment_overlap(&self) -> bool {
         true
     }
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        if let Self::Edges(faces) = self {
-            return edge_rows(ctx, faces.as_ref());
-        }
+        let pitch = match self {
+            Self::Edges(faces, rows) => return edge_rows(ctx, faces, rows),
+            Self::Diagonal(pitch) => *pitch,
+        };
         // At the origin the positive principal direction is (1,1).
         ParallelLines {
             angle: std::f64::consts::FRAC_PI_4,
-            stepover: PITCH,
+            stepover: pitch,
             direction: LineDirection::Zigzag,
             extend: 0.0,
         }
         .generate(ctx)
     }
 }
-impl Strategy for Raster {
+impl Strategy for Trial {
     fn plan(
         &self,
         input: StrategyInput<'_>,
@@ -124,11 +130,26 @@ impl Strategy for Raster {
                     message: error.to_string(),
                 })
         };
-        let guides = match self {
-            Standard => return strategy::builtin(KIND).plan(input, chain),
-            Diagonal => Guides::Diagonal,
-            EdgeRows => Guides::Edges(None),
-            NormalOffset => Guides::Edges(Some([face(0)?, face(1)?])),
+        let guides = match self.raster {
+            Standard | Scallop => {
+                return strategy::builtin(if self.raster == Scallop {
+                    OpKind::ScallopFinish
+                } else {
+                    KIND
+                })
+                .plan(input, chain);
+            }
+            Diagonal => Guides::Diagonal(self.pitch),
+            EdgeRows => Guides::Edges(Vec::new(), &self.rows),
+            NormalOffset | Adaptive | TightUniform | UniformIntervals(_) => Guides::Edges(
+                self.coupon
+                    .faces()
+                    .iter()
+                    .copied()
+                    .map(face)
+                    .collect::<Result<_, _>>()?,
+                &self.rows,
+            ),
         };
         strategy::builtin(KIND).plan(input, &|op, links| {
             chain(&op.with_pattern(&guides).as_input(), links)
@@ -136,20 +157,59 @@ impl Strategy for Raster {
     }
 }
 
-fn run(part: &Part, machine: &str, tool: &str, raster: Raster) -> Result<Value, Box<dyn Error>> {
+fn run(
+    part: &Part,
+    machine: &str,
+    tool: &str,
+    raster: Raster,
+    coupon: Coupon,
+    target: Option<f64>,
+) -> Result<Value, Box<dyn Error>> {
+    let start = Instant::now();
+    let expected_radius = match tool {
+        "bm3" => 1.5,
+        "bm6" => 3.,
+        _ => return Err("unknown tool".into()),
+    };
+    let trial = Trial::new(part, coupon, raster, expected_radius, target)?;
+    let spacing_ms = start.elapsed().as_secs_f64() * 1000.;
+    let (kind, mut settings) = if raster == Scallop {
+        (
+            OpKind::ScallopFinish,
+            json!({"tool":tool,"max_cusp_height_mm":target}),
+        )
+    } else {
+        (
+            KIND,
+            json!({"tool":tool,"stepover_mm":trial.pitch,"pass_angle_deg":0.0}),
+        )
+    };
+    if target.is_some() {
+        // Fixed simulation inputs per cutter, shared by every strategy. The
+        // catalog otherwise suggests different feeds for different patterns.
+        let (feed, plunge) = if tool == "bm6" {
+            (590., 40.)
+        } else {
+            (235., 20.)
+        };
+        settings["feed_mm_min"] = json!(feed);
+        settings["plunge_mm_min"] = json!(plunge);
+        settings["ramp_mm_min"] = json!(plunge);
+        settings["spindle_rpm"] = json!(4000.);
+    }
     let job: Job = serde_json::from_value(json!({
         "machine":machine,"material":"aluminum","workholding":"none","plan_every_face":false,
         "stock":{"kind":"relative","xMin":0.,"xMax":0.,"yMin":0.,"yMax":0.,"zMin":0.,"zMax":0.},
         "setups":[{"id":"top","suggest":false,"work_offset":"G54",
           "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},"origin":{"custom":[0.,0.,0.]}}],
-        "operations":[{"id":"47c64c77-c46b-4f1d-94c1-b5fe700bb133","setup":"top","kind":KIND.as_str(),
-          "enabled":true,"targets":{"faces":[0,1]},"overrides":{"tool":tool,"stepover_mm":PITCH,"pass_angle_deg":0.0}}]
+        "operations":[{"id":"47c64c77-c46b-4f1d-94c1-b5fe700bb133","setup":"top","kind":kind.as_str(),
+          "enabled":true,"targets":{"faces":coupon.faces()},"overrides":settings}]
     }))?;
     let mut doc = Document::new(part.clone(), job);
     let mut opts = EngineOptions::default();
-    if raster != Standard {
+    if !matches!(raster, Standard | Scallop) {
         let mut registry = strategy::defaults();
-        registry.register(KIND, raster);
+        registry.register(KIND, trial.clone());
         opts.strategies = Some(Arc::new(registry));
     }
     let engine = Engine::new(opts);
@@ -157,7 +217,12 @@ fn run(part: &Part, machine: &str, tool: &str, raster: Raster) -> Result<Value, 
     let cold = engine.plan(&doc, &PlanControl::default())?;
     let cold_ms = start.elapsed().as_secs_f64() * 1000.;
     if cold.toolpaths("top").is_empty() {
-        return Err(format!("empty path {:?}", cold.warnings()).into());
+        return Err(format!(
+            "empty path {:?} {:?}",
+            cold.warnings(),
+            cold.planned().operation_outcomes
+        )
+        .into());
     }
     doc.edit(|job| job.step.filename = "renamed.step".into());
     let start = Instant::now();
@@ -195,12 +260,50 @@ fn run(part: &Part, machine: &str, tool: &str, raster: Raster) -> Result<Value, 
             return Err("reference requires a ball nose".into());
         }
     }
+    if (radius - expected_radius).abs() > 1e-8 {
+        return Err("tool radius changed".into());
+    }
+    // Verify the posted cutting feed instead of trusting catalog suggestions.
+    let feed = setup
+        .motion()
+        .moves
+        .iter()
+        .filter(|m| m.tool.is_some() && !m.is_non_cutting())
+        .filter_map(|m| match m.feed {
+            Some(chipwise_sim::motion::Feed::PerMin(f)) => Some(f),
+            _ => None,
+        })
+        .max_by(f64::total_cmp);
+    if target.is_some() && feed != settings["feed_mm_min"].as_f64() {
+        return Err(format!(
+            "posted peak feed {feed:?} differs from requested feed {}",
+            settings["feed_mm_min"]
+        )
+        .into());
+    }
+    let cutting_mm: f64 = plan
+        .toolpaths("top")
+        .iter()
+        .map(|p| p.cutting_length())
+        .sum();
     let stock = engagement::measure(setup, radius);
-    let surface = [
-        reference::measure(setup, radius, 0.5)?,
-        reference::measure(setup, radius, 0.25)?,
+    let mut surface = vec![
+        reference::measure(setup, radius, 0.5, &trial, part.bounds().max[2])?,
+        reference::measure(setup, radius, 0.25, &trial, part.bounds().max[2])?,
     ];
+    if target.is_some() {
+        surface.push(reference::measure(
+            setup,
+            radius,
+            0.125,
+            &trial,
+            part.bounds().max[2],
+        )?);
+    }
     Ok(json!({
+        "cutting_mm":cutting_mm,"peak_feed_mm_min":feed,"settings":settings,
+        "coupon":format!("{coupon:?}"),"target_mm":target,"pitch_mm":trial.pitch,
+        "rows_y_mm":trial.rows,"spacing_ms":spacing_ms,"blank_top":part.bounds().max[2],
         "machine":machine, "tool":tool, "raster":format!("{raster:?}"),
         "replay_s":setup.motion().total, "cold_ms":cold_ms,"edit_ms":edit_ms,
         "machine_s":setup.replay().machine_total, "moves":setup.motion().moves.len(),
@@ -210,12 +313,18 @@ fn run(part: &Part, machine: &str, tool: &str, raster: Raster) -> Result<Value, 
 
 #[allow(dead_code)]
 fn main() -> Result<(), Box<dyn Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--compare") {
+        return comparison::compare();
+    }
     let part = Part::from_step(STEP)?;
 
     for machine in ["generic-tcp-trunnion", "pm728vt", "generic-vmc-linuxcnc"] {
         for tool in ["bm3", "bm6"] {
             for raster in [Standard, Diagonal, EdgeRows, NormalOffset] {
-                println!("{}", run(&part, machine, tool, raster)?);
+                println!(
+                    "{}",
+                    run(&part, machine, tool, raster, Coupon::Saddle, None)?
+                );
             }
         }
     }
@@ -226,8 +335,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[test]
 fn normal_offset_reaches_the_low_corners_on_both_grids() {
     let part = Part::from_step(STEP).unwrap();
-    let control = run(&part, "pm728vt", "bm6", EdgeRows).unwrap();
-    let offset = run(&part, "pm728vt", "bm6", NormalOffset).unwrap();
+    let control = run(&part, "pm728vt", "bm6", EdgeRows, Coupon::Saddle, None).unwrap();
+    let offset = run(&part, "pm728vt", "bm6", NormalOffset, Coupon::Saddle, None).unwrap();
     for result in [&control, &offset] {
         assert!(result["stock"]["engagement_pose_samples"].as_u64().unwrap() > 0);
         assert!(result["machine_s"].as_f64().unwrap() > 0.);

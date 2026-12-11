@@ -39,3 +39,5 @@ pub fn builtin(kind: OpKind) -> &'static dyn Strategy {
         .planner(kind.as_str())
         .expect("every operation kind has a built-in strategy")
 }
+
+pub mod curvature;

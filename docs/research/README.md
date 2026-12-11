@@ -4,6 +4,7 @@ Studies and reviews that inform upcoming work. Each is linked from the GitHub is
 
 | Note | Informs |
 | --- | --- |
+| [Curvature-adaptive ball finishing](2026-12-11-curvature-finishing.md) (Dec 11 2026) | Matched cusp targets (#403), analytic finishing benchmark (#378) |
 | [STEP surface evaluation for finishing guides](2026-12-11-step-face-evaluation.md) (Dec 11 2026) | Open splines (#377), finishing benchmark (#378), periodic trims (#402) |
 | [Finishing a two-patch saddle](2026-12-11-saddle.md) (Dec 11 2026) | Downstream patterns and decoded motion measurements (#389, #378, #377, #388) |
 | [A composable CAM kernel for desktop multi-axis machines](2026-12-11-kernel-audit.md) (Dec 11 2026) | Strategy composition (#375), arc clearance (#386), host and gate parity (#387), engagement (#388) |
