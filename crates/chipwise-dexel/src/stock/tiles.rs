@@ -12,12 +12,15 @@
 //! is its table from position to id. A later replay whose ids differ
 //! translates each run through that table into its own ids.
 
-use super::{Grid, Interval, Range, Ray, RecordedMove, RecordedSweep, StockShape, StockSource};
+use super::{
+    Grid, Interval, Range, Ray, RaySweep, RecordedMove, RecordedSweep, StockShape, StockSource,
+    TILE,
+};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 /// Sweeps hashed together before their digests are combined.
@@ -137,8 +140,72 @@ impl ReplayTile {
 /// A process-local, bounded store of swept tiles, keyed by their names.
 /// A lookup must return only a tile previously inserted under that key.
 pub trait ReplayTileStore: Sync {
+    fn compiled(&self) -> Option<&dyn super::CompiledStore> {
+        None
+    }
+
+    /// Optional independent budget for resumable tiles.
+    fn checkpoints(&self) -> Option<&dyn CheckpointStore> {
+        None
+    }
+
     fn lookup(&self, key: &[u8; 32]) -> Option<Arc<ReplayTile>>;
     fn insert(&self, key: [u8; 32], tile: Arc<ReplayTile>);
+}
+
+/// A replay checkpoint is the working set immediately before the last
+/// toolpath in the tile. Keeping the live lists and row masks preserves
+/// the exact clipping and archive accounting of an uninterrupted sweep.
+pub struct Checkpoint {
+    sources: Box<[u32]>,
+    changed: Vec<Option<RaySweep>>,
+    axial: std::collections::BTreeMap<[u64; 2], [u32; TILE]>,
+    intervals: usize,
+}
+
+pub trait CheckpointStore: Sync {
+    fn lookup(&self, key: &[u8; 32]) -> Option<Arc<Checkpoint>>;
+    fn insert(&self, key: [u8; 32], checkpoint: Arc<Checkpoint>);
+}
+
+impl Checkpoint {
+    pub fn estimated_bytes(&self) -> usize {
+        size_of::<Self>()
+            + size_of_val(self.sources.as_ref())
+            + self.changed.capacity() * size_of::<Option<RaySweep>>()
+            + self.intervals * size_of::<Interval>()
+            + self.axial.len() * 256
+    }
+
+    pub(super) fn restore(
+        &self,
+        sources: &[u32],
+        changed: &mut Vec<Option<RaySweep>>,
+        axial: &mut std::collections::BTreeMap<[u64; 2], [u32; TILE]>,
+    ) -> usize {
+        changed.clone_from(&self.changed);
+        axial.clone_from(&self.axial);
+        if *self.sources != *sources {
+            for interval in changed
+                .iter_mut()
+                .flatten()
+                .flat_map(|ray| &mut ray.removed)
+            {
+                let at = self
+                    .sources
+                    .binary_search(&interval.source)
+                    .expect("prefix source");
+                interval.source = sources[at];
+            }
+        }
+        self.intervals
+    }
+}
+
+pub(super) struct Resume {
+    pub(super) split: usize,
+    key: [u8; 32],
+    pub(super) hit: Option<Arc<Checkpoint>>,
 }
 
 /// The tile names of one replay, and the tiles it swept for the store.
@@ -151,14 +218,14 @@ pub(super) struct Run<'a> {
     group_of: Vec<u32>,
     groups: Vec<Group>,
     swept: Mutex<Vec<([u8; 32], Arc<ReplayTile>)>>,
+    checkpoints: Mutex<Vec<([u8; 32], Arc<Checkpoint>)>>,
+    pending: AtomicUsize,
 }
 
 /// The sweeps of one toolpath: a run of sweeps of moves of one operation.
 struct Group {
     first: u32,
-    /// The digest of its sweeps. A group with a sweep that has no digest has
-    /// none, and no tile it reaches is named.
-    digest: Option<[u8; 32]>,
+    digest: [u8; 32],
     op: Option<usize>,
 }
 
@@ -204,6 +271,8 @@ impl<'a> Run<'a> {
             group_of: Vec::new(),
             groups: Vec::new(),
             swept: Mutex::new(Vec::new()),
+            checkpoints: Mutex::new(Vec::new()),
+            pending: AtomicUsize::new(0),
         };
         let Some(prefix) = store.and_then(|_| prefix(stock, grid)) else {
             return Ok(unnamed);
@@ -227,20 +296,18 @@ impl<'a> Run<'a> {
                     .map(move |start| start..(start + HASH_CHUNK).min(group.end))
             })
             .collect();
-        let digests: Vec<Option<[u8; 32]>> = chunks
+        let digests: Vec<[u8; 32]> = chunks
             .par_iter()
             .map(|chunk| {
-                if canceled.load(Ordering::Relaxed) {
-                    return None;
-                }
+                super::check_canceled(canceled)?;
                 let mut hash = Sha256::new();
                 for record in &sweeps[chunk.clone()] {
-                    record.sweep.hash_replay_geometry(&mut hash)?;
-                    hash.update([u8::from(record.collision)]);
+                    record.sweep.hash_replay_geometry(&mut hash);
+                    hash.update([u8::from(record.collision), u8::from(record.rotary)]);
                 }
-                Some(hash.finalize().into())
+                Ok(hash.finalize().into())
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
         super::check_canceled(canceled)?;
         let mut chunk = digests.into_iter();
         let groups = bounds
@@ -249,16 +316,13 @@ impl<'a> Run<'a> {
                 let mut hash = Sha256::new();
                 hash.update(b"chipwise replay toolpath");
                 hash.update((group.len() as u64).to_le_bytes());
-                let mut named = true;
+
                 for _ in 0..group.len().div_ceil(HASH_CHUNK) {
-                    match chunk.next().expect("chunk digest") {
-                        Some(digest) => hash.update(digest),
-                        None => named = false,
-                    }
+                    hash.update(chunk.next().expect("chunk digest"));
                 }
                 Group {
                     first: group.start as u32,
-                    digest: named.then(|| hash.finalize().into()),
+                    digest: hash.finalize().into(),
                     op,
                 }
             })
@@ -292,7 +356,7 @@ impl<'a> Run<'a> {
         {
             let index = self.group_of[run[0] as usize];
             let group = &self.groups[index as usize];
-            bytes.extend_from_slice(&group.digest?);
+            bytes.extend_from_slice(&group.digest);
             bytes.extend_from_slice(&(run.len() as u32).to_le_bytes());
             for &source in run {
                 let flag = if transverse[source as usize] {
@@ -302,6 +366,9 @@ impl<'a> Run<'a> {
                 };
                 bytes.extend_from_slice(&((source - group.first) | flag).to_le_bytes());
             }
+            // Surface witnesses store absolute sweep ids. Include the base
+            // here even when a changed earlier group never reached this tile.
+            order.extend_from_slice(&group.first.to_le_bytes());
             order.extend_from_slice(&index.to_le_bytes());
             order.extend_from_slice(&group.op.map_or(u64::MAX, |op| op as u64).to_le_bytes());
         }
@@ -314,6 +381,61 @@ impl<'a> Run<'a> {
             key,
             order: hash.finalize().into(),
         })
+    }
+
+    /// Only retain a substantial prefix. Small tiles cost less to
+    /// resweep than to copy, and an unchanged tile needs no checkpoint.
+    pub(super) fn resume(
+        &self,
+        axis: usize,
+        begin: [usize; 2],
+        end: [usize; 2],
+        sources: &[u32],
+        transverse: &[bool],
+    ) -> Option<Resume> {
+        let store = self.store?.checkpoints()?;
+        self.prefix?;
+        let group = self.group_of[*sources.last()? as usize];
+        let split = sources.partition_point(|&source| self.group_of[source as usize] < group);
+        if split < 32 {
+            return None;
+        }
+        let key = self
+            .name(axis, begin, end, &sources[..split], transverse)?
+            .key;
+        Some(Resume {
+            split,
+            key,
+            hit: store.lookup(&key),
+        })
+    }
+
+    pub(super) fn save(
+        &self,
+        resume: &Resume,
+        sources: &[u32],
+        changed: &[Option<RaySweep>],
+        axial: &std::collections::BTreeMap<[u64; 2], [u32; TILE]>,
+        intervals: usize,
+    ) {
+        let charge = size_of::<Checkpoint>()
+            + size_of_val(sources)
+            + size_of_val(changed)
+            + intervals * size_of::<Interval>()
+            + axial.len() * 256;
+        if self.pending.fetch_add(charge, Ordering::Relaxed) + charge > 128 << 20 {
+            return;
+        }
+        let checkpoint = Checkpoint {
+            sources: sources.into(),
+            changed: changed.to_owned(),
+            axial: axial.clone(),
+            intervals,
+        };
+        self.checkpoints
+            .lock()
+            .expect("tile checkpoints")
+            .push((resume.key, Arc::new(checkpoint)));
     }
 
     pub(super) fn find(&self, key: &[u8; 32]) -> Option<Arc<ReplayTile>> {
@@ -336,6 +458,11 @@ impl<'a> Run<'a> {
         if let Some(store) = self.store {
             for (key, tile) in self.swept.into_inner().expect("swept tiles") {
                 store.insert(key, tile);
+            }
+        }
+        if let Some(store) = self.store.and_then(|s| s.checkpoints()) {
+            for (key, value) in self.checkpoints.into_inner().expect("tile checkpoints") {
+                store.insert(key, value);
             }
         }
         let prefix = self.prefix?;
@@ -426,10 +553,7 @@ mod tests {
     use crate::tool::{Component, Tool};
     use chipwise_cutter::CutterShape;
     use chipwise_geom::array::Pose;
-    use std::{
-        collections::{BTreeMap, HashMap},
-        sync::atomic::AtomicUsize,
-    };
+    use std::collections::{BTreeMap, HashMap};
 
     const SHAPE: StockShape = StockShape::Box {
         min: [0.0; 3],
@@ -664,5 +788,53 @@ mod tests {
         let serial = pool(1).install(check_edits);
         let parallel = pool(4).install(check_edits);
         assert!(serial == parallel, "thread count changed the replay");
+    }
+    #[test]
+    fn wedge_turn_tiles_are_named_and_reused() {
+        let store = Store::default();
+        let tools = tools();
+        let pose = |angle: f64| {
+            let axis = chipwise_geom::array::rotate([0., 1., 0.], [1., 0., 0.], angle.to_radians());
+            Pose {
+                axis,
+                tip: chipwise_geom::array::add([4., 0., 1.], chipwise_geom::array::scale(axis, 2.)),
+            }
+        };
+        for (step, angle) in [10., 10., 12.].into_iter().enumerate() {
+            let motions = [PoseMove {
+                from: pose(0.),
+                to: pose(angle),
+                tool: Some(1),
+                op: Some(0),
+                rapid: false,
+                line: 1,
+                t0: 0.,
+                t1: 1.,
+            }];
+            let sweep = |tiles| {
+                sweep_input_remembering(
+                    ReplayInput::Poses(&motions, &tools),
+                    StockSource::Shape(SHAPE),
+                    Settings {
+                        spacing: Some(0.1),
+                        ..Default::default()
+                    },
+                    &NEVER_CANCELED,
+                    tiles,
+                )
+                .unwrap()
+            };
+            let fresh = sweep(None);
+            let hit = sweep(Some(&store));
+            assert!(fresh.0.sweeps.iter().any(|s| s.sweep.is_turn()));
+            assert!(report(&hit) == report(&fresh));
+            let (hits, misses) = store.take();
+            assert_eq!(hits + misses, TILES);
+            if step == 1 {
+                assert_eq!(hits, TILES)
+            } else {
+                assert!(misses > 0);
+            }
+        }
     }
 }

@@ -381,9 +381,15 @@ impl Simulation {
         verdicts: Option<&dyn VerdictStore>,
     ) -> Result<Self, String> {
         let mut result = Self::unjudged(swept, part, finish_tolerance, removal);
-        let judged = result.classify(part, finish_tolerance, canceled, verdicts)?;
+        let mut judged = result.classify(part, finish_tolerance, canceled, verdicts)?;
         if let Some(part) = part {
-            result.find_surface_gouges(part, finish_tolerance, canceled)?;
+            result.find_surface_gouges_keeping(
+                part,
+                finish_tolerance,
+                canceled,
+                verdicts,
+                &mut judged,
+            )?;
         }
         // A judgement that stops keeps nothing.
         if let Some(store) = verdicts {
@@ -950,17 +956,19 @@ impl Simulation {
             .transpose()?
             .unwrap_or_default();
         profile_phase("part crossings", started);
-        if grid.count() > DENSE_CLASS_LIMIT {
+        let prefix = verdicts.and_then(|_| self.verdict_prefix(part, tolerance));
+        let large = grid.count() > DENSE_CLASS_LIMIT;
+        if large && (prefix.is_none() || part.is_none()) {
             if let Some(part) = part {
                 self.classify_runs(part, &crossings, tolerance, canceled)?;
             }
             self.part_columns = crossings;
             return Ok(Vec::new());
         }
+        let run_count = AtomicUsize::new(0);
         let started = std::time::Instant::now();
         // Each block of cells is judged on its own: a cell's verdict reads
         // only its three rays, its column of part crossings and the part.
-        let prefix = verdicts.and_then(|_| self.verdict_prefix(part, tolerance));
         let counts = grid.dims.map(|n| n.div_ceil(REPLAY_TILE));
         // A block's place, and its first and last cells plus one.
         let place = |block: usize| {
@@ -979,57 +987,70 @@ impl Simulation {
             .map(|block| {
                 let (at, begin, end) = place(block);
                 let key = prefix.and_then(|prefix| self.block_key(prefix, at));
-                if let Some(kept) = key
+                check_canceled(canceled)?;
+                let (judged, publish) = if let Some(kept) = key
                     .as_ref()
                     .and_then(|key| verdicts.and_then(|store| store.lookup(key)))
                 {
-                    check_canceled(canceled)?;
-                    return Ok((kept, None));
+                    (kept, None)
+                } else {
+                    let mut samples = Samples::default();
+                    let runs = classes::RunGrid::block(begin, end, canceled, |indices| {
+                        let column = indices[0] + grid.dims[0] * indices[1];
+                        self.classify_cell(
+                            indices,
+                            grid.point(indices),
+                            part.map(|part| (part, crossings[column].as_slice())),
+                            tolerance,
+                            &mut samples,
+                        )
+                    })?;
+                    (Arc::new(VerdictBlock(Block::Cells { runs, samples })), key)
+                };
+                let Block::Cells { runs, .. } = &judged.0 else {
+                    unreachable!("cell block")
+                };
+                // At most one extra run per row at each X seam. If a
+                // pathological volume exhausts the scratch budget, retry
+                // with the streaming classifier and its original run cap.
+                if large
+                    && run_count.fetch_add(runs.len(), Ordering::Relaxed) + runs.len()
+                        > classes::MAX_RUNS
+                {
+                    return Ok(None);
                 }
-                let mut samples = Samples::default();
-                let mut cells = Vec::with_capacity((0..3).map(|i| end[i] - begin[i]).product());
-                for z in begin[2]..end[2] {
-                    check_canceled(canceled)?;
-                    for y in begin[1]..end[1] {
-                        for x in begin[0]..end[0] {
-                            let indices = [x, y, z];
-                            let column = x + grid.dims[0] * y;
-                            cells.push(self.classify_cell(
-                                indices,
-                                grid.point(indices),
-                                part.map(|part| (part, crossings[column].as_slice())),
-                                tolerance,
-                                &mut samples,
-                            ));
-                        }
-                    }
-                }
-                let judged = Arc::new(VerdictBlock {
-                    cells: cells.into(),
-                    samples,
-                });
-                Ok::<_, String>((judged, key))
+                Ok::<_, String>(Some((judged, publish)))
             })
-            .collect::<Result<Vec<_>, String>>()?;
-        let mut cells = vec![Cell::default(); grid.count()];
+            .collect::<Result<Option<Vec<_>>, String>>()?;
+        let Some(blocks) = blocks else {
+            self.classify_runs(
+                part.expect("large grid with part"),
+                &crossings,
+                tolerance,
+                canceled,
+            )?;
+            self.part_columns = crossings;
+            return Ok(Vec::new());
+        };
         let mut samples = Samples::default();
-        for (block, (judged, _)) in blocks.iter().enumerate() {
-            let (_, begin, end) = place(block);
-            let width = end[0] - begin[0];
-            let mut rows = judged.cells.chunks_exact(width);
-            for z in begin[2]..end[2] {
-                for y in begin[1]..end[1] {
-                    let start = grid.index([begin[0], y, z]);
-                    cells[start..start + width].copy_from_slice(rows.next().expect("a judged row"));
-                }
-            }
-            samples.merge(judged.samples);
+        for (judged, _) in &blocks {
+            let Block::Cells { samples: other, .. } = &judged.0 else {
+                unreachable!("cell block")
+            };
+            samples.merge(*other);
         }
         self.final_deviation = samples;
-        self.classes = Classes::Dense(cells.iter().map(|cell| cell.class).collect());
+        let runs = classes::RunGrid::join(grid, &blocks, canceled)?;
         profile_phase("part classification", started);
         let started = std::time::Instant::now();
-        self.regions = self.group_cells(&cells, self.end_time(), canceled)?;
+        if let Some(part) = part {
+            self.regions = runs.regions(self, part, canceled)?;
+        }
+        self.classes = if large {
+            Classes::Runs(runs)
+        } else {
+            Classes::Dense(runs.labels())
+        };
         profile_phase("region grouping", started);
         self.part_columns = crossings;
         self.summarize_regions();
@@ -1317,17 +1338,24 @@ struct Cell {
     distance: f32,
 }
 
-/// The verdict on one block of cells, at most `REPLAY_TILE` a side: each
-/// cell's class and distance in X-fast order, and the deviation it samples.
-pub struct VerdictBlock {
-    cells: Box<[Cell]>,
-    samples: Samples,
+/// A cache entry for a block of cells or a tile of surface probes.
+pub struct VerdictBlock(Block);
+
+enum Block {
+    Cells {
+        runs: classes::RunGrid,
+        samples: Samples,
+    },
+    Surface(Box<[(usize, surface_gouge::SurfaceGouge)]>),
 }
 
 impl VerdictBlock {
-    /// Conservative charge for a store's eviction policy.
     pub fn estimated_bytes(&self) -> usize {
-        size_of::<Self>() + size_of_val(self.cells.as_ref())
+        size_of::<Self>()
+            + match &self.0 {
+                Block::Cells { runs, .. } => runs.bytes(),
+                Block::Surface(points) => size_of_val(points.as_ref()),
+            }
     }
 }
 

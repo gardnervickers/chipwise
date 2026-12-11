@@ -89,9 +89,13 @@ pub(crate) struct Sweep {
 }
 
 impl Sweep {
-    /// Exact ray-solver inputs for a translated slab. The turn kernel uses
-    /// different geometry and currently takes the ordinary full replay.
-    pub(crate) fn hash_replay_geometry(&self, hash: &mut sha2::Sha256) -> Option<()> {
+    #[cfg(test)]
+    pub(crate) fn is_turn(&self) -> bool {
+        self.turn.is_some()
+    }
+
+    /// Exact ray-solver inputs for a translated slab or a turn.
+    pub(crate) fn hash_replay_geometry(&self, hash: &mut sha2::Sha256) {
         use sha2::Digest;
         let Self {
             start,
@@ -103,8 +107,9 @@ impl Sweep {
             min,
             max,
         } = self;
-        if turn.is_some() {
-            return None;
+        hash.update([u8::from(turn.is_some())]);
+        if let Some(turn) = turn {
+            turn.hash_geometry(hash);
         }
         for number in start
             .iter()
@@ -136,7 +141,6 @@ impl Sweep {
                 }
             }
         }
-        Some(())
     }
 
     pub fn new(from: Pose, to: Pose, axis: Point, layer: Layer) -> Self {

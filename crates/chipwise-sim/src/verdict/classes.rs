@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::{HashMap, VecDeque};
 
-const MAX_RUNS: usize = 8_000_000;
+pub(super) const MAX_RUNS: usize = 8_000_000;
 const MAX_TIE_WORDS: usize = 2_000_000;
 
 pub(super) enum Classes {
@@ -82,29 +82,38 @@ impl RowWriter<'_> {
         if self.x == end {
             return;
         }
+        self.append(Run {
+            row: self.row,
+            start: self.x,
+            end,
+            deepest: self.x,
+            class: cell.class,
+            tied: end - self.x > 1,
+            distance: cell.distance,
+        });
+    }
+
+    /// Join a row segment, preserving the earliest maximum and ties as if
+    /// its cells had been pushed one at a time.
+    fn append(&mut self, next: Run) {
+        debug_assert_eq!(self.x, next.start);
         if let Some(run) = self.runs.last_mut().filter(|run| {
-            run.row == self.row && run.class == cell.class && run.cell().region() == cell.region()
+            run.row == self.row
+                && run.class == next.class
+                && run.cell().region() == next.cell().region()
         }) {
-            run.end = end;
-            if cell.distance > run.distance {
-                run.distance = cell.distance;
-                run.deepest = self.x;
-                run.tied = end - self.x > 1;
-            } else if cell.distance == run.distance {
+            run.end = next.end;
+            if next.distance > run.distance {
+                run.distance = next.distance;
+                run.deepest = next.deepest;
+                run.tied = next.tied;
+            } else if next.distance == run.distance {
                 run.tied = true;
             }
         } else {
-            self.runs.push(Run {
-                row: self.row,
-                start: self.x,
-                end,
-                deepest: self.x,
-                class: cell.class,
-                tied: end - self.x > 1,
-                distance: cell.distance,
-            });
+            self.runs.push(next);
         }
-        self.x = end;
+        self.x = next.end;
     }
 }
 
@@ -129,6 +138,82 @@ pub(super) struct RunGrid {
 }
 
 impl RunGrid {
+    pub(super) fn bytes(&self) -> usize {
+        self.runs.capacity() * size_of::<Run>() + self.rows.capacity() * size_of::<u32>()
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.runs.len()
+    }
+
+    /// The block keeps X runs, with X in grid coordinates. A row's maxima
+    /// and multiplicity are sufficient to join it to adjacent blocks.
+    pub(super) fn block(
+        begin: [usize; 3],
+        end: [usize; 3],
+        canceled: &AtomicBool,
+        mut cell: impl FnMut([usize; 3]) -> Cell,
+    ) -> Result<Self, String> {
+        let mut runs = Vec::new();
+        let mut rows = Vec::with_capacity((end[1] - begin[1]) * (end[2] - begin[2]) + 1);
+        for z in begin[2]..end[2] {
+            check_canceled(canceled)?;
+            for y in begin[1]..end[1] {
+                let row = rows.len() as u32;
+                rows.push(runs.len() as u32);
+                let mut writer = RowWriter {
+                    runs: &mut runs,
+                    row,
+                    x: begin[0] as u16,
+                };
+                for x in begin[0]..end[0] {
+                    writer.push((x + 1) as u16, cell([x, y, z]));
+                }
+            }
+        }
+        rows.push(runs.len() as u32);
+        Ok(Self {
+            nx: end[0] - begin[0],
+            rows,
+            runs,
+        })
+    }
+
+    pub(super) fn join(
+        grid: Grid,
+        blocks: &[(Arc<VerdictBlock>, Option<[u8; 32]>)],
+        canceled: &AtomicBool,
+    ) -> Result<Self, String> {
+        let [_, ny, _] = grid.dims;
+        let [bx, by, _] = grid.dims.map(|n| n.div_ceil(REPLAY_TILE));
+        let (joined, _) = Self::build(grid, canceled, |row, writer, _| {
+            let y = row % ny;
+            let z = row / ny;
+            let start = (z / REPLAY_TILE * by + y / REPLAY_TILE) * bx;
+            let height = REPLAY_TILE.min(ny - y / REPLAY_TILE * REPLAY_TILE);
+            let local = z % REPLAY_TILE * height + y % REPLAY_TILE;
+            for (block, _) in &blocks[start..start + bx] {
+                let Block::Cells { runs, .. } = &block.0 else {
+                    unreachable!("cell block")
+                };
+                for &segment in &runs.runs[runs.row(local)] {
+                    writer.append(Run {
+                        row: row as u32,
+                        ..segment
+                    });
+                }
+            }
+        })?;
+        Ok(joined)
+    }
+
+    pub(super) fn labels(&self) -> Vec<u8> {
+        self.runs
+            .iter()
+            .flat_map(|run| std::iter::repeat_n(run.class, (run.end - run.start) as usize))
+            .collect()
+    }
+
     /// Generate rows in parallel, keeping only run endpoints and the largest
     /// deviation within each run. The run budget is shared by all workers.
     fn build(
@@ -190,7 +275,7 @@ impl RunGrid {
         row.start + self.runs[row].partition_point(|run| run.end <= x)
     }
 
-    fn regions(
+    pub(super) fn regions(
         &self,
         sim: &Simulation,
         part: &PartMesh,

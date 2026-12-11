@@ -267,7 +267,7 @@ pub(super) fn sweeps_key(grid: Grid, sweeps: &[RecordedSweep]) -> Option<Key> {
     }
     hash.update((sweeps.len() as u64).to_le_bytes());
     for record in sweeps {
-        record.sweep.hash_replay_geometry(&mut hash)?;
+        record.sweep.hash_replay_geometry(&mut hash);
     }
     Some(hash.finalize().into())
 }

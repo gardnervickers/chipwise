@@ -48,9 +48,102 @@ impl MachineMoves for Joints<'_> {
     }
 
     fn compile(&self, sweeps: &mut SweepCompiler<'_>, canceled: &AtomicBool) -> Result<(), String> {
+        let mut first = 0;
+        for path in self.moves.chunk_by(|a, b| a.op == b.op) {
+            sweeps.check_canceled(canceled)?;
+            let program = Joints {
+                moves: path,
+                machine: self.machine,
+            };
+            // A constant-axis line needs only two forward evaluations.
+            // Cache only paths paying for curved or rotary subdivision.
+            sweeps.toolpath(
+                first,
+                || program.sweep_key(),
+                |sweeps| program.compile_at(first, sweeps, canceled),
+            )?;
+            first += path.len();
+        }
+        Ok(())
+    }
+
+    fn clock(&self) -> Arc<dyn MoveClock> {
+        Arc::new(JointClock(self.moves.to_vec()))
+    }
+}
+
+impl Joints<'_> {
+    fn sweep_key(&self) -> Option<[u8; 32]> {
+        use crate::motion::MoveKind;
+        use sha2::{Digest, Sha256};
+        if self.moves.iter().all(JointMove::is_constant_axis_linear) {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        let family = self.machine.sweep_family()?;
+        hash.update(family.len().to_le_bytes());
+        hash.update(family);
+        for value in self.machine.work_from_part() {
+            hash.update(value.to_le_bytes());
+        }
+        hash.update(self.machine.rotary().len().to_le_bytes());
+        for axis in self.machine.rotary() {
+            hash.update(axis.name.len().to_le_bytes());
+            hash.update(&axis.name);
+            hash.update([axis.moves as u8]);
+            for value in axis.axis.into_iter().chain(axis.center).chain([axis.sign]) {
+                hash.update(value.to_le_bytes());
+            }
+        }
+        for movement in self.moves {
+            hash.update([
+                movement.interp as u8,
+                u8::from(movement.is_non_cutting()),
+                u8::from(movement.tool.is_some()),
+            ]);
+            hash.update(movement.tool.unwrap_or_default().to_le_bytes());
+            for value in movement
+                .from
+                .into_iter()
+                .chain(movement.to)
+                .chain([movement.gauge_length])
+            {
+                hash.update(value.to_le_bytes());
+            }
+            match movement.kind {
+                MoveKind::Rapid => hash.update([0]),
+                MoveKind::Linear => hash.update([1]),
+                MoveKind::Arc {
+                    center,
+                    normal,
+                    sweep,
+                } => {
+                    hash.update([2]);
+                    for value in center.into_iter().chain(normal).chain([sweep]) {
+                        hash.update(value.to_le_bytes());
+                    }
+                }
+                MoveKind::Spline(cubic) => {
+                    hash.update([3]);
+                    for value in cubic.controls_work.into_iter().flatten() {
+                        hash.update(value.to_le_bytes());
+                    }
+                }
+            }
+        }
+        Some(hash.finalize().into())
+    }
+
+    fn compile_at(
+        &self,
+        first: usize,
+        sweeps: &mut SweepCompiler<'_>,
+        canceled: &AtomicBool,
+    ) -> Result<(), String> {
         let machine = self.machine;
         let spacing = sweeps.spacing();
-        for (index, movement) in self.moves.iter().enumerate() {
+        for (offset, movement) in self.moves.iter().enumerate() {
+            let index = offset + first;
             sweeps.check_canceled(canceled)?;
             let rapid = movement.is_non_cutting();
             let Some(tool) = movement.tool else {
@@ -110,12 +203,7 @@ impl MachineMoves for Joints<'_> {
         }
         Ok(())
     }
-
-    fn clock(&self) -> Arc<dyn MoveClock> {
-        Arc::new(JointClock(self.moves.to_vec()))
-    }
 }
-
 /// Sweep timed joint moves. Each move's tool index addresses `tools`.
 pub fn simulate(
     machine: &dyn Kinematics,

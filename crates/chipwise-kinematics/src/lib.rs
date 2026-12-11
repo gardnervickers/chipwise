@@ -141,6 +141,13 @@ pub use chipwise_geom::array::Pose;
 /// Inverse solutions use the supplied physical joints as a continuity reference;
 /// controller-specific wrapped addresses belong to the decoder and post.
 pub trait Kinematics: Send + Sync {
+    /// Opt in to process-local sweep reuse only if this implementation's
+    /// forward map is entirely determined by its frame and ordered rotaries.
+    /// Custom implementations default to independent compilation.
+    fn sweep_family(&self) -> Option<&'static str> {
+        None
+    }
+
     fn kind(&self) -> &'static str;
     fn joints(&self) -> &[Joint];
     fn work_from_part(&self) -> Transform;
@@ -383,6 +390,10 @@ impl Xyz {
 }
 
 impl Kinematics for Xyz {
+    fn sweep_family(&self) -> Option<&'static str> {
+        Some(std::any::type_name::<Self>())
+    }
+
     fn kind(&self) -> &'static str {
         "xyz"
     }
@@ -517,6 +528,10 @@ impl XyzA {
 }
 
 impl Kinematics for XyzA {
+    fn sweep_family(&self) -> Option<&'static str> {
+        Some(std::any::type_name::<Self>())
+    }
+
     fn kind(&self) -> &'static str {
         "xyza"
     }
