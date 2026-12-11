@@ -61,6 +61,15 @@ impl Part {
             .position(|id| id == host_id)
     }
 
+    /// Query a trimmed STEP spline in the part frame. The face handle
+    /// borrows this geometry snapshot and never needs a live CAD host.
+    pub fn freeform_face(
+        &self,
+        id: crate::freeform::FaceId,
+    ) -> Result<crate::freeform::FreeformFace<'_>, crate::freeform::FaceError> {
+        self.inner.freeform_face(id)
+    }
+
     /// The core part record, for crates of this workspace.
     #[doc(hidden)]
     pub fn inner(&self) -> &chipwise_cam::Part {

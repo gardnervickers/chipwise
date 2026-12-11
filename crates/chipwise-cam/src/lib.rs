@@ -14,6 +14,7 @@ mod linked_chains;
 use crate::spec::OpKind;
 use linked_chains::normalize_operations;
 pub mod finish_selection;
+pub mod freeform;
 pub mod fixtures;
 pub mod job;
 mod job_policy;

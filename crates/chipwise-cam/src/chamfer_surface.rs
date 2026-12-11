@@ -16,6 +16,8 @@ pub struct ChamferSurface {
     /// Which of the file's products the part is.
     product: usize,
     mesh: OnceLock<Result<TriMesh, String>>,
+    // Body picks change the clearance mesh but preserve source face numbers.
+    geometry: Arc<OnceLock<Result<haecceity::Part, String>>>,
     source_key: Arc<OnceLock<[u8; 32]>>,
 }
 
@@ -25,6 +27,7 @@ impl ChamferSurface {
             source,
             product,
             mesh: OnceLock::new(),
+            geometry: Arc::default(),
             source_key: Arc::default(),
         }
     }
@@ -35,15 +38,29 @@ impl ChamferSurface {
             source: self.source.clone(),
             product: self.product,
             mesh: OnceLock::new(),
+            geometry: self.geometry.clone(),
             source_key: self.source_key.clone(),
         }
     }
 
-    pub(crate) fn source_key(&self) -> [u8; 32] {
+    pub(crate) fn geometry(&self) -> Result<&haecceity::Part, &String> {
+        self.geometry
+            .get_or_init(|| self.load().map(|loaded| loaded.part))
+            .as_ref()
+    }
+
+    fn load(&self) -> Result<specify_core::part::LoadedPart, String> {
+        File::of_shared(Path::new("part STEP"), self.source.clone())
+            .and_then(|file| file.load(Some(self.product)))
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn source_key(&self) -> crate::freeform::SourceKey {
         use sha2::{Digest, Sha256};
-        *self
+        let hash = *self
             .source_key
-            .get_or_init(|| Sha256::digest(self.source.as_slice()).into())
+            .get_or_init(|| Sha256::digest(self.source.as_slice()).into());
+        crate::freeform::SourceKey::new(hash, self.product)
     }
 
     pub(crate) fn mesh(&self, part: &Part) -> Result<&TriMesh, String> {
@@ -54,9 +71,7 @@ impl ChamferSurface {
     }
 
     fn build(&self, part: &Part) -> Result<TriMesh, String> {
-        let source = File::of_shared(Path::new("chamfer STEP"), self.source.clone())
-            .and_then(|file| file.load(Some(self.product)))
-            .map_err(|e| e.to_string())?;
+        let source = self.load()?;
         let face_count = part.mesh["faces"].as_array().map(Vec::len);
         if face_count != Some(source.binding.face_count) || !source.unresolved_faces.is_empty() {
             return Err("Cannot certify the interior chamfer with unresolved STEP faces.".into());
