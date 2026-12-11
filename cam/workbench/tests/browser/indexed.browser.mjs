@@ -14,6 +14,7 @@ test('drag and type A on the bearing block, then duplicate roughing for four sid
   try {
     const page = await browser.newPage({viewport:{width:1600, height:1000}});
     page.setDefaultTimeout(180000);
+    page.on('pageerror', (error) => console.error(error));
     await page.goto(url);
     await page.locator('[data-sample="bearing-block"]').click();
     await page.waitForFunction(() => sessionStorage.getItem('chipwise.workbench.job'));
@@ -24,24 +25,26 @@ test('drag and type A on the bearing block, then duplicate roughing for four sid
       assert.ok(response.ok(), await response.text());
       return response.json();
     };
-    const settled = async (check = () => true) => {
+    const readWhen = async (check) => {
       for (let i = 0; i < 750; i++) {
         const snapshot = await get();
         if (snapshot.planError) throw new Error(JSON.stringify(snapshot.planError));
-        if (snapshot.planRevision === snapshot.rev && !snapshot.planning && check(snapshot)) return snapshot;
+        if (check(snapshot)) return snapshot;
         await page.waitForTimeout(400);
       }
       throw new Error('the job did not publish the requested edit');
     };
+    const settled = (check = () => true) =>
+      readWhen((job) => job.planRevision === job.rev && !job.planning && check(job));
     const edit = async (method, path, body, rev) => {
       const response = await page.request.fetch(api.href + path, {
         method, data:body, headers:{'If-Match':String(rev), Prefer:'respond-async'},
       });
       assert.ok(response.ok(), await response.text());
     };
-    const snapshot = await settled();
+    const isRoughing = (op) => op.kind === 'adaptive' && (op.orientation?.a ?? 0) === 0;
+    const snapshot = await readWhen((job) => job.setups[0]?.ops.some(isRoughing));
     const setup = snapshot.setups[0];
-    const isRoughing = (op) => op.kind === 'adaptive' && (op.readouts?.rotaryIndex?.A ?? 0) === 0;
     const source = setup.ops.find(isRoughing);
     assert.ok(source, 'bearing block starts with roughing at setup Z');
     const byId = (job, id) => job.setups[0].ops.find((op) => op.id === id);
