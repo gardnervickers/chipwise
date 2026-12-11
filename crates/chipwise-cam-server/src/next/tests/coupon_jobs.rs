@@ -783,4 +783,52 @@ async fn coupon_drill_added_to_a_fresh_job_seats_the_stock_on_parallels() {
     assert_eq!(drill["status"], "generated", "{drill}");
     let tip = drill["zMin"].as_f64().unwrap();
     assert!((-14.0..-13.4).contains(&tip), "{drill}");
+
+    // #269: follow the actual fix offered for the same drill with an
+    // explicit bare bed. Clearance alone would leave no contact patches.
+    let bare = edit("POST", "/commands", json!({"rev":drilled["rev"], "commands":[
+        {"action":"setupSettings","target":setup["id"],"body":{"vise":{"underStockClearance":0.}}}
+    ]})).await;
+    let issues = call(
+        &app,
+        "GET",
+        &format!("{job}/issues"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let fix = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|issue| issue["fixes"].as_array().into_iter().flatten())
+        .find(|fix| {
+            fix["label"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Raise on parallels,"))
+        })
+        .unwrap_or_else(|| panic!("{issues}"));
+    let raised = edit(
+        "POST",
+        "/commands",
+        json!({"rev":bare["rev"], "commands":fix["commands"]}),
+    )
+    .await;
+    assert_eq!(
+        ops(&raised).next().unwrap()["status"],
+        "generated",
+        "{raised}"
+    );
+    let setup = &raised["setups"][0];
+    assert_eq!(setup["fixtures"]["items"].as_array().unwrap().len(), 2);
+    let assessment = &setup["workholdingAdequacy"];
+    assert_eq!(
+        assessment["seatSource"], "resolved supports",
+        "{assessment}"
+    );
+    assert_eq!(
+        assessment["supportPercent"],
+        drilled["setups"][0]["workholdingAdequacy"]["supportPercent"]
+    );
+    assert!(assessment["supportPercent"].as_f64().unwrap() >= 8.);
 }

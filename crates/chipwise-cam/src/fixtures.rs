@@ -223,6 +223,10 @@ pub struct Vise {
     /// Verified vertical clearance beneath the stock at the hole exits.
     #[serde(default)]
     pub under_stock_clearance: f64,
+    /// Fit edge supports in the specified gap, clear of drill exits. A
+    /// clearance entered on its own describes only an open underside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallels: bool,
     #[serde(default = "vise_clearance")]
     pub clearance: f64,
     #[serde(default = "jaw_width")]
@@ -951,6 +955,7 @@ fn resolve_projected(
     let default_vise = Vise {
         grip_depth: None,
         under_stock_clearance: 0.0,
+        parallels: false,
         clearance: vise_clearance(),
         jaw_width: jaw_width(),
         axis: JawAxis::X,
@@ -1026,6 +1031,10 @@ fn resolve_projected(
             "underStockClearance":vise.under_stock_clearance,
             "gripDepthSource":if vise.grip_depth.is_some() {"job"} else {"auto"},
         });
+        if vise.under_stock_clearance > 0. {
+            // A gap alone is not evidence that supports were installed.
+            setup["parallels"] = json!(false);
+        }
         if depth == 0. {
             setup["fixtures"] = json!(boxes);
             return Ok(());
@@ -1126,22 +1135,28 @@ pub(crate) struct DrillBreakthrough {
     pub tip_z: f64,
 }
 
-/// Seat the stock on clear edge parallels wherever the default jaws can do so.
-pub(crate) fn seat_automatic_vise(
+/// Fit supports around the exits. An authored gap stays fixed even if a
+/// later drill needs more room, so the usual base collision still fires.
+pub(crate) fn seat_vise(
     setup: &mut Value,
     drills: &[DrillBreakthrough],
     tolerance: f64,
+    fixed_gap: Option<f64>,
 ) -> Result<(), String> {
-    let Some(deepest) = drills.iter().map(|drill| drill.tip_z).reduce(f64::min) else {
-        return Ok(());
-    };
     let stock = gripped_stock(setup)?;
-    let [xmin, ymin, bottom] = stock.min;
-    let [xmax, ymax, _] = stock.max;
+    let bottom = stock.min[2];
     let margin = 2.0 * tolerance;
-    let gap = (bottom - deepest + margin).ceil();
-    setup["vise"]["underStockClearance"] = json!(gap);
-    setup["vise"]["underStockClearanceSource"] = json!("auto");
+    let gap = if let Some(gap) = fixed_gap {
+        gap
+    } else {
+        let Some(deepest) = drills.iter().map(|drill| drill.tip_z).reduce(f64::min) else {
+            return Ok(());
+        };
+        let gap = (bottom - deepest + margin).ceil();
+        setup["vise"]["underStockClearance"] = json!(gap);
+        setup["vise"]["underStockClearanceSource"] = json!("auto");
+        gap
+    };
     // The jaws and body now stand on the floor below the parallels.
     let floor = bottom - gap;
     for item in setup["fixtures"].as_array_mut().into_iter().flatten() {
@@ -1156,14 +1171,17 @@ pub(crate) fn seat_automatic_vise(
         }
     }
 
-    // The default jaws run along X. Reserve the full cutter radius in Y at
-    // every exit, then fit the parallels into the two remaining edge strips.
+    // Reserve the full cutter radius across the jaws at every exit.
+    let along = usize::from(setup["vise"]["axis"] == "Y");
+    let across = 1 - along;
+    let (xmin, xmax) = (stock.min[along], stock.max[along]);
+    let (ymin, ymax) = (stock.min[across], stock.max[across]);
     let max_width = 6.0_f64.min((ymax - ymin) / 4.0);
     let lower = drills.iter().fold(ymin + max_width, |upper, drill| {
-        upper.min(drill.center[1] - drill.radius - margin)
+        upper.min(drill.center[across] - drill.radius - margin)
     });
     let upper = drills.iter().fold(ymax - max_width, |lower, drill| {
-        lower.max(drill.center[1] + drill.radius + margin)
+        lower.max(drill.center[across] + drill.radius + margin)
     });
     let fits_parallels = lower - ymin > margin && ymax - upper > margin;
     setup["parallels"] = json!(fits_parallels);
@@ -1173,7 +1191,9 @@ pub(crate) fn seat_automatic_vise(
         return Ok(());
     }
     let center = xmin.midpoint(xmax);
-    let half_length = (xmax - xmin).min(jaw_width()) / 2.0;
+    let width = setup["vise"]["jawWidth"].as_f64().unwrap_or_else(jaw_width);
+    let half_length = (xmax - xmin).min(width) / 2.0;
+    let position = |x, y, z| if along == 0 { [x, y, z] } else { [y, x, z] };
     let boxes = setup["fixtures"]
         .as_array_mut()
         .expect("resolved fixture boxes");
@@ -1183,8 +1203,8 @@ pub(crate) fn seat_automatic_vise(
             &format!("Vise parallel {}", index + 1),
             FixtureKind::Box,
             Bounds {
-                min: [center - half_length, lo, bottom - gap],
-                max: [center + half_length, hi, bottom],
+                min: position(center - half_length, lo, bottom - gap),
+                max: position(center + half_length, hi, bottom),
             },
             &AppliesTo::default(),
         );
@@ -1376,6 +1396,36 @@ mod tests {
         assert_eq!(resolved(grown), ([2., 17.], [-26., -11.], [-10., -3.]));
     }
 
+    #[test]
+    fn fixed_parallels_follow_the_authored_jaw_axis_and_width() {
+        let mut setup = json!({
+            "vise":{"jawWidth":20., "axis":"Y", "underStockClearance":2.},
+            "gripped_stock":{"min":[0.,0.,0.],"max":[40.,60.,16.]},
+            "fixtures":[]
+        });
+        let drill = DrillBreakthrough {
+            center: [5., 30.],
+            radius: 2.,
+            tip_z: -3.,
+        };
+        seat_vise(&mut setup, &[drill], 0.01, Some(2.)).unwrap();
+        assert_eq!(setup["vise"]["underStockClearance"], 2.);
+        let left = &setup["fixtures"][0];
+        assert_eq!(left["min"], json!([0., 20., -2.]));
+        assert_eq!(left["max"], json!([2.98, 40., 0.]));
+        assert_eq!(setup["fixtures"][1]["min"], json!([34., 20., -2.]));
+
+        setup["fixtures"] = json!([]);
+        let edge = DrillBreakthrough {
+            center: [1., 30.],
+            radius: 2.,
+            tip_z: -1.,
+        };
+        seat_vise(&mut setup, &[edge], 0.01, Some(2.)).unwrap();
+        assert_eq!(setup["parallels"], false);
+        assert_eq!(setup["fixtures"], json!([]));
+    }
+
     /// The default vise stands its jaws on a body under the stock, so it
     /// is drawn as a vise rather than two bars; the body is drawn only.
     /// Raised on parallels for a drill, the jaws and body drop with the
@@ -1430,7 +1480,7 @@ mod tests {
             radius: 2.5,
             tip_z: -23.,
         };
-        seat_automatic_vise(&mut setup, &[drill], 0.01).unwrap();
+        seat_vise(&mut setup, &[drill], 0.01, None).unwrap();
         let gap = setup["vise"]["underStockClearance"].as_f64().unwrap();
         assert_eq!(gap, 4.);
         assert_eq!(z(&setup, "jaw-0"), [-24., -20. + grip]);

@@ -159,6 +159,26 @@ fn setup_sheet_prints_each_workholding_assessment_and_preserves_numeric_evidence
     assert!(html.contains("Face the flip, factor 1.75"));
 }
 
+#[test]
+fn rotary_workholding_and_the_resolved_zero_reach_both_sheets() {
+    let input = serde_json::from_value(json!({"job":{"setups":[
+        {"id":"turn","fixture":"none","wcs":"G54","chuck":{"grip":10.,"tailstock":true},
+         "chuckCentreline":"Y0 Z0 on the A centreline"},
+        {"id":"offset","fixture":"none","wcs":"G55","chuck":{"grip":5.}}
+    ]}}))
+    .unwrap();
+    let sheet = build_model(&input);
+    for rendered in [render_text(&sheet), render_html(&sheet)] {
+        assert!(rendered.contains("Chuck and tailstock"), "{rendered}");
+        assert!(
+            rendered.contains("G54 Y0 Z0 on the A centreline"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("G55 Y0"));
+        assert!(!rendered.contains("parallels"));
+    }
+}
+
 fn program_files(path: &Path) -> impl Iterator<Item = PathBuf> {
     path.read_dir()
         .unwrap()
