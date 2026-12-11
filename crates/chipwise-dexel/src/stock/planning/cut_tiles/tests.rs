@@ -314,3 +314,61 @@ fn eviction_only_costs_reuse() {
         }
     }
 }
+
+#[test]
+fn a_partial_hit_matches_a_fresh_sweep_across_the_tile_seam() {
+    let pose = |x, y, z| Pose {
+        tip: [x, y, z],
+        axis: [0., 0., 1.],
+    };
+    let across = (
+        vec![
+            (pose(-1., 1., 5.), pose(25., 1., 5.), false),
+            (pose(25., 19., 5.), pose(-1., 19., 5.), false),
+        ],
+        true,
+    );
+    let corner = (vec![(pose(0., 0., 4.), pose(1., 0., 4.), false)], false);
+    let tiles = CutTiles::new(usize::MAX);
+    History::new().cut(&across, Some(&tiles));
+    let mut edited = History::new();
+    edited.cut(&corner, None);
+    let before = tiles.stats();
+    edited.cut(&across, Some(&tiles));
+    let after = tiles.stats();
+    assert!(after.hits > before.hits && after.misses > before.misses);
+}
+
+/// A repeated first pass moves the next pass's source numbers without
+/// changing its input material. Some rays already contain an earlier cut.
+#[test]
+fn shifted_sources_preserve_earlier_removals_and_live_slots() {
+    let pose = |x, z| Pose {
+        tip: [x, 10., z],
+        axis: [0., 0., 1.],
+    };
+    let pass = |z| (vec![(pose(-1., z), pose(25., z), false)], false);
+    let mut history = History::new();
+    history.cut(&pass(8.), None);
+    let tiles = CutTiles::new(usize::MAX);
+    let moves = history.moves(&pass(5.).0);
+    let first = sweep_prepared_reusing(
+        &moves,
+        SHAPE,
+        &slabs(false),
+        settings(),
+        &history.stock,
+        None,
+        &tiles,
+    )
+    .unwrap();
+    let before = tiles.stats();
+    history.cut(&pass(8.), None);
+    history.cut(&pass(5.), Some(&tiles));
+    assert!(tiles.stats().hits > before.hits);
+    assert_eq!(tiles.stats().misses, before.misses);
+    assert_eq!(
+        history.stock.material_fingerprint(),
+        first.stock.material_fingerprint()
+    );
+}

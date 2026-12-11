@@ -1200,7 +1200,7 @@ pub fn sweep_input_remembering(
             0,
             Some(&intervals),
             canceled,
-            false,
+            SweepBins::Dense,
             Some(&run),
         )?;
         names[axis] = tiles.iter().map(|tile| tile.name).collect();
@@ -1357,7 +1357,7 @@ fn sweep_grid(
         source_offset,
         interval_budget,
         canceled,
-        false,
+        SweepBins::Dense,
         replay,
     )?;
     let (u, v) = axes(axis);
@@ -1394,6 +1394,15 @@ fn sweep_grid(
     Ok(rays)
 }
 
+enum SweepBins<'a> {
+    Dense,
+    /// Only changed rays are returned. Skip tiles the caller already
+    /// recovered from the same commit on identical live material.
+    Sparse {
+        reused: &'a [bool],
+    },
+}
+
 // Both full snapshots and prepared replay deltas use these exact same bins
 // and per-ray solvers. A continued tile without a sweep keeps no local copy.
 #[allow(clippy::too_many_arguments)]
@@ -1406,9 +1415,14 @@ fn sweep_tiles(
     source_offset: u32,
     interval_budget: Option<&AtomicUsize>,
     canceled: &AtomicBool,
-    sparse_bins: bool,
+    bins: SweepBins<'_>,
     replay: Option<&tiles::Run<'_>>,
 ) -> Result<Vec<Tile>, String> {
+    let sparse_bins = matches!(bins, SweepBins::Sparse { .. });
+    let reused = match bins {
+        SweepBins::Sparse { reused } => reused,
+        SweepBins::Dense => &[][..],
+    };
     let sparse_predecessor = match initial {
         InitialStock::Continued(previous) if sparse_bins => Some(previous),
         _ => None,
@@ -1514,6 +1528,11 @@ fn sweep_tiles(
             for b in rows.start / TILE..rows.end.div_ceil(TILE) {
                 for a in columns.start / TILE..columns.end.div_ceil(TILE) {
                     let bin = a + b * ntu;
+                    // Count all broad references above, even for a cache hit:
+                    // the limit must refuse the same jobs as a fresh sweep.
+                    if reused.get(bin) == Some(&true) {
+                        continue;
+                    }
                     let tile = if sparse_bins {
                         active_tiles.entry(bin).or_insert_with(|| tile_at(bin))
                     } else {
@@ -1531,7 +1550,6 @@ fn sweep_tiles(
     // A replay names each tile and takes the tiles a store kept before it
     // prepares any sweep, so a sweep that reaches only kept tiles costs
     // nothing more.
-    let mut needed = None;
     if let Some(run) = replay {
         let transverse: Vec<bool> = rows_to_prepare.iter().map(Option::is_some).collect();
         tiles.par_iter_mut().for_each(|tile| {
@@ -1541,14 +1559,18 @@ fn sweep_tiles(
                 tile.resume = run.resume(axis, tile.begin, tile.end, &tile.sweeps, &transverse);
             }
         });
+    }
+    // Planning omits reused tiles entirely. Keep the original row-budget
+    // decisions, but prepare rows only for sweeps used by a remaining tile.
+    let needed = (replay.is_some() || !reused.is_empty()).then(|| {
         let mut mask = vec![false; sweeps.len()];
         for tile in tiles.iter().filter(|tile| tile.kept.is_none()) {
             for &source in &tile.sweeps {
                 mask[source as usize] = true;
             }
         }
-        needed = Some(mask);
-    }
+        mask
+    });
     let transverse_rows: Vec<_> = sweeps
         .par_iter()
         .zip(rows_to_prepare)

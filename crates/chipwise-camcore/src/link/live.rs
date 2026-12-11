@@ -102,6 +102,24 @@ impl<'a> LiveStock<'a> {
         Some(layer.top(layer.chart(tip), radius)? - tip.dot(axis.get()))
     }
 
+    /// The strict threshold version of [Self::top_over_disc]. A missing
+    /// field cannot establish that the tip is high enough.
+    pub(super) fn below_disc(&self, tip: Point3, axis: Unit3, radius: f64, limit: f64) -> bool {
+        self.layer(axis).is_some_and(|layer| {
+            layer
+                .stock
+                .top_below(
+                    &layer.frame,
+                    layer.grid,
+                    layer.chart(tip),
+                    radius + layer.grid.pitch().length(),
+                    tip.dot(axis.get()),
+                    limit,
+                )
+                .unwrap_or(false)
+        })
+    }
+
     /// As [Self::top_over_disc], but only over samples wholly inside the
     /// disc, so stock just outside its edge does not count.
     pub(super) fn top_inside_disc(&self, tip: Point3, axis: Unit3, radius: f64) -> Option<f64> {
@@ -135,11 +153,12 @@ impl<'a> LiveStock<'a> {
         let steps = (a.distance(b) / radius.max(pitch)).ceil().max(1.0) as usize;
         // Discs a radius apart leave gaps at the sides. Widen them to cover
         // the whole stadium.
-        let radius = radius * 1.16;
-        let mut top = f64::NEG_INFINITY;
-        for i in 0..=steps {
-            top = top.max(layer.top(a.lerp(b, i as f64 / steps as f64), radius)?);
-        }
+        let reach = radius * 1.16 + layer.grid.pitch().length();
+        let top = layer
+            .stock
+            .top_along(&layer.frame, layer.grid, a, b, steps, reach)
+            .ok()?
+            .unwrap_or(f64::NEG_INFINITY);
         Some(top - from.dot(axis.get()))
     }
 }
@@ -287,5 +306,41 @@ mod tests {
         // Depths along the slot, the uncut top and no stock at all are
         // among the answers.
         assert!(seen.len() > 6, "{} distinct tops", seen.len());
+    }
+
+    #[test]
+    fn a_run_keeps_the_individual_disc_sampling_rule() {
+        let (stock, scope) = stepped();
+        let live = LiveStock::new(stock.as_ref(), scope, 0.8);
+        let layer = live.layer(Unit3::Z).unwrap();
+        let whole = stock.heightfield(&layer.frame, layer.grid).unwrap();
+        let radius: f64 = 0.6;
+        for (from, to) in [
+            (Point3::new(-6., 6., -4.), Point3::new(38., 29.2, -4.)),
+            (Point3::new(5., 11.8, 1.), Point3::new(7., 12.8, 1.)),
+            (Point3::new(-20., 6., 3.), Point3::new(-20., 6., 3.)),
+        ] {
+            let disc = whole_top(layer.grid, &whole, layer.chart(from), radius) - from.z;
+            for limit in [disc, disc + 0.1, 0.] {
+                assert_eq!(live.below_disc(from, Unit3::Z, radius, limit), disc < limit);
+            }
+            let (a, b) = (layer.chart(from), layer.chart(to));
+            let n = (a.distance(b) / radius.max(layer.grid.pitch().min_element()))
+                .ceil()
+                .max(1.) as usize;
+            let expected = (0..=n)
+                .map(|i| {
+                    whole_top(
+                        layer.grid,
+                        &whole,
+                        a.lerp(b, i as f64 / n as f64),
+                        radius * 1.16,
+                    )
+                })
+                .fold(f64::NEG_INFINITY, f64::max)
+                - from.z;
+            let actual = live.top_over_run(from, to, Unit3::Z, radius).unwrap();
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
     }
 }

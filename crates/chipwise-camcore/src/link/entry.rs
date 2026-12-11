@@ -500,7 +500,7 @@ fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanEr
     let profile = checks.env.assembly.cutter().profile();
     let radius = profile.max_radius();
     let mut proposed = length;
-    if checks.live.is_some() {
+    if let Some(live) = checks.live {
         // A rounded end stands clear of stock beside it that is higher
         // than its tip, so the cutter is read as stacked discs up to where
         // it reaches its full radius.
@@ -513,10 +513,12 @@ fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanEr
                     .is_some_and(|r| r >= radius - CURVE_EPS)
             })
             .unwrap_or(low);
-        let rings: Vec<_> = (0..=DISC_RINGS)
+        let mut rings: Vec<_> = (0..=DISC_RINGS)
             .map(|ring| low + (full - low) * ring as f64 / DISC_RINGS as f64)
             .filter_map(|z| Some((z - low, profile.radius_at(z)?)))
             .collect();
+        // For a flat end every ring is the same disc at the same height.
+        rings.dedup();
         let step = (0.25 * radius).clamp(0.05, 0.5);
         let samples = (length / step).ceil().max(1.0) as usize;
         let clear = |s: f64| {
@@ -525,9 +527,7 @@ fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanEr
                 axis: motion.axis,
             };
             rings.iter().all(|&(height, ring)| {
-                checks
-                    .live_top(pose, ring)
-                    .is_some_and(|top| top < height - margin)
+                live.below_disc(pose.tip, pose.axis, ring + margin, height - margin)
             })
         };
         proposed = 0.0;
