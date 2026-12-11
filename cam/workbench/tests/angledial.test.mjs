@@ -29,6 +29,8 @@ test('snap to quadrants and reachable planar normals, with a free modifier', () 
   assert.equal(snapAngle(dial, 39.8, true), 39.8);
   assert.equal(snapAngle(dial, 88, false), 90);
   assert.equal(snapAngle(dial, 359, false), 360);
+  const exact = dialGeometry(A, bounds, [{id:'flat', normal:at(36.7342)}]);
+  assert.ok(Math.abs(snapAngle(exact, 38, false) - 36.7342) < 1e-9);
 });
 
 test('blocked bands agree with reachability across the angle seam', () => {

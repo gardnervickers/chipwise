@@ -70,7 +70,7 @@ export function snapAngle(dial, angle, free) {
         snapped = next;
       }
     }
-    angle = snapped;
+    if (change < 5) return snapped;
   }
   return Math.round(angle * 10) / 10;
 }

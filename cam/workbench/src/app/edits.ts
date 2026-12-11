@@ -15,7 +15,7 @@ import { enqueueAdded, openAdder, select, setFocus } from './select.ts';
 import { openDrawer, showShop } from './shop.ts';
 import { list, set } from '../lib/format.ts';
 import { update } from './view.ts';
-import { closeDial, dialAvailable, openDial } from './angle.ts';
+import { activeDial, closeDial, dialAvailable, openDial } from './angle.ts';
 
 export interface Target {type: string, op?: any, entity?: any, id?: string}
 
@@ -251,7 +251,13 @@ export function opAction(op: any, name: string, data: any = {}) {
   if (name === 'toggle') void enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
   else if (name === 'duplicate') void enqueueAdded('Duplicate', (id) => api.duplicateOp(id, op.id));
   else if (name === 'duplicate-angle' && dialAvailable(op)) {
-    void enqueueAdded('Duplicate at angle', (id) => api.duplicateOp(id, op.id), openDial);
+    const shown = activeDial();
+    let physical = shown && shown.op === op.id ? shown.physical : null;
+    void enqueueAdded('Duplicate at angle', async (id) => {
+      // The source's preview can draw the new copy while its plan is pending.
+      if (!physical) physical = (await api.axisPreview(id, op.id, {orientation:op.orientation ?? null}).catch(() => null))?.dial ?? null;
+      if (S.jobId === id) return api.duplicateOp(id, op.id);
+    }, (copy) => openDial(copy, physical));
   } else if (name === 'direction') {
     if (data.value === 'angles' && dialAvailable(op)) { openDial(op); return; }
     closeDial();

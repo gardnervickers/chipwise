@@ -52,7 +52,7 @@ export function activeDial() {
     ? state : null;
 }
 
-export function openDial(op: any) {
+export function openDial(op: any, physical: PhysicalDial | null = null) {
   const setup = S.doc.opSetup.get(op.id);
   if (!dialAvailable(op) || !setup || !S.jobId) return;
   pauseForEdit();
@@ -61,7 +61,7 @@ export function openDial(op: any) {
   S.anglesPending = op.id;
   const angle = indexA(op) ?? 0;
   dial.value = {session:Symbol(), job:S.jobId, op:op.id, setup, angle, saved:angle, turn:false,
-    physical:null, pending:null, previewRev:null, error:''};
+    physical, pending:null, previewRev:null, error:''};
   update();
 }
 
@@ -159,7 +159,7 @@ export function dragAngle(x: number, y: number, free: boolean) {
     }
   }
   const snapped = snapAngle(shape, angle, free);
-  const faces = free ? [] : shape.flats.filter((flat: any) => Math.abs(nearTurn(flat.angle, snapped) - snapped) < .06)
+  const faces = free ? [] : shape.flats.filter((flat: any) => Math.abs(nearTurn(flat.angle, snapped) - snapped) < 1e-6)
     .map((flat: any) => flat.id);
   viewport.setHighlight(selectionFaces(), faces);
   draftAngle(snapped);
