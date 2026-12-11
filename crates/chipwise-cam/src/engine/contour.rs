@@ -476,9 +476,8 @@ impl NextPlanner for Planner {
                     ));
                 }
             }
-            readouts["spindleRpm"] = json!(spindle);
             planned.execution = Some(super::OperationExecution {
-                readouts: json!({"contourPasses": readouts}),
+                readouts: json!({"contourPasses": readouts, "programmedSpindleRpm": spindle}),
                 notes,
             });
         }

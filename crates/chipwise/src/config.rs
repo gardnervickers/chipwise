@@ -15,6 +15,7 @@ mod setups;
 #[cfg(test)]
 mod tests;
 mod tool_library;
+pub use tool_library::operation_stickout_max;
 
 use chipwise_cam::{
     BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY, OriginZ,
@@ -2266,22 +2267,6 @@ pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
     let setting =
         fields::mapped().find(|setting| setting.client == key || setting.native == key)?;
     supports_parameter(kind, setting.native).then_some(setting.native)
-}
-
-pub fn operation_stickout_max(
-    settings: &Value,
-    job_cap: Option<f64>,
-    tool: Option<&Value>,
-) -> Option<f64> {
-    let cap = match settings["tools"].get("maxStickout") {
-        Some(value) => value.as_f64(),
-        None => job_cap,
-    };
-    let tool_max = tool.and_then(|tool| tool["stickout"].as_f64());
-    match (tool_max, cap) {
-        (Some(tool), Some(cap)) => Some(tool.min(cap)),
-        (tool, cap) => tool.or(cap),
-    }
 }
 
 pub fn flat_finish_param_max(key: &str, tool: Option<&Value>) -> Option<f64> {
