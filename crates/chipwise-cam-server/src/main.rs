@@ -118,8 +118,20 @@ fn open_browser(url: &str) {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+// Planning runs on the runtime's blocking threads. A stack overflow aborts
+// the whole server with every open job, so they get room to spare over the
+// 2 MiB default; the reservation is virtual until touched.
+const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(WORKER_STACK_BYTES)
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<(), Box<dyn Error>> {
     match Cli::parse().action {
         Action::Serve {
             port,

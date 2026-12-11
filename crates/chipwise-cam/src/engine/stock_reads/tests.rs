@@ -440,3 +440,29 @@ fn cumulative_evidence_overflow_discards_the_whole_log() {
     }
     assert!(reads.finish().is_none());
 }
+
+/// Trial commits chained on each result, as a rest rough over a fin field
+/// makes them: a short chain is replayed, one past the depth limit keeps no
+/// log instead of nesting records deeper than a stack can walk.
+#[test]
+fn a_chain_of_trial_commits_past_the_depth_limit_keeps_no_log() {
+    let blank = block();
+    let chain = |commits: usize| {
+        log(&blank, |stock| {
+            let mut after = stock
+                .commit(&slot(7.0), &tools(), CommitOptions::default())
+                .unwrap();
+            for _ in 1..commits {
+                after = after
+                    .commit(&slot(7.0), &tools(), CommitOptions::default())
+                    .unwrap();
+            }
+        })
+    };
+    let short = chain(3).expect("a short chain is replayed");
+    assert!(short.holds(&blank));
+    assert!(short.holds(&cut(&blank, 23.0)));
+    assert!(chain(MAX_TRIAL_DEPTH).is_some());
+    assert!(chain(MAX_TRIAL_DEPTH + 1).is_none());
+    assert!(chain(4 * MAX_TRIAL_DEPTH).is_none());
+}

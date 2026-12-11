@@ -405,7 +405,39 @@ impl OperationCache {
         self.path_store = Some(store);
     }
 
+    /// A planner that panics fails its own operation, not the job's whole
+    /// plan, so the operations after it still plan.
     pub(crate) fn plan(
+        &mut self,
+        registration: &super::RegisteredPlanner,
+        operation: &Operation,
+        target: &Value,
+        inputs: JobInputs<'_>,
+        stock: &mut JobStock,
+    ) -> (Result<PlannedOperation, NextPlanError>, OperationPlanning) {
+        let started = Instant::now();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.plan_guarded(registration, operation, target, inputs, stock)
+        }))
+        .unwrap_or_else(|payload| {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|text| text.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown cause".into());
+            (
+                Err(NextPlanError::Strategy {
+                    operation: operation.id.clone(),
+                    stage: "planner".into(),
+                    location: None,
+                    message: format!("the planner failed internally ({message})"),
+                }),
+                OperationPlanning::planned(started.elapsed()),
+            )
+        })
+    }
+
+    fn plan_guarded(
         &mut self,
         registration: &super::RegisteredPlanner,
         operation: &Operation,

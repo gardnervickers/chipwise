@@ -37,6 +37,14 @@ type Check = Box<dyn Fn(&dyn StockView) -> bool + Send + Sync>;
 // evidence and the operation result also share the read table's byte budget.
 const MAX_EVIDENCE_BYTES: usize = 16 * 1024 * 1024;
 
+// Each trial commit nests its successor's record inside its own, and
+// sealing, replaying and dropping a record walk that nesting recursively.
+// A planner that commits pass after pass on each result (a rest rough
+// over a fin field made thousands) falls back to the complete snapshot key
+// past this depth, before the walk can overflow a worker's stack.
+// Replaying so long a chain would cost about as much as planning again.
+const MAX_TRIAL_DEPTH: usize = 64;
+
 struct SizedCheck {
     verify: Check,
     bytes: usize,
@@ -61,6 +69,8 @@ enum PendingCheck {
 pub(crate) struct Reads {
     recording: Mutex<Option<Recording>>,
     full_record: bool,
+    /// How many trial commits this log's stock is the successor of.
+    depth: usize,
     /// Kept whether or not the questions are, and shared with the reads of
     /// trial successors.
     seen: Arc<Seen>,
@@ -103,6 +113,7 @@ impl Reads {
         Self {
             recording: Mutex::new(Some(Recording::default())),
             full_record,
+            depth: 0,
             seen: Arc::default(),
         }
     }
@@ -111,6 +122,7 @@ impl Reads {
     fn successor(&self) -> Self {
         Self {
             seen: self.seen.clone(),
+            depth: self.depth + 1,
             ..Self::with_full_record(self.full_record)
         }
     }
@@ -386,6 +398,10 @@ impl Recorder<'_> {
             self.inner().commit(path, tools, options)
         };
         if !self.reads().recording() {
+            return result;
+        }
+        if self.reads().depth >= MAX_TRIAL_DEPTH {
+            self.reads().opaque();
             return result;
         }
         let Some(inputs) = TrialInputs::new(path, tools) else {
