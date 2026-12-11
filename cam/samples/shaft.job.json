@@ -81,6 +81,15 @@
      "xy": "min_min",
      "z": "top"
     },
+    "chuck": {
+     "diameter": 125.0,
+     "length": 60.0,
+     "grip": 10.0,
+     "stickOut": 10.0,
+     "tailstock": false,
+     "tailstockDiameter": 40.0,
+     "tailstockLength": 80.0
+    },
     "secondary_roughing": false,
     "suggest": false
    }

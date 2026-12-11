@@ -17,12 +17,12 @@ use crate::operation_targets::{WORKBENCH_TARGETS, roughing::PickedBore};
 use super::{NextPlanInput, spec::params::CONTAINMENT};
 
 /// The triangles, in the part frame, of every authored setup keep-out that
-/// applies to this operation.
+/// applies to this operation and of the chuck holding the setup's bar.
 pub fn keep_out_triangles(
     input: &NextPlanInput<'_>,
 ) -> Result<Vec<[chipwise_geom::Point3; 3]>, String> {
     let keep_outs =
-        super::environment::keep_out_meshes(input.resolved_setup, input.operation.id())?;
+        super::environment::planned_around_meshes(input.resolved_setup, input.operation.id())?;
     Ok(keep_outs
         .iter()
         .flat_map(|keep_out| {
