@@ -2,10 +2,11 @@
 // that widget; every other field renders from its type. A value the plan
 // chose reads "auto"; one you set carries ↺ to hand it back to the plan.
 import type { ComponentChildren, VNode } from 'preact';
+import { useState } from 'preact/hooks';
 import { shownFields, stateOf, widgetOf } from '../../../contracts/fields.js';
 import { compound } from '../../../contracts/compound.js';
 import { num } from '../../lib/format.ts';
-import { readFeed, readText } from '../../lib/values.ts';
+import { readFeed, readText, positiveLimitProblem } from '../../lib/values.ts';
 import { Input, NumberBox, cx } from '../kit.tsx';
 
 export interface FieldCtx {
@@ -61,6 +62,7 @@ function Extras({field, state, ctx}: {field: any, state: any, ctx: FieldCtx}) {
   const off = state.unsupported?.[state.value];
   return <>
     {off && <div class="msg">{off}. Choose a supported option.</div>}
+    {state.valid !== false && state.warning && <div class="msg">{state.warning}</div>}
     {state.valid === false && <div class="msg">{state.message || 'This value is not valid.'}{state.suggested != null &&
       <> <button class="link" onClick={() => ctx.onEdit(field, Number(state.suggested))}>Use {num(state.suggested, 3)}</button></>}</div>}
   </>;
@@ -68,6 +70,8 @@ function Extras({field, state, ctx}: {field: any, state: any, ctx: FieldCtx}) {
 
 export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCtx}): VNode {
   const id = `f-${ctx.scope}-${field.key}`;
+  const [rejected, setRejected] = useState<{text: string, message: string, max: number} | null>(null);
+  const bad = rejected?.max === state.max ? rejected : null;
   const value = state.value;
   const editable = field.editable !== false && !ctx.readOnly;
   const unit = field.unit || state.unit || '';
@@ -76,8 +80,11 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   const label = <label for={id} title={field.hint ?? field.label}>{field.label}{field.scope === 'job' && ctx.setupScoped ? <span class="faint"> · all setups</span> : null}</label>;
   const longChoice = field.type === 'choice' && (field.choices ?? []).some((o: any) => (o.label?.length ?? 0) > 16);
   const wide = Boolean(field.wide || widget || longChoice || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18);
-  const cls = cx('fld', wide && 'wide', override && 'override', state.valid === false && 'invalid');
-  const reset = override && editable && <ResetButton field={field} state={state} unit={unit} onEdit={ctx.onEdit} />;
+  const cls = cx('fld', wide && 'wide', override && 'override', (state.valid === false || bad) && 'invalid');
+  const reset = (override || bad) && editable && <ResetButton field={field} state={state} unit={unit} onEdit={(...args) => {
+    setRejected(null);
+    if (override) ctx.onEdit(...args);
+  }} />;
   if (widget && ctx.widgets?.[widget]) {
     // The heights read as their own rows under the tab of the same name.
     return <div class={cls}>{(compound as any)[widget] !== compound.heights && label}<div class="ctl">{ctx.widgets[widget](field, state, {id, editable})}{reset}</div><Extras field={field} state={state} ctx={ctx} /></div>;
@@ -113,14 +120,21 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   }
   if (field.type === 'number') {
     // A length linked to a pick (a depth or reach) reads as the pick.
-    const shown = value == null ? '' : linkedText(value) ?? num(value, 3);
+    const shown = bad?.text ?? (value == null ? '' : linkedText(value) ?? num(value, 3));
     const placeholder = state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
     const tail = [unit, !override && state.calc != null ? 'auto' : ''].filter(Boolean).join(' · ');
     return <div class={cls}>{label}<div class="ctl">
-      <NumberBox id={id} value={shown} unit={tail} placeholder={placeholder} disabled={!editable} invalid={state.valid === false}
-        onCommit={(text) => { if (text !== shown) ctx.onEdit(field, readText(field, text)); }} />
+      <NumberBox id={id} value={shown} unit={tail} placeholder={placeholder} disabled={!editable} invalid={state.valid === false || Boolean(bad)}
+        onCommit={(text) => {
+          if (text === shown) return;
+          const next = readText(field, text);
+          const message = positiveLimitProblem(next, state.max, unit);
+          if (message) { setRejected({text, message, max:state.max}); return; }
+          setRejected(null);
+          ctx.onEdit(field, next);
+        }} />
       {PICKS[field.pick] && editable && <PickButton field={field} ctx={ctx} />}{reset}</div>
-      <Extras field={field} state={state} ctx={ctx} />
+      {bad ? <div class="msg" role="alert">{bad.message}</div> : <Extras field={field} state={state} ctx={ctx} />}
     </div>;
   }
   if (!editable && field.type === 'text') {
@@ -140,7 +154,7 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
 export function Fields({fields, values, ctx}: {fields: any[], values: Record<string, any>, ctx: FieldCtx}) {
   const shown = shownFields(fields, values, ctx);
   if (!shown.length) return null;
-  return <div class="fields">{shown.map((f: any) => <Field key={f.key} field={f} state={stateOf(values[f.key])} ctx={ctx} />)}</div>;
+  return <div class="fields">{shown.map((f: any) => <Field key={`${ctx.scope}-${f.key}`} field={f} state={stateOf(values[f.key])} ctx={ctx} />)}</div>;
 }
 
 // Whether any of these fields would show.

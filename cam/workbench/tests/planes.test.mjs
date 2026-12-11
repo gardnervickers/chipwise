@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chartToModel, depthLine, indexTurn, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../contracts/planes.js';
+import { chartToModel, depthLine, dragLevel, movedBottom, indexTurn, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../contracts/planes.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'stockTop', label:'Stock top'}]},
@@ -91,4 +91,26 @@ test('a cut at a rotary index turns the part to put its tool axis up', () => {
   assert.equal(Math.round(indexTurn(quarter, upright, [1, 0, 0])*180/Math.PI), 90);
   assert.equal(indexTurn({...quarter, rotation:upright}, upright, [1, 0, 0]), null);
   assert.equal(indexTurn(around, upright, [1, 0, 0]), null);
+});
+
+test('an indexed bottom moves along the projected tool axis and retains other heights', () => {
+  // A90: one millimetre along model Y projects to (3, -4) pixels.
+  const axis = [{x:20, y:30}, {x:23, y:26}];
+  assert.equal(dragLevel(0, axis, -3, 4), -1);
+  assert.equal(dragLevel(0, axis, 4, 3), 0);
+  assert.equal(dragLevel(0, [axis[0], axis[0]], 4, 3), null);
+  const feed = {from:'stockTop', offset:1};
+  assert.deepEqual(movedBottom({feed}, 7, 0, -1.5), {feed, bottom:{from:'stockTop', offset:-8.5}});
+  const bottom = {from:'selection', point:[0, -2, 0], offset:0.5};
+  assert.deepEqual(movedBottom({bottom}, 7, -1.5, 1), {bottom:{...bottom, offset:3}});
+  assert.equal(bottom.offset, 0.5);
+});
+
+test('an automatic side bottom shows the axis even with floor allowance', () => {
+  const readout = {levels:{bottomLimit:0}, used:{bottom:{z:0.2, how:'deepest cut'}}};
+  const bottom = heightLevels(block, {}, readout).at(-1);
+  assert.equal(bottom.z, 0);
+  assert.match(bottom.source, /cuts stop at 0.2$/);
+  const edited = heightLevels(block, {bottom:{from:'stockTop', offset:-8.5}}, {...readout, bottom:{z:-1.5}});
+  assert.equal(edited.at(-1).z, -1.5);
 });

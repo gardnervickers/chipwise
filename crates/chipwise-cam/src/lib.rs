@@ -141,7 +141,7 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
         let loaded = file.load(Some(product)).map_err(|error| error.to_string())?;
         (file, loaded)
     };
-    let analysis = {
+    let mut analysis = {
         let _timing = timing::stage("STEP analysis");
         let mut analysis = api::analyse(&loaded).map_err(|error| error.to_string())?;
         analysis["recognized_threads"] = json!(chipwise_part_insight::recognized_threads(
@@ -195,6 +195,9 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
         .iter()
         .map(|solid| solid.faces.clone())
         .collect();
+    if solids.len() == 1 {
+        plan::join_prongs(&mut analysis, &mesh)?;
+    }
     let product = loaded.binding.part;
     let others = bodies::other_products(&file, &loaded)?;
     let mut part = Part {
@@ -1387,7 +1390,12 @@ fn plan_job(
         if let Some(reconciled) = assemblies.stickouts_for(&setup_id) {
             setup_stickouts.extend(reconciled.iter().map(|(id, &length)| (id.clone(), length)));
         }
-        if job.fixtures.for_setup(own_vise).automatic_vise(setup) {
+        let fixed_gap = own_vise
+            .filter(|vise| {
+                vise.parallels && vise.under_stock_clearance > 0. && setup["vise"].is_object()
+            })
+            .map(|vise| vise.under_stock_clearance);
+        if fixed_gap.is_some() || job.fixtures.for_setup(own_vise).automatic_vise(setup) {
             let mut drills = Vec::new();
             let inputs = job::CutContext {
                 setup_stickouts: Some(&setup_stickouts),
@@ -1432,7 +1440,7 @@ fn plan_job(
                     );
                 }
             }
-            fixtures::seat_automatic_vise(setup, &drills, job.finish_tolerance_mm)?;
+            fixtures::seat_vise(setup, &drills, job.finish_tolerance_mm, fixed_gap)?;
         }
         for (target_index, target) in targets.iter_mut().enumerate() {
             cache.check_canceled()?;
@@ -2316,12 +2324,37 @@ fn plan_job(
     }
     let mut adequacy_notes = Vec::new();
     if !outline {
+        // A fresh bar is already round before the first stock commit.
+        let round_blank = bar.and_then(|(start, end, radius)| {
+            chipwise_stockview::AnalyticStock::new(
+                chipwise_stockview::StockBlank::Cylinder {
+                    start: start.into(),
+                    end: end.into(),
+                    radius,
+                },
+                job.finish_tolerance_mm,
+            )
+            .ok()
+        });
         for (setup, program) in geometry["setups"]
             .as_array_mut()
             .into_iter()
             .flatten()
             .zip(&programs)
         {
+            // Keep the jaw geometry check separate from the force model. A
+            // large nominal holding factor cannot establish flat contact.
+            let entry = program.entry_stock.as_deref().or_else(|| {
+                round_blank
+                    .as_ref()
+                    .map(|blank| blank as &dyn chipwise_stockview::StockSnapshot)
+            });
+            if let Some(text) = workholding::grip_finding(setup, entry) {
+                adequacy_notes.push(json!({
+                    "kind":"vise_grip", "severity":"warning", "text":text,
+                    "target":{"setup":program.setup},
+                }));
+            }
             let Some(assessment) = workholding::assess(
                 setup,
                 program,

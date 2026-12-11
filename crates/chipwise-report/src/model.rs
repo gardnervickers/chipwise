@@ -2019,7 +2019,14 @@ fn setup_page(
         })
         .or_else(|| all_timed.then_some(total + change_time));
 
-    let mut holding = if has_vise {
+    let mut holding = if let Some(chuck) = &setup.chuck {
+        if chuck.tailstock {
+            "Chuck and tailstock"
+        } else {
+            "Chuck"
+        }
+        .to_owned()
+    } else if has_vise {
         let mut text = grip.map_or_else(
             || "Vise".into(),
             |grip| format!("Vise, grip {} mm", compact(grip)),
@@ -2129,11 +2136,42 @@ fn setup_page(
             "",
         ),
     ];
+    if let Some(chuck) = &setup.chuck {
+        let grip = chuck
+            .grip
+            .map(|mm| format!("Grip {} mm.", compact(mm)))
+            .unwrap_or_default();
+        let zero = setup
+            .chuck_centreline
+            .as_ref()
+            .map(|line| format!("{wcs} {line}."))
+            .unwrap_or_default();
+        hold.push(Fact::new("Rotary", &holding, join([grip, zero], " ")));
+    }
     // Only the holding this setup uses: a vise, clamps, keep-outs.
     if has_vise {
-        hold.push(Fact::new("Vise", vise_detail, ""));
+        let warning = job.readiness.notes.iter().find_map(|note| match note {
+            input::Note::Details(row)
+                if row.kind == "vise_grip"
+                    && row.targets().iter().any(|target| target.setup == setup.id) =>
+            {
+                Some(row.text.as_str())
+            }
+            _ => None,
+        });
+        hold.push(Fact::new("Vise", vise_detail, warning.unwrap_or_default()));
     }
-    for (label, keepouts) in [("Clamps", false), ("Keep-outs", true)] {
+    let label = if setup.chuck.is_some()
+        || fixtures
+            .items
+            .iter()
+            .any(|item| item.id.starts_with("auto-parallel-"))
+    {
+        "Fixtures"
+    } else {
+        "Clamps"
+    };
+    for (label, keepouts) in [(label, false), ("Keep-outs", true)] {
         if fixtures
             .items
             .iter()

@@ -11,7 +11,7 @@ import { enqueue } from './session.ts';
 import { collisionStops, showCollision } from './plan.ts';
 import { selectionFaces, setTargets, syncPlanes, targetsOf } from './picking.ts';
 import { chainAction, pauseChain } from './chains.ts';
-import { openAdder, select, setFocus } from './select.ts';
+import { enqueueAdded, openAdder, select, setFocus } from './select.ts';
 import { openDrawer, showShop } from './shop.ts';
 import { list, set } from '../lib/format.ts';
 import { update } from './view.ts';
@@ -55,7 +55,11 @@ export function edit(target: Target, field: any, value: any, reset = false) {
     if (widgetOf(field) === 'tool') body = {toolId:value};
     else if (reset || value?.source === 'calc') body = {reset:[field.key]};
     else body = {params:{[field.key]:value}};
-    void enqueue(`Change ${field.label}`, (id) => api.editOp(id, op.id, body));
+    void enqueue(`Change ${field.label}`, async (id) => {
+      const result = await api.editOp(id, op.id, body);
+      if (result?.notice) toast(result.notice);
+      return result;
+    });
     return;
   }
   const write = field.write;
@@ -135,7 +139,7 @@ async function replaceKind(op: any, kind: string, id: string) {
     lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
   }
   const added = result?.op?.id;
-  if (added) { S.selected = added; S.fresh = added; }
+  if (added && S.jobId === id && S.selected === op.id) { S.selected = added; S.fresh = added; }
   // Which way the tool points carries over where the new kind can tilt.
   if (added && op.orientation) {
     try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
@@ -242,38 +246,30 @@ export function opAction(op: any, name: string, data: any = {}) {
   if (name === 'same-dia') { S.sameDia = Boolean(data.value); redraw(); return; }
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
   if (name === 'toggle') void enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
-  else if (name === 'duplicate') void enqueue('Duplicate', async (id) => {
-    const result = await api.duplicateOp(id, op.id);
-    if (result?.op) S.selected = result.op.id ?? result.op;
-    return result;
-  });
+  else if (name === 'duplicate') void enqueueAdded('Duplicate', (id) => api.duplicateOp(id, op.id));
   else if (name === 'direction') {
     pauseChain();
     S.valuePick = S.live = S.heightGhost = null;
     const o = op.orientation;
     const kept = S.lastAxis?.get(op.id);
+    // Opening the fields is local. Changing an angle commits the orientation.
+    S.anglesPending = data.value === 'angles' ? op.id : null;
     // From part comes back to the axis picked before; a second click picks anew.
     if (data.value === 'part' && kept && o?.kind !== 'tool_axis') { S.orientPick = null; orient(op.id, kept, 'Use the picked direction'); return; }
     S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
-    // Angles opens straight away, before the edit behind it comes back.
-    S.anglesPending = data.value === 'angles' ? op.id : null;
     if (data.value === 'setup' && o) void enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
-    // Angles start from where the picked axis or the plan turns the part.
-    if (data.value === 'angles' && o?.kind !== 'rotary') {
-      const index = {...op.readouts?.rotaryIndex, ...S.axisAngles?.get(op.id)};
-      const angles = Object.fromEntries((S.job!.rotaryAxes ?? []).map((axis: string) => [axis.toLowerCase(), Number(index[axis] ?? index[axis.toLowerCase()] ?? 0)]));
-      orient(op.id, {kind:'rotary', ...angles}, 'Set rotary angles');
-    }
     update();
   } else if (name === 'direction-flip' && op.orientation?.axis) {
     orient(op.id, {...op.orientation, axis:op.orientation.axis.map((v: number) => -v + 0)}, 'Flip the tool direction');
   } else if (name === 'direction-angle') {
     const value = Number(String(data.value).replace(',', '.').trim() || 0);
     if (!Number.isFinite(value)) { update(); return; }
-    const was = op.orientation?.kind === 'rotary' ? op.orientation : {kind:'rotary'};
+    const index = op.readouts?.rotaryIndex ?? S.axisAngles?.get(op.id) ?? {};
+    const angles = Object.fromEntries((S.job!.rotaryAxes ?? []).map((axis: string) => [axis.toLowerCase(), Number(index[axis] ?? index[axis.toLowerCase()] ?? 0)]));
+    const was = op.orientation?.kind === 'rotary' ? op.orientation : {kind:'rotary', ...angles};
     orient(op.id, {...was, [data.axis.toLowerCase()]:value}, `Set ${data.axis}`);
   } else if (name === 'delete') {
-    S.selected = null;
+    if (S.selected === op.id) S.selected = null;
     update();
     void enqueue('Delete', (id) => api.deleteOp(id, op.id));
   } else if (name === 'tool-drawer') {
@@ -283,7 +279,8 @@ export function opAction(op: any, name: string, data: any = {}) {
   } else if (name === 'patch') {
     const action = op.refusal?.actions?.[Number(data.index)];
     // A fix is an edit to the toolpath, or to its setup (such as the chuck).
-    if (action?.patch) void enqueue(action.label, (id) => api.editOp(id, op.id, action.patch));
+    if (action?.commands) void enqueue(action.label, (id) => api.commands(id, action.commands));
+    else if (action?.patch) void enqueue(action.label, (id) => api.editOp(id, op.id, action.patch));
     else if (action?.setup) void enqueue(action.label, (id) => api.editSetup(id, action.setup.id, action.setup.patch));
   } else if (name === 'collision') {
     const stop = collisionStops().find((c) => c.op === op.id && c.index === Number(data.index));
@@ -309,11 +306,8 @@ export function setupAction(setup: any, name: string, data: any = {}) {
   if (name === 'open-adder') { openAdder(setup.id); return; }
   if (name === 'focus') { setFocus(S.focus === setup.id ? null : setup.id); return; }
   if (name === 'add-kind') {
-    void enqueue(`Add ${S.manifest!.kindLabel(data.kind)}`, async (id) => {
-      const result = await api.commands(id, [{action:'add', body:{kind:data.kind, setup:setup.id}}]);
-      if (result?.op?.id) { S.selected = result.op.id; S.fresh = result.op.id; }
-      return result;
-    });
+    void enqueueAdded(`Add ${S.manifest!.kindLabel(data.kind)}`, (id) =>
+      api.commands(id, [{action:'add', body:{kind:data.kind, setup:setup.id}}]));
   } else if (name === 'restore') {
     void enqueue('Restore suggested toolpaths', (id) => api.suggest(id, {setup:setup.id, keepEdited:true}));
   } else if (name === 'add-setup') {

@@ -68,7 +68,7 @@ impl NextPlanner for Planner {
             number(
                 param,
                 param.get(&settings).or_else(|| param.get(calculated)),
-                param.key(),
+                param.label(),
             )
             .map_err(invalid)
         };
@@ -78,7 +78,7 @@ impl NextPlanner for Planner {
         let floor = number(
             &params::FLOOR_Z,
             params::FLOOR_Z.get_resolved(&operation.params()),
-            params::FLOOR_Z.key(),
+            params::FLOOR_Z.label(),
         )
         .map_err(invalid)?;
         let breakthrough = optional_number(
@@ -355,7 +355,7 @@ impl NextPlanner for Planner {
         let mut finish_feed = feed;
         let cutting = if stock_profile {
             let modeled = |param: &Param<f64>| {
-                number(param, param.get(calculated), param.key()).map_err(invalid)
+                number(param, param.get(calculated), param.label()).map_err(invalid)
             };
             let rough_model_rpm = modeled(&params::ROUGHING_SPINDLE_RPM)?;
             let slot_model_rpm = modeled(&params::SLOTTING_SPINDLE_RPM)?;
@@ -477,7 +477,7 @@ impl NextPlanner for Planner {
                 }
             }
             planned.execution = Some(super::OperationExecution {
-                readouts: json!({"contourPasses": readouts}),
+                readouts: json!({"contourPasses": readouts, "programmedSpindleRpm": spindle}),
                 notes,
             });
         }

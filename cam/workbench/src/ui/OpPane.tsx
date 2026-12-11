@@ -17,6 +17,7 @@ import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
 import { featureById, geoOf, pickMode, selectionFaces, untarget } from '../app/picking.ts';
 import { clock, num, sentence } from '../lib/format.ts';
+import { programmedContour } from '../lib/values.ts';
 import { Check, IconButton, Input, cx } from './kit.tsx';
 import { FeedTable, Fields, type FieldCtx } from './fields/Fields.tsx';
 import { CompoundControl, chipAction, compoundChips, type CompoundCtx } from './fields/Compound.tsx';
@@ -224,7 +225,7 @@ function Direction({op}: {op: any}) {
 function ToolPick({op, editable, id}: {op: any, editable: boolean, id: string}) {
   const t = (S.job!.toolLibrary ?? []).find((tool: any) => tool.id === op.toolId);
   return <button id={id} class="toolpick" disabled={!editable} title="Choose from the tool library" onClick={() => opAction(op, 'tool-drawer')}>
-    <span>{t ? `T${t.number} · ${t.description ?? t.name}` : 'No tool yet'}</span><em>{t ? 'Change' : 'Choose'}</em>
+    <span>{t ? `T${t.number} · ${t.description ?? t.name}` : op.enabled === false && op.toolSource === 'auto' ? 'Automatic' : 'No tool yet'}</span><em>{t ? 'Change' : 'Choose'}</em>
   </button>;
 }
 
@@ -238,14 +239,14 @@ function Status({op, kind}: {op: any, kind: any}) {
   const r = op.refusal;
   const items: any[] = [];
   if (!available) items.push(<div class="callout">{kind?.name ?? op.kind} can't be planned here: {why}</div>);
-  if (off) items.push(<div class="callout info">This toolpath is switched off.</div>);
+  if (off) items.push(<div class="callout info">{op.switchedOff || 'This toolpath is switched off.'}</div>);
   for (const n of calcNotes) items.push(<div class="callout">{n}</div>);
   if (r && !off) {
     items.push(<div class="callout">
       <span><b>{r.title}</b>{r.detail && <><br />{r.detail}</>}</span>
-      {(r.at?.xyz || r.actions?.some((a: any) => a.patch || a.setup)) && <div class="acts">
+      {(r.at?.xyz || r.actions?.some((a: any) => a.patch || a.setup || a.commands)) && <div class="acts">
         {r.at?.xyz && <button class="btn small" onClick={() => opAction(op, 'refusal-where')}>Show where</button>}
-        {(r.actions ?? []).map((a: any, i: number) => a.patch || a.setup ? <button key={i} class="btn small" onClick={() => opAction(op, 'patch', {index:i})}>{a.label}</button> : null)}
+        {(r.actions ?? []).map((a: any, i: number) => a.patch || a.setup || a.commands ? <button key={i} class="btn small" onClick={() => opAction(op, 'patch', {index:i})}>{a.label}</button> : null)}
       </div>}
       {r.technical && <details><summary>Details</summary><p class="note">{r.technical}</p></details>}
     </div>);
@@ -295,6 +296,9 @@ export function OpPane({op: raw}: {op: any}) {
     context:{kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)},
     valuePick:S.valuePick?.op === op.id ? S.valuePick.key : null,
     onValuePick:(field, on) => opAction(op, 'value-pick', on ? {key:field.key, pick:field.pick} : {})};
+  const passes = op.readouts?.contourPasses;
+  const cutter = S.job!.toolLibrary?.find((tool: any) => tool.id === op.toolId);
+  const programmed = op.status === 'generated' ? programmedContour(passes, op.readouts?.programmedSpindleRpm, cutter?.flutes) : [];
   const group = groups.find(({step}: any) => step.id === open);
   const tilts = Boolean(S.job!.rotaryAxes?.length && indexes(kind));
   let body: any = null;
@@ -315,7 +319,9 @@ export function OpPane({op: raw}: {op: any}) {
       {lead.length > 0 && tilts && <Direction op={op} />}
       {feeds.length > 0 && <div class="sec">
         <FeedTable fields={feeds} values={values} scope={op.id} onEdit={onEdit} />
-        {Number.isFinite(chip) && <p class="chipline">Chip {num(chip, 3)} {op.readouts.chipLoadUnit ?? 'mm/tooth'}</p>}
+        {programmed.length > 0 ? <details open><summary>Programmed spindle and feeds</summary>
+          {programmed.map(([label, value]) => <div key={label} class="kv"><span>{label}</span><span class="num">{value}</span></div>)}
+        </details> : Number.isFinite(chip) && <p class="chipline">Chip {num(chip, 3)} {op.readouts.chipLoadUnit ?? 'mm/tooth'}</p>}
       </div>}
       {rest.length > 0 && <div class="sec"><Fields fields={rest} values={values} ctx={fctx} /></div>}
     </>;
@@ -323,7 +329,7 @@ export function OpPane({op: raw}: {op: any}) {
   // The cut as the machine will see it, and what the plan says about this
   // toolpath. How the feeds were worked out stays out of the pane.
   const stops = op.readouts?.limitNotes ?? [];
-  const readouts = cutData(op.readouts);
+  const readouts = cutData(op.readouts, programmed.length > 0);
   const notes = [...(op.readouts?.fixtureNote ? [op.readouts.fixtureNote] : []), ...(op.readouts?.operationNotes ?? []).filter((n: string) => !stops.includes(n))];
   const time = op.playbackTime ?? op.time;
   const offLabel = op.enabled === false ? 'Switch on' : 'Switch off';

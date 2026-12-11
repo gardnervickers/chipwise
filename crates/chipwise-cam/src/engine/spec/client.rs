@@ -321,6 +321,8 @@ pub(super) const DRILL_FIELDS: &[&Setting] = &[
 pub(super) const TAP_FIELDS: &[&Setting] = &[&THREAD, &DEPTH, &TOOL];
 pub(super) const THREAD_FIELDS: &[&Setting] = &[
     &THREAD,
+    &THREAD_MAJOR,
+    &PITCH,
     &DEPTH,
     &THREAD_DIRECTION,
     &RADIAL_PASSES,
@@ -593,8 +595,17 @@ pub(super) const DRILL: &[(&str, SettingOverride)] = &[
     ("dwell", STANDARD),
 ];
 
-pub(super) const PECK_DRILL: &[(&str, SettingOverride)] =
-    &[("depth", ESSENTIAL), ("dwell", STANDARD)];
+pub(super) const PECK_DRILL: &[(&str, SettingOverride)] = &[
+    ("depth", ESSENTIAL),
+    ("dwell", STANDARD),
+    (
+        "cycle",
+        SettingOverride {
+            default: Some(DefaultValue::Text("G83")),
+            ..ESSENTIAL
+        },
+    ),
+];
 
 pub(super) const SPOT: &[(&str, SettingOverride)] = &[
     ("depth", ESSENTIAL),

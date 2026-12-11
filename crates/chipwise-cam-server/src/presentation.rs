@@ -33,6 +33,27 @@ pub(crate) use diagnostics::DiagnosticLabels;
 pub(crate) use row_trace::RowStore;
 use row_trace::{RowContext, RowInputs};
 
+/// Read the cylinder the planner placed in this work frame. A suggested
+/// rotary line alone does not establish where the work offset really is.
+fn chuck_centreline(setup: &Value, profile: &Value) -> Option<String> {
+    let axis = profile["rotaryAxes"][0].as_str()?;
+    let (normal, zero) = match axis {
+        "A" => ([1, 2], "Y0 Z0"),
+        "B" => ([0, 2], "X0 Z0"),
+        "C" => ([0, 1], "X0 Y0"),
+        _ => return None,
+    };
+    let chuck = rows(&setup["fixtures"]).find(|item| item["id"] == "chuck")?;
+    for end in ["start", "end"] {
+        for i in normal {
+            if chuck["cylinder"][end][i].as_f64()?.abs() > 1e-6 {
+                return None;
+            }
+        }
+    }
+    Some(format!("{zero} on the {axis} centreline"))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn snapshot(
     id: &str,
@@ -211,6 +232,11 @@ pub(crate) fn snapshot(
                         "appliesTo":item["appliesTo"]}))
                 }).collect();
                 view["fixtures"] = json!({"vise":native["vise"], "items":items});
+                if !stale && setup.chuck.is_some()
+                    && let Some(line) = chuck_centreline(native, profile)
+                {
+                    view["chuckCentreline"] = json!(line);
+                }
             }
             if let Some(mm) = native["fixture_clearance_mm"].as_f64() {
                 view["fixtureClearance"] = json!(mm);
@@ -716,7 +742,9 @@ pub(crate) fn names_features_without_cut(note: &Value) -> bool {
 /// that plastic spring passes may rub is not.
 fn listed_plan_note(note: &Value, verified: bool) -> bool {
     match note["kind"].as_str() {
-        Some("coolant_fallback" | "workholding_adequacy_warning" | "chip_evacuation") => true,
+        Some(
+            "coolant_fallback" | "workholding_adequacy_warning" | "vise_grip" | "chip_evacuation",
+        ) => true,
         Some("rubbing") => note["text"]
             .as_str()
             .is_some_and(calculator_notes::is_problem),
@@ -741,7 +769,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
         });
         let scope = match kind.as_str() {
             "chip_evacuation" | "leftOut" => note["target"]["op"].as_str(),
-            "workholding_adequacy_warning" => note["target"]["setup"].as_str(),
+            "workholding_adequacy_warning" | "vise_grip" => note["target"]["setup"].as_str(),
             _ => None,
         }
         .map(str::to_owned);
@@ -817,12 +845,15 @@ fn vise_raise(draft: &Draft, op: &Operation, diagnostic: &Value) -> Option<Value
         .setups
         .iter()
         .find(|candidate| candidate.id == op.setup)?;
-    let mut vise = match &setup.vise {
-        Some(vise) => serde_json::to_value(vise).ok()?,
-        None => json!({}),
-    };
-    let gap = (raise * 2.).ceil() / 2. + vise["underStockClearance"].as_f64().unwrap_or(0.);
-    vise["underStockClearance"] = json!(gap);
+    let current = draft
+        .setup_settings
+        .get(&setup.id)
+        .and_then(|values| values["vise"]["underStockClearance"].as_f64())
+        .or_else(|| setup.vise.as_ref().map(|vise| vise.under_stock_clearance))
+        .unwrap_or(0.);
+    let gap = (raise * 2.).ceil() / 2. + current;
+    // Setup edits merge vise fields. Leave jaw size, axis and grip alone.
+    let vise = json!({"underStockClearance":gap, "parallels":true});
     Some(json!({
         "label": format!("Raise on parallels, {gap} mm under the stock"),
         "setup": {"id": op.setup, "patch": {"vise": vise}},
@@ -944,6 +975,14 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     // Tool selection already has dedicated ID, source and description fields.
     // Keeping the native tool parameter here leaks the ID into report overrides.
     params.remove("tool");
+    if let Some(max) = crate::draft::operation_stickout_max(
+        settings,
+        input.stickout_cap,
+        (!tool.is_null()).then_some(tool),
+    ) && let Some(stickout) = params.get_mut(fields::STICKOUT.client)
+    {
+        stickout["max"] = json!(max);
+    }
     if let Some(coolant) = settings["coolant"].as_str().filter(|mode| *mode != "auto") {
         params
             .entry("coolant")
@@ -1199,7 +1238,16 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     if invalid && let Some(frame) = op.readouts.get("selectionFrame") {
         readouts["selectionFrame"] = frame.clone();
     }
-    if let Some(heights) = heights_readout {
+    if let Some(mut heights) = heights_readout {
+        // The indexed roughing plane is the programmed limit, normally
+        // the axis. The deepest cut can sit higher by the floor allowance.
+        if whole_part_roughing
+            && op.readouts["rotaryIndex"]["A"].is_number()
+            && heights["levels"].is_object()
+            && let Some(floor) = op.params[fields::FLOOR_Z.native]["value"].as_f64()
+        {
+            heights["levels"]["bottomLimit"] = json!(floor);
+        }
         readouts[spec::heights::KEY] = heights;
     }
     if client_display.feed_from_pitch
@@ -1338,6 +1386,30 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
+        if view["refusal"]["code"] == "thread_pilot_missing" {
+            let groups = geometry["regions"]
+                .as_array()
+                .map_or(std::slice::from_ref(geometry), Vec::as_slice);
+            let features: Vec<_> = groups
+                .iter()
+                .flat_map(|group| rows(&group["features"]))
+                .collect();
+            if let Some(pilot) = groups
+                .first()
+                .and_then(|group| group["start_diameter"].as_f64())
+                && !features.is_empty()
+                && groups
+                    .iter()
+                    .all(|group| group["start_diameter"].as_f64() == Some(pilot))
+            {
+                let mut body = json!({"kind":spec::OpKind::Drilling, "setup":op.setup, "before":op.id,
+                    "targets":{"features":features}, "params":{(fields::PILOT_DIAMETER.client):pilot}});
+                if let Some(axis) = &op.orientation {
+                    body["orientation"] = json!(axis);
+                }
+                view["refusal"]["actions"] = json!([{"label":"Add pilot drill before", "commands":[{"action":"add","body":body}]}]);
+            }
+        }
         if let Some(action) = &input.fixture_action {
             if let Some(actions) = view["refusal"]["actions"].as_array_mut() {
                 actions.insert(0, action.clone());
@@ -1495,7 +1567,12 @@ fn calculated_params(
                 geometry.get("designation").unwrap_or(&geometry["spec"]),
                 "auto",
             );
-            add("pitch", &geometry["pitch"], "auto");
+            let dimensions = geometry["regions"]
+                .as_array()
+                .and_then(|groups| groups.first())
+                .unwrap_or(geometry);
+            add(fields::THREAD_MAJOR.client, &dimensions["major"], "auto");
+            add(fields::PITCH.client, &dimensions["pitch"], "auto");
             add("depth", &geometry["thread_depth_mm"], "auto");
         }
     }
@@ -2417,6 +2494,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn chuck_zero_requires_both_ends_on_the_machine_axis() {
+        let profile = json!({"rotaryAxes":["A"]});
+        let mut setup = json!({"fixtures":[{"id":"chuck",
+            "cylinder":{"start":[-55,0,0],"end":[15,0,0]}}]});
+        assert_eq!(
+            chuck_centreline(&setup, &profile).as_deref(),
+            Some("Y0 Z0 on the A centreline")
+        );
+        setup["fixtures"][0]["cylinder"]["end"][1] = json!(1.);
+        assert!(chuck_centreline(&setup, &profile).is_none());
+        setup["fixtures"][0]["cylinder"]["start"][1] = json!(1.);
+        assert!(chuck_centreline(&setup, &profile).is_none());
+    }
+
     /// A drill into the vise base is offered a setup edit that raises the
     /// stock on parallels by the raise, rounded up to 0.5 mm.
     #[test]
@@ -2435,6 +2527,7 @@ mod tests {
         let action = vise_raise(&draft, &op, &diagnostic).unwrap();
         assert_eq!(action["label"], "Raise on parallels, 3 mm under the stock");
         assert_eq!(action["setup"]["patch"]["vise"]["underStockClearance"], 3.0);
+        assert_eq!(action["setup"]["patch"]["vise"]["parallels"], true);
         assert!(vise_raise(&draft, &op, &json!({"code":"breakthrough_fixture"})).is_none());
     }
 

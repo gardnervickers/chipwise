@@ -364,6 +364,15 @@ fn items(row: &Value) -> Vec<Value> {
 /// toolpath, or a fix a verification finding names.
 fn fixes_from_row(row: &Value, op: Option<Op>) -> Vec<Value> {
     let mut fixes = Vec::new();
+    if let Some(op) = op
+        && row["source"] == "planner"
+    {
+        fixes.extend(
+            rows(&op.view["refusal"]["actions"])
+                .filter(|action| action["commands"].is_array())
+                .cloned(),
+        );
+    }
     for fix in [&row["fix"], &row["target"]["fix"]] {
         if let Some(settings) = fix["settings"].as_object()
             && fix["patch"].is_null()
@@ -443,7 +452,13 @@ fn explain(
                     .as_str()
                     .unwrap_or_default()
                     .trim_end_matches('…');
-                if action["patch"].is_object() {
+                if action["setup"]["patch"]["vise"].is_object() {
+                    add_fix(
+                        issue,
+                        json!({"label":label, "commands":[{"action":"setupSettings",
+                            "target":action["setup"]["id"], "body":action["setup"]["patch"]}]}),
+                    );
+                } else if action["patch"].is_object() {
                     add_fix(
                         issue,
                         json!({"label":label,
@@ -546,19 +561,29 @@ fn explain(
             .unwrap_or_else(|| text.to_owned());
         return ("The part doesn't fit on this machine".into(), detail);
     }
+    if row["kind"] == "vise_grip" {
+        return ("Check the vise grip".into(), text.to_owned());
+    }
+    if text.contains("sticks out") && text.contains("from the chuck") {
+        return (
+            "Long reach from the chuck".into(),
+            text.split_once("workholding. ")
+                .map_or(text, |(_, detail)| detail)
+                .to_owned(),
+        );
+    }
     if text.starts_with("workholding") || text.contains("Holding factor") {
         let support = number_after(text, "Support ");
         let overhang = number_after(text, "Cut overhang ");
         let mut why = Vec::new();
         // What would hold it better: each reason has its own remedy.
         let mut remedies = Vec::new();
-        // Only what is short of full support says why the grip is weak.
-        if let Some(support) =
-            support.filter(|support| support.parse::<f64>().is_ok_and(|v| v < 99.95))
+        // Name support only when it failed the planner's contact check.
+        if let Some(support) = support
+            .filter(|_| text.contains("Support contact is") || text.contains("No support contact"))
         {
-            // A part raised clear of everything reads "-0.00": nothing.
             why.push(if support.parse::<f64>().is_ok_and(|v| v < 0.005) {
-                "none of the part rests on supports".to_owned()
+                "the setup has no confirmed support under the stock".to_owned()
             } else {
                 format!("only {support}% of the part rests on supports")
             });
@@ -1301,6 +1326,39 @@ mod tests {
     }
 
     #[test]
+    fn grip_finding_preserves_the_setup_and_does_not_blame_adequate_support() {
+        let snapshot = snapshot();
+        let job = Job::new(&snapshot);
+        let raw = vec![
+            json!({"kind":"vise_grip","severity":"warn","source":"plan","target":{"setup":"bottom"},
+                "text":"The stock stands 36.50 mm above the jaws for a 6.00 mm grip."}),
+            json!({"kind":"workholding_adequacy_warning","severity":"warn","source":"plan","target":{"setup":"top"},
+                "text":"Support 35.29% (528.0/1496 mm^2, resolved supports). Holding factor 1.98."}),
+            json!({"kind":"workholding_adequacy_warning","severity":"warn","source":"plan","target":{"setup":"bottom"},
+                "text":"Setup bottom workholding. The bar sticks out 200 mm from the chuck. Support its end with the tailstock."}),
+        ];
+        let issues = present(&job, raw);
+        assert_eq!(issues.len(), 3);
+        let grip = issues
+            .iter()
+            .find(|issue| issue["kind"] == "vise_grip")
+            .unwrap();
+        assert_eq!(grip["title"], "Check the vise grip");
+        assert_eq!(grip["setup"]["id"], "bottom");
+        assert!(grip["detail"].as_str().unwrap().contains("36.5 mm"));
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue["detail"].as_str().unwrap().contains("tailstock"))
+        );
+        assert!(
+            issues
+                .iter()
+                .all(|issue| !issue["detail"].as_str().unwrap().contains("parallels"))
+        );
+    }
+
+    #[test]
     fn fit_corners_and_grip_read_plainly() {
         let snapshot = json!({
             "settings":{"machine":{"profileId":"xyzac-table-table"},"material":"aluminum"},
@@ -1332,7 +1390,7 @@ mod tests {
             a,
             b,
             json!({"id":"note:7","severity":"warn","source":"plan","kind":"workholding_adequacy_warning",
-                "text":"Setup bottom workholding. Support 1.86% (178.7/9600 mm^2, seating supports). Cut overhang 50.16 mm. Heaviest op Face stock at 127 N tangential. Holding factor 1.98.",
+                "text":"Setup bottom workholding. Support 1.86% (178.7/9600 mm^2, seating supports). Cut overhang 50.16 mm. Heaviest op Face stock at 127 N tangential. Holding factor 1.98. Support contact is 6.14 percentage points below 8%.",
                 "target":{"setup":"bottom","op":"bf"}}),
             corner(1, 36.0),
             corner(2, 48.0),

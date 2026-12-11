@@ -1252,6 +1252,55 @@ fn only_shop_tools_limits_the_library_to_the_shop() {
     );
 }
 
+#[test]
+fn an_invalid_stickout_preserves_the_tool_and_a_shorter_tool_resets_the_pin() {
+    let part = example_part();
+    let mut draft = Draft::new("coupon.step", &part.sha256);
+    draft.engine.operations.push(Operation {
+        id: "cut".into(),
+        setup: "top".into(),
+        ..Operation::new(OpKind::OutsideProfile)
+    });
+    let catalog = draft.tool_catalog().unwrap();
+    let allowance = |id| {
+        catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == id)
+            .unwrap()["stickout"]
+            .as_f64()
+            .unwrap()
+    };
+    let (long, short) = (allowance("em12"), allowance("em3"));
+    assert!(long > short);
+    let previous = (long + short) / 2.0;
+    draft
+        .edit_op(
+            Some(&part),
+            "cut",
+            &json!({"toolId":"em12","params":{"stickout":previous}}),
+        )
+        .unwrap();
+    let message = draft
+        .edit_op(
+            Some(&part),
+            "cut",
+            &json!({"params":{"stickout":long + 1.0}}),
+        )
+        .unwrap_err();
+    assert!(message.contains(&format!("{long:.3} mm")), "{message}");
+    assert_eq!(draft.ops["cut"].params["stickout"], previous);
+    assert_eq!(draft.ops["cut"].tool_id.as_deref(), Some("em12"));
+    let notice = draft
+        .edit_op(Some(&part), "cut", &json!({"toolId":"em3"}))
+        .unwrap()
+        .unwrap();
+    assert!(notice.contains(&format!("{short:.3} mm")), "{notice}");
+    assert!(!draft.ops["cut"].params.contains_key("stickout"));
+    assert_eq!(draft.ops["cut"].tool_id.as_deref(), Some("em3"));
+}
+
 /// A stickout or trace depth picked on the part is kept as the pick in its
 /// own setting, read again from the part on every plan; a typed number
 /// replaces it (#83).
@@ -1328,4 +1377,161 @@ fn a_switched_off_suggestion_comes_back_when_it_can_plan() {
     let wall = draft.engine.operations.iter().find(|op| op.id == id).unwrap();
     assert!(wall.enabled, "{:?}", wall.reason);
     assert_eq!(wall.status.as_deref(), Some("planned"), "{:?}", wall.reason);
+}
+
+#[test]
+fn checked_suggestions_stay_requested_and_unticked_ones_do_not_cut() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/coupons/pocket.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("pocket.step", &part.sha256);
+    draft.every_face = false;
+    let setup = draft.add_setup("top", None).unwrap();
+    let mut preview = draft.prepare(&part).unwrap();
+    preview.setups[0].suggest = true;
+    let preview = chipwise_cam::Planner::default()
+        .outline(&part, preview, crate::plan::registry())
+        .unwrap();
+    let wall = preview
+        .job
+        .operations
+        .iter()
+        .find(|op| op.kind == OpKind::WallFinish)
+        .unwrap()
+        .id
+        .clone();
+    let skip: Vec<_> = preview
+        .job
+        .operations
+        .iter()
+        .filter(|op| op.id != wall)
+        .map(|op| op.id.clone())
+        .collect();
+    assert!(!skip.is_empty());
+    draft
+        .edit(
+            "autoToolpaths",
+            Some(&setup),
+            &json!({"skip":skip}),
+            None,
+            &part,
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let input = draft.prepare(&part).unwrap();
+        assert_eq!(
+            input
+                .operations
+                .iter()
+                .filter(|op| op.enabled)
+                .map(|op| &op.id)
+                .collect::<Vec<_>>(),
+            [&wall]
+        );
+        let planned = plan_for_part(&part, input).unwrap();
+        assert!(
+            planned
+                .job
+                .operations
+                .iter()
+                .all(|op| op.id == wall || !op.enabled)
+        );
+        draft.reconcile(&planned);
+        let op = draft
+            .engine
+            .operations
+            .iter()
+            .find(|op| op.id == wall)
+            .unwrap();
+        assert!(op.enabled, "{:?}", op.reason);
+        assert_eq!(op.status.as_deref(), Some("refused"), "{:?}", op.reason);
+        assert!(op.reason.is_some());
+    }
+
+    // The rest was unticked along with its rougher. Re-offering the
+    // rougher alone cannot silently machine the rest as a side effect.
+    let rest = skip
+        .iter()
+        .find(|id| id.contains("-roughing-rest-"))
+        .unwrap();
+    let accept = |draft: &mut Draft| {
+        draft
+            .edit("autoToolpaths", Some(&setup), &json!({}), None, &part)
+            .unwrap();
+        let input = draft.prepare(&part).unwrap();
+        let plan = chipwise_cam::Planner::default()
+            .outline(&part, input, crate::plan::registry())
+            .unwrap();
+        draft.reconcile(&plan);
+    };
+    accept(&mut draft);
+    assert!(draft.is_deleted(rest));
+    assert!(
+        draft
+            .engine
+            .operations
+            .iter()
+            .any(|op| &op.id == rest && !op.enabled)
+    );
+    // With its inputs back, the rest is offered and can be accepted.
+    accept(&mut draft);
+    assert!(!draft.is_deleted(rest));
+    assert!(
+        draft
+            .engine
+            .operations
+            .iter()
+            .any(|op| &op.id == rest && op.enabled)
+    );
+}
+
+#[test]
+fn a_floor_rest_that_loses_its_rougher_stays_listed_until_it_returns() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/coupons/pocket.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("pocket.step", &part.sha256);
+    let outline = |draft: &Draft| {
+        chipwise_cam::Planner::default()
+            .outline(
+                &part,
+                draft.prepare(&part).unwrap(),
+                crate::plan::registry(),
+            )
+            .unwrap()
+    };
+    draft.reconcile(&outline(&draft));
+    let rougher = draft
+        .engine
+        .operations
+        .iter()
+        .find(|op| op.kind == OpKind::Roughing && !op.id.contains("-roughing-rest-"))
+        .unwrap()
+        .id
+        .clone();
+    let rest = draft
+        .engine
+        .operations
+        .iter()
+        .find(|op| op.id.contains("-roughing-rest-"))
+        .unwrap()
+        .id
+        .clone();
+    for enabled in [false, true] {
+        draft
+            .edit_op(None, &rougher, &json!({"enabled":enabled}))
+            .unwrap();
+        draft.reconcile(&outline(&draft));
+        let op = draft
+            .engine
+            .operations
+            .iter()
+            .find(|op| op.id == rest)
+            .unwrap();
+        assert!(op.enabled);
+        assert_eq!(op.reason.as_deref(), (!enabled).then_some(UNLOADED_REASON));
+        assert_eq!(draft.unloaded.contains(&rest), !enabled);
+    }
 }

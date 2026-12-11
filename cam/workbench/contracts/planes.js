@@ -49,6 +49,12 @@ export function heightLevels(block, value, readout) {
         return {key:slot.key, label:slot.label, color, set:true, z, high:null,
           source:`Set by you · ${definition(set, slot)}${short ? ` · cuts stop at ${level(used.z)}` : ''}`, pending:z == null && !now};
       }
+      const limit = slot.key === 'bottom' ? readout?.levels?.bottomLimit : null;
+      if (Number.isFinite(limit)) {
+        const stop = used && used.z > limit + 0.01 ? ` · cuts stop at ${level(used.z)}` : '';
+        return {key:slot.key, label:slot.label, color, set:false, z:limit, high:null,
+          source:`Auto · depth limit${stop}`, pending:false};
+      }
       return {key:slot.key, label:slot.label, color, set:false, z:used?.z ?? null, high:used?.high ?? null,
         source:used ? `Auto · ${used.how}` : readout?.chart ? 'Auto · this toolpath makes no such move' : 'Auto · shown once planned', pending:false};
     });
@@ -202,4 +208,21 @@ export function indexTurn(chart, setupRotation, direction) {
   if (Math.hypot(...from) < 1e-9 || Math.hypot(...to) < 1e-9) return null;
   const angle = Math.atan2(dot(d, cross(from, to)), dot(from, to));
   return Math.abs(angle) < 1e-6 ? null : angle;
+}
+
+// The two projected points are one chart millimetre apart along the tool.
+// Looking straight down the tool, the drag has no measurable component.
+export function dragLevel(z, [a, b], dx, dy) {
+  const x = b.x - a.x, y = b.y - a.y;
+  const scale = x*x + y*y;
+  if (a.behind || b.behind || !(scale > 0.01)) return null;
+  return Math.round((z + (dx*x + dy*y)/scale)*1000)/1000;
+}
+
+// Moving an existing plane changes only its offset, including a plane
+// tied to a picked point. Anchor a newly authored one at stock top.
+export function movedBottom(heights, stockTop, start, end) {
+  const bottom = heights?.bottom ?? {from:'stockTop'};
+  const origin = heights?.bottom ? start - (bottom.offset ?? 0) : stockTop;
+  return {...heights, bottom:{...bottom, offset:Math.round((end - origin)*1000)/1000}};
 }

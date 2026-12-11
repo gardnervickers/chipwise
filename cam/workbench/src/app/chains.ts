@@ -1,5 +1,6 @@
 // Edge chains and loops picked on the part for a toolpath: the draft being
 // drawn, its actions, and saving it to the toolpath's targets.
+import { hasPlan } from '../../contracts/status.js';
 import { api } from '../api.ts';
 import { chainPath, chainsFor, overrideChains, rimAt, rimRanges } from '../../contracts/chains.js';
 import { S, toast, viewport } from './state.ts';
@@ -24,7 +25,7 @@ export function displayedChain(op: any) {
 export function checkChainReview(job: Job) {
   const review = S.chainReview;
   if (!review) return;
-  if (job.rev === review.rev && (job.planning || job.planRevision !== review.rev)) return;
+  if (job.rev === review.rev && !hasPlan(job) && !job.planError) return;
   S.chainReview = null;
   const op = S.doc.ops.get(review.draft.op);
   if (job.rev !== review.rev || !op?.refusal || S.selected !== op.id || S.chain) return;

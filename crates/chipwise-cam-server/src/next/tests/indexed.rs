@@ -716,3 +716,122 @@ async fn turned_floor_picks_resolve_at_their_index() {
         );
     }
 }
+
+fn round_stock_job(step: &[u8], diameter: f64) -> (chipwise_cam::Part, chipwise_cam::Job) {
+    let part = chipwise_cam::analyse_step(step).unwrap();
+    let mut draft = crate::draft::Draft::new("bar.step", &part.sha256);
+    draft.settings["stock"] = json!({"mode":"cylinder","axis":"x","diameter":diameter,"ends":0.});
+    draft.settings["machine"]["profileId"] = json!("pm728vt");
+    draft.settings["workholding"] = json!("none");
+    let top = draft.add_setup("top", None).unwrap();
+    draft
+        .setup_settings
+        .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
+    let mut job = draft.prepare(&part).unwrap();
+    job.setups[0].suggest = false;
+    (part, job)
+}
+
+fn indexed_operation(kind: chipwise_cam::spec::OpKind, a: f64) -> chipwise_cam::Operation {
+    chipwise_cam::Operation {
+        id: "0f3b1c52-8f43-4a77-9d0a-2d1f0b7a5e01".into(),
+        setup: "top".into(),
+        orientation: Some(chipwise_cam::Orientation::Rotary {
+            a: Some(a),
+            b: None,
+            c: None,
+        }),
+        ..chipwise_cam::Operation::new(kind)
+    }
+}
+
+#[test]
+fn round_stock_picks_identify_a_usable_alternative_at_either_index() {
+    use chipwise_cam::spec::OpKind;
+    let (part, job) = round_stock_job(
+        include_bytes!("../../../../../cam/fixtures/coupons/split-bore.step"),
+        23.,
+    );
+    let preview = chipwise_cam::Planner::default()
+        .plan_preview(&part, job.clone())
+        .unwrap();
+    let face = |axis: usize| {
+        part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|face| {
+                face["kind"] == "plane"
+                    && face["direction"][axis].as_f64() == Some(1.0)
+                    && face["centroid"][axis]
+                        .as_f64()
+                        .is_some_and(|z| (z - 9.).abs() < 0.001)
+            })
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap()
+    };
+    for (a, top, wall) in [(0., face(2), face(1)), (90., face(1), face(2))] {
+        for (kind, target) in [
+            (OpKind::Facing, top),
+            (OpKind::WallFinish, wall),
+            (OpKind::OutsideProfile, wall),
+        ] {
+            let mut job = job.clone();
+            let mut op = indexed_operation(kind, a);
+            op.targets = Some(chipwise_cam::OperationTargets {
+                faces: vec![target],
+                ..Default::default()
+            });
+            let id = op.id.clone();
+            job.operations.push(op);
+            let reason = preview.validate_target_edit(job, &id, &part).unwrap_err();
+            let change = if kind == OpKind::Facing {
+                "Use Flat finish"
+            } else {
+                "Pick its rim with Contour"
+            };
+            assert!(reason.contains(change), "A{a} {kind:?}: {reason}");
+        }
+    }
+}
+
+#[test]
+fn indexed_roughing_stops_at_the_side_bottom() {
+    let (part, mut job) = round_stock_job(
+        include_bytes!("../../../../../cam/fixtures/coupons/bar-flat-short.step"),
+        14.,
+    );
+    let mut side = indexed_operation(targets::ROUGHING, 90.);
+    side.targets = Some(Default::default());
+    side.overrides.insert("tool".into(), json!("em6"));
+    side.overrides
+        .insert("bottom_allowance_mm".into(), json!(0.2));
+    side.overrides.insert(
+        "heights".into(),
+        json!({"bottom":{"from":"stockTop","offset":-8.5}}),
+    );
+    job.operations.push(side);
+    let planned = chipwise_cam::Planner::default()
+        .plan_with_final_stock_with_registry(&part, job, crate::sessions::application_registry())
+        .unwrap();
+    let op = &planned.job.operations[0];
+    assert_eq!(
+        op.status.as_deref(),
+        Some("planned"),
+        "{:?} {}",
+        op.reason,
+        planned.readiness
+    );
+    let heights = &op.readouts["heights"];
+    // Stock top at +7, bottom set 8.5 down. The deepest cut leaves 0.2 mm.
+    assert_eq!(heights["bottom"]["z"], -1.5, "{heights}");
+    assert_eq!(heights["used"]["bottom"]["z"], -1.3, "{heights}");
+    assert_eq!(op.readouts["rotaryIndex"]["A"], 90.);
+    assert_eq!(
+        planned.readiness["blockers"],
+        json!([]),
+        "{}",
+        planned.readiness
+    );
+}

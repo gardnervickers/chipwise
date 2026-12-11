@@ -1216,8 +1216,19 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::THREAD,
         display: DisplaySpec::params(CalculatedParams::Thread),
         ..StrategySpec::hole(
-            ui_kinds!("Thread mill", Holes, targets::THREAD.as_str(), "thread_mill"),
-            fields!(COMMON_CUT, TOOL_PLUNGE, THREAD_PASSES, CLEARANCE_LAST),
+            ui_kinds!(
+                "Thread mill",
+                Holes,
+                targets::THREAD.as_str(),
+                "thread_mill"
+            ),
+            fields!(
+                COMMON_CUT,
+                TOOL_PLUNGE,
+                &[&THREAD_MAJOR, &PITCH],
+                THREAD_PASSES,
+                CLEARANCE_LAST
+            ),
         )
     },
     StrategySpec {

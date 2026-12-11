@@ -41,6 +41,8 @@ pub enum Stage {
 pub enum PlanErrorKind {
     /// The operation or one of its inputs is invalid.
     InvalidInput,
+    /// Incoming material still occupies a thread mill's required pilot.
+    ThreadPilotMissing,
     /// The cutter pitch cannot produce the selected thread.
     ThreadPitchMismatch {
         /// Catalog cutter pitch in millimetres per revolution.
@@ -52,6 +54,8 @@ pub enum PlanErrorKind {
     RegionEmpty,
     /// No incoming stock in the selected removal region within the planning tolerance.
     NoMaterialRemaining,
+    /// Cutting a hole from the incoming stock surface exceeds flute length.
+    InsufficientFluteLength,
     /// Required tolerance could not be met.
     ToleranceNotAchievable,
     /// Holding tabs could not be placed on the contour.

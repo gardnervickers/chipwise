@@ -15,6 +15,7 @@ mod setups;
 #[cfg(test)]
 mod tests;
 mod tool_library;
+pub use tool_library::operation_stickout_max;
 
 use chipwise_cam::{
     BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY, OriginZ,
@@ -68,9 +69,9 @@ pub struct Draft {
     pub shop_tools: Vec<Value>,
 }
 
-/// Why a saved operation is listed without a toolpath.
-pub const UNLOADED_REASON: &str = "This saved operation did not load: the part, setup or \
-    preceding operations no longer produce it. Delete it, or add the operation again.";
+/// Why an unmatched operation is listed without a toolpath.
+pub const UNLOADED_REASON: &str =
+    "The part, setup or preceding cuts no longer produce this operation.";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -490,16 +491,33 @@ impl Draft {
         let mut unloaded = BTreeSet::new();
         let mut saved = std::mem::take(&mut self.opened);
         saved.append(&mut self.unloaded);
+        // A different roughing tool can remove the need for a generated
+        // rest cut. Keep its row like an unmatched saved operation so a
+        // later edit can match it again, or the user can delete it.
+        for op in previous.values() {
+            if op.id.starts_with(&format!("{}-roughing-rest-", op.setup))
+                && engine.setups.iter().any(|setup| setup.id == op.setup)
+            {
+                saved.insert(op.id.clone());
+            }
+        }
         for id in saved {
-            if planned_ids.contains(&id) || self.is_deleted(&id) {
+            if planned_ids.contains(&id) {
                 continue;
             }
             if let Some(before) = previous.get(&id) {
-                unloaded.insert(id);
                 let mut op = (*before).clone();
-                op.enabled = true;
-                op.status = Some("refused".into());
-                op.reason = Some(UNLOADED_REASON.into());
+                if self.is_deleted(&id) {
+                    // Keep the disabled input hidden. If its rougher returns
+                    // the planner must still know this rest was unticked.
+                    op.enabled = false;
+                } else {
+                    unloaded.insert(id);
+                    op.enabled |= self.switched_off(before);
+                }
+                op.status = Some(if op.enabled { "refused" } else { "disabled" }.into());
+                op.reason = op.enabled.then(|| UNLOADED_REASON.into());
+                op.tool_ids.clear();
                 op.calculated = None;
                 op.params = Value::Null;
                 op.readouts = Value::Null;
@@ -678,6 +696,7 @@ impl Draft {
                 }
                 let setup = self.setup(string(&body["setup"], "setup")?)?.id.clone();
                 let after = optional_text(body, "after")?;
+                let before = optional_text(body, "before")?;
                 let id = Uuid::new_v4().to_string();
                 let base = catalog::operation_name(kind, &Value::Null);
                 let existing: BTreeSet<_> = self
@@ -715,6 +734,7 @@ impl Draft {
                     },
                     edit,
                     after,
+                    before,
                 )?;
                 self.edit_op(Some(part), &id, body)?;
                 // Automatic filters remain authorable and resolve with the plan.
@@ -729,13 +749,13 @@ impl Draft {
             "bulk_feeds" => self.bulk_feeds(body)?,
             "edit" => {
                 let id = op_id.ok_or("missing operation ID")?;
-                self.edit_op(Some(part), id, body)?;
+                let notice = self.edit_op(Some(part), id, body)?;
                 if has_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
                     plan.validate_target_edit(self.prepare(part)?, id, part)?;
                 }
-                json!({"opId":id})
+                json!({"opId":id,"notice":notice})
             }
             "delete" => {
                 let id = op_id.ok_or("missing operation ID")?;
@@ -807,7 +827,7 @@ impl Draft {
                 op.reason = None;
                 op.regions.clear();
                 let new_id = op.id.clone();
-                self.insert(op, edit, Some(id))?;
+                self.insert(op, edit, Some(id), None)?;
                 json!({"opId":new_id})
             }
             "reorder" => {
@@ -848,7 +868,7 @@ impl Draft {
                 self.settings["prefs"]["keepOperationOrder"] = json!(true);
                 json!({})
             }
-            "suggest" => self.suggest(body)?,
+            "suggest" => self.suggest(body, None)?,
             "bodies" => {
                 // Each slot sent is replaced; null leaves it to be generated.
                 let mut selection = serde_json::to_value(&self.engine.bodies)
@@ -871,22 +891,17 @@ impl Draft {
             "autoToolpaths" => {
                 let id = op_id.ok_or("missing setup ID")?;
                 // Suggestions the operator unticked in the dry run stay out.
-                let skip: Vec<String> = match body.get("skip") {
+                let skip: BTreeSet<String> = match body.get("skip") {
                     Some(value) => serde_json::from_value(value.clone())
                         .map_err(|_| "skip must list operation IDs")?,
-                    None => Vec::new(),
+                    None => BTreeSet::new(),
                 };
                 let mut request = body.clone();
                 if let Some(fields) = request.as_object_mut() {
                     fields.remove("skip");
                 }
                 request["setup"] = json!(id);
-                let result = self.suggest(&request)?;
-                if let Some(setup) = self.engine.setups.iter_mut().find(|setup| setup.id == id) {
-                    setup.suggest = true;
-                }
-                self.deleted.extend(skip);
-                result
+                self.add_suggestions(id, &request, skip, part)?
             }
             "setupSettings" => {
                 let id = op_id.ok_or("missing setup ID")?;
@@ -970,15 +985,28 @@ impl Draft {
         }
     }
 
-    fn insert(&mut self, op: Operation, edit: OpEdit, after: Option<&str>) -> Result<(), String> {
+    fn insert(
+        &mut self,
+        op: Operation,
+        edit: OpEdit,
+        after: Option<&str>,
+        before: Option<&str>,
+    ) -> Result<(), String> {
         let mut order = self.visible_in_setup(&op.setup);
-        let index = match after {
-            Some(after) => order
+        let index = match (after, before) {
+            (Some(_), Some(_)) => {
+                return Err("Choose either before or after for the new toolpath.".into());
+            }
+            (None, Some(before)) => order
+                .iter()
+                .position(|id| id == before)
+                .ok_or("before must refer to an operation in the same setup")?,
+            (Some(after), None) => order
                 .iter()
                 .position(|id| id == after)
                 .map(|index| index + 1)
                 .ok_or("after must refer to an operation in the same setup")?,
-            None => order.len(),
+            (None, None) => order.len(),
         };
         order.insert(index, op.id.clone());
         self.ops.insert(op.id.clone(), edit);
@@ -1028,7 +1056,12 @@ impl Draft {
         Ok(json!({"removed": removed}))
     }
 
-    fn edit_op(&mut self, part: Option<&Part>, id: &str, body: &Value) -> Result<(), String> {
+    fn edit_op(
+        &mut self,
+        part: Option<&Part>,
+        id: &str,
+        body: &Value,
+    ) -> Result<Option<String>, String> {
         for limit in [
             &fields::BOUNDARY,
             &fields::AVOID,
@@ -1047,8 +1080,12 @@ impl Draft {
             .map_err(|error| format!("Invalid operation orientation: {error}"))?;
         let index = self.operation_index(id)?;
         self.validate_flat_finish_edit(index, body)?;
+        let stickout_reset = self.check_stickout_edit(index, body)?;
         let op = &mut self.engine.operations[index];
         let edit = self.ops.entry(id.into()).or_default();
+        if stickout_reset.is_some() {
+            reset_op_param(op, edit, fields::STICKOUT.client);
+        }
         // A saved invalid selection keeps the operation refused, but must not
         // stop the user from renaming, disabling or otherwise editing it.
         let saved = selection_issues(op, Some(edit), part);
@@ -1169,7 +1206,76 @@ impl Draft {
         selection_issues(op, Some(edit), part)
             .into_iter()
             .find(|(key, _)| touched(key) || saved.iter().all(|(old, _)| old != key))
-            .map_or(Ok(()), |(_, reason)| Err(reason))
+            .map_or(Ok(stickout_reset), |(_, reason)| Err(reason))
+    }
+
+    fn check_stickout_edit(&self, index: usize, body: &Value) -> Result<Option<String>, String> {
+        let pin = body["params"].as_object().and_then(|params| {
+            params
+                .iter()
+                .find(|(key, _)| client_param(key) == fields::STICKOUT.client)
+                .map(|(_, value)| value)
+        });
+        let selected_tool = body[fields::TOOL.client].as_str();
+        if pin.is_none() && selected_tool.is_none() {
+            return Ok(None);
+        }
+        let op = &self.engine.operations[index];
+        let edit = self.ops.get(&op.id);
+        let catalog = self.tool_catalog()?;
+        let lookup = |id: &str| {
+            let number = id
+                .strip_prefix('T')
+                .and_then(|digits| digits.parse::<u64>().ok());
+            catalog["tools"].as_array()?.iter().find(|tool| {
+                tool["id"] == id || number.is_some_and(|number| tool["number"] == number)
+            })
+        };
+        let current_tool = edit
+            .and_then(|edit| edit.tool_id.as_deref())
+            .or_else(|| op.overrides.get(fields::TOOL.native)?.as_str())
+            .or_else(|| op.calculated.as_ref()?[fields::TOOL.native].as_str())
+            .and_then(lookup);
+        let tool = if body.get(fields::TOOL.client).is_some() {
+            selected_tool.and_then(lookup)
+        } else {
+            current_tool
+        };
+        let limit = operation_stickout_max(&self.settings, self.engine.tools.max_stickout, tool);
+        if let Some(value) = pin {
+            if value["source"] == "calc" && value.get("value").is_none() {
+                return Ok(None);
+            }
+            let value = value.get("value").unwrap_or(value);
+            if spec::is_part_pick(value) {
+                return Ok(None);
+            }
+            let Some(amount) = value
+                .as_f64()
+                .filter(|amount| amount.is_finite() && *amount > 0.)
+            else {
+                return Err("Enter a positive stickout in mm.".into());
+            };
+            if let Some(limit) = limit.filter(|limit| amount > *limit) {
+                return Err(format!(
+                    "Stickout must be greater than zero and at most {limit:.3} mm for this tool and job."
+                ));
+            }
+            return Ok(None);
+        }
+        let carried = edit
+            .and_then(|edit| {
+                edit.params
+                    .get(fields::STICKOUT.client)
+                    .or_else(|| edit.params.get(fields::STICKOUT.native))
+            })
+            .or_else(|| op.overrides.get(fields::STICKOUT.native))
+            .and_then(Value::as_f64);
+        let changed =
+            tool.is_some() && tool.map(|tool| &tool["id"]) != current_tool.map(|tool| &tool["id"]);
+        Ok(carried.zip(limit).filter(|(amount, limit)| changed && *amount > *limit).map(|(amount, limit)| {
+            format!("Stickout returned to automatic. The limit for this tool and job is {limit:.3} mm. The previous setting was {amount:.3} mm.")
+        }))
     }
 
     fn validate_flat_finish_edit(&self, index: usize, body: &Value) -> Result<(), String> {
@@ -1227,7 +1333,75 @@ impl Draft {
         Ok(())
     }
 
-    fn suggest(&mut self, body: &Value) -> Result<Value, String> {
+    /// The checklist is an explicit request. Bind those same template IDs
+    /// before planning, so failures stay visible and unticked operations
+    /// cannot cut stock on the first plan. A later replan must not silently
+    /// turn a checked row into an optional suggestion again.
+    fn add_suggestions(
+        &mut self,
+        id: &str,
+        request: &Value,
+        skip: BTreeSet<String>,
+        part: &Part,
+    ) -> Result<Value, String> {
+        let mut input = self.prepare(part)?;
+        let setup = input
+            .setups
+            .iter_mut()
+            .find(|setup| setup.id == id)
+            .ok_or("missing setup")?;
+        setup.suggest = true;
+        let outline =
+            chipwise_cam::Planner::default().outline(part, input, crate::plan::registry())?;
+        // Match the preview before restoring anything. Restoring an unticked
+        // rougher first could add a dependent cut absent from the checklist.
+        let present = self
+            .engine
+            .operations
+            .iter()
+            .filter(|op| !self.is_deleted(&op.id))
+            .map(|op| &op.id)
+            .collect::<BTreeSet<_>>();
+        let offered: Vec<_> = outline
+            .job
+            .operations
+            .into_iter()
+            .filter(|op| op.setup == id && !present.contains(&op.id))
+            .collect();
+        let checked = offered
+            .iter()
+            .filter(|op| !skip.contains(&op.id))
+            .map(|op| op.id.clone())
+            .collect();
+        let result = self.suggest(request, Some(&checked))?;
+        for mut op in offered {
+            op.enabled = checked.contains(&op.id);
+            if op.enabled {
+                self.deleted.remove(&op.id);
+            } else {
+                self.deleted.insert(op.id.clone());
+            }
+            self.ops.entry(op.id.clone()).or_default().enabled_edited = true;
+            if let Some(previous) = self
+                .engine
+                .operations
+                .iter_mut()
+                .find(|old| old.id == op.id)
+            {
+                previous.enabled = op.enabled;
+            } else {
+                op.overrides.clear();
+                self.engine.operations.push(op);
+            }
+        }
+        Ok(result)
+    }
+
+    fn suggest(
+        &mut self,
+        body: &Value,
+        checked: Option<&BTreeSet<String>>,
+    ) -> Result<Value, String> {
         let setup = string(&body["setup"], "setup")?;
         self.setup(setup)?;
         let keep_edited = body.get("keepEdited").map_or(Ok(true), |value| {
@@ -1238,6 +1412,9 @@ impl Draft {
         let mut changed = Vec::new();
         self.engine.operations.retain_mut(|op| {
             if op.setup != setup {
+                return true;
+            }
+            if self.deleted.contains(&op.id) && checked.is_some_and(|ids| !ids.contains(&op.id)) {
                 return true;
             }
             if self.deleted.remove(&op.id) {
@@ -2002,7 +2179,11 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
 }
 
 fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {
-    // The hole method a person chose holds the planner to that cycle.
+    // Keep the chosen workbench method available during the first calculation.
+    if let Some(kind) = edit.kind.as_deref() {
+        authoring::stamp(op, Some(kind));
+    }
+    // The hole method a person chose holds the planner to that cutter type.
     if let Some(method) = edit
         .kind
         .as_deref()

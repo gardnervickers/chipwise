@@ -67,7 +67,11 @@ pub(super) fn facing_geometry(
                 .iter()
                 .find(|t| t["kind"] == kinds::FACING && t.get("refusal").is_none())
                 .cloned()
-                .ok_or("No qualified facing is available in this setup.")?;
+                .ok_or(if surface.setup["rotary_line"].is_object() {
+                    "No facing pass is available at this index. Use Flat finish on the picked flat."
+                } else {
+                    "No qualified facing is available in this setup."
+                })?;
             let fields = template.as_object_mut().ok_or("Invalid facing template.")?;
             fields.insert("floor_z".into(), json!(level));
             template
@@ -579,6 +583,11 @@ fn wall_face_chains(
     if chains.is_empty()
         && let Some(face) = unresolved.first()
     {
+        if surface.setup["rotary_line"].is_object() {
+            return Err(format!(
+                "Wall face-{face} has no resolved side and depth at this index. Pick its rim with Contour and set the side and bottom height, or turn the face toward the tool for Flat finish."
+            ));
+        }
         return Err(format!(
             "Wall face-{face} has no qualified wall band in this setup."
         ));
@@ -872,9 +881,8 @@ impl<'a> BoreSegment<'a> {
                         .into(),
                 );
             }
-            // top_z is the qualified approach plane; bore_top_z measures the pilot
-            // segment under a counterbore. Moving a spot's top to the shoulder
-            // would plunge through stock before the counterbore has been machined.
+            // A pilot spot references the seat floor. Its actual retract
+            // plane still clears the incoming stock at the opening.
             group
         })
     }
@@ -1284,8 +1292,11 @@ mod tests {
         assert_eq!(spotted["centers"], arc_spot["centers"]);
         assert_eq!(spotted["depth_z"], arc_spot["depth_z"]);
         let pilot_spot = from_feature(kinds::SPOT.as_str());
-        assert_eq!(pilot_spot["top_z"], upper["top_z"]);
-        assert_eq!(pilot_spot["depth_z"], -1.8);
+        assert_eq!(pilot_spot["top_z"], upper["floor_z"]);
+        assert_eq!(
+            pilot_spot["depth_z"],
+            plan::r(upper["floor_z"].as_f64().unwrap() - 0.8)
+        );
 
         let arc_operation = Operation {
             targets: Some(OperationTargets {

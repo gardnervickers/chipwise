@@ -26,7 +26,7 @@ use std::sync::Arc;
 use super::region::{BelowJaws, KeepOutShape, KeepOuts, RegionBound};
 use crate::{
     polygon_flow::{approached, beside, joined, standing, standing_removable},
-    section::{Level, Polylines, PostedModel, Section},
+    section::{Level, MoveKind, PathPoint, Polylines, PostedModel, Section},
 };
 
 // Match the source section dump's declared curve discretization.
@@ -58,6 +58,8 @@ pub(super) struct Recipe<'a> {
     bores: Vec<PlanarBore>,
     geometry: std::borrow::Cow<'a, Value>,
     side_floor: Option<f64>,
+    /// Height of the rotary line in this side's chart.
+    axis_height: Option<f64>,
     /// Picked floor footprint, in chart coordinates.
     region: Option<Region2>,
     /// The picked footprint joined to air through its open ends.
@@ -156,7 +158,12 @@ impl<'a> Recipe<'a> {
         }
         let mut params = RoughingParams {
             floor: number("floor_z_mm")?,
-            stepdown: number("stepdown_mm")?,
+            stepdown: input
+                .operation
+                .resolved("stepdown_mm")
+                .and_then(Value::as_f64)
+                .filter(|step| step.is_finite() && *step > 0.0)
+                .ok_or("Roughing stepdown must be a positive number.")?,
             stepover: number("stepover_mm")?,
             radial_allowance: number("radial_allowance_mm")?,
             // The prepared audit does not resolve the gouge check of a tip
@@ -347,6 +354,14 @@ impl<'a> Recipe<'a> {
             bores,
             geometry,
             side_floor,
+            axis_height: vector(&input.operation_setup["rotary_line"]["point"]).map(|point| {
+                frame
+                    .frame
+                    .inverse()
+                    .apply_point(PointIn::new(point))
+                    .into_inner()
+                    .z
+            }),
             silhouette,
             trochoid: input
                 .operation
@@ -806,6 +821,41 @@ impl<'a> Recipe<'a> {
         self.keep_collars_clear(ctx, judge, level)
     }
 
+    /// A lift back onto a pass below the axis can clear the stock at
+    /// the floor and still strike the wider bar above it. Check the live
+    /// projection, including slivers too narrow to plan as their own pass.
+    /// The judge still audits the accepted candidate move by move.
+    pub(super) fn check_landing(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &dyn PreparedJudge,
+        level: &Level,
+        from: Option<PathPoint>,
+        path: &[PathPoint],
+    ) -> Result<(), usize> {
+        let Some(axis) = self.axis_height.filter(|axis| level.depth < *axis) else {
+            return Ok(());
+        };
+        check_drops(axis, from, path, |point| {
+            let stock = judge.stock();
+            let pitch = standing_pitch(ctx, stock.sampling_error());
+            let centre = Point2::new(point.x, point.y);
+            let clip = chipwise_geom::Aabb2 {
+                min: centre,
+                max: centre,
+            }
+            .expanded(level.tool_radius + 2.0 * pitch);
+            let height = point.z_chart_depth + crate::tolerance::POSTED_TOLERANCE_MM;
+            let Ok(frame) = section_frame(ctx, height) else {
+                return false;
+            };
+            let Ok(projection) = stock.section_above(&frame, Some(clip), pitch) else {
+                return false;
+            };
+            landing_clear(&projection.region, centre, level.tool_radius, pitch)
+        })
+    }
+
     /// Keeps the tool centres of `level` away from stock that a part of
     /// the tool that does not cut, its shank or holder, would run into at
     /// this depth: stock standing above where that part starts, within
@@ -975,11 +1025,7 @@ fn stock_above(
     clip: chipwise_geom::Aabb2,
     pitch: f64,
 ) -> Result<Polylines, String> {
-    let lift = |at| ctx.chart.lift(at, height).map_err(|err| err.to_string());
-    let centre = lift(Point2::ZERO)?;
-    let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
-    let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
-    let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
+    let frame = section_frame(ctx, height)?;
     polylines(
         &judge
             .stock()
@@ -987,6 +1033,47 @@ fn stock_above(
             .map_err(|err| err.to_string())?
             .region,
     )
+}
+
+fn section_frame(
+    ctx: &PatternCtx<'_>,
+    height: f64,
+) -> Result<Rigid<chipwise_geom::Chart, chipwise_geom::Part>, String> {
+    let lift = |at| ctx.chart.lift(at, height).map_err(|err| err.to_string());
+    let centre = lift(Point2::ZERO)?;
+    let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
+    let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
+    Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())
+}
+
+// The last segment of a lift is fed down as a Link. The column at
+// its destination covers the faster descent leading into it as well.
+fn check_drops(
+    axis: f64,
+    mut previous: Option<PathPoint>,
+    path: &[PathPoint],
+    mut clear: impl FnMut(PathPoint) -> bool,
+) -> Result<(), usize> {
+    for (i, &point) in path.iter().enumerate() {
+        if matches!(point.kind, MoveKind::Cut | MoveKind::Ramp) {
+            break;
+        }
+        if point.kind == MoveKind::Link
+            && point.z_chart_depth < axis
+            && previous
+                .is_some_and(|p| p.xy() == point.xy() && p.z_chart_depth > point.z_chart_depth)
+            && !clear(point)
+        {
+            return Err(i);
+        }
+        previous = Some(point);
+    }
+    Ok(())
+}
+
+// Reserve one sampling cell at the side of the cutter for the sampled rim.
+fn landing_clear(standing: &Region2, centre: Point2, radius: f64, pitch: f64) -> bool {
+    standing.signed_clearance(centre) < -(radius + pitch)
 }
 
 fn standing_pitch(ctx: &PatternCtx<'_>, sampling_error: f64) -> f64 {
@@ -1174,6 +1261,41 @@ fn step_ups(base: &[RoughingLevel], fine: f64) -> Vec<(f64, Vec<RoughingLevel>)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn below_axis_landing_needs_the_whole_column_clear() {
+        // A radius-5 bar along X is only 8 mm across at depth -3.
+        // A radius-1 cutter at Y5.5 would enter the overhanging crescent.
+        let section = |width: f64| {
+            Region2::rectangle(Point2::new(0., -width), Point2::new(10., width)).unwrap()
+        };
+        let start = Point2::new(5., 5.5);
+        assert!(landing_clear(&section(4.), start, 1., 0.1));
+        let at = |z_chart_depth, kind| PathPoint {
+            x: start.x,
+            y: start.y,
+            z_chart_depth,
+            kind,
+        };
+        let lift = [
+            at(1., MoveKind::Rapid),
+            at(-2.5, MoveKind::Descent),
+            at(-3., MoveKind::Link),
+            at(-3., MoveKind::Cut),
+        ];
+        let check = |width| {
+            check_drops(0., None, &lift, |landing| {
+                landing_clear(&section(width), Point2::from_array(landing.xy()), 1., 0.1)
+            })
+        };
+        assert_eq!(check(5.), Err(2));
+        assert_eq!(check(4.), Ok(()), "an earlier pass cleared the overhang");
+        assert_eq!(
+            check_drops(-4., None, &lift, |_| panic!("above axis")),
+            Ok(())
+        );
+        assert!(landing_clear(&section(5.), Point2::new(5., 6.2), 1., 0.1));
+    }
 
     /// Takeo's enclosure (#349): the operation's floor puts the last level
     /// at -19.312, 0.012 under the pocket floor's allowance level at

@@ -952,7 +952,8 @@ fn calculate_cut(
             depth
         };
         cut.values["peck_mm"] = json!(
-            (kind == Drilling && tip_travel + 1e-7 >= 3.0 * diameter)
+            (kind == Drilling
+                && (operation["peck_drill"] == true || tip_travel + 1e-7 >= 3.0 * diameter))
                 .then_some(diameter.min(depth))
         );
         return Ok(cut);

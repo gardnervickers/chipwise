@@ -61,3 +61,40 @@ async fn default_roughing_is_adaptive_wavefront_and_posts() {
         "{posted}"
     );
 }
+
+#[tokio::test]
+async fn adaptive_stepdown_changes_the_cutting_levels() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    async fn cut_levels(job: &Job, op: &Value) -> std::collections::BTreeSet<i32> {
+        assert_eq!(op["status"], "generated", "{op}");
+        let document = get(&job.path(&format!("/toolpaths?setup=top&ops={}", op["n"]))).await;
+        let path = &document["ops"][0];
+        let bytes = STANDARD.decode(path["segments"].as_str().unwrap()).unwrap();
+        bytes
+            .chunks_exact(24)
+            .zip(path["kinds"].as_array().unwrap())
+            .filter(|(_, kind)| *kind == "cut")
+            .filter_map(|(segment, _)| {
+                let start = f32::from_le_bytes(segment[8..12].try_into().unwrap());
+                let end = f32::from_le_bytes(segment[20..24].try_into().unwrap());
+                ((start - end).abs() < 1e-4).then_some((end * 1000.0).round() as i32)
+            })
+            .collect()
+    }
+
+    let job = Job::upload_step("pocket.step", POCKET).await;
+    let initial = job.planned(1).await;
+    let path = format!("/ops/{}", roughing(&initial)["id"].as_str().unwrap());
+    let coarse = job
+        .edit("PATCH", &path, json!({"params":{"stepdown":3.0}}), 1)
+        .await;
+    let coarse = cut_levels(&job, &coarse["op"]).await;
+    let fine = job
+        .edit("PATCH", &path, json!({"params":{"stepdown":1.25}}), 2)
+        .await;
+    let fine = cut_levels(&job, &fine["op"]).await;
+    assert!(!coarse.is_empty());
+    assert_eq!(coarse.first(), fine.first(), "{coarse:?} {fine:?}");
+    assert!(fine.len() > coarse.len(), "{coarse:?} {fine:?}");
+}

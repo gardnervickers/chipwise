@@ -528,6 +528,17 @@ impl Holes {
                             depth - self.tap_lead(job, hole)?,
                             self.tap_lead(job, hole)?,
                         ),
+                        HoleKind::ThreadMill => {
+                            return Err(PlanError::new(
+                                &job.op,
+                                Stage::Pattern,
+                                Some(hole.mouth),
+                                PlanErrorKind::ThreadPilotMissing,
+                                format!(
+                                    "Drill a pilot Ø{pilot:.2} mm at least {depth:.2} mm deep before threading."
+                                ),
+                            ));
+                        }
                         _ => "Drill a pilot to the required diameter and depth before threading."
                             .into(),
                     };
@@ -544,10 +555,21 @@ impl Holes {
             if self.kind != HoleKind::ThreadMill
                 && surface - tip_level > env.assembly.cutter().flute_length() + tol
             {
-                return Err(invalid(
-                    job,
+                let required = surface - tip_level;
+                let flute = env.assembly.cutter().flute_length();
+                let action = if matches!(mode, CutMode::Interpolate { .. }) {
+                    " Try a smaller end mill with sufficient flute length."
+                } else {
+                    ""
+                };
+                return Err(PlanError::new(
+                    &job.op,
+                    Stage::Pattern,
                     Some(hole.mouth),
-                    "The remaining stock needs more axial cutting reach than this tool provides.",
+                    PlanErrorKind::InsufficientFluteLength,
+                    format!(
+                        "This hole needs {required:.2} mm of axial cutting reach. The tool has {flute:.2} mm.{action}"
+                    ),
                 ));
             }
             let r_level = match self.r_plane {

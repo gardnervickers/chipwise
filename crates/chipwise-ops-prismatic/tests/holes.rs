@@ -480,6 +480,24 @@ fn posted_peck_r_plane_follows_the_stock_above_a_recessed_hole() {
 }
 
 #[test]
+fn a_short_bore_cutter_reports_the_required_and_available_reach() {
+    let (mut case, specs) = build();
+    let bore = &specs[7];
+    let mill = case
+        .tools
+        .iter_mut()
+        .find(|tool| tool.definition.id == bore.tool)
+        .unwrap();
+    mill.definition.geometry.flute_length = Some(1.0);
+    let stock = analytic(&case);
+    let error = plan(&case, bore, &stock, Rigid::identity(), true).unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::InsufficientFluteLength);
+    assert!(error.message.contains("1.25 mm"), "{error}");
+    assert!(error.message.contains("1.00 mm"), "{error}");
+    assert!(error.message.contains("smaller end mill"), "{error}");
+}
+
+#[test]
 fn a_bore_can_mix_same_size_cycles_and_interpolation() {
     let (mut case, specs) = build();
     let mut spec = Cut {

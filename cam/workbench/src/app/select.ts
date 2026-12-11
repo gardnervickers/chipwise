@@ -8,7 +8,7 @@ import { fitSentence, pickerName } from '../../contracts/adder.js';
 import { suggestedOption } from '../../contracts/options.js';
 import { S, redraw, startSig, toast, viewport } from './state.ts';
 import { enqueue, loadRecent, refreshSoon } from './session.ts';
-import { rebuildTimeline, seek } from './plan.ts';
+import { pauseForEdit, rebuildTimeline, seek } from './plan.ts';
 import { featureById, selectionFaces, setupOfFeature, syncSnaps } from './picking.ts';
 import { pauseChain } from './chains.ts';
 import { disarm } from './setup.ts';
@@ -19,8 +19,24 @@ import type { Panel } from './state.ts';
 
 // ---------- selection ----------
 
+// Only the latest request to open a toolpath may take over the panel.
+// An edit can finish after a row click, another addition, or a job switch.
+export function enqueueAdded(label: string, run: (id: string) => Promise<any>) {
+  const job = S.jobId, request = S.openRequest = {};
+  return enqueue(label, run).then((result) => {
+    if (S.openRequest !== request || S.jobId !== job) return;
+    const added = result?.op?.id ?? result?.opId;
+    if (!added || !S.doc?.ops.has(added)) return;
+    select(added);
+    S.fresh = added;
+  });
+}
+
 export function select(id: string | null) {
-  S.adding = null;
+  S.openRequest = null;
+  S.adding = S.suggestion = S.switching = null;
+  S.fresh = S.anglesPending = null;
+  S.firstPlan = false;
   S.sel?.abort.abort();
   S.sel = null;
   if (S.live?.op !== id) S.live = null;
@@ -36,20 +52,18 @@ export function select(id: string | null) {
   if (S.valuePick?.op !== id) S.valuePick = null;
   S.panel = null;
   viewport.pinned = null;
-  S.selected = id;
   const op = id && S.doc.ops.get(id);
   const home = op ? S.doc.opSetup.get(id) : /^(setup|fixture):/.test(id ?? '') ? id!.split(':')[1] : null;
   if (S.focus && home && home !== S.focus) setFocus(home);
+  S.selected = id;
   if (op) {
-    S.playing = false;
+    pauseForEdit();
     const span = S.timeline.span(id);
-    if (span) seek(span.t0);
-    else {
-      // No time on the clock yet: the playhead goes to it once it has some.
-      S.anchor = {op:id, t:S.t, f:0};
-      const setup = S.doc.opSetup.get(id);
-      if (setup !== viewport.active) viewport.activate(setup, true);
-    }
+    // A queued toolpath can be past the clock's playback limit. Keep its
+    // selection and anchor even if playback stops in a different setup.
+    if (span) seek(span.t0, false, false);
+    S.anchor = {op:id, t:span?.t0 ?? S.t, f:0};
+    if (home !== viewport.active) viewport.activate(home, true);
     // The camera stays where it was put: only the user moves it.
     viewport.emphasize();
   } else {
@@ -62,6 +76,7 @@ export function select(id: string | null) {
 
 // Esc on an open toolpath closes it.
 export function deselect() {
+  S.openRequest = null;
   S.selected = null;
   viewport.undive();
   update();
@@ -72,8 +87,8 @@ export function deselect() {
 export function showSetup(setupId: string) {
   if (viewport.active === setupId) return;
   const span = S.timeline.spans.find((s: any) => s.setup === setupId);
-  if (span) seek(span.t0);
-  else viewport.activate(setupId, true);
+  if (span) seek(span.t0, false, false);
+  if (viewport.active !== setupId) viewport.activate(setupId, true);
 }
 
 // ---------- adding a toolpath ----------
@@ -97,6 +112,7 @@ export function leaveAdding() {
 // toolpath to switch, the same picker changes that toolpath's kind.
 export function openAdder(setupId: string | null | undefined, switching: string | null = null) {
   if (!setupId || !S.job) return;
+  S.openRequest = null;
   S.stage = 'toolpaths';
   if (S.focus && setupId !== S.focus) setFocus(setupId);
   S.sel?.abort.abort();
@@ -105,6 +121,7 @@ export function openAdder(setupId: string | null | undefined, switching: string 
   viewport.pinned = null;
   pauseChain();
   S.valuePick = S.live = S.orientPick = null;
+  S.suggestion = null;
   S.adding = setupId;
   S.switching = switching;
   S.addFilter = '';
@@ -123,17 +140,17 @@ export function changeKindOf(opId: string) {
 
 export async function loadSuggestion(setup: string) {
   const job = S.jobId;
-  S.suggestion = {setup, rows:null, off:new Set()};
+  const request = S.suggestion = {setup, rows:null, off:new Set()};
   redraw();
   try {
     const {suggested} = await api.suggestedToolpaths(job!, setup);
-    if (S.suggestion?.setup !== setup || S.jobId !== job) return;
+    if (S.suggestion !== request || S.jobId !== job) return;
     S.suggestion.rows = suggested.map((op: any) => {
       const features = (op.features ?? []).map(featureById).filter(Boolean);
       return {id:op.id, label:op.name || S.manifest!.kindLabel(op.kind), why:features.length ? fitSentence(S.manifest, features) : ''};
     });
   } catch (error: any) {
-    if (S.suggestion?.setup !== setup) return;
+    if (S.suggestion !== request || S.jobId !== job) return;
     S.suggestion.error = error.message;
   }
   redraw();
@@ -249,12 +266,8 @@ export function addToSetup(setup: string, kind: string, features: any[] = []) {
   if (S.job!.rotaryAxes?.length && along && along.kind !== 'setup' && indexes(manifest.kind(body.kind))) body.orientation = along;
   toast(`Adding ${manifest.kindLabel(kind)}…`);
   update();
-  void enqueue(`Add ${manifest.kindLabel(kind)}`, async (id) => {
-    const result = await api.commands(id, [{action:'add', body}]);
-    const added = result?.op?.id;
-    if (added) { S.selected = added; S.fresh = added; }
-    return result;
-  }).finally(() => S.pendingAdds.delete(key));
+  void enqueueAdded(`Add ${manifest.kindLabel(kind)}`, (id) => api.commands(id, [{action:'add', body}]))
+    .finally(() => S.pendingAdds.delete(key));
 }
 
 // The suggested set, ticked, added at once.
@@ -291,6 +304,7 @@ export function openPanel(panel: Panel) {
   if (!panel || panel.kind === 'setup' && !S.job?.setups.some((s) => s.id === panel.id)) return;
   leaveAdding();
   S.sel?.abort.abort();
+  S.openRequest = null;
   S.sel = null;
   S.selected = null;
   S.panel = panel;
@@ -344,6 +358,7 @@ export function pickFree(feature: any, add: boolean) {
 }
 
 export function setSelection(setup: string | null, ids: string[] = []) {
+  S.openRequest = null;
   S.sel?.abort.abort();
   if (!ids.length) {
     S.sel = null;
@@ -394,12 +409,7 @@ export function addProposal(id: string) {
   if (!proposal) return;
   const commands = aimAt(S.manifest, proposal, S.sel.ids.map(featureById).filter(Boolean));
   setSelection(null);
-  void enqueue(`Add ${proposal.label}`, async (job) => {
-    const result = await api.commands(job, commands);
-    const added = result?.op?.id;
-    if (added) { S.selected = added; S.fresh = added; }
-    return result;
-  });
+  void enqueueAdded(`Add ${proposal.label}`, (job) => api.commands(job, commands));
 }
 
 // Enter takes the selection's first plan or suggested toolpath.
@@ -414,13 +424,15 @@ export function takeFirstProposal() {
 export async function loadIssues() {
   if (!S.jobId) return;
   const rev = S.job?.rev;
-  S.issues = {...S.issues, loading:true};
+  const request = S.issues = {asked:rev, planning:S.job?.planning, loading:true};
   try {
     const result = await api.issues(S.jobId);
-    if (S.job?.rev !== rev) return;
-    S.issues = {issues:result.issues, rev:result.rev, asked:rev};
+    if (S.issues !== request) return;
+    if (result.rev !== rev) { S.issues = null; refreshSoon(0); return; }
+    S.issues = {...request, loading:false, issues:result.issues, rev:result.rev};
   } catch (error: any) {
-    S.issues = {issues:[], error:error.message, asked:rev};
+    if (S.issues !== request) return;
+    S.issues = {...request, loading:false, issues:[], error:error.message};
   }
   syncIssues();
   syncMark();
@@ -430,7 +442,8 @@ export async function loadIssues() {
 // Loads the issues once the check of this revision is done.
 export function syncIssues() {
   const v = S.job?.verification;
-  if (v?.current && v.pct >= 100 && S.issues?.asked !== S.job!.rev && !S.issues?.loading) void loadIssues();
+  if (S.issues?.asked !== S.job?.rev || S.issues?.planning !== S.job?.planning) S.issues = null;
+  if (!S.issues && (S.menu === 'issues' || v?.current && v.pct >= 100)) void loadIssues();
 }
 
 // The marked place follows the plan on screen: it moves where the new plan

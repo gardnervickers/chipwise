@@ -74,6 +74,17 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
                 "No clear approach to the cut"
             }
         }
+        "thread_pilot_missing" => {
+            if let Ok([x, y, z]) =
+                serde_json::from_value::<[f64; 3]>(diagnostic["at"]["xyz"].clone())
+            {
+                detail = format!(
+                    "{} at setup X{x:.2}, Y{y:.2}, Z{z:.2} mm.",
+                    detail.trim_end_matches('.')
+                );
+            }
+            "Pilot hole required before threading"
+        }
         "breakthrough_fixture" => {
             if let Some(raise) = diagnostic["raiseMm"].as_f64() {
                 let raise = (raise * 100.0).ceil() / 100.0;
@@ -138,6 +149,10 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
         "tool_assembly_conflict" => {
             actions.push(json!({"label":"Use setup stickout","patch":{"reset":["stickout"]}}));
             "Stickout conflicts with the setup assembly"
+        }
+        "flute_length" => {
+            actions.push(field("Choose a cutter with longer flutes…", "toolId"));
+            "Tool flutes are too short"
         }
         "tool_clearance" => {
             actions.push(field("Choose a cutter with more reach…", "toolId"));
@@ -281,6 +296,18 @@ fn plain_title(reason: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_cutter_shows_the_reach_on_the_operation() {
+        let detail = "This hole needs 22.50 mm of axial cutting reach. The tool has 22.00 mm. Try a smaller end mill with sufficient flute length.";
+        let info = refusal(
+            &json!({"status":"refused","diagnostic":{"code":"flute_length","detail":detail}}),
+            "bore",
+            &DiagnosticLabels::new(None, None),
+        );
+        assert_eq!(info["title"], "Tool flutes are too short");
+        assert_eq!(info["detail"], detail);
+    }
 
     #[test]
     fn a_long_planner_message_gets_a_plain_title_and_keeps_its_words_as_details() {

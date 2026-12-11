@@ -1246,3 +1246,72 @@ fn picked_floor_roughing_overhangs_a_chamfered_edge() {
     let result = outcome(&planned, &finish);
     assert_eq!(result["status"], "planned", "{result}");
 }
+
+#[test]
+fn mixed_bore_roughing_reaches_the_counterbore_seat_and_blind_floor() {
+    let coupon = Coupon::open(BORES);
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        picked(
+            "top",
+            json!({"features":[BORE_FEATURE,"holes:7.8"]}),
+            Some("em6"),
+        ),
+    ]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let ends = cut_ends(&planned, PICKED);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    for (side, z) in [(-1., 6.), (1., 8.)] {
+        let bottom = ends
+            .iter()
+            .filter(|point| point.x * side > 0.)
+            .map(|point| point.z)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            (bottom - z - leave).abs() < 0.02,
+            "side={side}, bottom={bottom}, expected {}",
+            z + leave
+        );
+    }
+}
+
+#[test]
+fn motor_mount_roughing_visits_both_counterbore_depths() {
+    let coupon = Coupon::open(include_bytes!(
+        "../../../cam/fixtures/coupons/motor-seats.step"
+    ));
+    let features: Vec<_> = coupon.part.analysis["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["family"] == "holes")
+        .map(|f| &f["id"])
+        .collect();
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        picked("top", json!({"features":features}), None),
+    ]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let ends = cut_ends(&planned, PICKED);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    for (x, y, z, r) in [
+        (0., 0., 7.5, 11.25),
+        (-15.5, -15.5, 6.7, 3.25),
+        (15.5, -15.5, 6.7, 3.25),
+        (-15.5, 15.5, 6.7, 3.25),
+        (15.5, 15.5, 6.7, 3.25),
+    ] {
+        let bottom = ends
+            .iter()
+            .filter(|point| (point.x - x).hypot(point.y - y) < r)
+            .map(|point| point.z)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            (bottom - z - leave).abs() < 0.02,
+            "seat at ({x},{y}), bottom={bottom}, expected {}",
+            z + leave
+        );
+    }
+}

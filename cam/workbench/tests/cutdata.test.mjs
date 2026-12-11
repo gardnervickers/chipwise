@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { cutData } from '../src/lib/values.ts';
+import { cutData, positiveLimitProblem, programmedContour } from '../src/lib/values.ts';
 
 test('chip load, surface speed and spindle load, with units', () => {
   const readouts = {chipLoad:0.111, chipLoadUnit:'mm/tooth', surfaceSpeed:404.21, mrr:37.8, powerKw:0.68, powerPct:31,
@@ -25,4 +25,22 @@ test('a swarf finish shows how far the tool leans and on how many faces it cuts'
     [['Tool tilt', 'up to 12.3°'], ['Flank contact', '2 faces']]);
   assert.deepEqual(cutData({swarfMaxTiltDeg:0, swarfFlankFaces:1}),
     [['Tool tilt', 'up to 0°'], ['Flank contact', '1 face']]);
+});
+
+
+test('a contour shows programmed feeds and their feed per tooth', () => {
+  assert.deepEqual(programmedContour({finishing:{feedMmMin:4800},
+    roughing:{feedMmMin:3600}, slotting:{feedMmMin:2400}}, 8000, 3), [
+    ['Spindle', '8000 rpm'], ['Finish feed', '4800 mm/min · 0.2 mm/tooth'],
+    ['Roughing feed', '3600 mm/min · 0.15 mm/tooth'], ['Slotting feed', '2400 mm/min · 0.1 mm/tooth'],
+  ]);
+  assert.deepEqual(cutData({chipLoad:0.045}, true), [['Modeled chip load', '0.045 mm/tooth']]);
+  assert.deepEqual(programmedContour({}, undefined, 3), []);
+});
+
+test('a positive finish limit rejects an out-of-range edit and allows reset', () => {
+  assert.match(positiveLimitProblem(2, 0.6, 'mm'), /0\.6 mm/);
+  assert.match(positiveLimitProblem(0, 0.6, 'mm'), /greater than zero/);
+  assert.equal(positiveLimitProblem(0.6, 0.6, 'mm'), null);
+  assert.equal(positiveLimitProblem({source:'calc'}, 0.6, 'mm'), null);
 });

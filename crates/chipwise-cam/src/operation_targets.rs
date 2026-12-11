@@ -229,12 +229,91 @@ pub(crate) fn geometry(
     surface: &SurfaceTargets<'_>,
 ) -> Result<Value, String> {
     let mut result = resolve_geometry(operation, templates, surface)?;
+    if operation.kind == OpKind::Thread {
+        if let Some(groups) = result.get_mut("regions").and_then(Value::as_array_mut) {
+            for group in groups.iter_mut() {
+                thread_dimensions(operation, group)?;
+            }
+            let Some(first) = groups.first() else {
+                return Err("Pick a threaded hole.".into());
+            };
+            if groups.iter().any(|group| {
+                ["pitch", "major", "start_diameter"]
+                    .iter()
+                    .any(|key| group[*key] != first[*key])
+            }) {
+                return Err("Select one thread size and pilot diameter per toolpath.".into());
+            }
+        } else if result["centers"]
+            .as_array()
+            .is_some_and(|centers| !centers.is_empty())
+        {
+            thread_dimensions(operation, &mut result)?;
+        }
+    }
     if let Some(targets) = operation.targets.as_ref()
         && !targets.chains.is_empty()
     {
         result["resolved_chains"] = json!(targets.chains);
     }
     Ok(result)
+}
+
+/// Resolve the operator's dimensions before feeds, cutter fit and the
+/// helical path are calculated. Never silently change the pilot in the part.
+fn thread_dimensions(operation: &Operation, group: &mut Value) -> Result<(), String> {
+    use crate::spec::settings::{PITCH, THREAD_MAJOR};
+    let field = |key: &str, fallback: &str| {
+        operation
+            .overrides
+            .get(key)
+            .unwrap_or(&group[fallback])
+            .as_f64()
+            .filter(|v| *v > 0.0)
+    };
+    let major =
+        field(THREAD_MAJOR.native, "major").ok_or("Set a positive thread major diameter.")?;
+    let pitch = field(PITCH.native, "pitch").ok_or("Set a positive thread pitch.")?;
+    let pilot = group["start_diameter"]
+        .as_f64()
+        .ok_or("Pick a threaded hole with a pilot diameter.")?;
+    if major <= pilot || pitch >= major {
+        return Err("The major diameter must exceed the pilot diameter and the pitch.".into());
+    }
+    if group["major"].as_f64() != Some(major) || group["pitch"].as_f64() != Some(pitch) {
+        if group["optional_thread"] != true {
+            return Err("The requested size or pitch conflicts with the specified thread.".into());
+        }
+        if group["finished_thread_diameter"] == true
+            && group["model_diameter"].as_f64() != Some(major)
+        {
+            return Err("The major diameter must match the finished bore in the model.".into());
+        }
+        let expected =
+            chipwise_part_insight::standard_tap_drill(major, pitch).unwrap_or(major - pitch);
+        if (pilot - expected).abs() > 0.035 {
+            return Err(format!(
+                "M{major}×{pitch} needs a Ø{expected} mm pilot. This hole has a Ø{pilot} mm pilot."
+            ));
+        }
+        if let (Some(top), Some(bottom)) =
+            (group["top_z"].as_f64(), group["pilot_bottom_z"].as_f64())
+        {
+            let length = chipwise_part_insight::inferred_thread_depth(
+                top - bottom,
+                pitch,
+                group["through"] == true,
+            )
+            .ok_or("The pilot is too shallow for this thread pitch.")?;
+            group["thread_depth_mm"] = json!(length);
+            group["bottom_z"] = json!(crate::plan::r(top - length));
+        }
+        group["major"] = json!(major);
+        group["pitch"] = json!(pitch);
+        group["designation"] = json!(format!("M{major}×{pitch}"));
+        group["spec"] = group["designation"].clone();
+    }
+    Ok(())
 }
 
 fn resolve_geometry(
@@ -568,6 +647,17 @@ fn geometry_without_chains(
             || contour_edges.is_some()
                 && candidate_kind.is_some_and(|kind| source_rules.contour_edge_targets.contains(&kind));
         if !matches_kind || candidate.get("refusal").is_some() {
+            continue;
+        }
+        // A nominal bore can coincide with another size's tap drill
+        // (Ø12 for M14×2). Require an explicit pick for these candidates.
+        if no_targets
+            && kind == OpKind::Thread
+            && candidate["optional_thread"] == true
+            && candidate["model_diameter"]
+                .as_f64()
+                .is_some_and(chipwise_part_insight::near_nominal_metric)
+        {
             continue;
         }
         // A template planned at an index of its own is not this
@@ -1300,4 +1390,29 @@ mod tests {
             json!({"regions":[]})
         );
     }
+}
+
+#[test]
+fn thread_size_edits_respect_the_existing_pilot_and_authored_threads() {
+    let mut op = Operation::new(OpKind::Thread);
+    op.overrides.insert("pitch_mm".into(), json!(0.7));
+    let mut hole =
+        json!({"start_diameter":4.2,"major":5.0,"pitch":0.8,"top_z":-1.,"pilot_bottom_z":-9.});
+    assert!(
+        thread_dimensions(&op, &mut hole)
+            .unwrap_err()
+            .contains("specified thread")
+    );
+    hole["optional_thread"] = json!(true);
+    assert!(
+        thread_dimensions(&op, &mut hole)
+            .unwrap_err()
+            .contains("pilot")
+    );
+    op.overrides.insert("thread_major_mm".into(), json!(4.9));
+    thread_dimensions(&op, &mut hole).unwrap();
+    assert_eq!(hole["pitch"], 0.7);
+    assert_eq!(hole["major"], 4.9);
+    assert_eq!(hole["designation"], "M4.9×0.7");
+    assert!(hole["bottom_z"].as_f64().unwrap() > -9.);
 }

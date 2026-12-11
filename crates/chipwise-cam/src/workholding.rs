@@ -1,6 +1,9 @@
 //! Static screening of the resolved seat and the checked cutting paths.
 //! Defaults and the limits of the model are documented in cam/workholding-adequacy.md.
 
+mod grip;
+pub(crate) use grip::grip_finding;
+
 use crate::{Bounds, Operation, SetupProgram, fixtures, plan};
 use chipwise_geom::{Aabb2, Aabb3, Point2, Point3, Unit3, Vec2};
 use chipwise_stockview::StockSnapshot;
@@ -372,6 +375,10 @@ fn hull(mut points: Vec<Point2>) -> Vec<Point2> {
 }
 
 fn union_area(patches: &[Aabb2]) -> f64 {
+    // An empty floating-point sum would print as negative zero.
+    if patches.is_empty() {
+        return 0.;
+    }
     let mut xs: Vec<_> = patches
         .iter()
         .flat_map(|patch| [patch.min.x, patch.max.x])
@@ -921,7 +928,9 @@ pub(crate) fn assess(
     }
     let safety_factor = heaviest.as_ref().and_then(|load| load.safety_factor);
     let mut reasons = Vec::new();
-    if support_percent < MIN_SUPPORT_PERCENT {
+    if seat.edges.is_empty() {
+        reasons.push("No support contact was established.".into());
+    } else if support_percent < MIN_SUPPORT_PERCENT {
         reasons.push(format!(
             "Support contact is {:.2} percentage points below {MIN_SUPPORT_PERCENT:.0}%.",
             MIN_SUPPORT_PERCENT - support_percent
@@ -939,8 +948,8 @@ pub(crate) fn assess(
                 MIN_COG_MARGIN_MM - margin
             ));
         }
-    } else {
-        reasons.push("The support polygon or CoG margin is unestablished.".into());
+    } else if !seat.edges.is_empty() {
+        reasons.push("The CoG margin is unestablished.".into());
     }
     if overhang > MAX_OVERHANG_MM {
         reasons.push(format!(
@@ -1055,6 +1064,32 @@ mod tests {
 
     fn close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn raised_stock_without_modeled_supports_has_positive_zero_contact() {
+        let setup = json!({"workholding":{"value":"vise"},"vise":{"underStockClearance":2.},
+            "incoming_stock":{"min":[0.,0.,0.],"max":[44.,34.,12.]},
+            "origin_model":[0.,0.,0.],"rotation":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]]});
+        let program =
+            serde_json::from_value(json!({"setup":"top","work_offset":"G54","toolpaths":[]}))
+                .unwrap();
+        let report = assess(
+            &setup,
+            &program,
+            &HashMap::new(),
+            &Value::Null,
+            "aluminum",
+            None,
+        )
+        .unwrap();
+        assert!(
+            report.summary.starts_with("Support 0.00% (0.0/1496.0 mm^2"),
+            "{}",
+            report.summary
+        );
+        assert!(report.summary.contains("No support contact"));
+        assert!(!report.summary.contains("percentage points"));
     }
 
     fn plate() -> (Seat, Bounds) {

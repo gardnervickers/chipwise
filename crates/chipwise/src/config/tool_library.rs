@@ -3,6 +3,23 @@ use serde_json::{Value, json};
 
 use super::{Draft, number, optional_text, string};
 
+/// The maximum exposed length the catalog cutter and job both allow.
+pub fn operation_stickout_max(
+    settings: &Value,
+    job_cap: Option<f64>,
+    tool: Option<&Value>,
+) -> Option<f64> {
+    let cap = match settings["tools"].get("maxStickout") {
+        Some(value) => value.as_f64(),
+        None => job_cap,
+    };
+    let tool_max = tool.and_then(|tool| tool["stickout"].as_f64());
+    match (tool_max, cap) {
+        (Some(tool), Some(cap)) => Some(tool.min(cap)),
+        (tool, cap) => tool.or(cap),
+    }
+}
+
 impl Draft {
     /// The editable catalog includes cutters outside the current carousel.
     pub fn tool_catalog(&self) -> Result<Value, String> {

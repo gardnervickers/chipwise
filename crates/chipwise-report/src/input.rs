@@ -248,6 +248,13 @@ pub struct Fixtures {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct Chuck {
+    pub tailstock: bool,
+    pub grip: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Vise {
     pub axis: String,
     pub jaw_width: Option<f64>,
@@ -351,6 +358,8 @@ pub struct Setup {
     pub wcs: String,
     pub origin: Option<Origin>,
     pub fixtures: Option<Fixtures>,
+    pub chuck: Option<Chuck>,
+    pub chuck_centreline: Option<String>,
     pub workholding_adequacy: Option<WorkholdingAdequacy>,
     pub remaining_stock: Option<[f64; 3]>,
     /// Native stock envelope size in this setup's work axes, when available.
