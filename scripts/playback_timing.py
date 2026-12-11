@@ -2,8 +2,8 @@
 """Measure one setup's own edit-to-stock time, including a feed revert.
 
 Run scripts/playback_timing.py BIN bracket for the second setup, or add
---setup 1 --kind roughing --restore-displayed for the incpipe roughing scenario. A disposable
-server and workspace keep the measurements separate from open jobs.
+--setup 1 --kind adaptive --restore-displayed for the incpipe roughing
+scenario. A disposable server and workspace isolate the run from open jobs.
 """
 import argparse
 import hashlib
@@ -63,8 +63,12 @@ def measure(args, root):
     job = verified(url)
     setup = job["setups"][args.setup - 1]
     selected = setup["id"]
-    op = next(o for o in setup["ops"] if (args.kind is None or o["kind"] == args.kind)
-              and o.get("enabled", True) and o.get("params", {}).get("feed", {}).get("value"))
+    eligible = [o for o in setup["ops"] if o.get("enabled", True)
+                and o.get("params", {}).get("feed", {}).get("value")]
+    op = next((o for o in eligible if args.kind is None or o["kind"] == args.kind), None)
+    if op is None:
+        kinds = sorted({o["kind"] for o in eligible})
+        raise ValueError(f"No matching operation in {selected}. Available feed kinds are {kinds}")
     setting = op["params"]["feed"]
     initial = setting["value"]
     # The snapshot rounds calculated rates for display. Reset restores
