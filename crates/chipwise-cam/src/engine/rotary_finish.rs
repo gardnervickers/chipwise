@@ -10,6 +10,7 @@ use chipwise_camcore::{
 use chipwise_geom::{FaceId, Unit3, Vec3};
 use chipwise_ops_rotary::{
     finish::{self, FinishStyle, HelicalFinish, RotaryFinish, Stepover},
+    reach::{self, ReachMap, ReachOptions},
     wrapped::WrapFrame,
 };
 use chipwise_toolpath::{OpId, ToolId};
@@ -37,6 +38,9 @@ pub(super) struct PickedBand {
     /// Picked faces left out because they do not run around the axis, such
     /// as an end face across it or a bore through it.
     pub dropped: Vec<u32>,
+    /// Picked faces around the axis that the tool cannot reach held radial
+    /// to it, such as the walls of a slot along the bar.
+    pub unreached: Vec<u32>,
     /// First and last position along the axis, after the band offsets.
     pub axial: [f64; 2],
     /// Nearest and farthest distance from the axis.
@@ -71,6 +75,20 @@ impl PickedBand {
                 "Pick the faces around the rotary axis for {verb}"
             )));
         }
+        Self::measure_faces(input, machine, mount, seam, verb, faces)
+    }
+
+    /// Measure these faces of the part about the rotary.
+    pub fn measure_faces(
+        input: &NextPlanInput<'_>,
+        machine: &chipwise_kinematics::MachineModel,
+        mount: &chipwise_kinematics::Setup,
+        seam: Unit3,
+        verb: &str,
+        faces: Vec<u32>,
+    ) -> Result<Self, NextPlanError> {
+        let operation = input.operation;
+        let invalid = |message: String| super::input_error(operation, message);
         let mesh = input.part_mesh().map_err(invalid)?;
         let probe = WrapFrame::about_part_rotary(machine, mount, 1.0, seam)
             .map_err(|error| invalid(error.to_string()))?;
@@ -171,6 +189,7 @@ impl PickedBand {
         Ok(Self {
             faces,
             dropped,
+            unreached: Vec::new(),
             axial,
             radial,
             sector: finish::covered_sector(corners),
@@ -179,19 +198,61 @@ impl PickedBand {
 }
 
 impl PickedBand {
-    /// The note naming faces left out, for the toolpath's readiness notes.
-    pub fn note(&self) -> Option<String> {
-        (!self.dropped.is_empty()).then(|| {
-            format!(
+    /// The notes naming faces left out, for the toolpath's readiness notes.
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if !self.dropped.is_empty() {
+            notes.push(format!(
                 "Left out {}: not around the rotary axis",
                 face_list(&self.dropped)
-            )
+            ));
+        }
+        if !self.unreached.is_empty() {
+            notes.push(format!(
+                "Left out {}: this tool cannot reach them from around the axis; finish them at an index",
+                face_list(&self.unreached)
+            ));
+        }
+        notes
+    }
+
+    /// The band of only the faces the tool reaches on a reach map, naming
+    /// the others. Refuses when none is reached.
+    pub fn keep_reached(
+        self,
+        reached: &[u32],
+        input: &NextPlanInput<'_>,
+        machine: &chipwise_kinematics::MachineModel,
+        mount: &chipwise_kinematics::Setup,
+        seam: Unit3,
+        verb: &str,
+    ) -> Result<Self, NextPlanError> {
+        let (faces, unreached): (Vec<u32>, Vec<u32>) = self
+            .faces
+            .iter()
+            .partition(|face| reached.binary_search(face).is_ok());
+        if unreached.is_empty() {
+            return Ok(self);
+        }
+        if faces.is_empty() {
+            return Err(super::input_error(
+                input.operation,
+                format!(
+                    "This tool cannot reach any of the picked faces from around the rotary axis for {verb}: {}. Finish them at an index or pick a smaller tool",
+                    face_list(&unreached)
+                ),
+            ));
+        }
+        Ok(Self {
+            dropped: self.dropped,
+            unreached,
+            ..Self::measure_faces(input, machine, mount, seam, verb, faces)?
         })
     }
 
-    /// The planned operation with the note on faces left out, if any.
+    /// The planned operation with the notes on faces left out, if any.
     pub fn annotate(&self, mut planned: PlannedOperation) -> PlannedOperation {
-        if let Some(note) = self.note() {
+        for note in self.notes() {
             let limit_notes = super::next_wall::LIMIT_NOTES;
             let execution = planned
                 .execution
@@ -321,6 +382,58 @@ fn open_edges(
     Ok((open, faces))
 }
 
+/// Distance between the reach map's drop lines, as a share of the cutter's
+/// radius, and its finest and coarsest values in millimetres.
+const REACH_SPACING: (f64, [f64; 2]) = (0.25, [0.1, 0.5]);
+
+/// The tool's reach about the rotary over a band, with room for the cutter
+/// beyond each end.
+fn reach_map(
+    input: &NextPlanInput<'_>,
+    tool: &str,
+    machine: &chipwise_kinematics::MachineModel,
+    mount: &chipwise_kinematics::Setup,
+    seam: Unit3,
+    [first, last]: [f64; 2],
+) -> Result<ReachMap, NextPlanError> {
+    let invalid = |message: String| super::input_error(input.operation, message);
+    let mesh = input.part_mesh().map_err(invalid)?;
+    let assembly = input.assembly(tool).map_err(invalid)?;
+    let frame = WrapFrame::about_part_rotary(machine, mount, 1.0, seam)
+        .map_err(|error| invalid(error.to_string()))?;
+    let radius = assembly.cutter().profile().max_radius();
+    let outside = mesh
+        .vertices()
+        .iter()
+        .map(|&point| frame.cylindrical(point).1)
+        .fold(0.0, f64::max)
+        + 1.0;
+    let bvh = chipwise_geom::Bvh::new(mesh);
+    let locator = chipwise_contact::Locator::from_profile(
+        &bvh,
+        assembly.profile(),
+        0.0,
+        &chipwise_geom::tolerance::ToleranceBudget::finishing(),
+    )
+    .map_err(|error| invalid(error.to_string()))?;
+    let (share, [finest, coarsest]) = REACH_SPACING;
+    ReachMap::build(
+        &locator,
+        mesh,
+        &reach::Axis {
+            origin: frame.origin(),
+            direction: frame.axis(),
+            seam,
+        },
+        &ReachOptions {
+            axial: [first - radius, last + radius],
+            spacing: (share * radius).clamp(finest, coarsest),
+            outside,
+        },
+    )
+    .map_err(invalid)
+}
+
 fn face_list(faces: &[u32]) -> String {
     let names: Vec<String> = faces.iter().map(|face| format!("face {face}")).collect();
     match names.as_slice() {
@@ -380,6 +493,11 @@ impl NextPlanner for Planner {
         let seam = Unit3::new(Vec3::new(x, y, z))
             .ok_or_else(|| invalid("The setup has no spindle direction".into()))?;
         let picked = PickedBand::measure(&input, &machine, &mount, seam, "the finish")?;
+        // Finish only the faces the tool reaches held radial to the axis;
+        // the rest are named once for an indexed finish.
+        let reached =
+            reach_map(&input, tool, &machine, &mount, seam, picked.axial)?.reached_faces();
+        let picked = picked.keep_reached(&reached, &input, &machine, &mount, seam, "the finish")?;
         // A suggested finish around the whole bar is a full turn unless the
         // operation says otherwise.
         let suggested = ROTARY_EXTENT
@@ -669,20 +787,21 @@ mod tests {
         let band = PickedBand {
             faces: vec![0],
             dropped: vec![3, 5],
+            unreached: Vec::new(),
             axial: [0.0, 1.0],
             radial: [0.0, 1.0],
             sector: None,
         };
         assert_eq!(
-            band.note().as_deref(),
-            Some("Left out face 3 and face 5: not around the rotary axis")
+            band.notes(),
+            ["Left out face 3 and face 5: not around the rotary axis"]
         );
         let planned = band.annotate(PlannedOperation::default());
         let execution = planned.execution.unwrap();
-        assert_eq!(execution.notes, [band.note().unwrap()]);
+        assert_eq!(execution.notes, band.notes());
         assert_eq!(
             execution.readouts[super::super::next_wall::LIMIT_NOTES],
-            serde_json::json!([band.note().unwrap()])
+            serde_json::json!(band.notes())
         );
     }
 }
