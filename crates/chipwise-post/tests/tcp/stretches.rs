@@ -75,12 +75,12 @@ fn jobs() -> Vec<(&'static str, Job, Options)> {
         ("linuxcnc-tcp", three_operations("xyz"), blend),
         (
             "linuxcnc-tcp",
-            three_operations("xyza-table"),
+            three_operations("xyza-table-tcp"),
             Options::default(),
         ),
         (
             "linuxcnc-pivot",
-            three_operations("xyza-table"),
+            three_operations("xyza-table-tcp"),
             Options::default(),
         ),
     ]

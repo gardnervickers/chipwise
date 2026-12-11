@@ -724,13 +724,14 @@ fn four_flat_facing_and_contour_preserve_stock_at_four_indexes() {
     verify_index_words(&lowered, &case);
     eprintln!("four-flat arc counts: {:?}", posted.arcs);
     assert!(posted.arcs.posted > 0);
-    assert!(
-        posted
-            .program
-            .text
-            .lines()
-            .any(|line| { line.starts_with("G18 G2 ") || line.starts_with("G18 G3 ") })
-    );
+    // The generic fourth axis has no TCP, so the pivot post writes machine
+    // coordinates: each index is a turn of the table, then plain arcs.
+    assert!(!machine.has_tcp());
+    assert!(posted.program.text.lines().any(|line| {
+        line.split_whitespace()
+            .any(|word| word == "G2" || word == "G3")
+    }));
+    assert!(!posted.program.text.contains("G43.4") && !posted.program.text.contains("M428"));
     assert_eq!(
         posted
             .program

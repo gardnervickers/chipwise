@@ -139,7 +139,7 @@ fn refuses(job: &Job, item: usize, message: &str) {
 
 #[test]
 fn refuses_wear_in_tcp_and_on_short_leads_or_small_arcs() {
-    refuses(&wear_job("xyza-table"), 0, "TCP off");
+    refuses(&wear_job("xyza-table-tcp"), 0, "TCP off");
 
     let mut job = wear_job("xyz");
     job.lowered.items[0] = lead(

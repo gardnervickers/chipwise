@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(preview.rotaries().len(), 1);
         // A TCP profile is the same model either way.
         assert!(
-            crate::catalogs::rotary_machine_model("xyza-table")
+            crate::catalogs::rotary_machine_model("xyza-table-tcp")
                 .unwrap()
                 .has_tcp()
         );
