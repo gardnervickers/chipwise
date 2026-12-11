@@ -215,9 +215,15 @@ pub(crate) fn prepare(
             }
             crate::spec::targets::ROUGHING => {
                 // Clear from the stock top seen at the index down to the
-                // part. Recognized levels belong to the physical setup.
+                // part, or on a rotary down to its axis: the sides at other
+                // angles reach what lies beyond it (#311). The user's own
+                // floor still wins. Recognized levels belong to the
+                // physical setup.
                 target["top_z"] = setup["stock"]["max"][2].clone();
-                target["floor_z"] = json!(bottom);
+                let axis = axis_level(physical_setup, |point| {
+                    to_chart.apply_point(PointIn::new(point)).into_inner()
+                });
+                target["floor_z"] = json!(axis.map_or(bottom, |axis| axis.max(bottom)));
                 if let Some(fields) = target.as_object_mut() {
                     fields.shift_remove("feature_floor_z");
                     fields.shift_remove("flat_floor_levels");
@@ -232,6 +238,13 @@ pub(crate) fn prepare(
         }
     }
     Ok(Some(setup))
+}
+
+/// The height of a setup's rotary line along an index's tool axis, in the
+/// index chart. None without a line.
+fn axis_level(setup: &Value, to_chart: impl Fn(Point3) -> Point3) -> Option<f64> {
+    let point: [f64; 3] = serde_json::from_value(setup["rotary_line"]["point"].clone()).ok()?;
+    Some(to_chart(Point3::from_array(point)).z)
 }
 
 pub(crate) fn words(machine: &MachineModel, joints: Joints) -> Value {
@@ -252,6 +265,19 @@ pub(crate) fn words(machine: &MachineModel, joints: Joints) -> Value {
 #[cfg(test)]
 mod tests {
     use crate::engine::environment;
+    use chipwise_geom::Point3;
+
+    /// A side at A90 sees the bar's axis at the axis point's height along
+    /// its own tool direction; with no rotary line there is no axis level,
+    /// and indexed roughing keeps the part's bottom (#311).
+    #[test]
+    fn the_rotary_axis_level_is_read_in_the_index_chart() {
+        let setup = serde_json::json!({"rotary_line":{"point":[0.0, 4.0, -13.0]}});
+        // A90 about X: the chart's up is the part's -Y.
+        let a90 = |p: Point3| Point3::new(p.x, p.z, -p.y);
+        assert_eq!(super::axis_level(&setup, a90), Some(-4.0));
+        assert_eq!(super::axis_level(&serde_json::json!({}), a90), None);
+    }
 
     #[test]
     fn offline_rotary_profiles_keep_xyz_lowering_for_existing_jobs() {
@@ -272,7 +298,8 @@ mod tests {
             machine: "pm728vt".into(),
             ..crate::Job::default()
         };
-        job.operations.push(crate::Operation::new(crate::spec::OpKind::Roughing));
+        job.operations
+            .push(crate::Operation::new(crate::spec::OpKind::Roughing));
         let plain = crate::catalogs::job_machine_model(&job).unwrap();
         assert!(plain.rotaries().is_empty());
         job.operations[0].orientation = Some(crate::Orientation::Rotary {
