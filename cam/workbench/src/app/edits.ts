@@ -9,7 +9,7 @@ import { setupValueProblem } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
 import { collisionStops, showCollision } from './plan.ts';
-import { facesOf, selectionFaces, setTargets, syncPlanes, targetsOf } from './picking.ts';
+import { selectionFaces, setTargets, syncPlanes, targetsOf } from './picking.ts';
 import { chainAction, pauseChain } from './chains.ts';
 import { openAdder, select, setFocus } from './select.ts';
 import { openDrawer, showShop } from './shop.ts';
@@ -272,22 +272,6 @@ export function opAction(op: any, name: string, data: any = {}) {
     if (!Number.isFinite(value)) { update(); return; }
     const was = op.orientation?.kind === 'rotary' ? op.orientation : {kind:'rotary'};
     orient(op.id, {...was, [data.axis.toLowerCase()]:value}, `Set ${data.axis}`);
-  } else if (name === 'auto-index') {
-    const setup = S.doc.opSetup.get(op.id);
-    const faces = facesOf(setup, targetsOf(op)).map((f: any) => Number(String(f).replace(/^face-/, '')));
-    if (!faces.length) { toast('Pick what it cuts first: rotary positions are chosen for those faces.', true); return; }
-    // It waits behind any planning under way: say so at once.
-    toast('Finding rotary positions…', false, 30000);
-    void enqueue('Choose rotary positions', async (id) => {
-      const plan = await api.suggestIndexes(id, {tool:op.toolId, setup, faces, visits:true, tangentContact:true});
-      if (!plan.visits?.length) { toast('No rotary position reaches what it cuts with this tool.', true); return plan; }
-      const result = await api.splitIndexes(id, op.id, {visits:plan.visits});
-      const n = plan.visits.length;
-      const missed = plan.coveredFraction < 0.995 ? ` About ${Math.round(100 * (1 - plan.coveredFraction))}% of it can't be reached at any position.` : '';
-      toast(`${n > 1 ? `Split into ${n} toolpaths, ${Math.round(plan.rotaryTravelDeg ?? 0)}° of turning in all.`
-        : 'One rotary position reaches it.'}${missed} Undo takes it back.`, Boolean(missed), 8000);
-      return result;
-    });
   } else if (name === 'delete') {
     S.selected = null;
     update();

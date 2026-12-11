@@ -140,9 +140,6 @@ export function apply(job: Job) {
   // A snapshot taken while the plan was still being made, arriving after the
   // plan itself: it would start the sim waiting for a plan that is done.
   if (S.job?.jobId === job.jobId && S.published! >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
-  // The angles of a 3+2 roughing come back as outcomes of their own; the
-  // toolpath they fold into is the one row.
-  for (const setup of job.setups) setup.ops = setup.ops.filter((op) => !op.visitOf);
   S.job = job;
   // Typed values show as the job has them once the server has answered and
   // a plan with them is in: snapshots taken while planning lag behind.

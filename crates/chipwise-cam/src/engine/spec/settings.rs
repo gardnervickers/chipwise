@@ -178,9 +178,6 @@ settings! {
 
     // Compound panel values are opaque in this scalar metadata.
     CONTAINMENT = ("containment", "containment", "Containment", None, ValueKind::Containment, None, Panel, family = SettingFamily::FinishLimits, widget = Some(Widget::Containment));
-    // 3+2 roughing: the locked orientations one roughing operation cuts
-    // from in turn. The native spelling is spec::adaptive::ORIENTATIONS.
-    ORIENTATIONS = ("orientations", "orientations", "Angles", None, ValueKind::Orientations, None, Panel, family = SettingFamily::Orientation, widget = Some(Widget::Orientations));
     BOUNDARY = ("boundary", "boundary", "Boundary", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Boundary));
     AVOID = ("avoid", "avoid", "Avoid", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Avoid));
     HEIGHT = ("height", "height", "Height", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Height));

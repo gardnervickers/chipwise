@@ -173,7 +173,7 @@ fn tool(
 fn has_prior_cut(planned: &Planned, operation: &Operation) -> bool {
     for setup in &planned.programs {
         for path in &setup.toolpaths {
-            if planned.operation_of(&path.op.0) == operation.id {
+            if path.op.0 == operation.id {
                 return false;
             }
             if path.cutting_length() > 0. {

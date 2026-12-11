@@ -614,12 +614,8 @@ const AXIS_OFFSET_MM: f64 = 1e-3;
 /// Cosine of the largest angle between a flat's normal and the direction
 /// from the bar's axis to its centroid.
 const FLAT_FACING: f64 = 0.5;
-/// Holes wider than this are milled rather than drilled, in mm.
-const MILLED_ABOVE_MM: f64 = 10.0;
 /// Flats on at least this many sides make a bar's outside prismatic.
 const PRISMATIC_SIDES: usize = 3;
-/// How far the two halves of a hole cut from both ends overlap, in mm.
-const HALF_OVERLAP_MM: f64 = 0.5;
 /// How far below the part's outermost reach a flat may lie, in mm.
 const FLAT_DEPTH_MM: f64 = 1e-3;
 
@@ -737,25 +733,6 @@ pub(crate) fn carries_bar(job: &Job, part: &Part) -> Result<bool, String> {
             .ok()
             .and_then(|machine| machine.rotaries().first().map(|rotary| rotary.side))
             .is_some_and(|side| side == RotarySide::Table))
-}
-
-/// A roughing template for each flat face of a bar that faces across the
-/// rotary rather than up, cut at the index that turns it toward the
-/// spindle. Its floor finish waits on #59.
-pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<Value>, String> {
-    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
-    Ok(outer_flats(job, part)?
-        .into_iter()
-        .filter(|(_, normal)| dot(*normal, up) < 1.0 - AXIS_TOLERANCE)
-        .map(|(id, normal)| {
-            json!({
-                "kind": targets::ROUGHING,
-                "orientation": {"kind":"tool_axis", "axis": normal},
-                "picked_faces": [id],
-                "target_key": format!("indexed-flat-{id}"),
-            })
-        })
-        .collect())
 }
 
 /// A rotary finish around the outside of a bar machined to a prismatic
@@ -890,125 +867,6 @@ fn outer_flats(job: &Job, part: &Part) -> Result<Vec<(u64, [f64; 3])>, String> {
         .collect())
 }
 
-/// A drilling template for each hole of a bar whose axis crosses the rotary
-/// and whose mouth does not face the spindle, drilled at the index that
-/// turns its mouth to the spindle. Its geometry is placed in that index's chart when the
-/// index is known (see [hole_in_chart]).
-pub(crate) fn indexed_holes(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<Value>, String> {
-    let Some(bar) = bar_line(job, part)? else {
-        return Ok(Vec::new());
-    };
-    if !carries_bar(job, part)? {
-        return Ok(Vec::new());
-    }
-    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
-    Ok(part.analysis["features"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|feature| feature["family"] == crate::spec::targets::HOLE_FEATURE_FAMILY)
-        .filter_map(|feature| {
-            let record = &feature["record"];
-            let axis: [f64; 3] = serde_json::from_value(record["axis"].clone()).ok()?;
-            let id = feature["id"].as_str()?;
-            // The record's axis runs from the mouth into the part.
-            if dot(axis, bar.direction).abs() > AXIS_TOLERANCE {
-                return None;
-            }
-            let template = |kind: crate::spec::OpKind, key: &str, record: &Value, axis: [f64; 3]| {
-                json!({
-                    "kind": kind,
-                    "orientation": {"kind":"tool_axis", "axis": axis.map(|v| -v)},
-                    "hole": record,
-                    "features": [id],
-                    "target_key": format!("indexed-{key}-{id}"),
-                })
-            };
-            let plain = record["cbore"].is_null()
-                && record["csink"].is_null()
-                && record["spotface"].is_null();
-            let depth = record["depth"].as_f64()?;
-            // A plain hole through the bar too big to drill is milled
-            // halfway from each end, turning the bar between, so neither
-            // half needs the reach of the whole. The halves overlap a
-            // little in the middle.
-            if plain
-                && record["bottom"] == "through"
-                && record["diameter"].as_f64()? > MILLED_ABOVE_MM
-            {
-                let location: [f64; 3] = serde_json::from_value(record["location"].clone()).ok()?;
-                let half = 0.5 * depth + HALF_OVERLAP_MM;
-                let exit: [f64; 3] = std::array::from_fn(|i| location[i] + axis[i] * depth);
-                // Each half is a blind flat-bottomed hole to just past the
-                // middle.
-                let mut near = record.clone();
-                near["depth"] = json!(half);
-                near["bottom"] = json!("flat");
-                let mut far = near.clone();
-                far["location"] = json!(exit);
-                far["axis"] = json!(axis.map(|v| -v));
-                return Some(vec![
-                    template(crate::spec::targets::HOLES, "hole", &near, axis),
-                    template(
-                        crate::spec::targets::HOLES,
-                        "hole-far",
-                        &far,
-                        axis.map(|v| -v),
-                    ),
-                ]);
-            }
-            // A hole whose mouth faces the spindle is drilled without
-            // turning. A seat at the mouth is cut first; the drill then
-            // passes through it from the mouth.
-            (dot(axis, up) > -(1.0 - AXIS_TOLERANCE)).then(|| {
-                let mut cuts = Vec::new();
-                if record["cbore"].is_object() {
-                    cuts.push(template(
-                        crate::spec::targets::COUNTERBORE_KIND,
-                        "cbore",
-                        record,
-                        axis,
-                    ));
-                }
-                cuts.push(template(crate::spec::targets::HOLES, "hole", record, axis));
-                cuts
-            })
-        })
-        .flatten()
-        .collect())
-}
-
-/// A drilling template for each hole the setup cannot drill from above,
-/// at the index that turns its mouth to the spindle, on a part that is not
-/// a bar: a 3+2 hole on a trunnion or a tilting table. Its geometry is
-/// placed in that index's chart when the index is known (see
-/// [hole_in_chart]).
-pub(crate) fn tilted_holes(part: &Part, up: [f64; 3]) -> Vec<Value> {
-    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
-    part.analysis["features"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|feature| feature["family"] == crate::spec::targets::HOLE_FEATURE_FAMILY)
-        .filter_map(|feature| {
-            let record = &feature["record"];
-            let axis: [f64; 3] = serde_json::from_value(record["axis"].clone()).ok()?;
-            let id = feature["id"].as_str()?;
-            // The record's axis runs from the mouth into the part. A hole
-            // square to the setup is drilled from one of its sides.
-            (dot(axis, up).abs() < 1.0 - AXIS_TOLERANCE).then(|| {
-                json!({
-                    "kind": crate::spec::targets::HOLES,
-                    "orientation": {"kind":"tool_axis", "axis": axis.map(|v| -v)},
-                    "hole": record,
-                    "features": [id],
-                    "target_key": format!("indexed-hole-{id}"),
-                })
-            })
-        })
-        .collect()
-}
-
 /// A hole template's geometry in an index chart given by a setup
 /// document's rotation and origin, marked as authored in that chart: for
 /// drilling, the hole from its mouth down through any seat there, with its
@@ -1068,24 +926,6 @@ pub(crate) fn hole_in_chart(template: &Value, setup: &Value) -> Result<Value, St
         geometry["exit_clear_mm"] = Value::Null;
     }
     Ok(geometry)
-}
-
-/// The hole features the first setup drills at an index.
-pub(crate) fn indexed_hole_features(
-    job: &Job,
-    part: &Part,
-) -> Result<std::collections::HashSet<String>, String> {
-    let Some(first) = job.setups.first() else {
-        return Ok(std::collections::HashSet::new());
-    };
-    let mut first = first.clone();
-    crate::settings::configure_setup(job, true, &mut first);
-    let up = crate::plan::setup_coordinates(part.bbox, &job.stock, &first)?.rotation[2];
-    Ok(indexed_holes(job, part, up)?
-        .iter()
-        .flat_map(|template| template["features"].as_array().cloned().unwrap_or_default())
-        .filter_map(|id| id.as_str().map(str::to_owned))
-        .collect())
 }
 
 #[cfg(test)]

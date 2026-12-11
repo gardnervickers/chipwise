@@ -744,24 +744,8 @@ pub(crate) fn write_toolpaths(
             continue;
         };
         for id in operations {
-            // A multi-orientation operation shows its visits as one toolpath.
-            let mut visits = program
-                .toolpaths
-                .iter()
-                .filter(|path| planned.operation_of(&path.op.0) == id.as_str());
-            let Some(first) = visits.next() else {
+            let Some(path) = program.toolpaths.iter().find(|path| path.op.0 == *id) else {
                 continue;
-            };
-            let joined;
-            let path = if first.op.0 == *id {
-                first
-            } else {
-                let mut path = first.clone();
-                path.op.0.clone_from(id);
-                path.spans
-                    .extend(visits.flat_map(|visit| visit.spans.iter().cloned()));
-                joined = path;
-                &joined
             };
             writer.write_all(separator)?;
             write_display_operation(&mut writer, path, display)?;

@@ -41,7 +41,6 @@ gate=(
     "binary_id(chipwise-ops-prismatic::wall_acceptance)"
     "binary_id(chipwise-ops-prismatic::chamfer)"
     "binary_id(chipwise-ops-prismatic::holes)"
-    "package(chipwise-ops-rotary) & kind(lib) & test(auto_index)"
 )
 slow=(
     "package(chipwise-cam) & kind(lib) & test(engine::tests::stock_timing::mold_rest_) ignored"

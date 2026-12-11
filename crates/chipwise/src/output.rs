@@ -113,19 +113,13 @@ impl Engine {
                 .as_deref()
                 .unwrap_or_else(|| stem_of(&planned.job.step.filename)),
         );
-        let mut operation_names: BTreeMap<_, _> = planned
+        let operation_names: BTreeMap<_, _> = planned
             .job
             .operations
             .iter()
             .filter(|operation| !operation.name.is_empty())
             .map(|operation| (operation.id.clone(), operation.name.clone()))
             .collect();
-        // A visit of a multi-orientation operation goes by that operation's name.
-        for (visit, parent) in &planned.visit_of {
-            if let Some(name) = operation_names.get(parent).cloned() {
-                operation_names.insert(visit.clone(), name);
-            }
-        }
         let several = verification.setups().len() > 1;
         let mut files = Vec::new();
         for simulation in verification.setups() {

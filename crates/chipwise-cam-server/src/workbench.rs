@@ -463,7 +463,6 @@ fn providers() -> Value {
     json!([
         {"id":"machine-feature","selection":["features","faces"],"status":"route","route":"/api/jobs/{id}/proposals"},
         {"id":"fix-issue","selection":["issue"],"status":"route","route":"/api/jobs/{id}/proposals"},
-        {"id":"index-setup","selection":["faces","tool"],"status":"route","route":"/api/jobs/{id}/setups/suggest-indexes"},
         {"id":"auto-stock","selection":["part"],"status":"future"},
         {"id":"auto-fixture","selection":["setup"],"status":"future"},
     ])

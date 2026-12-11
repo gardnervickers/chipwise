@@ -37,8 +37,6 @@ use crate::{
     simulation::{self, Checked, DEFAULT_RESOLUTION, SetupPlayback, SetupSimulation},
 };
 
-#[path = "auto_index.rs"]
-mod auto_index;
 #[path = "next.rs"]
 mod next;
 #[path = "workbench.rs"]
@@ -91,13 +89,8 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/ops/reorder", post(reorder))
         .route("/api/jobs/{id}/ops/{op}", patch(edit_op).delete(delete_op))
         .route("/api/jobs/{id}/ops/{op}/duplicate", post(duplicate))
-        .route("/api/jobs/{id}/ops/{op}/split-indexes", post(split_indexes))
         .route("/api/jobs/{id}/ops/{op}/method", post(change_method))
         .route("/api/jobs/{id}/suggest", post(suggest))
-        .route(
-            "/api/jobs/{id}/setups/suggest-indexes",
-            post(auto_index::suggest),
-        )
         .route("/api/jobs/{id}/setups", post(setup))
         .route("/api/jobs/{id}/bodies", get(bodies).put(pick_bodies))
         .route(
@@ -402,32 +395,18 @@ async fn create(
                     }
                 };
                 let filename = format!("{sample}.step");
-                // The round bar each rotary sample is cut from: its
-                // diameter and the stock left past each end.
-                let bar = match sample.as_str() {
-                    "shaft" => Some((24., 1.)),
-                    "bearing-block" => Some((46., 0.)),
+                // Each rotary sample opens as an authored job: its bar, the
+                // owner's 4th-axis mill, its zero on the bar's axis and every
+                // toolpath at the angle it was written at. Nothing is added.
+                let authored: Option<&[u8]> = match sample.as_str() {
+                    "shaft" => Some(include_bytes!("../../../cam/samples/shaft.job.json")),
+                    "bearing-block" => {
+                        Some(include_bytes!("../../../cam/samples/bearing-block.job.json"))
+                    }
                     _ => None,
                 };
-                let session = if let Some((diameter, ends)) = bar {
-                    // A bar for rotary work: round stock along X, work zero
-                    // on the bar's axis at its left end face, which is where
-                    // a rotary's centreline is touched off, and the owner's
-                    // 4th-axis mill.
-                    app.create_with(&filename, step.to_vec(), |draft| {
-                        let settings = &mut draft.settings;
-                        settings["stock"] =
-                            json!({"mode":"cylinder","axis":"x","diameter":diameter,"ends":ends});
-                        settings["machine"]["profileId"] = json!("pm728vt");
-                        // The bar is held in the rotary's chuck, not a vise.
-                        settings["workholding"] = json!("none");
-                        // One setup, its zero on the bar's axis.
-                        let top = draft.add_setup("top", None)?;
-                        draft
-                            .setup_settings
-                            .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
-                        Ok(())
-                    })?
+                let session = if let Some(job) = authored {
+                    app.reopen(crate::read_saved_draft(job)?, Some(step.to_vec()))?
                 } else if TWO_SIDED_SAMPLES.contains(&sample.as_str()) {
                     app.create_with(&filename, step.to_vec(), both_sides)?
                 } else {
@@ -1189,7 +1168,6 @@ macro_rules! targeted_edit {
     };
 }
 targeted_edit!(duplicate, "duplicate", "Duplicate operation");
-targeted_edit!(split_indexes, "split_indexes", "Split into fixed indexes");
 targeted_edit!(delete_op, "delete", "Delete operation");
 targeted_edit!(change_method, "method", "Change operation method");
 targeted_edit!(accept, "accept", "Accept verification note");

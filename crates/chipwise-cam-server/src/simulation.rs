@@ -406,7 +406,7 @@ impl SetupSimulation {
         // Rows keep the order the replay finds them in: the program's own
         // findings, the faces left with stock, then the stock's other findings.
         let mut issues: Vec<_> = program_findings.iter().map(issue).collect();
-        let ops = operations(planned, program, &op_ids, &motion);
+        let ops = operations(program, &op_ids, &motion);
         // Stock left on the part's faces is not reported (Gardner,
         // 2026-12-10): the stock view shows it, and it may be meant. A
         // thread that was not cut cannot be seen there, so it is one note.
@@ -498,7 +498,7 @@ impl SetupPlayback {
             canceled,
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
-        let ops = operations(planned, program, &op_ids, &motion);
+        let ops = operations(program, &op_ids, &motion);
         Ok(Self {
             stock,
             transferred,
@@ -662,10 +662,7 @@ pub(crate) fn issue(finding: &Finding) -> Value {
 /// The setup's toolpaths with the time each spans in the replay. `replayed`
 /// names the operation behind each replay index; a toolpath the replay left
 /// out spans no time.
-/// The visits of a multi-orientation operation show as that one operation,
-/// spanning them all.
 fn operations(
-    planned: &Planned,
     program: &SetupProgram,
     replayed: &[String],
     motion: &MotionProgram,
@@ -692,7 +689,7 @@ fn operations(
                 .copied()
                 .unwrap_or_default();
             Operation {
-                id: planned.operation_of(&operation.op.0).to_owned(),
+                id: operation.op.0.clone(),
                 color_index,
                 t0,
                 t1,

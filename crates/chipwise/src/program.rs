@@ -234,7 +234,7 @@ impl LoweredSetup {
                 .job
                 .operations
                 .iter()
-                .find(|operation| operation.id == planned.operation_of(&path.op.0))
+                .find(|operation| operation.id == path.op.0)
                 .ok_or_else(|| format!("Unknown canonical operation {}", path.op.0))?;
             if post.is_some() && operation.kind == ROUGHING {
                 let requested = operation.params[CLEARANCE.native]["value"]

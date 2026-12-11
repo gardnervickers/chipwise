@@ -129,9 +129,7 @@ export const api = {
   // Another method of the same command, in place: the id, order and shared settings stay.
   changeMethod: (id: Id, opId: string, body: any) => request(op(id, opId, '/method'), {method: 'POST', body}),
   duplicateOp: (id: Id, opId: string) => request(op(id, opId, '/duplicate'), {method: 'POST', body: {}}),
-  suggestIndexes: (id: Id, body: any) => request(job(id, '/setups/suggest-indexes'), {method: 'POST', body}),
   axisPreview: (id: Id, opId: string, body: any) => request(op(id, opId, '/axis-preview'), {method: 'POST', body}),
-  splitIndexes: (id: Id, opId: string, body: any) => request(op(id, opId, '/split-indexes'), {method: 'POST', body}),
   reorder: (id: Id, body: any) => request(job(id, '/ops/reorder'), {method: 'POST', body}),
   suggest: (id: Id, body: any) => request(job(id, '/suggest'), {method: 'POST', body}),
   proposals: (id: Id, body: any, signal?: AbortSignal) => request(job(id, '/proposals'), {method: 'POST', body, signal}),

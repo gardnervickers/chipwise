@@ -1,5 +1,5 @@
-//! A host replays and posts a 3+2 roughing operation: one operation whose
-//! visits cut at their own rotary indexes.
+//! A host replays and posts a bar roughed from two sides: one roughing
+//! toolpath at each rotary angle, the second cutting what the first left.
 
 use chipwise::{Document, Engine, EngineOptions, Job, Part, PlanControl, PostRequest, SimControl};
 use serde_json::json;
@@ -8,7 +8,7 @@ use serde_json::json;
 const BAR_FLAT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bar-flat.step");
 
 #[test]
-fn a_host_replays_and_posts_each_visit_at_its_index() {
+fn a_host_replays_and_posts_each_side_at_its_index() {
     let job: Job = serde_json::from_value(json!({
         "schema_version": 2,
         "material": "aluminum",
@@ -26,13 +26,20 @@ fn a_host_replays_and_posts_each_visit_at_its_index() {
             "id": "3c1275d1-1008-407e-ba03-abb216640731",
             "setup": "top",
             "kind": "roughing",
-            "name": "3+2 Roughing",
+            "name": "Rough A0",
             "enabled": true,
             "targets": {},
-            "overrides": {
-                "tool": "em4",
-                "orientations": [{"kind": "rotary", "a": 0.0}, {"kind": "rotary", "a": 180.0}]
-            }
+            "orientation": {"kind": "rotary", "a": 0.0},
+            "overrides": {"tool": "em4"}
+        }, {
+            "id": "3c1275d1-1008-407e-ba03-abb216640732",
+            "setup": "top",
+            "kind": "roughing",
+            "name": "Rough A180",
+            "enabled": true,
+            "targets": {},
+            "orientation": {"kind": "rotary", "a": 180.0},
+            "overrides": {"tool": "em4"}
         }]
     }))
     .unwrap();
@@ -51,9 +58,10 @@ fn a_host_replays_and_posts_each_visit_at_its_index() {
         .post(&document, &plan, &verification, &PostRequest::default())
         .unwrap();
     assert!(!posted.files.is_empty(), "held: {:?}", posted.held);
-    // The program names the operation, and turns to each visit's index.
+    // The program names both toolpaths, and turns to the second side's index.
     for file in &posted.files {
-        assert!(file.text.contains("3+2 Roughing"), "{}", file.text);
+        assert!(file.text.contains("Rough A0"), "{}", file.text);
+        assert!(file.text.contains("Rough A180"), "{}", file.text);
         assert!(file.text.contains("A180"), "{}", file.text);
     }
 }

@@ -5,7 +5,6 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-pub mod auto_index;
 pub mod finish;
 pub mod index_move;
 pub mod indexed;

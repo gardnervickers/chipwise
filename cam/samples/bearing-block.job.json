@@ -1,0 +1,465 @@
+{
+ "engine": {
+  "schema_version": 2,
+  "step": {
+   "filename": "bearing-block.step",
+   "sha256": "c16da8e02cc737de9b82131383fe7c1702008cedf9aa7192fedebdbbb888a9e7"
+  },
+  "units": "mm",
+  "material": "aluminum",
+  "machine": "generic-mill",
+  "machine_overrides": {
+   "powerKw": null,
+   "rpmMin": null,
+   "rpmMax": null,
+   "maxFeed": null,
+   "rigidTap": null,
+   "rotarySign": null
+  },
+  "tools": {
+   "restrict": false,
+   "allowed": [],
+   "shortestStickout": null,
+   "maxStickout": null
+  },
+  "prefs": {
+   "pocketRoughing": null,
+   "maxEngagementPct": null,
+   "finishAllowance": {
+    "walls": 0.3,
+    "floors": 0.2
+   },
+   "cutDirection": null,
+   "autoChamfer": false,
+   "plasticFinish": null,
+   "keepOperationOrder": false,
+   "feedsFeel": null
+  },
+  "finish_tolerance_mm": 0.1,
+  "postprocessor": "linuxcnc",
+  "post_options": {
+   "air_via_m7": false,
+   "tool_change_policy": "machine",
+   "g28": true,
+   "units": "mm",
+   "pathMode": "off",
+   "blendTolerance": 0.01,
+   "naiveCamTolerance": 0.01,
+   "line_numbers": false,
+   "comments": true
+  },
+  "stock": {
+   "kind": "relative",
+   "xMin": 2.0,
+   "xMax": 2.0,
+   "yMin": 2.0,
+   "yMax": 2.0,
+   "zMin": 1.0,
+   "zMax": 1.0
+  },
+  "setups": [
+   {
+    "id": "top",
+    "axes": {
+     "z": {
+      "direction": [
+       0.0,
+       0.0,
+       1.0
+      ]
+     },
+     "x": {
+      "direction": [
+       1.0,
+       0.0,
+       0.0
+      ]
+     }
+    },
+    "origin": {
+     "reference": "stock",
+     "xy": "min_min",
+     "z": "top"
+    },
+    "secondary_roughing": false,
+    "suggest": false
+   }
+  ],
+  "fixtures": [],
+  "tool_library": {
+   "tools": [],
+   "only_use_these": false
+  },
+  "operations": [
+   {
+    "id": "top-roughing-94b94e787248beee",
+    "setup": "top",
+    "kind": "roughing",
+    "name": "Rough stock",
+    "enabled": true,
+    "order": 0,
+    "targets": {},
+    "overrides": {
+     "tool": "em12",
+     "floor_z_mm": 0.0
+    }
+   },
+   {
+    "id": "top-roughing-2d76979657f292e9",
+    "setup": "top",
+    "kind": "roughing",
+    "name": "Rough side A270",
+    "enabled": true,
+    "order": 1,
+    "targets": {
+     "chains": [
+      {
+       "edges": [
+        "edge-0",
+        "edge-14",
+        "edge-15",
+        "edge-16",
+        "edge-17",
+        "edge-12",
+        "edge-13"
+       ],
+       "closed": true,
+       "reversed": true
+      }
+     ],
+     "faces": [
+      "face-1"
+     ]
+    },
+    "overrides": {
+     "tool": "em12"
+    },
+    "orientation": {
+     "kind": "rotary",
+     "a": 270.0
+    }
+   },
+   {
+    "id": "top-roughing-5220004c6aa9e7ff",
+    "setup": "top",
+    "kind": "roughing",
+    "name": "Rough side A90",
+    "enabled": true,
+    "order": 2,
+    "targets": {
+     "chains": [
+      {
+       "edges": [
+        "edge-4",
+        "edge-37",
+        "edge-43",
+        "edge-44",
+        "edge-39",
+        "edge-41",
+        "edge-42"
+       ],
+       "closed": true,
+       "reversed": false
+      }
+     ],
+     "faces": [
+      "face-9"
+     ]
+    },
+    "overrides": {
+     "tool": "em12"
+    },
+    "orientation": {
+     "kind": "rotary",
+     "a": 90.0
+    }
+   },
+   {
+    "id": "top-roughing-5b718e0334e96fd2",
+    "setup": "top",
+    "kind": "roughing",
+    "name": "Rough side A180",
+    "enabled": true,
+    "order": 3,
+    "targets": {
+     "chains": [
+      {
+       "edges": [
+        "edge-2",
+        "edge-45",
+        "edge-48",
+        "edge-47"
+       ],
+       "closed": true,
+       "reversed": false
+      }
+     ],
+     "faces": [
+      "face-11"
+     ]
+    },
+    "overrides": {
+     "tool": "em12"
+    },
+    "orientation": {
+     "kind": "rotary",
+     "a": 180.0
+    }
+   },
+   {
+    "id": "top-holes-328b4970e18bfe4b",
+    "setup": "top",
+    "kind": "bore",
+    "name": "Machine 1 \u00d7 \u00d822 mm at A90",
+    "enabled": true,
+    "order": 4,
+    "targets": {
+     "features": [
+      "holes:14"
+     ]
+    },
+    "overrides": {
+     "tool": "em12",
+     "floor_z_mm": -0.5
+    },
+    "orientation": {
+     "kind": "rotary",
+     "a": 90.0
+    }
+   },
+   {
+    "id": "top-holes-ff0e960ec72078e8",
+    "setup": "top",
+    "kind": "bore",
+    "name": "Machine 1 \u00d7 \u00d822 mm at A270",
+    "enabled": true,
+    "order": 5,
+    "targets": {
+     "features": [
+      "holes:14"
+     ]
+    },
+    "overrides": {
+     "tool": "em12",
+     "floor_z_mm": -0.5
+    },
+    "orientation": {
+     "kind": "rotary",
+     "a": 270.0
+    }
+   },
+   {
+    "id": "top-rotary_finish-79b134cd86883f09",
+    "setup": "top",
+    "kind": "rotary_finish",
+    "name": "Rotary finish",
+    "enabled": true,
+    "order": 6,
+    "targets": {
+     "faces": [
+      "face-1",
+      "face-10",
+      "face-11",
+      "face-12",
+      "face-2",
+      "face-3",
+      "face-7",
+      "face-8",
+      "face-9"
+     ]
+    },
+    "overrides": {
+     "tool": "bm6"
+    }
+   },
+   {
+    "id": "top-flat_finish-06e80bfb74b18cbd",
+    "setup": "top",
+    "kind": "flat_finish",
+    "name": "Finish top face Z18",
+    "enabled": true,
+    "order": 7,
+    "targets": {
+     "faces": [
+      "face-3",
+      "face-7"
+     ]
+    },
+    "overrides": {
+     "tool": "em12"
+    }
+   },
+   {
+    "id": "top-roughing-rest-6d93f4252479744f",
+    "setup": "top",
+    "kind": "roughing",
+    "name": "Rough floor rest Z0",
+    "enabled": true,
+    "order": 8,
+    "targets": {
+     "faces": [
+      "face-15",
+      "face-5"
+     ]
+    },
+    "overrides": {
+     "tool": "em10"
+    }
+   },
+   {
+    "id": "top-flat_finish-9ca9b2337fb475ad",
+    "setup": "top",
+    "kind": "flat_finish",
+    "name": "Finish floor Z0",
+    "enabled": true,
+    "order": 9,
+    "targets": {
+     "faces": [
+      "face-15",
+      "face-5"
+     ]
+    },
+    "overrides": {
+     "tool": "em12"
+    }
+   },
+   {
+    "id": "top-wall_finish-20fed3dd7599c68e",
+    "setup": "top",
+    "kind": "wall_finish",
+    "name": "Finish stepped shoulder Z0",
+    "enabled": true,
+    "order": 10,
+    "targets": {
+     "faces": [
+      "face-4"
+     ]
+    },
+    "overrides": {
+     "tool": "em12"
+    }
+   },
+   {
+    "id": "top-wall_finish-e18fa2ab911d65e6",
+    "setup": "top",
+    "kind": "wall_finish",
+    "name": "Finish stepped shoulder Z0",
+    "enabled": true,
+    "order": 11,
+    "targets": {
+     "faces": [
+      "face-6"
+     ]
+    },
+    "overrides": {
+     "tool": "em12"
+    }
+   }
+  ],
+  "coolant": "auto"
+ },
+ "settings": {
+  "material": "aluminum",
+  "machine": {
+   "profileId": "pm728vt"
+  },
+  "post": "linuxcnc",
+  "coolant": "auto",
+  "stock": {
+   "mode": "cylinder",
+   "axis": "x",
+   "diameter": 46.0,
+   "ends": 0.0
+  },
+  "prefs": {
+   "cutDirection": "climb",
+   "autoChamfer": false,
+   "plasticFinish": false,
+   "keepOperationOrder": false,
+   "finishAllowance": {
+    "walls": 0.3,
+    "floors": 0.2
+   }
+  },
+  "tools": {
+   "restrict": false,
+   "shortestStickout": true,
+   "allowed": [
+    "em2",
+    "em3",
+    "em4",
+    "em6",
+    "em8",
+    "em10",
+    "em12",
+    "bm3",
+    "bm6",
+    "bull6r1",
+    "cm6",
+    "cm10",
+    "cm4-long",
+    "spot1",
+    "spot-long",
+    "drill2.5",
+    "drill3.3",
+    "drill4.2",
+    "drill5",
+    "drill5.5",
+    "drill6",
+    "drill6.8",
+    "drill8.5",
+    "drill9",
+    "drill10",
+    "tap-m4",
+    "tap-m5",
+    "tap-m5-long",
+    "tap-m6",
+    "tap-m7",
+    "tap-m8",
+    "tap-m9",
+    "tap-m10",
+    "fm25",
+    "tm3",
+    "tm3-long",
+    "tm6",
+    "em6-2fl",
+    "drill2.8",
+    "drill3.8",
+    "drill4.8",
+    "drill5.8",
+    "drill7.8",
+    "drill9.8",
+    "reamer3",
+    "reamer4",
+    "reamer5",
+    "reamer6",
+    "reamer8",
+    "reamer10"
+   ]
+  },
+  "simulation": {
+   "tolerance": 0.1
+  },
+  "workholding": "none"
+ },
+ "fixtures": {
+  "items": []
+ },
+ "ops": {},
+ "setup_fixtures": {},
+ "setup_settings": {
+  "top": {
+   "origin": {
+    "custom": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  }
+ },
+ "deleted": [],
+ "accepted": [],
+ "every_face": false,
+ "plastic_finish_edited": false
+}
