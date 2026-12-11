@@ -312,7 +312,7 @@ fn compound_tilt_is_rigidly_equivalent_and_deterministic() {
 fn wrapped_contour_crosses_the_cylinder_seam() {
     let (mut case, contour, chart): (_, _, CylinderChart) = groove();
     let mut run = Run::xyz();
-    run.machine = "xyza-table";
+    run.machine = "xyza-table-tcp";
     run.spacing = 0.18;
     run.entry = vec![
         EntryStyle::RampAlongPass {
