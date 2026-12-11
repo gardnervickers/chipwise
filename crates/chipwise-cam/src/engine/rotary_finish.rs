@@ -383,8 +383,12 @@ fn open_edges(
     Ok((open, faces))
 }
 
+/// Operation override that asks a rotary finish for its cost only, without
+/// laying out a toolpath.
+pub const ESTIMATE_ONLY: &str = "rotary_estimate_only";
+
 /// Readout key for the finish's rows and time estimated from the reach map.
-pub(super) const ROTARY_ESTIMATE: &str = "rotaryEstimate";
+pub const ROTARY_ESTIMATE: &str = "rotaryEstimate";
 
 /// Ridge left between rows when the operation gives none and the stepover
 /// leaves a lower one on a plane, in millimetres.
@@ -682,6 +686,15 @@ impl NextPlanner for Planner {
             "largestStepMm": crate::plan::r(estimate.steps[1]),
             "ridgeMm": crate::plan::r(ridge),
         });
+        // Asked only for the cost, as when comparing tools: no toolpath.
+        if operation.overrides().get(ESTIMATE_ONLY) == Some(&Value::Bool(true)) {
+            let mut planned = PlannedOperation::default();
+            planned.execution = Some(super::OperationExecution {
+                readouts: serde_json::json!({ ROTARY_ESTIMATE: estimate_readout }),
+                notes: Vec::new(),
+            });
+            return Ok(picked.annotate(planned));
+        }
         let placed_rows;
         let turning;
         let pattern: &dyn Pattern = match sector {

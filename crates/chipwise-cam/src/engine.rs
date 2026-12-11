@@ -63,6 +63,7 @@ mod rest;
 pub mod roughing_picks;
 // The declarations share access to the engine's private planner adapters.
 mod rotary_finish;
+pub use rotary_finish::{ESTIMATE_ONLY as ROTARY_ESTIMATE_ONLY, ROTARY_ESTIMATE};
 mod rotary_rough;
 pub mod spec;
 mod spindle;

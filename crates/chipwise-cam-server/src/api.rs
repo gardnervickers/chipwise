@@ -89,6 +89,10 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/ops/reorder", post(reorder))
         .route("/api/jobs/{id}/ops/{op}", patch(edit_op).delete(delete_op))
         .route("/api/jobs/{id}/ops/{op}/duplicate", post(duplicate))
+        .route(
+            "/api/jobs/{id}/ops/{op}/rotary-estimates",
+            get(rotary_estimates),
+        )
         .route("/api/jobs/{id}/ops/{op}/method", post(change_method))
         .route("/api/jobs/{id}/suggest", post(suggest))
         .route("/api/jobs/{id}/setups", post(setup))
@@ -587,6 +591,63 @@ async fn mesh(
     .map_err(ApiError::internal)?
     .map_err(ApiError::invalid)?;
     Ok(glb(bytes))
+}
+
+#[derive(Deserialize)]
+struct EstimatesQuery {
+    /// Comma-separated tool ids; the tools that fit the operation if absent.
+    tools: Option<String>,
+}
+
+/// Rows, minutes and unreached faces a rotary finish would take with each
+/// tool, from each tool's reach map alone. Information for comparing tools:
+/// the job is not changed and no tool is chosen.
+async fn rotary_estimates(
+    State(app): State<Arc<App>>,
+    Path((id, op)): Path<(String, String)>,
+    Query(query): Query<EstimatesQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let job = app.find_job(&id).await?;
+    let (part, draft, tools) = {
+        let state = job.lock()?;
+        let part = state
+            .part
+            .clone()
+            .ok_or_else(|| ApiError::invalid("The job has no part yet"))?;
+        let tools: Vec<String> = match &query.tools {
+            Some(tools) => tools
+                .split(',')
+                .map(str::trim)
+                .filter(|tool| !tool.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            None => state
+                .require_plan()?
+                .job
+                .operations
+                .iter()
+                .find(|operation| operation.id == op)
+                .and_then(|operation| operation.readouts["toolFits"].as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|tool| tool.as_str().map(str::to_owned))
+                .collect(),
+        };
+        (part, state.draft.engine.clone(), tools)
+    };
+    let estimates = tokio::task::spawn_blocking(move || {
+        chipwise_cam::Planner::default().rotary_finish_estimates(
+            &part,
+            &draft,
+            &op,
+            &tools,
+            app.registry(),
+        )
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(ApiError::invalid)?;
+    Ok(Json(json!({ "estimates": estimates })))
 }
 
 fn glb(bytes: Vec<u8>) -> Response {
