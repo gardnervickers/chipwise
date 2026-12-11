@@ -274,10 +274,9 @@ fn coupon_rotary_finish_estimates_compare_tools() {
 
 const BAR_FLAT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bar-flat.step");
 
-/// The cutting moves of a rotary finish of the 12 mm bar's flat with these
-/// overrides, as (start, end, whether the rotary turns during the move).
-fn flat_cuts(overrides: Value) -> Vec<(chipwise_geom::Point3, chipwise_geom::Point3, bool)> {
-    use chipwise_toolpath::{MoveKind, Span};
+/// The toolpath of a rotary finish of the 12 mm bar's flat with these
+/// overrides.
+fn flat_path(overrides: Value) -> chipwise_toolpath::Toolpath {
     let part = coupon(BAR_FLAT);
     let mut job: Job = serde_json::from_value(json!({
         "schema_version": 2,
@@ -318,11 +317,19 @@ fn flat_cuts(overrides: Value) -> Vec<(chipwise_geom::Point3, chipwise_geom::Poi
     let planned = Planner::default()
         .plan_preview_with_registry(&part, job, &NextRegistry::with_builtin_strategies())
         .unwrap();
-    let path = planned.programs[0]
+    planned.programs[0]
         .toolpaths
         .iter()
         .find(|path| path.op.0 == id)
-        .unwrap_or_else(|| panic!("{:?}", planned.operation_outcomes));
+        .unwrap_or_else(|| panic!("{:?}", planned.operation_outcomes))
+        .clone()
+}
+
+/// The cutting moves of a rotary finish of the 12 mm bar's flat with these
+/// overrides, as (start, end, whether the rotary turns during the move).
+fn flat_cuts(overrides: Value) -> Vec<(chipwise_geom::Point3, chipwise_geom::Point3, bool)> {
+    use chipwise_toolpath::{MoveKind, Span};
+    let path = flat_path(overrides);
     let mut cuts = Vec::new();
     for span in &path.spans {
         match span {
@@ -430,4 +437,52 @@ fn coupon_rotary_finish_contact_offset_keeps_the_ball_off_its_centre() {
         }
     }
     assert!(checked > 100, "{checked}");
+}
+
+/// Arcs across the flat cut one way. Between them the tool rises just clear
+/// of the 12.4 mm bar and the rotary turns back, then the tool comes down
+/// onto the next row along it from just above the stock: never out to a
+/// retract height for each row, and never a plunge or helix in place.
+#[test]
+fn coupon_rotary_finish_sector_rows_turn_back_just_clear_of_the_bar() {
+    use chipwise_toolpath::{MoveKind, Span};
+    let path = flat_path(json!({"tool": "bm3"}));
+    let mut moves = Vec::new();
+    for span in &path.spans {
+        match span {
+            Span::ConstantAxis { moves: list, .. } => moves.extend(
+                list.iter()
+                    .map(|motion| (motion.kind, motion.curve.start(), motion.curve.end())),
+            ),
+            Span::Simultaneous { samples, .. } => moves.extend(
+                samples
+                    .windows(2)
+                    .map(|pair| (pair[1].kind, pair[0].tip, pair[1].tip)),
+            ),
+            other => eprintln!("span {other:?}"),
+        }
+    }
+    // The bar's axis is the X axis; its stock is 12.4 mm across.
+    let radius = |p: chipwise_geom::Point3| p.y.hypot(p.z);
+    let count = |kind| moves.iter().filter(|m| m.0 == kind).count();
+    // In once and out once; every other move stays within 1.5 mm of the bar.
+    assert_eq!(count(MoveKind::Rapid), 2, "{moves:?}");
+    assert!(count(MoveKind::Plunge) <= 1, "{moves:?}");
+    let farthest = moves
+        .iter()
+        .filter(|m| m.0 != MoveKind::Rapid && m.0 != MoveKind::Plunge)
+        .map(|m| radius(m.1).max(radius(m.2)))
+        .fold(0.0, f64::max);
+    assert!(farthest < 6.2 + 1.5, "{farthest}");
+    // The ramps come down while the rotary turns: far more travel around
+    // the bar than toward it.
+    let (mut down, mut around) = (0.0, 0.0);
+    for &(_, from, to) in moves.iter().filter(|m| m.0 == MoveKind::Ramp) {
+        down += (radius(from) - radius(to)).abs();
+        around += (from - to).length();
+    }
+    assert!(
+        count(MoveKind::Ramp) > 0 && down < 0.2 * around,
+        "{down} {around}"
+    );
 }

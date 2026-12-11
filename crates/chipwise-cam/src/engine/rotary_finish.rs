@@ -9,7 +9,9 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{FaceId, Unit3, Vec3};
 use chipwise_ops_rotary::{
-    finish::{self, FinishStyle, HelicalFinish, OneWayLines, PlacedRows, RotaryFinish, Stepover},
+    finish::{
+        self, FinishStyle, HelicalFinish, OneWayLines, RotaryFinish, RowEntry, SectorRows, Stepover,
+    },
     offset::{AlongTool, OffsetNormal},
     reach::{self, ReachMap, ReachOptions},
     rows,
@@ -410,6 +412,54 @@ fn part_radius(input: &NextPlanInput<'_>, frame: &WrapFrame) -> Result<f64, Stri
         .fold(0.0, f64::max))
 }
 
+/// The farthest the part or its stock reaches from the rotary axis, in
+/// millimetres: the bar's radius, or the corners of the stock's box.
+fn travel_radius(
+    input: &NextPlanInput<'_>,
+    frame: &WrapFrame,
+    bar: Option<f64>,
+) -> Result<f64, String> {
+    let [min, max] = [input.stock_bounds.min, input.stock_bounds.max];
+    let stock = bar.unwrap_or_else(|| {
+        (0..8)
+            .map(|corner: usize| {
+                let pick = |i: usize| if corner >> i & 1 == 0 { min[i] } else { max[i] };
+                frame
+                    .cylindrical(chipwise_geom::Point3::new(pick(0), pick(1), pick(2)))
+                    .1
+            })
+            .fold(0.0, f64::max)
+    });
+    Ok(part_radius(input, frame)?.max(stock))
+}
+
+/// Chart level of the tool on the part where a row starts: the lowest
+/// contact of the reach map's drop lines next to it, or `level` where the
+/// tool meets nothing there.
+fn surface_at(map: &ReachMap, along: f64, arc: f64, envelope: f64, level: f64) -> f64 {
+    let [first, last] = map.axial;
+    let rows = map.rows.saturating_sub(1).max(1) as f64;
+    let row = ((along - first) / (last - first).max(f64::EPSILON) * rows)
+        .round()
+        .clamp(0.0, rows) as usize;
+    let turn = std::f64::consts::TAU;
+    let column = ((arc / envelope).rem_euclid(turn) / turn * map.columns as f64).round() as usize;
+    let mut lowest = f64::INFINITY;
+    for row in row.saturating_sub(1)..=(row + 1).min(map.rows - 1) {
+        for step in 0..5 {
+            let cell = map.at(row, column + map.columns + step - 2);
+            if cell.face.is_some() {
+                lowest = lowest.min(cell.radius - envelope);
+            }
+        }
+    }
+    if lowest.is_finite() {
+        lowest.max(level)
+    } else {
+        level
+    }
+}
+
 /// Height above the part and stock at which one-way lines travel back, mm.
 const LINE_CLEARANCE_MM: f64 = 0.5;
 /// Length along the axis over which one-way lines ramp in and rise out, mm.
@@ -724,12 +774,13 @@ impl NextPlanner for Planner {
         // The cost of these rows, from the map alone: shown on the
         // toolpath so a poor tool for the surface is visible as such.
         let estimate = rows::estimate(&map, &placed, sector.map(|_| sweep / envelope));
-        // A full turn adds a ring at the far end at the cutting feed and a
-        // turn of ramp in at the plunge feed.
+        // A full turn adds a ring at the far end. Arcs that cut one way
+        // travel back across the sector. All at the cutting feed.
         let turn_mm = std::f64::consts::TAU * envelope;
         let mut minutes = match sector {
+            Some(_) if one_way => (estimate.cut_mm + estimate.rows as f64 * sweep) / feed,
             Some(_) => estimate.cut_mm / feed,
-            None => (estimate.cut_mm + turn_mm) / feed + turn_mm / plunge,
+            None => (estimate.cut_mm + turn_mm) / feed,
         };
         let mut estimate = estimate;
         if along {
@@ -766,7 +817,13 @@ impl NextPlanner for Planner {
             });
             return Ok(picked.annotate(planned));
         }
-        let placed_rows;
+        // Above the part, the stock box and the bar: where passes travel
+        // back between rows or lines with the rotary turning, and above
+        // which no stock stands.
+        let clear = travel_radius(&input, &frame, stock.map(|bar| bar.radius)).map_err(invalid)?
+            + LINE_CLEARANCE_MM
+            - envelope;
+        let sector_rows;
         let turning;
         let lines;
         let one_way_lines;
@@ -782,11 +839,6 @@ impl NextPlanner for Planner {
             // One way: back above the part between lines, a little air
             // rather than a retract and a fresh entry each time.
             _ if along => {
-                let clear = part_radius(&input, &frame)
-                    .map_err(invalid)?
-                    .max(envelope + top_level)
-                    + LINE_CLEARANCE_MM
-                    - envelope;
                 // The lines run their whole band and travel back past its
                 // ends in one pass; a boundary would cut that pass apart.
                 selection.containment.clear();
@@ -797,18 +849,35 @@ impl NextPlanner for Planner {
                 };
                 &one_way_lines
             }
+            // Arcs across the sector, each row entered by a ramp along it
+            // from just above the stock.
             Some(_) => {
-                placed_rows = PlacedRows {
+                let start = start_arc - layout.run_off[0];
+                let entries = placed
+                    .iter()
+                    .map(|&row| RowEntry {
+                        surface: surface_at(&map, row, start, envelope, level),
+                        ceiling: clear,
+                    })
+                    .collect();
+                // The contact target and the projected boundary would cut
+                // the ramps and the travel back apart; the sector's arcs
+                // and the picked faces keep the cuts where they belong.
+                selection.containment.clear();
+                sector_rows = SectorRows {
                     finish: layout,
                     rows: placed,
+                    entries,
+                    clear_level: clear,
                 };
-                &placed_rows
+                &sector_rows
             }
             // One continuous helix with a turn of ramp in: no seam.
             None => {
                 turning = HelicalFinish {
                     finish: layout,
                     top_level,
+                    surface: surface_at(&map, axial[0], start_arc, envelope, level),
                     rows: Some(placed),
                 };
                 &turning
@@ -843,7 +912,9 @@ impl NextPlanner for Planner {
                 cut: feed,
                 lead: feed,
                 plunge,
-                ramp: plunge,
+                // A ramp onto the surface is shallow: it cuts at the
+                // cutting feed, as Fusion's ramp feed does by default.
+                ramp: feed,
                 link: feed,
                 retract: feed,
                 rapid: None,

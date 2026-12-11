@@ -200,31 +200,6 @@ impl Pattern for RotaryFinish {
     }
 }
 
-/// Rings or sector arcs at given positions along the axis, such as rows
-/// placed from the cutter's profile, instead of evenly by the stepover.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlacedRows {
-    /// The layout. Its stepover is unused.
-    pub finish: RotaryFinish,
-    /// Row positions along the axis, increasing, from the first position of
-    /// the axial range to its last.
-    pub rows: Vec<f64>,
-}
-
-impl Pattern for PlacedRows {
-    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        self.finish.generate_at(ctx, Some(&self.rows))
-    }
-
-    fn fingerprint(&self, h: &mut FingerprintHasher) {
-        self.finish.write_fingerprint(h);
-        h.write_str("placed-rows");
-        for &row in &self.rows {
-            h.write_f64(row);
-        }
-    }
-}
-
 impl RotaryFinish {
     /// Positions of the rows along the axis: the given ones, or evenly at
     /// the stepover.
@@ -690,8 +665,308 @@ impl Pattern for OneWayLines {
     }
 }
 
+/// Descent of an entry ramp along a row on the surface it comes down to,
+/// as rise over run: three degrees.
+const RAMP_SLOPE: f64 = 0.052_407_779_283_041_2;
+/// Coarse and fine steps of the scan down for the top of the stock, in mm.
+const STOCK_SCAN_MM: [f64; 2] = [0.5, 0.05];
+/// Chart arc between the end of an entry ramp's descent and the start of
+/// its row, where the guide drops from the surface to the row's level and
+/// the tool stays on the part, in millimetres.
+const RAMP_LANDING_MM: f64 = 0.05;
+/// Most times the ramp's footprint grows to take in stock it meets.
+const RAMP_FIT_ROUNDS: usize = 6;
+
+/// Where a row comes down onto the surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowEntry {
+    /// Chart level of the tool on the part where the row starts.
+    pub surface: f64,
+    /// Chart level clear of all stock: where a ramp starts when the stock
+    /// is not known.
+    pub ceiling: f64,
+}
+
+/// Chart points of a ramp onto a row: from just above the stock, down
+/// along the row at [RAMP_SLOPE] on the surface, to where the row starts at
+/// `level`. The first point is where the tool arrives through air. The
+/// ramp runs at most `longest` of chart arc before the start.
+fn ramp_in(
+    ctx: &PatternCtx<'_>,
+    reference: f64,
+    start: Point2,
+    level: f64,
+    entry: RowEntry,
+    longest: f64,
+) -> Result<Vec<(Point2, f64)>, PlanError> {
+    let surface = entry.surface.max(level);
+    // Chart arc is measured at the reference radius; the slope holds on
+    // the surface.
+    let run = |rise: f64| {
+        (rise / RAMP_SLOPE * reference / (reference + surface).max(f64::EPSILON)).min(longest)
+    };
+    let mut span = run(RAMP_START_MM);
+    let mut top = surface;
+    for _ in 0..RAMP_FIT_ROUNDS {
+        top = stock_top(
+            ctx,
+            start.x,
+            [start.y - span, start.y],
+            surface,
+            entry.ceiling.max(surface),
+        )?;
+        let needed = run((top + RAMP_START_MM).min(entry.ceiling) - surface);
+        if needed <= span {
+            break;
+        }
+        span = needed;
+    }
+    // Just above the stock, and no higher than where no stock stands.
+    let high = (top + RAMP_START_MM).min(entry.ceiling.max(surface + RAMP_START_MM));
+    let run = run(high - surface).max(2.0 * RAMP_LANDING_MM);
+    let mut points = vec![(Point2::new(start.x, start.y - run), high)];
+    if surface > level {
+        points.push((Point2::new(start.x, start.y - RAMP_LANDING_MM), surface));
+    }
+    points.push((start, level));
+    Ok(points)
+}
+
+/// The highest chart level from `ceiling` down to `floor` holding stock
+/// within the cutter's radius of the row at `along` between two arcs:
+/// `ceiling` without incoming stock, and `floor` where none stands.
+fn stock_top(
+    ctx: &PatternCtx<'_>,
+    along: f64,
+    arcs: [f64; 2],
+    floor: f64,
+    ceiling: f64,
+) -> Result<f64, PlanError> {
+    let Some(stock) = ctx.stock else {
+        return Ok(ceiling);
+    };
+    let reach = ctx.cutter.profile().max_radius();
+    let pitch = stock
+        .sampling_pitch()
+        .unwrap_or(STOCK_SCAN_MM[1])
+        .max(STOCK_SCAN_MM[1]);
+    let holds = |depth: f64| -> Result<bool, PlanError> {
+        for x in [along - reach, along, along + reach] {
+            let found = stock
+                .material_intervals_on(
+                    ctx.chart,
+                    depth,
+                    x,
+                    [arcs[0] - reach, arcs[1] + reach],
+                    pitch,
+                )
+                .map_err(|error| {
+                    PlanError::new(
+                        ctx.op,
+                        Stage::Pattern,
+                        None,
+                        PlanErrorKind::StockSectionLimit,
+                        error.to_string(),
+                    )
+                })?;
+            if !found.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    // Down in coarse steps to the first level holding stock, then up in
+    // fine steps to its top.
+    let mut depth = ceiling;
+    while !holds(depth)? {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        if depth <= floor {
+            return Ok(floor);
+        }
+        depth = (depth - STOCK_SCAN_MM[0]).max(floor);
+    }
+    let mut empty = (depth + STOCK_SCAN_MM[0]).min(ceiling);
+    if empty <= depth {
+        return Ok(ceiling);
+    }
+    while empty - depth > STOCK_SCAN_MM[1] {
+        let middle = 0.5 * (depth + empty);
+        if holds(middle)? {
+            depth = middle;
+        } else {
+            empty = middle;
+        }
+    }
+    Ok(empty)
+}
+
+/// Arcs across a sector of the bar at given rows along the axis, each
+/// entered by a ramp along it from just above the stock. Arcs that cut one
+/// way rise clear past the sector's far edge, travel back above the bar
+/// while the rotary turns, and come down onto the next row the same way:
+/// a little air instead of a retract to the clearance and a fresh entry
+/// for every row. Arcs that alternate step along the axis at the edges.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectorRows {
+    /// The layout; its style is unused and its sweep must be a sector.
+    pub finish: RotaryFinish,
+    /// Row positions along the axis, increasing, from the first position
+    /// of the axial range to its last.
+    pub rows: Vec<f64>,
+    /// Where each row comes down onto the surface, one per row.
+    pub entries: Vec<RowEntry>,
+    /// Chart level clear of the part and the stock, where one-way arcs
+    /// travel back.
+    pub clear_level: f64,
+}
+
+impl Pattern for SectorRows {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let invalid =
+            |message: &str| RotaryFinish::error(ctx, PlanErrorKind::InvalidInput, message);
+        let Some(OffsetModel::Cylinder { radius: reference }) = ctx.chart.offset_model() else {
+            return Err(invalid("Rotary finishing needs a cylinder chart."));
+        };
+        let layout = RotaryFinish {
+            style: FinishStyle::Rings,
+            direction: LineDirection::OneWay,
+            ..self.finish
+        };
+        let level = layout.level;
+        let one_way = self.finish.direction != LineDirection::Zigzag;
+        if !(self.clear_level.is_finite() && self.clear_level > level) {
+            return Err(invalid(
+                "The travel level must be above the finishing level.",
+            ));
+        }
+        if self.entries.len() != self.rows.len() {
+            return Err(invalid("Give one entry for each row."));
+        }
+        // The arcs of every row, each from its start to its end.
+        let arcs: Vec<[Point2; 2]> = layout
+            .generate_at(ctx, Some(&self.rows))?
+            .iter()
+            .filter_map(|pass| match pass {
+                Pass::Chart { path, .. } => {
+                    Some([path.segments.first()?.from(), path.segments.last()?.to()])
+                }
+                _ => None,
+            })
+            .collect();
+        if arcs.len() != self.rows.len() {
+            return Err(invalid("A sector needs one arc for each row."));
+        }
+        if arcs.iter().any(|[from, to]| to.y <= from.y) {
+            return Err(invalid("Rotary finishing needs a sector of a turn."));
+        }
+        let period = std::f64::consts::TAU * reference;
+        let longest = 0.5 * period;
+        let mut points = Vec::new();
+        let mut depths = Vec::new();
+        let mut kinds = Vec::new();
+        let mut push = |point: Point2, depth: f64, kind: Option<MoveKind>| {
+            points.push(point);
+            depths.push(depth);
+            kinds.extend(kind);
+        };
+        for (index, (&[from, to], &entry)) in arcs.iter().zip(&self.entries).enumerate() {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let [from, to] = if !one_way && index % 2 == 1 {
+                [to, from]
+            } else {
+                [from, to]
+            };
+            if index > 0 && !one_way {
+                // Along the axis at the edge onto the next arc.
+                push(from, level, Some(MoveKind::Cut));
+            } else {
+                let mut ramp = ramp_in(ctx, reference, from, level, entry, longest)?;
+                if index == 0 {
+                    // The first row's ramp starts where the tool arrives.
+                    let (point, depth) = ramp.remove(0);
+                    push(point, depth, None);
+                } else {
+                    // Down through air from the travel level, as steep as
+                    // the ramp is shallow, to just above the stock.
+                    let (point, depth) = ramp.remove(0);
+                    let drop = (self.clear_level - depth).max(RAMP_LANDING_MM);
+                    push(
+                        Point2::new(point.x, point.y - drop),
+                        self.clear_level,
+                        Some(MoveKind::Cut),
+                    );
+                    push(point, depth, Some(MoveKind::Cut));
+                }
+                for (point, depth) in ramp {
+                    push(point, depth, Some(MoveKind::Ramp));
+                }
+            }
+            push(to, level, Some(MoveKind::Cut));
+            if one_way && index + 1 < arcs.len() {
+                // Up off the far edge as steeply as down onto the start,
+                // then back above the bar to the next row's ramp.
+                let rise = (self.clear_level - entry.surface.max(level)).max(RAMP_LANDING_MM);
+                push(
+                    Point2::new(to.x, to.y + rise),
+                    self.clear_level,
+                    Some(MoveKind::Cut),
+                );
+            }
+        }
+        let mut info = PassInfo::cut(0, level);
+        info.prepared_entry = true;
+        Ok(segment_passes(info, &points, &depths, kinds))
+    }
+
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/rotary-sector-rows");
+        self.finish.write_fingerprint(h);
+        for (&row, entry) in self.rows.iter().zip(&self.entries) {
+            h.write_f64(row);
+            h.write_f64(entry.surface);
+            h.write_f64(entry.ceiling);
+        }
+        h.write_f64(self.clear_level);
+    }
+}
+
+/// One pass for each segment of a chart path, each starting where the one
+/// before ended, so the segments are located and checked in parallel and
+/// the linker joins them where they meet. `kinds` holds one per segment.
+fn segment_passes(
+    info: PassInfo,
+    points: &[Point2],
+    depths: &[f64],
+    kinds: Vec<MoveKind>,
+) -> Vec<Pass> {
+    points
+        .windows(2)
+        .zip(depths.windows(2))
+        .zip(kinds)
+        .enumerate()
+        .map(|(index, ((pair, depths), kind))| Pass::Chart {
+            info: PassInfo {
+                id: index as u32,
+                ..info
+            },
+            path: ChartPath {
+                segments: vec![Seg2::Line {
+                    from: pair[0],
+                    to: pair[1],
+                }],
+                depths: Some(depths.to_vec()),
+                intent: Some(vec![SegmentIntent {
+                    kind: Some(kind),
+                    feed: None,
+                }]),
+            },
+            projection: Some(Projection::ChartNormal),
+        })
+        .collect()
+}
+
 /// Finish all the way round in one continuous cut that leaves no seam: a
-/// turn of ramp from just above the material down to the level, a ring, a
+/// ramp along the turn from just above the stock onto the surface, a ring, a
 /// helix to the far end and a ring. The rotary turns one way throughout,
 /// so no reversal or step along the axis marks the surface.
 #[derive(Debug, Clone, PartialEq)]
@@ -699,8 +974,11 @@ pub struct HelicalFinish {
     /// The layout: axial range, start arc, level, envelope and stepover.
     /// Its style and sector are unused.
     pub finish: RotaryFinish,
-    /// Chart level of the material surface the ramp starts above.
+    /// Chart level of the material surface the ramp starts above when the
+    /// incoming stock is not known.
     pub top_level: f64,
+    /// Chart level of the tool on the part where the helix starts.
+    pub surface: f64,
     /// Positions along the axis the helix takes a turn to each of, such as
     /// rows placed from the cutter's profile, or `None` for an even pitch
     /// at the stepover.
@@ -719,7 +997,7 @@ impl Pattern for HelicalFinish {
             sweep: None,
             ..self.finish
         };
-        if !self.top_level.is_finite() {
+        if !(self.top_level.is_finite() && self.surface.is_finite()) {
             return Err(invalid("The material surface must be finite."));
         }
         let Some(Pass::Chart { mut info, path, .. }) = layout
@@ -737,16 +1015,31 @@ impl Pattern for HelicalFinish {
             .into_iter()
             .chain(path.segments.iter().map(|segment| segment.to()))
             .collect();
-        // One turn down, in two halves, arriving where the first ring starts.
+        // Down along the turn from just above the stock, at most one turn,
+        // arriving where the first ring starts. No piece of the ramp spans
+        // more than a quarter turn.
         let period = std::f64::consts::TAU * reference;
         let start = helix[0];
-        let from = self.top_level.max(level) + RAMP_START_MM;
-        let mut points = vec![
-            Point2::new(start.x, start.y - period),
-            Point2::new(start.x, start.y - 0.5 * period),
-        ];
-        let mut depths = vec![from, 0.5 * (from + level)];
-        let mut kinds = vec![MoveKind::Ramp, MoveKind::Ramp];
+        let entry = RowEntry {
+            surface: self.surface,
+            ceiling: self.top_level.max(level) + RAMP_START_MM,
+        };
+        let ramp = ramp_in(ctx, reference, start, level, entry, period)?;
+        let mut points = vec![ramp[0].0];
+        let mut depths = vec![ramp[0].1];
+        let mut kinds = Vec::new();
+        for pair in ramp.windows(2) {
+            let ((from, high), (to, low)) = (pair[0], pair[1]);
+            let pieces = ((to.y - from.y) / (0.25 * period)).ceil().max(1.0) as u32;
+            for piece in 1..=pieces {
+                let t = f64::from(piece) / f64::from(pieces);
+                if piece < pieces || to != start {
+                    points.push(from + (to - from) * t);
+                    depths.push(high + (low - high) * t);
+                }
+                kinds.push(MoveKind::Ramp);
+            }
+        }
         for (index, point) in helix.iter().copied().enumerate() {
             // The helix turn by turn, on the same line in the chart.
             if index == 2 {
@@ -766,39 +1059,14 @@ impl Pattern for HelicalFinish {
             }
         }
         info.prepared_entry = true;
-        // Each segment is its own pass, starting where the one before ended,
-        // so the turns are located and checked in parallel and the linker
-        // joins them where they meet.
-        Ok(points
-            .windows(2)
-            .zip(depths.windows(2))
-            .zip(kinds)
-            .enumerate()
-            .map(|(index, ((pair, depths), kind))| Pass::Chart {
-                info: PassInfo {
-                    id: index as u32,
-                    ..info
-                },
-                path: ChartPath {
-                    segments: vec![Seg2::Line {
-                        from: pair[0],
-                        to: pair[1],
-                    }],
-                    depths: Some(depths.to_vec()),
-                    intent: Some(vec![SegmentIntent {
-                        kind: Some(kind),
-                        feed: None,
-                    }]),
-                },
-                projection: Some(Projection::ChartNormal),
-            })
-            .collect())
+        Ok(segment_passes(info, &points, &depths, kinds))
     }
 
     fn fingerprint(&self, h: &mut FingerprintHasher) {
         h.write_str("chipwise/rotary-helical-finish");
         self.finish.fingerprint(h);
         h.write_f64(self.top_level);
+        h.write_f64(self.surface);
         if let Some(rows) = &self.rows {
             h.write_str("placed-rows");
             for &row in rows {
@@ -1061,6 +1329,7 @@ mod tests {
         let finish = HelicalFinish {
             finish: finish(FinishStyle::Rings),
             top_level: -5.0,
+            surface: -5.5,
             rows: None,
         };
         let passes = finish
@@ -1078,6 +1347,7 @@ mod tests {
         // One segment per pass, each starting where the one before ended.
         let mut segments = Vec::new();
         let mut depths = Vec::new();
+        let mut ramps = 0;
         for pass in &passes {
             let Pass::Chart { info, path, .. } = pass else {
                 panic!("chart passes: {passes:?}");
@@ -1091,11 +1361,29 @@ mod tests {
                 assert_eq!(segment.from(), previous);
             }
             segments.push(segment);
-            depths.extend(path.depths.as_ref().unwrap().iter().copied());
+            depths.push(path.depths.as_ref().unwrap()[0]);
+            let kind = path.intent.as_ref().unwrap()[0].kind;
+            if kind == Some(MoveKind::Ramp) {
+                assert_eq!(ramps, segments.len() - 1, "the ramp comes first");
+                ramps += 1;
+            }
         }
-        // A turn of ramp from above the material, then the level throughout.
+        // Without known stock, a ramp from just above the material down to
+        // the part's surface at the ramp's slope, then the level throughout.
+        // No piece of it spans more than a quarter turn.
         assert_eq!(depths[0], -5.0 + RAMP_START_MM);
-        assert!(depths[3..].iter().all(|depth| *depth == -6.0));
+        let landing = depths.iter().position(|depth| *depth == -5.5).unwrap();
+        assert_eq!(ramps, landing + 1);
+        let run = segments[landing].from().y + RAMP_LANDING_MM - segments[0].from().y;
+        let on_surface = run * (REFERENCE - 5.5) / REFERENCE;
+        assert!((1.0 / on_surface - RAMP_SLOPE).abs() < 1e-9, "{run}");
+        let period = std::f64::consts::TAU * REFERENCE;
+        assert!(
+            segments[..landing]
+                .iter()
+                .all(|s| s.to().y - s.from().y <= 0.25 * period + 1e-9)
+        );
+        assert!(depths[ramps..].iter().all(|depth| *depth == -6.0));
         // The arc only ever increases: the rotary never reverses, and the
         // only steps along the axis are the helix's own pitch.
         let mut arc = f64::NEG_INFINITY;
@@ -1104,16 +1392,101 @@ mod tests {
             assert!(segment.from().y >= arc);
             arc = segment.to().y;
         }
-        let period = std::f64::consts::TAU * REFERENCE;
-        assert!((segments[1].to().y - segments[0].from().y - period).abs() < 1e-9);
         // The helix comes turn by turn.
-        let turns = &segments[3..segments.len() - 1];
+        let turns = &segments[ramps + 1..segments.len() - 1];
         assert!(turns.len() > 1);
         assert!(
             turns
                 .iter()
                 .all(|turn| (turn.to().y - turn.from().y - period).abs() < 1e-9)
         );
+    }
+
+    /// One-way arcs across a sector come down onto each row along it from
+    /// just above the stock, cut it, rise off its far edge and travel back
+    /// above the bar: the rotary turns back with the tool just clear, never
+    /// out at a retract height.
+    #[test]
+    fn one_way_sector_arcs_ramp_on_along_the_row_and_travel_back_just_clear() {
+        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, REFERENCE, Unit3::Y).unwrap();
+        let cutter = Cutter::new(BALL, 6.0).unwrap();
+        let rows = vec![2.0, 7.0, 12.0];
+        let entry = RowEntry {
+            surface: -2.0,
+            ceiling: -1.5,
+        };
+        let pattern = SectorRows {
+            finish: RotaryFinish {
+                sweep: Some(20.0),
+                ..finish(FinishStyle::Rings)
+            },
+            entries: vec![entry; rows.len()],
+            rows: rows.clone(),
+            clear_level: -0.5,
+        };
+        let passes = pattern
+            .generate(&PatternCtx {
+                op: &OpId("finish".into()),
+                chart: &chart,
+                region: None,
+                cutter: &cutter,
+                tolerance: &ToleranceBudget::finishing(),
+                stock: None,
+                depth: 0.0,
+                cancellation: &Default::default(),
+            })
+            .unwrap();
+        let mut moves = Vec::new();
+        for pass in &passes {
+            let Pass::Chart { info, path, .. } = pass else {
+                panic!("chart passes: {passes:?}");
+            };
+            assert!(info.prepared_entry);
+            let [segment] = path.segments[..] else {
+                panic!("one segment: {path:?}");
+            };
+            let depths = path.depths.as_ref().unwrap();
+            let kind = path.intent.as_ref().unwrap()[0].kind.unwrap();
+            if let Some(&(previous, _, _, _)) = moves.last() {
+                let previous: Seg2 = previous;
+                assert_eq!(segment.from(), previous.to());
+            }
+            moves.push((segment, depths[0], depths[1], kind));
+        }
+        let level = -6.0;
+        // Every row: a ramp from just above the stock onto the surface at
+        // the ramp's slope, landing where the arc starts.
+        let ramps: Vec<_> = moves
+            .iter()
+            .filter(|(_, from, _, kind)| *kind == MoveKind::Ramp && *from > -2.0)
+            .collect();
+        assert_eq!(ramps.len(), rows.len());
+        for &&(segment, from, to, _) in &ramps {
+            assert_eq!((from, to), (-1.5, -2.0));
+            assert!(segment.to().y > segment.from().y, "down along the cut");
+            let run = (segment.to().y - segment.from().y) * (REFERENCE - 2.0) / REFERENCE;
+            assert!((0.5 / run - RAMP_SLOPE).abs() < 1e-3, "{run}");
+            assert!((segment.to().y - 1.0 + RAMP_LANDING_MM).abs() < 1e-9);
+        }
+        // Each row is one arc at the level across the sector, one way.
+        let cuts: Vec<_> = moves
+            .iter()
+            .filter(|(_, from, to, kind)| *kind == MoveKind::Cut && *from == level && *to == level)
+            .collect();
+        assert_eq!(cuts.len(), rows.len());
+        for (&&(segment, ..), &row) in cuts.iter().zip(&rows) {
+            assert_eq!(segment.from(), Point2::new(row, 1.0));
+            assert_eq!(segment.to(), Point2::new(row, 21.0));
+        }
+        // Between rows the tool is never above the travel level.
+        assert!(moves.iter().all(|(_, from, to, _)| from.max(*to) <= -0.5));
+        let back = moves
+            .iter()
+            .filter(|(segment, from, to, _)| {
+                *from == -0.5 && *to == -0.5 && segment.to().y < segment.from().y
+            })
+            .count();
+        assert_eq!(back, rows.len() - 1);
     }
 
     /// One-way lines along the axis are one pass: each line ramps in before
