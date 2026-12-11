@@ -166,7 +166,9 @@ export function adderModel({manifest, job, setup, features, filter = '', view = 
       if (!lab && isExperimental(kind)) { hiddenLab++; continue; }
       const avail = manifest.availability(kind.id);
       const need = avail.available ? machineNeed(kind, job.rotaryAxes, job.rigidTap !== false) : null;
-      rows.push({method, kind, fit:fits.get(kind.id) ?? [], rank, ...(need ? {available:false, why:need} : avail),
+      const fit = fits.get(kind.id) ?? [];
+      const targetIds = view === 'fits' ? fit.map((feature) => feature.id) : [];
+      rows.push({method, kind, fit, targetIds, rank, ...(need ? {available:false, why:need} : avail),
         named:Boolean(words) && hasAll([method.label, ...(method.search ?? [])].join(' ').toLowerCase(), words),
         match:Boolean(words) && hasAll(methodText(command, method, kind), words)});
     }

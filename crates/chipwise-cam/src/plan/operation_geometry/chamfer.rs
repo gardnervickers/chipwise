@@ -299,8 +299,12 @@ fn modeled(
         .iter()
         .filter(|f| matches!(f["family"].as_str(), Some("chamfers" | "oriented_chamfers")))
         .flat_map(|feature| {
-            feature["faces"].as_array().into_iter().flatten()
-                .filter_map(|face| Some((feature, face.as_u64()?)))
+            feature["faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .map(move |face| (feature, face))
         });
     for (feature, id) in beveled_faces {
         let Some(triangles) = section.face(id).filter(|triangles| !triangles.is_empty()) else {

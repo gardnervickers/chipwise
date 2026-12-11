@@ -51,14 +51,14 @@ function FitChip({kind, fit, rank}: {kind: string, fit: any[], rank: any}) {
 
 // One row: a command (adds its best method) or one of its methods.
 function KindRow({row, label, sub, cmd, method, current, children}: {row: any, label: string, sub: string, cmd: string, method?: boolean, current: string | null, children?: any}) {
-  const {kind, fit, rank, available, why} = row;
+  const {kind, fit, targetIds, rank, available, why} = row;
   const exp = method && isExperimental(kind);
   const now = method && kind.id === current;
   // Switching a toolpath: no fit chips, and the method it is now is marked.
   const chip = available && fit.length > 0 && current == null;
   return <div class={cx('kindrow', method ? 'method' : 'cmdrow', exp && 'exp', now && 'current')} onPointerEnter={(e) => showCard(kind.id, e)}>
     <button type="button" class="kindpick" data-cmd={cmd} data-method={method ? '' : undefined} aria-current={now ? 'true' : undefined}
-      disabled={!available} title={available ? undefined : why} onClick={() => pickKind(kind.id)} onFocus={(e) => showCard(kind.id, e)}>
+      disabled={!available} title={available ? undefined : why} onClick={() => pickKind(kind.id, targetIds)} onFocus={(e) => showCard(kind.id, e)}>
       <Glyph name={kind.picker?.glyph} />
       <span class="kt"><span class="kn"><b>{label}</b>{method && <Axes kind={kind} />}{exp && <LabTag />}</span><small>{sub}</small></span>
     </button>
@@ -128,7 +128,7 @@ export function AdderPane() {
     const el = e.target as HTMLElement;
     if (el === search.current) {
       // Enter adds the first row the search leaves; Esc closes the pane.
-      if (e.key === 'Enter') { e.preventDefault(); if (suggesting) return; const first = commands.find((c: any) => c.best.available); if (first) pickKind(first.best.kind.id); }
+      if (e.key === 'Enter') { e.preventDefault(); if (suggesting) return; const first = commands.find((c: any) => c.best.available); if (first) pickKind(first.best.kind.id, first.best.targetIds); }
       if (e.key === 'ArrowDown') { e.preventDefault(); picks()[0]?.focus(); }
       if (e.key === 'Escape') { e.preventDefault(); leaveAdding(); }
       return;
