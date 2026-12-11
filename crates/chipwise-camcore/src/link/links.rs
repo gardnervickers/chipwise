@@ -139,8 +139,18 @@ impl Connection {
                     curve: movement.curve,
                     kind: movement.kind,
                 };
-                if checks.stock_clear(motion, false, margin)? {
-                    movement.feed = chipwise_toolpath::Feed::PerMinute(feed);
+                // This is an optional, stronger check on motion already
+                // accepted at the ordinary link feed. An inconclusive stock
+                // proof leaves that feed alone. Cancellation still aborts.
+                match checks.stock_clear(motion, false, margin) {
+                    Ok(true) => movement.feed = chipwise_toolpath::Feed::PerMinute(feed),
+                    Ok(false) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind,
+                            PlanErrorKind::Contact(_) | PlanErrorKind::CollisionUnresolved
+                        ) => {}
+                    Err(error) => return Err(error),
                 }
             }
         }

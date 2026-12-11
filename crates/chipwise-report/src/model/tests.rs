@@ -1082,11 +1082,16 @@ fn lead_settings_read_in_plain_words_and_the_detail_states_the_lead() {
             "leadOutRadius":{"value":7.0,"source":"calc"},
         }},
         {"params":{
+            "leadInRadius":{"value":1.25,"source":"calc"},
             "leadInVertical":{"value":0.5,"source":"override"},
             "leadOutDifferent":{"value":true,"source":"override"},
             "leadOutRadius":{"value":1.0,"source":"calc"},
             "leadOutLine":{"value":2.0,"source":"override"},
             "leadOutVertical":{"value":0.25,"source":"override"},
+        }},
+        {"params":{
+            "leadInRadius":{"value":0,"source":"override"},
+            "leadInVertical":{"value":0.5,"source":"override"},
         }},
     ]}]}}));
     let ops = &sheet.setups[0].ops;
@@ -1096,8 +1101,9 @@ fn lead_settings_read_in_plain_words_and_the_detail_states_the_lead() {
     assert_eq!(ops[2].hint, "lead-in arc 4.0 mm with a 1.5 mm line");
     assert_eq!(
         ops[3].hint,
-        "vertical lead-in arc 0.5 mm, lead-out arc 1.0 mm with a 2.0 mm line, vertical lead-out arc 0.25 mm"
+        "lead-in arc 1.25 mm, vertical lead-in arc 0.5 mm, lead-out arc 1.0 mm with a 2.0 mm line, vertical lead-out arc 0.25 mm"
     );
+    assert_eq!(ops[4].hint, "");
     let overrides: Vec<_> = ops[1]
         .notes
         .iter()
