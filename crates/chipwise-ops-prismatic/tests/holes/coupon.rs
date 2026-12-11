@@ -440,7 +440,7 @@ pub fn plan(
         LinkOptions {
             stock_margin: 0.1,
             direct_link_max_length: 0.0,
-            max_stay_down_distance: 0.0,
+            max_stay_down_distance: Some(0.0),
             ..LinkOptions::default()
         },
         Some(stock),

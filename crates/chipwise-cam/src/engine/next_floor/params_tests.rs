@@ -139,7 +139,8 @@ fn floor_parameter_defaults_reach_the_chain() {
         Some(&json!({"id": "test-tool", "type": "end_mill", "diameter": 1.})),
         &operation,
         &|_, links| {
-            assert!(links.full_retract_between_pieces);
+            // One-way rows leave the way between them to the linker.
+            assert!(!links.full_retract_between_pieces);
             assert_eq!(links.finish_stock.unwrap().skin_mm, 0.2);
             Ok(PlannedOperation::default())
         },

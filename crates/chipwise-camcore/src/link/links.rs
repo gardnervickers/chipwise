@@ -20,6 +20,7 @@ use super::{
     motion_move, motion_span,
     order::PieceOrder,
     tag,
+    timing::{Estimate, Way},
 };
 
 const RECENT_CHORDS: usize = 128;
@@ -526,12 +527,16 @@ impl State {
         tag: &MoveTag,
         cutting_lead: bool,
     ) -> Result<Option<Connection>, PlanError> {
-        if !checks.options.full_retract_between_pieces
-            && let Some(previous) = self.end
-            && let Some(link) = checks.joining(&[previous.pose(), at(&pass.samples[0])], || {
-                self.local(checks, previous, pass, lead, tag)
-            })?
-        {
+        // Staying down goes first where it is estimated quickest, or where
+        // the tool turns between the pieces. Otherwise it is tried only
+        // when no lift or retract is clear.
+        let stay_down_first = self.end.is_none_or(|previous| {
+            previous.pose().axis != lead.outer.axis
+                || Estimate::new(checks, surface, previous.pose(), lead.outer)
+                    .order(checks.options.between)[0]
+                    == Way::StayDown
+        });
+        if stay_down_first && let Some(link) = self.stay_down(checks, pass, lead, tag)? {
             return Ok(Some(link));
         }
         let target = lead.outer;
@@ -666,10 +671,33 @@ impl State {
                 }
             }
         }
+        if !stay_down_first && let Some(link) = self.stay_down(checks, pass, lead, tag)? {
+            return Ok(Some(link));
+        }
         if let Some(access) = within_tolerance {
             return self.access(checks, surface, &access, tag, None);
         }
         Ok(None)
+    }
+
+    /// From the end of the previous piece to `lead` at or near the cutting
+    /// height.
+    fn stay_down(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        pass: &ResolvedPass,
+        lead: Lead,
+        tag: &MoveTag,
+    ) -> Result<Option<Connection>, PlanError> {
+        let Some(previous) = self.end else {
+            return Ok(None);
+        };
+        if checks.options.full_retract_between_pieces {
+            return Ok(None);
+        }
+        checks.joining(&[previous.pose(), at(&pass.samples[0])], || {
+            self.local(checks, previous, pass, lead, tag)
+        })
     }
 
     fn local(
@@ -714,7 +742,7 @@ impl State {
             && contact_split(pass.split_before)
             && previous.lead.motion.is_none()
             && lead.motion.is_none()
-            && d <= checks.options.max_stay_down_distance
+            && d <= checks.options.stay_down_reach()
         {
             stats::link_candidate();
             if d <= CURVE_EPS && from.axis == to.axis {
@@ -800,7 +828,7 @@ impl State {
         }
         if checks.options.spline_stay_down
             && d > CURVE_EPS
-            && d <= checks.options.max_stay_down_distance
+            && d <= checks.options.stay_down_reach()
             && let Some(start) = previous.tangent
             && let Some(end) = endpoint_tangent(pass, lead, true)
         {
@@ -862,7 +890,7 @@ impl State {
             && lead.motion.is_none()
             && previous.split.is_none()
             && pass.split_before.is_none()
-            && d <= checks.options.max_stay_down_distance
+            && d <= checks.options.stay_down_reach()
             && (to.tip - from.tip).dot(from.axis.get()).abs() <= CURVE_EPS
             && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Lead)
         {
@@ -876,7 +904,7 @@ impl State {
                 return Ok(Some(connection));
             }
         }
-        if d > checks.options.max_stay_down_distance || d <= CURVE_EPS {
+        if d > checks.options.stay_down_reach() || d <= CURVE_EPS {
             return Ok(None);
         }
         stats::link_candidate();
@@ -938,19 +966,17 @@ impl State {
         layer_column: Option<Endpoint>,
     ) -> Result<Option<Connection>, PlanError> {
         let target = access.start;
-        if !checks.options.full_retract_between_pieces
-            && let Some(previous) = self.end
-            && previous.pose().axis == target.axis
-        {
-            if checks.options.prefer_local_link
-                && let Some(connection) = self.local_entry(checks, previous, access, tag)?
-            {
-                return Ok(Some(connection));
-            }
-            stats::link_candidate();
-            if let Some(connector) = self.minimum_lift(checks, previous, access, tag)? {
-                return Ok(Some(connector));
-            }
+        // A retract goes first where it is estimated quicker than staying
+        // low; the low ways are then tried only if no retract is clear.
+        let retract_first = self.end.is_some_and(|previous| {
+            Estimate::new(checks, surface, previous.pose(), target).before(
+                checks.options.between,
+                Way::Retract,
+                Way::MinimumLift,
+            )
+        });
+        if !retract_first && let Some(connection) = self.low_access(checks, access, tag)? {
+            return Ok(Some(connection));
         }
         let pre = self.end.map(Endpoint::pose);
         let changes_axis = pre.is_some_and(|pose| pose.axis != target.axis);
@@ -1099,10 +1125,36 @@ impl State {
             connection.entry = Some(access.selection);
             return Ok(Some(connection));
         }
+        if retract_first && let Some(connection) = self.low_access(checks, access, tag)? {
+            return Ok(Some(connection));
+        }
         if withdrawal_failed && !failed_after_withdrawal {
             self.withdrawal_blocked.set(true);
         }
         Ok(None)
+    }
+
+    /// Into `access` from the end of the previous piece without going up to
+    /// the clearance surface: at the entry's height, or just over the stock.
+    fn low_access(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        access: &Access,
+        tag: &MoveTag,
+    ) -> Result<Option<Connection>, PlanError> {
+        let Some(previous) = self.end else {
+            return Ok(None);
+        };
+        if checks.options.full_retract_between_pieces || previous.pose().axis != access.start.axis {
+            return Ok(None);
+        }
+        if checks.options.prefer_local_link
+            && let Some(connection) = self.local_entry(checks, previous, access, tag)?
+        {
+            return Ok(Some(connection));
+        }
+        stats::link_candidate();
+        self.minimum_lift(checks, previous, access, tag)
     }
 
     fn local_entry(
@@ -1116,7 +1168,7 @@ impl State {
         let to = access.start;
         let delta = to.tip - from.tip;
         let rise = delta.dot(from.axis.get());
-        if rise <= CURVE_EPS || delta.length() > checks.options.max_stay_down_distance {
+        if rise <= CURVE_EPS || delta.length() > checks.options.stay_down_reach() {
             return Ok(None);
         }
         stats::link_candidate();

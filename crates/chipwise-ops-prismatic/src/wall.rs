@@ -170,7 +170,6 @@ impl WallFinish {
             // Inter-piece travel still uses the raised stock clearance plane.
             stock_margin: 0.0,
             ordering: OrderingMode::AsPrepared,
-            full_retract_between_pieces: true,
             entry: Vec::new(),
             ..LinkOptions::default()
         }

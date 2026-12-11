@@ -14,11 +14,12 @@ mod options;
 mod order;
 mod prepared;
 mod stock;
+mod timing;
 
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use cleared_plane::ClearedPlane;
 pub use options::{
-    ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadLog, LeadShape, LeadSide,
+    Between, ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadLog, LeadShape, LeadSide,
     LeadStyle, LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
 };
 pub use prepared::{

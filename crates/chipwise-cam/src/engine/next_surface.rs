@@ -321,7 +321,6 @@ impl NextPlanner for FinishingPlanner {
                 // Beside a wall that still carries its allowance, drop
                 // straight onto the start of a row.
                 drop_beside_stock_rim: 1.0,
-                full_retract_between_pieces: direction != CuttingDirection::Zigzag,
                 // Rows that cut both ways step across to the next row on
                 // the surface. Twice the row spacing covers neighbours
                 // whose ends do not line up.

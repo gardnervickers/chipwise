@@ -177,7 +177,7 @@ impl NextPlanner for Planner {
             link.ordering = chipwise_camcore::link::OrderingMode::AsPrepared;
         }
         link.local_stock_clearance = true;
-        link.max_stay_down_distance = 0.0;
+        link.max_stay_down_distance = Some(0.0);
         link.direct_link_max_length = 0.0;
         let stock = crate::plan::stock_bounds(input.stock_bounds, input.resolved_setup, false)
             .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;

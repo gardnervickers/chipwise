@@ -118,7 +118,6 @@ impl FloorFinish {
             } else {
                 10.0 * self.options.stepover_mm
             },
-            full_retract_between_pieces: one_way,
             disable_fixture_ramps: one_way,
             entry: if one_way {
                 vec![

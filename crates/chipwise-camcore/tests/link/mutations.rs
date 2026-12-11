@@ -1,7 +1,7 @@
 #[path = "audit.rs"]
 mod audit;
 
-use chipwise_contact::ClearanceScene;
+use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{
     Aabb3, Bvh, FaceId, FaceInfo, Point3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    EntryStyle, FinishStockLimits, LeadSelection, LeadStyle, LinkKind, LinkOptions, LinkReport,
-    StandardLinker, StockLinking, TestFault,
+    Between, EntryStyle, FinishStockLimits, LeadSelection, LeadStyle, LinkKind, LinkOptions,
+    LinkReport, StandardLinker, StockLinking, TestFault,
 };
 
 struct Rows(Vec<Pass>);
@@ -52,6 +52,10 @@ struct Coupon {
     assembly: Assembly,
     blank: StockBlank,
     rows: Rows,
+    /// Programmed rapid rate, mm/min; none rapids at the link feed.
+    rapid: Option<f64>,
+    /// A block the user placed in the setup, which no tool may touch.
+    keep_out: Option<TriMesh>,
 }
 
 impl Coupon {
@@ -75,6 +79,8 @@ impl Coupon {
             assembly,
             blank: StockBlank::Box(bounds),
             rows: Rows(rows),
+            rapid: None,
+            keep_out: None,
         }
     }
 
@@ -94,6 +100,11 @@ impl Coupon {
         scene
             .add_part("finished floor", &self.part, 0.0, 0.0)
             .unwrap();
+        if let Some(keep_out) = &self.keep_out {
+            scene
+                .add_mesh("keep-out", ObstacleKind::Fixture, keep_out, 0.0)
+                .unwrap();
+        }
         scene
     }
 
@@ -128,7 +139,7 @@ impl Coupon {
             depth: 0.0,
             clearance_margin: 1.0,
             feeds: MoveFeeds {
-                rapid: None,
+                rapid: self.rapid,
                 cut: 100.0,
                 lead: 50.0,
                 plunge: 30.0,
@@ -298,7 +309,7 @@ fn web(top: f64, cut_z: f64) -> Coupon {
 fn web_options() -> LinkOptions {
     LinkOptions {
         min_lift_height: 0.45,
-        max_stay_down_distance: 2.5,
+        max_stay_down_distance: Some(2.5),
         direct_link_max_length: 2.5,
         stock_margin: 0.25,
         ..LinkOptions::default()
@@ -361,6 +372,133 @@ fn minimum_lift_transfers_clear_the_stock_top_by_its_gap() {
         ..web_options()
     });
     assert!(clear >= top + margin + gap - 1e-6, "{clear}");
+}
+
+#[test]
+fn the_quickest_way_round_a_web_is_a_retract_when_rapids_are_fast() {
+    // The second row is far beyond the web. A minimum lift over the web
+    // feeds the whole way across; a retract rapids it.
+    let p = |x, y| Point3::new(x, y, 0.20);
+    let mut coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.48, -0.8, -0.50),
+            max: Point3::new(0.48, 0.8, 0.85),
+        },
+        vec![
+            row(1, p(-1.0, -0.6), p(-1.0, 0.0)),
+            row(2, p(40.0, 0.0), p(40.0, 0.6)),
+        ],
+    );
+    coupon.rapid = Some(10_000.0);
+    let stock = coupon.stock();
+    let scene = coupon.scene();
+    let options = LinkOptions {
+        max_stay_down_distance: None,
+        ..web_options()
+    };
+    let (path, report) = coupon.plan(&stock, options.clone(), None);
+    assert_eq!(report.pieces[1].incoming, LinkKind::FullRetract);
+    audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
+
+    // Staying low lifts only over the web, however long that takes.
+    let (path, report) = coupon.plan(
+        &stock,
+        LinkOptions {
+            between: Between::StayLow,
+            ..options.clone()
+        },
+        None,
+    );
+    assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+    audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
+
+    // Without fast rapids the lift over the web is the quicker way.
+    drop(scene);
+    coupon.rapid = None;
+    let (_, report) = coupon.plan(&stock, options, None);
+    assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+}
+
+#[test]
+fn staying_low_stays_down_however_far_the_next_piece_is() {
+    // Two rows 30 mm apart over open air, past any fixed stay-down reach.
+    let p = |x, y| Point3::new(x, y, 0.20);
+    let mut coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.48, -0.8, -0.50),
+            max: Point3::new(0.48, 0.8, 0.0),
+        },
+        vec![
+            row(1, p(0.0, -0.6), p(0.0, 0.0)),
+            row(2, p(30.0, 0.0), p(30.0, 0.6)),
+        ],
+    );
+    coupon.rapid = Some(10_000.0);
+    let stock = coupon.stock();
+    let scene = coupon.scene();
+    let options = LinkOptions {
+        max_stay_down_distance: None,
+        ..web_options()
+    };
+    let (_, report) = coupon.plan(&stock, options.clone(), None);
+    assert_eq!(report.pieces[1].incoming, LinkKind::FullRetract);
+    let (path, report) = coupon.plan(
+        &stock,
+        LinkOptions {
+            between: Between::StayLow,
+            ..options
+        },
+        None,
+    );
+    assert_eq!(report.pieces[1].incoming, LinkKind::StayDown);
+    audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
+}
+
+#[test]
+fn a_keep_out_lifts_only_the_links_that_pass_near_it() {
+    // The retract surface stays over the block, as for any authored
+    // keep-out. A lift over the web far from the block stays low; one
+    // whose way across meets the block goes over it.
+    let floor = LinkOptions {
+        retract_floor_point: Some(Point3::new(0.0, 0.0, 4.0)),
+        ..web_options()
+    };
+    let lowest_transfer = |coupon: &Coupon| {
+        let stock = coupon.stock();
+        let (path, report) = coupon.plan(&stock, floor.clone(), None);
+        audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
+        let top = path
+            .spans
+            .iter()
+            .filter_map(|span| match span {
+                chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter(|motion| {
+                let (a, b) = (motion.curve.start(), motion.curve.end());
+                a.x.min(b.x) < 0.0 && a.x.max(b.x) > 0.0
+            })
+            .map(|motion| motion.curve.start().z.min(motion.curve.end().z))
+            .fold(f64::INFINITY, f64::min);
+        (report.pieces[1].incoming, top)
+    };
+    let mut coupon = web(0.85, 0.20);
+    coupon.keep_out = Some(block(
+        Point3::new(10.0, -0.5, 0.9),
+        Point3::new(11.0, 0.5, 3.0),
+    ));
+    let (far, low) = lowest_transfer(&coupon);
+    assert_eq!(far, LinkKind::MinimumLift);
+    assert!(low < 2.0, "{low}");
+
+    coupon.keep_out = Some(block(
+        Point3::new(-0.3, -0.8, 0.9),
+        Point3::new(0.3, 0.8, 3.0),
+    ));
+    let (near, high) = lowest_transfer(&coupon);
+    assert_eq!(near, LinkKind::FullRetract);
+    assert!(high > 3.0, "{high}");
 }
 
 #[test]
@@ -587,7 +725,7 @@ fn minimum_lift_remains_available_beyond_stay_down_distance() {
     let coupon = web(0.85, 0.20);
     let stock = coupon.stock();
     let options = LinkOptions {
-        max_stay_down_distance: 0.1,
+        max_stay_down_distance: Some(0.1),
         direct_link_max_length: 0.1,
         ..web_options()
     };
@@ -627,7 +765,7 @@ fn batch_window() -> (Coupon, LinkOptions) {
     let options = LinkOptions {
         entry: vec![EntryStyle::FromOutsideStock { max_distance: 8.0 }],
         min_lift_height: 0.35,
-        max_stay_down_distance: 0.85,
+        max_stay_down_distance: Some(0.85),
         direct_link_max_length: 0.01,
         stock_margin: 0.12,
         ..LinkOptions::default()

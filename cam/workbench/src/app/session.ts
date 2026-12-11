@@ -68,7 +68,7 @@ export async function attach(id: string) {
     panel:null, armed:null, pendingX:null, bodies:null, reimport:null, adding:null, menu:null, ostep:null, issues:null});
   S.orient.clear();
   viewport.pinned = null;
-  viewport.setBodyRoles({});
+  viewport.setBodyLook({});
   S.prints.clear();
   S.cut = null;
   S.pending.clear();
@@ -256,7 +256,6 @@ export async function loadBodies() {
       const bodies = await api.bodies(id!);
       if (S.jobId !== id) return;
       S.bodies = bodies;
-      viewport.setBodyRoles(bodies.selection ?? {});
       syncView();
       redraw();
       return;
@@ -348,23 +347,37 @@ export async function saveJob() {
 // A newer version of the model: compared first, then the job moves onto it
 // as a new job when the operator says so. The old job stays as it was.
 export async function compareModel(file: File | undefined) {
+  if (file) await compare({file, name:file.name});
+}
+
+// Another product of the job's STEP picked as the part is a new model too.
+// A job with no setup or toolpath to keep moves onto it at once.
+export async function pickProduct(product: number, name: string) {
+  if (S.job?.setups.length || S.doc?.ops.size) { await compare({product, name}); return; }
+  S.reimport = {product, name, report:{}};
+  if (!await useModel()) { toast(S.reimport?.error ?? 'The part could not be read', true); S.reimport = null; redraw(); return; }
+  if (S.job?.settings?.machine?.profileId) openPanel({kind:'bodies', role:'part'});
+}
+
+async function compare(model: {file?: File, product?: number, name: string}) {
   const id = S.jobId;
-  if (!id || !file) return;
+  if (!id) return;
   if (S.panel?.kind !== 'model') openPanel({kind:'model'});
-  S.reimport = {file, name:file.name};
+  S.reimport = {...model};
   redraw();
+  const current = () => S.jobId === id && S.reimport?.file === model.file && S.reimport?.product === model.product;
   try {
-    const result = await api.reimport(id, file, false);
+    const result = await api.reimport(id, model, false);
     const {report, preview} = result;
-    if (S.jobId !== id || S.reimport?.file !== file) return;
-    S.reimport = {file, name:file.name, report};
+    if (!current()) return;
+    S.reimport = {...model, report};
     // The faces the new version changes, lit on the part as it is now, and
     // the new version drawn see-through over it.
     viewport.setHighlight(selectionFaces(), [...(report?.faces?.movedIds ?? []), ...(report?.faces?.lostIds ?? [])]);
     if (preview?.model) {
       const setup = viewport.active || undefined;
       api.mesh(id, 'part', setup, undefined, undefined, preview.model)
-        .then((bytes) => { if (S.reimport?.file === file) viewport.setModelGhost(viewport.active, bytes); }).catch(() => {});
+        .then((bytes) => { if (current()) viewport.setModelGhost(viewport.active, bytes); }).catch(() => {});
     }
   } catch (error: any) {
     if (S.jobId !== id) return;
@@ -375,12 +388,12 @@ export async function compareModel(file: File | undefined) {
 
 export async function useModel() {
   const r = S.reimport;
-  if (!r?.report || r.applying) return;
+  if (!r?.report || r.applying) return false;
   S.reimport = {...r, applying:true};
   redraw();
   try {
     const before = {id:S.jobId, name:S.job?.file?.name ?? 'the previous version'};
-    const {jobId} = await api.reimport(S.jobId!, r.file, true);
+    const {jobId} = await api.reimport(S.jobId!, {file:r.file, product:r.product}, true);
     // The toolpaths keep their ids on the new model, so a marked issue is
     // looked for again in its plan.
     const mark = S.mark;
@@ -391,8 +404,10 @@ export async function useModel() {
     S.mark = mark;
     syncMark();
     toast(`The job is on ${r.name} now`);
+    return true;
   } catch (error: any) {
     S.reimport = {error:error.message};
     redraw();
+    return false;
   }
 }

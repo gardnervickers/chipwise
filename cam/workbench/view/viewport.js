@@ -207,7 +207,10 @@ export class Viewport extends EventTarget {
     this.fixtureMaterial = new THREE.MeshStandardMaterial({color:0x223c69,metalness:.2,roughness:.7,transparent:true});
     // A stock body from the file, seen through to the part inside it.
     this.stockBodyMaterial = new THREE.MeshStandardMaterial({color:0xf5a524,metalness:.1,roughness:.6,transparent:true,opacity:.16,depthWrite:false});
-    this.bodyRoles = {};
+    // The file's other bodies, seen through, and the one under the pointer.
+    this.bodyMaterial = new THREE.MeshStandardMaterial({color:0x8a94a6,metalness:.1,roughness:.7,transparent:true,opacity:.35,depthWrite:false});
+    this.bodyHotMaterial = new THREE.MeshStandardMaterial({color:0x8fd6ff,metalness:.1,roughness:.6,transparent:true,opacity:.6,depthWrite:false});
+    this.bodyLook = {};
     this.highlight = new THREE.MeshBasicMaterial({color:0x8fd6ff,transparent:true,opacity:.55,depthWrite:false,
       side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
     this.hoverMaterial = this.highlight.clone();
@@ -457,8 +460,6 @@ export class Viewport extends EventTarget {
       const faceIds = geometry.userData?.faceIds;
       const mesh = new THREE.Mesh(geometry,this.partMaterial);
       mesh.userData.faceIds = faceIds;
-      mesh.userData.bodyIds = geometry.userData?.bodyIds;
-      this.styleBodies(mesh);
       part.add(mesh);
       if (faceIds) this.indexFaces(s,geometry,faceIds);
     });
@@ -468,30 +469,43 @@ export class Viewport extends EventTarget {
     this.applyOpen(s);
   }
 
-  // Which bodies of the file are the stock and the fixture; their
-  // triangles draw see-through and as workholding.
-  setBodyRoles(roles = {}) {
-    if (roles.stock === this.bodyRoles.stock && roles.fixture === this.bodyRoles.fixture) return;
-    this.bodyRoles = {...roles};
-    for (const s of this.setups.values()) s.part?.children.forEach((mesh) => this.styleBodies(mesh));
-    this.dirty();
+  // The bodies of the file the job does not machine, one mesh each by its
+  // body ID; drawn only while `setBodyLook` says so.
+  async setBodies(id, bytes) {
+    const s = this.setup(id);
+    const scene = await this.loadMesh(bytes);
+    if (s.bodies) { s.group.remove(s.bodies); dispose(s.bodies); }
+    const bodies = new THREE.Group();
+    scene.updateMatrixWorld(true);
+    scene.traverse((node) => {
+      if (!node.isMesh) return;
+      const mesh = new THREE.Mesh(node.geometry.clone().applyMatrix4(node.matrixWorld), this.bodyMaterial);
+      mesh.userData.bodyId = node.geometry.userData?.bodyId;
+      mesh.renderOrder = 2;
+      bodies.add(mesh);
+    });
+    dispose(scene);
+    s.bodies = bodies;
+    s.group.add(bodies);
+    this.styleBodies(s);
   }
 
-  styleBodies(mesh) {
-    const bodies = mesh.userData?.bodyIds;
-    const geometry = mesh.geometry;
-    geometry.clearGroups();
-    const {stock, fixture} = this.bodyRoles;
-    if (!bodies || stock == null && fixture == null) { mesh.material = this.partMaterial; return; }
-    // Runs of triangles drawn with the material of their body's role.
-    const role = (t) => bodies[t] === stock ? 1 : bodies[t] === fixture ? 2 : 0;
-    let start = 0;
-    for (let t = 1; t <= bodies.length; t++) {
-      if (t < bodies.length && role(t) === role(start)) continue;
-      geometry.addGroup(start * 3, (t - start) * 3, role(start));
-      start = t;
+  // Whether the bodies are drawn, which are the stock and the fixture, and
+  // which is under the pointer.
+  setBodyLook(look = {}) {
+    this.bodyLook = {...look};
+    for (const s of this.setups.values()) this.styleBodies(s);
+  }
+
+  styleBodies(s) {
+    if (!s.bodies) return;
+    const {shown, stock, fixture, hot} = this.bodyLook;
+    s.bodies.visible = Boolean(shown);
+    for (const mesh of s.bodies.children) {
+      const id = mesh.userData.bodyId;
+      mesh.material = id === hot ? this.bodyHotMaterial : id === stock ? this.stockBodyMaterial : id === fixture ? this.fixtureMaterial : this.bodyMaterial;
     }
-    mesh.material = [this.partMaterial, this.stockBodyMaterial, this.fixtureMaterial];
+    this.dirty();
   }
 
   // One highlight mesh per STEP face, built lazily from the triangle face ids.

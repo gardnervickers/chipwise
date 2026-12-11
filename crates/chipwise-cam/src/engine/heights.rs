@@ -5,7 +5,7 @@
 //! minimum transfer plane, and a feed height only turns rapid descent below
 //! it into fed motion. Neither can make a move lower than the linker proved.
 
-use chipwise_camcore::link::{ClearanceChoice, LinkOptions};
+use chipwise_camcore::link::{Between, ClearanceChoice, LinkOptions};
 use chipwise_geom::{Curve3, Point3, PointIn, Unit3};
 use chipwise_toolpath::{Clearance, Feed, Move, MoveKind, Span, Toolpath};
 
@@ -88,8 +88,14 @@ impl MillingHeights {
                     .into_inner(),
             );
         }
-        if self.resolved.retraction == Some(Retraction::Full) {
-            options.full_retract_between_pieces = true;
+        match self.resolved.retraction {
+            Some(Retraction::Full) => options.full_retract_between_pieces = true,
+            // Staying low is the user's choice over the strategy's own.
+            Some(Retraction::Minimum) => {
+                options.full_retract_between_pieces = false;
+                options.between = Between::StayLow;
+            }
+            None => {}
         }
         Ok(())
     }
@@ -528,6 +534,17 @@ mod tests {
             .link(&mut options)
             .unwrap();
         assert!(!options.full_retract_between_pieces);
+        assert_eq!(options.between, Between::Quickest);
+        // Staying low overrides a strategy that retracts between pieces.
+        let mut options = LinkOptions {
+            full_retract_between_pieces: true,
+            ..LinkOptions::default()
+        };
+        milling(false, json!({"retraction": "minimum"}))
+            .link(&mut options)
+            .unwrap();
+        assert!(!options.full_retract_between_pieces);
+        assert_eq!(options.between, Between::StayLow);
         // A strategy with its own clearance surface cannot take one.
         let mut own = LinkOptions {
             clearance: ClearanceChoice::Explicit(Clearance::Plane {
