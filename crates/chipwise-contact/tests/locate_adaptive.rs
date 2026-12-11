@@ -867,3 +867,81 @@ fn unresolved_grazing_is_counted_separately() {
     );
     assert!(result.samples.iter().all(|sample| sample.contact.touched));
 }
+
+/// A round of this radius along X, its side tessellated into this many
+/// facets around.
+fn round(radius: f64, facets: u32) -> TriMesh {
+    let around = |i: u32| {
+        let (sin, cos) =
+            chipwise_trig::sin_cos(std::f64::consts::TAU * f64::from(i) / f64::from(facets));
+        (radius * cos, radius * sin)
+    };
+    let points = [-6.0, 6.0]
+        .into_iter()
+        .flat_map(|x| {
+            (0..facets).map(move |i| {
+                let (y, z) = around(i);
+                Vec3::new(x, y, z)
+            })
+        })
+        .collect();
+    let n = facets;
+    let mut triangles = Vec::new();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        triangles.extend([[i, j, n + j], [i, n + j, n + i]]);
+    }
+    for i in 1..n - 1 {
+        triangles.extend([[0, i + 1, i], [n, n + i, n + i + 1]]);
+    }
+    mesh(points, triangles)
+}
+
+/// A flat end mill held radial on a ring around a round, the tool turning
+/// with the ring: its flat bottom holds a ball as wide as itself, so the
+/// ring certifies at the ball's pace instead of the minimum step.
+#[test]
+fn a_flat_bottom_turning_around_a_round_certifies_through_its_enclosed_ball() {
+    let surface = round(6.0, 192);
+    let bvh = Bvh::new(&surface);
+    let cutter = Cutter::new(CutterShape::Flat { diameter: 6.0 }, 12.0).unwrap();
+    let locator = Locator::new(&bvh, &cutter, 0.0, &FINISH).unwrap();
+    let segments = 72;
+    let radial = |i: u32| {
+        let (sin, cos) =
+            chipwise_trig::sin_cos(std::f64::consts::TAU * f64::from(i) / f64::from(segments));
+        Vec3::new(0.0, cos, sin)
+    };
+    let path = Polyline3::new((0..=segments).map(|i| 2.0 * radial(i)).collect()).unwrap();
+    let axes: Vec<Unit3> = (0..=segments)
+        .map(|i| Unit3::new(radial(i)).unwrap())
+        .collect();
+    let guide = Guide {
+        path: &path,
+        axes: GuideAxes::PerVertex(&axes),
+        projection: GuideProjection::ToolAxis,
+        t_min: 0.0,
+        t_max: 14.0,
+    };
+    let result = locator
+        .sample_guide(&guide, &AdaptiveOptions::default(), &FINISH)
+        .unwrap();
+    // Without the ball every interval ran to the minimum step: 18,433
+    // samples, none certified.
+    assert!(result.samples.len() <= 6_000, "{:?}", result.stats);
+    let step = path.length() / f64::from(segments);
+    assert_dense_chord_bound(&result, path.length(), |s| {
+        let segment = ((s / step).floor() as u32).min(segments - 1);
+        let f = s / step - f64::from(segment);
+        let [from, to] = [axes[segment as usize], axes[segment as usize + 1]];
+        let turn = chipwise_geom::glam::DQuat::from_rotation_arc(from.get(), to.get());
+        let axis = chipwise_geom::glam::DQuat::IDENTITY.slerp(turn, f) * from.get();
+        let query = chipwise_contact::LocateQuery::axial(
+            path.point_at(s),
+            Unit3::new(axis).unwrap(),
+            0.0,
+            14.0,
+        );
+        locator.locate(&query).unwrap().tip
+    });
+}
