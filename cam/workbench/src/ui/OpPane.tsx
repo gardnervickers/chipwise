@@ -168,7 +168,7 @@ function Targets({op}: {op: any}) {
         return <div key={f.key} class={cx('pick', live && 'live')} onClick={box(f.key)}>
           <div class="phd"><span class="label">{control.title}</span>{live && <span class="live-hint">Picking</span>}</div>
           <div class="chips">{chips.length ? chips.map((chip) => <Chip key={chip.op} label={chip.label} onRemove={() => chipAction(c, widget, chip.op)} />) : <span class="empty">None</span>}</div>
-          {control.editor && (widget === 'boundary' || c.state.value != null) && <details><summary>{widget === 'boundary' ? 'Machining boundary' : 'Setup XY limits'}</summary><CompoundControl c={c} widget={widget} /></details>}
+          {control.editor && (control === compound.boundary || c.state.value != null) && <details><summary>{control === compound.boundary ? 'Machining boundary' : 'Setup XY limits'}</summary><CompoundControl c={c} widget={widget} /></details>}
         </div>;
       })}
     </div>
