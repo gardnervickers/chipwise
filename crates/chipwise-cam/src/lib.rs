@@ -4270,3 +4270,45 @@ mod suggest_setups_tests {
         assert!(empty.job.setups.is_empty() && empty.job.operations.is_empty());
     }
 }
+
+#[cfg(test)]
+mod step_reading_tests {
+    use specify_core::{api, part};
+
+    /// A 0.25 mm corner blend of SLM_V2_Z_joint (a Fusion export): a B-spline
+    /// face with a collapsed side, bounded by one loop. The kernel misread the
+    /// loop's direction and refused the face's area as negative, so the whole
+    /// file would not load. Its area is now positive and agrees with its mesh.
+    #[test]
+    fn a_collapsed_corner_blend_has_its_area() {
+        const FACE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/blend-corner-face.step");
+        let loaded = part::load_bytes("blend-corner-face.step", FACE.to_vec()).unwrap();
+        let area = loaded.part.face_moments(0).expect("face moments").area;
+        let mesh = api::mesh(&loaded);
+        let p = |i: &serde_json::Value| {
+            let i = 3 * i.as_u64().unwrap() as usize;
+            [0, 1, 2].map(|k| mesh["positions"][i + k].as_f64().unwrap())
+        };
+        let triangles = mesh["indices"].as_array().unwrap();
+        let meshed: f64 = triangles
+            .chunks(3)
+            .map(|t| {
+                let [a, b, c] = [p(&t[0]), p(&t[1]), p(&t[2])];
+                let (u, v) = (
+                    [0, 1, 2].map(|k| b[k] - a[k]),
+                    [0, 1, 2].map(|k| c[k] - a[k]),
+                );
+                let n = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+            })
+            .sum();
+        assert!(
+            (area - meshed).abs() < 0.02 * meshed,
+            "{area} vs mesh {meshed}"
+        );
+    }
+}
