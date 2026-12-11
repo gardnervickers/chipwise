@@ -271,12 +271,15 @@ fn run(
     if (radius - expected_radius).abs() > 1e-8 {
         return Err("tool radius changed".into());
     }
-    // Verify the posted cutting feed instead of trusting catalog suggestions.
+    // Posted links can be untagged feed moves at the travel rate. Check the
+    // peak on NC lines where replay actually attributed material removal.
+    let removed = setup.stock().removed_volume_by_line();
     let feed = setup
         .motion()
         .moves
         .iter()
         .filter(|m| m.tool.is_some() && !m.is_non_cutting())
+        .filter(|m| removed.get(&m.line).is_some_and(|volume| *volume > 0.0))
         .filter_map(|m| match m.feed {
             Some(chipwise_sim::motion::Feed::PerMin(f)) => Some(f),
             _ => None,
