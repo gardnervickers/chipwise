@@ -91,6 +91,9 @@ rot-slot.step   - a 12 mm bar 24 long along +X from the origin with a slot 4
                   the axis and a flat floor 3 from it.
 bodies-assembly.step - bodies.step written as OpenCascade writes a compound
                   by default: an assembly of one product per solid.
+one-part-assembly.step - drilled-plate.step written as build123d's export_step
+                  writes a part: an assembly of one product holding it, each
+                  with its own unit context.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -260,6 +263,14 @@ def bodies():
     return compound
 
 
+def one_part_assembly():
+    compound = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(compound)
+    builder.Add(compound, drilled_plate())
+    return compound
+
+
 def boss_pocket():
     plate = cut(box(0, 0, 0, 50, 40, 12), rounded(0, 0, 8, 34, 24, 4, 5))
     return unified(fuse(plate, cylinder(5, 2, 0, 3, 12)))
@@ -394,10 +405,12 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "step-holes": step_holes, "split-bore": split_bore,
            "rot-eccentric": rot_eccentric, "rot-journal-step": rot_journal_step,
            "rot-groove": rot_groove, "rot-slot": rot_slot,
-           "bodies-assembly": bodies}
+           "bodies-assembly": bodies, "one-part-assembly": one_part_assembly}
 
-# Coupons written as an assembly of one product per solid.
-ASSEMBLIES = {"bodies-assembly"}
+# Coupons written as an assembly, and OpenCascade's write.step.assembly mode for
+# each: 2 makes one product per solid of a compound; 1 also wraps a lone solid
+# in an assembly product, as build123d writes a part.
+ASSEMBLIES = {"bodies-assembly": 2, "one-part-assembly": 1}
 
 
 def write(shape, path, name):
@@ -406,7 +419,7 @@ def write(shape, path, name):
     writer = STEPControl_Writer()
     # A compound of solids is written as one product holding every solid,
     # not an assembly of one product per solid, unless the coupon is one.
-    Interface_Static.SetIVal("write.step.assembly", 2 if name in ASSEMBLIES else 0)
+    Interface_Static.SetIVal("write.step.assembly", ASSEMBLIES.get(name, 0))
     writer.Transfer(shape, STEPControl_AsIs)
     if writer.Write(path) != IFSelect_RetDone:
         raise SystemExit(f"could not write {path}")

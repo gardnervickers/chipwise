@@ -47,7 +47,7 @@ export function Start() {
         {busy && <div class="progress"><i /></div>}
         {st.note && <p class={cx('note', !busy && 'bad')} role={busy ? 'status' : 'alert'}>{st.note}</p>}
       </div>}
-      {name && <div class="sver">
+      {name && !job?.readError && <div class="sver">
         <button class="btn" disabled={busy} onClick={() => model.current?.click()} title="Compare a changed model with this job, then move the job onto it">
           <Icon name="file" />New version of {name}</button>
         <input ref={model} type="file" accept=".step,.stp" hidden onChange={(e) => chosen(e.currentTarget as HTMLInputElement, (f) => { hideStart(); void compareModel(f); })} />
