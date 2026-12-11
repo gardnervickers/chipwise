@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="530" viewBox="0 0 1040 530">
+<title>Adaptive feed direction on a two-patch saddle</title>
+<rect width="1040" height="530" fill="#ffffff"/>
+<g font-family="Helvetica,Arial,sans-serif" fill="#162f41">
+<text x="520" y="40" text-anchor="middle" font-size="25" font-weight="bold">Saddle · 3 mm ball · 10 µm target</text>
+<g text-anchor="middle">
+<text x="260" y="87" font-weight="bold" fill="#405d89" font-size="23">Original X passes</text>
+<polygon points="220.00,345.00 470.00,321.00 300.00,105.00 50.00,261.00" fill="#f2f7f9" stroke="#90a6b3"/>
+<g fill="none" stroke="#405d89" stroke-width="2.1"><path d="M220.00,345.00 L470.00,321.00"/>
+<path d="M464.34,313.80 L214.34,342.20"/>
+<path d="M208.67,339.40 L458.67,306.61"/>
+<path d="M453.01,299.41 L203.01,336.60"/>
+<path d="M197.34,333.81 L447.34,292.21"/>
+<path d="M441.68,285.02 L191.68,331.01"/>
+<path d="M186.01,328.21 L436.01,277.82"/>
+<path d="M430.35,270.62 L180.35,325.41"/>
+<path d="M174.68,322.61 L424.68,263.42"/>
+<path d="M419.02,256.22 L169.02,319.81"/>
+<path d="M163.35,317.01 L413.35,249.02"/>
+<path d="M407.68,241.82 L157.68,314.21"/>
+<path d="M152.01,311.41 L402.01,234.61"/>
+<path d="M396.34,227.41 L146.34,308.60"/>
+<path d="M140.67,305.80 L390.67,220.21"/>
+<path d="M385.00,213.00 L135.00,303.00"/>
+<path d="M129.33,300.20 L379.33,205.79"/>
+<path d="M373.66,198.59 L123.66,297.40"/>
+<path d="M117.99,294.59 L367.99,191.39"/>
+<path d="M362.32,184.18 L112.32,291.79"/>
+<path d="M106.65,288.99 L356.65,176.98"/>
+<path d="M350.98,169.78 L100.98,286.19"/>
+<path d="M95.32,283.39 L345.32,162.58"/>
+<path d="M339.65,155.38 L89.65,280.59"/>
+<path d="M83.99,277.79 L333.99,148.18"/>
+<path d="M328.32,140.98 L78.32,274.99"/>
+<path d="M72.66,272.19 L322.66,133.79"/>
+<path d="M316.99,126.59 L66.99,269.40"/>
+<path d="M61.33,266.60 L311.33,119.39"/>
+<path d="M305.66,112.20 L55.66,263.80"/>
+<path d="M50.00,261.00 L300.00,105.00"/></g>
+<circle cx="220.00" cy="345.00" r="7" stroke="#fff" stroke-width="2" fill="#e9712a"/>
+<text x="260" y="397" font-size="32" font-weight="bold">129.8 s</text>
+<text x="260" y="429" font-size="19">31 rows · 9.54 µm sampled peak</text>
+<text x="260" y="459" font-size="18" fill="#475965">45.3 s below cutting feed in replay</text>
+</g>
+<g text-anchor="middle">
+<text x="780" y="87" font-weight="bold" fill="#007e71" font-size="23">Selected Y passes</text>
+<polygon points="740.00,345.00 990.00,321.00 820.00,105.00 570.00,261.00" fill="#f2f7f9" stroke="#90a6b3"/>
+<g fill="none" stroke="#007e71" stroke-width="2.1"><path d="M990.00,321.00 L820.00,105.00"/>
+<path d="M811.67,110.20 L981.67,321.80"/>
+<path d="M973.34,322.60 L803.34,115.39"/>
+<path d="M795.01,120.59 L965.01,323.40"/>
+<path d="M956.68,324.20 L786.68,125.79"/>
+<path d="M778.35,130.99 L948.35,325.00"/>
+<path d="M940.02,325.80 L770.02,136.19"/>
+<path d="M761.69,141.39 L931.69,326.60"/>
+<path d="M923.36,327.40 L753.36,146.59"/>
+<path d="M745.02,151.79 L915.02,328.20"/>
+<path d="M906.69,329.00 L736.69,156.99"/>
+<path d="M728.35,162.19 L898.35,329.80"/>
+<path d="M890.02,330.60 L720.02,167.39"/>
+<path d="M711.68,172.59 L881.68,331.40"/>
+<path d="M873.34,332.20 L703.34,177.80"/>
+<path d="M695.00,183.00 L865.00,333.00"/>
+<path d="M856.66,333.80 L686.66,188.20"/>
+<path d="M678.32,193.41 L848.32,334.60"/>
+<path d="M839.98,335.40 L669.98,198.61"/>
+<path d="M661.65,203.81 L831.65,336.20"/>
+<path d="M823.31,337.00 L653.31,209.01"/>
+<path d="M644.98,214.21 L814.98,337.80"/>
+<path d="M806.64,338.60 L636.64,219.41"/>
+<path d="M628.31,224.61 L798.31,339.40"/>
+<path d="M789.98,340.20 L619.98,229.81"/>
+<path d="M611.65,235.01 L781.65,341.00"/>
+<path d="M773.32,341.80 L603.32,240.21"/>
+<path d="M594.99,245.41 L764.99,342.60"/>
+<path d="M756.66,343.40 L586.66,250.61"/>
+<path d="M578.33,255.80 L748.33,344.20"/>
+<path d="M740.00,345.00 L570.00,261.00"/></g>
+<circle cx="990.00" cy="321.00" r="7" stroke="#fff" stroke-width="2" fill="#e9712a"/>
+<text x="780" y="397" font-size="32" font-weight="bold">89.6 s</text>
+<text x="780" y="429" font-size="19">31 rows · 9.55 µm sampled peak</text>
+<text x="780" y="459" font-size="18" fill="#475965">5.7 s below cutting feed in replay</text>
+</g>
+<circle cx="137" cy="503" r="6" fill="#e9712a"/>
+<text x="153" y="509" font-size="17">Start point</text>
+<text x="905" y="509" text-anchor="end" font-size="17">Contact guides on the design surface · Simulated cycle times</text>
+</g></svg>

@@ -4,6 +4,7 @@ Studies and reviews that inform upcoming work. Each is linked from the GitHub is
 
 | Note | Informs |
 | --- | --- |
+| [Saddle feed direction](2026-12-11-saddle-direction.md) (Dec 11 2026) | Feed direction and starting corner (#406, #378) |
 | [Curvature-adaptive ball finishing](2026-12-11-curvature-finishing.md) (Dec 11 2026) | Matched cusp targets (#403), analytic finishing benchmark (#378) |
 | [STEP surface evaluation for finishing guides](2026-12-11-step-face-evaluation.md) (Dec 11 2026) | Open splines (#377), finishing benchmark (#378), periodic trims (#402) |
 | [Finishing a two-patch saddle](2026-12-11-saddle.md) (Dec 11 2026) | Downstream patterns and decoded motion measurements (#389, #378, #377, #388) |
