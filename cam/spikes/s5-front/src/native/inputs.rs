@@ -38,6 +38,10 @@ const KEEP_OUT_CLEARANCE_MM: f64 = 1.0;
 /// Least stock a roughing level leaves on a floor, mm.
 const MIN_FLOOR_SKIN_MM: f64 = 0.005;
 
+/// The default fine stepdown in tool diameters: the shallow stepdown
+/// roughing used before it cut deep.
+const FINE_STEPDOWN_RATIO: f64 = 0.35;
+
 pub(super) struct Recipe<'a> {
     pub frame: OperationFrame,
     pub params: RoughingParams,
@@ -62,6 +66,10 @@ pub(super) struct Recipe<'a> {
     rest: bool,
     /// Cut narrow straight strips with trochoidal loops.
     trochoid: bool,
+    /// Step-up levels between two base levels, at most this far apart,
+    /// cut after the deeper one: the stairs a deep stepdown leaves on a
+    /// sloped or curved wall, and nothing else.
+    fine_stepdown: Option<f64>,
     /// The part's outline along the tool axis, holes filled, and the vise
     /// jaws grown by their clearance, where a vise limits the depth beside
     /// the part.
@@ -170,6 +178,17 @@ impl<'a> Recipe<'a> {
                 ));
             }
         }
+        // A deep stepdown leaves stairs on a sloped wall. Levels between
+        // fill them in from below, as the shallow default stepdown did.
+        let fine_stepdown = parameter("fine_stepdown_mm")
+            .as_f64()
+            .or_else(|| {
+                input
+                    .tool
+                    .and_then(|tool| tool["diameter"].as_f64())
+                    .map(|diameter| FINE_STEPDOWN_RATIO * diameter)
+            })
+            .filter(|step| step.is_finite() && *step > 0.0 && *step < params.stepdown);
         let cut_feed = number("feed_mm_min")?;
         let entry_feed = number("plunge_mm_min")?;
         if cut_feed <= 0.0 || entry_feed <= 0.0 {
@@ -335,6 +354,7 @@ impl<'a> Recipe<'a> {
             centre_limit,
             collars: input.tool.map(collars).unwrap_or_default(),
             rest: input.geometry["generated_rest"] == true,
+            fine_stepdown,
         })
     }
 
@@ -468,7 +488,54 @@ impl<'a> Recipe<'a> {
                 .then(a.source.cmp(b.source))
                 .then_with(|| b.level.top.total_cmp(&a.level.top))
         });
-        Ok(schedule)
+        self.with_step_ups(ctx, family, &base, schedule)
+    }
+
+    /// The schedule with step-up levels after each base level that lies
+    /// more than the fine stepdown below the one above it. They run from
+    /// the deeper level up, so each reads the stock the levels before it
+    /// left: on a vertical wall nothing, on a slope the stair between.
+    fn with_step_ups(
+        &self,
+        ctx: &PatternCtx<'_>,
+        family: &dyn LevelFamily,
+        base: &[RoughingLevel],
+        schedule: Vec<Scheduled>,
+    ) -> Result<Vec<Scheduled>, String> {
+        let Some(fine) = self.fine_stepdown else {
+            return Ok(schedule);
+        };
+        let ups = step_ups(base, fine);
+        let sections = ups
+            .par_iter()
+            .map(|(_, levels)| {
+                levels
+                    .iter()
+                    .map(|&level| {
+                        family
+                            .section(ctx, level, &self.params)
+                            .map(|section| Scheduled {
+                                level,
+                                section,
+                                source: "step_up",
+                            })
+                            .map_err(|e| e.to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut pending: Vec<(f64, Vec<Scheduled>)> =
+            ups.iter().map(|(lower, _)| *lower).zip(sections).collect();
+        let mut out = Vec::with_capacity(schedule.len());
+        for scheduled in schedule {
+            let depth = scheduled.level.depth;
+            let base_level = scheduled.source == "base";
+            out.push(scheduled);
+            if base_level && let Some(at) = pending.iter().position(|(lower, _)| *lower == depth) {
+                out.extend(pending.swap_remove(at).1);
+            }
+        }
+        Ok(out)
     }
 
     /// Axial levels that land on every floor depth in `floors`, with even
@@ -1020,4 +1087,61 @@ fn reserved_bores(part: &Part, frame: OperationFrame) -> Vec<PlanarBore> {
             .then(b.top.total_cmp(&a.top))
     });
     bores
+}
+
+/// The step-up levels for each base level: evenly spaced, at most `fine`
+/// apart, between the level and its top, deepest first, each with the next
+/// one up as its top. Keyed by the base level's depth.
+fn step_ups(base: &[RoughingLevel], fine: f64) -> Vec<(f64, Vec<RoughingLevel>)> {
+    base.iter()
+        .filter_map(|level| {
+            let (upper, lower) = (level.top, level.depth);
+            let steps = ((upper - lower) / fine - 1e-9).ceil() as usize;
+            (steps >= 2).then(|| {
+                let at = |k: usize| lower + (upper - lower) * k as f64 / steps as f64;
+                let levels = (1..steps)
+                    .map(|k| RoughingLevel {
+                        depth: at(k),
+                        top: at(k + 1),
+                    })
+                    .collect();
+                (lower, levels)
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 10.5 mm level over a 2.1 mm fine stepdown takes four step-ups at
+    /// 2.1 mm, deepest first; a level no deeper than the fine step none.
+    #[test]
+    fn step_ups_fill_a_deep_level_from_below() {
+        let base = [
+            RoughingLevel {
+                depth: 2.5,
+                top: 13.0,
+            },
+            RoughingLevel {
+                depth: 0.5,
+                top: 2.5,
+            },
+        ];
+        let ups = step_ups(&base, 2.1);
+        assert_eq!(ups.len(), 1);
+        let (lower, levels) = &ups[0];
+        assert_eq!(*lower, 2.5);
+        let depths: Vec<f64> = levels.iter().map(|level| level.depth).collect();
+        let expected = [4.6, 6.7, 8.8, 10.9];
+        assert_eq!(depths.len(), expected.len());
+        for (depth, want) in depths.iter().zip(expected) {
+            assert!((depth - want).abs() < 1e-9, "{depths:?}");
+        }
+        for pair in levels.windows(2) {
+            assert_eq!(pair[0].top, pair[1].depth);
+        }
+        assert!((levels[3].top - 13.0).abs() < 1e-9);
+    }
 }
