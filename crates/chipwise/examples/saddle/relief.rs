@@ -17,7 +17,7 @@
 
 use serde_json::{Value, json};
 
-use super::reference::height;
+use super::envelope::Envelope;
 
 type Segment = ([f64; 3], [f64; 3]);
 
@@ -46,6 +46,7 @@ pub(super) fn measure(
     design: impl Fn(f64, f64) -> (f64, f64),
     step: f64,
 ) -> Value {
+    let tree = Envelope::new(segments);
     let mut observations = Observations::default();
     let valid = [radius, pitch, target, step]
         .into_iter()
@@ -62,7 +63,7 @@ pub(super) fn measure(
             for station in 0..STATIONS {
                 let fixed = -STATION_EXTENT_MM
                     + 2.0 * STATION_EXTENT_MM * station as f64 / (STATIONS - 1) as f64;
-                let mut profile = trace(segments, across, fixed, radius, samples_per_trace, step);
+                let mut profile = trace(&tree, across, fixed, radius, samples_per_trace, step);
                 for (index, value) in profile.iter_mut().enumerate() {
                     let coordinate = index as f64 * step - TRACE_EXTENT_MM;
                     let [x, y] = if across == 0 {
@@ -101,39 +102,21 @@ pub(super) fn measure(
     })
 }
 
-/// Evaluate the swept ball envelope only where each chord can reach the transect.
 fn trace(
-    segments: &[Segment],
+    tree: &Envelope<'_>,
     across: usize,
     fixed: f64,
     radius: f64,
     samples: usize,
     step: f64,
 ) -> Vec<f64> {
-    let along = 1 - across;
-    let mut profile = vec![f64::INFINITY; samples];
-    for &(a, b) in segments {
-        if fixed < a[along].min(b[along]) - radius || fixed > a[along].max(b[along]) + radius {
-            continue;
-        }
-        let low = a[across].min(b[across]) - radius;
-        let high = a[across].max(b[across]) + radius;
-        // Round outward to include both limits. The envelope rejects probes
-        // outside the swept ball.
-        let first = ((low + TRACE_EXTENT_MM) / step).floor() as usize;
-        let end = (((high + TRACE_EXTENT_MM) / step).ceil() as usize)
-            .saturating_add(1)
-            .min(samples);
-        if first >= end {
-            continue;
-        }
-        for (index, z) in profile.iter_mut().enumerate().take(end).skip(first) {
+    (0..samples)
+        .map(|i| {
             let mut point = [fixed; 2];
-            point[across] = index as f64 * step - TRACE_EXTENT_MM;
-            *z = z.min(height(point, a, b, radius));
-        }
-    }
-    profile
+            point[across] = i as f64 * step - TRACE_EXTENT_MM;
+            tree.probe(point, radius, f64::INFINITY)
+        })
+        .collect()
 }
 
 impl Observations {

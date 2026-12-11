@@ -40,6 +40,7 @@ fn sample(
     coupon: super::Coupon,
     top: f64,
 ) -> Value {
+    let tree = super::envelope::Envelope::new(segments);
     let mut worst = (f64::NEG_INFINITY, [0.; 2]);
     let mut low = (f64::INFINITY, [0.; 2]);
     let mut excess = 0.;
@@ -49,17 +50,7 @@ fn sample(
         for j in 0..N {
             let y = (j as f64 + offset) * CELL - 5.;
             let target = coupon.design(x, y).0;
-            let mut z = top; // top of the tight rectangular blank
-            for &(a, b) in segments {
-                if x < a[0].min(b[0]) - r
-                    || x > a[0].max(b[0]) + r
-                    || y < a[1].min(b[1]) - r
-                    || y > a[1].max(b[1]) + r
-                {
-                    continue;
-                }
-                z = z.min(height([x, y], a, b, r));
-            }
+            let z = tree.probe([x, y], r, top);
             let d = z - target;
             if d > worst.0 {
                 worst = (d, [x, y]);
