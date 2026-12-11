@@ -25,7 +25,7 @@ pub use crate::axis::AxisDecision;
 pub use avoidance::{Avoidance, AvoidanceAction};
 pub use env::{
     CancellationToken, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PoseHit, PoseHitKind,
-    PoseObstacles, ProgressSink, Strategy,
+    PoseObstacles, ProgressSink,
 };
 pub use error::{FinishStockLimit, PlanError, PlanErrorKind, Stage, point_text};
 pub use fingerprint::{
@@ -132,11 +132,41 @@ pub fn plan_with_fixture_leftovers(
     if let Some(posted_step) = job.pattern.prepared_posted_step() {
         return prepared::finish(job, env, posted_step).map(|path| (path, Vec::new()));
     }
-    stats::log_timings(&job.op, "pipeline", |mut stats| {
-        let resolved = resolve::resolve_inner(job, env, options, stats.as_deref_mut())?;
-        let path = finish_plan(job, env, linker, options, &resolved, stats)?;
-        Ok((path, resolved.fixture_leftovers))
+    resolve_and_link(job, env, linker, options)
+        .map(|(path, resolved)| (path, resolved.fixture_leftovers))
+}
+
+/// Resolve ordinary passes and link them in the same environment. The caller
+/// receives the resolved geometry for diagnostics only after linking. Prepared
+/// motion has no separate resolved passes and uses [plan_with_options].
+pub fn resolve_and_link(
+    job: &OpInput<'_>,
+    env: &mut PlanEnv<'_>,
+    linker: &dyn Linker,
+    options: &PlanOptions,
+) -> Result<(Toolpath, ResolvedOperation), PlanError> {
+    stats::log_timings(&job.op, "pipeline", |stats| {
+        resolve_and_link_inner(job, env, linker, options, stats)
     })
+}
+
+fn resolve_and_link_inner(
+    job: &OpInput<'_>,
+    env: &mut PlanEnv<'_>,
+    linker: &dyn Linker,
+    options: &PlanOptions,
+    mut stats: Option<&mut PlanStats>,
+) -> Result<(Toolpath, ResolvedOperation), PlanError> {
+    let resolved = resolve::resolve_inner(job, env, options, stats.as_deref_mut())?;
+    let path = finish_plan(
+        job,
+        env,
+        linker,
+        Resolution::Current(options),
+        &resolved,
+        stats,
+    )?;
+    Ok((path, resolved))
 }
 
 /// Run the standard pipeline and linker with optional smoothing.
@@ -171,13 +201,13 @@ pub fn plan_with_stats(
         stats.timings.linking_ms = start.elapsed().as_secs_f64() * 1_000.0;
         return Ok((path, stats));
     }
-    let resolved = resolve::resolve_inner(job, env, options, Some(&mut stats))?;
-    let path = finish_plan(job, env, linker, options, &resolved, Some(&mut stats))?;
+    let (path, _) = resolve_and_link_inner(job, env, linker, options, Some(&mut stats))?;
     Ok((path, stats))
 }
 
-/// Link and validate an already resolved operation. This allows callers to
-/// inspect the checked pieces before passing them on to the standard linker.
+/// Link caller-supplied pieces. The standard linker rechecks analytic cutting
+/// curves. It relies on resolution for straight cuts against fixed obstacles.
+/// Resolve again after a scene change or edits that invalidate clearance.
 pub fn link_resolved(
     job: &OpInput<'_>,
     env: &mut PlanEnv<'_>,
@@ -185,15 +215,20 @@ pub fn link_resolved(
     resolved: &ResolvedOperation,
 ) -> Result<Toolpath, PlanError> {
     stats::log_timings(&job.op, "link", |stats| {
-        finish_plan(job, env, linker, &PlanOptions::default(), resolved, stats)
+        finish_plan(job, env, linker, Resolution::Supplied, resolved, stats)
     })
+}
+
+enum Resolution<'a> {
+    Current(&'a PlanOptions),
+    Supplied,
 }
 
 fn finish_plan(
     job: &OpInput<'_>,
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
-    options: &PlanOptions,
+    resolution: Resolution<'_>,
     resolved: &ResolvedOperation,
     mut stats: Option<&mut PlanStats>,
 ) -> Result<Toolpath, PlanError> {
@@ -203,7 +238,8 @@ fn finish_plan(
         &mut stats,
         |times| &mut times.linking_ms,
         || {
-            if options.smoothing.is_none()
+            if let Resolution::Current(options) = resolution
+                && options.smoothing.is_none()
                 && !job.fit_located_arcs
                 && job.selection().avoid.is_empty()
             {

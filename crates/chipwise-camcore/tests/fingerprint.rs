@@ -317,7 +317,19 @@ fn selection_targets_containment_avoids_and_limits_change_the_key() {
                 ..Default::default()
             },
         ] {
-            assert_ne!(base, key(&job.with_selection(&selection).as_input(), &env));
+            let selected = job.with_selection(&selection);
+            let input = selected.as_input();
+            assert_ne!(base, key(&input, &env));
+            let replacement = pattern(0.375);
+            let swapped = input.with_pattern(&replacement);
+            let expected = OpInput {
+                pattern: &replacement,
+                ..job.clone()
+            };
+            assert_eq!(
+                key(&swapped.as_input(), &env),
+                key(&expected.with_selection(&selection).as_input(), &env)
+            );
         }
     });
 }
@@ -887,5 +899,34 @@ fn non_mesh_stock_obstacle_is_uncacheable() {
             ..env
         };
         assert!(op_fingerprint(&job, &env, None).is_none());
+    });
+}
+
+#[test]
+fn replacement_pattern_receives_removal_request() {
+    use chipwise_camcore::{
+        pattern::{Pass, PatternCtx},
+        pipeline::{PlanError, authorized_removal},
+    };
+    use chipwise_geom::removal::RemovalVolumes;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Replacement(AtomicBool);
+    impl Pattern for Replacement {
+        fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+            unreachable!()
+        }
+
+        fn authorized_removal(&self, _: &PatternCtx<'_>) -> Result<RemovalVolumes, PlanError> {
+            self.0.store(true, Ordering::Relaxed);
+            Ok(RemovalVolumes::default())
+        }
+    }
+
+    with_case(|job, env| {
+        let replacement = Replacement(AtomicBool::new(false));
+        let swapped = job.with_pattern(&replacement);
+        authorized_removal(&swapped.as_input(), &env).unwrap();
+        assert!(replacement.0.load(Ordering::Relaxed));
     });
 }
