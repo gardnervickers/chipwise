@@ -86,6 +86,8 @@ setting chip_clearance
 setting clearance
 setting clearance_z_mm
 setting compensation
+setting contactOffset
+setting contact_offset_mm
 setting containment
 setting coolant
 setting count

@@ -85,6 +85,9 @@ pub struct ReachOptions {
     pub spacing: f64,
     /// A distance from the axis outside the part, where every drop starts.
     pub outside: f64,
+    /// Sideways distance of each drop line from the axis, in millimetres,
+    /// positive the way angles turn: the contact offset.
+    pub offset: f64,
 }
 
 impl ReachMap {
@@ -99,6 +102,7 @@ impl ReachMap {
             axial: [first, last],
             spacing,
             outside,
+            offset,
         } = *options;
         if !(first.is_finite() && last.is_finite() && first <= last) {
             return Err("Give the axial range as two increasing positions.".into());
@@ -117,7 +121,9 @@ impl ReachMap {
                 let guide = axis.origin + axis.direction.get() * along(row);
                 (0..columns).map(move |column| {
                     let angle = std::f64::consts::TAU * column as f64 / columns as f64;
-                    LocateQuery::axial(guide, axis.radial(angle), 0.0, outside)
+                    let radial = axis.radial(angle);
+                    let side = axis.direction.get().cross(radial.get());
+                    LocateQuery::axial(guide + side * offset, radial, 0.0, outside)
                 })
             })
             .collect();
@@ -150,12 +156,12 @@ impl ReachMap {
                         .cc_normal
                         .filter(|_| contact.touched && contact.feature == ContactFeature::Facet)
                         .map_or(0.0, |normal| {
-                        let around = axis.direction.get().cross(query.axis.get());
-                        chipwise_trig::atan2(
-                            normal.get().dot(around).abs(),
-                            normal.get().dot(query.axis.get()).abs(),
-                        )
-                    }),
+                            let around = axis.direction.get().cross(query.axis.get());
+                            chipwise_trig::atan2(
+                                normal.get().dot(around).abs(),
+                                normal.get().dot(query.axis.get()).abs(),
+                            )
+                        }),
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -263,6 +269,7 @@ mod tests {
                 axial: [-3.0, 3.0],
                 spacing: 0.5,
                 outside: 8.0,
+                offset: 0.0,
             },
         )
         .unwrap();
