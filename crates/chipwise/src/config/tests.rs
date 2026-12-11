@@ -855,7 +855,7 @@ fn a_saved_operation_that_does_not_plan_stays_listed_as_refused() {
         ..Operation::new(OpKind::Roughing)
     });
     let mut draft = read_draft(serde_json::to_value(&saved).unwrap()).unwrap();
-    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare(&part).unwrap()).unwrap();
+    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare_for_plan(&part).unwrap()).unwrap();
     for _ in 0..2 {
         let planned = plan(&draft);
         assert!(planned.job.operations.iter().all(|op| op.id != missing));
@@ -1358,7 +1358,7 @@ fn a_switched_off_suggestion_comes_back_when_it_can_plan() {
     ))
     .unwrap();
     let mut draft = Draft::new("pocket.step", &part.sha256);
-    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare(&part).unwrap()).unwrap();
+    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare_for_plan(&part).unwrap()).unwrap();
     let planned = plan(&draft);
     draft.reconcile(&planned);
     let wall = draft
@@ -1497,7 +1497,7 @@ fn a_floor_rest_that_loses_its_rougher_stays_listed_until_it_returns() {
         chipwise_cam::Planner::default()
             .outline(
                 &part,
-                draft.prepare(&part).unwrap(),
+                draft.prepare_for_plan(&part).unwrap(),
                 crate::plan::registry(),
             )
             .unwrap()
