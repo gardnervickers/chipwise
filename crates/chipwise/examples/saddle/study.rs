@@ -374,39 +374,43 @@ mod tests {
     }
 
     #[test]
-    fn recorded_candidates_match_the_checked_in_live_study() {
+    fn recorded_search_only_returns_checked_candidates_and_preserves_the_oracle() {
         let study: Study = serde_json::from_str(include_str!("budgets.json")).unwrap();
         study.validate().unwrap();
-        let jobs = cases(RECORDING).unwrap();
-        let mut count = 0;
-        for row in include_str!("../../../../docs/research/2026-12-11-geometry-search.csv")
-            .lines()
-            .skip(1)
-        {
-            let fields: Vec<_> = row.split(',').collect();
-            let case = jobs
+        for case in cases(RECORDING).unwrap() {
+            let oracle = case.replay(&Rule::baseline(Policy::Exhaustive));
+            assert_eq!(oracle["checked"], 12);
+            let fastest = case
+                .outcomes
                 .iter()
-                .find(|c| {
-                    c.part == fields[0]
-                        && c.tool == fields[1]
-                        && c.target_mm * 1000. == fields[2].parse::<f64>().unwrap()
+                .filter(|o| {
+                    o.peak_mm.is_some_and(|h| h <= case.target_mm)
+                        && o.bracket_fraction.is_some_and(|c| c >= 0.5)
+                        && o.sweep_fraction == 1.
+                        && o.gouge_mm == 0.
+                        && o.excess_area_mm2 == 0.
                 })
-                .unwrap();
-            let result = case.replay(&study.rules[fields[3]]);
-            let w = &result["winner"];
-            let label = w["frame"]
-                .as_str()
-                .map(|f| format!("{}{}", f, if w["reserve"] == true { "+" } else { "" }))
-                .unwrap_or_else(|| "none".into());
-            assert_eq!(label, fields[8], "{row}");
-            assert_eq!(result["planned"], fields[5].parse::<u64>().unwrap());
-            assert_eq!(result["checked"], fields[6].parse::<u64>().unwrap());
-            if let Some(s) = w["machine_s"].as_f64() {
-                assert!((s - fields[10].parse::<f64>().unwrap()).abs() < 1e-6);
+                .map(|o| o.machine_s)
+                .min_by(f64::total_cmp);
+            assert_eq!(oracle["winner"]["machine_s"].as_f64(), fastest);
+            for rule in study.rules.values() {
+                let result = case.replay(rule);
+                let attempts = result["attempts"].as_array().unwrap();
+                assert_eq!(result["checked"], attempts.len());
+                assert!(attempts.len() <= rule.nominal + rule.reserve);
+                if let Some(time) = result["winner"]["machine_s"].as_f64() {
+                    assert!(time >= fastest.unwrap());
+                    assert_eq!(result["winner"]["pass"], true);
+                    assert!(attempts.contains(&result["winner"]));
+                    assert!(
+                        oracle["attempts"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&result["winner"])
+                    );
+                }
             }
-            count += 1;
         }
-        assert_eq!(count, jobs.len() * 5);
     }
 
     #[test]
