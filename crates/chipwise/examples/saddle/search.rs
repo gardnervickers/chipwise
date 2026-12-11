@@ -21,6 +21,10 @@ fn estimate(plan: &chipwise::Plan) -> f64 {
 }
 
 fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
+    evaluate(part, tool, h, all, Coupon::Saddle)
+}
+
+pub(super) fn evaluate(part: &Part, tool: &str, h: f64, all: bool, coupon: Coupon) -> Value {
     let start = Instant::now();
     let mut attempts = Vec::new();
     let mut planned = 0;
@@ -32,6 +36,15 @@ fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
     if all {
         frames.extend([Rising, Falling]);
     }
+    let geometry_driven = !all && coupon != Coupon::Saddle;
+    if geometry_driven {
+        frames = match geometry::candidates(part, coupon) {
+            Ok(v) => v,
+            Err(e) => return json!({"tool":tool,"target_mm":h,"error":e.to_string()}),
+        };
+    }
+    let proposal = format!("{frames:?}");
+    let leader = frames[0];
     for reserve in [false, true] {
         let mut pool = Vec::new();
         planned += frames.len();
@@ -43,7 +56,7 @@ fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
                     "pm728vt",
                     tool,
                     Directed(frame, reserve),
-                    Coupon::Saddle,
+                    coupon,
                     Some(h),
                 )
                 .map_err(|e| e.to_string());
@@ -65,9 +78,17 @@ fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
         if !all {
             pool.sort_by(|a, b| a.0.total_cmp(&b.0));
             if !reserve {
+                if geometry_driven {
+                    // Check both the geometry leader and the feed-time leader.
+                    // If they agree, include the next distinct axis.
+                    let other = pool.iter().position(|p| p.1 == leader).unwrap_or(0);
+                    if other > 1 {
+                        pool.swap(1, other);
+                    }
+                }
                 frames = pool.iter().map(|p| p.1).take(2).collect();
             }
-            pool.truncate(if reserve { 2 } else { 1 });
+            pool.truncate(if reserve || geometry_driven { 2 } else { 1 });
         }
         for (score, frame, candidate) in pool {
             let mut entry =
@@ -108,7 +129,7 @@ fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
             break;
         }
     }
-    json!({"tool":tool,"target_mm":h,"planned":planned,"checked":checked,"winner":winner,
+    json!({"proposal":proposal,"tool":tool,"target_mm":h,"planned":planned,"checked":checked,"winner":winner,
         "attempts":attempts,"first_check_ms":preview,"elapsed_ms":start.elapsed().as_secs_f64()*1000.})
 }
 

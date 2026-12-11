@@ -10,6 +10,7 @@ use comparison::{Coupon, Trial};
 use direction::Frame;
 mod engagement;
 mod envelope;
+mod geometry;
 mod reference;
 mod relief;
 use chipwise::{
@@ -404,6 +405,8 @@ fn measure(
 #[allow(dead_code)]
 fn main() -> Result<(), Box<dyn Error>> {
     match std::env::args().nth(1).as_deref() {
+        Some("--geometry") => return geometry::compare(false),
+        Some("--geometry-all") => return geometry::compare(true),
         Some("--shortlist") => return search::compare(false),
         Some("--search-all") => return search::compare(true),
         _ => {}
