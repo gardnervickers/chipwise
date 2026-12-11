@@ -94,6 +94,9 @@ bodies-assembly.step - bodies.step written as OpenCascade writes a compound
 one-part-assembly.step - drilled-plate.step written as build123d's export_step
                   writes a part: an assembly of one product holding it, each
                   with its own unit context.
+instances-assembly.step - an assembly of two products: drilled-plate.step's
+                  plate placed twice (the second 50 along +X), and a 60 x 20
+                  x 5 plate under the first (z -6..-1).
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -115,7 +118,8 @@ import tempfile
 from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeSphere
-from OCC.Core.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf
+from OCC.Core.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.Interface import Interface_Static
 from OCC.Core.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
@@ -263,6 +267,19 @@ def bodies():
     return compound
 
 
+def instances_assembly():
+    # One plate shape at two places is one product with two instances.
+    plate = drilled_plate()
+    moved = gp_Trsf()
+    moved.SetTranslation(gp_Vec(50, 0, 0))
+    compound = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(compound)
+    for solid in (plate, plate.Moved(TopLoc_Location(moved)), box(0, 0, -6, 60, 20, 5)):
+        builder.Add(compound, solid)
+    return compound
+
+
 def one_part_assembly():
     compound = TopoDS_Compound()
     builder = BRep_Builder()
@@ -405,12 +422,13 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "step-holes": step_holes, "split-bore": split_bore,
            "rot-eccentric": rot_eccentric, "rot-journal-step": rot_journal_step,
            "rot-groove": rot_groove, "rot-slot": rot_slot,
-           "bodies-assembly": bodies, "one-part-assembly": one_part_assembly}
+           "bodies-assembly": bodies, "one-part-assembly": one_part_assembly,
+           "instances-assembly": instances_assembly}
 
 # Coupons written as an assembly, and OpenCascade's write.step.assembly mode for
 # each: 2 makes one product per solid of a compound; 1 also wraps a lone solid
 # in an assembly product, as build123d writes a part.
-ASSEMBLIES = {"bodies-assembly": 2, "one-part-assembly": 1}
+ASSEMBLIES = {"bodies-assembly": 2, "one-part-assembly": 1, "instances-assembly": 2}
 
 
 def write(shape, path, name):

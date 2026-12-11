@@ -256,6 +256,25 @@ impl Draft {
         let matches = reimport::matches(old, new);
         let mut draft = self.clone();
         let mut detached = reimport::renumber(&mut draft.engine, &matches);
+        // Body picks name bodies of the file; those the new model has no
+        // more, such as the product it now machines, are dropped.
+        let bodies = chipwise_cam::bodies::bodies(new);
+        let selection = &mut draft.engine.bodies;
+        for slot in [
+            &mut selection.part,
+            &mut selection.stock,
+            &mut selection.fixture,
+        ] {
+            if slot
+                .as_ref()
+                .is_some_and(|id| !bodies.iter().any(|body| body.id == *id))
+            {
+                *slot = None;
+            }
+        }
+        if selection.validate(&bodies).is_err() {
+            *selection = Default::default();
+        }
         for (id, values) in &mut draft.setup_settings {
             let picks = reimport::renumber_value(values, &matches);
             if !picks.is_empty() {

@@ -398,38 +398,54 @@ impl App {
         Ok(json!({"rev": rev, "setup": setup, "suggested": suggested}))
     }
 
-    /// Match a changed STEP to a job's part and report what stays attached.
-    /// With `apply`, open the job on the new model as a new job, its picks
-    /// renumbered; the old job is left as it was. Analyses the new STEP, so
+    /// Match a changed STEP, or another product of the job's STEP picked as
+    /// the part, to the job's part and report what stays attached. With
+    /// `apply`, open the job on the new model as a new job, its picks
+    /// renumbered; the old job is left as it was. Analyses the new model, so
     /// it blocks.
     pub fn reimport(
         self: &Arc<Self>,
         id: &str,
-        filename: &str,
-        bytes: Vec<u8>,
+        step: Option<(String, Vec<u8>)>,
+        product: Option<usize>,
         apply: bool,
     ) -> Result<Value, ApiError> {
         let job = self.find(id)?;
-        let (draft, old) = {
+        let (draft, old, read) = {
             let state = job.lock()?;
             state.read_part()?;
             let analyzed = state
                 .analyzed
                 .as_ref()
                 .ok_or_else(|| ApiError::invalid("The job's STEP is still being read"))?;
-            (state.draft.clone(), analyzed.part.clone())
+            (
+                state.draft.clone(),
+                analyzed.part.clone(),
+                analyzed.bytes.clone(),
+            )
+        };
+        let (filename, bytes) = match step {
+            Some(step) => step,
+            None if product.is_some() => (draft.engine.step.filename.clone(), read.to_vec()),
+            None => return Err(ApiError::invalid("Send a STEP file or pick a part")),
         };
         let sha = format!("{:x}", Sha256::digest(&bytes));
+        let product = product.or(draft.engine.step.product);
         let new = self
-            .part(0, &sha, draft.engine.step.product, &bytes)
+            .part(0, &sha, product, &bytes)
             .map_err(ApiError::invalid)?
             .part;
         let (mut draft, report) = draft.reimport(&old, &new);
+        draft.engine.step.product = product;
         // The new model stays in the part cache, so its mesh can be shown
         // over the old part before the change is applied.
-        let mut result = json!({"report": report, "preview": {"model": sha}});
+        let key = match product {
+            Some(product) => format!("{sha}.{product}"),
+            None => sha.clone(),
+        };
+        let mut result = json!({"report": report, "preview": {"model": key}});
         if apply {
-            draft.engine.step.filename = check_filename(filename).map_err(ApiError::invalid)?;
+            draft.engine.step.filename = check_filename(&filename).map_err(ApiError::invalid)?;
             draft.engine.step.sha256 = sha.clone();
             self.store_step(&sha, &bytes)?;
             let job = self.create_session(draft, bytes, "reimport")?;
@@ -1643,6 +1659,15 @@ impl JobState {
         })
     }
 
+    /// The part as the STEP was read, before body picks leave out the
+    /// stock and fixture bodies.
+    pub(crate) fn whole_part(&self) -> Result<Arc<Part>, ApiError> {
+        match &self.analyzed {
+            Some(analyzed) => Ok(analyzed.part.clone()),
+            None => self.read_part(),
+        }
+    }
+
     pub(crate) fn verification_run(&self) -> VerificationRun {
         self.verification_run.clone()
     }
@@ -2405,7 +2430,14 @@ mod tests {
             let part = state.part.clone().unwrap();
             let outline = state.display_plan().unwrap();
             for layer in ["part", "stock", "fixtures"] {
-                crate::geometry::mesh(&part, &outline, layer, Some(setup)).unwrap();
+                crate::geometry::mesh(
+                    &part,
+                    &outline,
+                    &state.draft.engine.bodies,
+                    layer,
+                    Some(setup),
+                )
+                .unwrap();
             }
             assert!(state.require_plan().is_err(), "an outline has no toolpaths");
             assert!(

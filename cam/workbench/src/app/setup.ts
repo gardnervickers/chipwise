@@ -5,7 +5,7 @@ import { api } from '../api.ts';
 import { forSetup, itemsAfter, toWork } from '../../contracts/items.js';
 import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
-import { apply, enqueue, loadBodies } from './session.ts';
+import { apply, enqueue, loadBodies, pickProduct } from './session.ts';
 import { closePanel, openPanel } from './select.ts';
 import { selectionFaces, syncSnaps } from './picking.ts';
 import { useRecord, materialRecords, materialSection } from './shop.ts';
@@ -247,6 +247,10 @@ export function panelAction(act: string, v?: any) {
   if (act === 'role') { S.panel = {...panel, role:v}; redraw(); return; }
   if (act === 'body' || act === 'unbody') {
     const role = act === 'body' ? panel.role! : v;
+    // Another product of the file as the part is another model; another
+    // instance of the part's own is the part already.
+    const product = act === 'body' && role === 'part' ? S.bodies?.bodies?.find((b: any) => b.id === v && b.product != null) : null;
+    if (product) { if (product.product !== S.bodies.product) void pickProduct(product.product, product.name); return; }
     const selection = {...(S.bodies?.selection ?? {})};
     for (const r of ['part', 'stock', 'fixture']) if (act === 'body' && selection[r] === v) selection[r] = null;
     selection[role] = act === 'body' ? v : null;

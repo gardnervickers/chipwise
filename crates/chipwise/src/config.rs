@@ -855,26 +855,12 @@ impl Draft {
                 for (key, value) in object(body, "bodies")? {
                     selection[key.as_str()] = value.clone();
                 }
-                let mut selection: chipwise_cam::bodies::BodySelection =
-                    serde_json::from_value(selection).map_err(|error| format!("bodies: {error}"))?;
-                // Another product of the STEP picked as the part is read
-                // next plan; it is then the whole part.
-                let bodies = chipwise_cam::bodies::bodies(part);
-                let product = selection.part.as_ref().and_then(|id| {
-                    bodies
-                        .iter()
-                        .find(|candidate| candidate.id == *id)
-                        .and_then(|candidate| candidate.product)
-                });
-                if let Some(product) = product {
-                    selection.part = None;
-                    self.engine.step.product = Some(product);
-                    // Bodies named in the other product's terms are read there.
-                    selection.stock = None;
-                    selection.fixture = None;
-                } else {
-                    chipwise_cam::bodies::machined(part, &selection)?;
-                }
+                let selection: chipwise_cam::bodies::BodySelection =
+                    serde_json::from_value(selection)
+                        .map_err(|error| format!("bodies: {error}"))?;
+                // Another product of the STEP is made the part as a new
+                // model is, through the job's model change.
+                chipwise_cam::bodies::machined(part, &selection)?;
                 self.engine.bodies = selection.clone();
                 json!({"bodies": selection})
             }

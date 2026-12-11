@@ -121,6 +121,7 @@ fn edge_polylines(part: &Part) -> impl Iterator<Item = Result<Vec<Vec3>, String>
 pub(crate) fn mesh(
     part: &Part,
     planned: &Planned,
+    selection: &chipwise_cam::bodies::BodySelection,
     what: &str,
     setup: Option<&str>,
 ) -> Result<Vec<u8>, String> {
@@ -136,34 +137,31 @@ pub(crate) fn mesh(
                 .collect::<Vec<_>>();
             let indices = part_indices(part)?;
             let mut face_ids = vec![None; indices.len() / 3];
-            // With more than one solid, which body each triangle belongs to,
-            // so a view can draw the stock or fixture body apart.
-            let bodies = chipwise_cam::bodies::bodies(part);
-            let body_of: std::collections::HashMap<usize, usize> = bodies
-                .iter()
-                .enumerate()
-                .flat_map(|(body, found)| found.faces.iter().map(move |face| (*face, body)))
-                .collect();
-            let mut body_ids = vec![None; indices.len() / 3];
             for (index, [start, count]) in face_triangles(part)?.into_iter().enumerate() {
-                let range = start..start + count;
                 face_ids
-                    .get_mut(range.clone())
+                    .get_mut(start..start + count)
                     .ok_or("face range outside STEP mesh")?
                     .fill(Some(face_id(index)));
-                body_ids[range].fill(body_of.get(&index).copied());
             }
-            let mut extras = json!({"faceIds": face_ids});
-            if bodies.len() > 1 {
-                extras["bodyIds"] = json!(body_ids);
-            }
-            glb.triangles(&vertices, &indices, None, extras)?;
+            glb.triangles(&vertices, &indices, None, json!({"faceIds": face_ids}))?;
             for (index, polyline) in edge_polylines(part).enumerate() {
                 let vertices = polyline?
                     .into_iter()
                     .map(|point| frame.work(point))
                     .collect::<Vec<_>>();
                 glb.line_strip(&vertices, json!({"edgeId": edge_id(index)}));
+            }
+        }
+        // Every body of the file the job does not machine, one mesh each,
+        // named by its body ID.
+        "bodies" => {
+            for body in chipwise_cam::bodies::bodies(part) {
+                if selection.machines(&body) {
+                    continue;
+                }
+                let (points, indices) = chipwise_cam::bodies::triangles(part, &body);
+                let vertices: Vec<_> = points.into_iter().map(|point| frame.work(point)).collect();
+                glb.triangles(&vertices, &indices, None, json!({"bodyId": body.id}))?;
             }
         }
         "stock" => {
@@ -196,7 +194,7 @@ pub(crate) fn mesh(
                 }
             }
         }
-        _ => return Err("mesh what must be part, stock or fixtures".into()),
+        _ => return Err("mesh what must be part, bodies, stock or fixtures".into()),
     }
     glb.finish()
 }
