@@ -20,6 +20,20 @@ const LEAN_SAMPLES: usize = 64;
 const FACET_LEAN_RAD: f64 = 0.03;
 /// Leans of the surface are rounded to this, in radians, to reuse undersides.
 const LEAN_STEP_RAD: f64 = 0.01;
+/// How far past the ridge limit the swept check must find a gap before it
+/// is split.
+const SPLIT_OVER: f64 = 2.5;
+/// The share of a gap's ridge its halves must stay under for the split to
+/// be worth a row.
+const SPLIT_GAIN: f64 = 0.5;
+/// Passes of splitting gaps whose swept check leaves too much.
+const REFINE_PASSES: usize = 6;
+/// Positions between two rows at which the swept check looks.
+const RIDGE_CHECKS: usize = 8;
+/// Every this many columns are checked around the axis.
+const CHECK_COLUMN_STRIDE: usize = 2;
+/// Fixed-point steps finding where the tool's underside crosses a ray.
+const SWEEP_ITERATIONS: usize = 6;
 /// Bisection steps when placing the next row.
 const STEP_BISECTIONS: usize = 16;
 /// Most rows one finish may hold.
@@ -237,7 +251,111 @@ pub fn place_rows(
         }
         rows.push(at.min(last));
     }
+    // Check each gap against the tool swept around the axis, held radial,
+    // at the tips the map gives, and split a gap that leaves more than the
+    // limit standing anywhere between its rows. This needs no surface
+    // normal, so it holds where the lean estimate does not, as for a flat
+    // on an eccentric round.
+    // The most a gap's rows leave standing between them, against a row at
+    // each place in between.
+    let worst = |from: f64, to: f64| {
+        (1..RIDGE_CHECKS)
+            .map(|sample| from + (to - from) * sample as f64 / RIDGE_CHECKS as f64)
+            .flat_map(|along| {
+                (0..map.columns)
+                    .step_by(CHECK_COLUMN_STRIDE)
+                    .filter(move |&column| wanted(column, from) || wanted(column, along))
+                    .map(move |column| (column, along))
+            })
+            .map(|(column, along)| {
+                swept_reach(map, bottom, column, along, &[from, to], &height)
+                    - swept_reach(map, bottom, column, along, &[along], &height)
+            })
+            .fold(0.0, f64::max)
+    };
+    for _ in 0..REFINE_PASSES {
+        let mut split = Vec::new();
+        for (index, pair) in rows.windows(2).enumerate() {
+            let [from, to] = [pair[0], pair[1]];
+            if to - from <= 2.0 * least {
+                continue;
+            }
+            // Splitting a gap quarters a ridge between rounds, so only one
+            // well past the limit is split, and only where a row between
+            // does take most of it away: a ridge no row placement reaches,
+            // such as stock beside a wall, stays.
+            let before = worst(from, to);
+            if before <= SPLIT_OVER * ridge {
+                continue;
+            }
+            let middle = 0.5 * (from + to);
+            if worst(from, middle).max(worst(middle, to)) < SPLIT_GAIN * before {
+                split.push(index + 1);
+            }
+        }
+        if split.is_empty() || rows.len() + split.len() > MAX_ROWS {
+            break;
+        }
+        for index in split.into_iter().rev() {
+            let middle = 0.5 * (rows[index - 1] + rows[index]);
+            rows.insert(index, middle);
+        }
+    }
     Ok(rows)
+}
+
+/// The nearest to the axis the tool, held radial and turned through the
+/// columns about `column`, cuts at `column` and `along` from rows at
+/// `rows`, its tip at the map's reach there.
+fn swept_reach(
+    map: &ReachMap,
+    bottom: &Bottom,
+    column: usize,
+    along: f64,
+    rows: &[f64],
+    height: &impl Fn(usize, f64) -> f64,
+) -> f64 {
+    let radius = bottom.radius();
+    let pitch = std::f64::consts::TAU / map.columns as f64;
+    let mut deepest = f64::INFINITY;
+    for &row in rows {
+        let offset = along - row;
+        if offset.abs() > radius {
+            continue;
+        }
+        let tip = height(column, row);
+        // Columns whose tool can reach across to this one.
+        let reach = (radius / tip.max(radius)).min(1.0);
+        let window = (chipwise_trig::asin(reach) / pitch).ceil() as isize;
+        for turn in -window..=window {
+            let other = (column as isize + turn).rem_euclid(map.columns as isize) as usize;
+            let (sin, cos) = chipwise_trig::sin_cos(turn as f64 * pitch);
+            if cos <= 0.0 {
+                continue;
+            }
+            let tip = height(other, row);
+            // The point on this column's ray the tool's underside reaches:
+            // its height along the tool above the tip matches the profile's
+            // underside at its distance from the tool's axis.
+            let mut ray = tip / cos;
+            let mut inside = true;
+            for _ in 0..SWEEP_ITERATIONS {
+                let across = chipwise_trig::hypot(offset, ray * sin);
+                let Some(lift) = bottom
+                    .at(across.min(radius + 1e-12))
+                    .filter(|_| across <= radius)
+                else {
+                    inside = false;
+                    break;
+                };
+                ray = (tip + lift) / cos;
+            }
+            if inside {
+                deepest = deepest.min(ray);
+            }
+        }
+    }
+    deepest
 }
 
 /// What a finish over placed rows will take, from the reach map alone,
