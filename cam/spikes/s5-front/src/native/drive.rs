@@ -488,7 +488,8 @@ fn helix(orbit: &[Point], top: f64, depth: f64) -> Result<Vec<PathPoint>, String
 /// outward normal in reverse, every point of the blank swept by this lead
 /// is already inside the disc at the start of the cut.
 fn outside_start(to: Point, radius: f64, model: PostedModel) -> Option<Point> {
-    let offset: Point = std::array::from_fn(|i| to[i] - to[i].clamp(model.blank_min[i], model.blank_max[i]));
+    let offset: Point =
+        std::array::from_fn(|i| to[i] - to[i].clamp(model.blank_min[i], model.blank_max[i]));
     let distance = offset[0].hypot(offset[1]);
     if distance <= SAME_POINT_MM || distance >= radius {
         return None;
@@ -752,6 +753,63 @@ mod tests {
             },
             choices: None,
         }
+    }
+
+    #[test]
+    fn an_outside_arrival_feeds_onto_the_rim_after_clearing_the_blank() {
+        // Heat sink, 12 mm cutter. A link all the way to the first cut
+        // took a sliver off the rim on the last 2% of the move (#394).
+        let model = PostedModel {
+            blank_min: [0.0, 0.0, -28.0],
+            blank_max: [65.0, 55.0, 0.0],
+            cut_feed_mm_min: 3000.0,
+            entry_feed_mm_min: 500.0,
+            ramp_feed_mm_min: 500.0,
+            flute_length_mm: 18.0,
+        };
+        let start = [-4.03125, 13.73];
+        let end = [-3.85, 14.07];
+        let level = Level {
+            tool_radius: 6.0,
+            ..level()
+        };
+        for retraction in [None, Some(Retraction::Full)] {
+            let heights = Heights {
+                retraction,
+                ..heights()
+            };
+            let prior = [-8.0, 11.8];
+            let mut tail = None;
+            let result = super::level(
+                &level,
+                model,
+                vec![vec![[-8.0, 8.0], prior], vec![start, end]],
+                vec![],
+                vec![None, Some(vec![prior, start])],
+                &mut tail,
+                heights,
+                0,
+                &mut |_, path, pass| {
+                    if pass == 1 {
+                        let (travel, cut) = path.split_at(path.len() - 2);
+                        assert!(!travel.is_empty());
+                        assert!(travel.iter().all(|point| point.x <= -6.0));
+                        assert_eq!(cut[0].kind, MoveKind::Lead);
+                        assert_eq!(cut[0].xy(), start);
+                        assert_eq!(cut[1].kind, MoveKind::Cut);
+                        assert_eq!(cut[1].xy(), end);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(result.passes, 2);
+            assert!(result.missed.is_empty());
+        }
+        assert_eq!(outside_start([10.0, 5.0], 6.0, model), None);
+        assert_eq!(outside_start([-7.0, 5.0], 6.0, model), None);
+        let corner = outside_start([-3.0, -4.0], 6.0, model).unwrap();
+        assert!((corner[0].hypot(corner[1]) - 6.0 - LINK_MARGIN).abs() < 1e-9);
     }
 
     /// The first arrival offered from the end of a pass at depth to the
