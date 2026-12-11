@@ -59,6 +59,7 @@ mod decoded;
 mod tiles;
 
 use crate::{
+    features,
     frame::{Frame, setup_frame},
     mesh::simulation_mesh,
     post::{self, Lowering},
@@ -546,8 +547,8 @@ impl<'a> ReplayProgram<'a> {
             .get(0)
             .and_then(|first| first["id"].as_str())
             == Some(setup_id);
-        // Threads are judged once: on the stock the job's last program
-        // leaves, when every setup before it handed its stock on.
+        // Features and threads are judged once: on the stock the job's last
+        // program leaves, when every setup before it handed its stock on.
         let last = planned
             .programs
             .iter()
@@ -560,6 +561,11 @@ impl<'a> ReplayProgram<'a> {
                 part, planned, setup_id, &stock, &context,
             )?);
             timing("simulation threads", started);
+            let started = Instant::now();
+            stock_findings.extend(features::findings(
+                part, planned, setup_id, &stock, &context,
+            )?);
+            timing("simulation features", started);
         }
         // The stock a left-out toolpath would have removed is still standing
         // in this replay. What a later toolpath meets of it is true of the

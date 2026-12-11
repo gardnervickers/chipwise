@@ -12,6 +12,15 @@ pub struct SurfaceHit {
     pub distance: f64,
 }
 
+/// A point on the part's surface, from [PartMesh::surface_samples].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceSample {
+    pub face: usize,
+    pub point: Point,
+    /// Unit normal oriented by the triangle winding.
+    pub normal: Point,
+}
+
 #[derive(Clone, Debug)]
 pub struct PartMesh {
     triangles: Vec<Triangle>,
@@ -165,6 +174,36 @@ impl PartMesh {
             normal: scale(normal, triangle.normal_squared.sqrt().recip()),
             distance: best.0.sqrt(),
         })
+    }
+
+    /// Points spread over each face, about `spacing` apart, with the unit
+    /// normal of the triangle each lies on, oriented by its winding. A
+    /// triangle gives at least its centre and at most 32² points.
+    pub fn surface_samples(&self, spacing: f64) -> Vec<SurfaceSample> {
+        let mut samples = Vec::new();
+        for triangle in &self.triangles {
+            let [a, ..] = triangle.vertices;
+            let longest = [triangle.ab, triangle.ac, triangle.bc]
+                .map(|edge| norm(edge))
+                .into_iter()
+                .fold(0.0, f64::max);
+            let steps = (longest / spacing).ceil().clamp(1.0, 32.0) as usize;
+            let normal = scale(triangle.normal, triangle.normal_squared.sqrt().recip());
+            for i in 0..steps {
+                for j in 0..steps - i {
+                    let (u, v) = (
+                        (i as f64 + 1.0 / 3.0) / steps as f64,
+                        (j as f64 + 1.0 / 3.0) / steps as f64,
+                    );
+                    samples.push(SurfaceSample {
+                        face: triangle.face,
+                        point: add(a, add(scale(triangle.ab, u), scale(triangle.ac, v))),
+                        normal,
+                    });
+                }
+            }
+        }
+        samples
     }
 
     /// Whether no part of the surface lies within `tolerance` of a point.

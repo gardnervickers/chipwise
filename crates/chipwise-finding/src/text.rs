@@ -25,6 +25,12 @@ pub(crate) fn line(finding: &Finding) -> String {
                 None => "A threaded hole is not threaded".into(),
             };
         }
+        known if *known == code::FEATURE_NOT_CUT => {
+            return match detail {
+                Some(feature) => format!("{feature} is not machined"),
+                None => "A feature of the part is not machined".into(),
+            };
+        }
         known if *known == code::AXIS_MISMATCH => {
             return match finding.observed {
                 Some(degrees) => {

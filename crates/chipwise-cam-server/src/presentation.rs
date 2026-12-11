@@ -6,6 +6,7 @@ use chipwise_cam::{
     Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned,
     spec::{self, CalculatedParams, ChipLoadUnit, settings as fields},
 };
+use chipwise_finding::code;
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -632,16 +633,32 @@ pub(crate) fn snapshot(
         "toolpath not in the program",
         "toolpaths not in the program",
     );
-    // What keeps the job from reading ready: a toolpath that is switched
-    // off or not in the program. Material left does not, and is not
-    // reported (Gardner, 2026-12-10): the stock view shows it.
-    let unfinished: Vec<_> = [
-        (left_out_count, &left_out_summary),
-        (switched_off, &off_summary),
-    ]
-    .into_iter()
-    .filter_map(|(count, text)| (count > 0).then_some(text))
-    .collect();
+    // A feature of the part no cutter reached, as the report words it:
+    // "4 holes are not machined".
+    let not_machined = verification
+        .into_iter()
+        .flat_map(|report| rows(&report["problems"]))
+        .filter(|problem| {
+            problem["code"] == code::FEATURE_NOT_CUT.as_str() && problem["accepted"] != true
+        })
+        .filter_map(|problem| problem["text"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    // What keeps the job from reading ready: a feature not machined, or a
+    // toolpath that is switched off or not in the program. Material left
+    // does not, and is not reported (Gardner, 2026-12-10): the stock view
+    // shows it.
+    let unfinished: Vec<_> = not_machined
+        .iter()
+        .cloned()
+        .chain(
+            [
+                (left_out_count, &left_out_summary),
+                (switched_off, &off_summary),
+            ]
+            .into_iter()
+            .filter_map(|(count, text)| (count > 0).then(|| text.clone())),
+        )
+        .collect();
     // Coverage that is worth knowing but does not leave the job unfinished:
     // a note, which neither makes the job incomplete nor counts as a
     // warning. A vise holding a cut above the part's bottom is the ordinary
@@ -677,7 +694,7 @@ pub(crate) fn snapshot(
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
-            "leftoverCount":leftover_count, "unfinished":unfinished, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
+            "leftoverCount":leftover_count, "unfinished":unfinished, "notMachined":not_machined, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
             "coverage":{"leftOut":left_out_count, "switchedOff":switched_off, "materialLeft":material_left,
                 "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
     // A Tap is offered only on a machine that taps rigidly.

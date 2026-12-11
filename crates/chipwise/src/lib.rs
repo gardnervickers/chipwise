@@ -29,6 +29,7 @@ pub mod output;
 pub mod plan;
 pub mod release;
 pub mod stock;
+mod features;
 mod threads;
 pub mod verify;
 // Program assembly and posting as the server calls them today. The typed
