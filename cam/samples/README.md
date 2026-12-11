@@ -8,6 +8,8 @@ Made by `make_samples.py` (build123d 0.13): `python make_samples.py .`
 - `shaft.step` 24 mm diameter x 60 round bar along X, for rotary work. A wrapped pocket 20 long and 40 degrees wide with a floor 2 mm below the surface and radial walls, a 1.5 mm deep flat on the opposite side, a 5 mm cross hole through the flat. `shaft-groove.step` adds a groove 5 mm wide and 1.5 mm deep all the way around at x 3 to 8; it is a test fixture for the wrapped pocket, because a 3-axis plan cannot finish that groove. Opens with bar stock along X on the PM-728VT with no workholding: the bar is held in the rotary's chuck, which is not modelled yet.
 - `bearing-block.step` two bearing blocks in one part, 50 x 36 x 36 along X with R8 corners, cut from 46 mm round bar for rotary work. A slot 16 wide and 18 deep along X splits the body into two blocks on a common base; each block has a 22 mm bore for a 608 bearing, both on one axis along Y across the slot. Opens with 46 mm bar cut to the part's length along X on the PM-728VT, zero on the bar's axis at its left end.
 
+The two rotary samples open from authored jobs, `shaft.job.json` and `bearing-block.job.json`: the bar, the machine, the zero and every toolpath at the angle it is written at. Nothing is added when they open. The other samples open with the toolpaths the app suggests for their faces.
+
 To rebuild one sample: `python make_samples.py . shaft`.
 
 `../acceptance/challenges.json` lists the shop challenges given at random to persona test agents.

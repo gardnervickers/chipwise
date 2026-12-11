@@ -4,7 +4,6 @@ use tower::ServiceExt;
 
 use crate::common::*;
 
-
 #[tokio::test]
 async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     // The shared router can reuse the usual cube's path across API tests.

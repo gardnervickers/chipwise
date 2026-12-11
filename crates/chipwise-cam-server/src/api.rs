@@ -400,9 +400,9 @@ async fn create(
                 // toolpath at the angle it was written at. Nothing is added.
                 let authored: Option<&[u8]> = match sample.as_str() {
                     "shaft" => Some(include_bytes!("../../../cam/samples/shaft.job.json")),
-                    "bearing-block" => {
-                        Some(include_bytes!("../../../cam/samples/bearing-block.job.json"))
-                    }
+                    "bearing-block" => Some(include_bytes!(
+                        "../../../cam/samples/bearing-block.job.json"
+                    )),
                     _ => None,
                 };
                 let session = if let Some(job) = authored {

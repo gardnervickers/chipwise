@@ -92,7 +92,7 @@
   },
   "operations": [
    {
-    "id": "top-roughing-94b94e787248beee",
+    "id": "44403918-f89e-53fe-b80c-ed4b06589b85",
     "setup": "top",
     "kind": "roughing",
     "name": "Rough stock",
@@ -105,7 +105,7 @@
     }
    },
    {
-    "id": "top-roughing-2d76979657f292e9",
+    "id": "f9479f52-da0f-5372-83a8-089bdb51b0ab",
     "setup": "top",
     "kind": "roughing",
     "name": "Rough side A270",
@@ -140,7 +140,7 @@
     }
    },
    {
-    "id": "top-roughing-5220004c6aa9e7ff",
+    "id": "0b6a1917-dec3-5aee-ad63-13bc18aa0e05",
     "setup": "top",
     "kind": "roughing",
     "name": "Rough side A90",
@@ -175,7 +175,7 @@
     }
    },
    {
-    "id": "top-roughing-5b718e0334e96fd2",
+    "id": "b7a17305-ec7a-5656-915e-a1484056c1ed",
     "setup": "top",
     "kind": "roughing",
     "name": "Rough side A180",
@@ -207,7 +207,7 @@
     }
    },
    {
-    "id": "top-holes-328b4970e18bfe4b",
+    "id": "fcbfcdbe-5389-564d-8827-249d0058c813",
     "setup": "top",
     "kind": "bore",
     "name": "Machine 1 \u00d7 \u00d822 mm at A90",
@@ -228,7 +228,7 @@
     }
    },
    {
-    "id": "top-holes-ff0e960ec72078e8",
+    "id": "5bc12ff0-cea7-5c37-adcf-cfc73aaab9e3",
     "setup": "top",
     "kind": "bore",
     "name": "Machine 1 \u00d7 \u00d822 mm at A270",
@@ -249,7 +249,7 @@
     }
    },
    {
-    "id": "top-rotary_finish-79b134cd86883f09",
+    "id": "e4341f06-93a4-5ff8-bdf3-3f445c461c70",
     "setup": "top",
     "kind": "rotary_finish",
     "name": "Rotary finish",
@@ -273,7 +273,7 @@
     }
    },
    {
-    "id": "top-flat_finish-06e80bfb74b18cbd",
+    "id": "f9401b56-3db6-5bd5-a730-f08d9e090b97",
     "setup": "top",
     "kind": "flat_finish",
     "name": "Finish top face Z18",
@@ -290,7 +290,7 @@
     }
    },
    {
-    "id": "top-roughing-rest-6d93f4252479744f",
+    "id": "b6d91ce7-688b-5f67-bf04-866aff5c55f4",
     "setup": "top",
     "kind": "roughing",
     "name": "Rough floor rest Z0",
@@ -307,7 +307,7 @@
     }
    },
    {
-    "id": "top-flat_finish-9ca9b2337fb475ad",
+    "id": "7664e652-334a-5073-aaff-ffcd19a7c6a6",
     "setup": "top",
     "kind": "flat_finish",
     "name": "Finish floor Z0",
@@ -324,7 +324,7 @@
     }
    },
    {
-    "id": "top-wall_finish-20fed3dd7599c68e",
+    "id": "80ef3838-5e1a-5a2b-8e0a-290f19a04a84",
     "setup": "top",
     "kind": "wall_finish",
     "name": "Finish stepped shoulder Z0",
@@ -340,7 +340,7 @@
     }
    },
    {
-    "id": "top-wall_finish-e18fa2ab911d65e6",
+    "id": "ab4fe1d5-7fd3-5874-9948-a2297e1efa7f",
     "setup": "top",
     "kind": "wall_finish",
     "name": "Finish stepped shoulder Z0",

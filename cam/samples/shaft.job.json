@@ -92,7 +92,7 @@
   },
   "operations": [
    {
-    "id": "top-roughing-94b94e787248beee",
+    "id": "44403918-f89e-53fe-b80c-ed4b06589b85",
     "setup": "top",
     "kind": "roughing",
     "name": "Rough stock",
@@ -105,7 +105,7 @@
     }
    },
    {
-    "id": "top-wrapped_pocket-8254b385d684eed6",
+    "id": "cae6f2cf-01be-5db1-9059-d96e3297d413",
     "setup": "top",
     "kind": "wrapped_pocket",
     "name": "Wrapped pocket",
@@ -121,7 +121,7 @@
     }
    },
    {
-    "id": "top-roughing-b5404748627f629e",
+    "id": "0bc08b84-edad-5c3d-b9bd-3932ad328dd2",
     "setup": "top",
     "kind": "roughing",
     "name": "Rough side A180",
@@ -153,7 +153,7 @@
     }
    },
    {
-    "id": "top-holes-421b39da74e21332",
+    "id": "bf542cb5-8007-5b70-a03c-3d4ee4a1ef7a",
     "setup": "top",
     "kind": "holes",
     "name": "Machine 1 \u00d7 \u00d85 mm at A90",

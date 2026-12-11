@@ -180,7 +180,6 @@ setting nearRuledTolerance
 setting near_ruled_tolerance_mm
 setting offsetPasses
 setting offset_passes
-setting orientations
 setting passAngle
 setting pass_angle_deg
 setting pattern
