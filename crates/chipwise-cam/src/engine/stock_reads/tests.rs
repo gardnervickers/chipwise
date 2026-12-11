@@ -367,6 +367,18 @@ fn recorded_answers_preserve_the_sign_of_zero() {
     assert!(!log.holds_snapshot(&blank));
 }
 
+/// A check is worth its time only while it costs less than planning again.
+#[test]
+fn a_check_slower_than_its_plan_is_reported() {
+    let reads = Reads::new();
+    Recorder::new(&block(), &reads).sampling_pitch();
+    let log = reads.finish().unwrap();
+    assert!(!log.costs_more_than_its_plan(1e9), "an unplanned log");
+    let log = log.planned_in(5.0);
+    assert!(!log.costs_more_than_its_plan(4.0));
+    assert!(log.costs_more_than_its_plan(6.0));
+}
+
 #[test]
 fn clearance_logs_cover_the_round_blank_and_defer_caller_owned_sources() {
     let blank = block();
