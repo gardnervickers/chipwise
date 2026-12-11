@@ -1,0 +1,173 @@
+//! Rotary finish on small bar coupons with known answers, one feature each:
+//! an eccentric round, a journal step, a groove between two shoulders and a
+//! slot along the bar. Each picks every face of the coupon and asks for a
+//! full turn, with a ball mill and with a flat end mill. Coupon dimensions
+//! are in `cam/fixtures/coupons/make_coupons.py`.
+//!
+//! The expectations record what the planner does today. Each piece of the
+//! rotary finishing plan (docs/research/2026-12-11-indexed-roughing-and-
+//! rotary-finishing-plan.md, workstream A) moves the cases it fixes.
+
+use std::time::{Duration, Instant};
+
+use chipwise_cam::{
+    Job, OperationTargets, Part, Planner, analyse_step, engine::NextRegistry,
+    spec::targets::ROTARY_FINISH,
+};
+use serde_json::{Value, json};
+
+/// Each coupon plans in well under this on a loaded machine.
+const PLAN_LIMIT: Duration = Duration::from_secs(10);
+
+struct Outcome {
+    status: String,
+    reason: String,
+    notes: Vec<String>,
+    took: Duration,
+}
+
+fn coupon(step: &[u8]) -> Part {
+    analyse_step(step).unwrap()
+}
+
+/// Plan a full-turn rotary finish of every face of a coupon on 12.4 mm bar.
+fn finish(part: &Part, tool: &str, stepover: f64) -> Outcome {
+    let mut job: Job = serde_json::from_value(json!({
+        "schema_version": 2,
+        "material": "aluminum",
+        "machine": "pm728vt",
+        "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 12.4}, "length": {"grow": 0.5}},
+        "setups": [{
+            "id": "top",
+            "axes": {"z": {"direction": [0.0, 0.0, 1.0]}, "x": {"direction": [1.0, 0.0, 0.0]}},
+            "work_offset": "G54",
+            "origin": {"reference": "stock", "xy": "min_min", "z": "top"},
+            "suggest": false
+        }],
+        "workholding": "none"
+    }))
+    .unwrap();
+    let faces = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|face| face["id"].as_u64().unwrap())
+        .collect();
+    let picks = OperationTargets {
+        faces,
+        ..Default::default()
+    };
+    let overrides = [
+        ("tool", json!(tool)),
+        ("rotaryExtent", json!("full_turn")),
+        ("stepover", json!(stepover)),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect();
+    let id = job
+        .add_operation(ROTARY_FINISH.as_str(), "top", picks, None, overrides)
+        .unwrap();
+    let started = Instant::now();
+    let planned = Planner::default()
+        .plan_preview_with_registry(part, job, &NextRegistry::with_builtin_strategies())
+        .unwrap();
+    let took = started.elapsed();
+    let outcome = planned
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == id.as_str())
+        .unwrap();
+    // The op's own notes, such as the faces it left out.
+    let notes = planned.readiness["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|note| note["kind"] == "limit" && note["target"]["op"] == id.as_str())
+        .filter_map(|note| note["text"].as_str().map(str::to_owned))
+        .collect();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    Outcome {
+        status: text(&outcome["status"]),
+        reason: text(&outcome["reason"]),
+        notes,
+        took,
+    }
+}
+
+fn check(name: &str, outcome: &Outcome, status: &str, reason: &str, notes: &[&str]) {
+    eprintln!(
+        "{name}: {} in {:?}: {} {:?}",
+        outcome.status, outcome.took, outcome.reason, outcome.notes
+    );
+    assert_eq!(outcome.notes, notes, "{name}");
+    assert_eq!(outcome.status, status, "{name}: {}", outcome.reason);
+    assert!(
+        outcome.reason.contains(reason),
+        "{name}: {:?} lacks {reason:?}",
+        outcome.reason
+    );
+    assert!(
+        outcome.took < PLAN_LIMIT,
+        "{name} planned in {:?}",
+        outcome.took
+    );
+}
+
+const ECCENTRIC: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-eccentric.step");
+const JOURNAL_STEP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-journal-step.step");
+const GROOVE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-groove.step");
+const SLOT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-slot.step");
+
+/// Today every coupon plans with a ball mill. Only faces across the axis
+/// are left out: the slot's walls along the axis are still finished from
+/// above, which the tool cannot reach (A1, #319).
+fn ball_mill(name: &str, step: &[u8], left_out: &str) {
+    let note = format!("Left out {left_out}: not around the rotary axis");
+    check(
+        name,
+        &finish(&coupon(step), "bm3", 0.5),
+        "planned",
+        "",
+        &[note.as_str()],
+    );
+}
+
+#[test]
+fn coupon_rotary_finish_ball_mill_eccentric() {
+    ball_mill("eccentric", ECCENTRIC, "face 1, face 2 and face 4");
+}
+
+#[test]
+fn coupon_rotary_finish_ball_mill_journal_step() {
+    ball_mill("journal step", JOURNAL_STEP, "face 1, face 2 and face 4");
+}
+
+#[test]
+fn coupon_rotary_finish_ball_mill_groove() {
+    ball_mill("groove", GROOVE, "face 1, face 2, face 4 and face 6");
+}
+
+#[test]
+fn coupon_rotary_finish_ball_mill_slot() {
+    ball_mill("slot", SLOT, "face 1 and face 3");
+}
+
+/// Today a flat end mill is refused by its kind (A2, #320).
+#[test]
+fn coupon_rotary_finish_flat_end_mill() {
+    for (name, step) in [
+        ("eccentric", ECCENTRIC),
+        ("journal step", JOURNAL_STEP),
+        ("groove", GROOVE),
+        ("slot", SLOT),
+    ] {
+        check(
+            name,
+            &finish(&coupon(step), "em6", 2.0),
+            "refused",
+            "Tool em6 is unsuitable for rotary_finish",
+            &[],
+        );
+    }
+}
