@@ -14,7 +14,7 @@ use super::{
     EntrySelection, EntryStyle, LeadBlock, LeadObstacle, LiftProfile, LinkKind, PieceLinkReport,
     canonical,
     check::{ANGULAR_EPS, CURVE_EPS, Checks, EntryBlock, Motion, at, raised},
-    clearance::{chord_outside, exit, raise, transfer},
+    clearance::{Turn, chord_outside, exit, raise, transfer},
     cut_spans,
     entry::{self, Access, Lead},
     motion_move, motion_span,
@@ -1018,27 +1018,42 @@ impl State {
                     withdrawal_failed |= on_ladder;
                     continue;
                 };
-                if changes_axis && !checks.park(from_top)? {
-                    failed_after_withdrawal |= on_ladder;
-                    continue;
-                }
-                let Some(route) = transfer(via, from_top.tip, top.tip) else {
+                // On a rotary the tool points away from the axis at both
+                // ends, and the table turns it round at the clearance
+                // radius (#340). Any other change of axis turns the tool
+                // at its station, inside a ball of twice its reach.
+                let turn = changes_axis
+                    .then(|| Turn::radial(via, from_top, top, checks.radius))
+                    .flatten();
+                let turned = match &turn {
+                    Some(turn) if !checks.turn(turn)? => {
+                        failed_after_withdrawal |= on_ladder;
+                        continue;
+                    }
+                    Some(turn) => ToolPose {
+                        tip: turn.end().tip,
+                        axis: target.axis,
+                    },
+                    None if changes_axis && !checks.park(from_top)? => {
+                        failed_after_withdrawal |= on_ladder;
+                        continue;
+                    }
+                    None => ToolPose {
+                        tip: from_top.tip,
+                        axis: target.axis,
+                    },
+                };
+                let Some(route) = transfer(via, turned.tip, top.tip) else {
                     failed_after_withdrawal |= on_ladder;
                     continue;
                 };
-                let motions = std::iter::once(from_top.tip)
-                    .chain(route)
-                    .collect::<Vec<_>>();
+                let motions = std::iter::once(turned.tip).chain(route).collect::<Vec<_>>();
                 let cross = entry::lines(&motions, target.axis, MoveKind::Rapid);
                 if !checks.exterior_transfer(&cross)? {
                     failed_after_withdrawal |= on_ladder;
                     continue;
                 }
                 connection.add(withdrawal, checks, tag);
-                let turned = ToolPose {
-                    tip: from_top.tip,
-                    axis: target.axis,
-                };
                 if changes_axis {
                     connection.spans.push(Span::Reposition {
                         from: canonical(from_top),
