@@ -868,13 +868,13 @@ fn unresolved_grazing_is_counted_separately() {
     assert!(result.samples.iter().all(|sample| sample.contact.touched));
 }
 
-/// A round of this radius along X, its side tessellated into this many
-/// facets around.
-fn round(radius: f64, facets: u32) -> TriMesh {
+/// A round of this radius along X, its centre this far off the axis along
+/// Y, its side tessellated into this many facets around.
+fn round(radius: f64, offset: f64, facets: u32) -> TriMesh {
     let around = |i: u32| {
         let (sin, cos) =
             chipwise_trig::sin_cos(std::f64::consts::TAU * f64::from(i) / f64::from(facets));
-        (radius * cos, radius * sin)
+        (offset + radius * cos, radius * sin)
     };
     let points = [-6.0, 6.0]
         .into_iter()
@@ -898,11 +898,19 @@ fn round(radius: f64, facets: u32) -> TriMesh {
 }
 
 /// A flat end mill held radial on a ring around a round, the tool turning
-/// with the ring: its flat bottom holds a ball as wide as itself, so the
-/// ring certifies at the ball's pace instead of the minimum step.
+/// with the ring. On a round about the axis its flat bottom holds a ball as
+/// wide as itself, so the ring certifies at the ball's pace instead of the
+/// minimum step. On a round off the axis the flat meets the surface with
+/// its sharp rim, which no enclosed ball reaches; the rim is covered piece
+/// by piece of each interval, each piece in its own exact orientation.
 #[test]
-fn a_flat_bottom_turning_around_a_round_certifies_through_its_enclosed_ball() {
-    let surface = round(6.0, 192);
+fn a_flat_bottom_turning_around_a_round_certifies_without_the_minimum_step() {
+    for offset in [0.0, 2.0] {
+        flat_ring(round(6.0, offset, 192));
+    }
+}
+
+fn flat_ring(surface: TriMesh) {
     let bvh = Bvh::new(&surface);
     let cutter = Cutter::new(CutterShape::Flat { diameter: 6.0 }, 12.0).unwrap();
     let locator = Locator::new(&bvh, &cutter, 0.0, &FINISH).unwrap();
@@ -926,8 +934,8 @@ fn a_flat_bottom_turning_around_a_round_certifies_through_its_enclosed_ball() {
     let result = locator
         .sample_guide(&guide, &AdaptiveOptions::default(), &FINISH)
         .unwrap();
-    // Without the ball every interval ran to the minimum step: 18,433
-    // samples, none certified.
+    // Before, every interval ran to the minimum step: 18,433 samples about
+    // the axis and 17,443 off it, none certified.
     assert!(result.samples.len() <= 6_000, "{:?}", result.stats);
     let step = path.length() / f64::from(segments);
     assert_dense_chord_bound(&result, path.length(), |s| {
