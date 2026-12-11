@@ -84,6 +84,46 @@ impl SweepCompiler<'_> {
         })
     }
 
+    /// How far each layer of the tool reaches from its tip, in layer
+    /// order, or `None` when the tool table has no geometry at this index.
+    /// A turning move needs only as many pieces for a layer as its own far
+    /// end needs, so a cutter is not cut as finely as a long holder.
+    pub fn layer_reaches(&self, tool: usize) -> Option<Vec<f64>> {
+        self.tools.get(tool).map(|layers| {
+            layers
+                .iter()
+                .map(|layer| layer.high + layer.max_radius)
+                .collect()
+        })
+    }
+
+    /// Sweep one layer of the tool along one span. Spans of one move are
+    /// added in time order; at one time, layers meet stock first on the
+    /// side the tool moves toward.
+    pub fn layer_span(&mut self, tool: usize, layer: usize, span: SweepSpan) -> Result<(), String> {
+        let Some(layer) = self.tools.get(tool).and_then(|layers| layers.get(layer)) else {
+            return Err(format!(
+                "No simulation geometry at tool index {tool} on line {}",
+                span.line
+            ));
+        };
+        let meta = SweepMeta {
+            motion: span.motion,
+            rapid: span.rapid,
+            rotary: span.rotary,
+            line: span.line,
+        };
+        append_span(
+            &mut self.sweeps,
+            std::slice::from_ref(layer),
+            self.grid,
+            meta,
+            span.fractions,
+            span.from,
+            span.to,
+        )
+    }
+
     /// Sweep every layer of the tool along one span.
     pub fn span(&mut self, tool: usize, span: SweepSpan) -> Result<(), String> {
         let Some(layers) = self.tools.get(tool) else {

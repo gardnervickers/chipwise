@@ -2000,6 +2000,11 @@ impl SweptStock {
     pub fn remaining_mm3(&self) -> f64 {
         self.remaining_mm3
     }
+
+    /// How many tool-layer sweeps cut the stock: the replay's size.
+    pub fn sweep_count(&self) -> usize {
+        self.sweeps.len()
+    }
 }
 
 /// The read-only interface the verdict is built on: the grid, the runs along
