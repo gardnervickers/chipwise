@@ -33,7 +33,7 @@ use crate::{
     plan_cache::{OperationPaths, OrderedInputs, PlanCache, PlanKeys, PreparedInput},
     plan_queue::{PlanQueue, Turn},
     presentation,
-    simulation::{DEFAULT_RESOLUTION, Simulations},
+    simulation::Simulations,
     write_atomic,
 };
 
@@ -860,8 +860,10 @@ impl App {
     /// A setup's playback plays the setups before it as it needs them, but
     /// they are announced after it. Each setup takes the playback lane on
     /// its own, so a request for another setup waits for one setup at
-    /// most, and a newer revision stops the rest. Verification starts once
-    /// the first setup has played. False when there is nothing to play.
+    /// most, and a newer revision stops the rest. Its volume is not made
+    /// here: the lane would be held for it while the view waits to ask for
+    /// the manifest. Verification starts once the first setup has played.
+    /// False when there is nothing to play.
     pub fn start_playbacks(self: &Arc<Self>, job: &Arc<Session>, rev: u64) -> bool {
         let Ok(state) = job.lock() else {
             return false;
@@ -887,14 +889,16 @@ impl App {
                 let id = setup.clone();
                 let played = app
                     .run_playback_work(&run, move || {
-                        let playback = simulations.playback(rev, &id, &part, &plan).ok()?;
-                        // The view loads the volume next.
-                        playback
-                            .volume(rev, DEFAULT_RESOLUTION, simulations.canceled())
-                            .ok()
+                        simulations.playback(rev, &id, &part, &plan).ok()
                     })
                     .await;
-                if index == 0 {
+                // A verification already asked for and failed meanwhile is
+                // not started again from here.
+                if index == 0
+                    && job
+                        .lock()
+                        .is_ok_and(|state| state.verification_error.is_none())
+                {
                     app.start_verification(&job, rev);
                 }
                 if !run.is_current() {
