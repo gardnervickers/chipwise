@@ -785,7 +785,10 @@ impl<'a> Recipe<'a> {
         };
         // Read before the section is limited, over the scheduled stock. A
         // limit on the tool centres is the slab's limit too; it is left out.
-        let slab = if cut_here || self.centre_limit.is_some() {
+        // A level stepping up after a deeper cut has no slab of its own:
+        // the scheduled stock above it is mostly cut, and what stands is in
+        // `now`.
+        let slab = if cut_here || cut_below || self.centre_limit.is_some() {
             Vec::new()
         } else {
             self.slab_stock(
