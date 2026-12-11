@@ -32,6 +32,18 @@ fn coupon(step: &[u8]) -> Part {
 
 /// Plan a full-turn rotary finish of every face of a coupon on 12.4 mm bar.
 fn finish(part: &Part, tool: &str, stepover: f64) -> Outcome {
+    let (job, id) = finish_job(part, tool, Some(stepover));
+    let started = Instant::now();
+    let planned = Planner::default()
+        .plan_preview_with_registry(part, job, &NextRegistry::with_builtin_strategies())
+        .unwrap();
+    let took = started.elapsed();
+    outcome(&planned, &id, took)
+}
+
+/// A job with a full-turn rotary finish of every face of a coupon on 12.4
+/// mm bar, and the finish's id.
+fn finish_job(part: &Part, tool: &str, stepover: Option<f64>) -> (Job, String) {
     let mut job: Job = serde_json::from_value(json!({
         "schema_version": 2,
         "material": "aluminum",
@@ -57,33 +69,32 @@ fn finish(part: &Part, tool: &str, stepover: f64) -> Outcome {
         faces,
         ..Default::default()
     };
-    let overrides = [
-        ("tool", json!(tool)),
-        ("rotaryExtent", json!("full_turn")),
-        ("stepover", json!(stepover)),
-    ]
-    .into_iter()
-    .map(|(key, value)| (key.to_owned(), value))
-    .collect();
+    let mut overrides: serde_json::Map<String, Value> =
+        [("tool", json!(tool)), ("rotaryExtent", json!("full_turn"))]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
+    if let Some(stepover) = stepover {
+        overrides.insert("stepover".into(), json!(stepover));
+    }
     let id = job
         .add_operation(ROTARY_FINISH.as_str(), "top", picks, None, overrides)
         .unwrap();
-    let started = Instant::now();
-    let planned = Planner::default()
-        .plan_preview_with_registry(part, job, &NextRegistry::with_builtin_strategies())
-        .unwrap();
-    let took = started.elapsed();
+    (job, id)
+}
+
+fn outcome(planned: &chipwise_cam::Planned, id: &str, took: Duration) -> Outcome {
     let outcome = planned
         .operation_outcomes
         .iter()
-        .find(|outcome| outcome["id"] == id.as_str())
+        .find(|outcome| outcome["id"] == id)
         .unwrap();
     // The op's own notes, such as the faces it left out.
     let notes = planned.readiness["notes"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|note| note["kind"] == "limit" && note["target"]["op"] == id.as_str())
+        .filter(|note| note["kind"] == "limit" && note["target"]["op"] == id)
         .filter_map(|note| note["text"].as_str().map(str::to_owned))
         .collect();
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
@@ -143,42 +154,120 @@ fn finishes(name: &str, step: &[u8], tool: &str, across: &str, unreached: Option
 
 #[test]
 fn coupon_rotary_finish_eccentric_ball_mill() {
-    finishes("eccentric", ECCENTRIC, "bm3", "face 1, face 2 and face 4", None);
+    finishes(
+        "eccentric",
+        ECCENTRIC,
+        "bm3",
+        "face 1, face 2 and face 4",
+        None,
+    );
 }
 
 #[test]
 fn coupon_rotary_finish_eccentric_flat_end_mill() {
-    finishes("eccentric", ECCENTRIC, "em6", "face 1, face 2 and face 4", None);
+    finishes(
+        "eccentric",
+        ECCENTRIC,
+        "em6",
+        "face 1, face 2 and face 4",
+        None,
+    );
 }
 
 #[test]
 fn coupon_rotary_finish_journal_step_ball_mill() {
-    finishes("journal step", JOURNAL_STEP, "bm3", "face 1, face 2 and face 4", None);
+    finishes(
+        "journal step",
+        JOURNAL_STEP,
+        "bm3",
+        "face 1, face 2 and face 4",
+        None,
+    );
 }
 
 #[test]
 fn coupon_rotary_finish_journal_step_flat_end_mill() {
-    finishes("journal step", JOURNAL_STEP, "em6", "face 1, face 2 and face 4", None);
+    finishes(
+        "journal step",
+        JOURNAL_STEP,
+        "em6",
+        "face 1, face 2 and face 4",
+        None,
+    );
 }
 
 #[test]
 fn coupon_rotary_finish_groove_ball_mill() {
-    finishes("groove", GROOVE, "bm3", "face 1, face 2, face 4 and face 6", None);
+    finishes(
+        "groove",
+        GROOVE,
+        "bm3",
+        "face 1, face 2, face 4 and face 6",
+        None,
+    );
 }
 
 /// The 6 mm flat is wider than the 5 mm groove: its floor is named.
 #[test]
 fn coupon_rotary_finish_groove_flat_end_mill() {
-    finishes("groove", GROOVE, "em6", "face 1, face 2, face 4 and face 6", Some("face 3"));
+    finishes(
+        "groove",
+        GROOVE,
+        "em6",
+        "face 1, face 2, face 4 and face 6",
+        Some("face 3"),
+    );
 }
 
 #[test]
 fn coupon_rotary_finish_slot_ball_mill() {
-    finishes("slot", SLOT, "bm3", "face 1 and face 3", Some("face 2 and face 4"));
+    finishes(
+        "slot",
+        SLOT,
+        "bm3",
+        "face 1 and face 3",
+        Some("face 2 and face 4"),
+    );
 }
 
 /// The 6 mm flat is wider than the 4 mm slot: its floor is named too.
 #[test]
 fn coupon_rotary_finish_slot_flat_end_mill() {
-    finishes("slot", SLOT, "em6", "face 1 and face 3", Some("face 2, face 4 and face 5"));
+    finishes(
+        "slot",
+        SLOT,
+        "em6",
+        "face 1 and face 3",
+        Some("face 2, face 4 and face 5"),
+    );
+}
+
+/// Each tool's cost on the eccentric coupon, from its reach map alone and
+/// without laying out a toolpath: the flat end mill's rows step nearly its
+/// width on the round and take a fraction of the ball's time.
+#[test]
+fn coupon_rotary_finish_estimates_compare_tools() {
+    let part = coupon(ECCENTRIC);
+    let (job, id) = finish_job(&part, "bm3", None);
+    let tools = ["bm3".to_owned(), "em6".to_owned()];
+    let estimates = Planner::default()
+        .rotary_finish_estimates(
+            &part,
+            &job,
+            &id,
+            &tools,
+            &NextRegistry::with_builtin_strategies(),
+        )
+        .unwrap();
+    let minutes = |index: usize| estimates[index]["estimate"]["minutes"].as_f64().unwrap();
+    let rows = |index: usize| estimates[index]["estimate"]["rows"].as_u64().unwrap();
+    assert_eq!(estimates[0]["toolId"], "bm3");
+    assert!(minutes(1) < 0.5 * minutes(0), "{estimates:?}");
+    assert!(rows(1) < rows(0), "{estimates:?}");
+    // The job itself is unchanged: its finish still holds the ball.
+    assert!(
+        job.operations
+            .iter()
+            .all(|op| !op.overrides.contains_key("rotary_estimate_only"))
+    );
 }

@@ -664,6 +664,83 @@ impl Planner {
         plan_inner(part, job, self, registry, false)
     }
 
+    /// What a rotary finish would take with each of `tools`: its rows,
+    /// minutes and the faces it cannot reach, from the tool's reach map
+    /// alone, without laying out toolpaths or changing `job`. Information
+    /// for comparing tools; nothing here picks one.
+    pub fn rotary_finish_estimates(
+        &self,
+        part: &Part,
+        job: &Job,
+        operation: &str,
+        tools: &[String],
+        registry: &engine::NextRegistry,
+    ) -> Result<Vec<Value>, String> {
+        let Some(original) = job.operations.iter().find(|op| op.id == operation) else {
+            return Err(format!("unknown operation {operation}"));
+        };
+        if original.kind != spec::targets::ROTARY_FINISH {
+            return Err(format!("operation {operation} is not a rotary finish"));
+        }
+        // Each tool plans the finish alone, asked for its cost only, side
+        // by side.
+        let estimate = |tool: &String| -> Result<Value, String> {
+            let mut copy = job.clone();
+            for op in &mut copy.operations {
+                if op.id == operation {
+                    op.overrides.insert("tool".into(), json!(tool));
+                    op.overrides
+                        .insert(engine::ROTARY_ESTIMATE_ONLY.into(), json!(true));
+                } else {
+                    op.enabled = false;
+                }
+            }
+            let planned = Planner::default().plan_preview_with_registry(part, copy, registry)?;
+            let outcome = planned
+                .operation_outcomes
+                .iter()
+                .find(|outcome| outcome["id"] == operation);
+            let readouts = planned
+                .job
+                .operations
+                .iter()
+                .find(|op| op.id == operation)
+                .map(|op| op.readouts.clone())
+                .unwrap_or_default();
+            let estimate = &readouts[engine::ROTARY_ESTIMATE];
+            // An estimate means the tool can run the finish; otherwise
+            // the reason it cannot.
+            let (status, reason) = if estimate.is_null() {
+                (
+                    outcome.map_or(Value::Null, |outcome| outcome["status"].clone()),
+                    outcome.map_or(Value::Null, |outcome| outcome["reason"].clone()),
+                )
+            } else {
+                (json!("estimated"), Value::Null)
+            };
+            Ok(json!({
+                "toolId": tool,
+                "status": status,
+                "reason": reason,
+                "estimate": estimate,
+                "notes": readouts["limitNotes"],
+            }))
+        };
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = tools
+                .iter()
+                .map(|tool| scope.spawn(|| estimate(tool)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .map_err(|_| "A tool's estimate failed".to_owned())?
+                })
+                .collect()
+        })
+    }
     /// Replay through the last operation for export eligibility. Session plans
     /// keep the findings without retaining the final stock grid.
     pub fn plan_with_stock_checks(
