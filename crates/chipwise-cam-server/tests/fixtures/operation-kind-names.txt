@@ -286,8 +286,10 @@ setting tap_lead_mm
 setting thread
 setting threadDirection
 setting threadHand
+setting threadMajor
 setting thread_direction
 setting thread_hand
+setting thread_major_mm
 setting tipOffset
 setting tool
 setting toolId
