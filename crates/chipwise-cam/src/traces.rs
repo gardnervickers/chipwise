@@ -129,23 +129,33 @@ impl<K: PartialEq, R, V> TraceStore<K, R, V> {
     /// Plans keyed without stamped settings can have several valid answers
     /// under the same key. A different answer today does not invalidate an
     /// older one when an edit is undone. Try the most recent answer first.
-    pub(crate) fn matching(&mut self, key: &K, verify: impl Fn(&R, &V) -> bool) -> Option<&V> {
+    /// Discard corrupt answers immediately, including their byte charge.
+    pub(crate) fn matching(
+        &mut self,
+        key: &K,
+        intact: impl Fn(&V) -> bool,
+        applies: impl Fn(&R, &V) -> bool,
+    ) -> Option<&V> {
         if !self.is_enabled() {
             return None;
         }
         let mut found = false;
-        let index = self.entries.iter().rposition(|entry| {
+        for index in (0..self.entries.len()).rev() {
+            let entry = &self.entries[index];
             if &entry.key != key {
-                return false;
+                continue;
             }
             found = true;
-            verify(&entry.reads, &entry.value)
-        });
-        if let Some(index) = index {
-            self.stats.hits += 1;
-            let entry = self.entries.remove(index)?;
-            self.entries.push_back(entry);
-            return self.entries.back().map(|entry| &entry.value);
+            if !intact(&entry.value) {
+                self.bytes -= self.entries.remove(index)?.bytes;
+                continue;
+            }
+            if applies(&entry.reads, &entry.value) {
+                self.stats.hits += 1;
+                let entry = self.entries.remove(index)?;
+                self.entries.push_back(entry);
+                return self.entries.back().map(|entry| &entry.value);
+            }
         }
         if found {
             self.stats.verification_misses += 1;

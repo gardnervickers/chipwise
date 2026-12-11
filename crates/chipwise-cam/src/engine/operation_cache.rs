@@ -501,16 +501,19 @@ impl OperationCache {
             _ => vec![Arc::new(Shape::Everything)],
         };
         let keyed = |key: Option<Key>, shape: &Shape| Some(combine(key?, shape.key(operation)?));
-        let valid = |result: &CachedResult| {
-            result.as_ref().map_or(true, |cached| {
-                cached.valid() && cached.stamped.holds(operation)
-            })
+        let intact = |result: &CachedResult| result.as_ref().map_or(true, CachedOperation::valid);
+        let applies = |result: &CachedResult| {
+            result
+                .as_ref()
+                .map_or(true, |cached| cached.stamped.holds(operation))
         };
         for shape in &shapes {
             if let Some(key) = keyed(key, shape)
                 && let Some(result) = self
                     .paths
-                    .matching(&key, |beyond, result| valid(result) && beyond.holds(stock))
+                    .matching(&key, intact, |beyond, result| {
+                        applies(result) && beyond.holds(stock)
+                    })
                     .cloned()
             {
                 verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
@@ -548,7 +551,7 @@ impl OperationCache {
                         crate::timing::enabled().then(|| format!("{} reuse check", operation.id));
                     let timing = label.as_deref().map(crate::timing::stage);
                     let start = Instant::now();
-                    let held = valid(result)
+                    let held = (intact(result) && applies(result))
                         .then(|| stock.query_view())
                         .flatten()
                         .and_then(|view| log.held_by(view.as_ref(), keyed(key, shape)));
