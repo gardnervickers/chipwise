@@ -530,6 +530,8 @@ type PlanBuiltFn = Box<dyn Fn(PlanBuilt) + Send>;
 enum PlanScope {
     /// Setups, operations and tools without toolpaths.
     Outline,
+    /// Outline explicit candidate setups and keep the ones with work.
+    SetupSuggestions,
     Paths {
         final_stock: bool,
         pass: usize,
@@ -618,7 +620,6 @@ impl Planner {
         self.cancellation = cancellation;
     }
 
-    /// Setups, operations and tools of the plan for this job, without its toolpaths.
     /// The setups a part calls for: the top, and each other face whose
     /// features only that face's tool reaches, named by the face, with the
     /// job's origin. A job given these setups and asked for its suggestions
@@ -629,11 +630,33 @@ impl Planner {
         job: &Job,
         registry: &engine::NextRegistry,
     ) -> Result<Vec<Setup>, String> {
-        let mut every_face = job.clone();
-        every_face.setups.clear();
-        every_face.operations.clear();
-        every_face.plan_every_face = true;
-        Ok(self.outline(part, every_face, registry)?.job.setups)
+        let mut candidates = job.clone();
+        candidates.operations.clear();
+        candidates.setups = ["top", "bottom", "front", "back", "left", "right"]
+            .into_iter()
+            .map(|face| Setup {
+                id: face.into(),
+                axes: SetupAxes::facing(face).expect("known setup direction"),
+                ..Setup::default()
+            })
+            .collect();
+        let planned = plan_with_assemblies(
+            part,
+            candidates,
+            self,
+            registry,
+            PlanScope::SetupSuggestions,
+            &job_policy::SetupAssemblies::default(),
+        )?;
+        let mut setups = planned.job.setups;
+        for setup in setups.iter_mut().skip(1) {
+            setup.secondary_roughing = planned
+                .job
+                .operations
+                .iter()
+                .any(|op| op.setup == setup.id && op.kind == OpKind::Roughing);
+        }
+        Ok(setups)
     }
 
     /// The job with [`Planner::suggest_setups`]'s setups when it has none of
@@ -991,7 +1014,7 @@ fn plan_job(
     job.stock = rotary_plan::held_stock(&job, part)?;
     tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
-    let implicit_primary = job.setups.is_empty();
+    let setup_suggestions = matches!(scope, PlanScope::SetupSuggestions);
     job.step.sha256.clone_from(&part.sha256);
     cutting::validate_material(&job.material)?;
     if job
@@ -1088,9 +1111,9 @@ fn plan_job(
     let options = plan::Options {
         stock: Some(stock),
         second_side: !rotary_bar
-            && (implicit_primary || job.setups.iter().any(|setup| setup.secondary_roughing)),
+            && (setup_suggestions || job.setups.iter().any(|setup| setup.secondary_roughing)),
         setups: settings::effective_setups(&job),
-        every_face: job.plan_every_face,
+        omit_empty_setups: setup_suggestions,
         finish_outer,
         second_side_grip,
         tap_threads: rigid_tap && saved_tapping.unwrap_or(true),
@@ -1184,7 +1207,7 @@ fn plan_job(
     let mut carried_centers = HashMap::new();
     let mut predecessor_setup: Option<&Value> = None;
     let chain_geometry = engine::ChainGeometry::default();
-    let outline = matches!(scope, PlanScope::Outline);
+    let outline = matches!(scope, PlanScope::Outline | PlanScope::SetupSuggestions);
     let total = job.operations.iter().filter(|op| op.enabled).count();
     let mut done = 0;
     let bar = job
@@ -2614,15 +2637,11 @@ fn normalize_geometry(
     let mut suggestions = HashSet::new();
     let rigid_tap = job.rigid_tapping();
     let setups = plan["setups"].as_array_mut().ok_or("plan has no setups")?;
-    let auto = job.setups.is_empty();
     let mut used_offsets = settings::effective_setups(job)
         .into_iter()
         .map(|setup| setup.work_offset)
         .filter(|offset| !offset.is_empty())
         .collect::<HashSet<_>>();
-    if auto && let Some(offset) = settings::setup_offset_override(job, true) {
-        used_offsets.insert(offset.code().into());
-    }
     let standalone_bottom = setups.len() == 1 && setups[0]["rotation"][2] == json!([0, 0, -1]);
     // Turned operations resolve their targets in their own index frame.
     let rotary_model = (rotary_plan::carries_bar(job, part)?
@@ -2640,26 +2659,12 @@ fn normalize_geometry(
             .as_str()
             .ok_or("missing setup ID")?
             .to_owned();
-        let mut setup = if auto {
-            Setup {
-                id: id.clone(),
-                // A job with no setups of its own plans one for each part
-                // face it cuts, named by the face.
-                axes: SetupAxes::facing(&id).ok_or("missing setup face")?,
-                secondary_roughing: setup_index > 0
-                    && document["operations"].as_array().is_some_and(|ops| {
-                        ops.iter()
-                            .any(|op| op["kind"] == strategy_targets::ROUGHING)
-                    }),
-                ..Setup::default()
-            }
-        } else {
-            job.setups
-                .iter()
-                .find(|setup| setup.id == id)
-                .ok_or("invalid setup ID")?
-                .clone()
-        };
+        let mut setup = job
+            .setups
+            .iter()
+            .find(|setup| setup.id == id)
+            .ok_or("invalid setup ID")?
+            .clone();
         let (workholding, source) = job.workholding_setting(Some(&setup));
         let offset_override = settings::setup_offset_override(job, setup_index == 0);
         let offset_source = if offset_override.is_some() || !setup.work_offset.is_empty() {
@@ -4249,8 +4254,7 @@ mod suggest_setups_tests {
     use super::*;
 
     /// The flip coupon has a pocket on each side, so it calls for a top
-    /// and a bottom setup; a job given them suggests the same operations as
-    /// planning every face did (#190).
+    /// and a bottom setup for their suggested operations (#190).
     #[test]
     fn a_part_calls_for_the_setups_its_features_need() {
         let flip = analyse_step(include_bytes!("../../../cam/fixtures/coupons/flip.step")).unwrap();
@@ -4262,16 +4266,6 @@ mod suggest_setups_tests {
         let ids: Vec<_> = setups.iter().map(|setup| setup.id.as_str()).collect();
         assert_eq!(ids, ["top", "bottom"]);
         assert_eq!(setups[1].axes.face(), Some("bottom"));
-        let every_face = planner
-            .outline(
-                &flip,
-                Job {
-                    plan_every_face: true,
-                    ..Job::default()
-                },
-                &registry,
-            )
-            .unwrap();
         let given = planner
             .outline(
                 &flip,
@@ -4282,15 +4276,15 @@ mod suggest_setups_tests {
                 &registry,
             )
             .unwrap();
-        let ops = |planned: &Planned| {
-            planned
-                .job
-                .operations
-                .iter()
-                .map(|op| op.id.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ops(&given), ops(&every_face));
+        for side in ["top", "bottom"] {
+            assert!(
+                given
+                    .job
+                    .operations
+                    .iter()
+                    .any(|op| { op.setup == side && op.kind == OpKind::Roughing })
+            );
+        }
         let hole = analyse_step(include_bytes!(
             "../../../cam/fixtures/coupons/blind-hole.step"
         ))

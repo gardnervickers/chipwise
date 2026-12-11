@@ -7,15 +7,22 @@ use chipwise_cam::{
             picked_levels, picked_scope, vise_triangles,
         },
     },
+    finish_selection::{AvoidSpec, BoundarySource, BoundarySpec},
     fixtures::lowest_side_depth,
 };
-use chipwise_camcore::pattern::{PatternCtx, PreparedJudge};
+use chipwise_camcore::{
+    pattern::{PatternCtx, PreparedJudge},
+    pipeline::PlanErrorKind,
+    select::{AvoidGeometry, ToolContainment},
+};
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Point2, Point3, PointIn, Region2, Rigid, Unit3, Vec3, VecIn};
+use chipwise_geom::{
+    BooleanOp, Contour2, OffsetOptions, Point2, Point3, PointIn, Region2, Rigid, Unit3, Vec3, VecIn,
+};
 use chipwise_ops_prismatic::{
     adaptive::{
         AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
-        RoughingParams, refined_sections, stock_section,
+        RoughingParams, UNREACHABLE_PICKED_FLOOR, refined_sections, stock_section,
     },
     facing::CutDirection,
 };
@@ -31,8 +38,8 @@ use crate::{
 
 // Match the source section dump's declared curve discretization.
 const SECTION_CHORD_MM: f64 = 0.01;
-const KEEP_OUTS_COVER: &str = "The setup's keep-outs cover all the stock this toolpath would rough. \
-     Move a keep-out or exclude this toolpath from it.";
+const KEEP_OUTS_COVER: &str = "The toolpath's keep-outs cover all the stock it would rough. \
+     Change the Stay off selection or the setup keep-out.";
 /// Room kept between the widest part of the tool and a setup keep-out's
 /// footprint, mm.
 const KEEP_OUT_CLEARANCE_MM: f64 = 1.0;
@@ -79,7 +86,7 @@ pub(super) struct Recipe<'a> {
     silhouette: Option<(Region2, Region2)>,
     /// Setup keep-outs in the chart: where tool centres may not go, and the
     /// stock the operation leaves standing under them.
-    keep_outs: Option<KeepOutShape>,
+    keep_outs: Vec<KeepOutShape>,
 }
 
 pub(super) struct Scheduled {
@@ -137,6 +144,31 @@ impl<'a> Recipe<'a> {
             .transpose()?;
         let frame = input.frame.clone()?;
         let part = input.part_mesh()?;
+        let boundary = input
+            .operation
+            .overrides()
+            .get("boundary")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                roughing_boundary(value, input.part, part, frame, diameter, wall_allowance)
+            })
+            .transpose()?;
+        let has_boundary = boundary.is_some();
+        let region = match (region, boundary) {
+            (Some(picked), Some(boundary)) => {
+                let clipped = picked
+                    .boolean(&boundary, BooleanOp::Intersection, BOUNDARY_OPTIONS)
+                    .map_err(|error| format!("Combining roughing boundaries: {error}"))?
+                    .region;
+                if clipped.components().is_empty() {
+                    return Err(
+                        "The machining boundary and roughing targets have no common area.".into(),
+                    );
+                }
+                Some(clipped)
+            }
+            (picked, boundary) => picked.or(boundary),
+        };
         let parameter = |key| super::resolved(input.operation, key);
         let number = |key| {
             parameter(key)
@@ -290,43 +322,7 @@ impl<'a> Recipe<'a> {
         // against the keep-out's real shape.
         // Each keep-out triangle in the chart, with its highest point along
         // the tool axis: a tip above that cannot bring the tool down on it.
-        let triangles: Vec<([Point2; 3], f64)> = keep_out_triangles(input)?
-            .iter()
-            .map(|triangle| {
-                let chart = triangle.map(|point| {
-                    frame
-                        .frame
-                        .inverse()
-                        .apply_point(PointIn::new(point))
-                        .into_inner()
-                });
-                (
-                    chart.map(|point| point.truncate()),
-                    chart
-                        .iter()
-                        .map(|point| point.z)
-                        .fold(f64::NEG_INFINITY, f64::max),
-                )
-            })
-            .collect();
-        let keep_outs = if triangles.is_empty() {
-            None
-        } else {
-            let tool = input.tool.ok_or("Adaptive Wavefront needs a tool")?;
-            let width = |key: &str| tool[key].as_f64().unwrap_or(0.0);
-            let radius = 0.5 * width("diameter");
-            let reach = 0.5
-                * width("diameter")
-                    .max(width("shank_diameter"))
-                    .max(width("holder_diameter"))
-                + KEEP_OUT_CLEARANCE_MM;
-            Some(KeepOutShape {
-                triangles,
-                centres: reach,
-                material: (reach - radius).max(0.0),
-                clearance: KEEP_OUT_CLEARANCE_MM,
-            })
-        };
+        let keep_outs = roughing_keep_outs(input, part, frame)?;
         // A picked floor is approached through its open ends, like any
         // cleared area, and the stock in front of them goes with it: a
         // finish of the floor runs out through them. For picked bores the
@@ -334,7 +330,8 @@ impl<'a> Recipe<'a> {
         // keeps the tool inside it.
         let approach = match &region {
             Some(region)
-                if input.geometry["chain_bounded_roughing"] != true
+                if !has_boundary
+                    && input.geometry["chain_bounded_roughing"] != true
                     && input.geometry["generated_rest"] != true
                     && input.geometry["roughing_bores"].is_null() =>
             {
@@ -391,7 +388,7 @@ impl<'a> Recipe<'a> {
         self.approach.as_ref().or(self.region.as_ref())
     }
 
-    pub(super) fn schedule(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Scheduled>, String> {
+    pub(super) fn schedule(&self, ctx: &PatternCtx<'_>) -> Result<(Vec<Scheduled>, Option<f64>), String> {
         if !matches!(ctx.cutter.shape(), CutterShape::Flat { .. })
             || !ctx.chart.uniform_metric()
             || ctx.chart.period().is_some()
@@ -421,7 +418,8 @@ impl<'a> Recipe<'a> {
         };
         // Prepared motion is never clipped afterwards, so a picked region
         // bounds the level sections instead of the operation input.
-        let bounded = self.clearing_region().map(|region| RegionBound {
+        let region = self.clearing_region();
+        let bounded = (region.is_some() || self.centre_limit.is_some()).then(|| RegionBound {
             inner: unbounded,
             region,
             centre_limit: self.centre_limit.as_ref(),
@@ -431,9 +429,9 @@ impl<'a> Recipe<'a> {
             Some(bounded) => bounded,
             None => unbounded,
         };
-        let kept_off = self.keep_outs.as_ref().map(|shape| KeepOuts {
+        let kept_off = (!self.keep_outs.is_empty()).then(|| KeepOuts {
             inner: family,
-            shape,
+            shapes: &self.keep_outs,
         });
         let family: &dyn LevelFamily = match &kept_off {
             Some(kept_off) => kept_off,
@@ -463,7 +461,7 @@ impl<'a> Recipe<'a> {
         );
         let base = self.levels_through_floors(ctx, &stepped, &stops);
         // Each level's section is independent of the others.
-        let mut schedule = base
+        let prepared = base
             .par_iter()
             .map(|&level| {
                 family
@@ -473,9 +471,30 @@ impl<'a> Recipe<'a> {
                         section,
                         source: "base",
                     })
-                    .map_err(|e| e.to_string())
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Vec<_>>();
+        // A tool can clear material above a picked floor even when it
+        // cannot reach that final level. Keep the reachable sections and
+        // retain the floor diagnostic if there is no candidate cut at all.
+        let mut unreachable = None;
+        let mut schedule = Vec::with_capacity(prepared.len());
+        for (level, section) in base.into_iter().zip(prepared) {
+            match section {
+                Ok(section) => schedule.push(section),
+                Err(error) if error.kind == PlanErrorKind::RegionEmpty
+                    && error.message == UNREACHABLE_PICKED_FLOOR => unreachable = Some((level.depth, error)),
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        if let Some((_, error)) = &unreachable
+            && schedule.iter().all(|item| {
+                item.section.removable.components().is_empty()
+                    || item.section.centre_domain.components().is_empty()
+            })
+        {
+            return Err(error.to_string());
+        }
+        let base = schedule.iter().map(|item| item.level).collect::<Vec<_>>();
         // Keep-outs that cover everything the toolpath would cut are the
         // reason it cuts nothing, and are named as that.
         if let Some(kept_off) = &kept_off
@@ -511,7 +530,8 @@ impl<'a> Recipe<'a> {
                 .then(a.source.cmp(b.source))
                 .then_with(|| b.level.top.total_cmp(&a.level.top))
         });
-        self.with_step_ups(ctx, family, &base, schedule)
+        let schedule = self.with_step_ups(ctx, family, &base, schedule)?;
+        Ok((schedule, unreachable.map(|(depth, _)| depth)))
     }
 
     /// The schedule with step-up levels after each base level that lies
@@ -996,6 +1016,168 @@ fn silhouette(
             .region;
     }
     Ok(filled)
+}
+
+const BOUNDARY_OPTIONS: OffsetOptions = OffsetOptions {
+    tolerance_mm: 0.005,
+};
+
+fn roughing_keep_outs(
+    input: &NextPlanInput<'_>,
+    part: &chipwise_geom::TriMesh,
+    frame: OperationFrame,
+) -> Result<Vec<KeepOutShape>, String> {
+    let tool = input.tool.ok_or("Adaptive Wavefront needs a tool")?;
+    let width = |key: &str| tool[key].as_f64().unwrap_or(0.0);
+    let radius = width("diameter") * 0.5;
+    let reach = width("diameter")
+        .max(width("shank_diameter"))
+        .max(width("holder_diameter"))
+        * 0.5;
+    let inverse = frame.frame.inverse();
+    let shape = |triangles: Vec<[Point3; 3]>, reach: f64, clearance: f64, face_pick: bool| KeepOutShape {
+        triangles: triangles
+            .into_iter()
+            .map(|triangle| {
+                let chart =
+                    triangle.map(|point| inverse.apply_point(PointIn::new(point)).into_inner());
+                let mut footprint = chart.map(|point| point.truncate());
+                if face_pick {
+                    let [a, b, c] = footprint;
+                    let [start, end] = [[a, b], [a, c], [b, c]].into_iter()
+                        .max_by(|[a, b], [c, d]| a.distance_squared(*b).total_cmp(&c.distance_squared(*d)))
+                        .expect("three projected edges");
+                    let edge = end - start;
+                    // Vertical faces project to line segments. Give those
+                    // segments a small footprint before growing by the
+                    // cutter radius, so the face exclusion still applies.
+                    if edge.length() > 1e-6
+                        && (b - a).perp_dot(c - a).abs() < 0.005 * edge.length()
+                    {
+                        footprint = [start, end, start + edge.perp().normalize() * 0.01];
+                    }
+                }
+                // A picked face's XY footprint is an operation selection.
+                // A physical fixture only excludes levels that reach it.
+                let top = if face_pick {
+                    f64::INFINITY
+                } else {
+                    chart.iter().map(|point| point.z).fold(f64::NEG_INFINITY, f64::max)
+                };
+                (footprint, top)
+            })
+            .collect(),
+        centres: reach + clearance,
+        material: (reach + clearance - radius).max(0.0),
+        clearance,
+    };
+    let mut keep_outs = Vec::new();
+    let fixtures = keep_out_triangles(input)?;
+    if !fixtures.is_empty() {
+        keep_outs.push(shape(fixtures, reach, KEEP_OUT_CLEARANCE_MM, false));
+    }
+    if let Some(value) = input
+        .operation
+        .overrides()
+        .get("avoid")
+        .filter(|v| !v.is_null())
+    {
+        let zones: Vec<AvoidSpec> = serde_json::from_value(value.clone())
+            .map_err(|err| format!("Invalid roughing avoid zones: {err}"))?;
+        for zone in zones {
+            let zone = zone.resolve(input.part)?;
+            // Face exclusions protect the cutter footprint. Physical
+            // workholding is modeled in the setup's collision scene.
+            let faces = match zone.geometry {
+                AvoidGeometry::Faces(faces) | AvoidGeometry::ProtectedFaces(faces) => faces,
+                _ => return Err("Use picked part faces for roughing avoid zones and setup keep-outs for fixtures.".into()),
+            };
+            let triangles: Vec<_> = faces
+                .into_iter()
+                .flat_map(|face| part.face_triangle_ranges(face))
+                .flat_map(|range| range.clone())
+                .filter_map(|index| part.triangle(index))
+                .collect();
+            if triangles.is_empty() {
+                return Err(format!("Avoid zone {:?} has no resolved part surface.", zone.name));
+            }
+            keep_outs.push(shape(triangles, radius, zone.clearance.max(0.005), true));
+        }
+    }
+    Ok(keep_outs)
+}
+
+fn roughing_boundary(
+    value: &Value,
+    part: &Part,
+    mesh: &chipwise_geom::TriMesh,
+    frame: OperationFrame,
+    diameter: f64,
+    wall_allowance: f64,
+) -> Result<Region2, String> {
+    let spec: BoundarySpec = serde_json::from_value(value.clone())
+        .map_err(|err| format!("Invalid roughing boundary: {err}"))?;
+    spec.validate()?;
+    let invalid = |err| format!("Building the roughing boundary: {err}");
+    let area = match spec.source {
+        BoundarySource::Silhouette {} => silhouette(mesh, frame).map_err(invalid)?,
+        BoundarySource::Rectangle {
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+        } => Region2::rectangle(Point2::new(min_x, min_y), Point2::new(max_x, max_y))
+            .map_err(invalid)?,
+        BoundarySource::EdgeLoop { edges } => {
+            let inverse = frame.frame.inverse();
+            let mut vertices = part
+                .edge_loop(&edges)?
+                .into_iter()
+                .map(|position| {
+                    let point = inverse
+                        .apply_point(PointIn::new(Point3::from_array(position)))
+                        .into_inner();
+                    [point.x, point.y, 0.0]
+                })
+                .collect::<Vec<_>>();
+            vertices.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-6);
+            if vertices
+                .first()
+                .zip(vertices.last())
+                .is_some_and(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-6)
+            {
+                vertices.pop();
+            }
+            let contour = Contour2::from_bulges(&vertices, true, 1e-6).map_err(invalid)?;
+            Region2::from_contours(vec![contour], 1e-6).map_err(invalid)?
+        }
+    };
+    let reach = match spec.mode {
+        ToolContainment::Inside => 0.0,
+        ToolContainment::Center => diameter * 0.5,
+        ToolContainment::Outside => {
+            diameter
+                + wall_allowance.max(0.0)
+                + chipwise_cam::spec::adaptive::min_clearing_width(diameter * 0.5)
+        }
+        ToolContainment::On => {
+            return Err(
+                "Choose tool inside, center inside, or tool outside the roughing boundary.".into(),
+            );
+        }
+    };
+    let offset = reach + spec.offset;
+    let area = if offset == 0.0 {
+        area
+    } else {
+        area.offset(offset, BOUNDARY_OPTIONS)
+            .map_err(invalid)?
+            .region
+    };
+    if area.components().is_empty() {
+        return Err("The offset removes the entire roughing boundary.".into());
+    }
+    Ok(area)
 }
 
 /// The pitch the footprint of stock standing above a level is read at,

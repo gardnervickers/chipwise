@@ -44,14 +44,10 @@ fn record_job(
     part: &Part,
     mut job: Job,
 ) -> Job {
-    let outline = Planner::default()
-        .outline(
-            part,
-            crate::Planner::default()
-                .with_suggested_setups(part, job.clone())
-                .unwrap(),
-            NextRegistry::production(),
-        )
+    let mut planner = Planner::default();
+    job = planner.with_suggested_setups(part, job).unwrap();
+    let outline = planner
+        .outline(part, job.clone(), NextRegistry::production())
         .unwrap();
     let case = format!("{sample}/{variant}");
     for setup in outline.setup_geometry["setups"].as_array().unwrap() {

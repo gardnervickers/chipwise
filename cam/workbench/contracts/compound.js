@@ -26,6 +26,7 @@ function rectangle(parts) {
 const fromBounds = (b) => b ? {minX:b.min[0], maxX:b.max[0], minY:b.min[1], maxY:b.max[1]} : {};
 
 const boundary = {
+  editor:true,
   parts(state, ctx) {
     const saved = state.value;
     const source = saved?.source ?? {};

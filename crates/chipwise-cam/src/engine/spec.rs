@@ -750,7 +750,9 @@ static SPECS: &[StrategySpec] = &[
                     &STRATEGY,
                     &CUT_DIRECTION,
                     &RAMP_ANGLE,
+                    &BOUNDARY,
                     &CONTAINMENT,
+                    &AVOID,
                     &BOUNDARY_CONTAINMENT,
                     &BOUNDARY_OFFSET,
                 ],
@@ -1016,7 +1018,7 @@ static SPECS: &[StrategySpec] = &[
         ],
         inspector_fields: client::DRILL_FIELDS,
         overrides: client::SPOT,
-        targets: targets::HOLE_TARGETS,
+        targets: targets::SPOT_TARGETS,
         cutting: cutting::SPOT,
         naming: naming::SPOT,
         ..StrategySpec::hole(

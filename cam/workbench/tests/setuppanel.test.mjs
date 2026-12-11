@@ -2,13 +2,23 @@
 // on the model's sides.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { barSize, setupValueProblem, defaultBarAxis, lineAxis, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../contracts/setuppanel.js';
+import { barSize, setupValueProblem, defaultBarAxis, lineAxis, needsPartBody, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../contracts/setuppanel.js';
 
 const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 // Flipped over X: setup Y is model -Y, setup Z is model -Z.
 const FLIP = [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
 // Front face up: setup Z is model -Y, setup Y is model +Z.
 const FRONT = [[1, 0, 0], [0, 0, 1], [0, -1, 0]];
+
+test('the first setup asks for the part only when several own solids remain', () => {
+  const newJob = {setups:[]};
+  const bodies = [{id:'0.1'}, {id:'0.2'}, {id:'1', product:1}];
+  assert.equal(needsPartBody(newJob, {bodies}), true);
+  assert.equal(needsPartBody({setups:[{id:'top'}]}, {bodies}), false);
+  assert.equal(needsPartBody(newJob, {bodies, selection:{part:'0.1'}}), false);
+  assert.equal(needsPartBody(newJob, {bodies, selection:{stock:'0.2'}}), false);
+  assert.equal(needsPartBody(newJob, {bodies:bodies.slice(1)}), false);
+});
 
 test('the default offset reads as centred allowances', () => {
   assert.deepEqual(relativeRows({mode: 'offset', sides: 2, top: 1, bottom: 1}, I),

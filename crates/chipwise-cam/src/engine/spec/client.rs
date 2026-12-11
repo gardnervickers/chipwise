@@ -117,7 +117,9 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &CUT_DIRECTION,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
+    &BOUNDARY,
     &CONTAINMENT,
+    &AVOID,
     &TOOL,
 ];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[

@@ -22,6 +22,9 @@ use crate::facing::CutDirection;
 /// Default helix and contour ramp incline, 3 degrees.
 pub const DEFAULT_RAMP_ANGLE: f64 = PI / 60.0;
 
+/// A floor-specific lack of cutter access. Upper roughing levels may still run.
+pub const UNREACHABLE_PICKED_FLOOR: &str = "The selected tool cannot reach the picked roughing floor with the programmed allowances. Select a smaller tool or adjust the allowances.";
+
 /// Dimensions and cutting limits of a roughing operation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoughingParams {
