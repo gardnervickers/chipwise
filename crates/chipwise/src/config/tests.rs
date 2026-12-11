@@ -1166,12 +1166,12 @@ fn a_bar_too_short_for_its_chuck_is_refused() {
         chuck: Some(serde_json::from_value(json!({})).unwrap()),
         ..Setup::default()
     });
-    // The 25.4 mm cube and the chuck's 10 mm grip and 10 mm stick-out.
+    // The 25.4 mm cube and the chuck's 10 mm grip and 25 mm stick-out.
     let bar = |length: f64| json!({"mode":"cylinder","axis":"x","diameter":40.,"height":length});
-    draft.settings["stock"] = bar(40.);
+    draft.settings["stock"] = bar(60.);
     let error = draft.prepare(&part).unwrap_err();
     assert!(error.contains("stick-out"), "{error}");
-    draft.settings["stock"] = bar(50.);
+    draft.settings["stock"] = bar(61.);
     draft.prepare(&part).unwrap();
 }
 
