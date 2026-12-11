@@ -361,6 +361,20 @@ mod pocket {
         };
         let helix = |lead: f64| groove(lead, 4.0);
         let passes = helix(14.0).unwrap();
+        // Every piece of rows ramps in from above the bar, so the tool can
+        // reach its start whatever the level above left there (#354). Wall
+        // passes start on the level their rows have just cleared.
+        let pieces: Vec<_> = passes
+            .iter()
+            .filter_map(|pass| match pass {
+                Pass::Poses { samples, .. } if samples[1].kind == MoveKind::Ramp => Some(samples),
+                _ => None,
+            })
+            .collect();
+        assert!(pieces.len() >= 2, "{}", pieces.len());
+        for samples in pieces {
+            assert!(polar(&samples[0]).0 > RADIUS, "{:?}", samples[0].tip);
+        }
         let samples: Vec<&PoseSample> = passes
             .iter()
             .flat_map(|pass| match pass {

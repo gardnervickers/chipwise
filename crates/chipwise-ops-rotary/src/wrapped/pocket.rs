@@ -532,13 +532,19 @@ impl WrappedPocket {
                     } else {
                         RAMP_CLEARANCE_MM
                     };
-                    let start = above + clearance;
-                    let drop = start - level.depth;
                     let length = length(from, to, level.radius);
-                    let legs = (drop / (length * chipwise_trig::tan(self.ramp_angle)))
-                        .ceil()
-                        .max(1.0);
-                    if !legs.is_finite() || legs > MAX_RAMP_LEGS {
+                    let ramp = |start: f64| {
+                        let drop = start - level.depth;
+                        let legs = (drop / (length * chipwise_trig::tan(self.ramp_angle)))
+                            .ceil()
+                            .max(1.0);
+                        (legs.is_finite() && legs <= MAX_RAMP_LEGS).then(|| {
+                            let legs = legs as u32;
+                            (start, drop, legs, if legs % 2 == 1 { to } else { from })
+                        })
+                    };
+                    let Some((mut start, mut drop, mut legs, mut entry)) = ramp(above + clearance)
+                    else {
                         let location = ctx.chart.lift(chart(from), level.depth).ok();
                         return Err(Self::error(
                             ctx,
@@ -546,15 +552,22 @@ impl WrappedPocket {
                             PlanErrorKind::RegionEmpty,
                             "A pocket row is too short to ramp into at this stepdown.",
                         ));
-                    }
-                    let legs = legs as u32;
-                    let entry = if legs % 2 == 1 { to } else { from };
+                    };
                     let reached = carried.take().and_then(|open| {
                         let last = open.last?;
                         let target = Point2::new(entry.x, entry.y / scale * open.scale);
                         connects(&open.eroded, last, target)
                             .then_some((Point2::new(last.x, last.y / open.scale), open.last_depth))
                     });
+                    // A piece of its own comes down from above the stock, so
+                    // the tool can reach its start wherever the level above
+                    // left it (#354).
+                    if reached.is_none()
+                        && above != self.start_level
+                        && let Some(top) = ramp(self.start_level + ENTRY_CLEARANCE_MM)
+                    {
+                        (start, drop, legs, entry) = top;
+                    }
                     match reached {
                         Some(from) => self.run(
                             ctx,
