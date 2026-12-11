@@ -1435,6 +1435,7 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
                 "rpmMin",
                 "rpmMax",
                 "maxFeed",
+                "cornerBlendMm",
                 "rapid",
                 "travelX",
                 "travelY",

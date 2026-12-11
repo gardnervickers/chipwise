@@ -93,15 +93,61 @@ pub(super) fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("{id} is not in the job"))
 }
 
+// The post leaves corner blending to the machine. Unless its corner
+// blending is set, the controller's G64 may round the corner where the
+// profile's lead lifts into a fast link near the part as wide as holding the
+// feed needs, so the job warns there. With a set tolerance it does not.
+#[tokio::test]
+async fn coupon_corner_blending_without_a_limit_is_warned_where_it_could_reach_the_part() {
+    let mut warned = Vec::new();
+    for corner in [None, Some(0.05)] {
+        let mut draft = draft_running("blind-hole.step", BLIND_HOLE, |op| {
+            op["name"] == "Mill outside profile"
+        })
+        .await;
+        if let Some(mm) = corner {
+            draft["settings"]["machine"]["cornerBlendMm"] = json!(mm);
+        }
+        let app = router_for(App::open_with_registry(None, None).unwrap());
+        let (job, snapshot) = upload(&app, "blind-hole.step", BLIND_HOLE, Some(&draft)).await;
+        let profile = ops(&snapshot)
+            .find(|op| op["name"] == "Mill outside profile")
+            .unwrap()["id"]
+            .clone();
+        verified(&app, &job, snapshot["rev"].as_u64().unwrap()).await;
+        let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+        let notes: Vec<_> = snapshot["readiness"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|note| {
+                note["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("Controller corner blending is unchecked"))
+            })
+            .map(|note| note["target"]["op"].clone())
+            .collect();
+        warned.push((notes, profile));
+    }
+    let [(without, profile), (with, _)] = warned.as_slice() else {
+        unreachable!();
+    };
+    assert_eq!(without, &[profile.clone()]);
+    assert!(with.is_empty(), "{with:?}");
+}
+
 // In a vise the outside profile stops above the jaws, well short of the
 // bottom of the part. The job says so in one line, with how much is left:
 // a note, as in Fusion, since a one-setup vise job always leaves the bottom.
 #[tokio::test]
 async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
-    let draft = draft_running("blind-hole.step", BLIND_HOLE, |op| {
+    let mut draft = draft_running("blind-hole.step", BLIND_HOLE, |op| {
         op["name"] == "Mill outside profile"
     })
     .await;
+    // A controller with a set corner tolerance, so the job's only warning is
+    // the one this test is about.
+    draft["settings"]["machine"]["cornerBlendMm"] = json!(0.05);
     let app = router_for(App::open_with_registry(None, None).unwrap());
     let (job, snapshot) = upload(&app, "blind-hole.step", BLIND_HOLE, Some(&draft)).await;
     let setup = &snapshot["setups"][0];
@@ -190,7 +236,9 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
 // left on the part's faces is not listed at all; the stock view shows it.
 #[tokio::test]
 async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
-    let draft = draft_running("holes.step", HOLES, |_| true).await;
+    let mut draft = draft_running("holes.step", HOLES, |_| true).await;
+    // A controller with a set corner tolerance: this test is about the hole.
+    draft["settings"]["machine"]["cornerBlendMm"] = json!(0.05);
     let app = router_for(App::open_with_registry(None, None).unwrap());
     let (job, snapshot) = upload(&app, "holes.step", HOLES, Some(&draft)).await;
     assert!(

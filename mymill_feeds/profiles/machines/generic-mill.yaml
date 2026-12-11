@@ -14,9 +14,5 @@ tool_changer:
   tool_change_time_s: 8
 coolant: [flood, mist, air]
 controller: linuxcnc
-# Corner tolerance from the controller's startup code (LinuxCNC INI
-# RS274NGC_STARTUP_CODE "G64 P0.05"); posts set none. Set yours, or
-# `unbounded` for a bare G64, which is LinuxCNC's default.
-controller_blend: 0.05
 default_post: linuxcnc
 work_offsets: [G54, G55, G56, G57, G58, G59]

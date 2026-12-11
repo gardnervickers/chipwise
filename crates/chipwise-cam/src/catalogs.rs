@@ -71,17 +71,27 @@ pub(crate) fn machine_model(id: &str) -> Result<MachineModel, String> {
 /// orientation the job uses the full kinematic model, and the post does the
 /// pivot arithmetic the controller does not.
 /// The job's machine profile with its overrides of the profile's
-/// kinematics: the rotary's sign of rotation.
+/// kinematics: the rotary's sign of rotation and the controller's corner
+/// blending.
 fn job_profile(job: &crate::Job) -> Result<Option<Machine>, String> {
-    let Some(sign) = job.machine_overrides.rotary_sign else {
+    let overrides = &job.machine_overrides;
+    if overrides.rotary_sign.is_none() && overrides.corner_blend_mm.is_none() {
         return Ok(None);
-    };
-    if sign != 1. && sign != -1. {
-        return Err("The rotary's sign must be 1 or -1".into());
     }
     let mut record = machine_profile(&job.machine)?.clone();
-    for rotary in record.rotary.iter_mut().chain(record.rotaries.iter_mut()) {
-        rotary.sign = sign;
+    if let Some(sign) = overrides.rotary_sign {
+        if sign != 1. && sign != -1. {
+            return Err("The rotary's sign must be 1 or -1".into());
+        }
+        for rotary in record.rotary.iter_mut().chain(record.rotaries.iter_mut()) {
+            rotary.sign = sign;
+        }
+    }
+    if let Some(mm) = overrides.corner_blend_mm {
+        if !mm.is_finite() || mm <= 0. {
+            return Err("Corner blending must be a positive tolerance in mm".into());
+        }
+        record.controller_blend = Some(chipwise_tools::ControllerBlend::Tolerance(mm));
     }
     Ok(Some(record))
 }
@@ -104,10 +114,12 @@ pub(crate) fn job_machine_model(job: &crate::Job) -> Result<MachineModel, String
     // Bar stock on a rotary is planned by turning the bar.
     let turns = matches!(job.stock, crate::Stock::Round { .. })
         || job.operations.iter().any(|operation| {
-            operation.orientation.is_some()
-                || crate::engine::spec::turns_during_cut(operation.kind)
+            operation.orientation.is_some() || crate::engine::spec::turns_during_cut(operation.kind)
         });
-    match (&overridden, definition.tcp.is_none() && !definition.rotary_axes().is_empty() && turns) {
+    match (
+        &overridden,
+        definition.tcp.is_none() && !definition.rotary_axes().is_empty() && turns,
+    ) {
         (None, true) => rotary_machine_model(&job.machine),
         (None, false) => machine_model(&job.machine),
         (Some(record), true) => rotary_model_of(record),
@@ -267,6 +279,19 @@ fn catalog_of(models: Vec<MachineModel>) -> Result<ExternalMachines, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_sets_how_far_the_controller_rounds_corners() {
+        let mut job = crate::Job::default();
+        // Built-in profiles leave the controller's G64 without a limit.
+        let model = job_machine_model(&job).unwrap();
+        assert_eq!(model.machine().controller_blend_mm(), None);
+        job.machine_overrides.corner_blend_mm = Some(0.05);
+        let model = job_machine_model(&job).unwrap();
+        assert_eq!(model.machine().controller_blend_mm(), Some(0.05));
+        job.machine_overrides.corner_blend_mm = Some(0.);
+        assert!(job_machine_model(&job).is_err());
+    }
 
     #[test]
     fn local_catalog_loads_mesh_profiles_by_name() {

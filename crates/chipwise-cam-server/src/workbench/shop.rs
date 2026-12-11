@@ -44,8 +44,14 @@ pub(crate) const TOOL_FIELDS: &[&str] = &[
 ];
 
 /// Machine fields a saved machine may change; the job's machine overrides.
-pub(crate) const MACHINE_OVERRIDES: &[&str] =
-    &["powerKw", "rpmMin", "rpmMax", "maxFeed", "rigidTap"];
+pub(crate) const MACHINE_OVERRIDES: &[&str] = &[
+    "powerKw",
+    "rpmMin",
+    "rpmMax",
+    "maxFeed",
+    "rigidTap",
+    "cornerBlendMm",
+];
 
 pub(super) fn router() -> Router<Arc<App>> {
     Router::new()
@@ -120,8 +126,10 @@ fn with_store<T>(
 
 /// The tools kept in the shop, for a job that chooses from them alone.
 pub(crate) fn tools(app: &App) -> Vec<Value> {
-    with_store(app, |store| Ok(store["tools"].as_array().cloned().unwrap_or_default()))
-        .unwrap_or_default()
+    with_store(app, |store| {
+        Ok(store["tools"].as_array().cloned().unwrap_or_default())
+    })
+    .unwrap_or_default()
 }
 
 async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiError> {
@@ -328,7 +336,10 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let path = workspace.path().join("shop.json");
         std::fs::write(&path, b"{\"tools\": [").unwrap();
-        assert_eq!(load(Some(workspace.path())), json!({"machines": [], "tools": []}));
+        assert_eq!(
+            load(Some(workspace.path())),
+            json!({"machines": [], "tools": []})
+        );
         assert!(!path.exists());
         let aside: Vec<_> = std::fs::read_dir(workspace.path())
             .unwrap()
@@ -352,11 +363,12 @@ mod tests {
         let record = validate(
             "machines",
             "my-mill",
-            &json!({"name":" My mill ","base":base(),"rpmMax":8000,"rigidTap":true,"mine":true}),
+            &json!({"name":" My mill ","base":base(),"rpmMax":8000,"rigidTap":true,"cornerBlendMm":0.05,"mine":true}),
         )
         .unwrap();
         assert_eq!(record["name"], "My mill");
         assert_eq!(record["rpmMax"], 8000);
+        assert_eq!(record["cornerBlendMm"], 0.05);
         assert!(record.get("mine").is_none());
         let view = view(&json!({"machines":[record]}));
         assert_eq!(view["machines"][0]["mine"], true);

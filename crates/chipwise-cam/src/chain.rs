@@ -936,7 +936,26 @@ fn certify<'scene>(
         }
         return;
     }
-    // A bare G64 still rounds a corner no further than half of either block.
+    // A controller rounds a corner only as wide as holding the feed needs,
+    // v² / a with its acceleration, and a bare G64 no further than half of
+    // either block.
+    let machine = lowering.machine.machine();
+    let acceleration = lowering
+        .machine
+        .linear()
+        .iter()
+        .filter_map(|joint| joint.max_acceleration)
+        .fold(f64::INFINITY, f64::min);
+    let speed_radius = |motion: &TcpMove| {
+        let mm_min = match motion.feed {
+            chipwise_toolpath::Feed::Rapid => machine.max_rapid_mm_min.unwrap_or(f64::INFINITY),
+            chipwise_toolpath::Feed::PerMinute(feed) => feed.min(machine.max_feed_mm_min),
+            chipwise_toolpath::Feed::PerRevolution(feed) => {
+                (feed * motion.spindle_rpm.unwrap_or(0.)).min(machine.max_feed_mm_min)
+            }
+        };
+        (mm_min / 60.).powi(2) / acceleration
+    };
     let controller_mm = lowering
         .machine
         .machine()
@@ -992,7 +1011,10 @@ fn certify<'scene>(
                 .windows(2)
                 .enumerate()
                 .filter_map(|(index, pair)| {
-                    Some((corner_chord(pair[0], pair[1], blend_mm)?, index))
+                    Some((
+                        corner_chord(pair[0], pair[1], blend_mm, speed_radius)?,
+                        index,
+                    ))
                 })
                 .unzip()
         } else {
@@ -1153,7 +1175,15 @@ fn certify<'scene>(
 /// `after`, rounding it by at most `deviation_mm` and by no more than half of
 /// either block, like the cycle-time model. `None` where the blocks do not
 /// meet, run straight on or reverse, since those corners are not rounded.
-fn corner_chord(before: &TcpMove, after: &TcpMove, deviation_mm: f64) -> Option<[Joints; 2]> {
+/// `speed_radius` bounds the fillet as the controller's speed does: it rounds
+/// no tighter than the slower block's feed needs at its acceleration, and no
+/// wider either.
+fn corner_chord(
+    before: &TcpMove,
+    after: &TcpMove,
+    deviation_mm: f64,
+    speed_radius: impl Fn(&TcpMove) -> f64,
+) -> Option<[Joints; 2]> {
     if before.to != after.from {
         return None;
     }
@@ -1172,7 +1202,8 @@ fn corner_chord(before: &TcpMove, after: &TcpMove, deviation_mm: f64) -> Option<
     let cos_half = ((1.0 + cosine) / 2.0).sqrt();
     // A tangent fillet of radius r misses the corner by r (sec(turn / 2) - 1)
     // and leaves each block r tan(turn / 2) from it.
-    let radius = deviation_mm * cos_half * (1.0 + cos_half) / sin_half.powi(2);
+    let radius = (deviation_mm * cos_half * (1.0 + cos_half) / sin_half.powi(2))
+        .min(speed_radius(before).min(speed_radius(after)));
     let setback = (radius * sin_half / cos_half).min(0.5 * before_mm.min(after_mm));
     let at = |position: Vec3| {
         let mut joints = before.to;

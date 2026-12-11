@@ -391,7 +391,9 @@ fn shop_sections() -> Value {
                 {"label": "Travel", "fields": [f("travelX","X","mm"), f("travelY","Y","mm"), f("travelZ","Z","mm")]},
                 {"label": "Spindle", "fields": [f("rpmMax","Max speed","rpm"), f("rpmMin","Min speed","rpm"), f("powerKw","Power","kW"),
                     json!({"key":"rigidTap","label":"Rigid tapping","unit":"","type":"bool"})]},
-                {"label": "Motion", "fields": [f("rapid","Rapid","mm/min"), f("maxFeed","Max cutting feed","mm/min")]},
+                {"label": "Motion", "fields": [f("rapid","Rapid","mm/min"), f("maxFeed","Max cutting feed","mm/min"),
+                    // Programs set no G64, so the controller's own setting rounds corners.
+                    with(f("cornerBlendMm","Corner blending","mm"), json!({"empty":"G64, no limit"}))]},
                 {"label": "Tool change", "fields": [f("toolSlots","Slots",""), f("toolChangeSeconds","Change time","s")]},
                 {"label": "About", "fields": [with(text("name","Name"), json!({"wide":true})), with(text("description","Description"), json!({"wide":true}))]},
             ],
@@ -724,8 +726,7 @@ fn automatic_rows(fields: &mut Vec<Value>) {
 /// its links are automatic, so they are left out rather than tucked away.
 fn linking_rows(fields: &mut Vec<Value>) {
     use chipwise_cam::spec::settings::{
-        ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, START_POINT,
-        STAY_DOWN,
+        ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, START_POINT, STAY_DOWN,
     };
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
@@ -741,9 +742,9 @@ fn linking_rows(fields: &mut Vec<Value>) {
                 &LINK_ORDER,
                 &START_POINT,
             ]
-                .iter()
-                .chain(LEADS)
-                .any(|setting| field["key"] == setting.client)
+            .iter()
+            .chain(LEADS)
+            .any(|setting| field["key"] == setting.client)
             || rows && field["key"] == LINKING.client
     });
     // A control the toolpath keeps only so earlier jobs load, such as
