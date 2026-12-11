@@ -44,11 +44,21 @@ fn job(rise: f64, bend: f64) -> Job {
 #[test]
 fn spline_native_is_opt_in_and_readback_checks_controls() {
     let mut job = job(0.0, 1.0);
+    // Native splines need the exact path mode the post sets explicitly.
     let native = Options {
         native_splines: true,
+        path_mode: Some(chipwise_post::PathMode::Exact),
         ..Options::default()
     };
     let ordinary = Options::default();
+    let controller = job.post(
+        "linuxcnc-tcp",
+        &Options {
+            native_splines: true,
+            ..Options::default()
+        },
+    );
+    assert!(!controller.text.contains("G17 G5 "));
     let posted = job.post("linuxcnc-tcp", &native);
     assert!(posted.text.contains("G17 G5 X7 Y0 I2 J1 P-2 Q1"));
     assert_eq!(posted.checks.splines, 1);
@@ -76,7 +86,7 @@ fn spline_native_is_opt_in_and_readback_checks_controls() {
         job.verify("linuxcnc-tcp", &native, &wrong_semantic).kind,
         ErrorKind::Readback
     );
-    let wrong_path_mode = posted.text.replace("G80 G61 G97", "G80 G64 G97");
+    let wrong_path_mode = posted.text.replace("\nG61\n", "\nG64\n");
     assert_eq!(
         job.verify("linuxcnc-tcp", &native, &wrong_path_mode).kind,
         ErrorKind::Readback

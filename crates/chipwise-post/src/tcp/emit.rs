@@ -696,6 +696,16 @@ impl<'a> Writer<'a> {
                     .map(|word| ModalEvent::new(line, EventKind::PathControl, word)),
             );
         }
+        // Only an explicit path mode is written; otherwise the controller's
+        // startup mode applies.
+        if matches!(
+            self.options.path_mode,
+            Some(PathMode::Exact | PathMode::Blend)
+        ) && path_control.is_empty()
+        {
+            let line = self.block("G61")?;
+            path_control.push(ModalEvent::new(line, EventKind::PathControl, "G61"));
+        }
         if path_control.len() != 1 || path_control[0].code != "G61" {
             self.native_splines.clear();
             self.blend_mm = 0.0;

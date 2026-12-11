@@ -225,6 +225,10 @@ pub(crate) fn post_with_setup(
         options.dialect,
         &tcp::Options {
             native_splines: options.native_splines,
+            // The post writes native splines only in exact path.
+            path_mode: options
+                .native_splines
+                .then_some(chipwise_post::PathMode::Exact),
             ..tcp::Options::default()
         },
         rigid,

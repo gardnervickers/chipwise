@@ -32,6 +32,18 @@ pub enum FeedLimit {
     Clamp,
 }
 
+/// An operation the controller's corner rounding was not checked for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UncheckedBlend {
+    /// Canonical operation.
+    pub operation: String,
+    /// Start of the first move that could not be shown clear, in the part
+    /// frame, when one was checked.
+    pub at: Option<[f64; 3]>,
+    /// Why, as a plain clause.
+    pub reason: String,
+}
+
 /// Settings common to the built-in TCP dialects.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -48,6 +60,10 @@ pub struct Options {
     /// Additional per-operation blend caps from the CAM tolerance stack.
     #[serde(skip)]
     pub operation_blend_caps_mm: BTreeMap<String, f64>,
+    /// Operations whose controller-rounded corners the CAM caller could not
+    /// show clear of the part and stock, when the post sets no path mode.
+    #[serde(skip)]
+    pub unchecked_blends: Vec<UncheckedBlend>,
     /// Orientation encoding, when supported by the dialect.
     pub orientation: Orientation,
     /// Joint velocity policy for TCP blocks.
@@ -160,7 +176,7 @@ const ISO: Descriptor = Descriptor {
     cycles: CYCLES,
     synchronized_z_tap: false,
     max_line_bytes: 240,
-    start: &["G21 G90 G94 G17 G91.1 G40 G80 G61 G97"],
+    start: &["G21 G90 G94 G17 G91.1 G40 G80 G97"],
     end: &["M2"],
 };
 
@@ -229,7 +245,7 @@ fn schema(vector: bool, remap: bool) -> Value {
     });
     if remap {
         schema["properties"]["path_mode"] =
-            json!({"enum": ["blend", "exact", "off"], "default": "blend"});
+            json!({"enum": ["blend", "exact", "off"], "default": "off"});
         schema["properties"]["blend_tolerance_mm"] =
             json!({"type": "number", "exclusiveMinimum": 0, "maximum": 1000000, "default": 0.01});
         schema["properties"]["native_splines"] = json!({"type": "boolean", "default": false});

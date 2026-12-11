@@ -356,17 +356,26 @@ impl LoweredSetup {
         });
         if prior.is_none()
             && let Some(post) = post
-            && post.path_mode == Some(PathMode::Blend)
-            && env.machine.rotaries().is_empty()
+            && (post.path_mode == Some(PathMode::Blend) || chain::controller_blends(post))
         {
-            chain::certify_blending_in(
-                &lowering,
-                &program.toolpaths,
-                &inputs.blend_scene(),
-                &inputs.tools(),
-                post,
-                memo.map(|memo| &memo.blends),
-            );
+            if env.machine.rotaries().is_empty() {
+                chain::certify_blending_in(
+                    &lowering,
+                    &program.toolpaths,
+                    &inputs.blend_scene(),
+                    &inputs.tools(),
+                    post,
+                    memo.map(|memo| &memo.blends),
+                );
+            } else if chain::controller_blends(post) {
+                // The emitter never blends rotary motion, and the
+                // controller's own rounding of it is not swept.
+                chain::leave_blending_unchecked(
+                    &program.toolpaths,
+                    post,
+                    "rotary moves are not swept with corner rounding",
+                );
+            }
         }
         let evidence = LoweringEvidence {
             motion_trace,

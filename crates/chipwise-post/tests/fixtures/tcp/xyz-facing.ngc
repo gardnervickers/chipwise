@@ -1,6 +1,6 @@
 (PROGRAM Facing coupon)
 (TOOL T4 H4 6 mm flat end mill)
-G21 G90 G94 G17 G91.1 G40 G80 G61 G97
+G21 G90 G94 G17 G91.1 G40 G80 G97
 G54
 (OP 1: Face top)
 T4 M6

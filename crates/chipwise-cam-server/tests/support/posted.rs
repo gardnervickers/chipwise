@@ -138,12 +138,12 @@ fn sheet_heights(nc: &str, setup: &Value, text: &str, label: &str) -> (bool, boo
             Some("Mill 6 mm slot" | "Mill 12 mm slot")
         ) {
             for motion in motions() {
-                let mode = program
-                    .events
-                    .iter()
-                    .rev()
-                    .find(|event| event.kind == EventKind::PathControl && event.line <= motion.line)
-                    .expect("posted slot path control");
+                // A program that sets no path mode leaves it to the controller.
+                let Some(mode) = program.events.iter().rev().find(|event| {
+                    event.kind == EventKind::PathControl && event.line <= motion.line
+                }) else {
+                    continue;
+                };
                 if motion.is_rapid()
                     || motion.arc.is_some()
                     || (motion.end_work[2] - motion.start_work[2]).abs() > EPSILON

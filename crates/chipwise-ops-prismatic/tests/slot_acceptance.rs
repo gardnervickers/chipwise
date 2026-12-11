@@ -58,13 +58,14 @@ fn slot_coupons_plan_deterministically_and_replay_linuxcnc() {
         assert_motion(&operation, kind);
         case.operations[0] = operation;
         let posted = post_case(&case, POST).unwrap();
+        // Like Fusion's post, the program sets no path mode.
         assert!(
-            posted
+            !posted
                 .program
                 .text
                 .split_ascii_whitespace()
-                .any(|word| word == "G61"),
-            "{} uses exact path mode",
+                .any(|word| matches!(word, "G61" | "G64")),
+            "{} leaves path control to the controller",
             case.id
         );
         let options = RunOptions::default();

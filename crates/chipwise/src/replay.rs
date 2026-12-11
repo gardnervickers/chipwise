@@ -30,10 +30,11 @@ use chipwise_dexel::{
     stock::{Settings, StockShape, StockTransfer},
     tool::Tool,
 };
-use chipwise_finding::{Class, Finding, Severity, code};
+use chipwise_finding::{At, Class, Code, Finding, Severity, code};
 use chipwise_kinematics::{
     Kinematics, LoweredItem, LoweringError, MachineBodyChecker, Pose, Setup,
 };
+use chipwise_post::tcp;
 use chipwise_sim::{
     lowered,
     motion::{MotionProgram, MoveKind, MoveSource, Timing},
@@ -290,6 +291,12 @@ impl Replay {
         for mut failure in failures {
             failure.t = time_of(&motion, &ops, &failure);
             program_findings.push(failure);
+        }
+        if let Some(lowering) = &lowering {
+            for mut finding in blend_findings(setup_id, &lowering.certified().unchecked_blends) {
+                finding.t = time_of(&motion, &ops, &finding);
+                program_findings.push(finding);
+            }
         }
         // The findings carry what blocks the program and the few decoder
         // warnings a machinist can act on; its other warnings stay in the
@@ -1068,6 +1075,43 @@ fn separate_contacts(per_move: Vec<(Option<usize>, Option<Finding>)>) -> Vec<Fin
 
 /// When the replay reaches the place a finding names in an operation's
 /// canonical motion: that move's start, else the start of the operation.
+/// Warnings where the post leaves corner rounding to the controller and it
+/// could not be shown clear: each located operation on its own line, and one
+/// line for a cause no operation locates.
+fn blend_findings(setup: &str, unchecked: &[tcp::UncheckedBlend]) -> Vec<Finding> {
+    let finding = |op: Option<&str>, at: Option<[f64; 3]>, reason: &str| Finding {
+        setup: Some(setup.to_owned()),
+        op: op.map(str::to_owned),
+        at: at.map(|xyz| At {
+            frame: chipwise_finding::Frame::Part,
+            xyz,
+        }),
+        detail: Some(format!("Controller corner blending is unchecked: {reason}")),
+        ..Finding::new(
+            Code::scoped(code::POST, "blend_unchecked"),
+            Class::Unsupported,
+            Severity::Warning,
+        )
+    };
+    let mut findings: Vec<_> = unchecked
+        .iter()
+        .filter(|blend| blend.at.is_some())
+        .map(|blend| finding(Some(&blend.operation), blend.at, &blend.reason))
+        .collect();
+    let mut reasons: Vec<&str> = unchecked
+        .iter()
+        .filter(|blend| blend.at.is_none())
+        .map(|blend| blend.reason.as_str())
+        .collect();
+    reasons.dedup();
+    findings.extend(
+        reasons
+            .into_iter()
+            .map(|reason| finding(None, None, reason)),
+    );
+    findings
+}
+
 fn time_of(motion: &MotionProgram, replayed: &[String], finding: &Finding) -> Option<f64> {
     let op = replayed
         .iter()
@@ -1105,9 +1149,52 @@ pub fn simulation_tools(lowered: &LoweredSetup) -> Result<BTreeMap<u32, Tool>, S
 #[cfg(test)]
 mod tests {
     use chipwise_finding::{Body, Class, Code, Finding, Severity, code};
+    use chipwise_post::tcp;
     use chipwise_verify::clearance::MACHINE_COLLISION;
 
-    use super::{listed, separate_contacts};
+    use super::{blend_findings, listed, separate_contacts};
+
+    #[test]
+    fn unchecked_blends_are_one_line_per_located_operation_and_per_cause() {
+        let unchecked = |operation: &str, at, reason: &str| tcp::UncheckedBlend {
+            operation: operation.into(),
+            at,
+            reason: reason.into(),
+        };
+        let findings = blend_findings(
+            "top",
+            &[
+                unchecked(
+                    "op-a",
+                    Some([1.0, 2.0, 3.0]),
+                    "corners could reach the part",
+                ),
+                unchecked(
+                    "op-b",
+                    None,
+                    "the controller blends without a path tolerance",
+                ),
+                unchecked(
+                    "op-c",
+                    None,
+                    "the controller blends without a path tolerance",
+                ),
+            ],
+        );
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[0].op.as_deref(), Some("op-a"));
+        assert_eq!(findings[0].at.unwrap().xyz, [1.0, 2.0, 3.0]);
+        assert_eq!(findings[0].severity, Severity::Warning);
+        assert_eq!(findings[0].code.as_str(), "post.blend_unchecked");
+        assert_eq!((findings[1].op.as_deref(), findings[1].at), (None, None));
+        assert!(
+            findings[1]
+                .detail
+                .as_deref()
+                .unwrap()
+                .ends_with("without a path tolerance")
+        );
+    }
 
     /// From #153: a host lists every decoder error, and of its warnings
     /// only the ones a machinist can act on.

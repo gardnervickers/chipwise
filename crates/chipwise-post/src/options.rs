@@ -67,12 +67,14 @@ pub enum ToolChangePolicy {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PathMode {
-    /// Blend eligible motion within the operation's tolerance budget.
-    #[default]
+    /// Set G64 P on eligible cut runs within the operation's tolerance
+    /// budget and G61 elsewhere.
     Blend,
-    /// Follow the programmed path through all endpoints.
+    /// Set G61: follow the programmed path through all endpoints.
     Exact,
-    /// Leave path control to the dialect preamble.
+    /// Set no path control, like Fusion's LinuxCNC post: the controller's
+    /// startup mode applies, as the machine profile's `controller_blend`.
+    #[default]
     Off,
 }
 
@@ -127,7 +129,7 @@ impl Default for PostOptions {
             tool_change_policy: ToolChangePolicy::Machine,
             g28: true,
             units: "mm".into(),
-            path_mode: PathMode::Blend,
+            path_mode: PathMode::Off,
             blend_tolerance: DEFAULT_BLEND_TOLERANCE_MM,
             naive_cam_tolerance: DEFAULT_BLEND_TOLERANCE_MM,
             line_numbers: false,

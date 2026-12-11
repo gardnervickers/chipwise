@@ -8,15 +8,15 @@ use serde_json::Value;
 
 use crate::diagram::{self, Bounds, DiagramInput, FeatureGeometry};
 use crate::format::{
-    compact, dimensions, integer, length, opt, posted_length, sentence, shown, signed, time,
-    MISSING,
+    MISSING, compact, dimensions, integer, length, opt, posted_length, sentence, shown, signed,
+    time,
 };
 use crate::input::ProgramParam as P;
 use crate::input::{
     self, Job, Note, Op, OperationHeights, Origin, Param, PostResult, Problem, ReportInput, Setup,
     Stock, Tool, WorkholdingAdequacy,
 };
-use crate::program_facts::{extract_program_facts, ProgramFacts};
+use crate::program_facts::{ProgramFacts, extract_program_facts};
 
 mod readiness;
 
@@ -1008,7 +1008,7 @@ fn op_row(
         let detail = match (path.mode.as_str(), path.tolerance_mm) {
             ("G64", Some(mm)) => format!("G64 P{mm} mm, Q0"),
             ("G61" | "G61.1", _) => path.mode.clone(),
-            _ => "Off".into(),
+            _ => "not set: the controller's own blending applies".into(),
         };
         notes.push(Tagged::new("Detail", format!("Path control {detail}")));
     }

@@ -251,6 +251,37 @@ async fn a_posted_cube_reports_each_sections_spindle_speed_and_path_control() {
                 "{section}"
             );
         }
+        // By default the post sets no path mode, like Fusion's.
+        assert_eq!(section["pathControl"], json!({"mode":"off"}), "{section}");
+    }
+    assert_eq!(
+        sheet(&job)
+            .await
+            .matches("Path control not set: the controller's own blending applies")
+            .count(),
+        sections.len()
+    );
+    // The distinct speeds below are this default post's.
+    let mut distinct: Vec<_> = sections
+        .iter()
+        .map(|section| section["spindleSpeedsRpm"][0].as_f64().unwrap().round() as i64)
+        .collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert!(distinct.len() > 1, "{distinct:?}");
+
+    let posted = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({"options":{"path_mode":"blend"}}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    let sections = posted["sections"].as_array().unwrap();
+    for section in sections {
+        let op = op_by_id(&plan, section["op"].as_str().unwrap());
         // Blending takes half the post share of the default 0.1 mm finish tolerance.
         let control = &section["pathControl"];
         if control["mode"] == "G64" {
@@ -269,14 +300,6 @@ async fn a_posted_cube_reports_each_sections_spindle_speed_and_path_control() {
         }
     }
     assert!(blended > 0, "{posted}");
-    // The speeds differ between operations, so a match above is that operation's own.
-    let mut distinct: Vec<_> = sections
-        .iter()
-        .map(|section| section["spindleSpeedsRpm"][0].as_f64().unwrap().round() as i64)
-        .collect();
-    distinct.sort_unstable();
-    distinct.dedup();
-    assert!(distinct.len() > 1, "{distinct:?}");
     assert_eq!(
         sheet(&job)
             .await

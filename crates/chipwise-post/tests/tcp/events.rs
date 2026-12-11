@@ -297,7 +297,7 @@ fn both_dialects_preserve_two_tool_modal_sequence_ranges_and_decode() {
         let mut expected = vec![
             "(TOOL T3 H7 Test tool)",
             "(TOOL T8 H13 Finish tool)",
-            "G21 G90 G94 G17 G91.1 G40 G80 G61 G97",
+            "G21 G90 G94 G17 G91.1 G40 G80 G97",
             "G54",
         ];
         let mut item_ranges = Vec::new();
