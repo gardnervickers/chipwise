@@ -52,6 +52,9 @@ const WALL_LEAD_FRACTION: f64 = 0.75;
 const WALL_LEAD_LIFT_MM: f64 = 0.5;
 /// Spacing of the containment samples on a connection between rows.
 const CONNECTOR_SAMPLE_MM: f64 = 0.05;
+/// Most turns a wound pocket region may make round the part.
+const MAX_WINDING_TURNS: u16 = 64;
+
 /// Turns repeated to either side of a region that runs around the part.
 const TURNS: i32 = 2;
 /// Parameter distance within which a row piece meets the end of a turn.
@@ -252,6 +255,58 @@ impl WrappedPocket {
         Ok(region)
     }
 
+    /// Whether the region, wound round the cylinder, comes within `reach`
+    /// chart millimetres of itself one or more turns of `period` on.
+    fn meets_itself(
+        &self,
+        ctx: &PatternCtx<'_>,
+        period: f64,
+        reach: f64,
+    ) -> Result<bool, PlanError> {
+        let failed = |error: chipwise_geom::plane2d::Plane2dError| {
+            Self::error(ctx, None, PlanErrorKind::InvalidInput, error.to_string())
+        };
+        let bounds = self.region.bounds();
+        let turns = ((bounds.max.y - bounds.min.y + reach) / period).ceil();
+        if !turns.is_finite() || turns > f64::from(MAX_WINDING_TURNS) {
+            return Ok(true);
+        }
+        let flatten = 0.25 * ctx.tolerance.share(ToleranceStage::Tessellation);
+        let grown = self
+            .region
+            .offset(0.5 * reach, OffsetOptions::default())
+            .map_err(failed)?
+            .region;
+        for turn in 1..=turns as u32 {
+            let shift = f64::from(turn) * period;
+            let mut loops = Vec::new();
+            for component in grown.components() {
+                for contour in std::iter::once(&component.outer).chain(&component.holes) {
+                    let points = contour.flatten(flatten).map_err(failed)?;
+                    let segments = points
+                        .points()
+                        .windows(2)
+                        .filter(|pair| pair[0] != pair[1])
+                        .map(|pair| Seg2::Line {
+                            from: Point2::new(pair[0].x, pair[0].y + shift),
+                            to: Point2::new(pair[1].x, pair[1].y + shift),
+                        })
+                        .collect();
+                    loops.push(Contour2::new(segments, true, 1e-9).map_err(failed)?);
+                }
+            }
+            let next = Region2::from_contours(loops, 1e-9).map_err(failed)?;
+            let overlap = grown
+                .boolean(&next, BooleanOp::Intersection, OffsetOptions::default())
+                .map_err(failed)?
+                .region;
+            if !overlap.components().is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The scaled arc interval of one turn, starting at the region's lowest
     /// arc coordinate, for a region that runs around the part.
     fn turn(&self, scale: f64, period: f64) -> Option<(f64, f64)> {
@@ -331,6 +386,7 @@ impl WrappedPocket {
         reference: f64,
         cutter: f64,
         tolerance: f64,
+        wound: bool,
         carried: Option<Open>,
         passes: &mut Vec<Pass>,
     ) -> Result<Option<Open>, PlanError> {
@@ -354,7 +410,24 @@ impl WrappedPocket {
             }
             return Ok(None);
         }
-        let bounds = eroded.bounds();
+        // Rows run round the part. A region that winds round it, as a
+        // helical groove does, has them run along it instead (#354).
+        let slant = if wound {
+            slant(&eroded, flatten).map_err(invalid)?
+        } else {
+            0.0
+        };
+        let (sin, cos) = chipwise_trig::sin_cos(slant);
+        let turned =
+            |p: Point2, sin: f64| Point2::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos);
+        let into_rows = |p: Point2| turned(p, -sin);
+        let from_rows = |p: Point2| turned(p, sin);
+        let along = if slant == 0.0 {
+            eroded.clone()
+        } else {
+            map_region(&eroded, flatten, into_rows).map_err(invalid)?
+        };
+        let bounds = along.bounds();
         let width = bounds.max.x - bounds.min.x;
         let count = (width / self.stepover).ceil().max(1.0);
         if count > MAX_ROWS {
@@ -392,7 +465,7 @@ impl WrappedPocket {
                 from: Point2::new(u, low),
                 to: Point2::new(u, high),
             };
-            let mut intervals = eroded.segment_intervals(line).map_err(invalid)?;
+            let mut intervals = along.segment_intervals(line).map_err(invalid)?;
             // Pieces that meet across the turn's ends are one run around it.
             if turn.is_some()
                 && intervals.len() > 1
@@ -404,14 +477,18 @@ impl WrappedPocket {
                     last.end = first.end + 1.0;
                 }
             }
-            let at = |t: f64| Point2::new(u, low + (high - low) * t);
-            if last.is_some_and(|last| last.y > 0.5 * (low + high)) {
+            let at = |t: f64| from_rows(Point2::new(u, low + (high - low) * t));
+            if last.is_some_and(|last| into_rows(last).y > 0.5 * (low + high)) {
                 intervals.reverse();
             }
+            // Length along a row, in millimetres at radius `r`.
+            let length = |from: Point2, to: Point2, r: f64| {
+                chipwise_trig::hypot(to.x - from.x, (to.y - from.y) / scale * (r / reference))
+            };
             for interval in intervals {
                 let (mut from, mut to) = (at(interval.start), at(interval.end));
                 // A row shorter than the lift tolerance removes nothing a neighbour leaves.
-                if (to.y - from.y).abs() / scale <= tolerance {
+                if length(from, to, reference) <= tolerance {
                     continue;
                 }
                 if last.is_some_and(|last| last.distance(to) < last.distance(from)) {
@@ -446,7 +523,7 @@ impl WrappedPocket {
                     };
                     let start = above + clearance;
                     let drop = start - level.depth;
-                    let length = (to.y - from.y).abs() / scale * (level.radius / reference);
+                    let length = length(from, to, level.radius);
                     let legs = (drop / (length * chipwise_trig::tan(self.ramp_angle)))
                         .ceil()
                         .max(1.0);
@@ -909,6 +986,68 @@ fn around_loops(
 /// Whether a straight tool-centre move stays inside a cleared region.
 /// Rows end on the region's boundary, so a move may run along it; sample
 /// it densely against the filled area instead of intersecting edges.
+/// The angle from the arc direction to the long direction of `region`,
+/// from the spread of its outline, in radians; zero when it has none.
+fn slant(region: &Region2, flatten: f64) -> Result<f64, chipwise_geom::plane2d::Plane2dError> {
+    let mut points = Vec::new();
+    for component in region.components() {
+        points.extend_from_slice(component.outer.flatten(flatten)?.points());
+    }
+    let n = points.len() as f64;
+    if n < 3.0 {
+        return Ok(0.0);
+    }
+    let mean = points
+        .iter()
+        .fold(Vec2::ZERO, |sum, p| sum + (*p - Point2::ZERO))
+        / n;
+    let (mut xx, mut xy, mut yy) = (0.0, 0.0, 0.0);
+    for p in &points {
+        let d = (*p - Point2::ZERO) - mean;
+        xx += d.x * d.x;
+        xy += d.x * d.y;
+        yy += d.y * d.y;
+    }
+    // The major axis of the outline's spread, measured from +Y toward +X.
+    let major = 0.5 * chipwise_trig::atan2(2.0 * xy, xx - yy);
+    let from_arc = std::f64::consts::FRAC_PI_2 - major;
+    let from_arc = (from_arc + std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::PI)
+        - std::f64::consts::FRAC_PI_2;
+    Ok(if from_arc.abs() < SLANT_MIN_RAD {
+        0.0
+    } else {
+        from_arc
+    })
+}
+
+/// Rows within this angle of the arc direction run round the part as usual.
+const SLANT_MIN_RAD: f64 = 0.05;
+
+/// `region` with every point of its outline mapped, as polygons within `flatten`.
+fn map_region(
+    region: &Region2,
+    flatten: f64,
+    map: impl Fn(Point2) -> Point2,
+) -> Result<Region2, chipwise_geom::plane2d::Plane2dError> {
+    let mut loops = Vec::new();
+    for component in region.components() {
+        for contour in std::iter::once(&component.outer).chain(&component.holes) {
+            let segments = contour
+                .flatten(flatten)?
+                .points()
+                .windows(2)
+                .filter(|pair| pair[0] != pair[1])
+                .map(|pair| Seg2::Line {
+                    from: map(pair[0]),
+                    to: map(pair[1]),
+                })
+                .collect();
+            loops.push(Contour2::new(segments, true, 1e-9)?);
+        }
+    }
+    Region2::from_contours(loops, 1e-9)
+}
+
 fn connects(region: &Region2, from: Point2, to: Point2) -> bool {
     let steps = (from.distance(to) / CONNECTOR_SAMPLE_MM).ceil().max(1.0);
     (0..=steps as u32).all(|i| {
@@ -983,12 +1122,16 @@ impl Pattern for WrappedPocket {
                 "A pocket region around the part must span exactly one turn.",
             ));
         }
-        if !self.around && span > period - reach {
+        // A region may wind more than a turn, as a helical groove does, so
+        // long as no turn of it comes within the cutter's footprint of
+        // another (#354).
+        let wound = !self.around && span > period - reach;
+        if wound && self.meets_itself(ctx, period, reach)? {
             return Err(Self::error(
                 ctx,
                 location,
                 PlanErrorKind::InvalidInput,
-                "The pocket region must fit inside one turn of the cylinder. A band around the whole part is not supported yet.",
+                "The pocket region runs into itself around the cylinder: one turn of it comes within the cutter's width of the next. A band around the whole part is not supported yet.",
             ));
         }
         let tolerance = ctx.tolerance.share(ToleranceStage::Tessellation);
@@ -1005,6 +1148,7 @@ impl Pattern for WrappedPocket {
                 reference,
                 cutter,
                 tolerance,
+                wound,
                 open,
                 &mut passes,
             )?;

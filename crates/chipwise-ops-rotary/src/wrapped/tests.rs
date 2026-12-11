@@ -307,6 +307,86 @@ mod pocket {
         };
         assert!(attempt(band).unwrap_err().to_string().contains("one turn"));
     }
+
+    /// A helical groove, 4 mm wide and 14 mm in lead, winding 1.2 turns:
+    /// its rows run along it with the table turning on past a full turn.
+    /// One whose turns come within the cutter of each other is refused
+    /// (#354).
+    #[test]
+    fn a_helical_groove_winds_past_one_turn() {
+        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, RADIUS, Unit3::Y).unwrap();
+        let cutter = Cutter::new(
+            CutterShape::Flat {
+                diameter: 2.0 * CUTTER,
+            },
+            6.0,
+        )
+        .unwrap();
+        let period = std::f64::consts::TAU * RADIUS;
+        let helix = |lead: f64| {
+            let (turns, width) = (1.2, 4.0);
+            let rise = lead * turns;
+            let loops = vec![vec![
+                Point2::new(6.0, 0.0),
+                Point2::new(6.0 + width, 0.0),
+                Point2::new(6.0 + width + rise, turns * period),
+                Point2::new(6.0 + rise, turns * period),
+            ]];
+            let contours = loops
+                .into_iter()
+                .map(|points| {
+                    let segments = (0..points.len())
+                        .map(|i| chipwise_geom::plane2d::Seg2::Line {
+                            from: points[i],
+                            to: points[(i + 1) % points.len()],
+                        })
+                        .collect();
+                    chipwise_geom::plane2d::Contour2::new(segments, true, 1e-9).unwrap()
+                })
+                .collect();
+            WrappedPocket {
+                region: Region2::from_contours(contours, 1e-9).unwrap(),
+                ..pocket()
+            }
+            .generate(&PatternCtx {
+                op: &OpId("groove".into()),
+                chart: &chart,
+                region: None,
+                cutter: &cutter,
+                tolerance: &ToleranceBudget::finishing(),
+                stock: None,
+                depth: 0.0,
+                cancellation: &Default::default(),
+            })
+        };
+        let passes = helix(14.0).unwrap();
+        let samples: Vec<&PoseSample> = passes
+            .iter()
+            .flat_map(|pass| match pass {
+                Pass::Poses { samples, .. } => samples.iter(),
+                _ => panic!("expected pose passes"),
+            })
+            .collect();
+        // The table turns on past a whole turn without unwinding.
+        let mut turned = 0.0_f64;
+        let (mut low, mut high) = (0.0_f64, 0.0_f64);
+        for pair in samples.windows(2) {
+            let step = polar(pair[1]).1 - polar(pair[0]).1;
+            turned += (step + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                - std::f64::consts::PI;
+            (low, high) = (low.min(turned), high.max(turned));
+        }
+        assert!(high - low > std::f64::consts::TAU, "{}", high - low);
+        // Cuts run along the groove: the tool moves along the axis as it turns.
+        let along = samples
+            .windows(2)
+            .filter(|pair| pair[1].kind == MoveKind::Cut)
+            .filter(|pair| (pair[1].tip.x - pair[0].tip.x).abs() > 1e-6)
+            .count();
+        assert!(along > 10, "{along}");
+        let tight = helix(5.0).unwrap_err().to_string();
+        assert!(tight.contains("one turn"), "{tight}");
+    }
 }
 
 #[test]
