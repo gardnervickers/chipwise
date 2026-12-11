@@ -3,6 +3,8 @@
 //! Cutter axes and approach directions can rotate independently. The proof
 //! bounds their two secant errors separately before certifying each interval.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use chipwise_cutter::{Profile, SegmentRole};
 use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
 use chipwise_geom::{Aabb3, Point3, Polyline3, TriMesh, Unit3, Vec3, VecIn, glam::DQuat};
@@ -154,7 +156,25 @@ impl Locator<'_> {
         options: &AdaptiveOptions,
         budget: &ToleranceBudget,
     ) -> Result<AdaptivePath, ContactError> {
-        self.sample_guide_impl(guide, options, budget, None)
+        self.sample_guide_impl(guide, options, budget, None, None)
+    }
+
+    /// [Self::sample_guide_with_query_count] that stops with
+    /// [ContactError::Stopped] soon after `stop` is set.
+    pub fn sample_guide_until(
+        &self,
+        guide: &Guide<'_>,
+        options: &AdaptiveOptions,
+        budget: &ToleranceBudget,
+        stop: &AtomicBool,
+        queries: Option<&mut usize>,
+    ) -> Result<AdaptivePath, ContactError> {
+        let mut count = 0;
+        let result = self.sample_guide_impl(guide, options, budget, Some(&mut count), Some(stop));
+        if let Some(queries) = queries {
+            *queries = count;
+        }
+        result
     }
 
     /// Locate and certify a guide, reporting the number of locate queries
@@ -167,7 +187,7 @@ impl Locator<'_> {
         queries: &mut usize,
     ) -> Result<AdaptivePath, ContactError> {
         *queries = 0;
-        self.sample_guide_impl(guide, options, budget, Some(queries))
+        self.sample_guide_impl(guide, options, budget, Some(queries), None)
     }
 
     fn sample_guide_impl(
@@ -176,6 +196,7 @@ impl Locator<'_> {
         options: &AdaptiveOptions,
         budget: &ToleranceBudget,
         queries: Option<&mut usize>,
+        stop: Option<&AtomicBool>,
     ) -> Result<AdaptivePath, ContactError> {
         let points = guide.path.points();
         let invalid = |what| ContactError::InvalidGuide {
@@ -238,6 +259,8 @@ impl Locator<'_> {
             candidates: Vec::new(),
             coverage: Vec::new(),
             sphere: enclosed_ball(&self.directional_bands),
+            stop,
+            steps: 0,
         };
         let result = refine.sample_path(points, axis, direction);
         if let Some(queries) = queries {
@@ -279,7 +302,7 @@ impl Refine<'_, '_> {
         let mut initial_queries = Vec::new();
         for (i, pair) in points.windows(2).enumerate() {
             let delta = pair[1] - pair[0];
-            let length = delta.x.hypot(delta.y).hypot(delta.z);
+            let length = chipwise_trig::hypot(chipwise_trig::hypot(delta.x, delta.y), delta.z);
             let end = start.s + length;
             if end <= start.s || !end.is_finite() {
                 return Err(ContactError::Precision { location: pair[0] });
@@ -411,7 +434,7 @@ impl SphericalArc {
         let u = from.get().normalize();
         let v = to.get().normalize();
         let cross = u.cross(v);
-        let angle = cross.length().atan2(u.dot(v));
+        let angle = chipwise_trig::atan2(cross.length(), u.dot(v));
         let tangent = cross.cross(u).try_normalize().unwrap_or(Vec3::ZERO);
         Self {
             from,
@@ -429,7 +452,7 @@ impl SphericalArc {
             return self.from;
         }
         let angle = self.angle * fraction;
-        let (sin, cos) = angle.sin_cos();
+        let (sin, cos) = chipwise_trig::sin_cos(angle);
         Unit3::new(cos * self.from.get().normalize() + sin * self.tangent).unwrap_or(self.from)
     }
 
@@ -452,7 +475,18 @@ struct Refine<'a, 'm> {
     candidates: Vec<u32>,
     coverage: Vec<[f64; 2]>,
     sphere: Option<(f64, f64)>,
+    /// Set by the caller to stop refining.
+    stop: Option<&'a AtomicBool>,
+    /// Intervals examined so far.
+    steps: usize,
 }
+
+/// Most intervals one guide may examine. Ordinary guides take a few
+/// thousand; one ring of a rotary rough on the bearing block took millions
+/// and ran for minutes, holding the planner.
+const MAX_REFINEMENT_STEPS: usize = 500_000;
+/// Intervals between checks of the stop flag.
+const STOP_CHECK_STEPS: usize = 256;
 
 impl Refine<'_, '_> {
     fn sample(
@@ -508,6 +542,20 @@ impl Refine<'_, '_> {
         parent_jump: Option<(f64, usize)>,
     ) -> Result<(), ContactError> {
         self.path.stats.max_depth_reached = self.path.stats.max_depth_reached.max(depth);
+        self.steps += 1;
+        // Checked on the first step and every STOP_CHECK_STEPS after it.
+        if self.steps % STOP_CHECK_STEPS == 1 {
+            let location = self.guide.path.points()[0];
+            if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return Err(ContactError::Stopped { location });
+            }
+            if self.steps > MAX_REFINEMENT_STEPS {
+                return Err(ContactError::WorkLimit {
+                    location,
+                    steps: MAX_REFINEMENT_STEPS,
+                });
+            }
+        }
         let first = phase(a.contact);
         let last = phase(b.contact);
         let middle = a.s.midpoint(b.s);
@@ -612,12 +660,11 @@ impl Refine<'_, '_> {
         let locator = self.locator;
         let stage = self.budget.share(ToleranceStage::Contact);
         let cutter = locator.swept_bound;
-        let radius = cutter
-            .r_max
-            .hypot(cutter.z_low.abs().max(cutter.z_high.abs()));
+        let radius =
+            chipwise_trig::hypot(cutter.r_max, cutter.z_low.abs().max(cutter.z_high.abs()));
         let span = (b.s - a.s) / (segment.end - segment.start);
         let angle = segment.axes.angle * span;
-        let motion = 2.0 * (angle * 0.25).sin();
+        let motion = 2.0 * chipwise_trig::sin(angle * 0.25);
         let orientation = radius * angle * angle / 8.0;
         if orientation > self.budget.share(ToleranceStage::Orientation) {
             return Ok(None);
@@ -642,7 +689,7 @@ impl Refine<'_, '_> {
             }
         };
         let projection_error = approach_error(t0.abs().max(t1.abs()));
-        let rotation = 2.0 * (direction_angle * 0.25).sin();
+        let rotation = 2.0 * chipwise_trig::sin(direction_angle * 0.25);
         let remaining = stage - projection_error;
         if remaining < 0.0 {
             return Ok(None);
@@ -1047,7 +1094,8 @@ impl WitnessPath {
                 let f = lo + span * fraction;
                 let (tip, rotation) = self.pose_at(f, lower);
                 let witness = rotation.conjugate() * (p.lerp(q, fraction) - tip);
-                let Ok(distance) = profile.signed_distance(witness.x.hypot(witness.y), witness.z)
+                let Ok(distance) =
+                    profile.signed_distance(chipwise_trig::hypot(witness.x, witness.y), witness.z)
                 else {
                     continue;
                 };

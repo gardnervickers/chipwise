@@ -6,8 +6,8 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, OpInput, Projection},
     select::Selection,
 };
+use chipwise_chain as chain;
 use chipwise_cutter::CutterShape;
-use chipwise_gate::chain;
 use chipwise_geom::{
     Contour2, FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, Polyline2, Seg2, SurfaceHint,
     TriMesh,
@@ -100,6 +100,7 @@ fn contour(probe: &Probe<'_>, stock_aware: bool) -> Observation {
         tabs: None,
         ordering: Ordering::ByLoop,
         compensation: Compensation::Computer,
+        overlap: 0.0,
     };
     let links = LinkOptions {
         entry: stock_entry(),
@@ -226,7 +227,7 @@ fn floor(probe: &Probe<'_>) -> Observation {
         wall_allowance_mm: 0.0,
         floor_allowance_mm: 0.02,
         pattern: FloorPattern::Parallel {
-            angle_rad: 0.0,
+            angle_rad: Some(0.0),
             zigzag: false,
         },
         boundary_cleanup: false,
@@ -262,6 +263,9 @@ fn wall(probe: &Probe<'_>) -> Observation {
             spring_pass: false,
             direction: Direction::Climb,
             lead_radius_mm: 0.35,
+            floor_skin_mm: 0.0,
+            overlap_mm: 0.0,
+            start: None,
         },
     );
     probe.plan(&pattern, FLAT, pattern.link_options(), |op| {

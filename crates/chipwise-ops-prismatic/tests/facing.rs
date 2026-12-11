@@ -29,7 +29,7 @@ use chipwise_ops_prismatic::facing::{CutDirection, Facing, FacingParams, link_op
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, DexelSettings, DexelStock, StockView, ToolTable,
 };
-use chipwise_toolpath::{Move, MoveKind, OpId, Span, ToolId, Toolpath};
+use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 
 const TOL: f64 = 0.01;
 const PITCH: f64 = 0.04;
@@ -420,7 +420,7 @@ fn facing_uses_the_same_rows_after_compound_tilt() {
         PlaneChart::new(Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap());
     let rotate = Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
     let mut upright = fixture::plate();
-    upright.stock = chipwise_sim::stock::StockShape::Cylinder {
+    upright.stock = chipwise_dexel::stock::StockShape::Cylinder {
         start: [0.0, 0.0, fixture::MIN.z],
         end: [0.0, 0.0, fixture::TOP],
         radius: 2.2,
@@ -556,6 +556,95 @@ fn facing_uses_committed_stock_top_and_section() {
             .inside
     );
     assert!(finished.last_commit().unwrap().collisions.is_empty());
+}
+
+/// A level at a depth part of the stock was already cut to faces only what
+/// still stands there. The +Y half of the plate is cut down to the first
+/// level's depth; that level's rows then stay over the -Y half, wherever the
+/// depth falls between the stock model's rays (#139).
+#[test]
+fn facing_skips_what_an_earlier_cut_already_took_to_a_level() {
+    let case = fixture::plate();
+    let chart = plane();
+    let blank = fixture::blank(case.stock);
+    let analytic = AnalyticStock::new(blank, TOL).unwrap();
+    let tool = ToolId("flat1".into());
+    let mut tools = ToolTable::new();
+    tools.insert(tool.clone(), case.tools[0].assembly().unwrap());
+    let uncut = DexelStock::new(
+        blank,
+        DexelSettings {
+            spacing: Some(PITCH),
+            finish_tolerance: TOL,
+        },
+    )
+    .unwrap();
+    let cut = |from: [f64; 3], to: [f64; 3]| Move {
+        curve: Curve3::line(Point3::from_array(from), Point3::from_array(to)).unwrap(),
+        kind: MoveKind::Cut,
+        feed: Feed::PerMinute(CUT_FEED),
+        tag: Default::default(),
+    };
+    // A quarter of the ray spacing apart, so the first levels sit at every
+    // position between two rays.
+    for nominal in [0.57, 0.58, 0.59, 0.60] {
+        let params = FacingParams {
+            floor: 2.0 * nominal - fixture::TOP,
+            stepdown: 0.25,
+            ..PARAMS
+        };
+        let mut pattern = face(&case, params);
+        pattern.blank = Some(&analytic);
+        let plan = |stock: &DexelStock| {
+            build(&case, &chart, &pattern, stock, Rigid::identity(), params).unwrap()
+        };
+        // The first level of the two, at the depth the planner works out.
+        let depth = depths(&plan(&uncut))[0];
+        assert!((depth - nominal).abs() < 1e-6, "{depth}");
+        // Two passes of the 1 mm cutter along X clear Y0 to Y2 down to it.
+        let half = Toolpath {
+            op: OpId("half".into()),
+            tool: tool.clone(),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![
+                    cut([-2.5, 0.5, depth], [2.5, 0.5, depth]),
+                    cut([2.5, 0.5, depth], [2.5, 1.5, depth]),
+                    cut([2.5, 1.5, depth], [-2.5, 1.5, depth]),
+                ],
+            }],
+            tolerance: Default::default(),
+        };
+        let stock = uncut
+            .commit(&half, &tools, CommitOptions::default())
+            .unwrap();
+
+        let path = plan(&stock);
+        let levels = depths(&path);
+        assert_eq!(levels.len(), 2, "{levels:?}");
+        assert_eq!(levels[0], depth);
+        // The rows run along X, across the whole stock. How far they step
+        // in Y shows what the level faces.
+        let reach = |level: f64| {
+            cuts(&path)
+                .filter(|(_, _, motion, _)| (motion.curve.start().z - level).abs() < 1e-8)
+                .flat_map(|(_, _, motion, _)| [motion.curve.start().y, motion.curve.end().y])
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        // The cut half begins at Y0. A row may sit past it by the overhang
+        // and half a stepover, 0.49 mm. The floor level faces the whole
+        // plate, to Y1.2.
+        assert!(
+            reach(levels[0]) < 0.6,
+            "depth {depth}: the first level has a row at Y{}",
+            reach(levels[0])
+        );
+        assert!(
+            reach(levels[1]) > 0.7,
+            "depth {depth}: {}",
+            reach(levels[1])
+        );
+    }
 }
 
 #[test]

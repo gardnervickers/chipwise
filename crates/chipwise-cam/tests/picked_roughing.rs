@@ -1,0 +1,1248 @@
+//! Roughing aimed at a picked pocket, floor or bore, planned on coupons with
+//! only the operations each test names. The expected positions come from the
+//! coupon dimensions in `cam/fixtures/coupons/make_coupons.py`.
+
+use chipwise_cam::spec::OpKind;
+use chipwise_cam::{Job, Operation, Planned};
+use chipwise_geom::Point3;
+use chipwise_toolpath::{MoveKind, Span};
+use serde_json::{Value, json};
+
+#[path = "support/coupon.rs"]
+mod coupon;
+#[path = "support/wavefront.rs"]
+mod wavefront;
+
+use coupon::{Coupon, geometry, outcome, program, suggested};
+
+const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
+const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
+const PROFILE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/profile.step");
+const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");
+const DEEP_POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/deep-pocket.step");
+const DEEP_BOSS_POCKET: &[u8] =
+    include_bytes!("../../../cam/fixtures/coupons/deep-boss-pocket.step");
+const SLOTS: &[u8] = include_bytes!("../../../cam/fixtures/coupons/slots.step");
+const STEP_HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/step-holes.step");
+const UNDERSIDE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/underside-pocket.step");
+const CHAMFERED: &[u8] = include_bytes!("../../../cam/fixtures/coupons/chamfered-plate.step");
+/// The chamfered plate's top face.
+const CHAMFERED_TOP: u64 = 7;
+
+const PICKED: &str = "3c1275d1-1008-407e-ba03-abb216640731";
+const WHOLE: &str = "8f0e0f6f-5f0b-4c3a-9a43-0f6f3e1f7a10";
+
+/// Roughing aimed at picks, with a named tool or the planner's choice.
+fn picked(setup: &str, targets: Value, tool: Option<&str>) -> Operation {
+    let mut op = Operation {
+        id: PICKED.into(),
+        setup: setup.into(),
+        targets: Some(serde_json::from_value(targets).unwrap()),
+        ..Operation::new(OpKind::Roughing)
+    };
+    if let Some(tool) = tool {
+        op.overrides.insert("tool".into(), json!(tool));
+    }
+    op
+}
+
+fn allowance(planned: &Planned, id: &str, key: &str) -> f64 {
+    geometry(planned, id)["params"][key]["value"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{id} has no {key}"))
+}
+
+fn tool_diameter(planned: &Planned, id: &str) -> f64 {
+    let op = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    let tool = &op.calculated.as_ref().unwrap()["tool"];
+    let library = chipwise_cam::effective_tool_library(&planned.job).unwrap();
+    library["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == *tool)
+        .unwrap_or_else(|| panic!("no tool {tool}"))["diameter"]
+        .as_f64()
+        .unwrap()
+}
+
+/// The ends of an operation's cutting moves, in part coordinates. An
+/// adaptive path never withdraws to clear chips.
+fn cut_ends(planned: &Planned, id: &str) -> Vec<Point3> {
+    let path = planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .find(|path| path.op.0 == id)
+        .unwrap_or_else(|| panic!("{id} has no toolpath"));
+    let moves: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(
+        moves
+            .iter()
+            .all(|motion| !(motion.tag.chip_clearance && motion.kind == MoveKind::Retract)),
+        "{id} retracts to clear chips"
+    );
+    let ends: Vec<_> = moves
+        .iter()
+        .filter(|motion| motion.kind == MoveKind::Cut)
+        .flat_map(|motion| [motion.curve.start(), motion.curve.end()])
+        .collect();
+    assert!(!ends.is_empty(), "{id} has no cutting moves");
+    ends
+}
+
+fn extent(points: &[Point3], axis: impl Fn(&Point3) -> f64) -> (f64, f64) {
+    points
+        .iter()
+        .map(axis)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+            (low.min(value), high.max(value))
+        })
+}
+
+/// Cutter centres stay a tool radius inside a closed rectangle's walls.
+fn assert_centres_inside(points: &[Point3], x: [f64; 2], y: [f64; 2], radius: f64, context: &str) {
+    const TOL: f64 = 0.05;
+    let (x_min, x_max) = extent(points, |point| point.x);
+    let (y_min, y_max) = extent(points, |point| point.y);
+    assert!(
+        x_min >= x[0] + radius - TOL
+            && x_max <= x[1] - radius + TOL
+            && y_min >= y[0] + radius - TOL
+            && y_max <= y[1] - radius + TOL,
+        "{context}: centres span X {x_min:.3}..{x_max:.3}, Y {y_min:.3}..{y_max:.3}"
+    );
+}
+
+// The pocket coupon: 20 x 14 x 4 pocket centred on a 40 x 30 x 10 plate.
+const POCKET_X: [f64; 2] = [-10., 10.];
+const POCKET_Y: [f64; 2] = [-7., 7.];
+const POCKET_FLOOR: f64 = 6.;
+const POCKET_FEATURE: &str = "pockets:7.9.11.13";
+const POCKET_FLOOR_FACE: u64 = 14;
+// The underside-pocket coupon is the pocket coupon upside down: its pocket
+// opens downward, with its floor at part Z4.
+const UNDERSIDE_FEATURE: &str = "pockets:7.9.11.13";
+const UNDERSIDE_FLOOR_FACE: u64 = 14;
+
+// The bores coupon: a 16 x 6 flat-bottomed bore at (-11, 0) and a 14 x 4
+// counterbore over a 6 mm through hole at (11, 0), in a 12 mm plate.
+const BORE_FEATURE: &str = "holes:6";
+const BORE_WALL: u64 = 6;
+const BORE_FLOOR_FACE: u64 = 9;
+const COUNTERBORE_WALL: u64 = 7;
+const COUNTERBORE_FLOOR_FACE: u64 = 10;
+const THROUGH_WALL: u64 = 8;
+
+// A pocket or bore is one target however it is picked: by its feature, its
+// floor or its wall.
+#[test]
+fn feature_floor_and_wall_picks_aim_the_same_roughing() {
+    let pocket = Coupon::open(POCKET);
+    let aimed_in = |coupon: &Coupon, setup: &str, targets: Value| {
+        let outline = coupon.outline(vec![picked(setup, targets.clone(), Some("em8"))]);
+        let target = geometry(&outline, PICKED).clone();
+        assert!(
+            target["refusal"].is_null(),
+            "{targets}: {}",
+            target["refusal"]
+        );
+        target
+    };
+    let aimed = |coupon: &Coupon, targets: Value| aimed_in(coupon, "top", targets);
+    let by_feature = aimed(&pocket, json!({"features":[POCKET_FEATURE]}));
+    let by_floor = aimed(&pocket, json!({"faces":[POCKET_FLOOR_FACE]}));
+    // Stock stands 1 mm over the 10 mm part, so the floor is 5 mm down.
+    assert_eq!(by_floor["selected_floor_z"], POCKET_FLOOR - 11.);
+    assert_eq!(by_feature["selected_floor_z"], by_floor["selected_floor_z"]);
+    assert_eq!(by_feature["roughing_region"], by_floor["roughing_region"]);
+    assert!(by_floor["roughing_bores"].is_null(), "{by_floor}");
+
+    // Turned over, the same pocket picked in the bottom setup is one target
+    // too, with the same depth below the stock.
+    let underside = Coupon::open(UNDERSIDE);
+    let by_feature = aimed_in(
+        &underside,
+        "bottom",
+        json!({"features":[UNDERSIDE_FEATURE]}),
+    );
+    let by_floor = aimed_in(
+        &underside,
+        "bottom",
+        json!({"faces":[UNDERSIDE_FLOOR_FACE]}),
+    );
+    assert_eq!(by_floor["selected_floor_z"], POCKET_FLOOR - 11.);
+    assert_eq!(by_feature["selected_floor_z"], by_floor["selected_floor_z"]);
+    assert_eq!(by_feature["roughing_region"], by_floor["roughing_region"]);
+
+    let bores = Coupon::open(BORES);
+    for (picks, centre, radius, floor) in [
+        (
+            [
+                json!({"features":[BORE_FEATURE]}),
+                json!({"faces":[BORE_WALL]}),
+                json!({"faces":[BORE_FLOOR_FACE]}),
+            ],
+            [-11., 0.],
+            8.,
+            6.,
+        ),
+        (
+            [
+                json!({"faces":[COUNTERBORE_WALL]}),
+                json!({"faces":[COUNTERBORE_FLOOR_FACE]}),
+                json!({"faces":[COUNTERBORE_WALL, COUNTERBORE_FLOOR_FACE]}),
+            ],
+            [11., 0.],
+            7.,
+            8.,
+        ),
+    ] {
+        for targets in picks {
+            let target = aimed(&bores, targets.clone());
+            let found = target["roughing_bores"].as_array().unwrap();
+            assert_eq!(found.len(), 1, "{targets}: {found:?}");
+            let bore = &found[0];
+            // The setup origin is the stock corner, 2 mm outside the part
+            // and 1 mm above it.
+            assert_eq!(bore["centre"], json!([centre[0] + 24., centre[1] + 17.]));
+            assert_eq!(bore["radius"], radius, "{targets}");
+            assert_eq!(bore["floor"], floor - 13., "{targets}");
+            assert_eq!(bore["through"], false, "{targets}");
+            assert_eq!(target["selected_floor_z"], floor - 13., "{targets}");
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Prior {
+    None,
+    Facing,
+    WholePart,
+}
+
+/// Rough the closed pocket with an 8 mm tool after the given earlier cut.
+fn closed_pocket_after(prior: Prior, targets: Value) {
+    let coupon = Coupon::open(POCKET);
+    let mut sequence = Vec::new();
+    match prior {
+        Prior::None => {}
+        Prior::Facing => sequence.push(suggested(&coupon.suggestion("top", "facing"))),
+        Prior::WholePart => {
+            // The full-width pass ends above the picked floor, leaving real
+            // work for the pocket.
+            let mut whole = picked("top", json!({}), Some("em12"));
+            whole.id = WHOLE.into();
+            whole.targets = Some(Default::default());
+            whole.overrides.insert("floor_z_mm".into(), json!(-3.));
+            sequence.push(whole);
+        }
+    }
+    let first = sequence.first().map(|op| op.id.clone());
+    sequence.push(picked("top", targets, Some("em8")));
+    let planned = coupon.plan(sequence);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{prior:?}: {result}");
+    if let Some(first) = &first {
+        let earlier = outcome(&planned, first);
+        assert_eq!(earlier["status"], "planned", "{prior:?}: {earlier}");
+    }
+    let order = program(&planned, "top");
+    match first {
+        Some(first) => assert_eq!(order, [first.as_str(), PICKED], "{prior:?}"),
+        None => assert_eq!(order, [PICKED], "{prior:?}"),
+    }
+    let ends = cut_ends(&planned, PICKED);
+    assert_centres_inside(&ends, POCKET_X, POCKET_Y, 4., &format!("{prior:?}"));
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(leave > 0., "{prior:?}: no floor allowance");
+    assert!(
+        (deepest - POCKET_FLOOR - leave).abs() < 0.01,
+        "{prior:?}: deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+}
+
+#[test]
+fn closed_pocket_is_roughed_from_untouched_stock() {
+    closed_pocket_after(Prior::None, json!({"features":[POCKET_FEATURE]}));
+}
+
+#[test]
+fn closed_pocket_is_roughed_after_facing() {
+    closed_pocket_after(Prior::Facing, json!({"faces":[POCKET_FLOOR_FACE]}));
+}
+
+#[test]
+fn closed_pocket_is_roughed_after_whole_part_roughing() {
+    closed_pocket_after(Prior::WholePart, json!({"features":[POCKET_FEATURE]}));
+}
+
+// Left to choose, the planner takes a tool that fits the pocket.
+#[test]
+fn closed_pocket_roughing_chooses_a_tool_that_fits() {
+    let coupon = Coupon::open(POCKET);
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        picked("top", json!({"features":[POCKET_FEATURE]}), None),
+    ]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let diameter = tool_diameter(&planned, PICKED);
+    assert!(diameter < POCKET_Y[1] - POCKET_Y[0], "Ø{diameter} tool");
+    let ends = cut_ends(&planned, PICKED);
+    assert_centres_inside(&ends, POCKET_X, POCKET_Y, diameter / 2., "chosen tool");
+}
+
+// Left to choose, the planner takes a tool that can helix into the 16 mm
+// bore, and clears it from inside.
+#[test]
+fn bore_roughing_chooses_a_tool_with_room_to_enter() {
+    let coupon = Coupon::open(BORES);
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        picked("top", json!({"features":[BORE_FEATURE]}), None),
+    ]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let diameter = tool_diameter(&planned, PICKED);
+    let wall = allowance(&planned, PICKED, "radial_allowance_mm");
+    let largest = chipwise_cam::spec::adaptive::largest_tool_for_bore(16., wall);
+    assert!(diameter <= largest, "Ø{diameter} tool, largest Ø{largest}");
+    let reach = 8. - wall - diameter / 2. + 0.05;
+    for end in cut_ends(&planned, PICKED) {
+        let off = (end.x + 11.).hypot(end.y);
+        assert!(off <= reach, "cut {off:.3} from the bore axis");
+    }
+}
+
+// A named tool with no room to helix into the bore is refused up front,
+// with the largest tool that fits.
+#[test]
+fn bore_roughing_refuses_a_tool_with_no_room_to_enter() {
+    let coupon = Coupon::open(BORES);
+    let planned = coupon.plan(vec![picked(
+        "top",
+        json!({"features":[BORE_FEATURE]}),
+        Some("em12"),
+    )]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "refused", "{result}");
+    let reason = result["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("no room to helix into and clear the picked Ø16 mm bore")
+            && reason.contains("Select a tool of Ø"),
+        "{reason}"
+    );
+}
+
+// The flip coupon's 12 x 10 x 3 pocket opens downward at (8, 0): in the
+// bottom setup the tool comes up to its floor at part Z3.
+#[test]
+fn underside_pocket_is_roughed_in_the_flipped_setup() {
+    let coupon = Coupon::open(FLIP);
+    let planned = coupon.plan(vec![picked("bottom", json!({"faces":[23]}), Some("em4"))]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    assert_eq!(program(&planned, "bottom"), [PICKED]);
+    assert!(
+        planned
+            .programs
+            .iter()
+            .all(|p| p.setup == "bottom" || p.toolpaths.is_empty())
+    );
+    let ends = cut_ends(&planned, PICKED);
+    assert_centres_inside(&ends, [2., 14.], [-5., 5.], 2., "underside pocket");
+    let (_, highest) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(
+        (3. - highest - leave).abs() < 0.01,
+        "highest cut at Z{highest}, floor allowance {leave}"
+    );
+}
+
+// Picked by its pocket feature in the bottom setup, the underside pocket is
+// roughed from below: inside its 20 x 14 outline and up to its floor at
+// part Z4.
+#[test]
+fn underside_pocket_feature_is_roughed_in_the_bottom_setup() {
+    let coupon = Coupon::open(UNDERSIDE);
+    let planned = coupon.plan(vec![picked(
+        "bottom",
+        json!({"features":[UNDERSIDE_FEATURE]}),
+        Some("em8"),
+    )]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    assert_eq!(program(&planned, "bottom"), [PICKED]);
+    let ends = cut_ends(&planned, PICKED);
+    assert_centres_inside(&ends, POCKET_X, POCKET_Y, 4., "underside pocket");
+    let (_, highest) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(
+        (4. - highest - leave).abs() < 0.01,
+        "highest cut at Z{highest}, floor allowance {leave}"
+    );
+}
+
+// The profile coupon's step is a 3 mm wide open shelf, 2 mm down. A tool
+// that cannot reach its floor inside the allowances is skipped, with a
+// warning that names why; it does not block the job.
+#[test]
+fn open_step_roughing_warns_of_a_tool_that_cannot_reach_the_floor() {
+    let coupon = Coupon::open(PROFILE);
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        picked("top", json!({"faces":[11]}), Some("em12")),
+    ]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "skipped", "{result}");
+    assert!(
+        result["reason"]
+            .as_str()
+            .unwrap()
+            .contains("The selected tool cannot reach the picked roughing floor"),
+        "{result}"
+    );
+    assert_eq!(program(&planned, "top").len(), 1, "only facing is planned");
+}
+
+// After facing, with the tool left to the planner, the open step is roughed
+// down to its floor at part Z6.
+#[test]
+fn open_step_is_roughed_with_a_tool_the_planner_chooses() {
+    let coupon = Coupon::open(PROFILE);
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        picked("top", json!({"faces":[11]}), None),
+    ]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    assert_eq!(program(&planned, "top").len(), 2);
+    let ends = cut_ends(&planned, PICKED);
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(
+        (deepest - 6. - leave).abs() < 0.01,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+    // The shelf runs along the +Y edge; nothing is cut on the far side.
+    let (nearest, _) = extent(&ends, |point| point.y);
+    assert!(nearest > 0., "cut at Y{nearest}");
+}
+
+// A shoulder picked as a feature roughs it down to its floor, out past the
+// part's open sides: step-holes' +X half steps down to part Z4, 16 below
+// the top.
+#[test]
+fn a_picked_shoulder_is_roughed_down_to_its_floor() {
+    let coupon = Coupon::open(STEP_HOLES);
+    let planned = coupon.plan(vec![picked(
+        "top",
+        json!({"features":["through_steps:6.7"]}),
+        Some("em8"),
+    )]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let ends = cut_ends(&planned, PICKED);
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(
+        (deepest - 4. - leave).abs() < 0.01,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+    // Only the stepped half is cut.
+    let (nearest, _) = extent(&ends, |point| point.x);
+    assert!(nearest > 0., "cut at X{nearest}");
+}
+
+// A step level picked as a feature roughs to that level: the slots
+// coupon's 12 mm wide slot, 11 deep in the 16 mm plate, under a 1 mm
+// skin of stock above the part.
+#[test]
+fn a_picked_step_level_is_roughed_down_to_it() {
+    let coupon = Coupon::open(SLOTS);
+    let planned = coupon.plan(vec![picked(
+        "top",
+        json!({"features":["step_levels:9"]}),
+        Some("em8"),
+    )]);
+    assert_eq!(outcome(&planned, PICKED)["status"], "planned");
+    let resolved = geometry(&planned, PICKED);
+    let depth =
+        resolved["top_z"].as_f64().unwrap() - resolved["selected_floor_z"].as_f64().unwrap();
+    assert!(
+        (depth - 12.0).abs() < 0.01,
+        "roughed {depth} deep: {resolved}"
+    );
+}
+
+// A through hole narrower than the tool is left, with the reason.
+#[test]
+fn bore_roughing_refuses_a_tool_wider_than_the_bore() {
+    let coupon = Coupon::open(BORES);
+    let planned = coupon.plan(vec![picked(
+        "top",
+        json!({"faces":[THROUGH_WALL]}),
+        Some("em8"),
+    )]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "refused", "{result}");
+    let reason = result["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("cannot fit the picked Ø6 mm bore"),
+        "{reason}"
+    );
+    assert!(
+        planned
+            .programs
+            .iter()
+            .all(|program| program.toolpaths.is_empty())
+    );
+}
+
+// A tool that enters the 6 mm through hole but leaves no room to clear it
+// is refused up front too, with the largest tool that fits: adaptive
+// roughing does not slot.
+#[test]
+fn bore_roughing_refuses_a_bore_too_narrow_to_clear() {
+    let coupon = Coupon::open(BORES);
+    let planned = coupon.plan(vec![picked(
+        "top",
+        json!({"faces":[THROUGH_WALL]}),
+        Some("em4"),
+    )]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "refused", "{result}");
+    let reason = result["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("no room to helix into and clear the picked Ø6 mm bore")
+            && reason.contains("Select a tool of Ø"),
+        "{reason}"
+    );
+    assert!(
+        planned
+            .programs
+            .iter()
+            .all(|program| program.toolpaths.is_empty())
+    );
+}
+
+/// Whichever of the bore's two operations runs second finds nothing left
+/// to cut. It is skipped with that reason, stays enabled and blocks nothing.
+/// With `second_side`, the job goes on to the operator's second setup,
+/// which still plans.
+fn second_bore_cut_is_skipped(adaptive_first: bool, second_side: bool) {
+    // Nothing turns the part over on its own: the second side is the
+    // operator's setup (#45).
+    let coupon = if second_side {
+        Coupon::open_with(
+            BORES,
+            Job {
+                setups: ["top", "bottom"]
+                    .map(|side| chipwise_cam::Setup {
+                        id: side.into(),
+                        axes: chipwise_cam::SetupAxes::facing(side).unwrap(),
+                        secondary_roughing: side == "bottom",
+                        ..chipwise_cam::Setup::default()
+                    })
+                    .into(),
+                ..Job::default()
+            },
+        )
+    } else {
+        Coupon::open(BORES)
+    };
+    let bore = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.name == "Machine 1 × Ø16 mm")
+        .expect("suggested bore")
+        .id
+        .clone();
+    // Clear to finished size. The default roughing allowances would leave
+    // genuine floor and wall stock for the bore to finish.
+    let mut adaptive = picked("top", json!({"features":[BORE_FEATURE]}), Some("em8"));
+    adaptive
+        .overrides
+        .insert("radial_allowance_mm".into(), json!(0.));
+    adaptive
+        .overrides
+        .insert("bottom_allowance_mm".into(), json!(0.));
+    let mut sequence = vec![suggested(&coupon.suggestion("top", "facing"))];
+    let (first, second) = if adaptive_first {
+        sequence.extend([adaptive, suggested(&bore)]);
+        (PICKED, bore.as_str())
+    } else {
+        sequence.extend([suggested(&bore), adaptive]);
+        (bore.as_str(), PICKED)
+    };
+    if second_side {
+        // The second side grips the walls the outside profile cuts.
+        sequence.push(suggested(&coupon.suggestion("top", "outside_profile")));
+        sequence.push(suggested(&coupon.suggestion("bottom", "facing")));
+    }
+    let planned = coupon.plan(sequence);
+
+    let cut = outcome(&planned, first);
+    assert_eq!(cut["status"], "planned", "{cut}");
+    let skipped = outcome(&planned, second);
+    assert_eq!(skipped["status"], "skipped", "{skipped}");
+    assert_eq!(skipped["reason"], "No material remaining.", "{skipped}");
+    assert_eq!(skipped["diagnostic"]["code"], "no_material_remaining");
+    let op = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == second)
+        .unwrap();
+    assert!(op.enabled, "the skipped operation stays in the job");
+    let top = program(&planned, "top");
+    assert_eq!(top.len(), if second_side { 3 } else { 2 }, "{top:?}");
+    assert_eq!(top[1], first);
+    assert!(
+        planned.readiness["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|blocker| blocker["target"]["op"] != second),
+        "{}",
+        planned.readiness
+    );
+    if second_side {
+        let facing = outcome(&planned, &coupon.suggestion("bottom", "facing"));
+        assert_eq!(facing["status"], "planned", "{facing}");
+        assert_eq!(program(&planned, "bottom").len(), 1);
+    }
+}
+
+#[test]
+fn suggested_bore_is_skipped_after_roughing_clears_it() {
+    second_bore_cut_is_skipped(true, false);
+}
+
+#[test]
+fn picked_bore_roughing_is_skipped_after_the_suggested_bore_and_the_second_side_still_plans() {
+    second_bore_cut_is_skipped(false, true);
+}
+
+// Whole-part roughing with a 12 mm tool cannot clear the 14 mm wide pocket,
+// so the job prepares the floor finish with a rest pass of its own. That
+// pass is roughing like any other: inside the pocket, down to the floor
+// allowance.
+#[test]
+fn generated_floor_rest_is_roughed_inside_the_pocket() {
+    let coupon = Coupon::open(POCKET);
+    let rest = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.id.starts_with("top-roughing-rest-"))
+        .expect("generated floor rest")
+        .id
+        .clone();
+    let whole = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.kind == OpKind::Roughing && op.id != rest)
+        .expect("whole-part roughing")
+        .id
+        .clone();
+    let floor = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.kind == OpKind::FlatFinish && op.name.starts_with("Finish floor"))
+        .expect("pocket floor finish")
+        .id
+        .clone();
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        suggested(&whole),
+        suggested(&rest),
+        suggested(&floor),
+    ]);
+    let result = outcome(&planned, &rest);
+    assert_eq!(result["status"], "planned", "{result}");
+    assert_eq!(result["kind"], "roughing", "{result}");
+    let target = geometry(&planned, &rest);
+    assert_eq!(target["generated_rest"], true, "{target}");
+    assert_eq!(target["target_faces"], json!([POCKET_FLOOR_FACE]));
+    assert_eq!(target["selected_floor_z"], POCKET_FLOOR - 11.);
+    let diameter = tool_diameter(&planned, &rest);
+    assert!(
+        diameter <= target["max_tool_diameter"].as_f64().unwrap(),
+        "Ø{diameter} tool: {target}"
+    );
+    let ends = cut_ends(&planned, &rest);
+    assert_centres_inside(&ends, POCKET_X, POCKET_Y, diameter / 2., "floor rest");
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, &rest, "bottom_allowance_mm");
+    assert!(
+        (deepest - POCKET_FLOOR - leave).abs() < 0.01,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+    // The finish it prepares then plans.
+    assert_eq!(outcome(&planned, &floor)["status"], "planned");
+}
+
+// The deep-pocket coupon: a 34 x 24 x 10 pocket centred on a 50 x 40 x 12 plate.
+const DEEP_X: [f64; 2] = [-17., 17.];
+const DEEP_Y: [f64; 2] = [-12., 12.];
+const DEEP_FLOOR: f64 = 2.;
+
+/// Whole-part roughing stops beside the part at the top of the vise jaws,
+/// and goes on below them inside a closed pocket, where the jaws are not.
+/// The pocket's suggested floor and wall finishes then plan (#204).
+#[test]
+fn deep_pocket_is_roughed_below_the_vise_jaws() {
+    let coupon = Coupon::open(DEEP_POCKET);
+    let find = |kind: &str, name: &str| {
+        coupon
+            .suggested
+            .operations
+            .iter()
+            .find(|op| op.kind.as_str() == kind && op.name.starts_with(name))
+            .unwrap_or_else(|| panic!("no suggested {name}"))
+            .id
+            .clone()
+    };
+    let whole = find("roughing", "Rough stock");
+    let floor = find("flat_finish", "Finish floor");
+    let wall = find("wall_finish", "Finish pocket wall");
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        suggested(&whole),
+        suggested(&floor),
+        suggested(&wall),
+    ]);
+    for id in [&whole, &floor, &wall] {
+        let result = outcome(&planned, id);
+        assert_eq!(result["status"], "planned", "{result}");
+    }
+    let ends = cut_ends(&planned, &whole);
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, &whole, "bottom_allowance_mm");
+    assert!(
+        (deepest - DEEP_FLOOR - leave).abs() < 0.01,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+    // The jaws' top in part Z. The setup's Z0 is the stock top, 1 mm above
+    // the 12 mm plate.
+    let jaws = planned.plan["setups"][0]["vise_lowest_side_z"]["value"]
+        .as_f64()
+        .unwrap()
+        + 13.;
+    assert!(jaws > DEEP_FLOOR + 1., "jaws reach Z{jaws}");
+    let (below, above): (Vec<Point3>, Vec<Point3>) =
+        ends.iter().partition(|point| point.z < jaws + leave - 0.01);
+    let radius = tool_diameter(&planned, &whole) / 2.;
+    assert_centres_inside(&below, DEEP_X, DEEP_Y, radius, "below the jaws");
+    // Above them it still roughs the stock around the plate.
+    let (x_min, x_max) = extent(&above, |point| point.x);
+    assert!(x_min < -25. && x_max > 25., "X {x_min:.3}..{x_max:.3}");
+}
+
+/// A boss in the middle of the deep pocket leaves the floor as two lobes
+/// 13 mm wide. A 10 mm rest tool fits them with no room for a round helix:
+/// it looped in at some levels and not at others, and the lobe it missed
+/// stood 4 mm high under the floor finish. The rest tool is sized to have
+/// helix room in each lobe, and the floor finish plans (#204).
+#[test]
+fn deep_pocket_lobes_beside_a_boss_get_a_rest_tool_with_helix_room() {
+    let coupon = Coupon::open(DEEP_BOSS_POCKET);
+    let ops = &coupon.suggested.operations;
+    let rest = ops
+        .iter()
+        .find(|op| op.id.starts_with("top-roughing-rest-"))
+        .expect("generated floor rest")
+        .id
+        .clone();
+    let floor = ops
+        .iter()
+        .find(|op| op.kind == OpKind::FlatFinish && op.name.starts_with("Finish floor"))
+        .expect("pocket floor finish")
+        .id
+        .clone();
+    // The wall finishes, which also size the rest tool, stay off.
+    let planned = coupon.plan(
+        ops.iter()
+            .filter(|op| ["facing", "roughing"].contains(&op.kind.as_str()) || op.id == floor)
+            .map(|op| suggested(&op.id))
+            .collect(),
+    );
+    for id in [&rest, &floor] {
+        let result = outcome(&planned, id);
+        assert_eq!(result["status"], "planned", "{result}");
+    }
+    let diameter = tool_diameter(&planned, &rest);
+    assert!(diameter < 10., "Ø{diameter} rest tool");
+    let ends = cut_ends(&planned, &rest);
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, &rest, "bottom_allowance_mm");
+    assert!(
+        (deepest - DEEP_FLOOR - leave).abs() < 0.01,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+}
+
+/// A loop picked as a machining boundary limits whole-part roughing by the
+/// tool containment: the whole tool inside it, its centre on it, or the
+/// whole tool past it; the boundary offset then moves it. The loop here is
+/// the outline of the pocket coupon's 40 x 30 plate, in stock 20 mm wider
+/// on every side.
+#[test]
+fn machining_boundary_follows_the_tool_containment_and_offset() {
+    let coupon = Coupon::open_with(
+        POCKET,
+        Job {
+            stock: serde_json::from_value(json!({
+                "kind": "relative", "xMin": 20., "xMax": 20., "yMin": 20., "yMax": 20., "zMin": 1.,
+                "zMax": 1.
+            }))
+            .unwrap(),
+            ..Job::default()
+        },
+    );
+    let top = coupon.part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|face| {
+            face["centroid"][2]
+                .as_f64()
+                .is_some_and(|z| (z - 10.).abs() < 1e-6)
+        })
+        .max_by(|a, b| {
+            a["area"]
+                .as_f64()
+                .unwrap()
+                .total_cmp(&b["area"].as_f64().unwrap())
+        })
+        .expect("the plate's top face")["id"]
+        .as_u64()
+        .unwrap() as usize;
+    let outline: Vec<_> = coupon
+        .part
+        .face_chains(top)
+        .unwrap()
+        .into_iter()
+        .filter(|chain| chain.edges.len() == 4)
+        .collect();
+    assert_eq!(outline.len(), 1, "the plate outline");
+    // Farthest cutter centre from the middle of the plate along X. The
+    // reach shows at any depth, so the roughing stops 2 mm into the stock.
+    let reach = |settings: Value| {
+        let mut op = picked("top", json!({}), Some("em8"));
+        op.targets = Some(serde_json::from_value(json!({ "chains": outline })).unwrap());
+        op.overrides.insert("floor_z_mm".into(), json!(-2.0));
+        for (key, value) in settings.as_object().unwrap() {
+            op.overrides.insert(key.clone(), value.clone());
+        }
+        let planned = coupon.plan(vec![op]);
+        let result = outcome(&planned, PICKED);
+        assert_eq!(result["status"], "planned", "{settings}: {result}");
+        let (low, high) = extent(&cut_ends(&planned, PICKED), |point| point.x);
+        high.max(-low)
+    };
+    // Inside the plate's outline, or with its centre on it, the 8 mm tool
+    // has only the pocket to cut.
+    let inside = reach(json!({}));
+    assert!(inside < 6., "inside: centres reach X{inside:.2}");
+    let center = reach(json!({"boundary_containment":"center"}));
+    assert!(
+        (center - inside).abs() < 0.01,
+        "center: centres reach X{center:.2}"
+    );
+    // The offset moves the boundary: 10 mm out, the centre reaches 30 mm,
+    // in a channel wide enough to helix into this deep in the stock.
+    let moved = reach(json!({"boundary_containment":"center","boundary_offset_mm":10.0}));
+    assert!(
+        moved > 29. && moved <= 30.05,
+        "center, 10 mm out: centres reach X{moved:.2}"
+    );
+    // Outside the boundary the whole tool passes it, with its allowance
+    // off the wall and the 3 mm minimum clearing width to run in.
+    let outside = reach(json!({"boundary_containment":"outside","boundary_offset_mm":3.0}));
+    assert!(
+        outside > 29.3 && outside <= 20. + 3. + 4. + 0.3 + 3.05,
+        "outside, 3 mm out: centres reach X{outside:.2}"
+    );
+}
+
+/// A loop picked on a pocket's rim, with no floor picked, bounds roughing
+/// to the pocket. The roughing goes as deep as the part does inside the
+/// loop: the levels below the pocket's floor find nothing to cut there,
+/// and that is not a floor the tool cannot reach.
+#[test]
+fn rim_loop_alone_roughs_the_pocket_to_its_floor() {
+    let coupon = Coupon::open(DEEP_POCKET);
+    let top = coupon.part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|face| {
+            face["centroid"][2]
+                .as_f64()
+                .is_some_and(|z| (z - 12.).abs() < 1e-6)
+        })
+        .max_by(|a, b| {
+            a["area"]
+                .as_f64()
+                .unwrap()
+                .total_cmp(&b["area"].as_f64().unwrap())
+        })
+        .expect("the plate's top face")["id"]
+        .as_u64()
+        .unwrap() as usize;
+    let rim: Vec<_> = coupon
+        .part
+        .face_chains(top)
+        .unwrap()
+        .into_iter()
+        .filter(|chain| chain.edges.len() == 8)
+        .collect();
+    assert_eq!(rim.len(), 1, "the pocket rim");
+    let mut op = picked("top", json!({}), Some("em8"));
+    op.targets = Some(serde_json::from_value(json!({ "chains": rim })).unwrap());
+    let planned = coupon.plan(vec![op]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let ends = cut_ends(&planned, PICKED);
+    assert_centres_inside(&ends, DEEP_X, DEEP_Y, 4., "rim loop");
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(
+        (deepest - DEEP_FLOOR - leave).abs() < 0.02,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+}
+
+/// A rest cut sizes its tool's stickout from the stock top down to the
+/// deepest face it may reach, not from the part top: the pencil ball in the
+/// deep pocket hangs out past the pocket depth, with its holder clear.
+#[test]
+fn a_pencil_in_the_deep_pocket_sticks_out_past_the_pocket_floor() {
+    let coupon = Coupon::open(DEEP_POCKET);
+    let pencil = Operation {
+        id: PICKED.into(),
+        setup: "top".into(),
+        targets: Some(Default::default()),
+        ..Operation::new(OpKind::Pencil)
+    };
+    let planned = coupon.plan(vec![pencil]);
+    let op = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == PICKED)
+        .unwrap();
+    let calculated = op.calculated.as_ref().expect("pencil cut data");
+    let stickout = calculated["minimum_stickout_mm"].as_f64().unwrap();
+    // The setup's Z0 is the stock top, 1 mm above the 12 mm plate.
+    let depth = 13. - DEEP_FLOOR;
+    assert!(
+        stickout > depth,
+        "stickout {stickout} mm for a {depth} mm reach: {calculated}"
+    );
+}
+
+/// The closed loops of an upward face of a coupon at `z`, in part Z.
+fn face_loops(coupon: &Coupon, z: f64) -> Vec<chipwise_cam::GeometryChain> {
+    let face = coupon.part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| {
+            face["centroid"][2]
+                .as_f64()
+                .is_some_and(|c| (c - z).abs() < 1e-6)
+                && face["direction"][2].as_f64().is_some_and(|n| n > 0.99)
+        })
+        .unwrap_or_else(|| panic!("no upward face at Z{z}"))["id"]
+        .as_u64()
+        .unwrap() as usize;
+    coupon.part.face_chains(face).unwrap()
+}
+
+/// Roughing bounded by one loop, with a named tool.
+fn bounded(chain: &chipwise_cam::GeometryChain, tool: &str) -> Operation {
+    let mut op = picked("top", json!({}), Some(tool));
+    op.targets = Some(serde_json::from_value(json!({ "chains": [chain] })).unwrap());
+    op
+}
+
+// The slots coupon: a 12 mm slot open at X-20, floor at Z5, from X-21 to
+// X8 and Y-14 to Y-2, and a closed 6 x 24 mm obround 4 mm deep at Y10, in a
+// 40 x 40 x 16 plate.
+const OPEN_SLOT_FLOOR: f64 = 5.;
+
+/// A loop picked on the open slot's floor bounds roughing to the slot. The
+/// slot runs below the top of the vise jaws, but it lies inside the part's
+/// outline where the jaws cannot be, so the roughing goes to its floor.
+#[test]
+fn open_slot_loop_is_roughed_to_its_floor_below_the_vise_jaws() {
+    let coupon = Coupon::open(SLOTS);
+    let loops = face_loops(&coupon, OPEN_SLOT_FLOOR);
+    assert_eq!(loops.len(), 1, "the slot floor's outline");
+    let planned = coupon.plan(vec![bounded(&loops[0], "em8")]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let ends = cut_ends(&planned, PICKED);
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(
+        (deepest - OPEN_SLOT_FLOOR - leave).abs() < 0.02,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+    // The top of the jaws, Z6 here, is above the slot floor.
+    let jaws = planned.plan["setups"][0]["vise_lowest_side_z"]["value"]
+        .as_f64()
+        .unwrap()
+        + 17.;
+    assert!(jaws > OPEN_SLOT_FLOOR + 0.5, "jaws reach Z{jaws}");
+    // The loop is the slot floor's own outline, so it picks that floor,
+    // which opens through the slot's mouth: the stock in front of it,
+    // beyond the part's face at X-20, goes too.
+    assert!(
+        ends.iter()
+            .any(|point| point.z < jaws && point.x < -21. && (-14. ..-2.).contains(&point.y)),
+        "nothing cut in front of the mouth below the jaws"
+    );
+}
+
+/// Roughing the open slot's floor face, or the whole part, clears the
+/// stock in front of the slot's mouth too, down to the floor and below the
+/// top of the jaws: the jaws hold the plate's sides along Y, not X.
+#[test]
+fn open_slot_mouth_is_roughed_below_the_vise_jaws() {
+    let coupon = Coupon::open(SLOTS);
+    let floor = coupon.part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| {
+            face["centroid"][2]
+                .as_f64()
+                .is_some_and(|z| (z - OPEN_SLOT_FLOOR).abs() < 1e-6)
+                && face["direction"][2].as_f64().is_some_and(|n| n > 0.99)
+        })
+        .expect("the slot floor")["id"]
+        .as_u64()
+        .unwrap();
+    for targets in [json!({ "faces": [floor] }), json!({})] {
+        let planned = coupon.plan(vec![picked("top", targets.clone(), Some("em8"))]);
+        let result = outcome(&planned, PICKED);
+        assert_eq!(result["status"], "planned", "{targets}: {result}");
+        let jaws = planned.plan["setups"][0]["vise_lowest_side_z"]["value"]
+            .as_f64()
+            .unwrap()
+            + 17.;
+        let ends = cut_ends(&planned, PICKED);
+        let mouth = ends
+            .iter()
+            .filter(|point| point.z < jaws && point.x < -21. && (-14. ..-2.).contains(&point.y))
+            .count();
+        assert!(
+            mouth > 0,
+            "{targets}: nothing cut in front of the mouth below the jaws"
+        );
+        let (deepest, _) = extent(&ends, |point| point.z);
+        assert!(
+            deepest < OPEN_SLOT_FLOOR + 0.25,
+            "{targets}: deepest cut at Z{deepest}"
+        );
+    }
+}
+
+/// A loop round the obround, whose floor lies above the operation's: the
+/// part fills the loop below it, which is not a floor the tool cannot
+/// reach. An 8 mm tool cannot enter the 6 mm obround at all: the toolpath
+/// is skipped with a warning that says where the stock stands, instead of
+/// calling it nothing left to rough or blocking the job.
+#[test]
+fn a_loop_the_tool_cannot_enter_is_reported_where_it_is() {
+    let coupon = Coupon::open(SLOTS);
+    let loops = face_loops(&coupon, 16.);
+    let obround = loops
+        .iter()
+        .find(|chain| chain.edges.len() == 4)
+        .expect("the obround's rim");
+    let planned = coupon.plan(vec![bounded(obround, "em8")]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "skipped", "{result}");
+    let reason = result["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("outside tool reach") && reason.contains("Y 10.00"),
+        "{reason}"
+    );
+    assert!(!reason.contains("picked roughing floor"), "{reason}");
+}
+
+/// Roughing that leaves stock it cannot reach says so in one line on its
+/// row, with where. An 8 mm tool on the deep pocket's floor clears the two
+/// 13 mm lobes either side of the 8 mm boss, but cannot enter the 8 mm gaps
+/// between the boss and the long walls with its wall allowance.
+#[test]
+fn roughing_names_the_gaps_too_narrow_for_its_tool() {
+    let coupon = Coupon::open(DEEP_BOSS_POCKET);
+    let floor = coupon.part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| {
+            face["centroid"][2]
+                .as_f64()
+                .is_some_and(|z| (z - DEEP_FLOOR).abs() < 1e-6)
+                && face["direction"][2].as_f64().is_some_and(|n| n > 0.99)
+        })
+        .expect("the pocket floor")["id"]
+        .as_u64()
+        .unwrap();
+    let planned = coupon.plan(vec![picked(
+        "top",
+        json!({ "faces": [floor] }),
+        Some("em8"),
+    )]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let warning = &result["stockLeft"];
+    let text = warning["text"].as_str().unwrap_or_default();
+    assert!(
+        text.ends_with("gaps too narrow for the 8 mm tool"),
+        "{warning}"
+    );
+    let [x, y] = [0, 1].map(|axis| warning["xyzPart"][axis].as_f64().unwrap());
+    assert!(x.abs() < 4. && (4. ..12.).contains(&y.abs()), "{warning}");
+}
+
+/// A keep-out under the part is kept off only by the levels that come
+/// down to it. A fixture plate under the pocket coupon, 60 x 20 across its
+/// middle, used to keep every level off its footprint, the pocket included;
+/// the pocket is now roughed to its floor above it.
+#[test]
+fn a_keep_out_below_the_part_keeps_out_only_the_levels_that_reach_it() {
+    let coupon = Coupon::open_with(
+        POCKET,
+        Job {
+            fixtures: serde_json::from_value(json!({"items":[{
+                "id":"plate", "name":"Fixture plate", "kind":"box", "center":[0, 0],
+                "size":[60, 20], "zMin":-6, "zMax":-1, "frame":"model",
+                "appliesTo":"all", "setup":"top"
+            }]}))
+            .unwrap(),
+            ..Job::default()
+        },
+    );
+    let planned = coupon.plan(vec![picked("top", json!({}), Some("em8"))]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    // Over the plate's footprint, in the pocket, down to its floor.
+    let ends = cut_ends(&planned, PICKED);
+    assert!(
+        ends.iter()
+            .any(|point| point.x.abs() < 6. && point.y.abs() < 3. && point.z < POCKET_FLOOR + 0.5),
+        "the pocket over the fixture plate was not roughed to its floor"
+    );
+}
+
+/// A pick on the part kept linked (#83): a face gives its deepest point, an
+/// edge the place along it, a point itself. On the deep pocket, a point
+/// picked 1 mm under the plate makes a pencil's stickout reach it.
+#[test]
+fn a_picked_reach_point_sets_how_far_the_tool_reaches() {
+    use chipwise_cam::spec::resolve_part_pick;
+    let coupon = Coupon::open(DEEP_POCKET);
+    let part = &coupon.part;
+    let down = [0.0, 0.0, -1.0];
+    // The deepest point of every face is at or above the pocket floor, and
+    // the floor's own is on it.
+    let faces = part.analysis["faces"].as_array().unwrap();
+    let lowest = faces
+        .iter()
+        .filter_map(|face| resolve_part_pick(part, &json!({"face": face["id"]}), down))
+        .map(|point| point[2])
+        .fold(f64::INFINITY, f64::min);
+    assert!((lowest - 0.0).abs() < 1e-6, "lowest face point Z{lowest}");
+    assert_eq!(
+        resolve_part_pick(part, &json!({"point": [1.0, 2.0, 3.0]}), down),
+        Some([1.0, 2.0, 3.0])
+    );
+    let edge = resolve_part_pick(part, &json!({"edge": "edge-0", "at": 0.5}), down);
+    assert!(
+        edge.is_some_and(|p| p.iter().all(|v| v.is_finite())),
+        "{edge:?}"
+    );
+    assert_eq!(resolve_part_pick(part, &json!({"face": 9999}), down), None);
+
+    // Reach Z-1 from a stock top 1 mm over the 12 mm plate, past the
+    // plate's foot that the pencil reaches on its own.
+    let mut pencil = Operation {
+        id: PICKED.into(),
+        setup: "top".into(),
+        targets: Some(Default::default()),
+        ..Operation::new(OpKind::Pencil)
+    };
+    let stickout = |pencil: Operation| {
+        let planned = coupon.plan(vec![pencil]);
+        let op = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == PICKED)
+            .unwrap();
+        op.calculated
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}", outcome(&planned, PICKED)))["minimum_stickout_mm"]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{:?}", op.calculated))
+    };
+    let unpicked = stickout(pencil.clone());
+    pencil
+        .overrides
+        .insert("reach_point".into(), json!([0.0, 0.0, -1.0]));
+    let picked = stickout(pencil);
+    assert!(
+        picked >= 14.0 + 1.0 - 1e-6 && picked > unpicked,
+        "{unpicked} -> {picked}"
+    );
+}
+
+// The chamfered plate's top face (40 x 30, centred on the setup) ends at
+// 1 mm chamfers, not at open edges. Roughing picked on it overhangs the
+// chamfers out to the part's outline, so a finish of the face that follows
+// meets no band of stock along its edges (#59).
+#[test]
+fn picked_floor_roughing_overhangs_a_chamfered_edge() {
+    let coupon = Coupon::open(CHAMFERED);
+    let finish = coupon.suggestion("top", "flat_finish");
+    let planned = coupon.plan(vec![
+        picked("top", json!({"faces":[CHAMFERED_TOP]}), Some("em8")),
+        suggested(&finish),
+    ]);
+    assert_eq!(outcome(&planned, PICKED)["status"], "planned");
+    let ends = cut_ends(&planned, PICKED);
+    let (x_min, x_max) = extent(&ends, |point| point.x);
+    let (y_min, y_max) = extent(&ends, |point| point.y);
+    assert!(
+        x_min <= -16. && x_max >= 16. && y_min <= -11. && y_max >= 11.,
+        "centres span X {x_min:.3}..{x_max:.3}, Y {y_min:.3}..{y_max:.3}"
+    );
+    let result = outcome(&planned, &finish);
+    assert_eq!(result["status"], "planned", "{result}");
+}

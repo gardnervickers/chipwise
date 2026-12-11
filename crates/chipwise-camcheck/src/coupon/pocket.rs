@@ -5,8 +5,8 @@ use std::{
     f64::consts::{FRAC_PI_2, PI, TAU},
 };
 
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Curve3, FaceId, Point3, Rigid, TriMesh, Unit3, Vec3, glam::DQuat};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{
     Clearance, Feed, Move, MoveKind, MoveTag, OpId, Pose, RepositionReason, Span, ToolId, Toolpath,
 };

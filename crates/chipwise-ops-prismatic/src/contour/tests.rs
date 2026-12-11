@@ -40,6 +40,7 @@ fn profile(boundaries: Vec<Boundary>) -> Contour {
         tabs: None,
         ordering: Ordering::ByLoop,
         compensation: Compensation::Computer,
+        overlap: 0.0,
     }
 }
 
@@ -156,6 +157,7 @@ fn rectangular_tabs_raise_only_levels_below_the_tab_top_and_skip_the_spring_pass
         width: 0.8,
         height: 0.3,
         corner_clearance: 0.1,
+        seam_clearance: 0.0,
         on_finishing: false,
     });
     profile.spring_pass = true;
@@ -236,5 +238,97 @@ fn cylinder_offsets_use_the_metric_of_each_radial_level() {
         let stretch = (10.0 + depth) / 10.0;
         let distance = (1.0 - segment.from().y) * stretch;
         assert!((distance - 0.35).abs() < 1e-10, "{depth} mm: {distance}");
+    }
+}
+
+#[test]
+fn closed_boundary_starts_half_way_along_its_longest_straight_edge() {
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [8.0, 0.0, 0.0],
+        [8.0, 3.0, 0.0],
+        [0.0, 3.0, 0.0],
+    ];
+    let closed = Boundary {
+        contour: Contour2::from_bulges(&corners, true, 0.0).unwrap(),
+        side: Side::Outside,
+    };
+    let moved = closed
+        .clone()
+        .with_start_on_longest_edge(0.5, 1e-6)
+        .unwrap();
+    let start = moved.contour.segments()[0].from();
+    // Of the two 8 mm edges the later one is taken, so the choice is stable.
+    assert_eq!(start, Point2::new(4.0, 3.0));
+    assert!((moved.contour.length() - closed.contour.length()).abs() < 1e-12);
+    assert_eq!(moved.contour.is_ccw(), closed.contour.is_ccw());
+
+    let open = Boundary {
+        contour: Contour2::from_bulges(&corners, false, 0.0).unwrap(),
+        side: Side::Outside,
+    };
+    assert_eq!(
+        open.clone().with_start_on_longest_edge(0.5, 1e-6).unwrap(),
+        open
+    );
+}
+
+#[test]
+fn open_boundary_runs_on_past_each_end_along_its_tangent() {
+    // A 6 mm line east, then a quarter turn north of radius 2.
+    let bulge = 2.0_f64.sqrt() - 1.0;
+    let chain = [[0.0, 0.0, 0.0], [6.0, 0.0, bulge], [8.0, 2.0, 0.0]];
+    let open = Boundary {
+        contour: Contour2::from_bulges(&chain, false, 1e-9).unwrap(),
+        side: Side::Outside,
+    };
+    let extended = open.clone().extended(1.5, 2.5, 1e-9).unwrap();
+    let segments = extended.contour.segments();
+    assert_eq!(segments.len(), 4);
+    // West of the start, and north of the end where the arc leaves it.
+    let start = segments[0].from();
+    let end = segments[3].to();
+    assert!(
+        (start - Point2::new(-1.5, 0.0)).length() < 1e-9,
+        "{start:?}"
+    );
+    assert!((end - Point2::new(8.0, 4.5)).length() < 1e-9, "{end:?}");
+    assert!((extended.contour.length() - open.contour.length() - 4.0).abs() < 1e-9);
+    // One end alone, and none.
+    let only_end = open.clone().extended(0.0, 2.5, 1e-9).unwrap();
+    assert_eq!(only_end.contour.segments()[0], open.contour.segments()[0]);
+    assert_eq!(only_end.contour.segments().len(), 3);
+    assert_eq!(open.clone().extended(0.0, 0.0, 1e-9).unwrap(), open);
+
+    // A loop has no ends to extend.
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [8.0, 0.0, 0.0],
+        [8.0, 3.0, 0.0],
+        [0.0, 3.0, 0.0],
+    ];
+    let closed = Boundary {
+        contour: Contour2::from_bulges(&corners, true, 0.0).unwrap(),
+        side: Side::Outside,
+    };
+    assert_eq!(closed.clone().extended(1.5, 2.5, 1e-9).unwrap(), closed);
+}
+
+#[test]
+fn closed_pass_on_the_final_wall_cuts_past_its_start_by_the_overlap() {
+    let mut contour = profile(vec![rectangle(0.0)]);
+    let closed = prepare(&contour).unwrap();
+    contour.overlap = 0.3;
+    let lapped = prepare(&contour).unwrap();
+    assert_eq!(closed.passes.len(), lapped.passes.len());
+    for (closed, lapped) in closed.passes.iter().zip(&lapped.passes) {
+        let (closed, lapped) = (chart_path(closed), chart_path(lapped));
+        let length = |path: &ChartPath| path.segments.iter().map(|s| s.length()).sum::<f64>();
+        assert!((length(lapped) - length(closed) - 0.3).abs() < 1e-9);
+        // The overlap retraces the start of the loop.
+        let first = closed.segments[0];
+        let last = lapped.segments[lapped.segments.len() - 1];
+        assert_eq!(last.from(), first.from());
+        assert!(last.to().distance(first.point_at(0.3 / first.length())) < 1e-9);
     }
 }

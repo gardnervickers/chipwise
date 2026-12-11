@@ -15,8 +15,8 @@ use chipwise_geom::{
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{
-    IDENTITY, Joints, Kinematics, LoweredItem, LoweredSpline, Point, Setup, TcpMotion, TcpMove,
-    add, norm, scale, sub,
+    IDENTITY, JointName, Joints, Kinematics, LoweredItem, LoweredSpline, Point, Setup, TcpMotion,
+    TcpMove, add, norm, scale, sub,
 };
 use chipwise_toolpath::{
     CompensationChange, CompensationSide, CubicSpline, Feed, MAX_WEAR_RADIUS_MM, MachineEvent,
@@ -149,6 +149,7 @@ pub(super) struct Plan<'a> {
 }
 
 struct Writer<'a> {
+    blocks: Option<super::blocks::Run>,
     request: &'a Request<'a>,
     dialect: &'a dyn Dialect,
     plan: Plan<'a>,
@@ -205,6 +206,7 @@ pub(super) fn emit<'a>(
     request: &'a Request<'a>,
     dialect: &'a dyn Dialect,
     options: &'a Options,
+    store: Option<&dyn super::BlockStore>,
 ) -> Result<Plan<'a>, Error> {
     let moves: Vec<_> = request
         .lowered
@@ -256,11 +258,21 @@ pub(super) fn emit<'a>(
             "Rotary addresses or axis count exceed this dialect's capabilities",
         ));
     }
+    let multi = !rotaries.is_empty();
+    let switch = multi
+        .then(|| dialect.switch(machine, options))
+        .transpose()
+        .map_err(invalid)?;
+    // A wrapped address is written modulo 360 with the sign of its turn,
+    // which the pivot post controls move by move. Under controller TCP the
+    // controller chooses the joint motion, so that stays unwrapped.
     if machine
         .machine()
         .rotary_axes()
         .iter()
         .any(|axis| axis.wrapped)
+        && (matches!(switch, Some(ref mode) if *mode != Switch::Pivot)
+            || (multi && options.orientation == Orientation::Vector))
     {
         return Err(error(
             request,
@@ -270,11 +282,6 @@ pub(super) fn emit<'a>(
             "TCP requires unwrapped rotary addressing (LinuxCNC WRAPPED_ROTARY = 0)",
         ));
     }
-    let multi = !rotaries.is_empty();
-    let switch = multi
-        .then(|| dialect.switch(machine, options))
-        .transpose()
-        .map_err(invalid)?;
     let budget = request
         .lowering_options
         .map_or_else(ToleranceBudget::finishing, |o| o.tolerance);
@@ -364,6 +371,7 @@ pub(super) fn emit<'a>(
         BTreeMap::new()
     };
     let mut writer = Writer {
+        blocks: store.map(|s| super::blocks::Run::new(&request.lowered.ops, s)),
         request,
         dialect,
         desc,
@@ -425,6 +433,7 @@ pub(super) fn emit<'a>(
                 move_lines: Vec::new(),
                 tool_changes: Vec::new(),
                 decoded_moves: Vec::new(),
+                rotary_position_lines: Vec::new(),
                 spindle_speeds_rpm: Vec::new(),
                 operation_heights: vec![OperationHeights::default(); request.lowered.ops.len()],
                 readback: Default::default(),
@@ -437,6 +446,9 @@ pub(super) fn emit<'a>(
         },
     };
     writer.program()?;
+    if let Some((blocks, store)) = writer.blocks.take().zip(store) {
+        blocks.publish(&request.lowered.ops, store);
+    }
     Ok(writer.plan)
 }
 
@@ -517,9 +529,15 @@ fn machine_config(
     let mut axes = [None, None, None];
     for axis in machine.rotaries() {
         let i = axis.name.index();
+        let wrapped = machine
+            .machine()
+            .rotary_axes()
+            .iter()
+            .any(|joint| joint.wrapped && joint.name.eq_ignore_ascii_case(axis.name.as_str()));
         axes[i - 3] = Some(RotaryAxis {
             initial_deg: start[i],
             rapid_rate_deg_min: axis.max_rate.map_or(360.0, |r| r * 60.0),
+            wrapped,
             ..RotaryAxis::default()
         });
     }
@@ -963,6 +981,7 @@ impl<'a> Writer<'a> {
             None
         };
         let line = self.block(format!("T{} M6", tool.number))?;
+        self.position_rotaries(index)?;
         let length_line = match self.switch {
             Some(Switch::LengthG { on, .. }) => {
                 self.tool_length(&g_word(on), Some(tool.length_register))?
@@ -993,6 +1012,80 @@ impl<'a> Writer<'a> {
         self.wear_checked = false;
         self.pending_m6 = Some(line);
         Ok(())
+    }
+
+    /// Turn every rotary to where the next move of this tool starts, at the
+    /// tool change and before length compensation or TCP is switched on, so
+    /// the part turns with the tool retracted and no move at an index is
+    /// posted without its rotary words. The program never assumes where a
+    /// rotary was left.
+    fn position_rotaries(&mut self, tool: usize) -> Result<(), Error> {
+        let rotaries = self.request.machine.rotaries();
+        if rotaries.is_empty() {
+            return Ok(());
+        }
+        let next = self
+            .at
+            .as_ref()
+            .map(|at| at.motion)
+            .filter(|motion| motion.tool == tool)
+            .or_else(|| {
+                self.plan.moves[self.move_index.min(self.plan.moves.len())..]
+                    .iter()
+                    .map(|(_, motion)| *motion)
+                    .find(|motion| motion.tool == tool)
+            });
+        let Some(next) = next else {
+            return Ok(());
+        };
+        let target = grid(self.rotary, abc(next.from)).map_err(|e| self.bad(e))?;
+        let mut words = vec!["G0".to_string()];
+        for axis in rotaries {
+            let i = axis.name.index() - 3;
+            words.push(self.rotary_word(axis.name, i, target[i])?);
+        }
+        let line = self.block(words.join(" "))?;
+        self.plan.posted.rotary_position_lines.push(line);
+        self.angles = target;
+        Ok(())
+    }
+
+    /// The word that turns rotary `name` (slot `i`) to the unwrapped
+    /// `angle`. A wrapped address is the angle modulo 360, negative when the
+    /// turn is negative, so the controller turns the same way whether it
+    /// follows the word's sign or the shorter way round. A turn of half a
+    /// revolution or more would be read differently by the two.
+    fn rotary_word(&self, name: JointName, i: usize, angle: f64) -> Result<String, Error> {
+        let letter = name.as_str().as_bytes()[0].to_ascii_uppercase();
+        let wrapped = self
+            .request
+            .machine
+            .machine()
+            .rotary_axes()
+            .iter()
+            .any(|axis| axis.wrapped && axis.name.eq_ignore_ascii_case(name.as_str()));
+        if !wrapped {
+            return self
+                .rotary
+                .word(letter.into(), angle)
+                .map_err(|e| self.bad(e));
+        }
+        let turn = angle - self.angles[i];
+        if turn.abs() >= 180.0 - self.plan.rotary_epsilon {
+            return Err(self.bad(format!(
+                "A wrapped {} turn of {turn:.3}° is half a revolution or more; its direction would depend on the controller",
+                letter as char
+            )));
+        }
+        let address = self
+            .rotary
+            .rounded(angle.rem_euclid(360.0))
+            .map_err(|e| self.bad(e))?
+            % 360.0;
+        let address = if turn < 0.0 { address - 360.0 } else { address };
+        self.rotary
+            .word(letter.into(), address)
+            .map_err(|e| self.bad(e))
     }
 
     fn prepare(&mut self, motion: &TcpMove) -> Result<(), Error> {
@@ -1253,7 +1346,7 @@ impl<'a> Writer<'a> {
     ) -> Result<(), Error> {
         let from = grid(self.linear, from).map_err(|e| self.bad_wear(e))?;
         let to = grid(self.linear, to).map_err(|e| self.bad_wear(e))?;
-        let length = (to[0] - from[0]).hypot(to[1] - from[1]);
+        let length = chipwise_trig::hypot(to[0] - from[0], to[1] - from[1]);
         let (lead, minimum) = match change {
             Some(CompensationChange::Left | CompensationChange::Right) => {
                 ("entry", MAX_WEAR_RADIUS_MM)
@@ -1276,7 +1369,7 @@ impl<'a> Writer<'a> {
         let from = grid(self.linear, from).map_err(|e| self.bad_wear(e))?;
         let to = grid(self.linear, to).map_err(|e| self.bad_wear(e))?;
         let center = add(from, arc.offsets);
-        let radius = |p: Point| (p[0] - center[0]).hypot(p[1] - center[1]);
+        let radius = |p: Point| chipwise_trig::hypot(p[0] - center[0], p[1] - center[1]);
         // Either sign of wear is allowed, so the arc becomes concave relative
         // to the applied offset at one of the two limits.
         if radius(from).min(radius(to)) <= MAX_WEAR_RADIUS_MM + WEAR_NUMERICAL_MM {
@@ -1529,6 +1622,65 @@ impl<'a> Writer<'a> {
         fraction: [f64; 2],
         wear: Option<CompensationChange>,
     ) -> Result<(), Error> {
+        let Some(blocks) = &mut self.blocks else {
+            return self.emit_line_motion(motion, from, to, fraction, wear);
+        };
+        // Fixed ABC leaves the writer's rotary state untouched. Rapid and
+        // explicit G94 moves read no incoming feed mode, tool or spindle
+        // state here. Preparation has already handled all modal transitions.
+        let angles = abc(motion.from);
+        let feed = match (motion.motion, motion.feed) {
+            (TcpMotion::Rapid, Feed::Rapid) => None,
+            (TcpMotion::Linear, Feed::PerMinute(f)) => Some(f),
+            _ => return self.emit_line_motion(motion, from, to, fraction, wear),
+        };
+        if self.plan.pivot || wear.is_some() || angles != abc(motion.to) {
+            return self.emit_line_motion(motion, from, to, fraction, wear);
+        }
+        let read = super::blocks::Line {
+            from: from.map(f64::to_bits),
+            to: to.map(f64::to_bits),
+            abc: angles.map(f64::to_bits),
+            feed: feed.map(f64::to_bits),
+            linear_decimals: self.linear.decimals,
+            rotary_decimals: self.rotary.decimals,
+            feed_decimals: self.feed.decimals,
+        };
+        if let Some(block) = blocks.lookup(motion.op, &read) {
+            blocks.record(motion.op, read, block.clone(), true);
+            if let Some(block) = block {
+                let line = self.block(block.as_ref())?;
+                self.plan.pieces.push(Piece {
+                    line,
+                    move_index: self.move_index,
+                    fraction,
+                    rate: feed.map_or(Rate::Rapid, Rate::Linear),
+                    arc_plane: None,
+                    cycle_code: None,
+                    spline: None,
+                });
+            }
+            return Ok(());
+        }
+        let start = self.plan.posted.text.len();
+        self.emit_line_motion(motion, from, to, fraction, wear)?;
+        let block = self.plan.posted.text[start..]
+            .strip_suffix('\n')
+            .map(std::sync::Arc::<str>::from);
+        if let Some(blocks) = &mut self.blocks {
+            blocks.record(motion.op, read, block, false);
+        }
+        Ok(())
+    }
+
+    fn emit_line_motion(
+        &mut self,
+        motion: &TcpMove,
+        from: Point,
+        to: Point,
+        fraction: [f64; 2],
+        wear: Option<CompensationChange>,
+    ) -> Result<(), Error> {
         if self.plan.pivot {
             return self.pivot_line(motion, from, to, fraction);
         }
@@ -1579,12 +1731,7 @@ impl<'a> Writer<'a> {
             for axis in self.request.machine.rotaries() {
                 let i = axis.name.index() - 3;
                 if delta[i] != 0.0 {
-                    let letter = axis.name.as_str().as_bytes()[0].to_ascii_uppercase();
-                    words.push(
-                        self.rotary
-                            .word(letter.into(), b[i])
-                            .map_err(|e| self.bad(e))?,
-                    );
+                    words.push(self.rotary_word(axis.name, i, b[i])?);
                 }
             }
         }
@@ -1693,12 +1840,7 @@ impl<'a> Writer<'a> {
             for axis in self.request.machine.rotaries() {
                 let i = axis.name.index() - 3;
                 if rotary[i] != self.angles[i] {
-                    let letter = axis.name.as_str().as_bytes()[0].to_ascii_uppercase();
-                    words.push(
-                        self.rotary
-                            .word(letter.into(), rotary[i])
-                            .map_err(|e| self.bad(e))?,
-                    );
+                    words.push(self.rotary_word(axis.name, i, rotary[i])?);
                 }
             }
             let rate = if rapid || !turning {

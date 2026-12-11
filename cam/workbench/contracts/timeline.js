@@ -1,7 +1,9 @@
 // Timeline: one job clock across setups. Each setup's simulation has its own
 // clock; the job clock lays them end to end, so the scrubber never needs a
 // per-setup special case. While a plan is being made, the toolpaths finished
-// so far are timed from their paths and the rest wait behind a fence.
+// so far are timed from their paths and the rest wait behind a fence. A
+// simulation of an earlier plan keeps playing the toolpaths it still shows
+// truly (`same`); the fence stands at the first one it does not.
 import { loadSimulationManifest, loadSimulationVolume } from '../sim.js';
 
 // Replay findings that are dangers to the machine or the part.
@@ -23,13 +25,15 @@ export class Timeline {
 
   // Lay out the clock from the snapshot, then refine from simulations as they
   // arrive. `preview` times the setups still being planned: {seconds(op), pending:Set, guess(op)}.
-  // `only` keeps one setup.
+  // `only` keeps one setup. A simulation with `same` (a Set of toolpath ids)
+  // is of an earlier plan, and only those toolpaths of it play.
   static fromDocument(doc, sims = new Map(), {preview = null, only = null} = {}) {
     const clock = new Timeline();
     let offset = 0;
     for (const setup of doc.setups) {
       if (only && setup.id !== only) continue;
       const sim = sims.get(setup.id)?.timeline;
+      const same = sims.get(setup.id)?.same;
       const start = offset;
       if (preview && !sim) {
         let local = 0;
@@ -48,17 +52,20 @@ export class Timeline {
         for (const span of sim.ops) {
           if (!(span.t1 > span.t0)) continue;
           wait += changeBefore(doc.ops.get(span.id));
-          clock.spans.push({setup:setup.id, op:span.id, t0:offset+wait+span.t0, t1:offset+wait+span.t1, local0:span.t0, local1:span.t1});
+          const pending = Boolean(same) && !same.has(span.id);
+          if (pending && clock.fence == null) clock.fence = offset+wait+span.t0;
+          clock.spans.push({setup:setup.id, op:span.id, t0:offset+wait+span.t0, t1:offset+wait+span.t1, local0:span.t0, local1:span.t1, ...(pending ? {pending} : {})});
         }
-        // A simulation of the toolpaths made so far: the rest follow it,
-        // timed from their paths, behind the fence while still being made.
+        // A simulation of the toolpaths made so far, or of an earlier plan:
+        // the rest follow it, timed from their paths, behind the fence while
+        // still being made or simulated.
         let local = sim.total;
-        if (preview && sim.partial) {
+        if ((preview && sim.partial) || same) {
           const simulated = new Set(sim.ops.map((span) => span.id));
           for (const op of setup.ops) {
             if (op.enabled === false || simulated.has(op.id)) continue;
-            const pending = preview.pending.has(op.id);
-            const d = pending ? preview.guess(op) : preview.seconds(op.id);
+            const pending = Boolean(same) || preview.pending.has(op.id);
+            const d = !preview ? op.playbackTime ?? 0 : preview.pending.has(op.id) ? preview.guess(op) : preview.seconds(op.id);
             if (!(d > 0)) continue;
             if (pending && clock.fence == null) clock.fence = offset+wait+local;
             clock.spans.push({setup:setup.id, op:op.id, t0:offset+wait+local, t1:offset+wait+local+d, local0:local, local1:local+d, pending});
@@ -162,17 +169,19 @@ export class Timeline {
   }
 }
 
-// Loads each setup's simulation for one plan revision. Abort with the signal when the revision moves on.
-export async function loadSimulations(urlFor, rev, setups, onTimeline, onVolume, signal) {
+// Loads each setup's simulation for one plan revision. `onLoaded(id,
+// timeline, volume, decoded)` hears of each once its stock volume is in
+// hand too, so a setup's clock and stock always change together. Abort with
+// the signal when the revision moves on.
+export async function loadSimulations(urlFor, rev, setups, onLoaded, signal, withVolume = true) {
   for (const id of setups) {
     try {
       const url = urlFor(rev, id, 192);
       const result = await loadSimulationManifest(url, {rev, setup:id, timeline:true}, signal);
       if (result.empty) continue;
-      onTimeline(id, result.timeline);
-      if (!result.volume) continue;
-      const decoded = await loadSimulationVolume(new URL(result.volume.url, url).href, result.volume, signal);
-      await onVolume(id, result.volume, decoded);
+      const decoded = result.volume && withVolume
+        ? await loadSimulationVolume(new URL(result.volume.url, url).href, result.volume, signal) : null;
+      await onLoaded(id, result.timeline, decoded && result.volume, decoded);
     } catch (error) {
       if (signal.aborted) return;
       console.warn('simulation', id, error);

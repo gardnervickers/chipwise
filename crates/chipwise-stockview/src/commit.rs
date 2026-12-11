@@ -1,13 +1,14 @@
 //! Lower canonical part-frame motion and append it to an immutable stock state.
 use crate::{
-    AnalyticStock, Cache, EngagementDensity, EngagementSample, EngagementSeries, Model, Occupancy,
-    Result, StockBlank, StockError, checked_occupancy, native_point_batches, nonnegative, positive,
+    AnalyticStock, EngagementDensity, EngagementSample, EngagementSeries, Occupancy, Result,
+    SharedStock, StockBlank, StockCache, StockError, StockModel, checked_occupancy,
+    native_point_batches, nonnegative, positive,
 };
 use chipwise_cutter::{Assembly, BandSurface, ComponentKind, CutterShape, SegmentRole};
 use chipwise_dexel::{
     stock::{
         Collision, PoseMove, Settings, StockShape,
-        planning::{self, PlanningStock, ProfileSlab, SlabRadius},
+        planning::{self, OrientedBox, PlanningStock, ProfileSlab, SlabRadius},
     },
     tool::{Component, RevolvedTool},
 };
@@ -26,8 +27,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod read_tiles;
+pub use read_tiles::StockReadTiles;
+
 /// Toolpath IDs are strings and have no controller-number semantics.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct ToolTable(BTreeMap<String, Assembly>);
 
 impl ToolTable {
@@ -109,7 +114,7 @@ pub struct StockContact {
 #[derive(Clone)]
 pub struct DexelStock {
     state: Arc<State>,
-    cache: Arc<Cache>,
+    cache: Arc<StockCache>,
     history: Option<Arc<History>>,
     time: f64,
     spindle: Option<f64>,
@@ -197,10 +202,25 @@ fn timed<T>(stage: &'static str, work: impl FnOnce() -> T) -> T {
     result
 }
 
+impl StockCache {
+    fn dexel() -> Self {
+        Self {
+            plane_tiles: Some(Default::default()),
+            ..Self::default()
+        }
+    }
+}
+
 impl DexelStock {
     pub fn new(blank: StockBlank, settings: Settings) -> Result<Self> {
         let analytic = AnalyticStock::new(blank, 0.01)?;
         Self::from_analytic(&analytic, settings)
+    }
+
+    /// The finest ray spacing, no finer than `requested`, at which this
+    /// blank fits the dexel kernel's size limits.
+    pub fn fitted_spacing(blank: StockBlank, requested: f64) -> Result<f64> {
+        planning::fitted_spacing(shape(blank), requested).map_err(StockError::Simulation)
     }
 
     pub fn from_analytic(blank: &AnalyticStock, settings: Settings) -> Result<Self> {
@@ -228,7 +248,7 @@ impl DexelStock {
                 sim,
                 material_fingerprint: OnceLock::new(),
             }),
-            cache: Arc::default(),
+            cache: Arc::new(StockCache::dexel()),
             history: None,
             time: 0.0,
             spindle: None,
@@ -266,6 +286,16 @@ impl DexelStock {
     /// Extents of the remaining material along the snapshot's model axes.
     pub fn material_extents(&self) -> Option<([f64; 3], [f64; 3])> {
         self.state.sim.material_extents()
+    }
+
+    /// [Self::material_extents] of the material inside a box in the same
+    /// axes. `None` when the model's rays find no material there.
+    pub fn material_extents_in(
+        &self,
+        min: [f64; 3],
+        max: [f64; 3],
+    ) -> Option<([f64; 3], [f64; 3])> {
+        self.state.sim.material_extents_in(min, max)
     }
 
     /// Farthest extent of material along the line through `origin`, measured
@@ -326,7 +356,7 @@ impl DexelStock {
     /// Share the stock and history with a fresh cache for derived queries.
     pub fn fresh_query_view(&self) -> Self {
         Self {
-            cache: Arc::default(),
+            cache: Arc::new(StockCache::dexel()),
             ..self.clone()
         }
     }
@@ -335,9 +365,9 @@ impl DexelStock {
     /// Returns `None` if the views belong to different immutable snapshots.
     pub fn with_clearance_cache_from(&self, other: &Self) -> Option<Self> {
         Arc::ptr_eq(&self.state, &other.state).then(|| Self {
-            cache: Arc::new(Cache {
+            cache: Arc::new(StockCache {
                 clearance: other.cache.clearance.clone(),
-                ..Cache::default()
+                ..StockCache::dexel()
             }),
             ..self.clone()
         })
@@ -525,7 +555,20 @@ impl DexelStock {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Result<(Self, Replay)> {
-        self.apply_with_replay(path, tools, options, false)
+        // Sweep only the rays the path reaches. The full pass gives the same
+        // stock and totals, and costs a pass over every ray of the stock.
+        self.apply_with_replay(path, tools, options, true)
+    }
+
+    /// Whether a tool shoulder of this radius, this far above the tip,
+    /// stays out of the stock over a move. Proved on the box round the
+    /// swept disc in the part's frame, or failing that, when the tool axis
+    /// is fixed, on the thin box square to the tool: round a tilted disc
+    /// the first reaches into stock the disc never meets.
+    fn shoulder_clear(&self, movement: &PoseMove, height: f64, radius: f64) -> bool {
+        self.excludes_box(shoulder_bounds(movement, height, radius))
+            || shoulder_plate(movement, height, radius)
+                .is_some_and(|plate| self.state.sim.excludes_oriented_box(plate))
     }
 
     fn apply_with_replay(
@@ -548,6 +591,7 @@ impl DexelStock {
         let mut removed_mm3 = 0.0;
         let mut collisions = Vec::new();
         let mut profile_bound_mm = 0.0;
+        let mut child_tiles = None;
         let state = if replay.moves.is_empty() {
             self.state.clone()
         } else {
@@ -556,9 +600,10 @@ impl DexelStock {
                     assembly,
                     replay_share(path, options, ToleranceStage::Tessellation),
                     |height, radius| {
-                        replay.moves.iter().all(|motion| {
-                            self.excludes_box(shoulder_bounds(&motion.pose, height, radius))
-                        })
+                        replay
+                            .moves
+                            .iter()
+                            .all(|motion| self.shoulder_clear(&motion.pose, height, radius))
                     },
                 )
             })
@@ -569,6 +614,14 @@ impl DexelStock {
             profile_bound_mm = bound;
             let cutting_inset = (!path.uses_wear_compensation())
                 .then(|| replay.chord_bound + bound + options.budget.share(ToleranceStage::Post));
+            if self
+                .cache
+                .plane_tiles
+                .as_ref()
+                .is_some_and(|charts| charts.has_entries())
+            {
+                self.state.sim.track_plane_tiles();
+            }
             let result = timed("sweep", || {
                 let poses = replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>();
                 let shape = shape(self.state.blank);
@@ -594,6 +647,14 @@ impl DexelStock {
                 }
             })
             .map_err(StockError::Simulation)?;
+            if let Some((charts, changes)) = self
+                .cache
+                .plane_tiles
+                .as_ref()
+                .zip(result.changed_tiles.as_ref())
+            {
+                child_tiles = Some(charts.successor(changes));
+            }
             removed_mm3 = result.removed_mm3;
             collisions = result.collisions;
             Arc::new(State {
@@ -621,7 +682,10 @@ impl DexelStock {
             cache: if Arc::ptr_eq(&state, &self.state) {
                 self.cache.clone()
             } else {
-                Arc::default()
+                Arc::new(StockCache {
+                    plane_tiles: Some(child_tiles.unwrap_or_default()),
+                    ..StockCache::default()
+                })
             },
             state,
             history,
@@ -648,7 +712,7 @@ impl DexelStock {
     }
 }
 
-impl Model for DexelStock {
+impl StockModel for DexelStock {
     fn audit_flat_cutter(&self, motion: crate::FlatCutterSweep) -> crate::CutterColumnAudit {
         self.state.sim.audit_flat_cutter(motion)
     }
@@ -657,8 +721,12 @@ impl Model for DexelStock {
         self.state.bounds
     }
 
-    fn entry_probe_bounds(&self) -> Option<Aabb3> {
-        (!self.is_empty() && self.state.sim.boundary_within_grid()).then_some(self.bounds())
+    fn mesh_within_bounds(&self) -> bool {
+        self.state.sim.boundary_within_grid()
+    }
+
+    fn extent_along(&self, direction: Unit3) -> Option<[f64; 2]> {
+        self.state.sim.material_extent(direction.get().to_array())
     }
     fn pitch(&self) -> f64 {
         self.spacing().into_iter().fold(0.0, f64::max)
@@ -713,6 +781,23 @@ impl Model for DexelStock {
             .map_err(StockError::Simulation)
     }
 
+    fn empty_section_above(
+        &self,
+        frame: &crate::PlaneFrame,
+        domain: chipwise_geom::Aabb2,
+        samples: usize,
+    ) -> bool {
+        read_tiles::plane_bounds(frame, domain).is_some_and(|(bounds, axis, sign)| {
+            self.state.sim.empty_columns_above(
+                axis,
+                sign,
+                bounds.min.to_array(),
+                bounds.max.to_array(),
+                samples,
+            )
+        })
+    }
+
     fn is_empty(&self) -> bool {
         self.state.sim.is_empty()
     }
@@ -736,41 +821,20 @@ impl Model for DexelStock {
             .excludes_axial_cylinder(start.to_array(), end.to_array(), radius)
     }
 
-    fn exterior_radius(&self, point: Point3, distance: f64) -> f64 {
-        let lower = self.box_gap(point);
-        if lower >= distance {
-            return distance;
-        }
-        let pad = (point.abs().max_element() + distance) * 16.0 * f64::EPSILON;
-        let mut radius = distance;
-        for _ in 0..10 {
-            let extent = Point3::splat(radius + pad);
-            if self
-                .state
-                .sim
-                .excludes_box((point - extent).to_array(), (point + extent).to_array())
-            {
-                return radius.max(lower);
-            }
-            radius *= 0.5;
-        }
-        lower
+    fn cache(&self) -> Option<&StockCache> {
+        Some(&self.cache)
     }
 
-    fn cache(&self) -> &Cache {
-        &self.cache
-    }
-
-    fn owned_occupancy(&self) -> Arc<dyn crate::clearance::Occupied> {
+    fn shared(&self) -> Option<SharedStock> {
         // Clearance only queries the final material. Keep the state but no
         // back-reference to the cache that owns a prepared scene.
-        Arc::new(Self {
+        Some(SharedStock::new(Self {
             state: self.state.clone(),
-            cache: Arc::default(),
+            cache: Arc::new(StockCache::dexel()),
             history: None,
             time: self.time,
             spindle: self.spindle,
-        })
+        }))
     }
 
     fn mesh(&self) -> Result<Option<chipwise_geom::TriMesh>> {
@@ -831,9 +895,106 @@ fn shape(blank: StockBlank) -> StockShape {
 
 pub(crate) struct Motion {
     pub pose: PoseMove,
+    pub ends: [Pose; 2],
     pub kind: MoveKind,
     pub span: usize,
     pub item: usize,
+}
+
+/// One timed straight move of a lowered toolpath. The tip moves on a line
+/// and the axis follows the shortest arc between its ends.
+#[derive(Clone, Copy, Debug)]
+pub struct LoweredMove {
+    pub from: Pose,
+    pub to: Pose,
+    pub kind: MoveKind,
+    /// The source span of the toolpath, and the item within it.
+    pub span: usize,
+    pub item: usize,
+    /// False for a withdrawal that retraces a move already swept.
+    pub sweeps: bool,
+    /// Start and end on the stock's clock, in seconds.
+    pub time_s: [f64; 2],
+}
+
+/// A toolpath as the stock replays it.
+#[derive(Clone, Debug)]
+pub struct Lowered {
+    pub moves: Vec<LoweredMove>,
+    /// The clock after the last move and any dwell.
+    pub end_s: f64,
+    /// The spindle speed in force at the end.
+    pub spindle_rpm: Option<f64>,
+    /// The largest chord error spent on arcs and splines, in millimetres.
+    pub chord_bound_mm: f64,
+}
+
+impl Lowered {
+    /// Place collisions on the toolpath's own items, as
+    /// [crate::StockSnapshot::commit_with_contacts] reports them. A
+    /// collision's `line` is the one-based index of the move it happened on
+    /// and its `t` a time within that move, on the stock's clock.
+    ///
+    /// Panics when a collision names a line that is not one of these moves.
+    pub fn contacts(&self, collisions: &[Collision]) -> Vec<StockContact> {
+        collisions
+            .iter()
+            .map(|hit| {
+                let motion = &self.moves[hit.line - 1];
+                // An arc, spline or hole may contribute many moves for one item.
+                let key = (motion.span, motion.item);
+                let first = self.moves.partition_point(|m| (m.span, m.item) < key);
+                let end = self.moves.partition_point(|m| (m.span, m.item) <= key);
+                let start = self.moves[first].time_s[0];
+                let duration = self.moves[end - 1].time_s[1] - start;
+                let [t0, t1] = motion.time_s;
+                let along = ((hit.t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+                StockContact {
+                    kind: motion.kind,
+                    span: motion.span,
+                    item: motion.item,
+                    fraction: ((hit.t - start) / duration).clamp(0.0, 1.0),
+                    tip: motion.from.tip.lerp(motion.to.tip, along),
+                    component: hit.component,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Validate a toolpath and lower it to timed straight moves, as
+/// [crate::DexelStock] does before it sweeps them. A model's
+/// [crate::StockModel::commit] starts here.
+///
+/// `start_s` and `spindle_rpm` carry the clock and spindle state from the
+/// snapshot being cut. `axis_lever` is the tool's reach, used to bound the
+/// motion of a changing axis.
+pub fn lowered(
+    path: &Toolpath,
+    options: CommitOptions,
+    start_s: f64,
+    spindle_rpm: Option<f64>,
+    axis_lever: f64,
+) -> Result<Lowered> {
+    let replay = lower(path, options, start_s, spindle_rpm, 0, axis_lever)?;
+    Ok(Lowered {
+        moves: replay
+            .moves
+            .iter()
+            .map(|motion| LoweredMove {
+                from: motion.ends[0],
+                to: motion.ends[1],
+                kind: motion.kind,
+                span: motion.span,
+                item: motion.item,
+                sweeps: motion.pose.tool.is_some(),
+                time_s: [motion.pose.t0, motion.pose.t1],
+            })
+            .collect(),
+        end_s: replay.time,
+        spindle_rpm: replay.spindle,
+        chord_bound_mm: replay.chord_bound,
+    })
 }
 
 struct Replay {
@@ -1084,6 +1245,7 @@ impl Lowering {
             axis: pose.axis.get().to_array(),
         };
         replay.moves.push(Motion {
+            ends: [from, to],
             kind,
             span: self.span,
             item: self.item,
@@ -1243,6 +1405,38 @@ fn slabs(
     Ok((slabs, bound))
 }
 
+/// The swept shoulder disc of a move with a fixed tool axis, as a thin box
+/// square to the tool: the disc's travel across the axis by its diameter,
+/// and its travel along the axis thick. `None` for a changing axis.
+fn shoulder_plate(movement: &PoseMove, height: f64, radius: f64) -> Option<OrientedBox> {
+    if movement.from.axis != movement.to.axis {
+        return None;
+    }
+    let axis = Point3::from_array(movement.from.axis);
+    let from = Point3::from_array(movement.from.tip);
+    let travel = Point3::from_array(movement.to.tip) - from;
+    let along = travel.dot(axis);
+    let across = travel - axis * along;
+    let side = if across.length() > 1e-9 {
+        across.normalize()
+    } else {
+        axis.any_orthonormal_vector()
+    };
+    // Square the side to the axis again: the axis is a unit vector only to
+    // rounding, and the box must be orthonormal.
+    let other = axis.cross(side).normalize();
+    let side = other.cross(axis).normalize();
+    Some(OrientedBox {
+        center: (from + travel / 2.0 + axis * height).to_array(),
+        axes: [side.to_array(), other.to_array(), axis.to_array()],
+        half: [
+            across.length() / 2.0 + radius,
+            radius,
+            along.abs() / 2.0 + 1e-9,
+        ],
+    })
+}
+
 // A radial face with a different role from its supporting slab can be
 // omitted only when it cannot touch incoming stock during any replay move.
 fn shoulder_bounds(movement: &PoseMove, height: f64, radius: f64) -> Aabb3 {
@@ -1266,11 +1460,65 @@ fn shoulder_bounds(movement: &PoseMove, height: f64, radius: f64) -> Aabb3 {
 
 #[cfg(test)]
 mod tests {
-    use super::{CommitOptions, DexelStock, EngagementDensity, Model, StockBlank};
+    use super::{CommitOptions, DexelStock, EngagementDensity, StockBlank, StockModel};
     use crate::fixtures::*;
     use chipwise_geom::{Point3, Unit3};
     use rayon::ThreadPoolBuilder;
     use std::{hint::black_box, process::Command, time::Instant};
+
+    #[test]
+    fn inherited_plane_samples_match_fresh_queries_across_local_cuts() {
+        use crate::{StockCache, StockView, measure};
+        use std::sync::Arc;
+
+        let blank = DexelStock::new(
+            StockBlank::Box(bounds(Point3::ZERO, p(18., 18., 5.))),
+            settings(0.2),
+        )
+        .unwrap();
+        let tools = table(&[("flat", flat(0.65, 4.))]);
+        let domain = rect(q(-0.125, 0.125), q(18.125, 17.875));
+        let frame = xy(3.25);
+        let read = |stock: &DexelStock| {
+            let bitmap = measure::section_raster(stock, &frame, domain, 0.14).unwrap();
+            let plane = stock.section(&frame, Some(domain), 0.14).unwrap();
+            let above = stock.section_above(&frame, Some(domain), 0.14).unwrap();
+            serde_json::to_vec(&(bitmap.as_ref(), plane.as_ref(), above.as_ref())).unwrap()
+        };
+        let initial = read(&blank);
+        let mut states = vec![blank.clone()];
+        let mut rolled = 0u32;
+        let mut inherited = 0;
+        for i in 0usize..8 {
+            let parent = &states[if i % 3 == 1 { 0 } else { states.len() - 1 }];
+            rolled = rolled.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let x = 1.0 + f64::from((rolled >> 8) % 12);
+            let y = 1.0 + f64::from((rolled >> 16) % 16);
+            let path = path(
+                "slot",
+                "flat",
+                vec![lines(Unit3::Z, &[p(x, y, 2.625), p(x + 3.125, y, 2.625)])],
+            );
+            let next = commit(parent, &path, &tools);
+            inherited += usize::from(next.cache.plane_tiles.as_ref().unwrap().has_entries());
+            let reference = DexelStock {
+                cache: Arc::new(StockCache::default()),
+                ..next.clone()
+            };
+            let answer = read(&next);
+            assert_eq!(answer, read(&reference), "commit {i}");
+            assert_ne!(
+                answer, initial,
+                "each branch contains at least one visible slot"
+            );
+            states.push(next);
+        }
+        assert!(
+            inherited >= 4,
+            "{inherited} successors shared plane samples"
+        );
+        assert_eq!(read(&states[0]), initial);
+    }
 
     #[test]
     #[ignore = "release timing of fine-chord engagement without dexel replay"]

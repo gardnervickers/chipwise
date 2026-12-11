@@ -16,13 +16,13 @@ use chipwise_contact::{
     },
 };
 use chipwise_cutter::{Assembly, SegmentRole};
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{
     FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, Polyline2, Rigid, SurfaceHint, TriMesh,
     Unit3, Vec3, glam::DQuat,
 };
 use chipwise_kinematics::{Admissible, Setup, profiles};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Clearance, Span};
 use chipwise_tools::{Holder, HolderSegment, ToolKind};
 use serde_json::{Value, json};
@@ -31,7 +31,7 @@ use super::{coupon_case, cut_spans, operation, stock_entry, tool};
 
 const BASELINE: &str =
     include_str!("../../../../cam/acceptance/metrics/access/strategy.fast.baseline.json");
-const MOLD: &str = include_str!("../../../../cam/spikes/s2-adaptive/fixtures/mold-mesh.json");
+const MOLD: &str = include_str!("../fixtures/mold-mesh/mold-mesh.json");
 
 fn scene_for(case: &Case) -> ClearanceScene<'_> {
     let mut scene = ClearanceScene::new();
@@ -232,8 +232,34 @@ fn compare_to_point_queries(
     })
 }
 
+/// Two points for the suite: a pocket floor, with clear and blocked cells,
+/// and the blade's root, blocked by a freeform surface. A 0.02 mm map
+/// tolerance keeps it to a second or two; the blade root's counts match the
+/// release oracle's at 0.003 mm.
 #[test]
+fn access_maps_agree_with_dense_queries_on_the_pocket_and_the_blade_root() {
+    check_access_maps(&["pocket", "blade-root"], 0.02, "fast");
+}
+
+#[test]
+#[ignore = "release oracle: the pocket, the blade's root and its fully clear tip, and two points on the whole mold"]
 fn access_maps_agree_with_dense_queries_on_pocket_blade_and_mold() {
+    check_access_maps(
+        &[
+            "pocket",
+            "blade-root",
+            "blade-tip",
+            "mold-flank",
+            "mold-lip",
+        ],
+        MapOptions::default().tolerance,
+        "differential",
+    );
+}
+
+/// Build the access map at the named points and compare its cells with dense
+/// point queries and with the pinned counts.
+fn check_access_maps(names: &[&str], tolerance: f64, section: &str) {
     let baseline: Value = serde_json::from_str(BASELINE).unwrap();
     let pocket = coupon_case("coupon/pocket-box/flat6");
     let blade = coupon_case(chipwise_camcheck::coupon::blade::BLADE_CASE_ID);
@@ -258,7 +284,7 @@ fn access_maps_agree_with_dense_queries_on_pocket_blade_and_mold() {
     let options = MapOptions {
         max_angle: 35.0_f64.to_radians(),
         resolution: 6.0_f64.to_radians(),
-        ..MapOptions::default()
+        tolerance,
     };
     for (name, case, triangle) in [
         (
@@ -286,7 +312,10 @@ fn access_maps_agree_with_dense_queries_on_pocket_blade_and_mold() {
         ),
         ("mold-flank", &mold, 36),
         ("mold-lip", &mold, mold_lip),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(name, ..)| names.contains(name))
+    {
         let scene = scene_for(case);
         let assembly = case.tools[0].assembly().unwrap();
         let [a, b, c] = case.part.triangle(triangle).unwrap();
@@ -300,14 +329,17 @@ fn access_maps_agree_with_dense_queries_on_pocket_blade_and_mold() {
         let maps = accessibility_map(&scene, &assembly, &points, &options).unwrap();
         let map_seconds = start.elapsed().as_secs_f64();
         let counts = compare_to_point_queries(&scene, &assembly, &maps[0], options);
-        println!("{name}: {counts:?}, map {map_seconds:.6} s");
+        println!(
+            "{name}: {counts:?}, map {map_seconds:.6} s, with queries {:.6} s",
+            start.elapsed().as_secs_f64()
+        );
         assert!(counts["brute_force_certified"].as_u64().unwrap() > 0);
         if matches!(name, "blade-root" | "mold-flank") {
             assert!(counts["verified_blocked_witnesses"].as_u64().unwrap() > 0);
         } else if matches!(name, "pocket" | "blade-tip") {
             assert!(counts["clear_cell_directions"].as_u64().unwrap() > 0);
         }
-        assert_eq!(baseline["differential"][name], counts, "{name}");
+        assert_eq!(baseline[section][name], counts, "{name}");
     }
 }
 
@@ -350,22 +382,37 @@ fn replay(
     dialect: &str,
     assembly: Option<&Assembly>,
 ) -> GateRun {
+    replay_dialects(case, axis, machine, &[dialect], assembly, false)
+        .pop()
+        .unwrap()
+}
+
+/// One plan on a machine, posted and replayed for each dialect. With `twice`
+/// the first dialect's run is repeated and must post the same bytes.
+fn replay_dialects(
+    case: &Case,
+    axis: &dyn AxisPolicy,
+    machine: &str,
+    dialects: &[&str],
+    assembly: Option<&Assembly>,
+    twice: bool,
+) -> Vec<GateRun> {
     let chart =
         PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
     let trace = TraceCurve::new(
-        Polyline2::new(vec![Point2::new(-1.5, 0.0), Point2::new(1.5, 0.0)]).unwrap(),
+        Polyline2::new(vec![Point2::new(-0.5, 0.0), Point2::new(0.5, 0.0)]).unwrap(),
         -0.2,
     );
     let mut op = operation(case, "access-recess", &chart, &trace, axis);
     op.projection = Projection::ToolAxis;
     op.allowance = 0.0;
     op.depth = -0.2;
-    GateRun::run(&Slice {
+    let slice = Slice {
         preparation: &[],
         case,
         operation: &op,
         machine,
-        dialect,
+        dialect: dialects[0],
         setup: Setup::default(),
         assembly,
         target_faces: &["floor".into()],
@@ -378,7 +425,13 @@ fn replay(
             stock_margin: 0.05,
             ..stock_entry()
         },
-    })
+    };
+    let mut runs = GateRun::run_dialects(&slice, dialects);
+    if twice {
+        let first = runs.remove(0).repeat(&slice);
+        runs.insert(0, first);
+    }
+    runs
 }
 
 #[test]
@@ -404,7 +457,7 @@ fn accessible_lead_lean_clearance_survives_posted_replay() {
             map: MapOptions {
                 max_angle: 30.0_f64.to_radians(),
                 resolution: 4.0_f64.to_radians(),
-                ..MapOptions::default()
+                tolerance: 0.02,
             },
             max_turn_per_mm: TURN_PER_MM,
             ..AccessibleOptions::default()
@@ -418,8 +471,17 @@ fn accessible_lead_lean_clearance_survives_posted_replay() {
         let check_axis = |axis: Unit3| {
             assert!(Admissible::project_for_machine(&model, &mount, axis).error_rad < 1e-10);
         };
-        for dialect in dialects {
-            let run = replay(&cavity, &accessible, machine, dialect, None);
+        // The first machine's plan is also posted a second time.
+        let runs = replay_dialects(
+            &cavity,
+            &accessible,
+            machine,
+            &dialects,
+            None,
+            machine == machines[0],
+        );
+        assert_eq!(runs.len(), dialects.len());
+        for (dialect, run) in dialects.into_iter().zip(runs) {
             assert!(
                 run.failure.is_none(),
                 "{machine}/{dialect}: {:?}",

@@ -1,17 +1,20 @@
 //! Stock adapter for part-frame clearance scenes.
+mod probe_sweep;
 mod reads;
 mod sweep;
 
 use std::sync::Arc;
 
+pub use probe_sweep::swept_stock_probe;
+pub use reads::{FrozenSourceLog, SourceLog, SourceRead};
 use reads::{Question, TriangleDigest, inside_digest, nearest_digest, point_bits, points_digest};
-pub use reads::{SourceLog, SourceRead};
 pub use sweep::{
-    LocalClearanceStats, LocalStockClearance, StockAbove, swept_stock_above, swept_stock_clear,
+    LocalClearanceStats, LocalStockClearance, StockAbove, SweptSource, SweptStatus,
+    swept_stock_above, swept_stock_clear, swept_stock_status,
 };
 
 use crate::{
-    Model, Result, StockBlank, StockError,
+    Result, StockBlank, StockError, StockModel,
     section::{circle_segments, corners},
     views::geometry,
 };
@@ -21,13 +24,40 @@ use chipwise_contact::{
 };
 use chipwise_geom::{Aabb3, Bvh, FaceId, FaceInfo, MeshBuildOptions, Point3, TriMesh, Unit3};
 
+/// A stock snapshot as a [DistanceSource]: occupancy from the model, and
+/// distances from its boundary mesh, which is built the first time a
+/// question needs it and shared by every source of the same snapshot.
 #[derive(Clone)]
 pub struct StockDistance<'a> {
     model: OccupancySource<'a>,
-    bounds: Option<Aabb3>,
-    mesh: Option<Arc<TriMesh>>,
+    boundary: Boundary,
     analytic_blank: Option<StockBlank>,
+    /// See [Self::round_enclosure].
+    round: Option<(Point3, Point3, f64)>,
     log: Option<SourceLog>,
+}
+
+/// The boundary mesh of one snapshot, built on first need.
+#[derive(Clone)]
+struct Boundary {
+    /// Where the mesh is kept: the snapshot's cache, or this source's own.
+    cell: Arc<crate::ClearanceCache>,
+    /// The model's box, holding all its material.
+    model_bounds: Aabb3,
+    /// The model holds no material, so there is no boundary.
+    empty: bool,
+    /// The mesh is known, without building it, to stay inside the model's
+    /// box, which is then the source's box.
+    within: bool,
+}
+
+/// What a question that needs the boundary finds.
+enum Mesh<'m> {
+    Built(&'m TriMesh),
+    Empty,
+    /// The boundary could not be built. Every answer that needs it is the
+    /// most conservative one: no clearance anywhere.
+    Failed(String),
 }
 
 #[derive(Clone)]
@@ -66,6 +96,20 @@ impl StockDistance<'_> {
         support
     }
 
+    /// For stock cut from a round blank, the ends of the blank's axis and a
+    /// radius: all the stock's material, and its boundary, lie within that
+    /// radius of the segment between the ends. Often far tighter than the
+    /// corners of [DistanceSource::bounds].
+    pub fn round_enclosure(&self) -> Option<(Point3, Point3, f64)> {
+        self.record(|| {
+            (
+                SourceRead::RoundEnclosure(self.round.map(reads::round_bits)),
+                Question::RoundEnclosure,
+            )
+        });
+        self.round
+    }
+
     fn analytic_cylinder_support(&self, origin: Point3, direction: Unit3) -> Option<f64> {
         let StockBlank::Cylinder { start, end, radius } = self.analytic_blank? else {
             return None;
@@ -88,9 +132,10 @@ pub(crate) trait Occupied: Send + Sync {
     fn material(&self, point: Point3) -> bool;
     fn material_batch(&self, points: &[Point3], inside: &mut [bool]);
     fn radius(&self, point: Point3, limit: f64) -> f64;
+    fn boundary(&self) -> Result<Option<TriMesh>>;
 }
 
-impl<M: Model + Send> Occupied for M {
+impl<M: StockModel> Occupied for M {
     fn material(&self, point: Point3) -> bool {
         point.is_finite() && self.contains(point)
     }
@@ -102,63 +147,164 @@ impl<M: Model + Send> Occupied for M {
     fn radius(&self, point: Point3, limit: f64) -> f64 {
         self.exterior_radius(point, limit)
     }
+
+    fn boundary(&self) -> Result<Option<TriMesh>> {
+        self.mesh()
+    }
 }
 
-pub(crate) fn source<M: Model + Send>(model: &M) -> Result<StockDistance<'_>> {
+/// A stock model's material behind a shared handle. See
+/// [StockModel::shared].
+pub struct SharedStock(Arc<dyn Occupied>);
+
+impl SharedStock {
+    pub fn new(model: impl StockModel + 'static) -> Self {
+        Self(Arc::new(model))
+    }
+}
+
+/// [crate::StockView::material_extent] from the vertices of the built
+/// boundary.
+pub(crate) fn boundary_extent(
+    source: &StockDistance<'_>,
+    direction: Unit3,
+) -> Result<Option<[f64; 2]>> {
+    let Some(bounds) = source.bounds() else {
+        return Ok(None);
+    };
+    let mut extent: Option<[f64; 2]> = None;
+    source
+        .boundary_candidates(&bounds, &mut |triangle| {
+            for vertex in triangle.vertices {
+                let at = direction.get().dot(vertex);
+                extent = Some(extent.map_or([at, at], |[low, high]| [low.min(at), high.max(at)]));
+            }
+        })
+        .map_err(|err| StockError::Geometry(err.to_string()))?;
+    Ok(extent)
+}
+
+pub(crate) fn source<M: StockModel>(model: &M) -> Result<StockDistance<'_>> {
     source_with(model, OccupancySource::Borrowed(model))
 }
 
-pub(crate) fn owned_source(model: &impl Model) -> Result<StockDistance<'static>> {
-    source_with(model, OccupancySource::Owned(model.owned_occupancy()))
+pub(crate) fn owned_source(
+    model: &impl StockModel,
+    shared: SharedStock,
+) -> Result<StockDistance<'static>> {
+    source_with(model, OccupancySource::Owned(shared.0))
 }
 
 fn source_with<'a>(
-    model: &impl Model,
+    model: &impl StockModel,
     occupancy: OccupancySource<'a>,
 ) -> Result<StockDistance<'a>> {
-    let mesh = model
-        .cache()
-        .clearance
-        .mesh
-        .get_or_init(|| model.mesh().map(|mesh| mesh.map(Arc::new)))
-        .as_ref()
-        .map_err(Clone::clone)?;
-    if mesh.is_none() && !model.is_empty() {
-        return Err(StockError::Geometry(
-            "Stock has material without a voxel-centre boundary".into(),
-        ));
-    }
+    let empty = model.is_empty();
     Ok(StockDistance {
         model: occupancy,
-        bounds: mesh
-            .as_ref()
-            .map(|mesh| model.bounds().union(&mesh.bounds())),
-        mesh: mesh.clone(),
+        boundary: Boundary {
+            cell: model
+                .cache()
+                .map_or_else(Default::default, |cache| cache.clearance.clone()),
+            model_bounds: model.bounds(),
+            empty,
+            within: !empty
+                && model.cache().map_or_else(
+                    || model.mesh_within_bounds(),
+                    |cache| {
+                        *cache
+                            .mesh_within_bounds
+                            .get_or_init(|| model.mesh_within_bounds())
+                    },
+                ),
+        },
         analytic_blank: model.analytic().map(crate::AnalyticStock::blank),
+        round: round_enclosure(model),
         log: None,
     })
 }
 
-impl DistanceSource for StockDistance<'_> {
-    fn bounds(&self) -> Option<Aabb3> {
-        self.record(|| {
-            (
-                SourceRead::Bounds(self.bounds.map(reads::box_bits)),
-                Question::Bounds,
-            )
-        });
-        self.bounds
+/// The exact blank's cylinder, or a sampled model's with room for what its
+/// rays represent beyond the blank: up to the sampling error along the axis
+/// and across it.
+fn round_enclosure(model: &impl StockModel) -> Option<(Point3, Point3, f64)> {
+    let (blank, slack) = match model.analytic() {
+        Some(analytic) => (analytic.blank(), 0.0),
+        None => (model.dexel_blank()?, 2.0 * model.sampling_error()),
+    };
+    let StockBlank::Cylinder { start, end, radius } = blank else {
+        return None;
+    };
+    let radius = radius + slack;
+    radius.is_finite().then_some((start, end, radius))
+}
+
+impl StockDistance<'_> {
+    /// The boundary mesh, built the first time a question needs it.
+    fn mesh(&self) -> Mesh<'_> {
+        if self.boundary.empty {
+            return Mesh::Empty;
+        }
+        let built = self
+            .boundary
+            .cell
+            .mesh
+            .get_or_init(|| self.model.get().boundary().map(|mesh| mesh.map(Arc::new)));
+        match built {
+            Ok(Some(mesh)) => Mesh::Built(mesh),
+            Ok(None) => Mesh::Failed("Stock has material without a voxel-centre boundary".into()),
+            Err(error) => Mesh::Failed(error.to_string()),
+        }
     }
 
-    fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
-        let nearest = self.mesh.as_deref().and_then(|mesh| {
-            Bvh::new(mesh)
+    /// The box round the model's material and its boundary, or `None` when
+    /// it holds no material.
+    fn enclosure(&self) -> Option<Aabb3> {
+        if self.boundary.empty {
+            return None;
+        }
+        if self.boundary.within {
+            return Some(self.boundary.model_bounds);
+        }
+        Some(match self.mesh() {
+            Mesh::Built(mesh) => self.boundary.model_bounds.union(&mesh.bounds()),
+            Mesh::Empty | Mesh::Failed(_) => self.boundary.model_bounds,
+        })
+    }
+
+    /// The nearest point of the boundary. Where the boundary could not be
+    /// built, the point itself: no clearance is claimed.
+    fn nearest(&self, point: Point3, mesh: &Mesh<'_>) -> Option<BoundaryPoint> {
+        match mesh {
+            Mesh::Built(mesh) => Bvh::new(mesh)
                 .closest_point(point, f64::INFINITY)
                 .map(|hit| BoundaryPoint {
                     point: hit.point,
                     face_id: None,
-                })
+                }),
+            Mesh::Empty => None,
+            Mesh::Failed(_) => Some(BoundaryPoint {
+                point,
+                face_id: None,
+            }),
+        }
+    }
+}
+
+impl DistanceSource for StockDistance<'_> {
+    fn bounds(&self) -> Option<Aabb3> {
+        let bounds = self.enclosure();
+        self.record(|| {
+            (
+                SourceRead::Bounds(bounds.map(reads::box_bits)),
+                Question::Bounds,
+            )
         });
+        bounds
+    }
+
+    fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
+        let nearest = self.nearest(point, &self.mesh());
         self.record(|| {
             (
                 SourceRead::NearestBoundary {
@@ -172,9 +318,13 @@ impl DistanceSource for StockDistance<'_> {
     }
 
     fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
-        let nearest = match self.mesh.as_deref() {
-            None => vec![None; points.len()],
-            Some(mesh) => {
+        let nearest = match self.mesh() {
+            Mesh::Empty => vec![None; points.len()],
+            failed @ Mesh::Failed(_) => points
+                .iter()
+                .map(|&point| self.nearest(point, &failed))
+                .collect(),
+            Mesh::Built(mesh) => {
                 let queries: Vec<_> = points.iter().map(|&point| (point, f64::INFINITY)).collect();
                 Bvh::new(mesh)
                     .closest_point_batch(&queries)
@@ -188,7 +338,7 @@ impl DistanceSource for StockDistance<'_> {
                     .collect()
             }
         };
-        self.record(|| {
+        self.record_batch(points, || {
             (
                 SourceRead::NearestBoundaryBatch {
                     points: points_digest(points),
@@ -243,7 +393,7 @@ impl DistanceSource for StockDistance<'_> {
     fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
         let mut inside = vec![false; points.len()];
         self.model.get().material_batch(points, &mut inside);
-        self.record(|| {
+        self.record_batch(points, || {
             (
                 SourceRead::ContainsBatch {
                     points: points_digest(points),
@@ -256,7 +406,7 @@ impl DistanceSource for StockDistance<'_> {
     }
 
     fn outside_radius(&self, point: Point3, distance: f64) -> f64 {
-        let radius = if self.bounds.is_none()
+        let radius = if self.boundary.empty
             || !point.is_finite()
             || !distance.is_finite()
             || distance <= 0.0
@@ -285,8 +435,15 @@ impl StockDistance<'_> {
         bounds: &Aabb3,
         visit: &mut dyn FnMut(BoundaryTriangle),
     ) -> std::result::Result<(), ContactError> {
-        let Some(mesh) = self.mesh.as_deref() else {
-            return Ok(());
+        let mesh = match self.mesh() {
+            Mesh::Built(mesh) => mesh,
+            Mesh::Empty => return Ok(()),
+            Mesh::Failed(message) => {
+                return Err(ContactError::Clearance {
+                    location: bounds.center(),
+                    message,
+                });
+            }
         };
         let boundary = mesh.bounds();
         let mut visit_triangle = |vertices| {
@@ -411,4 +568,95 @@ pub(crate) fn mesh(vertices: Vec<Point3>, triangles: Vec<[u32; 3]>) -> Result<Tr
         MeshBuildOptions::default(),
     )
     .map_err(geometry)
+}
+
+#[cfg(test)]
+mod lazy_tests {
+    use super::*;
+    use crate::{DexelSettings, DexelStock, StockModel};
+
+    #[test]
+    fn frozen_source_budget_covers_batches_and_preserves_the_replay_prefix() {
+        let stock = |width| {
+            DexelStock::new(
+                StockBlank::Box(Aabb3 {
+                    min: Point3::ZERO,
+                    max: Point3::new(width, 4.0, 4.0),
+                }),
+                DexelSettings {
+                    spacing: Some(0.5),
+                    finish_tolerance: 0.01,
+                },
+            )
+            .unwrap()
+        };
+        let (original, smaller) = (stock(8.0), stock(4.0));
+        let log = SourceLog::default();
+        let source = super::source(&original).unwrap().logged(log.clone());
+        let candidate = super::source(&smaller).unwrap();
+        let common = Point3::new(2.0, 2.0, 2.0);
+        assert!(source.contains(common));
+        let prefix = log.freeze().unwrap();
+        let points = [Point3::new(6.0, 2.0, 2.0); 64];
+        assert!(source.contains_batch(&points).into_iter().all(|v| v));
+        let full = log.freeze().unwrap();
+        assert!(prefix.holds(&candidate));
+        assert!(!full.holds(&candidate));
+        assert!(full.holds(&source));
+        assert_eq!(log.reads().len(), 2, "replay must not extend the recorder");
+        assert!(full.retained_bytes() - prefix.retained_bytes() >= std::mem::size_of_val(&points));
+
+        for budget in [full.retained_bytes() - 1, full.retained_bytes()] {
+            let bounded = SourceLog::bounded(budget);
+            let source = source.clone().logged(bounded.clone());
+            assert!(source.contains(common));
+            assert!(bounded.freeze().is_some());
+            source.contains_batch(&points);
+            assert_eq!(bounded.freeze().is_some(), budget == full.retained_bytes());
+            source.contains(common);
+            assert!(bounded.freeze().is_none());
+            assert!(bounded.reads().is_empty());
+            assert!(!bounded.holds(&source));
+        }
+    }
+
+    #[test]
+    fn a_stock_source_builds_its_boundary_only_when_a_question_needs_it() {
+        let blank = Aabb3 {
+            min: Point3::ZERO,
+            max: Point3::new(8.0, 6.0, 4.0),
+        };
+        let stock = DexelStock::new(
+            StockBlank::Box(blank),
+            DexelSettings {
+                spacing: Some(0.25),
+                finish_tolerance: 0.01,
+            },
+        )
+        .unwrap();
+        let source = source(&stock).unwrap();
+        let built = || stock.cache().unwrap().clearance.mesh.get().is_some();
+        assert!(!built(), "making the source builds nothing");
+        // Occupancy and, for a boundary inside the blank's box, the box
+        // need no boundary.
+        assert!(source.contains(Point3::new(1.0, 1.0, 1.0)));
+        if stock.mesh_within_bounds() {
+            assert_eq!(source.bounds(), Some(stock.bounds()));
+            assert!(!built());
+        }
+        // A distance to the boundary builds it, once, for every source of
+        // the snapshot, and the answers are those of the built mesh.
+        let hit = source.nearest_boundary(Point3::new(4.0, 3.0, 3.9)).unwrap();
+        assert!(built());
+        assert!((hit.point.z - 4.0).abs() < 0.2, "{hit:?}");
+        let mesh = stock.mesh().unwrap().unwrap();
+        assert_eq!(source.bounds(), Some(stock.bounds().union(&mesh.bounds())));
+        let again = super::source(&stock).unwrap();
+        assert_eq!(
+            again
+                .nearest_boundary(Point3::new(4.0, 3.0, 3.9))
+                .map(|hit| hit.point),
+            Some(hit.point)
+        );
+    }
 }

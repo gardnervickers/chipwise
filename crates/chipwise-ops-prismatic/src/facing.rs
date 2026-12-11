@@ -16,7 +16,6 @@ use chipwise_camcore::{
     pattern::{DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
-use chipwise_contact::DistanceSource;
 use chipwise_cutter::{Assembly, CutterShape};
 use chipwise_geom::{
     Aabb2, Point2, Point3, PointIn, Region2, TriMesh, Unit3, Vec2,
@@ -169,25 +168,21 @@ impl Pattern for Facing<'_> {
         let mut top = f64::NEG_INFINITY;
         let mut bottom = f64::INFINITY;
         let mut along = [f64::INFINITY, f64::NEG_INFINITY];
-        let mut include = |point| {
-            let point = local.apply_point(PointIn::new(point)).into_inner();
-            top = top.max(point.z);
-            bottom = bottom.min(point.z);
-            let station = tangent.dot(point.truncate());
-            along = [along[0].min(station), along[1].max(station)];
-        };
-        if let Ok(distance) = stock.distance_source() {
-            if let Some(bounds) = distance.bounds() {
-                distance
-                    .boundary_candidates(&bounds, &mut |triangle| {
-                        triangle.vertices.into_iter().for_each(&mut include);
-                    })
-                    .map_err(|e| geometry_error(e.to_string()))?;
+        let extent = |direction| stock.material_extent_in(&frame, direction);
+        let row =
+            Unit3::new(tangent.extend(0.0)).ok_or_else(|| invalid("Invalid facing angle."))?;
+        if let (Ok(depth), Ok(rows)) = (extent(Unit3::Z), extent(row)) {
+            if let Some(([low, high], rows)) = depth.zip(rows) {
+                (bottom, top, along) = (low, high, rows);
             }
-        } else if let Some(bounds) = stock
-            .conservative_bounds()
-            .map_err(|e| geometry_error(e.to_string()))?
-        {
+        } else if let Some(bounds) = stock.material_bounds() {
+            let mut include = |point| {
+                let point = local.apply_point(PointIn::new(point)).into_inner();
+                top = top.max(point.z);
+                bottom = bottom.min(point.z);
+                let station = tangent.dot(point.truncate());
+                along = [along[0].min(station), along[1].max(station)];
+            };
             // The enclosure can extend the rows or introduce empty levels.
             // Actual sections and swept clearance still use the carried stock.
             for x in [bounds.min.x, bounds.max.x] {
@@ -233,9 +228,12 @@ impl Pattern for Facing<'_> {
         }
 
         let section_pitch = (params.stepover / 8.0).min(0.1).max(tolerance.min(0.01));
+        // What a level faces is the stock standing above it. A slice of the
+        // stock at the level's own depth cannot tell a floor an earlier
+        // operation cut to that depth from stock (#139).
         let section = |depth| {
             stock
-                .section(
+                .section_above(
                     &plane_at(ctx, depth).map_err(geometry_error)?,
                     None,
                     section_pitch,

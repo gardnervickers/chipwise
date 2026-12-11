@@ -1,0 +1,205 @@
+//! Verifying traces for incremental CAM stages. Each stage owns a bounded
+//! table with its own key, read record and result types. A lookup requires
+//! both equality of the keyed inputs and verification of the recorded reads.
+
+use std::collections::VecDeque;
+
+/// Key deterministic stage inputs whose Serde representation covers every
+/// field the stage reads. Map order and signed zeros remain distinct. NaNs disable reuse.
+pub fn input_key<T: serde::Serialize + ?Sized>(value: &T) -> Option<[u8; 32]> {
+    chipwise_camcore::pipeline::FingerprintHasher::exact_value(value).map(|key| *key.as_bytes())
+}
+
+/// The typed inputs and read evidence that produced one stage result.
+#[derive(Clone, Debug)]
+pub struct Trace<K, R, V> {
+    pub(crate) key: K,
+    pub(crate) reads: R,
+    pub(crate) value: V,
+    pub(crate) bytes: usize,
+}
+
+/// Process-level bypass for end-to-end comparisons. Each stage samples
+/// this setting when its store is constructed.
+pub fn reuse_enabled() -> bool {
+    std::env::var_os("CHIPWISE_DISABLE_TRACE_REUSE").as_deref() != Some(std::ffi::OsStr::new("1"))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TraceStats {
+    pub hits: u64,
+    pub key_misses: u64,
+    pub verification_misses: u64,
+    pub evictions: u64,
+}
+
+/// A stage's least-recently-used traces, local to its owning session.
+#[derive(Clone, Debug)]
+pub struct TraceStore<K, R, V> {
+    pub(crate) entries: VecDeque<Trace<K, R, V>>,
+    pub(crate) bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+    stats: TraceStats,
+}
+
+impl<K: PartialEq, R, V> TraceStore<K, R, V> {
+    pub fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            bytes: 0,
+            max_entries: if reuse_enabled() { max_entries } else { 0 },
+            max_bytes,
+            stats: TraceStats::default(),
+        }
+    }
+
+    /// A permanently cold store, also usable alongside enabled stores in
+    /// one process.
+    pub fn disabled() -> Self {
+        Self::new(0, 0)
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.max_entries != 0
+    }
+
+    pub fn stats(&self) -> TraceStats {
+        self.stats
+    }
+
+    /// A successful verification refreshes the entry. Verification failure
+    /// discards it so an invalid result cannot be returned by a later call.
+    pub fn get(&mut self, key: &K, verify: impl FnOnce(&R, &V) -> bool) -> Option<&V> {
+        self.verified(key, verify).map(|trace| &trace.value)
+    }
+
+    /// Recover verified evidence from a previous execution, for example
+    /// the unchanged prefix of a stage whose complete key now differs.
+    pub fn best_verified<S: Ord, T>(
+        &mut self,
+        verify: impl Fn(&K, &R, &V) -> Option<(S, T)>,
+    ) -> Option<T> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let match_at = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                verify(&entry.key, &entry.reads, &entry.value)
+                    .map(|(score, found)| (score, index, found))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0));
+        let Some((_, index, found)) = match_at else {
+            self.stats.verification_misses += 1;
+            return None;
+        };
+        self.stats.hits += 1;
+        let entry = self.entries.remove(index).expect("verified trace");
+        self.entries.push_back(entry);
+        Some(found)
+    }
+
+    pub(crate) fn verified(
+        &mut self,
+        key: &K,
+        verify: impl FnOnce(&R, &V) -> bool,
+    ) -> Option<&Trace<K, R, V>> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let Some(index) = self.entries.iter().position(|entry| &entry.key == key) else {
+            self.stats.key_misses += 1;
+            return None;
+        };
+        let entry = self.entries.remove(index)?;
+        self.bytes -= entry.bytes;
+        if !verify(&entry.reads, &entry.value) {
+            self.stats.verification_misses += 1;
+            return None;
+        }
+        self.stats.hits += 1;
+        self.bytes += entry.bytes;
+        self.entries.push_back(entry);
+        self.entries.back()
+    }
+
+    /// Replace any prior trace for these inputs. The caller supplies the
+    /// retained size, including any heap allocations it wants charged.
+    pub fn insert(&mut self, key: K, reads: R, value: V, bytes: usize) {
+        if let Some(index) = self.entries.iter().position(|entry| entry.key == key) {
+            self.bytes -= self.entries.remove(index).expect("located trace").bytes;
+        }
+        if self.max_entries == 0 || bytes > self.max_bytes {
+            return;
+        }
+        while self.entries.len() >= self.max_entries || self.bytes > self.max_bytes - bytes {
+            self.pop_oldest();
+        }
+        self.bytes += bytes;
+        self.entries.push_back(Trace {
+            key,
+            reads,
+            value,
+            bytes,
+        });
+    }
+
+    pub(crate) fn pop_oldest(&mut self) -> Option<V> {
+        let entry = self.entries.pop_front()?;
+        self.stats.evictions += 1;
+        self.bytes -= entry.bytes;
+        Some(entry.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_input_keys_preserve_map_order() {
+        struct Ordered([u8; 2]);
+        impl serde::Serialize for Ordered {
+            fn serialize<S: serde::Serializer>(&self, encoder: S) -> Result<S::Ok, S::Error> {
+                encoder.collect_map(self.0.iter().map(|k| (k, 1)))
+            }
+        }
+        assert_ne!(
+            input_key(&Ordered([1, 2])).unwrap(),
+            input_key(&Ordered([2, 1])).unwrap()
+        );
+    }
+
+    #[test]
+    fn reuse_rechecks_the_reads_and_matches_a_fresh_result_through_edits() {
+        let mut store = TraceStore::new(2, 4);
+        // The stage selects one coupon column and doubles its current height.
+        let mut evaluated = 0;
+        for (stock, column, calls) in [
+            ([2, 3], 0, 1),
+            ([2, 9], 0, 1),
+            ([4, 9], 0, 2),
+            ([4, 9], 1, 3),
+            ([4, 9], 0, 3),
+        ] {
+            let fresh = || stock[column] * 2;
+            let actual = store
+                .get(&column, |height, _| *height == stock[column])
+                .copied()
+                .unwrap_or_else(|| {
+                    evaluated += 1;
+                    let value = fresh();
+                    store.insert(column, stock[column], value, 2);
+                    value
+                });
+            assert_eq!(actual, fresh());
+            assert_eq!(evaluated, calls);
+        }
+        // An oversized replacement also discards its previous result.
+        store.insert(0, 7, 14, 5);
+        assert!(store.get(&0, |_, _| true).is_none());
+    }
+}

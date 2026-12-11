@@ -1,7 +1,7 @@
 //! High-level policy over explicit snapshots; never resolves a profile by path.
-use crate::cutting_speed::{resolve_adjusted_automatic_surface_speed, AutomaticSpeedOptions};
+use crate::cutting_speed::{AutomaticSpeedOptions, resolve_adjusted_automatic_surface_speed};
 use crate::drill_feeds::{
-    drill_feed_floor, generic_drill_feed, python_g, slowed_feed_reason, MIN_DRILL_CHIP_PER_LIP_MM,
+    MIN_DRILL_CHIP_PER_LIP_MM, drill_feed_floor, generic_drill_feed, python_g, slowed_feed_reason,
 };
 use crate::engine::recommend_cut;
 use crate::holemaking::{deep_hole_derating, pilot_plan};
@@ -532,6 +532,25 @@ pub(crate) fn calculate_adjusted(
                 chip = chip.scaled(derating.feed_scale);
             }
             warnings.push(format!("Hole depth {:.1}xD: speed x{:.2}, feed x{:.2} (deep-hole table; explicit inputs are not derated). Use a peck cycle and clear chips.{}",derating.depth_to_diameter,derating.surface_speed_scale,derating.feed_scale,if derating.beyond_table{" Depth exceeds the 6xD table; consider a parabolic or long-series drill."}else{""}));
+        }
+        // The drill table's low bound is already half the printed speed.
+        // Coolant and depth derates stack below it, where a drill rubs and
+        // work-hardens stainless steel rather than cutting, so automatic
+        // speed there stops at that bound unless the spindle's top speed
+        // holds it lower.
+        if let Some(floor) = crate::cutting_speed::drill_table_minimum(&profiles).filter(|&floor| {
+            options.surface_speed.is_none()
+                && profiles.tool.family == "drill"
+                && surface.minimum < floor
+                && floor * 1000.0 / (PI * profiles.tool.diameter_mm) <= profiles.machine.max_rpm
+        }) {
+            surface = Range {
+                minimum: floor,
+                maximum: surface.maximum.max(floor),
+            };
+            warnings.push(format!(
+                "Drilling speed is held at the table's low bound of {floor:.2} m/min: slower, the drill rubs and work-hardens stainless steel."
+            ));
         }
         if let Some(pilot) = options.pilot_diameter_mm {
             if profiles.tool.family == "drill" && pilot > 0.0 && pilot < profiles.tool.diameter_mm {

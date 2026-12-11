@@ -1,20 +1,31 @@
 //! Cutter clearance against the finished part with operation-local volumes removed.
 
+use std::borrow::Cow;
+
 use chipwise_cutter::{Assembly, Profile, ProfilePoint, ProfileSegment, SegmentRole};
 use chipwise_geom::{Aabb3, Point3, RemovalCylinder, Unit3, Vec3};
 
 use super::{
     narrow::{Distance, Precision, Separation, Witness, query_distance},
-    scene::DistanceSource,
+    scene::{DistanceSource, Obstacle},
     solid::{MAX_COORDINATE, PlacedTool, Solid, radial_scale},
     support::{ContactError, ToolPose, invalid},
 };
 
 const MAX_CELLS: usize = 40_000;
+// A cell centre rarely lands inside a thin cut through the part's own
+// boundary. After this many cells, look for a witness at the original part's
+// deepest contact instead of spending the rest of the budget (#198).
+const WITNESS_AFTER: usize = 1024;
+
+// Columns for a scene whose removal was never prepared. Any tolerance gives
+// certified air; a fine one leaves a thin unproven slice above each mouth.
+const DEFAULT_HEADROOM_TOLERANCE: f64 = 0.01;
 
 /// A cylindrical approach volume independently checked against a part. The
 /// finite cutting allowances can overlap material, so they supply positions
 /// and reach here, and never certify free space by themselves.
+#[derive(Clone)]
 pub(super) struct ClearColumn {
     bottom: Point3,
     axis: Vec3,
@@ -167,6 +178,44 @@ fn checked_column(
     })
 }
 
+/// Headroom near the tool: the prepared columns, or else default columns
+/// limited to those the tool can reach, so that poses away from every mouth
+/// keep the plain boundary query.
+pub(super) fn headroom<'a>(
+    obstacle: &'a Obstacle<'_>,
+    removal: &[RemovalCylinder],
+    placed: &PlacedTool,
+    solid: &Solid,
+    simd: bool,
+) -> Cow<'a, [ClearColumn]> {
+    if !obstacle.headroom_columns.is_empty() {
+        return Cow::Borrowed(&obstacle.headroom_columns);
+    }
+    let tool = placed.bounds(solid);
+    let near = |column: &&ClearColumn| {
+        let top = column.bottom + column.axis * column.part_top;
+        let radial = radial_scale(column.axis) * column.radius;
+        Aabb3 {
+            min: column.bottom.min(top) - radial,
+            max: column.bottom.max(top) + radial,
+        }
+        .intersects(&tool)
+    };
+    let columns = obstacle.default_headroom.get_or_init(|| {
+        headroom_columns(
+            obstacle.source.as_ref(),
+            removal,
+            DEFAULT_HEADROOM_TOLERANCE,
+            simd,
+        )
+    });
+    if columns.iter().any(|column| !near(&column)) {
+        Cow::Owned(columns.iter().filter(near).cloned().collect())
+    } else {
+        Cow::Borrowed(columns)
+    }
+}
+
 impl ClearColumn {
     fn band_margin(&self, placed: &PlacedTool, low: f64, high: f64, radius: f64) -> f64 {
         let axis = placed.axis();
@@ -187,7 +236,7 @@ impl ClearColumn {
         } else {
             // A band extending outside the column can use only the portion
             // of the certified clearance that exceeds its extension.
-            self.clearance - (-lower).max(0.0).hypot((-side).max(0.0))
+            self.clearance - chipwise_trig::hypot((-lower).max(0.0), (-side).max(0.0))
         };
         height_clearance.max(approach_clearance)
     }
@@ -290,7 +339,14 @@ pub(super) fn distance(
         // boundary sweep instead of subdividing correlated permissions.
         return query_distance(source, placed, solid, None, precision, separation);
     }
-    let layers = layers(placed, solid, removal, headroom, axis_slab);
+    let layers = layers(
+        placed,
+        solid,
+        removal,
+        headroom,
+        axis_slab,
+        precision.tolerance,
+    );
     let mut cells = MAX_CELLS;
     let mut todo = Vec::new();
     for local in layers {
@@ -319,6 +375,16 @@ pub(super) fn distance(
                     return Ok(result);
                 }
                 Bound::Refine(margin) => {
+                    if cells == MAX_CELLS - WITNESS_AFTER
+                        && let Some((witness, local_point)) = part_witness(
+                            source, placed, solid, precision, separation, removal, pad,
+                        )?
+                    {
+                        result.witness = Some((witness, solid.feature_at(local_point)));
+                        result.lower = f64::NEG_INFINITY;
+                        result.continuous_lower = f64::NEG_INFINITY;
+                        return Ok(result);
+                    }
                     let delta = cell.max - cell.min;
                     let dim = delta.max_position();
                     if cells == 0 || delta[dim] <= precision.tolerance / 64.0 {
@@ -336,8 +402,62 @@ pub(super) fn distance(
             }
         }
     }
+    if result.lower < precision.cutoff
+        && cells > MAX_CELLS - WITNESS_AFTER
+        && let Some((witness, local_point)) =
+            part_witness(source, placed, solid, precision, separation, removal, pad)?
+    {
+        result.witness = Some((witness, solid.feature_at(local_point)));
+        result.lower = f64::NEG_INFINITY;
+    }
     result.continuous_lower = result.lower;
     Ok(result)
+}
+
+/// A witness of contact with the original part, kept only at a point of the
+/// tool that lies deeper than the cutoff inside the part less its removal.
+fn part_witness(
+    source: &dyn DistanceSource,
+    placed: &PlacedTool,
+    solid: &Solid,
+    precision: Precision,
+    separation: Separation<'_>,
+    removal: &[RemovalCylinder],
+    pad: f64,
+) -> Result<Option<(Witness, Point3)>, ContactError> {
+    if !source.signed_distance_is_lipschitz() {
+        return Ok(None);
+    }
+    let original = query_distance(source, placed, solid, None, precision, separation)?;
+    let Some((witness, _)) = original
+        .witness
+        .filter(|(witness, _)| witness.distance < 0.0)
+    else {
+        return Ok(None);
+    };
+    Ok([witness.tool, witness.tool.midpoint(witness.obstacle)]
+        .into_iter()
+        .find_map(|point| {
+            let local = placed.local(point);
+            if solid.distance(local, true).0 > 0.0 || !source.contains(point) {
+                return None;
+            }
+            let nearest = source.nearest_boundary(point)?;
+            let depth = removal
+                .iter()
+                .map(|cylinder| cylinder.signed_distance(point))
+                .fold(nearest.point.distance(point), f64::min);
+            (-depth + pad < precision.cutoff).then_some((
+                Witness {
+                    obstacle: nearest.point,
+                    tool: point,
+                    face_id: nearest.face_id,
+                    distance: -depth,
+                    buried: true,
+                },
+                local,
+            ))
+        }))
 }
 
 #[derive(Clone, Copy)]
@@ -361,7 +481,13 @@ fn layers(
     removal: &[RemovalCylinder],
     headroom: &[ClearColumn],
     axis_slab: Option<[f64; 2]>,
+    tolerance: f64,
 ) -> Vec<Cell> {
+    // Layers across a removal's point keep a cutter of the point's own shape
+    // within it by a quarter of the tolerance: over a layer of height h its
+    // radius grows by h tan a, and the cone's side lies at cos a to the
+    // horizontal, a being the half-angle, so h sin a is the overshoot.
+    const MAX_POINT_LAYERS: f64 = 512.0;
     let mut levels = Vec::new();
     // Avoid repeatedly subdividing a layer that straddles a cap. The cuts
     // are just partitions for the proof and leave the underlying tool intact.
@@ -370,7 +496,19 @@ fn layers(
         let dot = axis.dot(placed.axis());
         if dot.abs() > 0.95 {
             let mouth = (cylinder.mouth() - placed.tip()).dot(axis) / dot;
-            levels.extend([mouth, mouth - cylinder.depth_mm() / dot]);
+            let floor = mouth - cylinder.depth_mm() / dot;
+            levels.extend([mouth, floor]);
+            let point = cylinder.point_mm() / dot.abs();
+            if point > 0.0 && tolerance > 0.0 {
+                let (radius, length) = (cylinder.radius_mm(), cylinder.point_mm());
+                let sin = radius / (radius * radius + length * length).sqrt();
+                let step = tolerance / (4.0 * sin);
+                let count = (point / step).ceil().clamp(1.0, MAX_POINT_LAYERS);
+                let apex = floor - point * dot.signum();
+                levels
+                    .extend((1..count as usize).map(|k| floor + (apex - floor) * k as f64 / count));
+                levels.push(apex);
+            }
         }
     }
     for column in headroom {
@@ -390,7 +528,10 @@ fn layers(
             .filter(|z| band.z_low < *z && *z < band.z_high);
         let mut lo = band.z_low;
         for hi in cuts.chain(std::iter::once(band.z_high)) {
-            let r = band.r_max;
+            // A layer of a tapered band is no wider than the profile there.
+            let r = solid
+                .max_radius_between(lo, hi)
+                .map_or(band.r_max, |r| r.min(band.r_max));
             result.push(Cell {
                 min: Point3::new(-r, -r, lo),
                 max: Point3::new(r, r, hi),
@@ -433,14 +574,27 @@ fn cell_bound(
             let axis = cylinder.axis_out().get();
             let from = disk_center_min - cylinder.mouth();
             let to = disk_center_max - cylinder.mouth();
-            let radial = from.cross(axis).length().max(to.cross(axis).length()) + cell.radius
-                - cylinder.radius_mm();
-            let axial = from
-                .dot(axis)
-                .max(to.dot(axis))
-                .max(-cylinder.depth_mm() - from.dot(axis).min(to.dot(axis)))
-                + placed.axis().cross(axis).length() * cell.radius;
-            let enclosure = radial.max(0.0).hypot(axial.max(0.0)) + radial.max(axial).min(0.0);
+            let rho = from.cross(axis).length().max(to.cross(axis).length()) + cell.radius;
+            let tilt = placed.axis().cross(axis).length() * cell.radius;
+            let enclosure = if cylinder.point_mm() > 0.0 {
+                // The disc lies within rho of the axis between these levels.
+                // The pointed volume's distance is convex there, so the
+                // largest at a corner bounds it over the disc.
+                let high = from.dot(axis).max(to.dot(axis)) + tilt;
+                let low = from.dot(axis).min(to.dot(axis)) - tilt;
+                [(0.0, low), (0.0, high), (rho, low), (rho, high)]
+                    .into_iter()
+                    .map(|(rho, z)| cylinder.meridian_signed_distance(rho, z))
+                    .fold(f64::NEG_INFINITY, f64::max)
+            } else {
+                let radial = rho - cylinder.radius_mm();
+                let axial = from
+                    .dot(axis)
+                    .max(to.dot(axis))
+                    .max(-cylinder.depth_mm() - from.dot(axis).min(to.dot(axis)))
+                    + tilt;
+                chipwise_trig::hypot(radial.max(0.0), axial.max(0.0)) + radial.max(axial).min(0.0)
+            };
             // The cylinder's signed distance is 1-Lipschitz. The box ball
             // can tighten the concentric disc bound after transverse splitting.
             -enclosure.min(cylinder.signed_distance(center_world) + radius)
@@ -460,7 +614,7 @@ fn cell_bound(
         return Ok(Bound::Proven(permitted));
     }
     let local_center = Point3::ZERO.clamp(cell.min, cell.max);
-    if local_center.x.hypot(local_center.y) > cell.radius + pad {
+    if chipwise_trig::hypot(local_center.x, local_center.y) > cell.radius + pad {
         return Ok(Bound::Outside);
     }
     let (cutter_distance, _) = solid.distance(center, true);
@@ -539,7 +693,7 @@ fn cell_bound(
 }
 
 fn full_radius(half: Vec3) -> f64 {
-    half.x.hypot(half.y).hypot(half.z)
+    chipwise_trig::hypot(chipwise_trig::hypot(half.x, half.y), half.z)
 }
 
 // Each coordinate slab contains the entire part. Minimise signed distance

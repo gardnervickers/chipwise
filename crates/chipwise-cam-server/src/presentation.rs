@@ -1,14 +1,10 @@
 //! The workbench snapshot and reference data for the section 8 API.
 
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    sync::OnceLock,
-};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chipwise_cam::{
-    Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned, cutting,
-    engine::NextRegistry,
-    spec::{self, CalculatedParams, ChipLoadUnit, DisplayName, settings as fields},
+    Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned,
+    spec::{self, CalculatedParams, ChipLoadUnit, settings as fields},
 };
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde::Deserialize;
@@ -16,383 +12,26 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     draft::{
-        Draft, client_param, engine_catalog, flat_finish_param_max, flat_finish_range_error,
-        has_targets, native_param, param_error,
+        Draft, client_param, flat_finish_param_max, flat_finish_range_error, has_targets,
+        native_param, param_error,
     },
-    geometry, output,
+    geometry,
     program::LoweredSetup,
     setup_context::SetupContext,
 };
 
+mod calculator_notes;
 mod collision_clock;
 mod diagnostics;
 mod refusal;
-pub(crate) use diagnostics::{DiagnosticLabels, tool_description, tool_entry};
-
-pub fn libraries() -> &'static Value {
-    static LIBRARIES: OnceLock<Value> = OnceLock::new();
-    LIBRARIES.get_or_init(|| {
-        let catalog = cutting::catalog();
-        let materials = rows(&catalog["materials"])
-            .map(|material| {
-                let id = material["name"].as_str().unwrap_or_default();
-                let (name, group) = match id {
-                    "aluminum" => ("Aluminum (6061)", "Aluminum"),
-                    "aluminum_cast_high_silicon" => {
-                        ("High-silicon cast aluminum", "Aluminum")
-                    }
-                    "a36_hot_rolled" => ("A36 hot rolled steel", "Steel"),
-                    "steel_1018" => ("1018 mild steel", "Steel"),
-                    "steel_4140" => ("4140 alloy steel", "Steel"),
-                    "stainless_steel" => ("Austenitic stainless steel", "Stainless"),
-                    "titanium" => ("Ti-6Al-4V (titanium)", "Titanium"),
-                    "acetal" => ("Acetal / Delrin (POM)", "Plastics"),
-                    "brass" => ("Free-machining brass", "Copper alloys"),
-                    "cast_iron" => ("Gray cast iron", "Cast iron"),
-                    "machinable_wax" => ("Machinable wax", "Wax"),
-                    _ => (id, "Other"),
-                };
-                json!({"id":id, "name":name, "group":group, "recommendedCoolant":material["recommendedCoolant"],
-                "description":material["description"]})
-            })
-            .collect::<Vec<_>>();
-        let machines = rows(&catalog["machines"])
-            .map(|machine| {
-                let id = machine["name"].as_str().unwrap_or_default();
-                let name = match id {
-                    "generic-mill" => "Generic LinuxCNC mill",
-                    "compact-er11-router" => "Compact ER11 router",
-                    "bt30-carousel-vmc" => "BT30 carousel VMC",
-                    "pm728vt" => "Precision Matthews PM-728VT",
-                    "tormach_770" | "tormach-770" => "Tormach 770",
-                    "generic-tcp-trunnion" => "Generic AC trunnion with TCP",
-                    "xyz" => "Generic 3-axis mill",
-                    "xyz-rigid-tap" => "Generic 3-axis mill with rigid tapping",
-                    "xyza-table" => "Generic 4-axis mill, A rotary table",
-                    "xyzac-table-table" => "Generic 5-axis mill, AC table-table",
-                    "xyzac-tight" => "Compact 5-axis mill, AC table-table",
-                    "xyzbc-head-table" => "Generic 5-axis mill, BC head-table",
-                    "xyzbc-head-head" => "Generic 5-axis mill, BC head-head",
-                    _ => id,
-                };
-                let motion = cutting::machine(id).unwrap_or_default();
-                let mut view = json!({"id":id, "name":name, "description":machine["description"],
-                "powerKw":machine["spindle_power_kw"], "rpmMin":machine["min_rpm"],
-                "rpmMax":machine["max_rpm"], "maxFeed":machine["max_feed_mm_min"],
-                "rapid":motion["rapid_mm_min"],
-                "travelX":motion["travel_mm"][0], "travelY":motion["travel_mm"][1],
-                "travelZ":motion["travel_mm"][2],
-                "toolSlots":machine["tool_changer"]["capacity"],
-                "toolChangeSeconds":machine["tool_changer"]["tool_change_time_s"],
-                "coolant":machine["coolant"], "rigidTap":machine["rigid_tapping"]});
-                let rotaries: BTreeSet<_> = rows(&machine["rotaries"])
-                    .chain(machine.get("rotary"))
-                    .filter_map(|axis| axis["name"].as_str())
-                    .map(str::to_ascii_uppercase)
-                    .collect();
-                // Without TCP the post does the pivot arithmetic itself.
-                if !rotaries.is_empty() {
-                    view["rotaryAxes"] = json!(rotaries);
-                    view["tcp"] = json!(machine["tcp"].is_object());
-                }
-                view
-            })
-            .collect::<Vec<_>>();
-        let tools = tool_views(&catalog["tool_library"]["tools"]);
-        let mut operation_kinds = operation_kinds();
-        for choice in &mut operation_kinds {
-            choice["schema"] = operation_schema(choice);
-        }
-        json!({"materials":materials, "machines":machines, "tools":tools, "posts":output::posts(),
-            "operationKinds":operation_kinds})
-    })
-}
-
-fn tool_views(tools: &Value) -> Vec<Value> {
-    let mut tools = rows(tools)
-        .map(|tool| {
-            let kind = match tool["type"].as_str() {
-                Some("end_mill") => "flat",
-                Some("face_mill") => "face",
-                Some("bull_mill") => "bullnose",
-                Some("barrel_mill") => "barrel",
-                Some("ball_mill") => "ball",
-                Some("chamfer_mill") => "chamfer",
-                Some("spot_drill") => "spot",
-                Some("thread_mill") => "threadMill",
-                Some(kind) => kind,
-                None => "unknown",
-            };
-            let mut item = tool.clone();
-            item["kind"] = json!(kind);
-            item["description"] = json!(tool_description(tool));
-            item["fluteLength"] = tool["flute_length"].clone();
-            item["cornerRadius"] = tool["corner_radius"].clone();
-            item["pointAngle"] = tool["point_angle"].clone();
-            item["pitch"] = tool["pitch_mm"].clone();
-            item
-        })
-        .collect::<Vec<_>>();
-    tools.sort_by_key(|tool| tool["number"].as_u64().unwrap_or(u64::MAX));
-    tools
-}
-
-pub(crate) fn operation_kinds() -> Vec<Value> {
-    engine_catalog()
-        .iter()
-        .flat_map(|native| {
-            let kind = native["id"].as_str().unwrap_or_default();
-            let label = native["display_name"].as_str().unwrap_or(kind);
-            let clients = spec::spec_for_display(kind).map_or(&[][..], |spec| spec.client_kinds);
-            let mut choices: Vec<_> = clients
-                .iter()
-                .filter(|client| client.choice)
-                .map(|client| (client.id, client.label.unwrap_or(label), client.creates))
-                .collect();
-            if choices.is_empty() {
-                choices.push((
-                    clients.first().map_or(kind, |client| client.id),
-                    label,
-                    None,
-                ));
-            }
-            let mut fields = Vec::new();
-            for key in rows(&native["editable_params"]).filter_map(Value::as_str) {
-                if key == fields::TABS.native {
-                    fields.extend(fields::HOLDING_TABS.iter().map(|setting| setting.client));
-                } else if key == fields::TOOL.native {
-                    fields.push(fields::TOOL.client);
-                } else {
-                    fields.push(client_param(key));
-                }
-            }
-            choices.into_iter().map(move |(id, name, creates)| {
-                let mut choice =
-                    json!({"id":id,"name":name,"nativeKind":kind,"editableParams":fields});
-                // A preset adds another kind with its settings already chosen.
-                if let Some(create) = creates {
-                    let params: Map<String, Value> = create
-                        .params
-                        .iter()
-                        .map(|(setting, value)| (setting.client.to_owned(), json!(value)))
-                        .collect();
-                    choice["create"] = json!({"kind":create.kind, "params":params});
-                }
-                for (key, engine) in [
-                    ("available", "available"),
-                    ("reason", "reason"),
-                    ("finishStrategies", "finish_strategies"),
-                    ("strategies", "strategies"),
-                ] {
-                    if let Some(values) = native.get(engine) {
-                        choice[key] = values.clone();
-                    }
-                }
-                if !NextRegistry::production().supports(kind) {
-                    choice["available"] = json!(false);
-                    choice["reason"] = json!("No strategy available yet.");
-                }
-                choice
-            })
-        })
-        .collect()
-}
-
-fn operation_schema(choice: &Value) -> Value {
-    let id = choice["id"].as_str().expect("operation choice id");
-    let kind = choice["nativeKind"]
-        .as_str()
-        .expect("native operation kind");
-    let strategy = spec::spec_for_display(kind).expect("operation catalog spec");
-    let client = strategy.client_kinds.iter().find(|client| client.id == id);
-    let inspector_fields = client
-        .and_then(|client| client.inspector_fields)
-        .unwrap_or(strategy.inspector_fields);
-    let visible = strategy
-        .inspector_common
-        .iter()
-        .chain(inspector_fields)
-        .copied()
-        .collect::<Vec<_>>();
-    let hidden = strategy
-        .settings
-        .iter()
-        .copied()
-        .filter(|field| !visible.iter().any(|shown| shown.client == field.client));
-    let client_overrides = client.map_or(&[][..], |client| client.overrides);
-    let editable = &choice["editableParams"];
-    let fields = visible
-        .iter()
-        .copied()
-        .map(|field| (field, false))
-        .chain(hidden.map(|field| (field, true)))
-        .map(|(field, hidden)| {
-            let mut label = field.label;
-            let mut tier = field.tier;
-            let mut choices = field.choices;
-            let mut default = field.default;
-            let mut visible = None;
-            // A field outside the fixed inspector rows stays hidden unless the
-            // spec names the tier the workbench renders it at.
-            let mut named_tier = None;
-            for (key, setting) in strategy.overrides.iter().chain(client_overrides) {
-                if *key == field.client {
-                    label = setting.label.unwrap_or(label);
-                    tier = setting.tier.unwrap_or(tier);
-                    named_tier = setting.tier.or(named_tier);
-                    choices = setting.choices.unwrap_or(choices);
-                    default = setting.default.or(default);
-                    visible = setting.visible_when.or(visible);
-                }
-            }
-            let (value_kind, input_type) = schema_value_kind(field.kind);
-            let is_choice = input_type == "choice" || !choices.is_empty();
-            let choices = is_choice.then(|| {
-                if hidden {
-                    return Vec::new();
-                }
-                choices
-                    .iter()
-                    .map(|choice| json!({"value":choice.value,"label":choice.label}))
-                    .collect::<Vec<_>>()
-            });
-            let input_type = if choices.is_some() {
-                "choice"
-            } else if field.compound {
-                "compound"
-            } else if field.client == fields::TOOL.client {
-                "panel"
-            } else {
-                input_type
-            };
-            // Tool selection and tabs map through dedicated edit paths. Some
-            // native values are already exposed under their native key.
-            let native = (field.maps
-                || field.client == fields::TOOL.client
-                || fields::HOLDING_TABS
-                    .iter()
-                    .any(|tab| tab.client == field.client)
-                || (field.client == field.native
-                    && strategy
-                        .settings
-                        .iter()
-                        .any(|setting| setting.client == field.client)))
-            .then_some(field.native);
-            let default = match default {
-                Some(spec::DefaultValue::Number(value)) => json!(value),
-                Some(spec::DefaultValue::Text(value)) => json!(value),
-                Some(spec::DefaultValue::Bool(value)) => json!(value),
-                None => Value::Null,
-            };
-            let tier = match if hidden {
-                named_tier.unwrap_or(spec::Tier::Hidden)
-            } else {
-                tier
-            } {
-                spec::Tier::Essential => "essential",
-                spec::Tier::Standard => "standard",
-                spec::Tier::Advanced => "advanced",
-                spec::Tier::Panel => "panel",
-                spec::Tier::Hidden => "hidden",
-            };
-            let display_unit = if hidden {
-                unit(field.client)
-            } else {
-                field.unit.as_str()
-            };
-            let mut schema_field = json!({
-                "key":field.client, "native":native, "label":label, "unit":display_unit,
-                "type":input_type, "valueKind":value_kind, "choices":choices, "default":default,
-                "tier":tier, "editable":rows(editable).any(|key| key == field.client),
-                "family":field.family.as_str(),
-            });
-            if let Some(widget) = field.widget {
-                schema_field["widget"] = json!(widget.as_str());
-            }
-            if let Some(predicate) = visible.or_else(|| strategy.visibility(field)) {
-                schema_field["visibleWhen"] = schema_visibility(predicate);
-            }
-            schema_field
-        })
-        .collect::<Vec<_>>();
-    let mut targets = json!(strategy.targets);
-    targets["chainKinds"] = json!(spec::targets::chain_kinds(strategy.native_kind));
-    targets["chainExtensions"] = json!(spec::targets::chain_extensions(strategy.native_kind));
-    targets["chainClosures"] = json!(spec::targets::chain_closures(strategy.native_kind));
-    json!({
-        "fields":fields,
-        "capabilities":schema_capabilities(&strategy.capabilities),
-        "app_supported":schema_cells(strategy.app_supported),
-        "targets":targets,
-        "heights":spec::heights::HeightSupport::for_spec(strategy).describe(),
-    })
-}
-
-fn schema_visibility(predicate: spec::VisibleWhen) -> Value {
-    use spec::VisibleWhen;
-
-    match predicate {
-        VisibleWhen::Equals { key, value } => json!({"key":key,"equals":value}),
-        VisibleWhen::In { key, values } => json!({"key":key,"in":values}),
-        VisibleWhen::Truthy { key } => json!({"key":key,"truthy":true}),
-        VisibleWhen::All(predicates) => {
-            json!({"all":predicates.iter().copied().map(schema_visibility).collect::<Vec<_>>()})
-        }
-    }
-}
-
-fn schema_value_kind(kind: spec::ValueKind) -> (&'static str, &'static str) {
-    use spec::ValueKind;
-
-    match kind {
-        ValueKind::Positive => ("Positive", "number"),
-        ValueKind::NonNegative => ("NonNegative", "number"),
-        ValueKind::Signed => ("Signed", "number"),
-        ValueKind::Whole { .. } => ("Whole", "number"),
-        ValueKind::Percent => ("Percent", "number"),
-        ValueKind::TabCount { .. } => ("TabCount", "number"),
-        ValueKind::Slope => ("Slope", "number"),
-        ValueKind::Choice(_) => ("Choice", "choice"),
-        ValueKind::Bool(_) => ("Bool", "bool"),
-        ValueKind::Text => ("Text", "text"),
-        ValueKind::Containment => ("Containment", "compound"),
-        ValueKind::ProfileStart => ("ProfileStart", "compound"),
-        ValueKind::TabPositions => ("TabPositions", "compound"),
-        ValueKind::Heights => ("Heights", "compound"),
-    }
-}
-
-fn schema_capabilities(capabilities: &spec::Capabilities) -> Value {
-    let library = capabilities.library.map(|library| match library {
-        "RestRough" => "rest-rough".to_owned(),
-        _ => library.to_ascii_lowercase(),
-    });
-    let supported = schema_cells(capabilities.supported);
-    json!({"library":library,"supported":supported})
-}
-
-fn schema_cells(cells: &[(spec::ChartKind, spec::AxisMode, spec::Machine)]) -> Vec<Value> {
-    cells
-        .iter()
-        .map(|(chart, axis, machine)| {
-            let chart = match chart {
-                spec::ChartKind::Plane => "plane",
-                spec::ChartKind::Tilted => "tilted",
-                spec::ChartKind::Cylinder => "cylinder",
-            };
-            let axis = match axis {
-                spec::AxisMode::Fixed => "fixed",
-                spec::AxisMode::LeadLean => "lead-lean",
-            };
-            let machine = match machine {
-                spec::Machine::Xyz => "xyz",
-                spec::Machine::XyzaTable => "xyza-table",
-                spec::Machine::XyzacTableTable => "xyzac-table-table",
-            };
-            json!({"chart":chart,"axis":axis,"machine":machine})
-        })
-        .collect()
-}
+mod row_trace;
+pub(crate) use chipwise::config::catalog::{
+    display_kind, libraries, operation_display_name, rounded, rows, title, tool_description,
+    tool_entry, tool_views, unit,
+};
+pub(crate) use diagnostics::DiagnosticLabels;
+pub(crate) use row_trace::RowStore;
+use row_trace::{RowContext, RowInputs};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn snapshot(
@@ -408,6 +47,7 @@ pub(crate) fn snapshot(
     verification: Option<&Value>,
     working: bool,
     error: Option<&str>,
+    row_store: Option<&RowStore>,
 ) -> Value {
     let empty = Value::Null;
     let profile = rows(&libraries()["machines"])
@@ -428,6 +68,13 @@ pub(crate) fn snapshot(
         .map(|motion| motion.seconds())
         .sum();
     let labels = DiagnosticLabels::new(Some(draft), planned);
+    let context = RowContext {
+        settings: &draft.settings,
+        profile,
+        labels: &labels,
+    };
+    let row_store = row_store.filter(|store| store.is_enabled());
+    let context_key = row_store.map(|_| context.key());
     let mut blockers = Vec::new();
     let mut notes = Vec::new();
     let mut n = 0;
@@ -467,22 +114,21 @@ pub(crate) fn snapshot(
                     let geometry = rows(&native["operations"])
                         .find(|value| value["id"] == op.id)
                         .unwrap_or(&empty);
-                    let mut view = operation_view(
+                    let input = RowInputs::new(
                         draft,
-                        profile,
                         op,
                         native,
                         geometry,
-                        outcome
-                            .map(|outcome| &**outcome)
-                            .or(unloaded.as_ref())
-                            .unwrap_or(&empty),
-                        n,
-                        seconds,
+                        outcome.map(|outcome| &**outcome).or(unloaded.as_ref()).unwrap_or(&empty),
                         working,
-                        &labels,
-                        &mut blockers,
                     );
+                    let (mut view, row_notes) = match row_store.zip(context_key.as_ref()) {
+                        Some((store, key)) => store.row(&input, &context, key),
+                        None => render_row(&input, &context),
+                    };
+                    notes.extend(row_notes);
+                    view["n"] = json!(n);
+                    view["time"] = json!(seconds);
                     let planning = outcome.and_then(|outcome| {
                         if reused_plan {
                             (outcome.planning.is_some() || outcome["status"] == "planned")
@@ -526,12 +172,16 @@ pub(crate) fn snapshot(
                     view
                 })
                 .collect();
+            let face = setup.axes.face();
+            let label = face.map_or_else(|| setup.id.clone(), title);
             let name = if workholding == "none" {
-                title(&setup.side)
+                label
             } else {
-                format!("{} ({workholding})", title(&setup.side))
+                format!("{label} ({workholding})")
             };
-            let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
+            let mut view = json!({"id":setup.id, "name":name, "side":face, "axes":setup.axes, "threeAxis":setup.three_axis, "chuck":setup.chuck,
+                "rotaryReversed":setup.rotary_reversed,
+                "wcs":setup.work_offset,
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
                 "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
                 "workholding":workholding_setting});
@@ -562,21 +212,19 @@ pub(crate) fn snapshot(
                 }).collect();
                 view["fixtures"] = json!({"vise":native["vise"], "items":items});
             }
+            if let Some(mm) = native["fixture_clearance_mm"].as_f64() {
+                view["fixtureClearance"] = json!(mm);
+            }
             if let Some(values) = draft.setup_settings.get(&setup.id) {
                 view["setupSettings"] = values.clone();
             }
             // Every setup has a zero: the default (stock top, front left, its
             // work offset) until it is changed. `chosen` says it was changed:
-            // every workbench origin edit sends `ref`, which the defaults never
-            // carry; later setups keep theirs in setup settings.
-            let chosen = if job.setups.first().is_some_and(|first| first.id == setup.id) {
-                draft.settings["origin"].get("ref").is_some()
-            } else {
-                draft
-                    .setup_settings
-                    .get(&setup.id)
-                    .is_some_and(|values| !values["origin"].is_null())
-            };
+            // the setup's settings hold a zero.
+            let chosen = draft
+                .setup_settings
+                .get(&setup.id)
+                .is_some_and(|values| !values["origin"].is_null());
             // The suggestion is the zero the planner already uses, so the usual
             // answer is one click.
             let origin = &view["origin"];
@@ -625,6 +273,8 @@ pub(crate) fn snapshot(
         blockers.push(issue(kind, &labels.text(error), json!({})));
     }
 
+    // A setting the planner does not apply yet is worth a look; the program
+    // is posted without it.
     for limitation in draft.limitations_details() {
         let mut target = json!({"field":limitation.field});
         let text = if let Some(op) = limitation.op {
@@ -633,70 +283,52 @@ pub(crate) fn snapshot(
         } else {
             labels.text(&limitation.text)
         };
-        blockers.push(issue("limitation", &text, target));
+        let mut note = issue("limitation", &text, target);
+        note["severity"] = json!("warning");
+        notes.push(note);
     }
 
     if !working {
         if let Some(plan) = planned {
-            blockers.extend(
-                rows(&plan.readiness["blockers"])
-                    .filter(|blocker| {
-                        matches!(
-                            blocker["kind"].as_str(),
-                            Some(
-                                "missing_predecessor_stock"
-                                    | "flip_workholding_refused"
-                                    | "workholding_adequacy_refused"
-                                    | "machine_fit"
-                                    | "collision"
-                            )
-                        )
-                    })
-                    .cloned(),
-            );
-            for outcome in plan
-                .operation_outcomes
-                .iter()
-                .filter(|outcome| outcome["status"] == "refused")
-            {
-                one_blocker_for(&mut blockers, &outcome["id"]);
-            }
-            for reason in plan
-                .export
-                .blocking_reasons
-                .iter()
-                .filter(|reason| reason.as_str() != NO_TOOLPATHS)
-            {
-                let scoped = reason.split_once(": ").and_then(|(id, message)| {
-                    plan.job
-                        .operations
-                        .iter()
-                        .find(|op| op.id == id)
-                        .map(|op| (op, message))
-                });
-                // Operations without a strategy block export but have no
-                // operation-view blocker, so name them here.
-                if let Some((op, message)) = scoped
-                    && op.enabled
-                    && op.status.as_deref() == Some("unavailable")
-                    && !draft.is_deleted(&op.id)
-                    && !blockers.iter().any(|issue| issue["target"]["op"] == op.id)
-                {
-                    blockers.push(issue(
-                        "unavailable",
-                        &labels.text(message),
-                        json!({"op":op.id}),
-                    ));
-                }
-                let op = scoped.map(|(op, _)| &op.id);
-                if op.is_none()
-                    && !blockers
-                        .iter()
-                        .any(|blocker| blocker["text"] == reason.as_str())
-                {
-                    blockers.push(issue("plan", &labels.text(reason), json!({})));
+            // The planner's blockers, weighed by the release rule: what it
+            // found in the way holds the program, the rest is a warning.
+            for blocker in rows(&plan.readiness["blockers"]) {
+                match blocker["kind"].as_str().unwrap_or_default() {
+                    // The toolpath's own view lists a refusal.
+                    "refused" => {}
+                    // The verification report lists it, with its toolpath.
+                    "unsupported_coolant" => {}
+                    // A toolpath without a strategy has no view of its own.
+                    "unavailable" => {
+                        let Some(id) = blocker["target"]["op"].as_str() else {
+                            continue;
+                        };
+                        if plan
+                            .job
+                            .operations
+                            .iter()
+                            .any(|op| op.id == id && op.enabled)
+                            && !draft.is_deleted(id)
+                        {
+                            let reason = blocker["text"].as_str().unwrap_or_default();
+                            notes.push(left_out(&labels, id, reason, json!({"op":id})));
+                        }
+                    }
+                    kind if chipwise::release::plan_blocker_holds(kind) => {
+                        let mut held = blocker.clone();
+                        if let Some(text) = blocker["text"].as_str() {
+                            held["text"] = json!(labels.text(text));
+                        }
+                        blockers.push(held);
+                    }
+                    _ => {
+                        let mut note = blocker.clone();
+                        note["severity"] = json!("warning");
+                        notes.push(note);
+                    }
                 }
             }
+            merge_left_out(&labels, &mut notes);
             for view in setups.iter().flat_map(|setup| rows(&setup["ops"])) {
                 let (Some(name), Some(reason)) =
                     (view["name"].as_str(), view["switchedOff"].as_str())
@@ -710,6 +342,63 @@ pub(crate) fn snapshot(
                 );
                 note["severity"] = json!("warning");
                 notes.push(note);
+            }
+            // One note per tool the spindle holds below the material's speed.
+            let mut limited = HashSet::new();
+            for view in setups.iter().flat_map(|setup| rows(&setup["ops"])) {
+                let Some(limit) = view["speedLimit"].as_str() else {
+                    continue;
+                };
+                if view["enabled"] == false || !limited.insert(view["toolId"].to_string()) {
+                    continue;
+                }
+                let tool = match (
+                    view["toolNumber"].as_u64(),
+                    view["toolDescription"].as_str(),
+                ) {
+                    (Some(n), Some(description)) => format!("T{n} {description}"),
+                    (None, Some(description)) => description.to_owned(),
+                    _ => "This tool".to_owned(),
+                };
+                notes.push(issue(
+                    "speed_limit",
+                    &format!("{tool}: {limit}"),
+                    json!({"op":view["id"]}),
+                ));
+            }
+            // A cut the vise jaws hold above the bottom of the part leaves
+            // the rest of that side standing, which the toolpath's own
+            // height does not say. A note, not a warning: a one-setup vise
+            // job leaving the part's bottom is the ordinary case (Fusion
+            // does not warn of it either).
+            for setup in &setups {
+                let Some(bottom) = setup["partBounds"]["min"][2].as_f64() else {
+                    continue;
+                };
+                for view in rows(&setup["ops"]) {
+                    let (Some(name), Some(deepest)) =
+                        (view["name"].as_str(), view["zMin"].as_f64())
+                    else {
+                        continue;
+                    };
+                    if view["enabled"] == false
+                        || !view["readouts"]["fixtureNote"]
+                            .as_str()
+                            .is_some_and(|note| note.starts_with("depth limited by vise"))
+                        || deepest - bottom <= 1e-6
+                    {
+                        continue;
+                    }
+                    let note = issue(
+                        "vise",
+                        &format!(
+                            "{name}: stops at Z{deepest:.1}, above the vise jaws. The lowest {:.1} mm of the part is left for another setup.",
+                            deepest - bottom
+                        ),
+                        json!({"op":view["id"], "name":name}),
+                    );
+                    notes.push(note);
+                }
             }
             let mut skipped_warnings = HashSet::new();
             for skipped in rows(&plan.plan["skipped"]) {
@@ -742,9 +431,14 @@ pub(crate) fn snapshot(
                 if let Some((id, message)) = warning.split_once(": ")
                     && let Some(op) = plan.job.operations.iter().find(|op| op.id == id)
                 {
+                    // A toolpath that holds the post, or is left out of the
+                    // program, already has its line.
                     if !draft.is_deleted(id)
                         && op.enabled
                         && !blockers.iter().any(|issue| issue["target"]["op"] == id)
+                        && !notes
+                            .iter()
+                            .any(|note| note["kind"] == "leftOut" && note["target"]["op"] == id)
                     {
                         let kind = if message.starts_with("depth limited by vise") {
                             "vise"
@@ -763,19 +457,7 @@ pub(crate) fn snapshot(
             }
             notes.extend(
                 rows(&plan.readiness["notes"])
-                    .filter(|note| {
-                        matches!(
-                            note["kind"].as_str(),
-                            Some(
-                                "coolant_fallback"
-                                    | "flip_needed"
-                                    | "flip_workholding_refused"
-                                    | "workholding_adequacy_warning"
-                                    | "chip_evacuation"
-                                    | "rubbing"
-                            )
-                        ) || (verification.is_none() && note["kind"] == "left")
-                    })
+                    .filter(|note| listed_plan_note(note, verification.is_some()))
                     .cloned(),
             );
         }
@@ -783,22 +465,7 @@ pub(crate) fn snapshot(
             for problem in
                 rows(&verification["problems"]).filter(|problem| problem["accepted"] != true)
             {
-                if problem["source"] == "operationOutcome"
-                    && blockers
-                        .iter()
-                        .any(|issue| issue["target"]["op"] == problem["op"])
-                {
-                    continue;
-                }
                 let kind = problem["kind"].as_str().unwrap_or("verification");
-                let missing_stock = kind == "missing_predecessor_stock";
-                if missing_stock
-                    && blockers.iter().any(|issue| {
-                        issue["kind"] == kind && issue["target"]["setup"] == problem["setup"]
-                    })
-                {
-                    continue;
-                }
                 let message = ["message", "text", "what"]
                     .into_iter()
                     .find_map(|field| problem[field].as_str().filter(|value| !value.is_empty()))
@@ -815,15 +482,6 @@ pub(crate) fn snapshot(
                         target.insert(field.into(), value.clone());
                         target.insert("setup".into(), problem["setup"].clone());
                     }
-                }
-                if missing_stock
-                    || kind == "flip_leftover"
-                    || problem["code"] == "predecessor_residual"
-                {
-                    target.insert("setup".into(), problem["setup"].clone());
-                }
-                if missing_stock {
-                    target.insert("predecessor".into(), problem["predecessor"].clone());
                 }
                 if let Some(fix) = problem
                     .get("fix")
@@ -847,40 +505,6 @@ pub(crate) fn snapshot(
         blockers.insert(0, issue("noToolpaths", NO_TOOLPATHS, json!({})));
     }
 
-    let unavailable_operations = blockers
-        .iter()
-        .filter(|blocker| blocker["target"]["problem"].is_null())
-        .filter_map(|blocker| blocker["target"]["op"].as_str().map(str::to_owned))
-        .collect::<HashSet<_>>();
-    for blocker in &mut blockers {
-        let kind = blocker["kind"].as_str().unwrap_or_default();
-        let critical = matches!(
-            kind,
-            "collision"
-                | "fixture"
-                | "holder"
-                | "rapid_into_stock"
-                | "gouge"
-                | "limit"
-                | "missing_predecessor_stock"
-                | "flip_workholding_refused"
-                | "workholding_adequacy_refused"
-                | "flip_leftover"
-        );
-        let problem_id = &blocker["target"]["problem"];
-        let operation_refused = blocker["target"]["op"]
-            .as_str()
-            .is_some_and(|op| unavailable_operations.contains(op));
-        let reviewable = !operation_refused
-            && !problem_id.is_null()
-            && verification.is_some_and(|report| {
-                rows(&report["problems"]).any(|problem| {
-                    problem["id"] == *problem_id && crate::output::post_override_allowed(problem)
-                })
-            });
-        blocker["safetyCritical"] = json!(critical);
-        blocker["postDisposition"] = json!(if reviewable { "confirm" } else { "resolve" });
-    }
     for finding in blockers.iter_mut().chain(&mut notes).filter(|finding| {
         matches!(
             finding["kind"].as_str(),
@@ -936,6 +560,13 @@ pub(crate) fn snapshot(
     if let Some(coolant) = coolant {
         settings["coolantStatus"] = coolant;
     }
+    // The rotary's sign of rotation, and whether anyone has stated it.
+    if let Some(sign) = planned
+        .and_then(|plan| plan.plan["job_settings"].get("rotarySign"))
+        .filter(|sign| !sign.is_null())
+    {
+        settings["rotarySignStatus"] = sign.clone();
+    }
     if !working && let Some(plan) = planned {
         settings["stockResult"] = plan.plan["stock_result"].clone();
     }
@@ -952,9 +583,15 @@ pub(crate) fn snapshot(
             )))
         },
     );
+    // Before a report, the plan's own stock-left notes, counted as the
+    // report counts its rows.
+    let planned_left = notes
+        .iter()
+        .filter(|note| chipwise_cam::verification::leaves_part_unfinished(note))
+        .count() as u64;
     let notes = group_notes(notes);
-    let (mut switched_off, mut material_left, mut vise_stopped, mut features_without_cut) =
-        (0, 0, 0, 0);
+    let (mut switched_off, mut vise_stopped, mut features_without_cut) = (0, 0, 0);
+    let mut left_out_count = 0;
     for note in &notes {
         if matches!(note["status"].as_str(), Some("pass" | "fail" | "info")) {
             continue;
@@ -963,21 +600,17 @@ pub(crate) fn snapshot(
         let kind = note["kind"].as_str().unwrap_or_default();
         match kind {
             "switchedOff" => switched_off += count,
-            "left" => material_left += count,
+            "leftOut" => left_out_count += count,
+            "left" => {}
             "vise" => vise_stopped += count,
             _ => {
-                if !spec::leaves_edges_for_hand_work(kind)
-                    && rows(&note["targets"]).any(|target| {
-                        let feature = &target["feature"];
-                        feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty())
-                    })
-                {
+                if names_features_without_cut(note) {
                     features_without_cut += count;
                 }
             }
         }
     }
-    let material_left = leftover_count.as_u64().unwrap_or(material_left);
+    let material_left = leftover_count.as_u64().unwrap_or(planned_left);
     let phrase = |count, one, many| format!("{count} {}", if count == 1 { one } else { many });
     let off_summary = phrase(
         switched_off,
@@ -994,21 +627,33 @@ pub(crate) fn snapshot(
         "operation stopped above the vise",
         "operations stopped above the vise",
     );
-    let feature_summary = phrase(
-        features_without_cut,
-        "feature without its own cut",
-        "features without their own cut",
+    let left_out_summary = phrase(
+        left_out_count,
+        "toolpath not in the program",
+        "toolpaths not in the program",
     );
+    // What keeps the job from reading ready: a toolpath that is switched
+    // off or not in the program. Material left does not, and is not
+    // reported (Gardner, 2026-12-10): the stock view shows it.
     let unfinished: Vec<_> = [
+        (left_out_count, &left_out_summary),
         (switched_off, &off_summary),
-        (material_left, &left_summary),
-        (vise_stopped, &vise_summary),
-        (features_without_cut, &feature_summary),
     ]
     .into_iter()
     .filter_map(|(count, text)| (count > 0).then_some(text))
     .collect();
+    // Coverage that is worth knowing but does not leave the job unfinished:
+    // a note, which neither makes the job incomplete nor counts as a
+    // warning. A vise holding a cut above the part's bottom is the ordinary
+    // one-setup job. A feature no toolpath names is not said at all:
+    // roughing may well have cleared it, and stock left shows in the stock
+    // view.
+    let coverage_notes: Vec<_> = [(vise_stopped, &vise_summary)]
+        .into_iter()
+        .filter_map(|(count, text)| (count > 0).then_some(text))
+        .collect();
     let blocked_coverage: Vec<_> = [
+        (left_out_count > 0).then(|| format!("{left_out_summary}.")),
         (switched_off > 0).then(|| format!("{off_summary}.")),
         (material_left > 0 || !leftover_count.is_null()).then(|| format!("{left_summary}.")),
     ]
@@ -1032,14 +677,52 @@ pub(crate) fn snapshot(
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
-            "leftoverCount":leftover_count, "unfinished":unfinished, "blockedCoverage":blocked_coverage,
-            "coverage":{"switchedOff":switched_off, "materialLeft":material_left,
+            "leftoverCount":leftover_count, "unfinished":unfinished, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
+            "coverage":{"leftOut":left_out_count, "switchedOff":switched_off, "materialLeft":material_left,
                 "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
+    // A Tap is offered only on a machine that taps rigidly.
+    view["rigidTap"] = json!(draft.engine.rigid_tapping());
     // Turning the part is offered only on a machine that can.
     if let Some(axes) = profile.get("rotaryAxes") {
         view["rotaryAxes"] = axes.clone();
     }
+    // The warnings a post goes past: the Issues list's "Worth a look", so
+    // the job never reads plainly ready while one stands.
+    let report = verification.map(crate::output::verification_response);
+    view["readiness"]["warnings"] = json!(
+        crate::api::collect_issues(&view, report.as_ref())
+            .iter()
+            .filter(|issue| issue["severity"] == "warn" && issue["accepted"] != true)
+            .count()
+    );
     view
+}
+
+/// Whether a plan note only says that no toolpath names a feature. The
+/// Issues list leaves these out: the stock the program leaves on a
+/// feature's faces says whether it is cut.
+pub(crate) fn names_features_without_cut(note: &Value) -> bool {
+    let kind = note["kind"].as_str().unwrap_or_default();
+    !matches!(kind, "switchedOff" | "leftOut" | "left" | "vise")
+        && !spec::leaves_edges_for_hand_work(kind)
+        && rows(&note["targets"]).any(|target| {
+            let feature = &target["feature"];
+            feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty())
+        })
+}
+
+/// The plan's own readiness notes the Issues list shows. A rubbing note is a
+/// calculator message, listed only when it is a real problem: advice such as
+/// that plastic spring passes may rub is not.
+fn listed_plan_note(note: &Value, verified: bool) -> bool {
+    match note["kind"].as_str() {
+        Some("coolant_fallback" | "workholding_adequacy_warning" | "chip_evacuation") => true,
+        Some("rubbing") => note["text"]
+            .as_str()
+            .is_some_and(calculator_notes::is_problem),
+        Some("left") => !verified,
+        _ => false,
+    }
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {
@@ -1057,7 +740,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
             )
         });
         let scope = match kind.as_str() {
-            "chip_evacuation" => note["target"]["op"].as_str(),
+            "chip_evacuation" | "leftOut" => note["target"]["op"].as_str(),
             "workholding_adequacy_warning" => note["target"]["setup"].as_str(),
             _ => None,
         }
@@ -1106,8 +789,10 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
             let mut note = json!({"kind":kind, "text":text, "target":first["target"], "count":count, "targets":targets,
                 "severity":first["severity"],
                 "detail":(same_reason && text != first_text).then_some(first_text)});
-            if let Some(diagnostic) = first.get("diagnostic") {
-                note["diagnostic"] = diagnostic.clone();
+            for key in ["diagnostic", "reason", "fix"] {
+                if let Some(value) = first.get(key) {
+                    note[key] = value.clone();
+                }
             }
             note
         })
@@ -1115,6 +800,63 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// A tool that would hit the chuck's jaws is moved clear by sticking the
+/// bar further out of them: a setup edit that adds the overlap, the setup's
+/// fixture clearance and a millimetre to the chuck's stick-out, at least
+/// 5 mm. A later plan asks again if that is not enough.
+/// A drill whose breakthrough would hit the vise base under the stock is
+/// cleared by raising the stock on parallels: a setup edit that sets the
+/// vise's clearance under the stock to the raise, rounded up to 0.5 mm.
+fn vise_raise(draft: &Draft, op: &Operation, diagnostic: &Value) -> Option<Value> {
+    if diagnostic["code"] != "breakthrough_fixture" {
+        return None;
+    }
+    let raise = diagnostic["raiseMm"].as_f64().filter(|raise| *raise > 0.)?;
+    let setup = draft
+        .engine
+        .setups
+        .iter()
+        .find(|candidate| candidate.id == op.setup)?;
+    let mut vise = match &setup.vise {
+        Some(vise) => serde_json::to_value(vise).ok()?,
+        None => json!({}),
+    };
+    let gap = (raise * 2.).ceil() / 2. + vise["underStockClearance"].as_f64().unwrap_or(0.);
+    vise["underStockClearance"] = json!(gap);
+    Some(json!({
+        "label": format!("Raise on parallels, {gap} mm under the stock"),
+        "setup": {"id": op.setup, "patch": {"vise": vise}},
+    }))
+}
+
+fn chuck_clear(draft: &Draft, op: &Operation, setup: &Value, diagnostic: &Value) -> Option<Value> {
+    if diagnostic["code"] != "fixture_clearance"
+        || !diagnostic["fixture"]
+            .as_str()
+            .is_some_and(|id| id == "chuck" || id.starts_with("chuck-jaw-"))
+    {
+        return None;
+    }
+    let chuck = draft
+        .engine
+        .setups
+        .iter()
+        .find(|candidate| candidate.id == op.setup)?
+        .chuck
+        .clone()?;
+    let needed = diagnostic["penetrationMm"].as_f64().unwrap_or(0.)
+        + setup["fixture_clearance_mm"].as_f64().unwrap_or(0.)
+        + 1.;
+    let more = needed.ceil().max(5.);
+    let mut chuck = serde_json::to_value(&chuck).ok()?;
+    chuck["stickOut"] = json!(chuck["stickOut"].as_f64()? + more);
+    Some(json!({
+        "label": format!("Stick the bar out {more:.0} mm more"),
+        "setup": {"id": op.setup, "patch": {"chuck": chuck}},
+    }))
+}
+
+#[cfg(test)]
 fn operation_view(
     draft: &Draft,
     profile: &Value,
@@ -1126,9 +868,28 @@ fn operation_view(
     time: f64,
     working: bool,
     labels: &DiagnosticLabels,
-    blockers: &mut Vec<Value>,
+    notes: &mut Vec<Value>,
 ) -> Value {
-    let edit = draft.ops.get(&op.id);
+    let input = RowInputs::new(draft, op, setup, geometry, outcome, working);
+    let context = RowContext {
+        settings: &draft.settings,
+        profile,
+        labels,
+    };
+    let (mut row, row_notes) = render_row(&input, &context);
+    notes.extend(row_notes);
+    row["n"] = json!(n);
+    row["time"] = json!(time);
+    row
+}
+
+// All runtime inputs to the reusable base row. Read current progress, toolpath
+// sequence, timing and verification in snapshot() after the row is returned.
+fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Value>) {
+    let (op, edit, geometry, outcome) = (input.op, input.edit, input.geometry, input.outcome);
+    let (settings, profile, labels) = (context.settings, context.profile, context.labels);
+    let working = input.working;
+    let mut left_out_notes = Vec::new();
     let empty = Value::Null;
     let calculated = op.calculated.as_ref().unwrap_or(&empty);
     let calculated_kind = calculated["operation_kind"].as_str();
@@ -1136,10 +897,10 @@ fn operation_view(
         .and_then(|edit| edit.kind.as_deref())
         .unwrap_or_else(|| display_kind(op, calculated));
     let client_display = spec::client_display(kind);
-    let strategy = spec::native_spec(&op.kind);
+    let strategy = spec::native_spec(op.kind.as_str());
     let flat_finish_stock_limits =
         strategy.is_some_and(|strategy| strategy.display.flat_finish_stock_limits);
-    let name = operation_display_name(Some(draft), op, geometry);
+    let name = &input.name;
     let requested = edit
         .and_then(|edit| edit.targets.clone())
         .or_else(|| saved_targets(op));
@@ -1163,9 +924,7 @@ fn operation_view(
         .and_then(|edit| edit.tool_id.as_deref())
         .or_else(|| op.overrides.get("tool").and_then(Value::as_str))
         .or_else(|| calculated["tool"].as_str());
-    let tool = tool_id
-        .and_then(|id| tool_entry(&draft.engine, id))
-        .unwrap_or(&empty);
+    let tool = tool_id.and_then(|id| input.tool(id)).unwrap_or(&empty);
     let description = tool_id.map(|_| {
         if tool.is_null() {
             "Unlisted cutter".into()
@@ -1181,14 +940,11 @@ fn operation_view(
         "auto"
     };
 
-    let mut params = calculated_params(op, setup, geometry, calculated, tool);
+    let mut params = calculated_params(op, input.stock, geometry, calculated, tool);
     // Tool selection already has dedicated ID, source and description fields.
     // Keeping the native tool parameter here leaks the ID into report overrides.
     params.remove("tool");
-    if let Some(coolant) = draft.settings["coolant"]
-        .as_str()
-        .filter(|mode| *mode != "auto")
-    {
+    if let Some(coolant) = settings["coolant"].as_str().filter(|mode| *mode != "auto") {
         params
             .entry("coolant")
             .or_insert_with(|| parameter(json!(coolant), "job", ""));
@@ -1196,7 +952,7 @@ fn operation_view(
     let reason = outcome["reason"].as_str();
     for (key, value) in edit.into_iter().flat_map(|edit| &edit.params) {
         let key = client_param(key);
-        let engine_key = native_param(&op.kind, key);
+        let engine_key = native_param(op.kind.as_str(), key);
         let prior = params.get(key);
         let default = prior
             .and_then(|param| {
@@ -1208,7 +964,7 @@ fn operation_view(
                 param.get(field)
             })
             .or_else(|| engine_key.and_then(|key| calculated.get(key)));
-        let message = param_error(key, value, &draft.settings)
+        let message = param_error(key, value, settings)
             .or_else(|| {
                 flat_finish_stock_limits
                     .then(|| flat_finish_range_error(key, value, Some(tool)))
@@ -1219,8 +975,8 @@ fn operation_view(
                     return None;
                 }
                 let floor = value.as_f64()?;
-                let low = setup["stock"]["min"][2].as_f64()?;
-                let high = setup["stock"]["max"][2].as_f64()?;
+                let low = input.stock["min"][2].as_f64()?;
+                let high = input.stock["max"][2].as_f64()?;
                 (!(low..high).contains(&floor)).then(|| {
                     "Enter a finish depth below the stock top and at or above the stock bottom."
                         .into()
@@ -1271,6 +1027,14 @@ fn operation_view(
             } else {
                 None
             };
+        // A finish planned through more stock than its limits marks the
+        // setting the stock passed with a warning, not as invalid.
+        let warning = &op.readouts[chipwise_cam::engine::FINISH_STOCK_WARNING];
+        let warned_field = match warning["limit"].as_str() {
+            Some("depth") => Some("stepdown"),
+            Some("width") => Some("stepover"),
+            _ => None,
+        };
         for key in ["stepdown", "stepover"] {
             let param = params
                 .entry(key.to_owned())
@@ -1286,6 +1050,12 @@ fn operation_view(
             {
                 param["valid"] = json!(false);
                 param["message"] = json!(labels.text(detail));
+            }
+            if warned_field == Some(key)
+                && outcome["status"] != "refused"
+                && let Some(detail) = warning["detail"].as_str()
+            {
+                param["warning"] = json!(labels.text(detail));
             }
         }
     }
@@ -1335,20 +1105,16 @@ fn operation_view(
             let message = param["message"]
                 .as_str()
                 .unwrap_or("Review the operation limit");
-            let mut blocker = issue(
-                "limit",
-                &labels.for_operation(&op.id, message),
-                json!({"op":op.id,"field":field}),
-            );
+            let mut note = left_out(labels, &op.id, message, json!({"op":op.id,"field":field}));
             if !outcome["fix"].is_null() {
-                blocker["fix"] = outcome["fix"].clone();
+                note["fix"] = outcome["fix"].clone();
             } else if !param["suggested"].is_null() {
-                blocker["fix"] = json!({
+                note["fix"] = json!({
                     "label":format!("Use calculated {field}"),
                     "patch":{"op":op.id,"params":{field:{"source":"calc"}}}
                 });
             }
-            blockers.push(blocker);
+            left_out_notes.push(note);
         }
     }
     let status = if !op.enabled {
@@ -1376,27 +1142,29 @@ fn operation_view(
     };
     let reason = reason
         .or_else(|| (status == "blocked").then_some("This operation has no current toolpath"));
+    // A skip names the edges it could not cut when it found some to cut:
+    // no toolpath was made and they stay sharp. Only a skip with nothing
+    // left to cut is done.
+    let left_uncut = status == "skipped" && rows(&outcome["chamfer_notes"]).next().is_some();
+    // A switched-on toolpath with no toolpath is a warning, not a hold: the
+    // program is posted without it, and the line says so (Gardner,
+    // 2026-12-09).
     if op.enabled
-        && matches!(status, "noTool" | "refused" | "uncertain" | "blocked")
+        && (matches!(status, "noTool" | "refused" | "uncertain" | "blocked") || left_uncut)
         && (!invalid || !selection_issues.is_empty())
     {
-        let mut blocker = issue(
-            match status {
-                "noTool" => "tool",
-                "uncertain" => "verification",
-                _ if outcome["issue"] == "limit" => "limit",
-                _ => "operation",
-            },
-            &labels.for_operation(
-                &op.id,
-                reason.unwrap_or("Review the operation before posting"),
-            ),
+        let mut note = left_out(
+            labels,
+            &op.id,
+            reason.unwrap_or("No toolpath was made"),
             json!({"op":op.id}),
         );
-        if !outcome["fix"].is_null() {
-            blocker["fix"] = outcome["fix"].clone();
-        }
-        blockers.push(blocker);
+        note["fix"] = if outcome["fix"].is_null() {
+            json!({"label":"Switch it off","patch":{"op":op.id,"enabled":false}})
+        } else {
+            outcome["fix"].clone()
+        };
+        left_out_notes.push(note);
     }
     let chip_load_unit = calculated_kind
         .and_then(spec::calculated_chip_load_unit)
@@ -1408,14 +1176,7 @@ fn operation_view(
         .as_object()
         .is_some_and(|values| values.keys().all(|key| key == spec::heights::KEY));
     let mut readouts = if invalid || op.readouts.is_null() || only_heights {
-        readouts(
-            profile,
-            &draft.settings,
-            calculated,
-            tool,
-            &params,
-            chip_load_unit,
-        )
+        readouts(profile, settings, calculated, tool, &params, chip_load_unit)
     } else {
         let mut values = op.readouts.clone();
         for (key, scale) in [
@@ -1486,14 +1247,18 @@ fn operation_view(
                 || edit.duplicate_of.is_some()
                 || !edit.params.is_empty()
         });
-    // An over-limit selection or a failed calculation is a warning too.
+    // The calculator's messages are warnings only when they are a real
+    // problem; how a number was worked out and general advice are not
+    // shown. An over-limit selection or a failed calculation is a warning.
     let limit_note = op.readouts["calculationNote"].as_str();
+    let declined = calculator_notes::declined(calculated);
     let calculation_notes = (calculated["notes"].is_array() || limit_note.is_some()).then(|| {
         let mut notes = calculated["notes"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
+            .filter(|note| declined || is_speed_limit(note) || calculator_notes::is_problem(note))
             .map(|note| labels.text(note))
             .collect::<Vec<_>>();
         if let Some(note) = limit_note.map(|note| labels.text(note))
@@ -1505,6 +1270,9 @@ fn operation_view(
         }
         notes
     });
+    // A spindle too slow for the material is the machine's, not this
+    // toolpath's: the job notes say it once per tool.
+    let (speed_limit, calculation_notes) = split_speed_limit(calculation_notes);
     let skipped_features = rows(&outcome["skippedFeatures"])
         .map(|skipped| {
             let mut feature = skipped.clone();
@@ -1518,39 +1286,41 @@ fn operation_view(
         .regions
         .iter()
         .map(|region| {
-            let tool = region
-                .tool
-                .as_deref()
-                .and_then(|id| tool_entry(&draft.engine, id));
+            let tool = region.tool.as_deref().and_then(|id| input.tool(id));
+            let region_declined = region.feed_mm_min.is_none() && region.spindle_rpm.is_none();
             json!({"id":region.id,"name":region.name,"status":region.status,
             "reason":region.reason.as_deref().map(|reason| labels.text(reason)),
             "toolId":region.tool,"toolDescription":tool.map(tool_description),
             "toolNumber":tool.and_then(|tool| tool["number"].as_u64()),
             "rpm":region.spindle_rpm,"feed":region.feed_mm_min,"plunge":region.plunge_mm_min,
             "params":client_params(&region.params),
-            "calculationNotes":region.calculation_notes.iter().map(|note| labels.text(note)).collect::<Vec<_>>()})
+            "calculationNotes":region.calculation_notes.iter()
+                .filter(|note| region_declined || calculator_notes::is_problem(note))
+                .map(|note| labels.text(note))
+                .filter(|note| !is_speed_limit(note)).collect::<Vec<_>>()})
         })
         .collect::<Vec<_>>();
     let operation_tools = op
         .tool_ids
         .iter()
         .map(|id| {
-            let tool = tool_entry(&draft.engine, id);
+            let tool = input.tool(id);
             json!({"toolId":id,"toolDescription":tool.map(tool_description),
                 "toolNumber":tool.and_then(|tool| tool["number"].as_u64())})
         })
         .collect::<Vec<_>>();
     let report = spec::operation_report(kind);
-    let mut view = json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
+    let mut view = json!({"id":op.id, "n":Value::Null, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
-        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,
+        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":Value::Null,
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
+        "speedLimit":speed_limit,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome),
         "holeCycle":report.hole_cycle, "depthIsLength":report.depth_is_length,
         "profilesContour":report.profiles_contour});
     let rest = strategy.is_some_and(spec::StrategySpec::displays_rest_contact_faces);
-    if (rest || chipwise_cam::finish_selection::supports_kind(&op.kind))
+    if (rest || chipwise_cam::finish_selection::supports_kind(op.kind.as_str()))
         && geometry.is_object()
         && geometry.get("refusal").is_none()
     {
@@ -1568,6 +1338,11 @@ fn operation_view(
         && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
+        if let Some(action) = &input.fixture_action {
+            if let Some(actions) = view["refusal"]["actions"].as_array_mut() {
+                actions.insert(0, action.clone());
+            }
+        }
     }
     // Collisions on a path the planner still made: the path stays, each
     // collision is one plain line with where and when it happens.
@@ -1584,19 +1359,29 @@ fn operation_view(
         if !errors.is_empty() {
             view["errors"] = json!(errors);
         }
+        // A toolpath that planned but leaves stock it cannot reach, or one
+        // skipped for having nothing it can cut, warns in one plain line.
+        let warning = &outcome["stockLeft"];
+        if let Some(text) = warning["text"].as_str() {
+            view["warning"] = json!({"text":labels.text(text), "xyzPart":warning["xyzPart"]});
+        } else if outcome["status"] == "skipped"
+            && let Some(reason) = reason
+        {
+            view["warning"] = json!({"text":labels.text(reason)});
+        }
     }
     if !working
         && !op.enabled
         && !edit.is_some_and(|edit| edit.enabled_edited)
-        && !draft.is_deleted(&op.id)
+        && !input.deleted
         && let Some(reason) = reason
     {
-        view["switchedOff"] = json!(switched_off_reason(&labels.text(reason), &name));
+        view["switchedOff"] = json!(switched_off_reason(&labels.text(reason), name));
     }
     if let Some(orientation) = &op.orientation {
         view["orientation"] = json!(orientation);
     }
-    view
+    (view, left_out_notes)
 }
 
 pub(crate) fn missing_tool(reason: &str) -> bool {
@@ -1619,7 +1404,7 @@ pub(crate) fn missing_tool(reason: &str) -> bool {
 
 fn calculated_params(
     op: &Operation,
-    setup: &Value,
+    stock: &Value,
     geometry: &Value,
     calculated: &Value,
     tool: &Value,
@@ -1650,10 +1435,15 @@ fn calculated_params(
     ] {
         add(key, &calculated[native], "calc");
     }
+    // Until a lead-in radius is set, its row shows the cutter-sized arc the
+    // toolpath leads in on.
+    if let Some(radius) = chipwise_cam::engine::leads::default_lead_radius(op, tool) {
+        add("leadInRadius", &json!(radius), "calc");
+    }
     // The Ramp row shows the feed the planned entry ramps run at. Before a
     // plan reports one, and for toolpaths that ramp at their plunge feed
     // until a ramp feed is set, it shows the plunge feed.
-    if spec::native_spec(&op.kind).is_some_and(|strategy| {
+    if spec::native_spec(op.kind.as_str()).is_some_and(|strategy| {
         strategy
             .settings
             .iter()
@@ -1669,14 +1459,14 @@ fn calculated_params(
     if calculated["stickout_mm"].is_null() {
         add("stickout", &tool["stickout"], "auto");
     }
-    match spec::native_spec(&op.kind).map_or(CalculatedParams::None, |strategy| {
+    match spec::native_spec(op.kind.as_str()).map_or(CalculatedParams::None, |strategy| {
         strategy.display.calculated_params
     }) {
         CalculatedParams::None => {}
         CalculatedParams::Facing => {
             let effective = &calculated["fixtureParams"]["floor_z_mm"];
             let floor = effective.get("value").unwrap_or(&geometry["floor_z"]);
-            if let Some(total) = subtract(&setup["stock"]["max"][2], floor) {
+            if let Some(total) = subtract(&stock["max"][2], floor) {
                 add(
                     "totalDepth",
                     &json!(total),
@@ -1712,11 +1502,29 @@ fn calculated_params(
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
     }
-    if chipwise_cam::finish_selection::supports_kind(&op.kind) && geometry.is_object() {
+    if chipwise_cam::finish_selection::supports_kind(op.kind.as_str()) && geometry.is_object() {
+        use chipwise_cam::spec::settings::{CROSSOVER_SLOPE, SLOPE_OVERLAP};
+        // Steep and shallow also splits its bands at a slope it chooses.
+        let bands = if op.kind == chipwise_cam::spec::targets::STEEP_SHALLOW_FINISH {
+            [&CROSSOVER_SLOPE, &SLOPE_OVERLAP]
+                .map(|setting| {
+                    let fallback = match setting.default {
+                        Some(chipwise_cam::spec::DefaultValue::Number(value)) => value,
+                        _ => 0.,
+                    };
+                    (setting.client, setting.native, fallback)
+                })
+                .to_vec()
+        } else {
+            Vec::new()
+        };
         for (key, native, fallback) in [
             ("slopeMin", "slope_from_deg", 0.),
             ("slopeMax", "slope_to_deg", 90.),
-        ] {
+        ]
+        .into_iter()
+        .chain(bands)
+        {
             let limit = json!(geometry[native].as_f64().unwrap_or(fallback));
             let param = params
                 .entry(key.to_owned())
@@ -1748,7 +1556,8 @@ fn calculated_params(
             continue;
         }
         if param["source"] != "override"
-            && let Some(raw) = native_param(&op.kind, key).and_then(|key| op.overrides.get(key))
+            && let Some(raw) =
+                native_param(op.kind.as_str(), key).and_then(|key| op.overrides.get(key))
         {
             param["calc"] = param["value"].clone();
             param["value"] = client_param_value(key, raw);
@@ -1926,10 +1735,37 @@ impl OperationMotionSummary {
     }
 }
 
+/// `time` (machine seconds with its tool change) and `playbackTime` of one
+/// toolpath made while its plan is still being made, lowered alone in its
+/// setup on `base`. Links to its neighbours come with the published plan.
+pub(crate) fn built_times(
+    part: &Part,
+    base: &Planned,
+    setup: &str,
+    path: &chipwise_toolpath::Toolpath,
+) -> Option<Value> {
+    let planned = base.with_toolpaths(BTreeMap::from([(setup.to_owned(), vec![path.clone()])]));
+    let profile = libraries()["machines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item["id"] == planned.job.machine)
+        .unwrap_or(&Value::Null);
+    let summary = operation_motion_summary(part, &planned, profile, None);
+    let motion = summary.operations.get(&path.op.0)?;
+    Some(json!({
+        "time": motion.seconds(),
+        "playbackTime": motion.last_move_end - motion.first_move_start.unwrap_or_default(),
+    }))
+}
+
+/// With `memo`, lowering takes the answers of earlier lowerings and keeps
+/// its own; the summary is the same without it.
 pub(crate) fn operation_motion_summary(
     part: &Part,
     planned: &Planned,
     profile: &Value,
+    memo: Option<&chipwise::replay::ReplayMemo>,
 ) -> MotionSummary {
     let tool_change_seconds = profile["toolChangeSeconds"].as_f64().unwrap_or(0.);
     let mut summaries = MotionSummary::default();
@@ -1938,7 +1774,10 @@ pub(crate) fn operation_motion_summary(
             continue;
         }
         let (Ok(lowered), Ok(frame)) = (
-            LoweredSetup::build(part, planned, setup, None),
+            match memo {
+                Some(memo) => LoweredSetup::build_remembering(part, planned, setup, None, memo),
+                None => LoweredSetup::build(part, planned, setup, None),
+            },
             geometry::display_frame(planned, Some(&setup.setup)),
         ) else {
             continue;
@@ -2100,57 +1939,21 @@ fn geometry_targets(geometry: &Value) -> Value {
     targets
 }
 
-fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
-    let cycles = spec::native_spec(&op.kind).and_then(|strategy| strategy.display.hole_cycles);
-    cycles.map_or_else(
-        || display_kind_id(&op.kind),
-        |cycles| {
-            cycles.kind(
-                calculated["operation_kind"].as_str(),
-                calculated["peck_mm"].as_f64(),
-            )
-        },
+fn is_speed_limit(note: &str) -> bool {
+    note.starts_with("Spindle maximum ") && note.contains(" rpm limits cutting speed to ")
+        || note.starts_with("No cut fits in the spindle-limited speed range")
+}
+
+/// The spindle-speed limit out of a toolpath's calculation notes, and the rest.
+fn split_speed_limit(notes: Option<Vec<String>>) -> (Option<String>, Option<Vec<String>>) {
+    let Some(notes) = notes else {
+        return (None, None);
+    };
+    let (limits, rest): (Vec<_>, Vec<_>) = notes.into_iter().partition(|note| is_speed_limit(note));
+    (
+        limits.into_iter().next(),
+        (!rest.is_empty()).then_some(rest),
     )
-}
-
-pub(crate) fn display_kind_id(kind: &str) -> &str {
-    spec::spec_for_display(kind)
-        .and_then(|strategy| strategy.client_kinds.first())
-        .map_or(kind, |client| client.id)
-}
-
-pub(crate) fn operation_display_name(
-    draft: Option<&Draft>,
-    op: &Operation,
-    geometry: &Value,
-) -> String {
-    let edit = draft.and_then(|draft| draft.ops.get(&op.id));
-    if let Some(name) = edit.and_then(|edit| edit.name.as_ref()) {
-        return name.clone();
-    }
-    if !op.name.is_empty() {
-        return op.name.clone();
-    }
-    let kind = edit
-        .and_then(|edit| edit.kind.as_deref())
-        .unwrap_or_else(|| display_kind(op, op.calculated.as_ref().unwrap_or(&Value::Null)));
-    operation_name(kind, geometry)
-}
-
-pub(crate) fn operation_name(kind: &str, geometry: &Value) -> String {
-    match spec::client_display(kind).name {
-        DisplayName::Title => title(kind),
-        DisplayName::Fixed(name) => name.into(),
-        DisplayName::Diameter { name, for_geometry } => {
-            let name = for_geometry
-                .filter(|(kind, _)| geometry["kind"] == *kind)
-                .map_or(name, |(_, name)| name);
-            match geometry["diameter"].as_f64() {
-                Some(dia) => format!("{name} Ø{} mm", rounded(dia, 100.)),
-                None => name.into(),
-            }
-        }
-    }
 }
 
 /// The cause without the operation name and planning stages that precede it.
@@ -2179,27 +1982,62 @@ fn switched_off_reason(reason: &str, name: &str) -> String {
     text.to_owned()
 }
 
-/// A refused operation is counted once: its later blockers are removed and
-/// what they say that the first does not is added to the first.
-fn one_blocker_for(blockers: &mut Vec<Value>, op: &Value) {
-    let same_op = |issue: &Value| issue["target"]["op"] == *op;
-    let Some(first) = blockers.iter().position(same_op) else {
-        return;
-    };
-    let mut messages = vec![
-        blockers[first]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-    ];
-    for issue in blockers.extract_if(first + 1.., |issue| same_op(issue)) {
-        if let Some(text) = issue["text"].as_str()
-            && !messages.iter().any(|m| m == text)
-        {
-            messages.push(text.to_owned());
+/// A switched-on toolpath that is not in the program, as a warning whose
+/// line says so: "<name> is not in the program: <why>". `reason` keeps the
+/// planner's words for the Issues list.
+fn left_out(labels: &DiagnosticLabels, op: &str, reason: &str, target: Value) -> Value {
+    let reason = labels.text(reason);
+    let mut note = issue("leftOut", &left_out_line(labels, op, &reason), target);
+    note["severity"] = json!("warning");
+    note["reason"] = json!(reason);
+    note
+}
+
+fn left_out_line(labels: &DiagnosticLabels, op: &str, reason: &str) -> String {
+    let line = labels.for_operation(op, reason);
+    match labels.operation(op) {
+        Some(name) => {
+            let why = line.strip_prefix(&format!("{name}: ")).unwrap_or(&line);
+            format!("{name} is not in the program: {why}")
         }
+        None => format!("Not in the program: {line}"),
     }
-    blockers[first]["text"] = json!(messages.join(" "));
+}
+
+/// A toolpath left out of the program is one warning: its later notes are
+/// removed and the reasons they add are joined to the first.
+fn merge_left_out(labels: &DiagnosticLabels, notes: &mut Vec<Value>) {
+    let mut index = 0;
+    while index < notes.len() {
+        let Some(op) = notes[index]["target"]["op"]
+            .as_str()
+            .filter(|_| notes[index]["kind"] == "leftOut")
+            .map(str::to_owned)
+        else {
+            index += 1;
+            continue;
+        };
+        let later: Vec<_> = notes
+            .extract_if(index + 1.., |note| {
+                note["kind"] == "leftOut" && note["target"]["op"] == op.as_str()
+            })
+            .collect();
+        let first = &mut notes[index];
+        let mut reason = first["reason"].as_str().unwrap_or_default().to_owned();
+        for note in later {
+            if let Some(more) = note["reason"].as_str()
+                && !reason.contains(more)
+            {
+                reason = format!("{reason} {more}");
+            }
+            if first["fix"].is_null() {
+                first["fix"] = note["fix"].clone();
+            }
+        }
+        first["text"] = json!(left_out_line(labels, &op, &reason));
+        first["reason"] = json!(reason);
+        index += 1;
+    }
 }
 
 fn issue(kind: &str, text: &str, target: Value) -> Value {
@@ -2210,19 +2048,33 @@ fn parameter(value: Value, source: &str, unit: &str) -> Value {
     json!({"value":value, "source":source, "valid":true, "unit":unit})
 }
 
-pub(crate) fn unit(key: &str) -> &'static str {
-    fields::display_unit(key).as_str()
-}
-
-fn rows(value: &Value) -> impl Iterator<Item = &Value> {
-    value.as_array().into_iter().flatten()
-}
-
-pub(crate) fn rounded(number: f64, scale: f64) -> f64 {
-    if number.abs() >= 1e15 {
-        return number;
+/// What the published operation will say of a toolpath made, or refused,
+/// while the plan is still being made: `refused` and its `refusal`, and the
+/// `errors` on a path the planner still made (for a refusal, its title).
+pub(crate) fn built_result(draft: &Draft, kind: &str, outcome: &Value) -> Value {
+    let labels = DiagnosticLabels::new(Some(draft), None);
+    if outcome["status"] == "refused" {
+        let refusal = refusal::refusal(outcome, kind, &labels);
+        let text = refusal["title"]
+            .as_str()
+            .or(outcome["reason"].as_str())
+            .map(|text| labels.text(text));
+        return json!({"refused":true, "refusal":refusal, "errors":[{"text":text}]});
     }
-    (number * scale).round() / scale + 0.0
+    let errors: Vec<Value> = rows(&outcome["errors"])
+        .map(|error| {
+            let mut error = error.clone();
+            if let Some(text) = error["text"].as_str() {
+                error["text"] = json!(crate::api::round_numbers(&labels.text(text)));
+            }
+            error
+        })
+        .collect();
+    if errors.is_empty() {
+        json!({})
+    } else {
+        json!({"errors":errors})
+    }
 }
 
 fn round_quantity(value: &mut Value, scale: f64) {
@@ -2248,16 +2100,6 @@ fn round_quantity(value: &mut Value, scale: f64) {
 
 fn subtract(high: &Value, low: &Value) -> Option<f64> {
     Some(high.as_f64()? - low.as_f64()?)
-}
-
-fn title(value: &str) -> String {
-    let mut chars = value.chars();
-    chars
-        .next()
-        .into_iter()
-        .flat_map(char::to_uppercase)
-        .chain(chars)
-        .collect()
 }
 
 pub fn changed(before: &Value, after: &Value) -> Value {
@@ -2297,6 +2139,8 @@ pub fn changed(before: &Value, after: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chipwise_cam::spec::OpKind;
+    use std::collections::BTreeSet;
 
     #[test]
     fn switched_off_reasons_drop_the_operation_and_stages() {
@@ -2336,6 +2180,120 @@ mod tests {
     }
 
     #[test]
+    fn a_spindle_speed_limit_leaves_the_toolpath_notes() {
+        let limit = "Spindle maximum 10350 rpm limits cutting speed to 81.3 m/min, below the profile minimum of 400.1 m/min.";
+        let reach = "Stickout 12 mm cannot reach the floor.";
+        assert_eq!(
+            split_speed_limit(Some(vec![limit.into(), reach.into()])),
+            (Some(limit.into()), Some(vec![reach.into()]))
+        );
+        assert_eq!(
+            split_speed_limit(Some(vec![limit.into()])),
+            (Some(limit.into()), None)
+        );
+        assert_eq!(split_speed_limit(None), (None, None));
+    }
+
+    /// Advice and how a number was worked out are not warnings: of a
+    /// calculation's messages a toolpath shows only the real problems on the
+    /// allowlist, and every message of a calculation that gave no feeds.
+    #[test]
+    fn a_toolpath_shows_only_the_calculators_real_problems() {
+        let advice = [
+            "Aluminum chips can weld to the edge or be cut again. Use air blast to clear chips or mist for added lubrication.",
+            "The bore feed accounts for its smallest tool-center orbit (5.000 mm diameter).",
+            "Calculator limits: feed, power, torque",
+            "Roughing feed models full-width engagement when the first pass opens material.",
+            cutting_spring_pass_note(),
+        ];
+        let deflects = "The tool deflects about 0.040 mm, 2.0x its 0.020 mm limit. Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.";
+        let rubs = "Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.";
+        let limit = "Spindle maximum 10350 rpm limits cutting speed to 81.3 m/min, below the profile minimum of 400.1 m/min.";
+        let notes: Vec<_> = advice
+            .iter()
+            .copied()
+            .chain([deflects, rubs, limit])
+            .collect();
+        let region = |feed: Option<f64>| -> chipwise_cam::OperationRegion {
+            serde_json::from_value(json!({"id":"r","name":"R","status":"planned",
+                "feed_mm_min":feed, "calculation_notes":notes, "params":{}}))
+            .unwrap()
+        };
+        let view = |calculated: Value, readouts: Value| {
+            let draft = Draft::new("part.step", "");
+            let op = Operation {
+                calculated: Some(calculated),
+                readouts,
+                regions: vec![region(Some(900.)), region(None)],
+                ..Operation::new(OpKind::Roughing)
+            };
+            operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &Value::Null,
+                &Value::Null,
+                &json!({"status":"generated"}),
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut Vec::new(),
+            )
+        };
+        let shown = view(
+            json!({"spindle_rpm":10350., "feed_mm_min":900., "notes":notes}),
+            json!({"calculationNote":"The selected engagement or feed exceeds the modeled cutting limits."}),
+        );
+        assert_eq!(
+            shown["calculationNotes"],
+            json!([
+                deflects,
+                rubs,
+                "The selected engagement or feed exceeds the modeled cutting limits."
+            ])
+        );
+        assert_eq!(shown["speedLimit"], limit);
+        assert_eq!(
+            shown["regions"][0]["calculationNotes"],
+            json!([deflects, rubs])
+        );
+        // A calculation that gave no feeds says why in its messages.
+        assert_eq!(
+            shown["regions"][1]["calculationNotes"],
+            json!(notes[..notes.len() - 1])
+        );
+        let failed = view(
+            json!({"notes":["Stickout 12 mm cannot reach the floor."]}),
+            json!({}),
+        );
+        assert_eq!(
+            failed["calculationNotes"],
+            json!(["Stickout 12 mm cannot reach the floor."])
+        );
+    }
+
+    fn cutting_spring_pass_note() -> &'static str {
+        "Spring passes retrace the finished surface at 0.0000 mm nominal chip thickness and may rub or heat the plastic."
+    }
+
+    /// Of the plan's rubbing notes the Issues list keeps the cutter that rubs
+    /// at the feed it was given, not the advice that spring passes may.
+    #[test]
+    fn issues_list_rubbing_only_when_the_cutter_rubs() {
+        let note = |kind: &str, text: &str| json!({"kind":kind, "severity":"warning", "text":text});
+        let rubs = "Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub.";
+        assert!(listed_plan_note(&note("rubbing", rubs), true));
+        assert!(!listed_plan_note(
+            &note("rubbing", cutting_spring_pass_note()),
+            true
+        ));
+        assert!(listed_plan_note(&note("left", "Stock left"), false));
+        assert!(!listed_plan_note(&note("left", "Stock left"), true));
+        assert!(!listed_plan_note(&note("limit", "Stops short"), false));
+    }
+
+    #[test]
     fn rotary_machine_picker_exposes_joint_addresses() {
         let machine = |id| {
             rows(&libraries()["machines"])
@@ -2358,12 +2316,11 @@ mod tests {
     fn saved_face_selection_survives_a_target_resolution_failure() {
         let draft = Draft::new("part.step", "");
         let op = Operation {
-            kind: "parallel_finish".into(),
             targets: Some(chipwise_cam::OperationTargets {
                 faces: vec![99],
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::ParallelFinish)
         };
         let view = operation_view(
             &draft,
@@ -2383,6 +2340,132 @@ mod tests {
         assert!(view.get("planFaces").is_none());
     }
 
+    /// The cube's first toolpath of a setup, timed alone on the outline,
+    /// takes as long as it does in the published plan.
+    #[test]
+    fn a_built_toolpath_is_timed_as_in_the_published_plan() {
+        let part = chipwise_cam::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let planned = chipwise_cam::Planner::default()
+            .plan_preview_with_registry(
+                &part,
+                chipwise_cam::Planner::default()
+                    .with_suggested_setups(&part, chipwise_cam::Job::default())
+                    .unwrap(),
+                crate::sessions::application_registry(),
+            )
+            .unwrap();
+        let program = planned
+            .programs
+            .iter()
+            .find(|program| !program.toolpaths.is_empty())
+            .unwrap();
+        let first = &program.toolpaths[0];
+        let profile = libraries()["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["id"] == planned.job.machine)
+            .unwrap_or(&Value::Null);
+        let whole = operation_motion_summary(&part, &planned, profile, None);
+        let expected = whole.operations.get(&first.op.0).unwrap();
+        let built = built_times(&part, &planned, &program.setup, first).unwrap();
+        assert!(
+            (built["time"].as_f64().unwrap() - expected.seconds()).abs() < 1e-6,
+            "{built}"
+        );
+        let playback = expected.last_move_end - expected.first_move_start.unwrap_or_default();
+        assert!(
+            (built["playbackTime"].as_f64().unwrap() - playback).abs() < 1e-6,
+            "{built}"
+        );
+    }
+
+    #[test]
+    fn a_built_result_names_a_refusal_and_the_errors_on_a_made_path() {
+        let draft = Draft::new("part.step", "");
+        let refused = built_result(
+            &draft,
+            spec::targets::FLAT_FINISH.as_str(),
+            &json!({"status":"refused","reason":"Rough: No pass reaches material.",
+                "diagnostic":{"code":"no_material_remaining","stage":"Stock"}}),
+        );
+        assert_eq!(refused["refused"], true);
+        assert!(refused["refusal"]["title"].is_string(), "{refused}");
+        assert_eq!(refused["errors"][0]["text"], refused["refusal"]["title"]);
+        let made = built_result(
+            &draft,
+            spec::targets::FLAT_FINISH.as_str(),
+            &json!({"status":"planned","errors":[{"text":"Holder hits stock at 1.23456 mm"}]}),
+        );
+        assert!(made.get("refused").is_none());
+        // Numbers are rounded as on the published operation.
+        let text = made["errors"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("Holder hits stock at 1.2"), "{text}");
+        assert!(!text.contains("1.23456"), "{text}");
+        assert_eq!(
+            built_result(
+                &draft,
+                spec::targets::FLAT_FINISH.as_str(),
+                &json!({"status":"planned"})
+            ),
+            json!({})
+        );
+    }
+
+    /// A drill into the vise base is offered a setup edit that raises the
+    /// stock on parallels by the raise, rounded up to 0.5 mm.
+    #[test]
+    fn a_drill_into_the_vise_base_offers_to_raise_the_stock() {
+        let mut draft = Draft::new("part.step", "");
+        draft.engine.setups.push(chipwise_cam::Setup {
+            id: "a".into(),
+            ..Default::default()
+        });
+        let op = Operation {
+            id: "drill-1".into(),
+            setup: "a".into(),
+            ..Operation::new(OpKind::Holes)
+        };
+        let diagnostic = json!({"code":"breakthrough_fixture","raiseMm":2.7038});
+        let action = vise_raise(&draft, &op, &diagnostic).unwrap();
+        assert_eq!(action["label"], "Raise on parallels, 3 mm under the stock");
+        assert_eq!(action["setup"]["patch"]["vise"]["underStockClearance"], 3.0);
+        assert!(vise_raise(&draft, &op, &json!({"code":"breakthrough_fixture"})).is_none());
+    }
+
+    /// A tool that would hit the chuck's jaws is offered a setup edit that
+    /// sticks the bar further out; another fixture's hit is not.
+    #[test]
+    fn a_chuck_hit_offers_to_stick_the_bar_out() {
+        let mut draft = Draft::new("part.step", "");
+        draft.engine.setups.push(chipwise_cam::Setup {
+            id: "a".into(),
+            chuck: Some(serde_json::from_value(json!({})).unwrap()),
+            ..Default::default()
+        });
+        let op = Operation {
+            id: "cut-1".into(),
+            setup: "a".into(),
+            ..Operation::new(OpKind::Roughing)
+        };
+        let diagnostic = |fixture: &str| json!({"code":"fixture_clearance","fixture":fixture,"penetrationMm":2.4});
+        let setup = json!({"fixture_clearance_mm": 1.0});
+        let action = chuck_clear(&draft, &op, &setup, &diagnostic("chuck-jaw-2")).unwrap();
+        // 2.4 overlap + 1 clearance + 1, rounded up, and at least 5.
+        assert_eq!(action["label"], "Stick the bar out 5 mm more");
+        assert_eq!(action["setup"]["id"], "a");
+        assert_eq!(action["setup"]["patch"]["chuck"]["stickOut"], 15.0);
+        let deep = json!({"code":"fixture_clearance","fixture":"chuck","penetrationMm":7.2});
+        let action = chuck_clear(&draft, &op, &setup, &deep).unwrap();
+        assert_eq!(action["setup"]["patch"]["chuck"]["stickOut"], 20.0);
+        assert!(chuck_clear(&draft, &op, &setup, &diagnostic("vise")).is_none());
+        draft.engine.setups[0].chuck = None;
+        assert!(chuck_clear(&draft, &op, &setup, &diagnostic("chuck")).is_none());
+    }
+
     /// A suggestion the plan could not make is reported as switched off
     /// until the user disables it themselves.
     #[test]
@@ -2390,10 +2473,9 @@ mod tests {
         let mut draft = Draft::new("part.step", "");
         draft.engine.operations.push(Operation {
             id: "floor".into(),
-            kind: spec::targets::FLAT_FINISH.into(),
             setup: "top".into(),
             enabled: false,
-            ..Default::default()
+            ..Operation::new(OpKind::FlatFinish)
         });
         let view = |draft: &Draft| {
             operation_view(
@@ -2443,15 +2525,15 @@ mod tests {
     }
 
     /// A finishing toolpath refused at its entry keeps the faces it was
-    /// aimed at, shows no planned faces, and blocks the job once.
+    /// aimed at, shows no planned faces, and is one warning that it is not
+    /// in the program: it does not block (Gardner, 2026-12-09).
     #[test]
-    fn a_refused_finish_keeps_its_targets_and_blocks_once() {
+    fn a_refused_finish_keeps_its_targets_and_is_one_warning() {
         let draft = Draft::new("part.step", "");
         let op = Operation {
             id: "steep".into(),
-            kind: spec::targets::PARALLEL_FINISH.into(),
             enabled: true,
-            ..Default::default()
+            ..Operation::new(OpKind::ParallelFinish)
         };
         let at = json!({"frame":"setup","xyz":[12.5,-3.25,-8.0]});
         let reason = "Finish steep walls: The cutter cannot reach a finishing pass with a clear approach or withdrawal. Check near setup X12.50, Y-3.25, Z-8.00 mm.";
@@ -2489,28 +2571,91 @@ mod tests {
                 .contains("setup X12.50, Y-3.25, Z-8.00"),
             "{view}"
         );
-        assert_eq!(blockers.len(), 1, "{blockers:?}");
-        assert_eq!(blockers[0]["kind"], "operation");
-        assert_eq!(blockers[0]["target"], json!({"op":"steep"}));
+        let mut notes = blockers;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0]["kind"], "leftOut");
+        assert_eq!(notes[0]["severity"], "warning");
+        assert_eq!(notes[0]["target"], json!({"op":"steep"}));
+        assert!(
+            notes[0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Not in the program: "),
+            "{notes:?}"
+        );
 
-        // The plan's own findings about the same toolpath join that blocker.
-        blockers.push(issue(
-            "collision",
-            "Tool hits the vise.",
-            json!({"op":"other"}),
-        ));
-        let said = blockers[0]["text"].as_str().unwrap().to_owned();
-        blockers.push(issue("operation", &said, json!({"op":"steep"})));
-        blockers.push(issue(
-            "operation",
+        // Another reason the same toolpath is left out joins that warning.
+        let labels = DiagnosticLabels::new(Some(&draft), None);
+        let said = notes[0]["reason"].as_str().unwrap().to_owned();
+        notes.push(issue("vise", "Tool hits the vise.", json!({"op":"other"})));
+        notes.push(left_out(&labels, "steep", &said, json!({"op":"steep"})));
+        notes.push(left_out(
+            &labels,
+            "steep",
             "Rough an entry first.",
             json!({"op":"steep","field":"floorZ"}),
         ));
-        one_blocker_for(&mut blockers, &json!("steep"));
-        one_blocker_for(&mut blockers, &json!("no-such-op"));
-        assert_eq!(blockers.len(), 2, "{blockers:?}");
-        assert_eq!(blockers[0]["text"], format!("{said} Rough an entry first."));
-        assert_eq!(blockers[1]["target"], json!({"op":"other"}));
+        merge_left_out(&labels, &mut notes);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(notes[0]["reason"], format!("{said} Rough an entry first."));
+        assert!(
+            notes[0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("Rough an entry first.")
+        );
+        assert_eq!(notes[1]["target"], json!({"op":"other"}));
+    }
+
+    /// A chamfer that found edges but could cut none of them made no
+    /// toolpath: it is a warning that it is not in the program, and does
+    /// not block. A skip with nothing left to cut says nothing.
+    #[test]
+    fn a_chamfer_that_cut_none_of_its_edges_is_a_warning() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation {
+            id: "op-4".into(),
+            enabled: true,
+            ..Operation::new(OpKind::EdgeChamfer)
+        };
+        let reason = "Cut clearance: Cutter could not be certified clear of Part on pass 1 (21 affected samples).";
+        let uncut = json!({"status":"skipped", "reason":reason, "chamfer_notes":[
+            {"edge":"edge-7", "location":[0.0, 0.0, 0.0], "reason":"clearance", "message":reason}]});
+        let nothing = json!({"status":"skipped", "reason":"No eligible chamfer edges"});
+        let cleared = json!({"status":"skipped", "reason":"No material remaining.",
+            "diagnostic":{"code":"no_material_remaining"}});
+        for (outcome, warns) in [(uncut, true), (nothing, false), (cleared, false)] {
+            let mut blockers = Vec::new();
+            let view = operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &Value::Null,
+                &Value::Null,
+                &outcome,
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut blockers,
+            );
+            assert_eq!(view["status"], "skipped", "{view}");
+            if warns {
+                assert_eq!(blockers.len(), 1, "{blockers:?}");
+                assert_eq!(blockers[0]["kind"], "leftOut");
+                assert_eq!(blockers[0]["severity"], "warning");
+                assert_eq!(blockers[0]["target"], json!({"op":"op-4"}));
+                let text = blockers[0]["text"].as_str().unwrap();
+                assert!(
+                    text.starts_with("Not in the program: ") && text.contains("Cut clearance"),
+                    "{text}"
+                );
+                // Switching it off is one click.
+                assert_eq!(blockers[0]["fix"]["patch"]["enabled"], false);
+            } else {
+                assert_eq!(blockers, Vec::<Value>::new(), "{outcome}");
+            }
+        }
     }
 
     /// Parallel finishing owns its pass angle: an edited angle on a picked
@@ -2520,10 +2665,9 @@ mod tests {
         let mut draft = Draft::new("part.step", "");
         draft.engine.operations.push(Operation {
             id: "picked".into(),
-            kind: spec::targets::PARALLEL_FINISH.into(),
             setup: "top".into(),
             enabled: false,
-            ..Default::default()
+            ..Operation::new(OpKind::ParallelFinish)
         });
         let part = Part {
             chamfer_surface: None,
@@ -2577,10 +2721,7 @@ mod tests {
             let view = operation_view(
                 &draft,
                 &Value::Null,
-                &Operation {
-                    kind: kind.into(),
-                    ..Default::default()
-                },
+                &Operation::new(kind.parse().unwrap()),
                 &Value::Null,
                 &json!({"target_faces":[7]}),
                 &Value::Null,
@@ -2600,9 +2741,8 @@ mod tests {
         let frame = json!({"originModel":[1,2,3],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});
         let op = Operation {
             id: "finish".into(),
-            kind: "scallop_finish".into(),
             readouts: json!({"selectionFrame":frame}),
-            ..Default::default()
+            ..Operation::new(OpKind::ScallopFinish)
         };
         draft
             .ops
@@ -2632,12 +2772,11 @@ mod tests {
     fn operation_view_rounds_display_fields_without_changing_native_values() {
         let draft = Draft::new("part.step", "");
         let op = Operation {
-            kind: "roughing".into(),
             calculated: Some(json!({
                 "spindle_rpm":8091.81, "feed_mm_min":2548.90, "stepdown_mm":4.12459,
                 "radial_engagement_pct":27.34, "chipload_mm":0.00345,
             })),
-            ..Operation::default()
+            ..Operation::new(OpKind::Roughing)
         };
         let view = operation_view(
             &draft,
@@ -2713,9 +2852,8 @@ mod tests {
         {
             let op = Operation {
                 id: "operation".into(),
-                kind: native_kind.into(),
                 calculated: Some(calculated),
-                ..Operation::default()
+                ..Operation::new(native_kind.parse().unwrap())
             };
             let mut draft = Draft::new("part.step", "");
             if let Some(kind) = edit {
@@ -2749,8 +2887,7 @@ mod tests {
         let id = "099b0bb0-3a35-4d6d-be71-70440d9cd175";
         let operation = Operation {
             id: id.into(),
-            kind: "holes".into(),
-            ..Operation::default()
+            ..Operation::new(OpKind::Holes)
         };
         draft.engine.operations.push(operation.clone());
         let mut edit = OpEdit::default();
@@ -2782,7 +2919,11 @@ mod tests {
         assert_eq!(op["id"], id);
         assert_eq!(op["toolId"], "em10");
         assert_eq!(op["toolDescription"], "10 mm 3-flute flat end mill");
-        assert_eq!(blockers[0]["text"], reason);
+        // The warning names the toolpath and says it is not in the program.
+        assert_eq!(
+            blockers[0]["text"],
+            "Finish floor Z-8 is not in the program: selected tool 10 mm 3-flute flat end mill: the cutter does not fit."
+        );
         assert_eq!(blockers[0]["target"]["op"], id);
         assert_eq!(
             labels.text("em10, em100, pre-em10; drill4.2."),

@@ -2,6 +2,7 @@ use std::f64::consts::TAU;
 
 use chipwise_camcheck::Case;
 use chipwise_camcore::{axis::ChartNormal, pipeline::OpInput};
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{
     FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, SurfaceHint, TriMesh, Unit3, Vec3,
@@ -9,7 +10,6 @@ use chipwise_geom::{
 };
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_rotary::wrapped::{WrapFrame, WrappedPocket, pocket};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::Span;
 use chipwise_tools::ToolKind;
 
@@ -296,7 +296,7 @@ fn pocket_on(machine_name: &str) {
     );
     op.allowance = 0.0;
     op.depth = FLOOR - RADIUS;
-    let report = GateRun::verify(&slice(&case, &op, machine_name)).unwrap();
+    let report = GateRun::verify_twice(&slice(&case, &op, machine_name)).unwrap();
     let path = report.canonical.unwrap();
     let cuts: Vec<_> = cut_spans(&path)
         .filter_map(|span| match span {
@@ -346,7 +346,8 @@ fn wrapped_pocket_posts_for_a_controller_without_tcp() {
     );
     op.allowance = 0.0;
     op.depth = FLOOR - RADIUS;
-    let report = GateRun::verify(&slice_for(&case, &op, "xyza-table", "linuxcnc-pivot")).unwrap();
+    let report =
+        GateRun::verify_twice(&slice_for(&case, &op, "xyza-table", "linuxcnc-pivot")).unwrap();
     let text = report.posted_text.unwrap();
     // No TCP switching, inverse-time feed on turning blocks, unwrapped A words.
     assert!(!text.contains("G43.4") && !text.contains("M428"));
@@ -360,7 +361,7 @@ fn wrapped_pocket_posts_for_a_controller_without_tcp() {
 }
 
 /// Write the planned pocket as a static Lab case for viewing:
-/// `CHIPWISE_LAB_OUT=cam/web-next/.cache/lab-data cargo test -p chipwise-gate --test plan export_wrapped -- --ignored`
+/// `CHIPWISE_LAB_OUT=cam/lab/.cache/lab-data cargo test -p chipwise-gate --test plan export_wrapped -- --ignored`
 #[test]
 #[ignore = "writes a Lab export for manual viewing"]
 fn export_wrapped_pocket_lab_case() {

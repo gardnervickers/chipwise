@@ -1,9 +1,7 @@
 //! Resolve authored chains in part space. Rotary planners project these samples
 //! after the mount has supplied the physical axis, seam and reference radius.
 use super::{OperationTargets, SurfaceTargets, TargetSpec};
-use crate::spec::targets::{
-    ROTARY_FINISH, ROTARY_ROUGH, SWARF_FINISH, WRAPPED_POCKET, WRAPPED_TRACE,
-};
+use crate::spec::OpKind;
 use serde_json::{Value, json};
 
 impl crate::Part {
@@ -35,14 +33,18 @@ impl crate::Part {
 }
 
 pub(super) fn geometry(
-    kind: &str,
+    kind: OpKind,
     targets: &OperationTargets,
     surface: &SurfaceTargets<'_>,
     rules: &TargetSpec,
 ) -> Result<Option<Value>, String> {
     if !matches!(
         kind,
-        WRAPPED_POCKET | WRAPPED_TRACE | ROTARY_ROUGH | ROTARY_FINISH | SWARF_FINISH
+        OpKind::WrappedPocket
+            | OpKind::WrappedTrace
+            | OpKind::RotaryRough
+            | OpKind::RotaryFinish
+            | OpKind::SwarfFinish
     ) {
         return Ok(None);
     }
@@ -50,7 +52,7 @@ pub(super) fn geometry(
     // expansion. A legacy cylindrical mesh with no pickable trimming wires
     // still has its original, triangulated floor-face route.
     let mut helper = Vec::new();
-    if targets.chains.is_empty() && kind == WRAPPED_POCKET && targets.edges.is_empty() {
+    if targets.chains.is_empty() && kind == OpKind::WrappedPocket && targets.edges.is_empty() {
         let faces = surface.faces(targets, rules)?;
         if let [face] = faces.as_slice()
             && let Some(wires) = surface.part.wrapped_floor_chains(*face as usize, true)?
@@ -69,7 +71,7 @@ pub(super) fn geometry(
     if !targets.edges.is_empty() {
         return Err("Use a connected chain for each selected rotary or swarf edge run.".into());
     }
-    if matches!(kind, WRAPPED_POCKET | ROTARY_FINISH | ROTARY_ROUGH)
+    if matches!(kind, OpKind::WrappedPocket | OpKind::RotaryFinish | OpKind::RotaryRough)
         && chains.iter().any(|chain| !chain.closed)
     {
         return Err("A rotary machining area needs closed boundary chains.".into());
@@ -83,7 +85,7 @@ pub(super) fn geometry(
     faces.dedup();
     // A manually selected whole cylindrical floor has the same intrinsic
     // depth, analytic axis and cutter-fit hint as clicking its face.
-    if kind == WRAPPED_POCKET && faces.is_empty() {
+    if kind == OpKind::WrappedPocket && faces.is_empty() {
         let incidence = surface.part.edge_faces()?;
         let ids: std::collections::BTreeSet<_> =
             chains.iter().flat_map(|c| c.edges.iter()).collect();
@@ -122,7 +124,7 @@ pub(super) fn geometry(
         geometry["target_faces"] = json!(faces);
     }
     match kind {
-        SWARF_FINISH => {
+        OpKind::SwarfFinish => {
             let [lower, upper] = paths.as_slice() else {
                 return Err("Select a lower chain and an upper chain for the swarf wall.".into());
             };
@@ -134,12 +136,12 @@ pub(super) fn geometry(
             geometry["lower_guide"] = json!(lower);
             geometry["upper_guide"] = json!(upper);
         }
-        ROTARY_FINISH | ROTARY_ROUGH if faces.is_empty() => {
+        OpKind::RotaryFinish | OpKind::RotaryRough if faces.is_empty() => {
             return Err(
                 "Select the rotary target surface as well as its machining boundary.".into(),
             );
         }
-        WRAPPED_TRACE if !faces.is_empty() => {
+        OpKind::WrappedTrace if !faces.is_empty() => {
             return Err("Select the chain to engrave on the reference cylinder.".into());
         }
         _ => geometry["part_chains"] = json!(paths),
@@ -172,19 +174,18 @@ mod tests {
             .unwrap();
         let setup = json!({});
         let surface = SurfaceTargets::new(&part, &setup);
-        let resolve = |kind: &str, targets: OperationTargets| {
+        let resolve = |kind: OpKind, targets: OperationTargets| {
             super::super::geometry(
                 &Operation {
-                    kind: kind.into(),
                     targets: Some(targets),
-                    ..Default::default()
+                    ..Operation::new(kind)
                 },
                 &[],
                 &surface,
             )
         };
         let picked = resolve(
-            WRAPPED_POCKET,
+            OpKind::WrappedPocket,
             OperationTargets {
                 faces: vec![face],
                 ..Default::default()
@@ -195,7 +196,7 @@ mod tests {
         assert_eq!(rims.len(), 2);
         assert!(rims.iter().all(|chain| chain.closed));
         let manual = resolve(
-            WRAPPED_POCKET,
+            OpKind::WrappedPocket,
             OperationTargets {
                 chains: rims.clone(),
                 ..Default::default()
@@ -205,7 +206,7 @@ mod tests {
         assert_eq!(picked, manual);
         rims[1].reversed = !rims[1].reversed;
         let rails = resolve(
-            SWARF_FINISH,
+            OpKind::SwarfFinish,
             OperationTargets {
                 chains: rims.clone(),
                 faces: vec![face],
@@ -216,7 +217,7 @@ mod tests {
         assert_eq!(rails["target_faces"], json!([face]));
         assert_eq!(rails["lower_guide"], picked["part_chains"][0]);
         let trace = resolve(
-            WRAPPED_TRACE,
+            OpKind::WrappedTrace,
             OperationTargets {
                 chains: rims.clone(),
                 ..Default::default()
@@ -225,7 +226,7 @@ mod tests {
         .unwrap();
         assert_eq!(trace["part_chains"][1], rails["upper_guide"]);
         assert_ne!(trace["part_chains"][1], picked["part_chains"][1]);
-        for kind in [ROTARY_FINISH, ROTARY_ROUGH] {
+        for kind in [OpKind::RotaryFinish, OpKind::RotaryRough] {
             assert!(
                 resolve(
                     kind,
@@ -251,12 +252,11 @@ mod tests {
         // A native cylinder can have an unpickable trim. Its complete face
         // remains usable, while edited scopes require a resolved trim.
         let pick = Operation {
-            kind: WRAPPED_POCKET.into(),
             targets: Some(OperationTargets {
                 faces: vec![face],
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::WrappedPocket)
         };
         part.mesh["face_wires"][face as usize] = Value::Null;
         let native =

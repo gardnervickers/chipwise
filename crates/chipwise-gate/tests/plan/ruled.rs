@@ -5,9 +5,9 @@ use chipwise_camcore::{
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::PlanError,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{FaceId, Point3, Rigid, Unit3, Vec3, glam::DQuat};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Feed, MoveKind, MoveTag, PoseSample, Span};
 use chipwise_tools::ToolKind;
 
@@ -77,7 +77,7 @@ fn ruled_wall_uses_authored_flank_poses() {
     let chart =
         PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
     let op = operation(&case, "ruled-wall", &chart, &RulingPoses, &UnusedPolicy);
-    let report = GateRun::verify(&Slice {
+    let report = GateRun::verify_twice(&Slice {
         preparation: &[],
         case: &case,
         operation: &op,

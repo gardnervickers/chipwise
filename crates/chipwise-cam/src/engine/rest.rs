@@ -1,5 +1,6 @@
 //! Adapt the three rest machining patterns to workbench operations.
 
+use crate::spec::OpKind;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -152,8 +153,8 @@ impl NextPlanner for RestPlanner {
         let bvh = Bvh::new(part)
             .with_simd_candidates(input.contact_backend == chipwise_contact::ContactBackend::Simd);
         let notes = Mutex::new(Vec::new());
-        let strategy: Box<dyn Pattern + '_> = match op.kind.as_str() {
-            "rest_rough" => Box::new(RestRough {
+        let strategy: Box<dyn Pattern + '_> = match op.kind {
+            OpKind::RestRough => Box::new(RestRough {
                 part: &bvh,
                 settings,
                 stepdown_mm: size(&STEPDOWN, diameter * 0.25)?,
@@ -161,7 +162,7 @@ impl NextPlanner for RestPlanner {
                 cut_feed: feed,
                 notes: &notes,
             }),
-            "rest" => Box::new(RestFinish {
+            OpKind::Rest => Box::new(RestFinish {
                 part: &bvh,
                 settings,
                 pattern: match FINISH_STRATEGY.decode(op.overrides.get(FINISH_STRATEGY.key())) {
@@ -182,7 +183,7 @@ impl NextPlanner for RestPlanner {
                 cut_feed: feed,
                 notes: &notes,
             }),
-            "pencil" => Box::new(Pencil {
+            OpKind::Pencil => Box::new(Pencil {
                 part: &bvh,
                 settings,
                 offset_passes: match op.overrides.get(OFFSET_PASSES.key()) {
@@ -214,15 +215,16 @@ impl NextPlanner for RestPlanner {
             LeadStyle::PerpendicularLine { length: diameter },
             LeadStyle::None,
         ];
+        let finishing = op.kind != OpKind::RestRough;
         let mut links = LinkOptions {
             ordering: OrderingMode::ByRegion,
             local_stock_clearance: true,
-            allow_reverse: op.kind != "rest_rough",
+            allow_reverse: finishing,
             stock_margin: input.job.finish_tolerance_mm,
             lead_in: access_leads.clone(),
             lead_out: access_leads,
-            prefer_local_link: op.kind == "rest_rough",
-            stock_linking: if op.kind == "rest_rough" {
+            prefer_local_link: op.kind == OpKind::RestRough,
+            stock_linking: if op.kind == OpKind::RestRough {
                 StockLinking::Rolling
             } else {
                 StockLinking::Incoming
@@ -235,6 +237,13 @@ impl NextPlanner for RestPlanner {
                     ramp_angle,
                 },
             ],
+            // A crease under a thin skin left by an earlier finish has no
+            // open air at its start. Drop straight onto it beside that skin,
+            // as floor and surface finishes do.
+            drop_beside_stock_rim: if finishing { 1.0 } else { 0.0 },
+            // A finishing crease or region the holder cannot reach is left
+            // out and reported, not the whole operation.
+            skip_unlinkable: finishing,
             ..LinkOptions::default()
         };
         if let Some(clearance) = number(&CLEARANCE)? {

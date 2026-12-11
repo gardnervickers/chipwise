@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod blocks;
+pub use blocks::{BlockStore, OperationBlocks};
 mod curve;
 mod dialect;
 mod emit;
@@ -12,7 +14,7 @@ mod readback;
 
 pub use dialect::{
     AngularFeed, Descriptor, Dialect, FeedLimit, Options, Orientation, Switch, UncheckedBlend,
-    lookup, pivot_for, registry,
+    lookup, pivot_for, pivot_options, registry,
 };
 pub use emit::{blend_candidate, blend_tolerance_mm};
 
@@ -32,7 +34,7 @@ use crate::PathMode;
 use crate::WorkOffset;
 
 /// A canonical tool's controller assignment.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ToolAssignment {
     /// T number.
     pub number: u32,
@@ -182,6 +184,57 @@ pub struct Checks {
     /// Chord allowed on a rapid in mm. It is an allowance on clearance, not
     /// on the cut surface: a pivot post may chord a turning rapid this far.
     pub rapid_chord_mm: f64,
+    /// The tool axis the program commands on its cutting moves, read back
+    /// from the machine as the program finds it ([commanded_config]), against
+    /// the planned axis. Present only when that start differs from the first
+    /// move's rotaries, which the rest of the readback assumes; otherwise
+    /// the rotary checks above already bound it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis_departure: Option<AxisDeparture>,
+}
+
+impl Checks {
+    /// The program holds the tool on its planned axis on every cutting move,
+    /// within [chipwise_kinematics::AXIS_DEPARTURE_TOLERANCE_DEG].
+    pub fn holds_planned_axis(&self) -> bool {
+        self.axis_departure.is_none_or(|departure| {
+            departure.degrees <= chipwise_kinematics::AXIS_DEPARTURE_TOLERANCE_DEG
+        })
+    }
+}
+
+/// How far the commanded tool axis is from the planned one.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct AxisDeparture {
+    /// Largest angle between the two over the cutting moves, in degrees.
+    pub degrees: f64,
+    /// The first line beyond the tolerance, or the line of the largest angle
+    /// when none is.
+    pub line: usize,
+}
+
+/// The decoder inputs for the machine as the program finds it.
+///
+/// [Posted::machine_config] starts each rotary where the first lowered move
+/// does, an angle the program never commands when it starts there. The
+/// controller starts where the setup declares ([Setup::start_joints]), and
+/// with every rotary at zero, its home, when the setup declares nothing.
+pub fn commanded_config(config: &MachineConfig, start_joints: Option<Joints>) -> MachineConfig {
+    let start = start_joints.unwrap_or([0.0; 6]);
+    let mut config = config.clone();
+    for (axis, value) in [
+        &mut config.rotary_a,
+        &mut config.rotary_b,
+        &mut config.rotary_c,
+    ]
+    .into_iter()
+    .zip(&start[3..])
+    {
+        if let Some(axis) = axis {
+            axis.initial_deg = *value;
+        }
+    }
+    config
 }
 
 fn is_zero(value: &usize) -> bool {
@@ -202,7 +255,7 @@ pub struct JointVelocityWarning {
 }
 
 /// Checked program and physical-to-canonical mapping.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Posted {
     /// Deterministic NC text.
     pub text: String,
@@ -218,8 +271,13 @@ pub struct Posted {
     pub move_lines: Vec<MoveLines>,
     /// Physical tool-change lines.
     pub tool_changes: Vec<ToolChange>,
-    /// One entry per decoded non-dwell segment.
+    /// One entry per decoded non-dwell segment of the planned motion.
     pub decoded_moves: Vec<DecodedMove>,
+    /// Lines that turn the rotaries to a tool's first move at its tool
+    /// change, with the tool retracted. They decode to motion only where
+    /// the rotaries do not already stand there, and that motion is not
+    /// part of the planned motion.
+    pub rotary_position_lines: Vec<usize>,
     /// Distinct spindle speeds during decoded feed motion, indexed by operation.
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
     /// Programmed XYZ heights indexed by operation.
@@ -310,7 +368,17 @@ pub fn post(
     dialect: &dyn Dialect,
     options: &Options,
 ) -> Result<Posted, Error> {
-    let mut plan = emit::emit(request, dialect, options)?;
+    post_with_blocks(request, dialect, options, None)
+}
+
+/// Post with optional formatter traces and independently verify the complete NC program.
+pub fn post_with_blocks(
+    request: &Request<'_>,
+    dialect: &dyn Dialect,
+    options: &Options,
+    store: Option<&dyn BlockStore>,
+) -> Result<Posted, Error> {
+    let mut plan = emit::emit(request, dialect, options, store)?;
     feed_limit::apply(request, &mut plan, options.feed_limit)?;
     let readback = readback::verify(request, &plan, &plan.posted.text)?;
     plan.posted.checks = readback.checks;
@@ -446,7 +514,7 @@ pub fn verify_text(
     options: &Options,
     text: &str,
 ) -> Result<Checks, Error> {
-    let mut plan = emit::emit(request, dialect, options)?;
+    let mut plan = emit::emit(request, dialect, options, None)?;
     feed_limit::apply(request, &mut plan, options.feed_limit)?;
     readback::verify(request, &plan, text).map(|readback| readback.checks)
 }

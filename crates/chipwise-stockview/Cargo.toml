@@ -6,6 +6,7 @@ publish = false
 description = "Planning queries on in-process stock"
 
 [dependencies]
+chipwise-finding = { path = "../chipwise-finding" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
@@ -13,8 +14,10 @@ chipwise-dexel = { path = "../chipwise-dexel" }
 chipwise-contact = { path = "../chipwise-contact" }
 rayon.workspace = true
 serde.workspace = true
-sha2.workspace = true
+ahash.workspace = true
 
 [dev-dependencies]
+# The posted-program replay, as the reference a planning commit is compared with.
+chipwise-sim = { path = "../chipwise-sim" }
 flate2 = "1"
 serde_json.workspace = true

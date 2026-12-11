@@ -12,9 +12,13 @@ these paths. Camcheck separately replays the preparation and transfers its
 final stock into the posted finish replay. The cycle time and stock-removal
 gate measure the finish from that point.
 
-`GateRun::run` reports completed stages, the first failure, available path
-artifacts, arc counts, and gate verdicts, and repeats passing runs to compare
-posted bytes. `GateRun::verify` returns an error if the report has a failure.
+`GateRun::run` runs the chain once and reports completed stages, the first
+failure, available path artifacts, arc counts, and gate verdicts.
+`GateRun::run_twice` also repeats a passing run and requires the same posted
+bytes; one test for each strategy runs its slice that way. `GateRun::verify`
+and `GateRun::verify_twice` return an error if the report has a failure.
+`GateRun::run_dialects` plans and links once and posts and replays that path
+with each named dialect, because the plan does not depend on the dialect.
 The gates require a valid path, stock removal, no gouge deeper than the case
 tolerance, zero collisions or rapids through stock, and leftover on the named
 target faces within tolerance plus two stock grid spacings. Rotary fixtures may specify
@@ -33,45 +37,11 @@ The second command runs the remaining blocked cases and should exit with
 the H2 contour diagnostic. The separate G1 extension crate lists its cases
 in its [status table](../chipwise-gate-extension/README.md).
 
-## Using the chain from the app
+## The chain
 
-Use `chipwise_gate::chain` from the app tier. Supply the resolved inputs in
-the part frame and use the same machine, setup and tolerance throughout.
-
-- `plan_and_link(&OpInput, PlanInput) -> Result<Planned, Failure>` builds
-  the planning environment and clearance scene from the part and fixture
-  meshes, then runs the standard planner and linker. Provide the tool
-  assembly, the incoming `&dyn StockView`, and `LinkOptions`. The chain
-  shares the snapshot directly with `PlanEnv`, `PatternCtx`, and
-  `StandardLinker`. A caller can plan from an `AnalyticStock` blank or pass
-  the `DexelStock` committed by an earlier operation. The result contains
-  the validated canonical path and the scene used for linking. The chain
-  uses `MachineAdmissible` for projection and supplies fixed part-frame
-  fixtures. Camcore reserves `PlanEnv::pose_obstacles` for moving bodies.
-- `lower_and_post(LowerInput, PostInput) -> Result<(LowerOutput, PostOutput), Failure>`
-  accepts one or more paths in job order. Supply the shared scene and
-  stock snapshot used for linking, the assembly for each canonical tool ID,
-  and optional axis lever overrides in millimetres. The default lever is the
-  assembly reach. Put the mount, measured work offset, gauge lengths and any
-  known starting joints in `Setup`. Supply a TCP dialect ID, per-tool T and
-  H assignments, the controller work offset selection, and header comments.
-  The results include the ordered `Lowered`, the checked `tcp::Posted` with
-  `.text`, and canonical, lowered and posted arc counts. Use `lower` and
-  `post` separately to retain the lowered evidence when posting fails.
-- `decode_posted(LowerOutput, PostOutput, spacing_mm) -> Result<DecodedProgram, Failure>`
-  consumes matching artifacts and independently decodes the posted motion at
-  the requested sample pitch. No case is required for decoding. Camcheck's
-  decoded samples and line mapping are internal to `DecodedProgram`, whose
-  public `simulate` method takes a case. `GateRun` uses that method for replay
-  and gate evaluation.
-
-`Failure::stage` identifies where the chain stopped. Lowering carries joint
-and spindle state through the entire path list. The public kinematics
-clearance hook is job-wide, so the chain uses `lowering_clearance` for every
-used assembly and requires generated repositions to clear all of them. A
-tight move may fail clearance for a tool other than the active one. Exact
-per-operation clearance would need upstream support for selecting the assembly,
-scene and stock snapshot at each operation boundary.
+The gate runs the same plan, link, lower and post chain as the app, from
+[`chipwise-chain`](../chipwise-chain/README.md). `decode_posted` stays here
+because it uses camcheck's independent decoder.
 
 ## Status
 

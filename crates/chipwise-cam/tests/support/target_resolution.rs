@@ -53,7 +53,7 @@ impl Capture {
 
     fn check(self) {
         let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/target_resolution.json");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/target_resolution.jsonl");
         stable_json::check_golden(
             &path,
             "target resolution",
@@ -90,11 +90,14 @@ impl<'a> SetupCases<'a> {
         picks: Value,
         overrides: Map<String, Value>,
     ) {
+        // A workbench or registry spelling resolves to the kind stored.
+        let Some(stored) = canonical_kind(kind) else {
+            return;
+        };
         let operation = Operation {
-            kind: kind.into(),
             targets: Some(serde_json::from_value(picks.clone()).unwrap()),
             overrides,
-            ..Operation::default()
+            ..Operation::new(stored)
         };
         capture.record(
             format!("{}/{kind}/{case}", self.name),
@@ -105,10 +108,7 @@ impl<'a> SetupCases<'a> {
 
     fn retarget(&self, capture: &mut Capture, template: &Value, case: &str, picks: Value) {
         let kind = template["kind"].as_str().unwrap();
-        let operation = Operation {
-            kind: kind.into(),
-            ..Operation::default()
-        };
+        let operation = Operation::new(kind.parse().unwrap());
         capture.record(
             format!("{}/{kind}/{case}", self.name),
             picks.clone(),
@@ -134,7 +134,7 @@ impl<'a> SetupCases<'a> {
             );
             if let Some(template) = self.templates.iter().find(|candidate| {
                 candidate["kind"] == operation.kind
-                    && crate::operation_id(setup, &operation.kind, candidate) == operation.id
+                    && crate::operation_id(setup, operation.kind.as_str(), candidate) == operation.id
             }) {
                 self.retarget(
                     capture,
@@ -325,7 +325,7 @@ fn setup_on_side<'a>(geometry: &'a Value, side: &str) -> &'a Value {
         .as_array()
         .unwrap()
         .iter()
-        .find(|setup| setup["side"] == side)
+        .find(|setup| setup["id"] == side)
         .unwrap()
 }
 
@@ -380,12 +380,8 @@ fn api_sample_picks(sample: &str, part: &Part, geometry: &Value, capture: &mut C
             let parallel = top
                 .templates
                 .iter()
-                .find(|candidate| {
-                    crate::operation_id("top", "parallel_finish", candidate)
-                        == "top-parallel_finish-94b94e787248beee"
-                        && candidate["kind"] == "parallel_finish"
-                })
-                .expect("mold parallel template used in the API refusal test");
+                .find(|candidate| candidate["kind"] == crate::spec::targets::STEEP_SHALLOW_FINISH)
+                .expect("mold surface finish template");
             top.retarget(
                 capture,
                 parallel,
@@ -398,7 +394,7 @@ fn api_sample_picks(sample: &str, part: &Part, geometry: &Value, capture: &mut C
                     Setup::default(),
                     Setup {
                         id: "bottom".into(),
-                        side: "bottom".into(),
+                        axes: crate::SetupAxes::facing("bottom").unwrap(),
                         fixture: Some(SetupFixture::Vise),
                         secondary_roughing: true,
                         ..Setup::default()
@@ -442,7 +438,13 @@ fn api_cube_picks(capture: &mut Capture) {
     ))
     .unwrap();
     let outline = Planner::default()
-        .outline(&part, Job::default(), NextRegistry::production())
+        .outline(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            NextRegistry::production(),
+        )
         .unwrap();
     let top = SetupCases::new("cube", &part, setup_on_side(&outline.setup_geometry, "top"));
     let flat = top
@@ -489,17 +491,20 @@ fn target_resolution_matches_the_golden() {
     let native_kinds: BTreeSet<_> = registry.kinds().collect();
     let mut spellings = native_kinds.clone();
     spellings.extend(specs().iter().flat_map(|spec| {
-        spec.client_kinds
-            .iter()
-            .map(|kind| kind.id)
-            .chain(spec.native_display_aliases.iter().copied())
+        spec.client_kinds.iter().map(|kind| kind.id)
     }));
     spellings.extend(["face", "ream", "test_unknown_operation"]);
     aliases(&mut capture, &spellings);
     for (sample, bytes) in SAMPLES {
         let part = analyse_step(bytes).unwrap();
         let outline = Planner::default()
-            .outline(&part, Job::default(), registry)
+            .outline(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                registry,
+            )
             .unwrap();
         let protection: Vec<_> = outline.plan["setups"]
             .as_array()
@@ -532,11 +537,11 @@ fn target_resolution_matches_the_golden() {
                 .iter()
                 .find(|(case, _)| case.starts_with("feature/hole-"))
             {
-                for pilot in [1.0, -1.0] {
+                for (case, pilot) in [("nominal-tap", 1.0), ("nominal-tap-negative-pilot", -1.0)] {
                     cases.resolve_with(
                         &mut capture,
                         "tap",
-                        "nominal-tap",
+                        case,
                         hole.clone(),
                         Map::from_iter([("tap_drill_mm".into(), json!(pilot))]),
                     );

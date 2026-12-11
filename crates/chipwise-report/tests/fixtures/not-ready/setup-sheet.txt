@@ -42,9 +42,7 @@ HOLDING AND ORIGIN
   Work offset  G54
   Touch off    X0 left face of stock, Y0 front face of stock, Z0 top of stock
   Stock        77 x 42 x 14 mm
-  Vise         -
   Clamps       C2 ctr(38.5,42) 25x15 h20 mm
-  Keep-outs    None
   Deepest cut  Z -6.0 mm (op 2, counterbore)
   Program      Not posted: No program was generated for this setup.
 

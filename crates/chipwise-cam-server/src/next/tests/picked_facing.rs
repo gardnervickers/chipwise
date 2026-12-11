@@ -4,10 +4,10 @@ use chipwise_toolpath::{MoveKind, Span, Toolpath};
 use super::*;
 
 #[tokio::test]
-async fn manual_bracket_facing_leaves_an_editable_top_skin() {
+async fn manual_cube_facing_leaves_an_editable_top_skin() {
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
     let app = super::super::super::router_for(recognized);
-    let (job, snapshot) = create_job(&app, "bracket.step", BRACKET).await;
+    let (job, snapshot) = create_job(&app, "cube-mm.step", CUBE).await;
     let setup = &snapshot["setups"][0];
     let facing = setup["ops"]
         .as_array()
@@ -26,12 +26,12 @@ async fn manual_bracket_facing_leaves_an_editable_top_skin() {
     )
     .await;
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        op["enabled"] = json!(false);
+        disable_by_hand(op);
     }
 
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
-    let (job, snapshot) = upload(&app, "bracket.step", BRACKET, Some(&draft)).await;
+    let (job, snapshot) = upload(&app, "cube-mm.step", CUBE, Some(&draft)).await;
     let added = call(
         &app,
         "POST",

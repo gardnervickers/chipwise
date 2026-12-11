@@ -1,3 +1,4 @@
+use crate::spec::OpKind;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -10,10 +11,10 @@ use chipwise_camcheck::{
     posted::PostedCase,
 };
 use chipwise_camcore::chart::PlaneChart;
+use chipwise_dexel::stock::StockShape;
 use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp;
 use chipwise_report::{ReportInput, build_model};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{CycleKind, Span, ValidateOptions};
 use serde_json::{Value, json};
 
@@ -36,13 +37,12 @@ const COLD_PLAN_BUDGET_MS: f64 = 1_000.0;
 #[test]
 fn nominal_tap_uses_the_selected_wall_and_the_authored_pilot() {
     let operation = Operation {
-        kind: "tap".into(),
         overrides: serde_json::from_value(json!({"tap_drill_mm":5.0,"pitch_mm":1.0})).unwrap(),
         targets: Some(OperationTargets {
             faces: vec![3],
             ..Default::default()
         }),
-        ..Default::default()
+        ..Operation::new(OpKind::Tap)
     };
     let targets = [json!({"kind":"holes", "diameter":6.0, "top_z":0.0,
         "bore_top_z":-2.0, "bottom_z":-12.0, "bottom":"through",
@@ -61,7 +61,7 @@ fn nominal_tap_uses_the_selected_wall_and_the_authored_pilot() {
 
 #[test]
 fn a_pointed_drill_honors_the_detected_cone_and_usable_exit() {
-    let parameters = Operation::default();
+    let parameters = Operation::new(OpKind::Holes);
     let drill = |geometry: Value| {
         Dimensions::read(
             &geometry,
@@ -95,10 +95,7 @@ fn blind_drill_depth_measures_full_diameter_or_tip_without_a_breakthrough() {
     });
     let kind = crate::engine::spec::targets::HOLES;
     let tip_travel = |full_diameter_at_bottom: bool| {
-        let mut operation = Operation {
-            kind: kind.into(),
-            ..Default::default()
-        };
+        let mut operation = Operation::new(kind);
         operation.overrides.insert(
             heights::KEY.into(),
             json!({"bottom": {"from": "holeTop", "offset": -12},
@@ -212,7 +209,7 @@ fn a_drill_tip_through_the_bottom_adds_its_point_and_the_break_through() {
         group["exit_clear_mm"] = exit_clear;
         let read = Dimensions::read(
             &group,
-            &Operation::default(),
+            &Operation::new(OpKind::Holes),
             HoleKind::Drilling,
             -30.,
             Some(-10.),
@@ -249,19 +246,28 @@ fn only_rigid_tapping_and_thread_milling_run_a_tap() {
         .find(|choice| choice.label == "Thread mill")
         .unwrap()
         .value;
-    let tap = |mode: Option<&str>| {
-        let mut operation = Operation {
-            kind: crate::engine::spec::targets::TAP_KIND.into(),
-            ..Default::default()
-        };
+    let tap_on = |mode: Option<&str>, rigid: bool| {
+        let mut operation = Operation::new(OpKind::Tap);
         if let Some(mode) = mode {
             operation
                 .overrides
                 .insert(params::TAP_MODE.key().into(), json!(mode));
         }
-        kind(&operation, &json!({}))
+        kind(&operation, &json!({}), rigid)
     };
+    let tap = |mode| tap_on(mode, true);
     assert_eq!(tap(None), Ok(HoleKind::Tapping));
+    // Without rigid tapping an unset mode thread-mills a thread mill; a tap stays a tap.
+    assert_eq!(tap_on(None, false), Ok(HoleKind::Tapping));
+    assert_eq!(
+        kind(
+            &Operation::new(OpKind::Tap),
+            &json!({"tooth_height": 0.5}),
+            false
+        ),
+        Ok(HoleKind::ThreadMill)
+    );
+    assert_eq!(tap_on(Some("rigid"), false), Ok(HoleKind::Tapping));
     assert_eq!(tap(Some("rigid")), Ok(HoleKind::Tapping));
     assert_eq!(tap(Some(thread_mill)), Ok(HoleKind::ThreadMill));
     for (mode, process) in [
@@ -282,7 +288,7 @@ fn through_drill_extends_from_the_exit_instead_of_the_stock_floor() {
     let drill = |exit| {
         Dimensions::read(
             &json!({"diameter": 9., "top_z": -1., "bottom_z": exit, "bottom": "through"}),
-            &Operation::default(),
+            &Operation::new(OpKind::Holes),
             HoleKind::Drilling,
             -27.,
             Some(-26.),
@@ -305,14 +311,17 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     let part = analyse_step(BRACKET).unwrap();
     let mut job = sample_job("bracket");
     job.workholding = Some(Workholding::Vise);
-    job.fixtures = serde_json::from_value(json!({"vise":{"underStockClearance":0.0}})).unwrap();
-    job.stock = Stock::Offsets {
-        min: [2., 2., 1.],
-        max: [2., 2., 1.],
-    };
+    job.setups[0].vise = Some(serde_json::from_value(json!({"underStockClearance":0.0})).unwrap());
+    job.stock = Stock::grown([2., 2., 1.], [2., 2., 1.]);
     let mut planner = JobPlanner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let id = "top-holes-33937eacb67c3637";
@@ -325,7 +334,13 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     drill.register("holes", Planner);
     let mut plan = |job: Job| {
         planner
-            .plan_preview_with_registry(&part, job, &drill)
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, job)
+                    .unwrap(),
+                &drill,
+            )
             .unwrap()
     };
     let close = plan(job.clone());
@@ -350,9 +365,9 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     assert!((-27.0..-26.0).contains(&limit), "{result:?}");
 
     let [x, y, _]: [f64; 3] = serde_json::from_value(location["xyz"].clone()).unwrap();
+    job.setups[0].vise = Some(serde_json::from_value(json!({"underStockClearance":6.0})).unwrap());
     let with_parallels = |y: f64| {
         serde_json::from_value(json!({
-            "vise":{"underStockClearance":6.0},
             "items":[{"id":"parallel","kind":"box","min":[x-8.,y-2.,-33.],
                       "max":[x+8.,y+2.,-27.]}],
         }))
@@ -443,42 +458,51 @@ fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
         ..Job::default()
     };
     let mut job = planner
-        .plan_preview_with_registry(&part, rigid, &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, rigid)
+                .unwrap(),
+            &registry,
+        )
         .unwrap()
         .job;
     assert!(
         job.operations
             .iter()
-            .any(|operation| operation.kind == "tap")
+            .any(|operation| operation.kind == OpKind::Tap)
     );
     job.rigid_tap = false;
 
     let fallback = planner
-        .plan_preview_with_registry(&part, job, &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            &registry,
+        )
         .unwrap();
     assert!(
         fallback
             .job
             .operations
             .iter()
-            .all(|operation| operation.kind != "tap")
+            .all(|operation| operation.kind != OpKind::Tap)
     );
     assert!(
         fallback
             .job
             .operations
             .iter()
-            .any(|operation| { operation.kind == "thread" && operation.name.contains("M5×0.8") })
+            .any(|operation| { operation.kind == OpKind::Thread && operation.name.contains("M5×0.8") })
     );
 }
 
 fn sample_job(name: &str) -> Job {
     let mut job = Job {
         setups: vec![Setup::default()],
-        stock: Stock::Offsets {
-            min: [0.; 3],
-            max: [0.; 3],
-        },
+        stock: Stock::grown([0.; 3], [0.; 3]),
         rigid_tap: true,
         workholding: Some(Workholding::None),
         ..Job::default()
@@ -504,8 +528,7 @@ fn production_thread_mill_samples() {
 fn bracket_posted_bores_match_the_part_and_clear_the_drilling_rapids() {
     let part = analyse_step(BRACKET).unwrap();
     let job: Job = serde_json::from_value(json!({
-        "setups":[{"id":"top","side":"top","fixture":"vise"}],
-        "fixtures":{"vise":{"underStockClearance":6.0},"items":[]},
+        "setups":[{"id":"top","fixture":"vise","vise":{"underStockClearance":6.0}}],
     }))
     .unwrap();
     let plan = JobPlanner::default().plan_preview(&part, job).unwrap();
@@ -590,7 +613,7 @@ fn bracket_posted_bores_match_the_part_and_clear_the_drilling_rapids() {
             .or_else(|| target["floor_z"].as_f64())
             .unwrap();
         let errors = stock
-            .deviation_metrics(chipwise_sim::stock::DeviationScope {
+            .deviation_metrics(chipwise_sim::verdict::DeviationScope {
                 operation: Some(index),
                 faces: None,
             })
@@ -643,7 +666,13 @@ fn production_samples(thread_mill: bool) {
         requested.rigid_tap = !thread_mill;
         let thread_kind = if thread_mill { "thread" } else { "tap" };
         let recognised = JobPlanner::default()
-            .plan_preview_with_registry(&part, requested, &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, requested)
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap();
         let targets = recognised.plan["setups"][0]["operations"]
             .as_array()
@@ -678,7 +707,7 @@ fn production_samples(thread_mill: bool) {
             if thread_mill {
                 operation.enabled &= on_thread;
             }
-            if operation.kind == "spot" {
+            if operation.kind == OpKind::Spot {
                 if !on_thread {
                     operation
                         .overrides
@@ -896,6 +925,7 @@ fn post_hole_job(
             tolerance: env.tolerance,
             scene: &scene,
             stock: &env.stock,
+            remember: None,
             tools: &lower_tools,
         },
         &LowerControl {
@@ -1011,7 +1041,7 @@ fn replay(
         let text: Vec<_> = posted.program.text.lines().collect();
         for (index, path) in program.toolpaths.iter().enumerate() {
             if !plan.job.operations.iter().any(|operation| {
-                operation.id == path.op.0 && crate::spec::targets::is_thread(&operation.kind)
+                operation.id == path.op.0 && crate::spec::targets::is_thread(operation.kind)
             }) {
                 continue;
             }
@@ -1077,7 +1107,7 @@ fn replay(
                 let q = Point2::new(x, y);
                 let is_thread = matches!(operation.kind.as_str(), "tap" | "thread");
                 let thread = &group["thread"];
-                let pilot_level = if operation.kind == "holes" && thread["optional_thread"] == false
+                let pilot_level = if operation.kind == OpKind::Holes && thread["optional_thread"] == false
                 {
                     // The finished thread and the tap's one-pitch lead have
                     // replaced the pilot wall above the tap tip. Measure the
@@ -1241,7 +1271,7 @@ fn save_job(directory: &Path, name: &str, thread_mill: bool, part: &Part, plan: 
             "material":job.material,"machine":{"profileId":job.machine,"rigidTap":job.rigid_tapping()},
             "post":job.postprocessor,"coolant":job.coolant,"wcs":setup["work_offset"],
             "origin":{"custom":setup["origin_model"]},
-            "stock":{"mode":"explicit","min":stock.min,"max":stock.max},"workholding":"none",
+            "stock":{"kind":"bounds","min":stock.min,"max":stock.max},"workholding":"none",
             "prefs":job.prefs,"tools":job.tools,"simulation":{"tolerance":job.finish_tolerance_mm},
         },"fixtures":{"items":[]}}
     });
@@ -1255,4 +1285,56 @@ fn save_job(directory: &Path, name: &str, thread_mill: bool, part: &Part, plan: 
         serde_json::to_vec_pretty(&draft).unwrap(),
     )
     .unwrap();
+}
+
+/// A tilted drill whose breakthrough would hit the vise base under the
+/// stock says how far to raise the stock on parallels, and raised that far
+/// it drills (the angled-hole coupon's hole leans 30 degrees).
+#[test]
+fn a_tilted_drill_into_the_vise_base_says_how_far_to_raise_the_stock() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/angled-hole.step"
+    ))
+    .unwrap();
+    let job = Job {
+        machine: "pm728vt".into(),
+        plan_every_face: true,
+        workholding: Some(Workholding::Vise),
+        setups: vec![crate::Setup::default()],
+        ..Job::default()
+    };
+    let mut job = JobPlanner::default()
+        .outline(&part, job, &NextRegistry::default())
+        .unwrap()
+        .job;
+    let id = job
+        .operations
+        .iter()
+        .find(|op| matches!(op.orientation, Some(crate::Orientation::ToolAxis { .. })))
+        .unwrap()
+        .id
+        .clone();
+    for op in &mut job.operations {
+        op.enabled = op.id == id;
+    }
+    let mut drill = NextRegistry::default();
+    drill.register(crate::spec::targets::HOLES, Planner);
+    let outcome = |job: Job| {
+        JobPlanner::default()
+            .plan_preview_with_registry(&part, job, &drill)
+            .unwrap()
+            .operation_outcomes
+            .into_iter()
+            .find(|row| row["id"] == id.as_str())
+            .unwrap()
+    };
+    let refused = outcome(job.clone());
+    assert_eq!(refused["diagnostic"]["code"], "breakthrough_fixture", "{refused:?}");
+    let raise = refused["diagnostic"]["raiseMm"].as_f64().unwrap();
+    assert!(raise > 0., "{refused:?}");
+    job.setups[0].vise = Some(
+        serde_json::from_value(json!({"underStockClearance": (raise * 2.).ceil() / 2.})).unwrap(),
+    );
+    let raised = outcome(job);
+    assert_eq!(raised["status"], "planned", "{raised:?}");
 }

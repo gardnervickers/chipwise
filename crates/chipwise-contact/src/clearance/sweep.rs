@@ -99,7 +99,10 @@ impl LinearMove {
         let a = start.axis.get().normalize();
         let b = end.axis.get().normalize();
         let cross = a.cross(b);
-        let angle = cross.x.hypot(cross.y).hypot(cross.z).atan2(a.dot(b));
+        let angle = chipwise_trig::atan2(
+            chipwise_trig::hypot(chipwise_trig::hypot(cross.x, cross.y), cross.z),
+            a.dot(b),
+        );
         // Antipodal axes have multiple geodesics. Choose a fixed one.
         let tangent = Unit3::new(cross).map_or_else(
             || start.axis.any_orthonormal_pair().0.get(),
@@ -131,7 +134,7 @@ impl PoseCurve for LinearMove {
         if s >= 1.0 {
             return self.end;
         }
-        let (sin, cos) = (self.angle * s).sin_cos();
+        let (sin, cos) = chipwise_trig::sin_cos(self.angle * s);
         let axis = Unit3::new(self.start.axis.get().normalize() * cos + self.tangent * sin)
             .unwrap_or(self.start.axis);
         ToolPose {
@@ -254,7 +257,7 @@ pub(super) fn radius(profile: &Profile) -> f64 {
     profile
         .bounding_cylinders()
         .into_iter()
-        .map(|band| band.z_low.abs().max(band.z_high.abs()).hypot(band.r_max))
+        .map(|band| chipwise_trig::hypot(band.z_low.abs().max(band.z_high.abs()), band.r_max))
         .fold(0.0, f64::max)
 }
 
@@ -411,7 +414,7 @@ pub(super) fn sweep_collision(
     )
 }
 
-fn sweep_collision_with(
+pub(super) fn sweep_collision_with(
     scene: &ClearanceScene<'_>,
     solids: &Prepared,
     radius: f64,

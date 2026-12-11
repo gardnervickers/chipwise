@@ -30,7 +30,7 @@ use crate::{
     draft::Draft,
     event_log::EventLog,
     output, part_cache,
-    plan_cache::{OperationPaths, PlanCache, PlanKeys},
+    plan_cache::{OperationPaths, OrderedInputs, PlanCache, PlanKeys, PreparedInput},
     plan_queue::{PlanQueue, Turn},
     presentation,
     simulation::Simulations,
@@ -38,6 +38,8 @@ use crate::{
 };
 
 const RETAINED_PARTS: usize = 8;
+/// Idle jobs kept in memory when they can be reopened from the workspace.
+const RETAINED_JOBS: usize = 8;
 const RETAINED_HISTORY: usize = 48;
 const RETAINED_EVENTS: usize = 32;
 /// How long a plan that replaced a running one waits for another edit.
@@ -56,6 +58,7 @@ pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
 
 pub(crate) struct App {
     registry: Option<NextRegistry>,
+    reuse_plans: bool,
     workspace: Option<PathBuf>,
     plan_cache: Option<PlanCache>,
     operation_paths: Option<Arc<OperationPaths>>,
@@ -64,6 +67,12 @@ pub(crate) struct App {
     analyzers: Arc<Semaphore>,
     planners: Arc<PlanQueue>,
     verifiers: Arc<Semaphore>,
+    /// What replays have worked out, kept for the life of the process and
+    /// shared by every job: each answer is keyed by what was asked.
+    replay_memo: Arc<chipwise::replay::ReplayMemo>,
+    /// Playback work has its own lane, so the view never queues behind a
+    /// verification that holds the verifier.
+    players: Arc<Semaphore>,
     simulations: Mutex<SimulationCache>,
     pub(crate) event_log: Option<Arc<EventLog>>,
 }
@@ -118,6 +127,7 @@ impl VerificationRun {
             .await;
     }
 
+    #[cfg(test)]
     pub(crate) async fn wait_for_report(&self) {
         let mut status = self.status.subscribe();
         let _ = status
@@ -138,22 +148,45 @@ impl App {
             None => application_registry(),
         }
     }
-    async fn simulation_permit(&self, run: &VerificationRun) -> Option<OwnedSemaphorePermit> {
+    async fn simulation_permit(
+        &self,
+        lane: &Arc<Semaphore>,
+        run: &VerificationRun,
+    ) -> Option<OwnedSemaphorePermit> {
         tokio::select! {
             biased;
             _ = run.superseded() => None,
-            permit = self.verifiers.clone().acquire_owned() => Some(permit.expect("verifier open")),
+            permit = lane.clone().acquire_owned() => Some(permit.expect("lane open")),
         }
     }
 
-    /// Keep the permit through an HTTP disconnect and release it immediately
-    /// when a newer revision supersedes the blocking work.
+    /// Run verification work: one at a time for the whole process.
     pub(crate) async fn run_simulation_work<T: Send + 'static>(
         &self,
         run: &VerificationRun,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<Option<T>, JoinError> {
-        let Some(permit) = self.simulation_permit(run).await else {
+        self.run_lane_work(&self.verifiers, run, work).await
+    }
+
+    /// Run playback work, beside any verification rather than after it.
+    pub(crate) async fn run_playback_work<T: Send + 'static>(
+        &self,
+        run: &VerificationRun,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<Option<T>, JoinError> {
+        self.run_lane_work(&self.players, run, work).await
+    }
+
+    /// Keep the permit through an HTTP disconnect and release it immediately
+    /// when a newer revision supersedes the blocking work.
+    async fn run_lane_work<T: Send + 'static>(
+        &self,
+        lane: &Arc<Semaphore>,
+        run: &VerificationRun,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<Option<T>, JoinError> {
+        let Some(permit) = self.simulation_permit(lane, run).await else {
             return Ok(None);
         };
         let run = run.clone();
@@ -186,11 +219,13 @@ impl App {
             .get(&key)
             .and_then(Weak::upgrade)
             .unwrap_or_else(|| {
-                let mut simulations = Simulations::new(run.canceled.clone());
-                if let Some((_, _, previous)) = cache
-                    .retained
-                    .iter()
-                    .find(|((job, _), prior, _)| job == id && prior.ptr_eq(&plan_key))
+                let mut simulations =
+                    Simulations::new(run.canceled.clone(), self.replay_memo.clone());
+                if self.reuse_plans
+                    && let Some((_, _, previous)) = cache
+                        .retained
+                        .iter()
+                        .find(|((job, _), prior, _)| job == id && prior.ptr_eq(&plan_key))
                 {
                     simulations.reuse_completed(previous, plan);
                 }
@@ -240,13 +275,17 @@ impl App {
             })
             .transpose()?;
         let event_log = EventLog::open(workspace.as_deref(), event_log_dir)?.map(Arc::new);
+        // A custom registry can observe inputs outside the serialized job.
+        // Its providers opt into their own stage reuse individually.
+        let reuse_plans = registry.is_none() && chipwise_cam::traces::reuse_enabled();
         Ok(Arc::new(Self {
-            plan_cache: if registry.is_none() {
+            reuse_plans,
+            plan_cache: if reuse_plans {
                 workspace.as_deref().map(PlanCache::new)
             } else {
                 None
             },
-            operation_paths: if registry.is_none() {
+            operation_paths: if reuse_plans {
                 workspace
                     .as_deref()
                     .map(|dir| Arc::new(OperationPaths::new(dir)))
@@ -260,6 +299,8 @@ impl App {
             analyzers: Arc::new(Semaphore::new(1)),
             planners: Arc::default(),
             verifiers: Arc::new(Semaphore::new(1)),
+            replay_memo: Arc::default(),
+            players: Arc::new(Semaphore::new(1)),
             simulations: Mutex::default(),
             event_log,
         }))
@@ -270,7 +311,7 @@ impl App {
         filename: &str,
         bytes: Vec<u8>,
     ) -> Result<Arc<Session>, ApiError> {
-        self.create_with(filename, bytes, |_| {})
+        self.create_with(filename, bytes, |_| Ok(()))
     }
 
     /// Import a STEP file with job settings adjusted before the first plan.
@@ -278,12 +319,12 @@ impl App {
         self: &Arc<Self>,
         filename: &str,
         bytes: Vec<u8>,
-        settings: impl FnOnce(&mut Value),
+        configure: impl FnOnce(&mut Draft) -> Result<(), String>,
     ) -> Result<Arc<Session>, ApiError> {
         let sha = format!("{:x}", Sha256::digest(&bytes));
         self.store_step(&sha, &bytes)?;
         let mut draft = Draft::new(filename, &sha);
-        settings(&mut draft.settings);
+        configure(&mut draft).map_err(ApiError::invalid)?;
         self.create_session(draft, bytes, "import")
     }
 
@@ -315,6 +356,88 @@ impl App {
         self.create_session(draft, bytes, "reopen")
     }
 
+    /// The operations a setup's auto-toolpaths would add, without adding
+    /// them: the setup is outlined with its suggestions on. Each comes with
+    /// its ID, kind, name and what it cuts. Blocks while it outlines.
+    pub fn suggestions(self: &Arc<Self>, id: &str, setup: &str) -> Result<Value, ApiError> {
+        let job = self.find(id)?;
+        let (mut draft, part, rev) = {
+            let state = job.lock()?;
+            let part = state
+                .part
+                .clone()
+                .ok_or_else(|| ApiError::invalid("The job's STEP is still being read"))?;
+            (state.draft.clone(), part, state.rev)
+        };
+        let present: BTreeSet<String> = draft
+            .engine
+            .operations
+            .iter()
+            .filter(|op| !draft.is_deleted(&op.id))
+            .map(|op| op.id.clone())
+            .collect();
+        let target = draft
+            .engine
+            .setups
+            .iter_mut()
+            .find(|candidate| candidate.id == setup)
+            .ok_or_else(|| ApiError::invalid(format!("unknown setup {setup:?}")))?;
+        target.suggest = true;
+        let input = draft.prepare(&part).map_err(ApiError::invalid)?;
+        let outlined = Planner::default()
+            .outline(&part, input, self.registry())
+            .map_err(ApiError::invalid)?;
+        let suggested: Vec<Value> = outlined
+            .job
+            .operations
+            .iter()
+            .filter(|op| op.setup == setup && !present.contains(&op.id))
+            .map(|op| {
+                json!({"id":op.id, "kind":op.kind, "name":op.name,
+                    "features":op.targets.as_ref().map(|t| &t.features),
+                    "faces":op.targets.as_ref().map(|t| &t.faces)})
+            })
+            .collect();
+        Ok(json!({"rev": rev, "setup": setup, "suggested": suggested}))
+    }
+
+    /// Match a changed STEP to a job's part and report what stays attached.
+    /// With `apply`, open the job on the new model as a new job, its picks
+    /// renumbered; the old job is left as it was. Analyses the new STEP, so
+    /// it blocks.
+    pub fn reimport(
+        self: &Arc<Self>,
+        id: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+        apply: bool,
+    ) -> Result<Value, ApiError> {
+        let job = self.find(id)?;
+        let (draft, old) = {
+            let state = job.lock()?;
+            let analyzed = state
+                .analyzed
+                .as_ref()
+                .ok_or_else(|| ApiError::invalid("The job's STEP is still being read"))?;
+            (state.draft.clone(), analyzed.part.clone())
+        };
+        let sha = format!("{:x}", Sha256::digest(&bytes));
+        let new = self.part(0, &sha, &bytes).map_err(ApiError::invalid)?.part;
+        let (mut draft, report) = draft.reimport(&old, &new);
+        // The new model stays in the part cache, so its mesh can be shown
+        // over the old part before the change is applied.
+        let mut result = json!({"report": report, "preview": {"model": sha}});
+        if apply {
+            draft.engine.step.filename = check_filename(filename).map_err(ApiError::invalid)?;
+            draft.engine.step.sha256 = sha.clone();
+            self.store_step(&sha, &bytes)?;
+            let job = self.create_session(draft, bytes, "reimport")?;
+            result["jobId"] = json!(job.id);
+            result["progress"] = json!(format!("/api/jobs/{}/events", job.id));
+        }
+        Ok(result)
+    }
+
     fn create_session(
         self: &Arc<Self>,
         draft: Draft,
@@ -323,12 +446,15 @@ impl App {
     ) -> Result<Arc<Session>, ApiError> {
         let id = Uuid::new_v4().to_string();
         let sha = draft.engine.step.sha256.clone();
+        let mut draft = draft;
+        draft.shop_tools = crate::api::workbench::shop::tools(self);
         self.persist(&id, 1, &draft)?;
         let job = Arc::new(Session::new(id.clone(), 1, draft, self.event_log.clone()));
-        self.jobs
-            .lock()
-            .map_err(ApiError::internal)?
-            .insert(id, job.clone());
+        {
+            let mut jobs = self.jobs.lock().map_err(ApiError::internal)?;
+            jobs.insert(id, job.clone());
+            self.evict_idle(&mut jobs);
+        }
         self.start_plan(&job, 1, Some((sha, bytes)), cause);
         Ok(job)
     }
@@ -376,10 +502,11 @@ impl App {
         if Uuid::parse_str(id).is_err() {
             return Err(missing());
         }
-        let mut jobs = self.jobs.lock().map_err(ApiError::internal)?;
-        if let Some(job) = jobs.get(id) {
-            return Ok(job.clone());
+        if let Some(job) = self.known_job(id) {
+            return Ok(job);
         }
+        // The saved job and its STEP are read without holding every job's
+        // lock; a request that reopened it meanwhile wins.
         let workspace = self.workspace.as_ref().ok_or_else(missing)?;
         let persisted = fs::read(workspace.join(format!("{id}.job.json"))).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
@@ -395,19 +522,62 @@ impl App {
         }
         let sha = step.sha256.clone();
         let bytes = self.workspace_step(&step.filename, &sha)?;
+        let mut draft = persisted.draft;
+        draft.shop_tools = crate::api::workbench::shop::tools(self);
         let job = Arc::new(Session::new(
             id.into(),
             persisted.rev,
-            persisted.draft,
+            draft,
             self.event_log.clone(),
         ));
-        jobs.insert(id.into(), job.clone());
+        {
+            let mut jobs = self.jobs.lock().map_err(ApiError::internal)?;
+            if let Some(open) = jobs.get(id) {
+                open.touch();
+                return Ok(open.clone());
+            }
+            jobs.insert(id.into(), job.clone());
+            self.evict_idle(&mut jobs);
+        }
         self.start_plan(&job, persisted.rev, Some((sha, bytes)), "resume");
         Ok(job)
     }
 
+    /// [App::find] off the async workers when the job has to be read from
+    /// the workspace.
+    pub(crate) async fn find_job(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, ApiError> {
+        if let Some(job) = self.known_job(id) {
+            return Ok(job);
+        }
+        let (app, id) = (self.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || app.find(&id))
+            .await
+            .map_err(ApiError::internal)?
+    }
+
     pub(crate) fn known_job(&self, id: &str) -> Option<Arc<Session>> {
-        self.jobs.lock().ok()?.get(id).cloned()
+        let job = self.jobs.lock().ok()?.get(id).cloned()?;
+        job.touch();
+        Some(job)
+    }
+
+    /// Drop the least recently used jobs past [RETAINED_JOBS] that nothing
+    /// is using: no request, plan or verification holds them. Only a job
+    /// the workspace saved goes, since [App::find] reopens it from there.
+    fn evict_idle(&self, jobs: &mut HashMap<String, Arc<Session>>) {
+        if self.workspace.is_none() || jobs.len() <= RETAINED_JOBS {
+            return;
+        }
+        let mut idle: Vec<_> = jobs
+            .iter()
+            .filter(|(_, job)| Arc::strong_count(job) == 1)
+            .map(|(id, job)| (job.last_used(), id.clone()))
+            .collect();
+        idle.sort();
+        let excess = jobs.len() - RETAINED_JOBS;
+        for (_, id) in idle.into_iter().take(excess) {
+            jobs.remove(&id);
+        }
     }
 
     /// The job for this STEP that was edited last. A new import starts from
@@ -447,6 +617,40 @@ impl App {
             .map(|(rev, id)| json!({"jobId":id, "rev":rev, "edited":null}))
     }
 
+    /// The workspace's edited jobs, the latest first: what each is on, how
+    /// many toolpaths it has, and when it was last saved.
+    pub fn recent_jobs(&self, limit: usize) -> Vec<Value> {
+        let Some(workspace) = &self.workspace else {
+            return Vec::new();
+        };
+        let Ok(entries) = fs::read_dir(workspace) else {
+            return Vec::new();
+        };
+        let mut saved: Vec<_> = entries
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                let id = name.to_str()?.strip_suffix(".job.json")?.to_owned();
+                Uuid::parse_str(&id).ok()?;
+                Some((entry.metadata().ok()?.modified().ok()?, id, entry.path()))
+            })
+            .collect();
+        saved.sort_by(|a, b| b.0.cmp(&a.0));
+        saved
+            .into_iter()
+            .filter_map(|(modified, id, path)| {
+                let file: SavedFile = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+                let engine = &file.draft["engine"];
+                let edited = modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
+                (file.rev > 1).then(|| {
+                    json!({"jobId":id, "file":engine["step"]["filename"], "edited":edited,
+                        "toolpaths":engine["operations"].as_array().map_or(0, Vec::len)})
+                })
+            })
+            .take(limit)
+            .collect()
+    }
+
     pub fn persist(&self, id: &str, rev: u64, draft: &Draft) -> Result<(), ApiError> {
         if let Some(workspace) = &self.workspace {
             let bytes = serde_json::to_vec(&SavedRef { rev, draft }).map_err(ApiError::internal)?;
@@ -454,6 +658,16 @@ impl App {
                 .map_err(ApiError::internal)?;
         }
         Ok(())
+    }
+
+    /// A model read earlier, such as a re-import's preview, while it is
+    /// still in memory.
+    pub fn cached_part(&self, sha: &str) -> Option<Arc<Part>> {
+        let parts = self.parts.lock().ok()?;
+        parts
+            .iter()
+            .find(|entry| entry.0 == sha)
+            .map(|entry| entry.1.part.clone())
     }
 
     fn part(&self, rev: u64, sha: &str, bytes: &[u8]) -> Result<Analyzed, String> {
@@ -687,23 +901,28 @@ impl App {
         job.record(rev, "plan_started", || json!({}));
         let draft = state.draft.clone();
         let analyzed = state.analyzed.clone().ok_or("STEP import did not finish")?;
+        // The bodies the job machines; the stock and fixture bodies are not
+        // part of what it cuts or checks.
+        let machined =
+            chipwise_cam::bodies::machined(&analyzed.part, draft.engine.bodies)?.map(Arc::new);
         let prior = state.plan.clone();
-        let prior_input = state.input.clone();
+        let prior_input = state.input.as_ref().and_then(|input| input.ordered);
         let cancellation = state.cancellation.clone();
         job.phase(&mut state, "planning", 0);
         drop(state);
-        let part = &analyzed.part;
+        let part = machined.as_ref().unwrap_or(&analyzed.part);
 
         let started = Instant::now();
         let input = draft.prepare(part)?;
-        let key = serde_json::to_value(&input).map_err(|error| error.to_string())?;
+        let prepared = PreparedInput::new(&input, self.reuse_plans).map_err(|error| error.to_string())?;
+        let ordered = prepared.ordered;
         log_timing(rev, "prepare", started);
         let started = Instant::now();
-        let prior = prior.filter(|_| prior_input.as_ref() == Some(&key));
+        let prior = prior.filter(|_| ordered.is_some() && prior_input == ordered);
         let reused = prior.is_some();
         // Every new job owns its own draft and reports. An identical import can
         // share its immutable native plan without recomputing plan metadata.
-        let import_plan = if editing {
+        let import_plan = if editing || !self.reuse_plans {
             None
         } else {
             analyzed
@@ -711,21 +930,21 @@ impl App {
                 .lock()
                 .map_err(|error| error.to_string())?
                 .as_ref()
-                .filter(|(input, _)| *input == key)
+                .filter(|(input, _)| Some(*input) == ordered)
                 .map(|(_, plan)| Arc::clone(plan))
         };
         let reused_import = import_plan.is_some();
         let cache_key = self
             .plan_cache
             .as_ref()
-            .map(|_| PlanCache::key(&part.sha256, &key));
+            .map(|_| PlanCache::key(&part.sha256, &prepared.value));
         let disk_hit = if reused || reused_import {
             None
         } else {
             self.plan_cache
                 .as_ref()
                 .zip(cache_key.as_deref())
-                .and_then(|(cache, key)| cache.load(key))
+                .and_then(|(cache, key)| cache.load(key, ordered?))
                 .filter(|plan| plan.job.step.sha256 == part.sha256)
                 .map(Arc::new)
         };
@@ -773,11 +992,14 @@ impl App {
             },
             started,
         );
-        if !editing && !reused_import {
+        if let Some(ordered) = ordered
+            && !editing
+            && !reused_import
+        {
             *analyzed
                 .import_plan
                 .lock()
-                .map_err(|error| error.to_string())? = Some((key.clone(), plan.clone()));
+                .map_err(|error| error.to_string())? = Some((ordered, plan.clone()));
         }
 
         let started = Instant::now();
@@ -788,7 +1010,7 @@ impl App {
                 .flatten()
                 .find(|item| item["id"] == plan.job.machine)
                 .unwrap_or(&Value::Null);
-            presentation::operation_motion_summary(part, &plan, profile)
+            presentation::operation_motion_summary(part, &plan, profile, Some(&self.replay_memo))
         });
         log_timing(rev, "motion summary", started);
 
@@ -797,6 +1019,7 @@ impl App {
         if state.rev != rev {
             return Ok(None);
         }
+        state.part = Some(part.clone());
         state.draft.reconcile(&plan);
         if let Some(summary) = motion_summary {
             state.motion_summary = summary;
@@ -806,22 +1029,26 @@ impl App {
                 .draft
                 .prepare(part)
                 .ok()
-                .and_then(|input| serde_json::to_value(input).ok())
-                .or(Some(key));
+                .and_then(|input| PreparedInput::new(&input, self.reuse_plans).ok())
+                .or(Some(prepared));
             state.plan_revision = Some(rev);
         }
         if !reused {
             state.operation_previews.clear();
-            state.plan_cache_keys = cache_key.filter(|_| !reused_disk).map(|input| {
-                let reconciled = state
-                    .input
-                    .as_ref()
-                    .map_or_else(|| input.clone(), |job| PlanCache::key(&part.sha256, job));
-                PlanKeys {
-                    input,
-                    reconciled,
-                    overwrite: !reused_import,
-                }
+            state.plan_cache_keys = cache_key.filter(|_| !reused_disk).and_then(|input| {
+                let job = state.input.as_ref()?;
+                let reconciled = PlanCache::key(&part.sha256, &job.value);
+                Some((
+                    PlanKeys {
+                        input,
+                        reconciled,
+                        overwrite: !reused_import,
+                    },
+                    OrderedInputs {
+                        input: ordered?,
+                        reconciled: job.ordered?,
+                    },
+                ))
             });
         }
         state.reused_plan = reused || reused_import || reused_disk;
@@ -913,11 +1140,11 @@ impl App {
                         return None;
                     }
                     log_timing(rev, "verification", started);
-                    if let Some((cache, keys)) = cache_write
+                    if let Some((cache, (keys, ordered))) = cache_write
                         && worker_run.is_current()
                     {
                         let started = Instant::now();
-                        match cache.store(keys, &plan) {
+                        match cache.store_plan(keys, ordered, &plan) {
                             Ok(true) => log_timing(rev, "plan disk store", started),
                             Ok(false) => {}
                             Err(error) => {
@@ -1024,7 +1251,7 @@ impl App {
 struct Analyzed {
     part: Arc<Part>,
     engine: Arc<Mutex<Planner>>,
-    import_plan: Arc<Mutex<Option<(Value, Arc<Planned>)>>>,
+    import_plan: Arc<Mutex<Option<([u8; 32], Arc<Planned>)>>>,
     /// Stops an option's timing plan so a job's own plan takes the planner.
     timing: Arc<Mutex<CancellationToken>>,
 }
@@ -1102,6 +1329,8 @@ pub(crate) struct Session {
     /// Someone has the job on screen, so its plan goes ahead of jobs only
     /// resumed in the background.
     viewed: watch::Sender<bool>,
+    /// When a request last found this job, to evict the idlest first.
+    used: Mutex<Instant>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -1124,15 +1353,18 @@ pub(crate) struct JobState {
     operation_previews: HashMap<String, Arc<OperationPreviewGates>>,
     plan_revision: Option<u64>,
     reused_plan: bool,
+    row_store: presentation::RowStore,
     motion_summary: presentation::MotionSummary,
-    input: Option<Value>,
-    plan_cache_keys: Option<PlanKeys>,
+    input: Option<PreparedInput>,
+    plan_cache_keys: Option<(PlanKeys, OrderedInputs)>,
     pub working: bool,
     /// This revision replaced one that was still planning.
     settling: bool,
     /// Stops this revision's plan.
     cancellation: CancellationToken,
     pub error: Option<String>,
+    /// The operation being planned when the plan failed, if it had started one.
+    pub error_operation: Option<String>,
     pub verification: Option<Value>,
     pub verification_error: Option<String>,
     pub verification_pct: u8,
@@ -1161,11 +1393,14 @@ pub(crate) struct BuiltPaths {
     pub setups: HashMap<String, String>,
 }
 
-/// An operation id, its setup's work frame and its toolpath.
+/// An operation id, its setup's work frame, its toolpath (none when it was
+/// refused) and what the published operation will say of it: `refused`,
+/// `refusal` and `errors`.
 pub(crate) type BuiltPath = (
     String,
     crate::geometry::Frame,
-    Arc<chipwise_toolpath::Toolpath>,
+    Option<Arc<chipwise_toolpath::Toolpath>>,
+    Value,
 );
 
 /// The simulation of the toolpaths finished so far while a revision is
@@ -1198,8 +1433,10 @@ impl JobState {
                 .or_else(|| self.plan.clone())
                 .ok_or_else(too_early)?;
             let mut toolpaths: BTreeMap<String, Vec<_>> = BTreeMap::new();
-            for (op, _, path) in &self.built.ops {
-                if let Some(setup) = self.built.setups.get(op) {
+            for (op, _, path, _) in &self.built.ops {
+                if let Some(path) = path
+                    && let Some(setup) = self.built.setups.get(op)
+                {
                     toolpaths
                         .entry(setup.clone())
                         .or_default()
@@ -1215,6 +1452,15 @@ impl JobState {
             });
         }
         Ok(self.partial.as_ref().expect("partial simulation"))
+    }
+
+    /// The plan toolpaths made so far are lowered on: the outline of the
+    /// first plan, or the last plan.
+    pub(crate) fn built_base(&self) -> Option<Arc<Planned>> {
+        self.outline
+            .as_ref()
+            .map(|outline| outline.planned.clone())
+            .or_else(|| self.plan.clone())
     }
 
     /// Drop the preview simulation, stopping any of its work still running.
@@ -1256,6 +1502,7 @@ impl JobState {
             self.verification.as_ref(),
             self.working,
             self.error.as_deref().or(self.verification_error.as_deref()),
+            Some(&self.row_store),
         );
         snapshot["verification"] =
             json!({"pct":self.verification_pct, "current":self.verification.is_some()});
@@ -1264,6 +1511,21 @@ impl JobState {
         }
         snapshot["planRevision"] = json!(self.current_plan().and(self.plan_revision));
         snapshot["planning"] = json!(self.working);
+        // A plan that failed: its error, and the operation and setup it was
+        // planning, so the page says what went wrong where.
+        if let Some(message) = self.error.as_deref().filter(|_| !self.working) {
+            let operation = self.error_operation.as_deref();
+            let setup = operation.and_then(|op| {
+                snapshot["setups"].as_array()?.iter().find_map(|setup| {
+                    setup["ops"]
+                        .as_array()?
+                        .iter()
+                        .any(|row| row["id"] == op)
+                        .then(|| setup["id"].clone())
+                })
+            });
+            snapshot["planError"] = json!({"message":message, "op":operation, "setup":setup});
+        }
         snapshot["outline"] = json!(outline.is_some());
         snapshot["history"] = json!({
             "undo":self.undo.back().map(|(label, _)| label),
@@ -1288,6 +1550,25 @@ impl JobState {
             Some(outline) if self.working => &outline.draft,
             _ => &self.draft,
         }
+    }
+
+    /// The plan a geometry pick is checked against: the current one, or while
+    /// a later one is being made, the last one published, as long as no edit
+    /// since has changed anything but the toolpaths. Their setups, stock and
+    /// settings, and so the features a pick names, are still that plan's.
+    pub fn pick_plan(&self, part: &Part) -> Option<&Planned> {
+        if !self.working {
+            return self.current_plan();
+        }
+        let plan = self.plan.as_deref()?;
+        let published = &self.input.as_ref()?.value;
+        let now = serde_json::to_value(self.editable_draft().prepare(part).ok()?).ok()?;
+        let without_operations = |job: &Value| {
+            let mut job = job.clone();
+            job.as_object_mut()?.remove("operations");
+            Some(job)
+        };
+        (without_operations(published)? == without_operations(&now)?).then_some(plan)
     }
 
     pub fn current_plan(&self) -> Option<&Planned> {
@@ -1419,7 +1700,14 @@ pub(crate) fn apply_acceptances(draft: &Draft, verification: &mut Value) {
     }
 }
 
+/// What an accepted problem is recorded under.
 pub(crate) fn problem_key(problem: &Value) -> String {
+    // A typed finding is known by its code and place (`Finding::id`), which
+    // is also what the library's post request takes. Rewording it, or an
+    // edit that moves its program line or time, keeps the acceptance.
+    if let Some(finding) = problem["finding"].as_str() {
+        return finding.to_owned();
+    }
     // The native region identity is independent of presentation labels.
     problem["noteReview"].as_str().map_or_else(
         || legacy_note_key(problem),
@@ -1451,6 +1739,18 @@ fn legacy_note_key(problem: &Value) -> String {
 }
 
 impl Session {
+    fn touch(&self) {
+        if let Ok(mut used) = self.used.lock() {
+            *used = Instant::now();
+        }
+    }
+
+    fn last_used(&self) -> Instant {
+        self.used
+            .lock()
+            .map_or_else(|_| Instant::now(), |used| *used)
+    }
+
     /// A visible page shows this job: a background plan for it moves ahead.
     pub(crate) fn view(&self) {
         self.viewed
@@ -1468,6 +1768,7 @@ impl Session {
             channel,
             event_log,
             viewed: watch::Sender::new(false),
+            used: Mutex::new(Instant::now()),
             inner: Mutex::new(JobState {
                 rev,
                 draft,
@@ -1487,10 +1788,12 @@ impl Session {
                 operation_previews: HashMap::new(),
                 plan_revision: None,
                 reused_plan: false,
+                row_store: Default::default(),
                 motion_summary: presentation::MotionSummary::default(),
                 input: None,
                 plan_cache_keys: None,
                 error: None,
+                error_operation: None,
                 verification: None,
                 verification_error: None,
                 verification_pct: 0,
@@ -1661,6 +1964,7 @@ impl Session {
         state.working = true;
         state.verifying = false;
         state.error = None;
+        state.error_operation = None;
         state.verification_error = None;
         state.verification = None;
         state.verification_pct = 0;
@@ -1685,6 +1989,15 @@ impl Session {
                     .find_map(|event| event["phase"].as_str());
                 json!({"stage":phase, "reason":code})
             });
+            // The planner announces each operation as it starts it, so the
+            // last one announced is the one it failed on.
+            state.error_operation = state
+                .events
+                .iter()
+                .rev()
+                .find(|event| event["phase"] == "planning" && event["rev"] == rev)
+                .and_then(|event| event["op"].as_str())
+                .map(str::to_owned);
             state.error = Some(reason.clone());
             self.event(
                 &mut state,
@@ -1736,11 +2049,12 @@ impl Session {
         let Ok(frame) = crate::geometry::Frame::from_setup(built.setup) else {
             return;
         };
-        let path = Arc::new(built.path.clone());
+        let path = built.path.map(|path| Arc::new(path.clone()));
         let Ok(mut state) = self.lock() else { return };
         if state.rev != rev || !state.working {
             return;
         }
+        let result = presentation::built_result(&state.draft, built.kind, built.outcome);
         if state.built.rev != rev {
             state.built = BuiltPaths {
                 rev,
@@ -1756,8 +2070,8 @@ impl Session {
         state.built.version += 1;
         let ops = &mut state.built.ops;
         match ops.iter_mut().find(|(id, ..)| id == built.operation) {
-            Some(entry) => *entry = (built.operation.to_owned(), frame, path),
-            None => ops.push((built.operation.to_owned(), frame, path)),
+            Some(entry) => *entry = (built.operation.to_owned(), frame, path, result),
+            None => ops.push((built.operation.to_owned(), frame, path, result)),
         }
         // Live only: a client that joins later asks /built for all of them,
         // so these never push earlier events out of the replay buffer.
@@ -1791,6 +2105,72 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Past the limit, the jobs used longest ago go first, and only those
+    /// nothing holds; without a workspace to reopen them from, none go.
+    #[test]
+    fn idle_jobs_past_the_limit_are_evicted_least_recently_used_first() {
+        let session = |n: usize| {
+            let id = format!("job-{n}");
+            let job = Arc::new(Session::new(id.clone(), 1, Draft::new("part.step", &"0".repeat(64)), None));
+            std::thread::sleep(Duration::from_millis(2));
+            (id, job)
+        };
+        let jobs = || -> HashMap<String, Arc<Session>> {
+            (0..RETAINED_JOBS + 3).map(session).collect()
+        };
+        let workspace = tempfile::tempdir().unwrap();
+        let app = App::open(Some(workspace.path().into()), None, Some("off".into())).unwrap();
+        let mut open = jobs();
+        // The oldest is in use and the second oldest was just found again.
+        let held = open["job-0"].clone();
+        open["job-1"].touch();
+        app.evict_idle(&mut open);
+        assert_eq!(open.len(), RETAINED_JOBS);
+        for gone in ["job-2", "job-3", "job-4"] {
+            assert!(!open.contains_key(gone), "{gone}");
+        }
+        assert!(open.contains_key("job-0") && open.contains_key("job-1"));
+        drop(held);
+
+        let memory = App::open(None, None, Some("off".into())).unwrap();
+        let mut open = jobs();
+        memory.evict_idle(&mut open);
+        assert_eq!(open.len(), RETAINED_JOBS + 3);
+    }
+
+    #[test]
+    fn recent_jobs_lists_edited_jobs_latest_first() {
+        let workspace = tempfile::tempdir().unwrap();
+        let save = |id: Uuid, rev: u64, file: &str, ops: usize| {
+            let draft =
+                json!({"engine":{"step":{"filename":file}, "operations":vec![json!({}); ops]}});
+            fs::write(
+                workspace.path().join(format!("{id}.job.json")),
+                serde_json::to_vec(&json!({"rev":rev, "draft":draft})).unwrap(),
+            )
+            .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let (older, untouched, newer) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        save(older, 4, "bracket.step", 3);
+        save(untouched, 1, "fresh.step", 0);
+        save(newer, 2, "mold.step", 1);
+        let app = App::open(Some(workspace.path().into()), None, None).unwrap();
+        let recent = app.recent_jobs(8);
+        let listed: Vec<_> = recent
+            .iter()
+            .map(|job| (job["file"].clone(), job["toolpaths"].clone()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (json!("mold.step"), json!(1)),
+                (json!("bracket.step"), json!(3))
+            ]
+        );
+        assert_eq!(recent[0]["jobId"], json!(newer.to_string()));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_new_part_is_shown_while_its_first_plan_waits() {
@@ -1946,14 +2326,11 @@ mod tests {
         // emits more progress than it holds, so the outcome is read from the
         // lossless event log instead.
         let root = tempfile::tempdir().unwrap();
-        let app = App::open(None, None, Some(root.path().to_owned())).unwrap();
-        let bytes = include_bytes!("../../../cam/samples/bracket.step");
-        let job = app.create("bracket.step", bytes.to_vec()).unwrap();
-        let (past, mut live) = job.subscribe().unwrap();
-        let mut events = Vec::from(past);
-        while !events.iter().any(|event| event["op"].is_string()) {
-            events.push(live.recv().await.unwrap());
-        }
+        let (registry, started, finish) = held_facing();
+        let app = App::open(None, Some(registry), Some(root.path().to_owned())).unwrap();
+        let bytes = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let job = app.create("cube.step", bytes.to_vec()).unwrap();
+        running(started).await;
         let revise = |rev| {
             let mut state = job.lock().unwrap();
             assert!(state.working);
@@ -1968,6 +2345,7 @@ mod tests {
         };
         let second = revise(2);
         let third = revise(3);
+        finish.send(()).unwrap();
         assert!(second.await.unwrap().is_none());
         let snapshot = third.await.unwrap().unwrap();
         assert_eq!(snapshot["planRevision"], 3);
@@ -2039,14 +2417,15 @@ mod tests {
         }
     }
 
-    /// Facing that stands still the first time it is planned, until the test
-    /// lets it go. A plan is then known to be running without a slow part.
-    struct HeldFacing {
+    /// A strategy that stands still the first time it is planned, until the
+    /// test lets it go. A plan is then known to be running without a slow
+    /// part.
+    struct Held {
         started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
         release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     }
 
-    impl chipwise_cam::engine::NextPlanner for HeldFacing {
+    impl chipwise_cam::engine::NextPlanner for Held {
         fn plan(
             &self,
             _: chipwise_cam::engine::NextPlanInput<'_>,
@@ -2063,23 +2442,32 @@ mod tests {
         }
     }
 
-    /// A registry whose only strategy is [`HeldFacing`], when the first
-    /// facing plan started, and the handle that lets it finish.
+    /// Make `kind` a [`Held`] strategy in the registry. Returns when its
+    /// first plan started and the handle that lets it finish.
+    fn hold(
+        registry: &mut NextRegistry,
+        kind: &str,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (started, running) = std::sync::mpsc::channel();
+        let (finish, release) = std::sync::mpsc::channel();
+        registry.register(
+            kind,
+            Held {
+                started: Mutex::new(Some(started)),
+                release: Mutex::new(Some(release)),
+            },
+        );
+        (running, finish)
+    }
+
+    /// A registry whose only strategy is a held facing.
     fn held_facing() -> (
         NextRegistry,
         std::sync::mpsc::Receiver<()>,
         std::sync::mpsc::Sender<()>,
     ) {
-        let (started, running) = std::sync::mpsc::channel();
-        let (finish, release) = std::sync::mpsc::channel();
         let mut registry = NextRegistry::default();
-        registry.register(
-            chipwise_cam::spec::targets::FACING,
-            HeldFacing {
-                started: Mutex::new(Some(started)),
-                release: Mutex::new(Some(release)),
-            },
-        );
+        let (running, finish) = hold(&mut registry, chipwise_cam::spec::targets::FACING.as_str());
         (registry, running, finish)
     }
 
@@ -2100,7 +2488,7 @@ mod tests {
         tokio::task::spawn_blocking(move || started.recv_timeout(Duration::from_secs(60)))
             .await
             .unwrap()
-            .expect("the resumed job's plan started");
+            .expect("the held plan started");
     }
 
     /// A job being opened stops a resumed job's plan that is already
@@ -2139,16 +2527,14 @@ mod tests {
     /// while the rest of the job is still being planned.
     #[tokio::test(flavor = "multi_thread")]
     async fn toolpaths_made_so_far_simulate_before_the_plan_is_done() {
-        let app = App::open(None, None, None).unwrap();
-        let bracket = include_bytes!("../../../cam/samples/bracket.step");
-        let job = app.create("bracket.step", bracket.to_vec()).unwrap();
-        let (_, mut live) = job.subscribe().unwrap();
-        loop {
-            let event = live.recv().await.unwrap();
-            if event["type"] == "built" {
-                break;
-            }
-        }
+        // Facing is planned for real. The floor finish after it is held, so
+        // the plan is known to be unfinished with one toolpath made.
+        let mut registry = NextRegistry::with_builtin_strategies();
+        let (started, finish) = hold(&mut registry, chipwise_cam::spec::targets::FLAT_FINISH.as_str());
+        let app = App::open(None, Some(registry), None).unwrap();
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        running(started).await;
         let (rev, planned, simulations, part, built) = {
             let mut state = job.lock().unwrap();
             assert!(state.working, "the plan is still being made");
@@ -2173,14 +2559,14 @@ mod tests {
             .clone();
         let simulation = tokio::task::spawn_blocking(move || {
             simulations
-                .get(rev, &setup, &part, &planned)
+                .playback(rev, &setup, &part, &planned)
                 .map_err(|e| e.to_string())
         })
         .await
         .unwrap()
         .unwrap();
         let labels = presentation::DiagnosticLabels::new(None, None);
-        let manifest = simulation.manifest(rev, "s", String::new(), 64, &[], &labels);
+        let manifest = simulation.manifest(rev, "s", String::new(), 64, None, &labels);
         let simulated: Vec<_> = manifest["ops"]
             .as_array()
             .unwrap()
@@ -2194,6 +2580,212 @@ mod tests {
         );
         assert!(manifest["total"].as_f64().unwrap() > 0.);
         job.lock().unwrap().cancellation.cancel();
+        finish.send(()).unwrap();
+    }
+
+    /// From #209: the simulation plays as soon as the toolpaths are made. It
+    /// does not wait for the plan to be verified, and what verification
+    /// finds is added to the same playback afterwards.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_simulation_plays_before_the_plan_is_verified() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+        };
+        use tower::ServiceExt;
+
+        let app = App::open(None, None, None).unwrap();
+        // Nothing is verified while this is held.
+        let verifier = app.verifiers.clone().acquire_owned().await.unwrap();
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let (past, mut live) = job.subscribe().unwrap();
+        let mut ready = past
+            .iter()
+            .any(|event| event["type"] == "rev" && event["state"] == "ready");
+        while !ready {
+            let event = live.recv().await.unwrap();
+            ready = event["type"] == "rev" && event["state"] == "ready";
+        }
+        let router = crate::api::router_for(app.clone());
+        let get = |uri: String| {
+            let router = router.clone();
+            async move {
+                let request = Request::builder()
+                    .uri(uri)
+                    .header("host", "127.0.0.1:8737")
+                    .body(Body::empty())
+                    .unwrap();
+                let response = router.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    status,
+                    StatusCode::OK,
+                    "{}",
+                    String::from_utf8_lossy(&bytes)
+                );
+                bytes
+            }
+        };
+        let manifest = || async {
+            let uri = format!("/api/jobs/{}/sim?resolution=32", job.id);
+            serde_json::from_slice::<Value>(&get(uri).await).unwrap()
+        };
+
+        let playing = manifest().await;
+        {
+            let state = job.lock().unwrap();
+            assert!(state.verifying, "the check waits its turn");
+            assert!(state.verification.is_none());
+        }
+        assert_eq!(playing["verified"], false);
+        assert_eq!(playing["source"], "planned");
+        assert!(playing["total"].as_f64().unwrap() > 0.);
+        assert!(playing["segments"]["count"].as_u64().unwrap() > 0);
+        assert!(playing["ops"].as_array().unwrap().len() > 1);
+        assert!(playing["summary"]["remainingMm3"].as_f64().unwrap() > 0.);
+        // What went wrong is the check's to say, and it has not said yet.
+        assert_eq!(playing["problems"], json!([]));
+        assert!(playing["summary"]["collisions"].is_null());
+        assert!(playing["summary"]["gougeMaxMm"].is_null());
+        assert!(playing["summary"]["leftoverMaxMm"].is_null());
+        assert!(playing["machineTotal"].is_null());
+        let volume = get(playing["volume"]["url"].as_str().unwrap().to_owned()).await;
+        assert!(!volume.is_empty(), "the stock plays too");
+
+        drop(verifier);
+        let run = job.lock().unwrap().verification_run();
+        run.wait_for_report().await;
+        let checked = manifest().await;
+        assert_eq!(checked["verified"], true);
+        assert_eq!(checked["summary"]["collisions"], 0);
+        assert_eq!(checked["summary"]["gougeMaxMm"], 0.0);
+        // The check adds to the playback; it does not replace what plays.
+        assert_eq!(checked["segments"], playing["segments"]);
+        assert_eq!(checked["total"], playing["total"]);
+        assert_eq!(checked["volume"], playing["volume"]);
+        for (after, before) in checked["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(playing["ops"].as_array().unwrap())
+        {
+            assert_eq!(after["id"], before["id"]);
+            assert_eq!(after["t0"], before["t0"]);
+            assert_eq!(after["t1"], before["t1"]);
+        }
+        // Each finding the check timed sits on the playback's clock.
+        let total = checked["total"].as_f64().unwrap();
+        for problem in checked["problems"].as_array().unwrap() {
+            if let Some(t) = problem["t"].as_f64() {
+                assert!((0. ..=total).contains(&t), "{problem}");
+            }
+        }
+    }
+
+    /// The replay's sweep of the cutter against the part is asked again only
+    /// about motion it has not seen. A feed edit changes when the tool is
+    /// where, not where it goes, so the verification after it takes its
+    /// answers from the one before and finds the same.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn verification_after_an_edit_sweeps_only_new_motion_against_the_part() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Request, header},
+        };
+        use tower::ServiceExt;
+
+        let app = App::open(None, None, None).unwrap();
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let (past, mut live) = job.subscribe().unwrap();
+        let mut ready = past
+            .iter()
+            .any(|event| event["type"] == "rev" && event["state"] == "ready");
+        while !ready {
+            let event = live.recv().await.unwrap();
+            ready = event["type"] == "rev" && event["state"] == "ready";
+        }
+        let verified = || async {
+            let run = job.lock().unwrap().verification_run();
+            run.wait_for_report().await;
+            let state = job.lock().unwrap();
+            let report = state.verification.clone().expect("a report");
+            (state.rev, report)
+        };
+        let part_rows = |report: &Value| -> Vec<Value> {
+            report["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|problem| problem["kind"] == "gouge")
+                .map(|problem| json!([problem["code"], problem["op"], problem["xyz"]]))
+                .collect()
+        };
+        let (rev, first) = verified().await;
+        let (reused, swept) = app.replay_memo.gouges.counts();
+        assert_eq!(reused, 0, "nothing to reuse the first time");
+        assert!(swept > 0, "every cutting chord was swept");
+        let (reused, certified) = app.replay_memo.blends.counts();
+        assert_eq!(reused, 0);
+        assert!(certified > 0, "blending was certified for some operation");
+        // The post options with the blend cap certified for each operation.
+        let caps = |job: &Session| -> String {
+            let state = job.lock().unwrap();
+            let replays = app.replayed(&job.id, state.rev).expect("replays");
+            let setup = state.require_plan().unwrap().programs[0].setup.clone();
+            let replay = replays.completed(&setup).expect("the setup was replayed");
+            let lowering = replay.lowering.as_ref().expect("it was posted");
+            serde_json::to_string(lowering.certified()).unwrap()
+        };
+        let first_caps = caps(&job);
+
+        let snapshot = job.lock().unwrap().snapshot(&job.id);
+        let facing = snapshot["setups"][0]["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["kind"] == chipwise_cam::spec::targets::FACING)
+            .expect("the cube is faced");
+        let feed = facing["params"]["feed"]["value"].as_f64().unwrap() * 0.9;
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(format!(
+                "/api/jobs/{}/ops/{}",
+                job.id,
+                facing["id"].as_str().unwrap()
+            ))
+            .header(header::HOST, "127.0.0.1:8737")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::IF_MATCH, format!("\"{rev}\""))
+            .body(Body::from(json!({"params":{"feed":feed}}).to_string()))
+            .unwrap();
+        let response = crate::api::router_for(app.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+        let (edited, second) = verified().await;
+        assert_eq!(edited, rev + 1);
+        let (now_reused, now_swept) = app.replay_memo.gouges.counts();
+        assert_eq!(
+            (now_reused, now_swept),
+            (swept, swept),
+            "every chord was answered from the first verification"
+        );
+        // The same for blending: no operation was certified again, and the
+        // post got the same caps.
+        assert_eq!(app.replay_memo.blends.counts(), (certified, certified));
+        assert_eq!(caps(&job), first_caps);
+        assert_eq!(part_rows(&second), part_rows(&first));
     }
 
     /// After a restart every open tab resumes its saved job the same way. The
@@ -2289,11 +2881,11 @@ mod tests {
         let job = Arc::new(Session::new(
             "test".into(),
             1,
-            Draft::new("bracket.step", ""),
+            Draft::new("cube.step", ""),
             None,
         ));
-        let bytes = include_bytes!("../../../cam/samples/bracket.step");
-        app.analyze(&job, 1, "bracket", bytes).unwrap();
+        let bytes = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        app.analyze(&job, 1, "cube", bytes).unwrap();
         app.plan(&job, 1, false).unwrap();
         job.lock().unwrap().verifying = true;
         app.publish_verification(&job, 1, Err("Check failed".into()));
@@ -2315,6 +2907,59 @@ mod tests {
         assert!(failed["planRevision"].is_null());
         assert!(failed["verification"]["error"].is_null());
         assert!(!app.start_verification(&job, 2));
+        // A failed plan says so, and names no operation it had not started.
+        assert_eq!(failed["planning"], false);
+        assert_eq!(failed["planError"]["message"], "Plan failed");
+        assert!(
+            failed["planError"]["op"].is_null(),
+            "{}",
+            failed["planError"]
+        );
+    }
+
+    /// A plan that fails while planning an operation names that operation
+    /// and its setup, so the page shows the error on its row.
+    #[tokio::test]
+    async fn a_failed_plan_names_the_operation_it_stopped_on() {
+        let app = App::open_with_registry(None, None).unwrap();
+        let job = Arc::new(Session::new(
+            "test".into(),
+            1,
+            Draft::new("cube.step", ""),
+            None,
+        ));
+        let bytes = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        app.analyze(&job, 1, "cube", bytes).unwrap();
+        app.plan(&job, 1, false).unwrap();
+        let (op, setup) = {
+            let snapshot = job.lock().unwrap().snapshot(&job.id);
+            let setup = &snapshot["setups"][0];
+            (
+                setup["ops"][0]["id"].as_str().unwrap().to_owned(),
+                setup["id"].clone(),
+            )
+        };
+        let mut state = job.lock().unwrap();
+        let draft = state.draft.clone();
+        job.begin_revision(&mut state, draft, 2);
+        drop(state);
+        job.plan_progress(
+            2,
+            PlanProgress {
+                operation: &op,
+                done: 0,
+                total: 1,
+                pass: 0,
+            },
+        );
+        let failed = job
+            .fail_plan(2, "The vise cannot grip this stock", "planner_error", true)
+            .unwrap();
+        assert_eq!(failed["planning"], false);
+        assert_eq!(
+            failed["planError"],
+            json!({"message":"The vise cannot grip this stock", "op":op, "setup":setup})
+        );
     }
 
     #[tokio::test]
@@ -2338,7 +2983,7 @@ mod tests {
                 .await
         });
         running.await.unwrap();
-        let mut queued = std::pin::pin!(app.simulation_permit(&old));
+        let mut queued = std::pin::pin!(app.simulation_permit(&app.verifiers, &old));
         std::future::poll_fn(|cx| {
             assert!(queued.as_mut().poll(cx).is_pending());
             std::task::Poll::Ready(())
@@ -2353,7 +2998,7 @@ mod tests {
         assert!(tokio::time::timeout(wait, queued).await.unwrap().is_none());
         assert!(!old.is_current());
         assert!(new.is_current());
-        let current = tokio::time::timeout(wait, app.simulation_permit(&new))
+        let current = tokio::time::timeout(wait, app.simulation_permit(&app.verifiers, &new))
             .await
             .unwrap()
             .unwrap();
@@ -2377,7 +3022,12 @@ mod tests {
         .unwrap();
         let plan = Arc::new(
             Planner::default()
-                .plan_preview(&part, chipwise_cam::Job::default())
+                .plan_preview(
+                    &part,
+                    Planner::default()
+                        .with_suggested_setups(&part, chipwise_cam::Job::default())
+                        .unwrap(),
+                )
                 .unwrap(),
         );
         let first = app.simulation_cache("first", 1, &run, &plan);
@@ -2431,27 +3081,81 @@ mod tests {
         after["text"] = json!("Updated feature label");
         assert_eq!(key, problem_key(&after));
     }
-}
 
-/// Without Adaptive Wavefront, roughing reports that it is not available in
-/// this build.
-#[cfg(not(feature = "prepared-native"))]
-pub(crate) fn application_registry() -> &'static NextRegistry {
-    NextRegistry::production()
-}
+    /// From #126: an acceptance is recorded under the finding's code and
+    /// place. Rewording the finding, or an edit that moves its program line
+    /// or its time, keeps the acceptance; the same finding somewhere else is
+    /// a new one to look at.
+    #[test]
+    fn an_acceptance_follows_the_finding_not_its_wording() {
+        use chipwise_finding::{At, Class, Finding, Frame, Severity, code};
 
-/// The built-in strategies, with Adaptive Wavefront planning every roughing
-/// operation.
-#[cfg(feature = "prepared-native")]
-pub(crate) fn application_registry() -> &'static NextRegistry {
-    use chipwise_s5_adapter::{NativeAdapter, PolygonFlow, Settings};
-    static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        let mut registry = NextRegistry::with_builtin_strategies();
-        registry.register(
-            chipwise_cam::spec::targets::ROUGHING,
-            NativeAdapter::new(PolygonFlow, Settings::default()),
+        let finding = Finding {
+            setup: Some("top".into()),
+            op: Some("op-2".into()),
+            at: Some(At {
+                frame: Frame::Setup,
+                xyz: [5., 10., 0.],
+            }),
+            line: Some(120),
+            t: Some(31.5),
+            ..Finding::new(code::STOCK_FROM_BLANK, Class::Inconclusive, Severity::Note)
+        };
+        let row = crate::simulation::issue(&finding);
+        // The library's post request accepts by the same id.
+        assert_eq!(problem_key(&row), finding.id());
+
+        let mut reworded = row.clone();
+        reworded["message"] = json!("The same thing in other words");
+        reworded["text"] = json!("The same thing in other words");
+        assert_eq!(problem_key(&reworded), problem_key(&row));
+        // Accepted once, it stays accepted in the next report, reworded and
+        // all; the gouge beside it cannot be accepted whatever is recorded.
+        let mut draft = Draft::new("cube.step", "");
+        draft.accepted.insert(problem_key(&row));
+        let gouge = crate::simulation::issue(&Finding {
+            setup: Some("top".into()),
+            ..Finding::new(code::GOUGE, Class::Gouge, Severity::Error)
+        });
+        draft.accepted.insert(problem_key(&gouge));
+        let mut report = json!({"problems":[reworded.clone(), gouge]});
+        apply_acceptances(&draft, &mut report);
+        assert_eq!(report["problems"][0]["accepted"], true);
+        assert_ne!(report["problems"][1]["accepted"], true);
+        let later = Finding {
+            line: Some(340),
+            t: Some(48.),
+            ..finding.clone()
+        };
+        assert_eq!(
+            problem_key(&crate::simulation::issue(&later)),
+            problem_key(&row)
         );
-        registry
-    })
+
+        let moved = Finding {
+            at: Some(At {
+                frame: Frame::Setup,
+                xyz: [5., 12., 0.],
+            }),
+            ..finding.clone()
+        };
+        assert_ne!(
+            problem_key(&crate::simulation::issue(&moved)),
+            problem_key(&row)
+        );
+        let other_toolpath = Finding {
+            op: Some("op-3".into()),
+            ..finding
+        };
+        assert_ne!(
+            problem_key(&crate::simulation::issue(&other_toolpath)),
+            problem_key(&row)
+        );
+    }
+}
+
+/// The library's strategies: the built-in ones, with Adaptive Wavefront
+/// planning every roughing operation when it is built in.
+pub(crate) fn application_registry() -> &'static NextRegistry {
+    chipwise::plan::registry()
 }

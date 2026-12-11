@@ -1,4 +1,4 @@
-//! Static operation inspector metadata from `cam/web-next/operations.js`.
+//! Static operation inspector metadata: field order, labels and tiers per kind.
 
 use super::{
     DefaultValue, Setting, SettingOverride, Tier, VisibleWhen, join_settings, settings::*,
@@ -64,17 +64,46 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
 pub(super) const TRACE_FIELDS: &[&Setting] = &[
     &TRACE_DEPTH_FROM,
     &TRACE_DEPTH,
+    &TRACE_DEPTH_TO,
     &STEPDOWN,
     &RAMP_ANGLE,
+    &LEAD_IN_RADIUS,
+    &LEAD_IN_SWEEP,
+    &LEAD_IN_LINE,
+    &LEAD_IN_PERPENDICULAR,
+    &LEAD_IN_VERTICAL,
+    &LEAD_OUT_DIFFERENT,
+    &LEAD_OUT_RADIUS,
+    &LEAD_OUT_SWEEP,
+    &LEAD_OUT_LINE,
+    &LEAD_OUT_PERPENDICULAR,
+    &LEAD_OUT_VERTICAL,
+    &TANGENTIAL_EXTENSION,
     &TOOL,
 ];
 // The rotary methods: radial steps, the picked band and its offsets.
 pub(super) const WRAPPED_POCKET_FIELDS: &[&Setting] = &[&STEPDOWN, &STEPOVER, &TOOL];
 pub(super) const WRAPPED_TRACE_FIELDS: &[&Setting] = &[&TRACE_DEPTH, &STEPDOWN, &TOOL];
-pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] =
-    &[&STEPDOWN, &STEPOVER, &LEAVE, &BAND_START, &BAND_END, &TOOL];
-pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] =
-    &[&ROTARY_EXTENT, &STEPOVER, &BAND_START, &BAND_END, &TOOL];
+pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] = &[
+    &STEPDOWN,
+    &STEPOVER,
+    &LEAVE,
+    &BAND_START_FROM,
+    &BAND_START,
+    &BAND_END_FROM,
+    &BAND_END,
+    &TOOL,
+];
+// Extent stays out of the pane until a full turn plans in seconds: it still
+// runs the slow ring path.
+pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] = &[
+    &STEPOVER,
+    &BAND_START_FROM,
+    &BAND_START,
+    &BAND_END_FROM,
+    &BAND_END,
+    &TOOL,
+];
 // Adaptive Wavefront's settings. Its strategy is fixed, and it reads no ramp
 // angle, entry or rest source, so those are not offered.
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
@@ -86,12 +115,14 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
     &CONTAINMENT,
+    &ORIENTATIONS,
     &TOOL,
 ];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[
     &SLOT_WIDTH,
     &SLOT_START_END,
     &SLOT_FINISH_END,
+    &TANGENTIAL_EXTENSION,
     &RAMP,
     &STAY_DOWN,
     &STEPDOWN,
@@ -118,11 +149,40 @@ pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
     &AVOID,
     &HEIGHT,
 ];
+pub(super) const WATERLINE_FIELDS: &[&Setting] = &[
+    &STAY_DOWN,
+    &STEPOVER,
+    &STEPDOWN,
+    &LINK_ORDER,
+    &FLOOR_Z,
+    &RA,
+    &SLOPE_MIN,
+    &SLOPE_MAX,
+    &CUT_DIRECTION,
+    &RAMP_ANGLE,
+    &LEAD_IN_RADIUS,
+    &LEAD_IN_SWEEP,
+    &LEAD_IN_LINE,
+    &LEAD_IN_PERPENDICULAR,
+    &LEAD_IN_VERTICAL,
+    &LEAD_OUT_DIFFERENT,
+    &LEAD_OUT_RADIUS,
+    &LEAD_OUT_SWEEP,
+    &LEAD_OUT_LINE,
+    &LEAD_OUT_PERPENDICULAR,
+    &LEAD_OUT_VERTICAL,
+    &TOOL,
+    &BOUNDARY,
+    &CONTAINMENT,
+    &AVOID,
+    &HEIGHT,
+];
 pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
     &STAY_DOWN,
     &STEPOVER,
     &PASS_ANGLE,
     &LINKING,
+    &LINK_ORDER,
     &FLOOR_Z,
     &RA,
     &SLOPE_MIN,
@@ -143,6 +203,7 @@ pub(super) const STEEP_SHALLOW_FIELDS: &[&Setting] = &[
     &STEPOVER,
     &PASS_ANGLE,
     &LINKING,
+    &LINK_ORDER,
     &FLOOR_Z,
     &RA,
     &SLOPE_MIN,
@@ -156,6 +217,7 @@ pub(super) const STEEP_SHALLOW_FIELDS: &[&Setting] = &[
 ];
 pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
     &STAY_DOWN,
+    &FLOOR_ENTRY,
     &RA,
     &STEPOVER,
     &STEPDOWN,
@@ -172,6 +234,9 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &RAMP,
     &STAY_DOWN,
     &SIDE,
+    &TANGENT_EXTENSION,
+    &TANGENT_END_DIFFERENT,
+    &TANGENT_END_EXTENSION,
     &CUT_DIRECTION,
     &STEPDOWN,
     &FINISH_PASSES,
@@ -186,10 +251,18 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &FLOOR_Z,
     &BREAKTHROUGH,
     &COMPENSATION,
-    &LEAD_IN_TYPE,
-    &LEAD_IN_SIZE,
-    &LEAD_OUT_TYPE,
-    &LEAD_OUT_SIZE,
+    &LEAD_IN_RADIUS,
+    &LEAD_IN_SWEEP,
+    &LEAD_IN_LINE,
+    &LEAD_IN_PERPENDICULAR,
+    &LEAD_IN_VERTICAL,
+    &LEAD_OUT_DIFFERENT,
+    &LEAD_OUT_RADIUS,
+    &LEAD_OUT_SWEEP,
+    &LEAD_OUT_LINE,
+    &LEAD_OUT_PERPENDICULAR,
+    &LEAD_OUT_VERTICAL,
+    &LEAD_OVERLAP,
     &START_POINT,
     &RAMP_ANGLE,
     &TOOL,
@@ -198,6 +271,8 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &TAB_WIDTH,
     &TAB_HEIGHT,
     &TAB_PLACEMENT,
+    &TAB_SPACING,
+    &TAB_SHAPE,
     &TAB_POSITIONS,
 ];
 pub(super) const WALL_FINISH_FIELDS: &[&Setting] = &[
@@ -209,6 +284,19 @@ pub(super) const WALL_FINISH_FIELDS: &[&Setting] = &[
     &LEAVE_FLOORS,
     &FLOOR_Z,
     &SPRING_PASSES,
+    &LEAD_IN_RADIUS,
+    &LEAD_IN_SWEEP,
+    &LEAD_IN_LINE,
+    &LEAD_IN_PERPENDICULAR,
+    &LEAD_IN_VERTICAL,
+    &LEAD_OUT_DIFFERENT,
+    &LEAD_OUT_RADIUS,
+    &LEAD_OUT_SWEEP,
+    &LEAD_OUT_LINE,
+    &LEAD_OUT_PERPENDICULAR,
+    &LEAD_OUT_VERTICAL,
+    &LEAD_OVERLAP,
+    &START_POINT,
     &TOOL,
 ];
 pub(super) const DRILL_FIELDS: &[&Setting] = &[
@@ -227,20 +315,10 @@ pub(super) const DRILL_FIELDS: &[&Setting] = &[
     &FULL_DIAMETER_DEPTH,
     &TOOL,
 ];
-// Tap can switch to the thread-mill inspector without changing client kind.
-pub(super) const TAP_FIELDS: &[&Setting] = &[
-    &THREAD,
-    &TAP_MODE,
-    &DEPTH,
-    &THREAD_DIRECTION,
-    &RADIAL_PASSES,
-    &SPRING_PASSES,
-    &MODE,
-    &TOOL,
-];
+// Tap taps; thread milling is its own entry in the picker.
+pub(super) const TAP_FIELDS: &[&Setting] = &[&THREAD, &DEPTH, &TOOL];
 pub(super) const THREAD_FIELDS: &[&Setting] = &[
     &THREAD,
-    &TAP_MODE,
     &DEPTH,
     &THREAD_DIRECTION,
     &RADIAL_PASSES,
@@ -283,13 +361,7 @@ const REST_INSPECTOR_FIELDS: &[&Setting] = &[
     &HEIGHT,
 ];
 pub(super) const REST_FIELDS: &[&Setting] = fields!(
-    &[
-        &STEPOVER,
-        &STEPDOWN,
-        &PASS_ANGLE,
-        &FINISH_STRATEGY,
-        &REST_SLOPE
-    ],
+    &[&STEPOVER, &STEPDOWN, &PASS_ANGLE, &REST_SLOPE],
     REST_INSPECTOR_FIELDS
 );
 pub(super) const REST_ROUGH_FIELDS: &[&Setting] =
@@ -483,6 +555,7 @@ pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
         "linking",
         SettingOverride {
             label: Some("Rows"),
+            default: Some(DefaultValue::Text("zigzag")),
             ..STANDARD
         },
     ),
@@ -505,6 +578,7 @@ pub(super) const STEEP_SHALLOW: &[(&str, SettingOverride)] = &[
         "linking",
         SettingOverride {
             label: Some("Rows"),
+            default: Some(DefaultValue::Text("zigzag")),
             ..STANDARD
         },
     ),
@@ -532,22 +606,7 @@ pub(super) const SPOT: &[(&str, SettingOverride)] = &[
     ),
 ];
 
-// The complete set covers the tap inspector when a thread-mill alternative
-// exists. Thread-mill passes show only once the mode is thread milling.
-const THREAD_MILLING: SettingOverride = SettingOverride {
-    visible_when: Some(super::VisibleWhen::Equals {
-        key: TAP_MODE.client,
-        value: "threadMill",
-    }),
-    ..STANDARD
-};
-pub(super) const TAP: &[(&str, SettingOverride)] = &[
-    ("thread", ESSENTIAL),
-    ("depth", ESSENTIAL),
-    ("threadDirection", THREAD_MILLING),
-    ("radialPasses", THREAD_MILLING),
-    ("springPasses", THREAD_MILLING),
-];
+pub(super) const TAP: &[(&str, SettingOverride)] = &[("thread", ESSENTIAL), ("depth", ESSENTIAL)];
 
 pub(super) const THREAD_MILL: &[(&str, SettingOverride)] = &[
     ("thread", ESSENTIAL),

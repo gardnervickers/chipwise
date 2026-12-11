@@ -4,21 +4,20 @@ use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
 };
 
+use chipwise_dexel::{stock::StockTransfer, tool::Tool};
 use chipwise_gcode::linuxcnc::source_lines;
 use chipwise_geom::removal::RemovalVolumes;
 use chipwise_kinematics::Transform;
-use chipwise_sim::{
-    motion::OperationLines,
-    stock::{FlipCleanupScope, StockTransfer, Summary},
-    tool::Tool,
-};
+use chipwise_sim::{motion::OperationLines, verdict::Summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::simulation::{Input, ReplayOptions, read_profile, read_program, read_stock, replay};
+use crate::{
+    fixtures::{FixtureBox, FixtureCheck, ToolAssembly},
+    simulation::{Input, ReplayOptions, read_profile, read_program, read_stock, replay},
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,8 +85,15 @@ struct Setup {
     stl: PathBuf,
     operations: Vec<Operation>,
     tools: Vec<Tool>,
+    /// The setup's fixtures in its work frame, the clearance every tool
+    /// keeps from them, and the tool assemblies that sweep past them.
+    #[serde(default)]
+    fixtures: Vec<FixtureBox>,
+    #[serde(default)]
+    fixture_clearance_mm: f64,
+    #[serde(default)]
+    assemblies: Vec<ToolAssembly>,
     to_previous: Option<Transform>,
-    flip_cleanup: Option<FlipCleanupScope>,
 }
 
 impl Setup {
@@ -152,12 +158,6 @@ impl Alignment {
                             setup.id
                         ));
                     }
-                    if setup.flip_cleanup.is_some() && alignment.face_ids.is_none() {
-                        return Err(format!(
-                            "Missing STEP face IDs for flip cleanup in setup {}",
-                            setup.id
-                        ));
-                    }
                     have_previous = true;
                     (&setup.id, setup.index)
                 }
@@ -193,6 +193,11 @@ impl Alignment {
         ReplayOptions {
             operations: Some(&setup.operations),
             setup_tools: Some(&setup.tools),
+            fixtures: Some(FixtureCheck {
+                fixtures: &setup.fixtures,
+                clearance_mm: setup.fixture_clearance_mm,
+                assemblies: &setup.assemblies,
+            }),
             mesh_deflection: self.mesh_deflection_mm,
             finish_tolerance: self.finish_tolerance_mm,
             ..ReplayOptions::default()
@@ -254,8 +259,6 @@ pub fn simulate_chain(
     let mut reports = Vec::new();
     let mut errors = false;
     let mut total = Summary::default();
-    let mut leftover_in_scope = None;
-    let count = setups.len();
     for (position, (program, setup)) in programs.iter().zip(setups).enumerate() {
         let source = read_program(program)?;
         let matched = alignment
@@ -291,7 +294,7 @@ pub fn simulate_chain(
             None => setup.input(),
         };
         let part = alignment_path.with_file_name(&setup.stl);
-        let (mut report, mut failed, stock) = replay(
+        let (mut report, failed, stock) = replay(
             &source,
             &profile,
             input,
@@ -304,21 +307,6 @@ pub fn simulate_chain(
             },
         )
         .map_err(|error| format!("Setup {} ({}): {error}", setup.id, program.display()))?;
-        if position + 1 == count
-            && let Some(scope) = &setup.flip_cleanup
-        {
-            let cleanup = stock.leftover_review_where(
-                |point, hit| scope.contains(point, hit.face),
-                |_, _| false,
-                &AtomicBool::new(false),
-            )?;
-            leftover_in_scope = Some(cleanup.max_mm);
-            failed |= !cleanup.regions.is_empty();
-            report["flipCleanup"] = json!({
-                "status": if cleanup.regions.is_empty() { "PASS" } else { "FAIL" },
-                "regions": cleanup.regions,
-            });
-        }
         let summary = stock.summary;
         total.leftover_max_mm = summary.leftover_max_mm;
         total.gouge_max_mm = total.gouge_max_mm.max(summary.gouge_max_mm);
@@ -343,7 +331,7 @@ pub fn simulate_chain(
         reports.push(report);
         previous = Some(stock);
     }
-    let mut report = json!({
+    let report = json!({
         "summary": {
             "finalLeftoverMaxMm": total.leftover_max_mm,
             "gougeMaxMm": total.gouge_max_mm,
@@ -352,9 +340,6 @@ pub fn simulate_chain(
         },
         "perSetup": reports,
     });
-    if let Some(max_mm) = leftover_in_scope {
-        report["summary"]["finalLeftoverInScopeMaxMm"] = json!(max_mm);
-    }
     Ok((report, errors))
 }
 

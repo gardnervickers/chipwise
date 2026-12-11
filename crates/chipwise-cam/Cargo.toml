@@ -7,13 +7,14 @@ description = "Native STEP recognition and checked CAM planning"
 publish = false
 
 [dependencies]
+chipwise-adaptive = { path = "../chipwise-adaptive" }
 chipwise-camcore = { path = "../chipwise-camcore" }
+chipwise-finding = { path = "../chipwise-finding" }
 chipwise-trig = { path = "../chipwise-trig" }
-chipwise-gate = { path = "../chipwise-gate" }
+chipwise-chain = { path = "../chipwise-chain" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-feeds = { path = "../chipwise-feeds" }
-chipwise-finding = { path = "../chipwise-finding" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-ops-multiaxis = { path = "../chipwise-ops-multiaxis" }
@@ -33,10 +34,12 @@ specify-core = { path = "../../cam/vendor/specify-core", default-features = fals
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+chipwise-gate = { path = "../chipwise-gate" }
+chipwise-dexel = { path = "../chipwise-dexel" }
 rayon.workspace = true
 # Adaptive Wavefront, which the application registers for roughing, so
 # whole-job tests plan roughing as the app does.
-chipwise-s5-adapter = { path = "../../cam/spikes/s5-front", features = ["prepared-native"] }
+chipwise-s5-adapter = { path = "../../cam/spikes/s5-front" }
 chipwise-camcheck = { path = "../chipwise-camcheck" }
 chipwise-report = { path = "../chipwise-report" }
 chipwise-sim = { path = "../chipwise-sim" }

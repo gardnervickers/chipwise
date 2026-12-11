@@ -575,7 +575,7 @@ impl PointQuery<'_, '_> {
                     // is inside either tool, its radius about the fixed tip
                     // is at most R, so its motion in the inverse tool frame
                     // obeys the same chord bound.
-                    let travel = 2.0 * solid.radius_from_tip() * (angle / 2.0).sin();
+                    let travel = 2.0 * solid.radius_from_tip() * chipwise_trig::sin(angle / 2.0);
                     if closed {
                         let broad = plane_margin(bounds, solid, &placed, direction, angle, travel)
                             - threshold;
@@ -700,7 +700,7 @@ fn plane_margin(
             (Vec3::AXES[i], bounds.min[i]),
             (-Vec3::AXES[i], -bounds.max[i]),
         ] {
-            let theta = axis.get().cross(n).length().atan2(axis.get().dot(n));
+            let theta = chipwise_trig::atan2(axis.get().cross(n).length(), axis.get().dot(n));
             let lo = (theta - angle - ANGULAR_PAD).max(0.0);
             let hi = (theta + angle + ANGULAR_PAD).min(PI);
             let support = solid.support_over_angles(lo, hi);

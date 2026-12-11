@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    EntryStyle, FinishStockLimits, LinkKind, LinkOptions, LinkReport, StandardLinker, StockLinking,
-    TestFault,
+    EntryStyle, FinishStockLimits, LeadSelection, LeadStyle, LinkKind, LinkOptions, LinkReport,
+    StandardLinker, StockLinking, TestFault,
 };
 
 struct Rows(Vec<Pass>);
@@ -240,12 +240,16 @@ fn finish_options(max_depth_mm: f64) -> LinkOptions {
 }
 
 fn box_part() -> TriMesh {
+    block(Point3::new(-2.5, -1.3, -1.2), Point3::new(2.5, 1.3, -0.55))
+}
+
+fn block(min: Point3, max: Point3) -> TriMesh {
     let verts = (0..8)
         .map(|i| {
             Point3::new(
-                if i & 1 == 0 { -2.5 } else { 2.5 },
-                if i & 2 == 0 { -1.3 } else { 1.3 },
-                if i & 4 == 0 { -1.2 } else { -0.55 },
+                if i & 1 == 0 { min.x } else { max.x },
+                if i & 2 == 0 { min.y } else { max.y },
+                if i & 4 == 0 { min.z } else { max.z },
             )
         })
         .collect::<Vec<_>>();
@@ -356,38 +360,189 @@ fn minimum_lift_transfers_clear_the_stock_top_by_its_gap() {
 }
 
 #[test]
-fn two_stage_axial_moves_feed_only_near_the_stock() {
+fn a_piece_that_starts_where_the_last_one_ended_needs_no_link() {
+    // The second row starts a roundoff away from the end of the first.
+    let p = |x, y| Point3::new(x, y, 0.20);
+    let coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.48, -0.8, -0.50),
+            max: Point3::new(0.48, 0.8, 0.85),
+        },
+        vec![
+            row(1, p(-1.0, -0.6), p(-1.0, 0.0)),
+            row(2, p(-1.0, 1.0e-9), p(-1.0, 0.6)),
+        ],
+    );
+    let stock = coupon.stock();
+    let (path, report) = coupon.plan(&stock, web_options(), None);
+    assert_eq!(report.pieces[1].incoming, LinkKind::Direct);
+    audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
+}
+
+#[test]
+fn a_local_transfer_that_may_rapid_is_lifted_to_the_rapid_margin() {
+    // The lift over the web clears the stock by the link margin alone. A
+    // strategy that lets proved transfers rapid gets the lift raised to the
+    // rapid margin, so the transfer is a rapid and not a fed move.
     let coupon = web(0.85, 0.20);
     let stock = coupon.stock();
     let scene = coupon.scene();
-    let fed_plunge = |options: LinkOptions| {
-        let (path, _) = coupon.plan(&stock, options, None);
+    let transfer = |options: LinkOptions| {
+        let (path, report) = coupon.plan(&stock, options, None);
+        assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
         audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
-        let moves: Vec<_> = path
-            .spans
+        path.spans
             .iter()
             .filter_map(|span| match span {
                 chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
                 _ => None,
             })
             .flatten()
-            .collect();
-        moves
-            .iter()
-            .filter(|motion| motion.kind == MoveKind::Plunge)
-            .map(|motion| motion.curve.length())
-            .sum::<f64>()
+            .find(|motion| {
+                let d = motion.curve.end() - motion.curve.start();
+                d.z.abs() < 1e-9 && (d.x.abs() - 2.0).abs() < 1e-9
+            })
+            .map(|motion| (motion.kind, motion.curve.start().z))
+            .expect("a transfer across the web")
     };
+    let (fed, low) = transfer(web_options());
+    assert_eq!(fed, MoveKind::Link);
+    let (rapid, high) = transfer(LinkOptions {
+        rapid_air_links: true,
+        ..web_options()
+    });
+    assert_eq!(rapid, MoveKind::Rapid);
+    assert!(high >= low, "lift {low} -> {high} mm");
+}
+
+#[test]
+fn a_lead_starts_in_the_slot_the_pieces_before_it_cut() {
+    // Two rows open a slot through the blank. The third starts beside the
+    // slot and leads in from its middle, which is solid in the stock from
+    // before the operation. The linker replays the rows already linked and
+    // then finds the lead's start in open air.
+    let p = |x, y| Point3::new(x, y, 0.20);
+    let coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-1.2, -0.8, -0.50),
+            max: Point3::new(1.2, 0.8, 0.85),
+        },
+        vec![
+            row(1, p(-0.15, -1.4), p(-0.15, 1.4)),
+            row(2, p(0.15, 1.4), p(0.15, -1.4)),
+            row(3, p(0.5, 0.0), p(1.8, 0.0)),
+        ],
+    );
+    let stock = coupon.stock();
+    let (path, report) = coupon.plan(
+        &stock,
+        LinkOptions {
+            lead_in: vec![LeadStyle::TangentLine { length: 0.5 }, LeadStyle::None],
+            cutting_leads: true,
+            stock_margin: 0.1,
+            ..LinkOptions::default()
+        },
+        None,
+    );
+    assert_eq!(
+        report.pieces[2].lead_in,
+        LeadSelection::Style {
+            index: 0,
+            scale: 1.0
+        }
+    );
+    assert_eq!(report.pieces[2].lead_in_blocked, None);
+    // The rows before it were replayed into the stock first.
+    assert!(report.stock_commits >= 2, "{}", report.stock_commits);
+    audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
+}
+
+#[test]
+fn a_cutting_step_feeds_straight_to_the_next_row_only_when_asked() {
+    // Two rows on either side of a web. Without a cutting step the tool
+    // lifts over the web. With one it feeds across, cutting through it.
+    let coupon = web(0.85, 0.20);
+    let stock = coupon.stock();
+    let scene = coupon.scene();
+    let (_, report) = coupon.plan(&stock, web_options(), None);
+    assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+
+    let (path, report) = coupon.plan(
+        &stock,
+        LinkOptions {
+            cutting_step_max_length: 2.5,
+            ..web_options()
+        },
+        None,
+    );
+    assert_eq!(report.pieces[1].incoming, LinkKind::StayDown);
+    audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
+    let steps: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter(|motion| motion.kind == MoveKind::Lead)
+        .collect();
+    let [step] = steps.as_slice() else {
+        panic!("expected one fed step between the rows: {steps:?}");
+    };
+    assert!((step.curve.length() - 2.0).abs() < 1e-9);
+
+    // A step longer than the limit is linked through air as before.
+    let (_, report) = coupon.plan(
+        &stock,
+        LinkOptions {
+            cutting_step_max_length: 1.5,
+            ..web_options()
+        },
+        None,
+    );
+    assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+}
+
+#[test]
+fn axial_moves_between_pieces_feed_only_near_the_stock() {
+    let coupon = web(0.85, 0.20);
+    let stock = coupon.stock();
+    let scene = coupon.scene();
     let options = LinkOptions {
         full_retract_between_pieces: true,
         ..web_options()
     };
-    let single = fed_plunge(options.clone());
-    let split = fed_plunge(LinkOptions {
-        two_stage_axial_moves: true,
-        ..options
-    });
-    assert!(split < single, "fed plunge {single} -> {split} mm");
+    let (path, _) = coupon.plan(&stock, options, None);
+    audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
+    let moves: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    // Each approach after the first rapids down its column and feeds the rest.
+    let split: Vec<_> = moves
+        .windows(2)
+        .filter(|pair| {
+            let down = |motion: &chipwise_toolpath::Move| {
+                let d = motion.curve.end() - motion.curve.start();
+                d.z < 0.0 && d.x.hypot(d.y) < 1e-9
+            };
+            pair[0].kind == MoveKind::Rapid
+                && pair[1].kind == MoveKind::Plunge
+                && down(pair[0])
+                && down(pair[1])
+        })
+        .collect();
+    assert!(!split.is_empty());
+    for pair in split {
+        let (rapid, fed) = (pair[0].curve.length(), pair[1].curve.length());
+        assert!(fed < rapid, "rapid {rapid} mm, fed {fed} mm");
+    }
 }
 
 #[test]
@@ -529,6 +684,93 @@ fn in_process_commit_unlocks_a_stay_down_that_is_not_an_exact_retrace() {
     assert!(failure.contains("batch availability"), "{failure}");
 }
 
+/// One piece that cuts three overlapping lanes and then feeds back along
+/// the middle one. The stock snapshot predates the piece's own cuts, so the
+/// linker certifies that link from its record of the lanes just cut
+/// ([`ClearedPlane`]). The record is kept only as a certificate (#137): the
+/// independent replay of the same motion into real stock must agree with
+/// every move it lets through.
+fn lanes_with_a_return() -> Coupon {
+    let z = 0.20;
+    let at = |x: f64, y: f64, kind| PoseSample {
+        tip: Point3::new(x, y, z),
+        axis: Unit3::Z,
+        kind,
+        feed: Feed::PerMinute(100.0),
+        contact: None,
+        tag: Default::default(),
+    };
+    let (cut, link) = (MoveKind::Cut, MoveKind::Link);
+    let samples = vec![
+        at(-1.2, 0.0, cut),
+        at(1.2, 0.0, cut),
+        at(1.2, 0.4, cut),
+        at(-1.2, 0.4, cut),
+        at(-1.2, 0.2, cut),
+        at(0.0, 0.2, cut),
+        at(1.2, 0.2, cut),
+        // Back through the middle lane: not a retrace of any one cut.
+        at(-1.2, 0.2, link),
+        at(-1.2, 0.6, cut),
+    ];
+    Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.8, -0.6, -0.4),
+            max: Point3::new(0.8, 0.6, 0.37),
+        },
+        vec![Pass::Poses {
+            info: PassInfo::cut(0, z),
+            samples,
+        }],
+    )
+}
+
+#[test]
+fn cleared_lane_certificate_agrees_with_the_replayed_stock() {
+    let coupon = lanes_with_a_return();
+    let stock = coupon.stock();
+    // The return runs through stock that stands in the incoming snapshot.
+    assert!(stock.occupied(Point3::new(0.0, 0.2, 0.25)).unwrap().inside);
+    let options = LinkOptions {
+        stock_margin: 0.0,
+        ..LinkOptions::default()
+    };
+    let (path, _) = coupon.plan(&stock, options.clone(), None);
+    let returns = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter(|motion| {
+            motion.kind == MoveKind::Link
+                && matches!(motion.curve, chipwise_geom::Curve3::Line { from, to }
+                    if from.distance(Point3::new(1.2, 0.2, 0.20)) < 1e-9
+                        && to.distance(Point3::new(-1.2, 0.2, 0.20)) < 1e-9)
+        })
+        .count();
+    assert_eq!(returns, 1, "the return link stays down");
+    // The real stock, cut by the same motion in order, finds every
+    // non-cutting move clear, the certified return included.
+    assert!(audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap() > 0.0);
+
+    // With a stock margin the certificate does not apply, and the snapshot
+    // alone cannot clear the return.
+    let refused = coupon
+        .try_plan(
+            &stock,
+            LinkOptions {
+                stock_margin: 0.05,
+                ..options
+            },
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(refused.kind, PlanErrorKind::CollisionUnresolved);
+}
+
 #[test]
 fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
     let (mut coupon, options) = batch_window();
@@ -653,4 +895,54 @@ fn full_linked_output_and_report_are_byte_identical_across_thread_counts() {
         .install(plan);
     let default = ThreadPoolBuilder::new().build().unwrap().install(plan);
     assert_eq!(single, default);
+}
+
+#[test]
+fn links_clear_a_finished_top_that_is_the_stock_top() {
+    // #53: no top allowance and no facing, so the stock top is the finished
+    // top. Slots run either side of the part, joined across it and diagonally
+    // over it; every move over the part must clear its top by the stock
+    // margin, near or far.
+    for (length, depth) in [(4.0, -0.3), (4.0, -2.0), (40.0, -2.0)] {
+        let half = length / 2.0;
+        let p = |x, y| Point3::new(x, y, depth);
+        let mut coupon = Coupon::new(
+            Aabb3 {
+                min: Point3::new(-half - 0.5, -2.0, -3.0),
+                max: Point3::new(half + 0.5, 2.0, 0.0),
+            },
+            vec![
+                row(1, p(-half, -1.6), p(half, -1.6)),
+                row(2, p(half, 1.6), p(-half, 1.6)),
+                row(3, p(half, -1.6), p(-half, -1.6)),
+            ],
+        );
+        coupon.part = block(Point3::new(-half, -1.3, -3.0), Point3::new(half, 1.3, 0.0));
+        let stock = coupon.stock();
+        let options = LinkOptions::default();
+        let (path, _) = coupon.plan(&stock, options.clone(), None);
+        audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
+        let reach = 0.25;
+        let over = |point: Point3| point.x.abs() < half + reach && point.y.abs() < 1.3 + reach;
+        for motion in path
+            .spans
+            .iter()
+            .filter_map(|span| match span {
+                chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter(|motion| motion.kind != MoveKind::Cut)
+        {
+            let (a, b) = (motion.curve.start(), motion.curve.end());
+            for i in 0..=32 {
+                let point = a.lerp(b, f64::from(i) / 32.0);
+                assert!(
+                    !over(point) || point.z >= options.stock_margin - 1e-6,
+                    "{length} {depth}: {:?} {a} -> {b}",
+                    motion.kind
+                );
+            }
+        }
+    }
 }

@@ -79,7 +79,7 @@ impl Context<'_> {
                 // TCP program coordinates are part-frame coordinates; the
                 // pre-rotary work mounting does not rotate the controller plane.
                 let n = normal.get().abs();
-                let transverse = n.x.min(n.y).hypot(n.z.min(n.x.max(n.y)));
+                let transverse = chipwise_trig::hypot(n.x.min(n.y), n.z.min(n.x.max(n.y)));
                 transverse <= 1e-10
             }
             Curve3::Line { .. } => true,
@@ -100,15 +100,19 @@ impl Context<'_> {
             self.result.items.push(super::LoweredItem::Move(cmd));
             return Ok(());
         }
-        let share = self.options.tolerance.share(ToleranceStage::Tessellation);
-        let count = curve.segments_for_chord_error(share);
+        let share = self.tessellation_left;
+        let count = if share > 0.0 {
+            curve.segments_for_chord_error(share)
+        } else {
+            0
+        };
         if count == 0 || count > MAX_TESSELLATION {
             return Err(LoweringError::Tessellation { at: at.clone() });
         }
         let length = curve.length();
         let radial = curve.radius().unwrap_or_default();
         let sweep = curve.sweep().unwrap_or_default();
-        let deviation = 2.0 * radial * (sweep / (4.0 * count as f64)).sin().powi(2);
+        let deviation = 2.0 * radial * chipwise_trig::sin(sweep / (4.0 * count as f64)).powi(2);
         self.result.max_tessellation_deviation_mm =
             self.result.max_tessellation_deviation_mm.max(deviation);
         let mut from = motion.from;
@@ -146,7 +150,10 @@ impl Context<'_> {
         tag: &MoveTag,
         at: &Location,
     ) -> Result<(), LoweringError> {
-        let share = self.options.tolerance.share(ToleranceStage::Tessellation);
+        let share = self.tessellation_left;
+        if share <= 0.0 {
+            return Err(LoweringError::Tessellation { at: at.clone() });
+        }
         let polyline = curve
             .linearize(share)
             .map_err(|_| LoweringError::Tessellation { at: at.clone() })?;
@@ -353,11 +360,11 @@ impl Context<'_> {
         for pole in [pole, -pole] {
             let p = pole.get();
             let (x, y) = (p.dot(a.get()), p.dot(tangent));
-            let phase = y.atan2(x);
-            let radial = x.hypot(y);
-            let miss = p.dot(normal).abs().atan2(radial);
+            let phase = chipwise_trig::atan2(y, x);
+            let radial = chipwise_trig::hypot(x, y);
+            let miss = chipwise_trig::atan2(p.dot(normal).abs(), radial);
             if phase > 0.0 && phase < length && miss <= cone + 1e-14 {
-                let half_width = (cone.cos() / radial).min(1.0).acos();
+                let half_width = chipwise_trig::acos((chipwise_trig::cos(cone) / radial).min(1.0));
                 let closest = phase / length;
                 let entry = ((phase - half_width) / length).clamp(0.0, closest);
                 let exit = ((phase + half_width) / length).clamp(closest, 1.0);
@@ -391,7 +398,7 @@ impl Context<'_> {
         // (sum of joint angle changes)^2 + slerp angle^2. On a sample
         // interval the affine interpolant of the endpoint error differs
         // from the true error vector by at most curvature * h^2 / 8.
-        let angle = |chord: f64| 2.0 * (chord * 0.5).min(1.0).asin();
+        let angle = |chord: f64| 2.0 * chipwise_trig::asin((chord * 0.5).min(1.0));
         for f in [0.0, 1.0] {
             max_chord = max_chord.max(distance(f)?);
         }
@@ -809,7 +816,7 @@ fn slerp(start: Unit3, end: Unit3, f: f64) -> Option<Unit3> {
     }
     let normal = Unit3::new(cross / cross.abs().max_element())?;
     let theta = start.angle_to(&end);
-    let (sin, cos) = (f * theta).sin_cos();
+    let (sin, cos) = chipwise_trig::sin_cos(f * theta);
     Unit3::new(a * cos + normal.get().cross(a) * sin)
 }
 

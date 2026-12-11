@@ -8,17 +8,16 @@ use chipwise_camcheck::{
     Case, Fixture, Operation, ToolDefinition,
     posted::{PostedCase, PostedReplay},
 };
-use chipwise_sim::{
+use chipwise_dexel::{
     part::PartMesh,
-    stock::{RegionKind, Settings, StockShape, StockTransfer, simulate_poses_with_transfer},
+    stock::{Settings, StockShape, StockTransfer},
     tool::Component,
 };
+use chipwise_sim::verdict::{RegionKind, simulate_poses_with_transfer};
 use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, program::LoweredSetup};
 
-// Roughing plans only with Adaptive Wavefront.
-#[cfg(feature = "prepared-native")]
 #[test]
 #[ignore = "saved smoke job settings and whole-stock posted replay"]
 fn smoke_roughing_clearance_posted_replay() {
@@ -157,15 +156,18 @@ fn smoke_roughing_clearance_posted_replay() {
     }
 }
 
-// Roughing plans only with Adaptive Wavefront.
-#[cfg(feature = "prepared-native")]
 #[test]
 #[ignore = "whole-stock posted replay of both manifold setups"]
 fn manifold_bottom_roughing_posted_replay() {
     const SPACING: f64 = 0.25;
     let part = analyse_step(include_bytes!("../../../../../cam/samples/manifold.step")).unwrap();
     let planned = Planner::default()
-        .plan_preview(&part, Job::default())
+        .plan_preview(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+        )
         .unwrap();
     assert!(
         planned.export.eligible,
@@ -283,18 +285,6 @@ pub(super) fn posted_replay(
     (case, replay)
 }
 
-/// Replay a setup's planned toolpaths in the part frame, without posting
-/// them. Preview-only toolpaths cannot be posted.
-pub(super) fn canonical_replay(
-    part: &Part,
-    planned: &Planned,
-    program: &SetupProgram,
-    spacing_mm: f64,
-) -> chipwise_camcheck::sweep::Sweep {
-    let (case, _, _) = replay_case(part, planned, program);
-    chipwise_camcheck::sweep::sweep(&case, chipwise_camcheck::sweep::Level::L3, spacing_mm).unwrap()
-}
-
 pub(super) fn posted_evidence(
     part: &Part,
     planned: &Planned,
@@ -315,7 +305,6 @@ pub(super) fn posted_evidence(
         &options,
         number,
         &DiagnosticLabels::new(None, Some(planned)),
-        &[],
     )
     .unwrap();
     let evidence = PostedCase::from_program(

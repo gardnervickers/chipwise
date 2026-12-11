@@ -67,9 +67,9 @@ pub(super) fn radial_scale(axis: Vec3) -> Vec3 {
     // Project each world coordinate axis into the radial plane. Cross
     // products avoid cancellation near a world-aligned tool axis.
     Vec3::new(
-        axis.y.hypot(axis.z),
-        axis.x.hypot(axis.z),
-        axis.x.hypot(axis.y),
+        chipwise_trig::hypot(axis.y, axis.z),
+        chipwise_trig::hypot(axis.x, axis.z),
+        chipwise_trig::hypot(axis.x, axis.y),
     )
 }
 
@@ -138,6 +138,9 @@ struct Arc {
     radius: f64,
     start_angle: f64,
     sweep: f64,
+    /// Unit directions from the centre to the arc's ends.
+    start_dir: DVec2,
+    end_dir: DVec2,
 }
 
 impl Edge {
@@ -156,13 +159,23 @@ impl Edge {
                 shape: EdgeShape::Arc({
                     let center = meridian(center);
                     let offset = start - center;
-                    let start_angle = offset.y.atan2(offset.x);
+                    let start_angle = chipwise_trig::atan2(offset.y, offset.x);
                     let direction = if ccw { 1.0 } else { -1.0 };
+                    let unit = |v: DVec2| {
+                        let length = norm2(v);
+                        if length == 0.0 {
+                            DVec2::ZERO
+                        } else {
+                            v / length
+                        }
+                    };
                     Arc {
                         center,
                         radius: norm2(offset).max(norm2(end - center)),
                         start_angle,
                         sweep: direction * delta(start_angle, end - center, direction),
+                        start_dir: unit(offset),
+                        end_dir: unit(end - center),
                     }
                 }),
             },
@@ -231,8 +244,47 @@ impl Arc {
             return None;
         }
         let direction = direction / length;
+        self.spans(direction)
+            .then_some(self.center + direction * self.radius)
+    }
+
+    /// Whether the unit `direction` lies on the arc. Directions clearly
+    /// inside or outside are told by their side of each end, without an
+    /// angle; one within [SIDE_MARGIN] of an end, or an arc whose ends are
+    /// degenerate, takes the angle comparison, so the answer is always
+    /// that of [Self::spans_by_angle].
+    fn spans(self, direction: DVec2) -> bool {
+        const SIDE_MARGIN: f64 = 1e-9;
+        let turn = self.sweep.signum();
+        let size = self.sweep.abs();
+        if self.start_dir == DVec2::ZERO || self.end_dir == DVec2::ZERO || size == 0.0 {
+            return self.spans_by_angle(direction);
+        }
+        // Sides relative to the ends, measured in the arc's turning sense.
+        let after_start = turn * self.start_dir.perp_dot(direction);
+        let before_end = turn * direction.perp_dot(self.end_dir);
+        let clear = |side: f64| side.abs() > SIDE_MARGIN;
+        if !clear(after_start) || !clear(before_end) {
+            return self.spans_by_angle(direction);
+        }
+        let (after_start, before_end) = (after_start > 0.0, before_end > 0.0);
+        let half_turn = std::f64::consts::PI;
+        if (size - half_turn).abs() <= SIDE_MARGIN {
+            return self.spans_by_angle(direction);
+        }
+        if size < half_turn {
+            // Within a short arc: past its start and short of its end.
+            after_start && before_end
+        } else {
+            // A long arc misses only the short gap past its end and
+            // before its start.
+            after_start || before_end
+        }
+    }
+
+    fn spans_by_angle(self, direction: DVec2) -> bool {
         let from_start = delta(self.start_angle, direction, self.sweep.signum());
-        (from_start <= self.sweep.abs()).then_some(self.center + direction * self.radius)
+        from_start <= self.sweep.abs()
     }
 }
 
@@ -245,7 +297,7 @@ fn norm2(point: DVec2) -> f64 {
     if squared.is_normal() {
         squared.sqrt()
     } else {
-        point.x.hypot(point.y)
+        chipwise_trig::hypot(point.x, point.y)
     }
 }
 
@@ -258,12 +310,12 @@ pub(super) fn axis_hypot(x: f64, y: f64) -> f64 {
     } else if y == 0.0 && !x.is_nan() {
         x.abs()
     } else {
-        x.hypot(y)
+        chipwise_trig::hypot(x, y)
     }
 }
 
 fn delta(start_angle: f64, to: DVec2, direction: f64) -> f64 {
-    ((to.y.atan2(to.x) - start_angle) * direction).rem_euclid(TAU)
+    ((chipwise_trig::atan2(to.y, to.x) - start_angle) * direction).rem_euclid(TAU)
 }
 
 impl Solid {
@@ -457,8 +509,14 @@ impl Solid {
         })
     }
 
+    /// The widest the solid is between two local heights, when it keeps
+    /// its profile.
+    pub fn max_radius_between(&self, low: f64, high: f64) -> Option<f64> {
+        Some(self.profile.as_ref()?.bounding_cylinder(low, high)?.r_max)
+    }
+
     pub fn feature_at(&self, point: Point3) -> Feature {
-        let query = DVec2::new(point.x.hypot(point.y), point.z);
+        let query = DVec2::new(chipwise_trig::hypot(point.x, point.y), point.z);
         let mut result = self.edges[0].feature;
         let mut nearest = f64::INFINITY;
         for edge in &self.edges {
@@ -475,7 +533,7 @@ impl Solid {
     pub(super) fn profile_label(&self, point: Option<Point3>) -> String {
         let edge = point
             .and_then(|point| {
-                let query = DVec2::new(point.x.hypot(point.y), point.z);
+                let query = DVec2::new(chipwise_trig::hypot(point.x, point.y), point.z);
                 self.edges.iter().min_by(|a, b| {
                     norm2(a.closest(query) - query).total_cmp(&norm2(b.closest(query) - query))
                 })
@@ -551,7 +609,7 @@ impl Solid {
     pub(super) fn radius_from_tip(&self) -> f64 {
         self.cylinders
             .iter()
-            .map(|band| band.r_max.hypot(band.z_low.abs().max(band.z_high.abs())))
+            .map(|band| chipwise_trig::hypot(band.r_max, band.z_low.abs().max(band.z_high.abs())))
             .fold(0.0, f64::max)
     }
 
@@ -561,7 +619,7 @@ impl Solid {
     // interior angle. The latter contributes its radius from the tip.
     pub(super) fn support_over_angles(&self, lo: f64, hi: f64) -> f64 {
         let support = |angle: f64| {
-            let (sin, cos) = angle.sin_cos();
+            let (sin, cos) = chipwise_trig::sin_cos(angle);
             self.support(Vec3::new(sin, 0.0, cos)).0
         };
         self.edges
@@ -574,7 +632,7 @@ impl Solid {
                 ]
                 .into_iter()
                 .flatten()
-                .filter(|point| (lo..=hi).contains(&point.x.abs().atan2(point.y)))
+                .filter(|point| (lo..=hi).contains(&chipwise_trig::atan2(point.x.abs(), point.y)))
                 .map(norm2)
                 .fold(max, f64::max)
             })
@@ -677,7 +735,7 @@ impl Solid {
             return vec![self.probe];
         };
         let center = exclusion.center;
-        let radial = center.x.hypot(center.y);
+        let radial = chipwise_trig::hypot(center.x, center.y);
         // At every height the retained part of a filled disc is connected.
         // Its farthest meridian is opposite the exclusion center. Every
         // retained axial interval contains a maximum of distance on that
@@ -819,5 +877,69 @@ impl Solid {
             })
             .collect();
         Self::from_chain(&tagged)
+    }
+}
+
+#[cfg(test)]
+mod arc_tests {
+    use super::*;
+
+    /// The side test agrees with the angle comparison on every direction,
+    /// for short, long and half-turn arcs either way round, including
+    /// directions a hair either side of each end.
+    #[test]
+    fn arc_side_test_matches_the_angle_comparison() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut compared = 0;
+        for _ in 0..4000 {
+            let start = (next() - 0.5) * 2.0 * TAU;
+            let sweep = match (next() * 4.0) as u32 {
+                0 => std::f64::consts::PI,
+                1 => -std::f64::consts::PI,
+                _ => (next() - 0.5) * 2.0 * (TAU - 1e-3),
+            };
+            let center = DVec2::new(next() * 20.0 - 10.0, next() * 20.0 - 10.0);
+            let radius = 0.1 + next() * 5.0;
+            let segment = ProfileSegment::Arc {
+                start: ProfilePoint::new(
+                    center.x + radius * chipwise_trig::cos(start),
+                    center.y + radius * chipwise_trig::sin(start),
+                ),
+                end: ProfilePoint::new(
+                    center.x + radius * chipwise_trig::cos(start + sweep),
+                    center.y + radius * chipwise_trig::sin(start + sweep),
+                ),
+                center: ProfilePoint::new(center.x, center.y),
+                ccw: sweep > 0.0,
+                role: SegmentRole::Cutting,
+            };
+            let feature = (ComponentKind::Cutter, SegmentRole::Cutting);
+            let Some(arc) = Edge::axial(segment, feature).arc() else {
+                continue;
+            };
+            let end = arc.start_angle + arc.sweep;
+            let near = [arc.start_angle, end, end + std::f64::consts::PI];
+            for k in 0..64 {
+                let angle = if k < 48 {
+                    next() * TAU
+                } else {
+                    near[k % 3] + (next() - 0.5) * 1e-8 * f64::from(k as u32 - 47)
+                };
+                let direction = DVec2::new(chipwise_trig::cos(angle), chipwise_trig::sin(angle));
+                assert_eq!(
+                    arc.spans(direction),
+                    arc.spans_by_angle(direction),
+                    "start {start} sweep {sweep} angle {angle}"
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared > 200_000);
     }
 }

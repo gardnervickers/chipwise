@@ -3,30 +3,36 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-pub mod chain;
-
 use std::{collections::BTreeMap, fmt};
 
 use chipwise_camcheck::{
     Case, Operation,
     gate::{Gate, standard_gates},
-    metrics, sweep,
+    metrics,
+    posted::{DecodedProgram, PostedCase},
+    sweep,
 };
 use chipwise_camcore::{
     link::LinkOptions,
     pipeline::{OpInput, PlanError},
 };
+use chipwise_contact::ClearanceScene;
 use chipwise_cutter::Assembly;
+use chipwise_dexel::stock::{Settings, StockShape};
 use chipwise_geom::{Aabb3, tolerance::ToleranceBudget};
-use chipwise_kinematics::{Lowered, Setup, profiles};
+use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
 use chipwise_post::{WorkOffset, tcp};
-use chipwise_sim::stock::{Settings, Simulation, StockShape, simulate_poses};
+use chipwise_sim::verdict::{Simulation, simulate_poses};
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, DexelStock, StockBlank, StockView, ToolTable,
 };
 use chipwise_toolpath::{MoveKind, Toolpath};
 
-use chain::{FixtureMesh, LowerInput, LowerTool, PlanInput, PostInput};
+use chipwise_chain::{
+    self as chain, FixtureMesh, LowerInput, LowerOutput, LowerTool, PlanInput, PostInput,
+    PostOutput, failure,
+};
+pub use chipwise_chain::{ArcCounts, Failure, Stage};
 
 /// One framework operation on an independently described part and stock blank.
 pub struct Slice<'a> {
@@ -56,61 +62,6 @@ pub struct Slice<'a> {
     pub assembly: Option<&'a Assembly>,
 }
 
-/// Ordered stages of a gate run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Stage {
-    /// Resolve inputs and prepare the planning scene.
-    Configure,
-    /// Generate and resolve cutting passes.
-    Plan,
-    /// Link resolved passes using the standard linker.
-    Link,
-    /// Validate the canonical toolpath.
-    Validate,
-    /// Lower through the selected machine, with reposition clearance.
-    Lower,
-    /// Emit checked TCP G-code.
-    Post,
-    /// Independently decode the posted text for simulation.
-    Parse,
-    /// Replay decoded motion against the stock and fixtures.
-    Simulate,
-    /// Measure the stock and motion and evaluate the acceptance gates.
-    Verify,
-    /// Repeat the complete run and compare posted bytes.
-    Determinism,
-}
-
-/// A failed stage and its diagnostic.
-#[derive(Debug)]
-pub struct Failure {
-    /// Stage that could not complete or did not meet its gates.
-    pub stage: Stage,
-    /// Underlying machine, framework or oracle diagnostic.
-    pub detail: String,
-    /// Original pipeline diagnostic, including its part-frame witness.
-    pub plan_error: Option<Box<PlanError>>,
-}
-
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}: {}", self.stage, self.detail)
-    }
-}
-
-impl std::error::Error for Failure {}
-
-/// Arc counts at the boundaries where intent can be lost.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ArcCounts {
-    /// Constant-axis canonical arcs and helices.
-    pub canonical: usize,
-    /// Lowered TCP arc primitives.
-    pub lowered: usize,
-    /// Explicit G2/G3 words in the emitted program.
-    pub posted: usize,
-}
-
 /// Evidence from every completed stage, including a prefix when a stage fails.
 #[derive(Debug, Default)]
 pub struct GateRun {
@@ -135,44 +86,125 @@ pub struct GateRun {
 }
 
 impl GateRun {
-    /// Retain intermediate artifacts and repeat passing runs for byte determinism.
+    /// Run the chain once and retain its intermediate artifacts.
     pub fn run(slice: &Slice<'_>) -> Self {
-        let mut report = Self::default();
-        report.failure = report.execute(slice).err();
-        if report.failure.is_none() {
-            let mut repeat = Self::default();
-            report.failure = match repeat.execute(slice) {
-                Err(error) => Some(failure(
+        Self::run_on(slice, None)
+    }
+
+    /// As [Self::run], planning and linking against the caller's stock
+    /// snapshot in place of one built from the case blank. The snapshot must
+    /// be that blank with the slice's preparation cuts taken, because the
+    /// posted replay still starts from the case blank on its own stock. A
+    /// snapshot that reaches outside the blank is refused; one that differs
+    /// inside it is the caller's error.
+    pub fn run_with_stock(slice: &Slice<'_>, stock: &dyn StockView) -> Self {
+        Self::run_on(slice, Some(stock))
+    }
+
+    /// As [Self::run], then [Self::repeat]. One test for each strategy runs
+    /// its slice this way; the others run once.
+    pub fn run_twice(slice: &Slice<'_>) -> Self {
+        Self::run(slice).repeat(slice)
+    }
+
+    /// Run the slice of a passing report again and require the same posted
+    /// bytes and the same fixture leftovers. A report that already failed is
+    /// returned as it is.
+    pub fn repeat(mut self, slice: &Slice<'_>) -> Self {
+        if self.failure.is_none() {
+            let repeat = Self::run(slice);
+            self.failure = match repeat.failure {
+                Some(error) => Some(failure(
                     Stage::Determinism,
                     format!("Repeat failed: {error}"),
                 )),
-                Ok(()) if report.posted_text != repeat.posted_text => Some(failure(
+                None if self.posted_text != repeat.posted_text => Some(failure(
                     Stage::Determinism,
                     "Repeated posts differ byte for byte",
                 )),
-                Ok(()) if report.fixture_leftovers != repeat.fixture_leftovers => Some(failure(
+                None if self.fixture_leftovers != repeat.fixture_leftovers => Some(failure(
                     Stage::Determinism,
                     "Repeated runs differ in fixture leftovers",
                 )),
-                Ok(()) => {
-                    report.stages.push(Stage::Determinism);
+                None => {
+                    self.stages.push(Stage::Determinism);
                     None
                 }
             };
         }
-        report
+        self
+    }
+
+    /// Plan and link the slice once, then lower, post and replay that one
+    /// path with each named dialect in place of [Slice::dialect]. The plan
+    /// does not depend on the dialect. Returns one report for each dialect,
+    /// in the order given; a failure before lowering is in every report.
+    pub fn run_dialects(slice: &Slice<'_>, dialects: &[&str]) -> Vec<Self> {
+        Self::execute(slice, None, dialects)
+    }
+
+    fn run_on(slice: &Slice<'_>, planning: Option<&dyn StockView>) -> Self {
+        Self::execute(slice, planning, &[slice.dialect])
+            .pop()
+            .expect("one report for the slice's dialect")
+    }
+
+    /// Return the report when the slice passes all gates.
+    pub fn verify(slice: &Slice<'_>) -> Result<Self, String> {
+        Self::run(slice).passed()
     }
 
     /// Return the report when the slice and its repeat pass all gates.
-    pub fn verify(slice: &Slice<'_>) -> Result<Self, String> {
-        let report = Self::run(slice);
-        match &report.failure {
+    pub fn verify_twice(slice: &Slice<'_>) -> Result<Self, String> {
+        Self::run_twice(slice).passed()
+    }
+
+    /// As [Self::verify], with the planning stock of [Self::run_with_stock].
+    pub fn verify_with_stock(slice: &Slice<'_>, stock: &dyn StockView) -> Result<Self, String> {
+        Self::run_with_stock(slice, stock).passed()
+    }
+
+    fn passed(self) -> Result<Self, String> {
+        match &self.failure {
             Some(failure) => Err(failure.to_string()),
-            None => Ok(report),
+            None => Ok(self),
         }
     }
 
-    fn execute(&mut self, slice: &Slice<'_>) -> Result<(), Failure> {
+    fn execute(
+        slice: &Slice<'_>,
+        planning: Option<&dyn StockView>,
+        dialects: &[&str],
+    ) -> Vec<Self> {
+        let mut planned = Self::default();
+        let mut runs = Vec::new();
+        if let Err(mut error) = planned.plan_and_post(slice, planning, dialects, &mut runs) {
+            // Nothing was lowered, so every dialect reports the same failure.
+            runs = dialects
+                .iter()
+                .map(|_| Self {
+                    stages: planned.stages.clone(),
+                    failure: Some(Failure {
+                        stage: error.stage,
+                        detail: error.detail.clone(),
+                        plan_error: error.plan_error.take(),
+                    }),
+                    ..Self::default()
+                })
+                .collect();
+        }
+        runs
+    }
+
+    /// Plan and link once into `self`, then push one report for each dialect.
+    /// An error is a failure before any dialect was lowered.
+    fn plan_and_post(
+        &mut self,
+        slice: &Slice<'_>,
+        planning: Option<&dyn StockView>,
+        dialects: &[&str],
+        runs: &mut Vec<Self>,
+    ) -> Result<(), Failure> {
         let case = slice.case;
         let job = slice.operation;
         let configure = |detail: &str| failure(Stage::Configure, detail);
@@ -209,11 +241,32 @@ impl GateRun {
             .map_err(|e| failure(Stage::Configure, e))?;
         let stock = AnalyticStock::new(blank(case.stock), tolerance.total())
             .map_err(|e| failure(Stage::Configure, e))?;
-        chain::lookup_dialect(slice.dialect)?;
-        let prepared = prepare_planning_stock(slice, &stock, tolerance)?;
-        let stock: &dyn StockView = prepared
-            .as_ref()
-            .map_or(&stock, |prepared| prepared as &dyn StockView);
+        for dialect in dialects {
+            chain::lookup_dialect(dialect)?;
+        }
+        if let Some(planning) = planning {
+            // The posted replay starts from the case blank. A snapshot that
+            // reaches outside it cannot be that blank with cuts taken.
+            if let (Some(given), Some(blank)) =
+                (planning.material_bounds(), stock.material_bounds())
+            {
+                let within = blank.expanded(planning.sampling_error() + tolerance.total());
+                if !within.contains_point(given.min) || !within.contains_point(given.max) {
+                    return Err(configure(
+                        "The planning stock reaches outside the case blank",
+                    ));
+                }
+            }
+        }
+        let prepared = match planning {
+            Some(_) => None,
+            None => prepare_planning_stock(slice, &stock, tolerance)?,
+        };
+        let stock: &dyn StockView = planning.unwrap_or_else(|| {
+            prepared
+                .as_ref()
+                .map_or(&stock, |prepared| prepared as &dyn StockView)
+        });
         let fixtures: Vec<_> = case
             .fixtures
             .iter()
@@ -252,15 +305,63 @@ impl GateRun {
             fixture_leftovers,
             scene,
         } = planned?;
-        self.fixture_leftovers = fixture_leftovers;
-        self.arcs.canonical = chain::canonical_arcs(&path);
-        self.canonical = Some(path.clone());
-        let lowering = chain::lower(LowerInput {
-            paths: std::slice::from_ref(&path),
-            machine: &machine,
-            setup: &setup,
+        for &dialect in dialects {
+            let mut run = Self {
+                stages: self.stages.clone(),
+                canonical: Some(path.clone()),
+                fixture_leftovers: fixture_leftovers.clone(),
+                ..Self::default()
+            };
+            run.arcs.canonical = chain::canonical_arcs(&path);
+            run.failure = run
+                .post_and_replay(
+                    slice,
+                    dialect,
+                    &Linked {
+                        path: &path,
+                        machine: &machine,
+                        setup: &setup,
+                        tolerance,
+                        scene: &scene,
+                        stock,
+                        assembly,
+                        tool_number: tool.number(),
+                        tool_comment: tool.definition.post_comment(&job.tool.0),
+                    },
+                )
+                .err();
+            runs.push(run);
+        }
+        Ok(())
+    }
+
+    /// Lower, post, decode and replay one linked path with one dialect, and
+    /// evaluate the gates.
+    fn post_and_replay(
+        &mut self,
+        slice: &Slice<'_>,
+        dialect: &str,
+        linked: &Linked<'_>,
+    ) -> Result<(), Failure> {
+        let case = slice.case;
+        let job = slice.operation;
+        let &Linked {
+            path,
+            machine,
+            setup,
             tolerance,
-            scene: &scene,
+            scene,
+            stock,
+            assembly,
+            tool_number,
+            ref tool_comment,
+        } = linked;
+        let lowering = chain::lower(LowerInput {
+            paths: std::slice::from_ref(path),
+            machine,
+            setup,
+            tolerance,
+            scene,
             stock,
             tools: &BTreeMap::from([(
                 job.tool.0.clone(),
@@ -277,15 +378,15 @@ impl GateRun {
         let assignments = BTreeMap::from([(
             job.tool.0.clone(),
             tcp::ToolAssignment {
-                number: tool.number(),
-                length_register: tool.number(),
-                comment: Some(tool.definition.post_comment(&job.tool.0)),
+                number: tool_number,
+                length_register: tool_number,
+                comment: Some(tool_comment.clone()),
             },
         )]);
         let posted = chain::post(
             &lowering,
             PostInput {
-                dialect: slice.dialect,
+                dialect,
                 assignments: &assignments,
                 work_offset: WorkOffset::G54,
                 header_comments: std::slice::from_ref(&case.title),
@@ -297,7 +398,7 @@ impl GateRun {
 
         let mut case = case.clone();
         case.operations = vec![Operation {
-            path,
+            path: path.clone(),
             allowance_mm: job.allowance,
             target_faces: slice.target_faces.to_vec(),
         }];
@@ -306,7 +407,7 @@ impl GateRun {
             .moves()
             .filter(|m| m.semantic == MoveKind::Cut)
             .count();
-        let decoded = chain::decode_posted(lowering, posted, slice.spacing_mm)?;
+        let decoded = decode_posted(lowering, posted, slice.spacing_mm)?;
         self.stages.push(Stage::Parse);
         let (replay, incoming_volume) = if slice.preparation.is_empty() {
             (decoded.simulate(&case), None)
@@ -370,10 +471,7 @@ impl GateRun {
         ));
         let failed: Vec<_> = self.gates.iter().filter(|gate| !gate.pass).collect();
         if !failed.is_empty() {
-            let mut detail = format!(
-                "{} on {} via {}: {failed:?}",
-                case.id, slice.machine, slice.dialect
-            );
+            let mut detail = format!("{} on {} via {dialect}: {failed:?}", case.id, slice.machine);
             if !self.fixture_leftovers.is_empty() {
                 detail.push_str(&format!(
                     ". Cutting was trimmed around setup fixtures {}.",
@@ -385,6 +483,19 @@ impl GateRun {
         self.stages.push(Stage::Verify);
         Ok(())
     }
+}
+
+/// One planned and linked path with what lowering and posting it needs.
+struct Linked<'a> {
+    path: &'a Toolpath,
+    machine: &'a MachineModel,
+    setup: &'a Setup,
+    tolerance: ToleranceBudget,
+    scene: &'a ClearanceScene<'a>,
+    stock: &'a dyn StockView,
+    assembly: &'a Assembly,
+    tool_number: u32,
+    tool_comment: String,
 }
 
 fn prepare_planning_stock(
@@ -475,12 +586,25 @@ fn replay_preparation(slice: &Slice<'_>) -> Result<Simulation, Failure> {
     Ok(replay.simulation)
 }
 
-fn failure(stage: Stage, detail: impl fmt::Display) -> Failure {
-    Failure {
-        stage,
-        detail: detail.to_string(),
-        plan_error: None,
-    }
+/// Independently decode a job's posted text and sample the part-frame motion.
+///
+/// Pass the matching lowering and post artifacts and a positive finite pitch
+/// in millimetres. The returned camcheck evidence can be used for case replay.
+pub fn decode_posted(
+    lowering: LowerOutput,
+    posted: PostOutput,
+    spacing_mm: f64,
+) -> Result<DecodedProgram, Failure> {
+    let (lowered, machine, setup, options) = lowering.into_parts();
+    PostedCase::from_program(
+        machine,
+        setup,
+        lowered,
+        posted.program,
+        options.tool_axis_levers,
+    )
+    .and_then(|program| program.decode(spacing_mm))
+    .map_err(|e| failure(Stage::Parse, e))
 }
 
 fn blank(stock: StockShape) -> StockBlank {

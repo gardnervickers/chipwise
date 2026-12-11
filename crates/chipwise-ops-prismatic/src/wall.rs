@@ -49,6 +49,14 @@ pub struct WallOptions {
     pub direction: Direction,
     /// Nominal radius of the checked tangent leads.
     pub lead_radius_mm: f64,
+    /// Thickest floor stock allowed under the cutter. A floor finish with a
+    /// larger cutter leaves such a skin beside the wall; the pass cuts it.
+    pub floor_skin_mm: f64,
+    /// Distance a closed last pass cuts past its start before leading out.
+    pub overlap_mm: f64,
+    /// Where closed walls start, as the point of each wall nearest this
+    /// chart coordinate. `None` starts half-way along the longest segment.
+    pub start: Option<Point2>,
 }
 
 /// Planned passes for one wall band, before fixture trim.
@@ -150,9 +158,10 @@ impl WallFinish {
             stock_linking: StockLinking::Incoming,
             local_stock_clearance: true,
             finish_stock: Some(FinishStockLimits {
-                // Only the operation tolerance is available for axial stock.
-                max_depth_mm: 0.0,
-                skin_mm: 0.0,
+                // Beyond the floor skin, only the operation tolerance is
+                // available for axial stock.
+                max_depth_mm: self.options.floor_skin_mm,
+                skin_mm: self.options.floor_skin_mm,
                 max_width_mm: self.options.max_radial_stock_mm,
             }),
             finish_wall_stock: true,
@@ -180,6 +189,7 @@ impl WallFinish {
             tabs: None,
             ordering: Ordering::ByLoop,
             compensation: Compensation::Computer,
+            overlap: self.options.overlap_mm,
         }
     }
 
@@ -209,6 +219,8 @@ impl WallFinish {
                 .is_some_and(|value| !value.is_finite() || value <= 0.0)
             || ![
                 options.radial_allowance_mm,
+                options.floor_skin_mm,
+                options.overlap_mm,
                 options.floor_clearance_mm,
                 self.mesh_reserve_mm,
             ]
@@ -291,13 +303,15 @@ impl WallFinish {
             }
             let seam_tolerance = ctx.tolerance.share(ToleranceStage::Fitting) / 8.0;
             let guide = if boundary.contour.is_closed() {
-                let seam = boundary
-                    .contour
-                    .segments()
-                    .iter()
-                    .max_by(|a, b| a.length().total_cmp(&b.length()))
-                    .expect("validated nonempty contour")
-                    .point_at(0.5);
+                let seam = options.start.unwrap_or_else(|| {
+                    boundary
+                        .contour
+                        .segments()
+                        .iter()
+                        .max_by(|a, b| a.length().total_cmp(&b.length()))
+                        .expect("validated nonempty contour")
+                        .point_at(0.5)
+                });
                 boundary
                     .clone()
                     .with_start_near(seam, seam_tolerance)
@@ -493,6 +507,9 @@ mod tests {
             spring_pass: true,
             direction: Direction::Climb,
             lead_radius_mm: 0.8,
+            floor_skin_mm: 0.0,
+            overlap_mm: 0.0,
+            start: None,
         };
         change(&mut options);
         WallFinish::new(
@@ -605,6 +622,49 @@ mod tests {
             assert_eq!(fillet.radius_mm, 1.0);
             assert!((fillet.remaining_mm - (2.0_f64.sqrt() - 1.0)).abs() < 1e-8);
             assert!(leftover.at.truncate().abs().max_element() <= 6.0);
+        }
+    }
+
+    #[test]
+    fn closed_wall_starts_at_its_point_nearest_the_given_start() {
+        let pocket = || Boundary {
+            contour: Contour2::from_bulges(
+                &[
+                    [0.0, 0.0, 0.0],
+                    [6.0, 0.0, 0.0],
+                    [6.0, 6.0, 0.0],
+                    [0.0, 6.0, 0.0],
+                ],
+                true,
+                0.0,
+            )
+            .unwrap(),
+            side: Side::Inside,
+        };
+        let starts = |start| {
+            let pattern = wall(pocket(), |options| options.start = start);
+            plan(&pattern)
+                .unwrap()
+                .iter()
+                .map(|pass| {
+                    let Pass::Chart { path, .. } = pass else {
+                        panic!("expected a chart pass")
+                    };
+                    path.segments[0].from()
+                })
+                .collect::<Vec<_>>()
+        };
+        // Every radial pass starts beside the right-hand wall, level with
+        // the point that was asked for.
+        for start in starts(Some(Point2::new(6.0, 2.0))) {
+            assert!((start.y - 2.0).abs() < 1e-6 && start.x > 3.0, "{start}");
+        }
+        // With no start given, the seam is half-way along a wall.
+        for start in starts(None) {
+            assert!(
+                (start.x - 3.0).abs() < 1e-6 || (start.y - 3.0).abs() < 1e-6,
+                "{start}"
+            );
         }
     }
 

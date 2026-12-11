@@ -60,6 +60,9 @@ pub struct Machine {
     pub max_tool_length: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tool_diameter: Option<f64>,
+    /// The widest shank the spindle's collet or holder takes, in mm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_shank_diameter: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coolant: Vec<Coolant>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -544,6 +547,11 @@ pub fn validate_machine(machine: &Machine) -> Vec<Issue> {
             "Maximum tool diameter",
             machine.max_tool_diameter,
         ),
+        (
+            "max_shank_diameter",
+            "Maximum shank diameter",
+            machine.max_shank_diameter,
+        ),
     ] {
         check_positive(&mut issues, field, label, value);
     }
@@ -767,6 +775,18 @@ pub fn tool_fits_machine_with_holder(
                 format!("Measure the assembled tool and confirm its gauge length is at most {limit:.3} mm."),
             )),
             _ => {}
+        }
+    }
+
+    if let Some(limit) = machine.max_shank_diameter {
+        let shank = tool.geometry.shank_diameter.or(tool.geometry.diameter);
+        if let Some(shank) = shank.filter(|shank| *shank > limit) {
+            issues.push(Issue::error(
+                id,
+                "max_shank_diameter",
+                format!("The shank is {shank:.3} mm and the spindle holds up to {limit:.3} mm."),
+                "Select a tool with a narrower shank.",
+            ));
         }
     }
 

@@ -45,7 +45,13 @@ fn record_job(
     mut job: Job,
 ) -> Job {
     let outline = Planner::default()
-        .outline(part, job.clone(), NextRegistry::production())
+        .outline(
+            part,
+            crate::Planner::default()
+                .with_suggested_setups(part, job.clone())
+                .unwrap(),
+            NextRegistry::production(),
+        )
         .unwrap();
     let case = format!("{sample}/{variant}");
     for setup in outline.setup_geometry["setups"].as_array().unwrap() {
@@ -114,14 +120,14 @@ fn plan_template_capture_matches_the_golden() {
         rigid_off.operations = tapped
             .operations
             .into_iter()
-            .filter(|op| op.kind == "tap")
+            .filter(|op| op.kind == OpKind::Tap)
             .collect();
         let had_tap = !rigid_off.operations.is_empty();
         let milled = record_job(&mut rows, sample, "rigid-tap-off", &part, rigid_off);
         if sample != "mold" {
             assert!(had_tap, "{sample} must exercise automatic tapping");
-            assert!(milled.operations.iter().any(|op| op.kind == "thread"));
-            assert!(milled.operations.iter().all(|op| op.kind != "tap"));
+            assert!(milled.operations.iter().any(|op| op.kind == OpKind::Thread));
+            assert!(milled.operations.iter().all(|op| op.kind != OpKind::Tap));
         }
 
         let explicit = Job {
@@ -129,7 +135,7 @@ fn plan_template_capture_matches_the_golden() {
                 Setup::default(),
                 Setup {
                     id: "bottom".into(),
-                    side: "bottom".into(),
+                    axes: crate::SetupAxes::facing("bottom").unwrap(),
                     fixture: Some(SetupFixture::Vise),
                     secondary_roughing: true,
                     ..Setup::default()
@@ -140,6 +146,6 @@ fn plan_template_capture_matches_the_golden() {
         record_job(&mut rows, sample, "explicit-setups", &part, explicit);
     }
     let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan_template_capture.json");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan_template_capture.jsonl");
     stable_json::check_golden(&path, "plan template", &rows, KNOWN_CROSS_PLATFORM);
 }

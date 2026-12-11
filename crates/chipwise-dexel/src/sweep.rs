@@ -11,11 +11,15 @@ use chipwise_geom::array::{Point, Pose, add, dot, scale, sub};
 use crate::tool::{Layer, Radius};
 
 mod circular;
+mod turn;
+
+pub(crate) use turn::{Outer, Turn};
 
 const EPSILON: f64 = 1e-10;
 
+/// An interval along a ray, in millimetres.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Range {
+pub struct Range {
     pub low: f64,
     pub high: f64,
 }
@@ -77,11 +81,64 @@ pub(crate) struct Sweep {
     axis: Point,
     slab: Range,
     radius: Radius,
+    /// Set for a layer turned about a line instead of translated. The
+    /// translation fields then describe nothing.
+    turn: Option<Turn>,
     pub min: Point,
     pub max: Point,
 }
 
 impl Sweep {
+    /// Exact ray-solver inputs for a translated slab. The turn kernel uses
+    /// different geometry and currently takes the ordinary full replay.
+    pub(crate) fn hash_replay_geometry(&self, hash: &mut sha2::Sha256) -> Option<()> {
+        use sha2::Digest;
+        let Self {
+            start,
+            delta,
+            axis,
+            slab,
+            radius,
+            turn,
+            min,
+            max,
+        } = self;
+        if turn.is_some() {
+            return None;
+        }
+        for number in start
+            .iter()
+            .chain(delta)
+            .chain(axis)
+            .chain(min)
+            .chain(max)
+            .chain([&slab.low, &slab.high])
+        {
+            hash.update(number.to_bits().to_le_bytes());
+        }
+        match *radius {
+            Radius::Linear { at_low, slope } => {
+                hash.update([0]);
+                for value in [at_low, slope] {
+                    hash.update(value.to_bits().to_le_bytes());
+                }
+            }
+            Radius::Sphere { radius, center } => {
+                hash.update([1]);
+                for value in [radius, center] {
+                    hash.update(value.to_bits().to_le_bytes());
+                }
+            }
+            Radius::Circular(arc) => {
+                hash.update([2]);
+                for value in arc.parameters() {
+                    hash.update(value.to_bits().to_le_bytes());
+                }
+            }
+        }
+        Some(())
+    }
+
     pub fn new(from: Pose, to: Pose, axis: Point, layer: Layer) -> Self {
         let bottom = add(from.tip, scale(axis, layer.low));
         let top = add(from.tip, scale(axis, layer.high));
@@ -93,15 +150,32 @@ impl Sweep {
             axis,
             slab: Range::new(layer.low, layer.high),
             radius: layer.radius,
+            turn: None,
             min: std::array::from_fn(|i| bottom[i].min(top[i]) + delta[i].min(0.0) - envelope(i)),
             max: std::array::from_fn(|i| bottom[i].max(top[i]) + delta[i].max(0.0) + envelope(i)),
+        }
+    }
+
+    /// One half of the wedge a cylindrical layer sweeps as the tool turns
+    /// about a line it points through. See [Turn].
+    pub fn turned(turn: Turn, layer: Layer) -> Self {
+        let [min, max] = turn.bounds();
+        Self {
+            start: [0.0; 3],
+            delta: [0.0; 3],
+            axis: [0.0; 3],
+            slab: Range::new(layer.low, layer.high),
+            radius: layer.radius,
+            turn: Some(turn),
+            min,
+            max,
         }
     }
 
     /// A horizontal cylindrical sweep factors into a radial footprint and
     /// an independent axial interval at exactly Cartesian orientation.
     pub fn planar_axis(&self) -> Option<usize> {
-        if !matches!(self.radius, Radius::Linear { slope: 0.0, .. }) {
+        if self.turn.is_some() || !matches!(self.radius, Radius::Linear { slope: 0.0, .. }) {
             return None;
         }
         let axis = self.axis.iter().position(|&value| value.abs() == 1.0)?;
@@ -121,7 +195,10 @@ impl Sweep {
         RayIntersection {
             sweep: self,
             e,
-            terms: DirectionTerms::new(self, e),
+            terms: match self.turn {
+                Some(_) => None,
+                None => DirectionTerms::new(self, e),
+            },
         }
     }
 
@@ -206,6 +283,7 @@ impl Sweep {
     /// on a changing orientation. Evaluate the quadratic's candidate
     /// minima as local distances to avoid cancellation on long travels.
     pub(crate) fn covers_point(&self, point: Point, until: f64, pad: f64) -> bool {
+        debug_assert!(self.turn.is_none(), "a frozen prefix is a translation");
         let p = sub(point, self.start);
         let d = scale(self.delta, -1.0);
         let h = dot(p, self.axis);
@@ -252,6 +330,9 @@ impl Sweep {
     }
 
     pub fn first_contact(&self, point: Point) -> Option<f64> {
+        if let Some(turn) = self.turn {
+            return turn.first_contact(point);
+        }
         if let Radius::Circular(arc) = self.radius {
             return circular::first_contact(
                 arc,
@@ -284,6 +365,9 @@ pub(crate) struct RayIntersection<'a> {
 
 impl RayIntersection<'_> {
     pub(crate) fn at(&self, point: Point, limits: Range) -> Option<Range> {
+        if let Some(turn) = self.sweep.turn {
+            return turn.ray(point, self.e, limits);
+        }
         match (&self.terms, self.sweep.radius) {
             (Some(terms), _) => self
                 .sweep

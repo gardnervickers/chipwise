@@ -27,7 +27,7 @@ pub use env::{
     CancellationToken, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PoseHit, PoseHitKind,
     PoseObstacles, ProgressSink, Strategy,
 };
-pub use error::{FinishStockLimit, PlanError, PlanErrorKind, Stage};
+pub use error::{FinishStockLimit, PlanError, PlanErrorKind, Stage, point_text};
 pub use fingerprint::{
     CAMCORE_FINGERPRINT_VERSION, Fingerprint, FingerprintHasher, StockFingerprint, op_fingerprint,
     op_fingerprint_with_options, plan_fingerprint,
@@ -133,13 +133,7 @@ pub fn plan_with_fixture_leftovers(
         return prepared::finish(job, env, posted_step).map(|path| (path, Vec::new()));
     }
     stats::log_timings(&job.op, "pipeline", |mut stats| {
-        let resolved = resolve::resolve_inner(
-            job,
-            env,
-            options,
-            linker.uses_local_stock(),
-            stats.as_deref_mut(),
-        )?;
+        let resolved = resolve::resolve_inner(job, env, options, stats.as_deref_mut())?;
         let path = finish_plan(job, env, linker, options, &resolved, stats)?;
         Ok((path, resolved.fixture_leftovers))
     })
@@ -177,13 +171,7 @@ pub fn plan_with_stats(
         stats.timings.linking_ms = start.elapsed().as_secs_f64() * 1_000.0;
         return Ok((path, stats));
     }
-    let resolved = resolve::resolve_inner(
-        job,
-        env,
-        options,
-        linker.uses_local_stock(),
-        Some(&mut stats),
-    )?;
+    let resolved = resolve::resolve_inner(job, env, options, Some(&mut stats))?;
     let path = finish_plan(job, env, linker, options, &resolved, Some(&mut stats))?;
     Ok((path, stats))
 }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     f64::consts::{PI, TAU},
     hash::{DefaultHasher, Hash, Hasher},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 use super::{
@@ -480,7 +480,7 @@ fn edge_norm(value: Vec3) -> f64 {
 }
 
 fn norm(value: Vec3) -> f64 {
-    value.x.hypot(value.y).hypot(value.z)
+    chipwise_trig::hypot(chipwise_trig::hypot(value.x, value.y), value.z)
 }
 
 pub(super) struct Obstacle<'scene> {
@@ -492,6 +492,8 @@ pub(super) struct Obstacle<'scene> {
     pub axial_cache: AxialCache,
     pub pilot_columns: Vec<ClearColumn>,
     pub headroom_columns: Vec<ClearColumn>,
+    // Headroom for scenes whose removal was never prepared, built on first use.
+    pub default_headroom: OnceLock<Vec<ClearColumn>>,
 }
 
 /// Ordered collection of fixed obstacles for a planning query.
@@ -575,6 +577,7 @@ impl<'scene> ClearanceScene<'scene> {
         for obstacle in &mut self.obstacles {
             obstacle.pilot_columns.clear();
             obstacle.headroom_columns.clear();
+            obstacle.default_headroom = OnceLock::new();
         }
     }
 
@@ -621,6 +624,7 @@ impl<'scene> ClearanceScene<'scene> {
                     axial_cache: AxialCache::default(),
                     pilot_columns: Vec::new(),
                     headroom_columns: Vec::new(),
+                    default_headroom: OnceLock::new(),
                 })
                 .collect(),
             authorized_removal: self.authorized_removal.clone(),
@@ -687,6 +691,7 @@ impl<'scene> ClearanceScene<'scene> {
             axial_cache: AxialCache::default(),
             pilot_columns: Vec::new(),
             headroom_columns: Vec::new(),
+            default_headroom: OnceLock::new(),
         });
         Ok(())
     }

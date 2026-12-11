@@ -4,7 +4,7 @@ use chipwise_cutter::CutterShape;
 use chipwise_geom::{Curve3, Point3, Unit3};
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, DexelStock, EngagementDensity, EngagementHeading,
-    EngagementSummary, Pose, StockBlank, StockError, StockView,
+    EngagementSummary, Pose, StockBlank, StockError, measure::Engage,
 };
 use chipwise_toolpath::{Feed, InterpRule, MachineEvent, Move, MoveKind, PoseSample, Span};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -39,7 +39,7 @@ fn static_summaries_use_the_leading_surface_and_tool_axis() {
     // Two endpoints, each within half a sector after six bisections.
     let sampled_angle_tol = sector / 64.0 + 1e-12;
     for (stock, angle_tol, axial_tol) in [
-        (&solid as &dyn StockView, 1e-12, DENSITY.axial_step_mm * 0.5),
+        (&solid as &dyn Engage, 1e-12, DENSITY.axial_step_mm * 0.5),
         (
             &native,
             sampled_angle_tol,

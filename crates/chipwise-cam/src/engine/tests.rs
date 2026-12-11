@@ -21,15 +21,22 @@ mod timing;
 
 const SAMPLE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
 const MOLD: &[u8] = include_bytes!("../../../../cam/samples/mold.step");
+const DOME: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/dome.step");
 
 #[test]
 fn mold_chart_containment_outside_stock_is_refused() {
     let part = analyse_step(MOLD).unwrap();
     let mut planner = Planner::default();
-    let job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
+    let suggested = planner
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
+        .unwrap();
+    let job = suggested.job.clone();
     let coordinates =
         crate::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0]).unwrap();
     assert_eq!(coordinates.stock.max[..2], [114.0, 84.0]);
@@ -38,6 +45,7 @@ fn mold_chart_containment_outside_stock_is_refused() {
         let mut job = job.clone();
         let id = enable_mold_finish(
             &mut job,
+            &part,
             kind,
             json!({"minX": 200.0, "maxX": 220.0, "minY": 5.0, "maxY": 10.0}),
         );
@@ -57,19 +65,110 @@ fn mold_chart_containment_outside_stock_is_refused() {
 }
 
 #[test]
+fn planning_fixtures_carry_the_setups_fixture_clearance() {
+    // The posted-program replay holds every tool to this margin from the
+    // setup's fixtures, so planning must keep it too (#154).
+    let part = analyse_step(SAMPLE).unwrap();
+    let mut job = Planner::default()
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
+        .unwrap()
+        .job;
+    let margins = |job: Job| -> Vec<f64> {
+        let planned = Planner::default().plan_preview(&part, job).unwrap();
+        let setup = &planned.plan["setups"][0];
+        environment::collect_fixture_meshes(setup, |_| true)
+            .unwrap()
+            .iter()
+            .map(|fixture| fixture.as_mesh().clearance_mm)
+            .collect()
+    };
+    let touching = margins(job.clone());
+    assert!(!touching.is_empty(), "the default cube sits in a vise");
+    assert!(touching.iter().all(|&margin| margin == 0.0), "{touching:?}");
+    job.setups[0].fixture_clearance = Some(1.5);
+    let held_off = margins(job);
+    assert_eq!(held_off.len(), touching.len());
+    assert!(held_off.iter().all(|&margin| margin == 1.5), "{held_off:?}");
+}
+
+#[test]
+fn a_support_under_the_stock_allows_a_cut_down_to_its_top() {
+    // A cut through the stock ends on the top of the plate the stock rests
+    // on. That touch is contact, not a collision (#226), so the plate is
+    // planned against as standing 0.05 mm lower: a cut to its top is clear
+    // of it and a deeper one still runs into it. A block that stands
+    // higher than the stock's underside keeps its height.
+    let part = analyse_step(SAMPLE).unwrap();
+    let mut job = Planner::default()
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
+        .unwrap()
+        .job;
+    let planned = Planner::default().plan_preview(&part, job.clone()).unwrap();
+    let stock: crate::Bounds =
+        serde_json::from_value(planned.plan["setups"][0]["stock"].clone()).unwrap();
+    let [x, y, seat] = stock.min;
+    let item = |id: &str, center: [f64; 2], top: f64| {
+        serde_json::from_value(json!({
+            "id":id, "kind":"box", "center":center, "size":[10.0, 10.0],
+            "zMin":seat - 10.0, "zMax":top,
+        }))
+        .unwrap()
+    };
+    job.fixtures = crate::fixtures::Fixtures::Config(crate::fixtures::FixtureConfig {
+        items: vec![
+            item("plate", [x + 5.0, y + 5.0], seat),
+            item("block", [x - 20.0, y - 20.0], seat + 1.0),
+        ],
+        ..Default::default()
+    });
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let fixtures =
+        environment::collect_fixture_meshes(&planned.plan["setups"][0], |_| true).unwrap();
+    let top = |id: &str| {
+        let fixture = fixtures.iter().find(|fixture| fixture.name == id).unwrap();
+        fixture.mesh.bounds().max.z
+    };
+    assert!(
+        (top("block") - top("plate") - 1.05).abs() < 1e-9,
+        "plate top {} and block top {}",
+        top("plate"),
+        top("block")
+    );
+}
+
+#[test]
 fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
     use chipwise_toolpath::{MoveKind, Span};
 
     let part = analyse_step(MOLD).unwrap();
     let mut planner = Planner::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
+    let suggested = planner
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
+        .unwrap();
+    let mut job = suggested.job.clone();
     let coordinates =
         crate::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0]).unwrap();
     let id = enable_mold_finish(
         &mut job,
+        &part,
         "parallel_finish",
         json!({"minX": 60.0, "maxX": 68.0, "minY": -15.0, "maxY": 20.0}),
     );
@@ -101,6 +200,10 @@ fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
     // The 6 mm cutter can touch the part edge even with its center just
     // outside the stock. Its edge cannot reach from the rest of the sweep.
     let min_supported_y = part.bbox.min[1] - origin.y - 3.0 - planned.job.finish_tolerance_mm;
+    let crate::Stock::Relative { y_min, .. } = planned.job.stock else {
+        panic!("the default Mold blank is the part plus offsets");
+    };
+    let blank_front = part.bbox.min[1] - y_min;
     let mut cuts = 0;
     for span in &path.spans {
         if let Span::ConstantAxis { moves, .. } = span {
@@ -111,7 +214,13 @@ fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
                     cuts += 1;
                 }
                 if motion.kind == MoveKind::Plunge {
-                    assert!(motion.curve.end().y - origin.y >= min_supported_y);
+                    // A row is entered where it starts, or from the air in
+                    // front of the blank with the whole cutter clear of it.
+                    let y = motion.curve.end().y;
+                    assert!(
+                        y - origin.y >= min_supported_y || y + 3.0 < blank_front,
+                        "{motion:?}"
+                    );
                 }
             }
         }
@@ -141,8 +250,8 @@ fn side_edge_loop_plans_in_the_indexed_operation_chart() {
     assert_eq!(edges.len(), 4);
     let job: Job = serde_json::from_value(json!({
         "machine":"xyza-table","workholding":"none",
-        "stock":{"kind":"offset","sides":0,"top":0},
-        "setups":[{"id":"top","side":"top","fixture":"none"}],
+        "stock":{"kind":"relative","xMin":0,"xMax":0,"yMin":0,"yMax":0,"zMin":0,"zMax":0},
+        "setups":[{"id":"top","fixture":"none"}],
     }))
     .unwrap();
     let mut planner = Planner::default();
@@ -203,12 +312,38 @@ fn side_edge_loop_plans_in_the_indexed_operation_chart() {
     assert!(cuts > 0);
 }
 
-fn enable_mold_finish(job: &mut Job, kind: &str, containment: Value) -> String {
-    let finish = job
-        .operations
-        .iter_mut()
-        .find(|op| op.kind == kind)
-        .unwrap();
+/// Adds a `kind` surface finish over every face of the Mold, as the old
+/// default job suggested it, and returns its id.
+fn add_mold_finish(job: &mut Job, part: &crate::Part, kind: &str) -> String {
+    let faces = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|face| face["id"].as_u64())
+        .collect();
+    // A corner-radius cutter on the Mold's tight blends, and waterline
+    // levels only on the steep band.
+    let overrides = if kind == "waterline_finish" {
+        json!({"tool": "bull6r1", "slope_from_deg": 45.0})
+    } else {
+        json!({"tool": "bull6r1"})
+    };
+    job.add_operation(
+        kind,
+        "top",
+        OperationTargets {
+            faces,
+            ..Default::default()
+        },
+        None,
+        serde_json::from_value(overrides).unwrap(),
+    )
+    .unwrap()
+}
+
+fn enable_mold_finish(job: &mut Job, part: &crate::Part, kind: &str, containment: Value) -> String {
+    let id = add_mold_finish(job, part, kind);
+    let finish = job.operations.iter_mut().find(|op| op.id == id).unwrap();
     finish.overrides.insert("containment".into(), containment);
     let id = finish.id.clone();
     for op in &mut job.operations {
@@ -218,24 +353,41 @@ fn enable_mold_finish(job: &mut Job, kind: &str, containment: Value) -> String {
 }
 
 #[test]
-fn production_registry_plans_the_mold_waterline_finish() {
-    let part = analyse_step(MOLD).unwrap();
+fn production_registry_plans_a_waterline_finish_on_the_dome() {
+    let part = analyse_step(DOME).unwrap();
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
-    let finish = job
-        .operations
-        .iter_mut()
-        .find(|op| op.kind == "waterline_finish")
-        .unwrap();
-    // Give the finishing regression the shallow band just below the part top.
-    finish.overrides.insert("floor_z_mm".into(), json!(-1.25));
-    let id = finish.id.clone();
     for operation in &mut job.operations {
-        operation.enabled = operation.id == id;
+        operation.enabled = false;
     }
+    let faces = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|face| face["id"].as_u64())
+        .collect();
+    // The shallow band just below the cap's top.
+    let id = job
+        .add_operation(
+            "waterline_finish",
+            "top",
+            OperationTargets {
+                faces,
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({"floor_z_mm": -1.25})).unwrap(),
+        )
+        .unwrap();
     let planned = planner.plan_preview(&part, job).unwrap();
     let registry = NextRegistry::production();
     assert!(registry.supports("parallel_finish"));
@@ -269,10 +421,7 @@ fn production_registry_plans_swarf_for_a_selected_step_wall() {
                 machine: "generic-tcp-trunnion".into(),
                 workholding: Some(crate::Workholding::None),
                 setups: vec![Setup::default()],
-                stock: Stock::Offsets {
-                    min: [0.0; 3],
-                    max: [0.0; 3],
-                },
+                stock: Stock::grown([0.0; 3], [0.0; 3]),
                 ..Job::default()
             },
             &NextRegistry::default(),
@@ -312,6 +461,10 @@ fn production_registry_plans_swarf_for_a_selected_step_wall() {
         .unwrap();
     assert!(!passes.is_empty());
     assert!(passes.iter().all(|pass| pass["face"] == wall));
+    // The readouts say how far the tool leans and on how many faces it cuts.
+    assert_eq!(operation.readouts["swarfFlankFaces"], 1);
+    let tilt = operation.readouts["swarfMaxTiltDeg"].as_f64().unwrap();
+    assert!((0.0..=90.0).contains(&tilt), "{tilt}");
 }
 
 #[test]
@@ -348,10 +501,7 @@ fn swarf_finish_plans_with_its_limits_and_refuses_a_boundary() {
                     machine: "generic-tcp-trunnion".into(),
                     workholding: Some(crate::Workholding::None),
                     setups: vec![Setup::default()],
-                    stock: Stock::Offsets {
-                        min: [0.0; 3],
-                        max: [0.0; 3],
-                    },
+                    stock: Stock::grown([0.0; 3], [0.0; 3]),
                     ..Job::default()
                 },
                 &NextRegistry::default(),
@@ -421,7 +571,13 @@ fn parallel_finish_replays_only_the_authored_mold_dome_faces() {
     assert!(dome_faces.len() >= 2, "{dome_faces:?}");
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     for op in &mut job.operations {
@@ -503,8 +659,8 @@ impl NextPlanner for MoldDomeReplay {
     ) -> Result<PlannedOperation, NextPlanError> {
         use chipwise_camcheck::{Case, ToolDefinition};
         use chipwise_camcore::select::Target;
+        use chipwise_dexel::stock::StockShape;
         use chipwise_gate::{GateRun, Slice};
-        use chipwise_sim::stock::StockShape;
 
         let mesh = environment::part_mesh(input.part).unwrap();
         let setup = setup_mount(input.resolved_setup).unwrap();
@@ -582,13 +738,19 @@ fn workbench_finishing_targets_resolve_edges_and_features_to_faces() {
     let registry = NextRegistry::default();
     let mut planner = Planner::default();
     let base = planner
-        .plan_preview_with_registry(&part, Job::default(), &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &registry,
+        )
         .unwrap();
     let id = &base
         .job
         .operations
         .iter()
-        .find(|op| op.kind == "parallel_finish")
+        .find(|op| op.kind == spec::targets::STEEP_SHALLOW_FINISH)
         .unwrap()
         .id;
 
@@ -668,7 +830,13 @@ fn saved_engine_fields_are_ignored_in_an_empty_program() {
     let mut planner = Planner::default();
     let registry = NextRegistry::default();
     let baseline = planner
-        .plan_preview_with_registry(&part, Job::default(), &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &registry,
+        )
         .unwrap();
     assert_eq!(baseline.job.setups.len(), 1);
     let mut old = serde_json::to_value(&baseline.job).unwrap();
@@ -704,7 +872,7 @@ impl NextPlanner for TestPlanner {
         input: NextPlanInput<'_>,
         chain: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
-        assert_eq!(input.operation.kind, "facing");
+        assert_eq!(input.operation.kind, OpKind::Facing);
         assert_eq!(input.operation.setup, input.setup.id);
         assert_eq!(input.geometry["id"], input.operation.id);
         assert!(input.stock_bounds.max[2] > input.part.bbox.max[2]);
@@ -760,13 +928,19 @@ fn registered_operations_contribute_canonical_toolpaths_in_job_order() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
     let mut baseline = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap();
     let facing = baseline
         .job
         .operations
         .iter()
-        .find(|op| op.kind == "facing")
+        .find(|op| op.kind == OpKind::Facing)
         .unwrap();
     let first = facing.id.clone();
     let setup = facing.setup.clone();
@@ -834,7 +1008,7 @@ fn registered_operations_contribute_canonical_toolpaths_in_job_order() {
 }
 
 #[test]
-fn pocket_alias_preserves_programmed_cutting_parameters() {
+fn added_roughing_preserves_programmed_cutting_parameters() {
     use spec::params::{
         CUT_DIRECTION, ENGAGEMENT, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS, Param, SPINDLE_RPM,
         STEPDOWN, STEPOVER,
@@ -854,7 +1028,13 @@ fn pocket_alias_preserves_programmed_cutting_parameters() {
     let registry = NextRegistry::default();
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &registry,
+        )
         .unwrap()
         .job;
     let setup = job.setups[0].id.clone();
@@ -869,7 +1049,7 @@ fn pocket_alias_preserves_programmed_cutting_parameters() {
     let cut_direction = json!("conventional");
     let pocket = job
         .add_operation(
-            "pocket",
+            spec::adaptive::KIND,
             &setup,
             OperationTargets::default(),
             None,
@@ -889,7 +1069,7 @@ fn pocket_alias_preserves_programmed_cutting_parameters() {
         .iter()
         .find(|op| op.id == pocket)
         .unwrap();
-    assert_eq!(operation.kind, "roughing");
+    assert_eq!(operation.kind, OpKind::Roughing);
     assert!(
         SPINDLE_RPM
             .decode(parameter(operation, &SPINDLE_RPM))

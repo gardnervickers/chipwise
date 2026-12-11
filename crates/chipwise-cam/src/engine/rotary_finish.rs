@@ -9,14 +9,15 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{FaceId, Unit3, Vec3};
 use chipwise_ops_rotary::{
-    finish::{self, FinishStyle, RotaryFinish, RotaryRough, Stepover},
+    finish::{self, FinishStyle, HelicalFinish, RotaryFinish, Stepover},
     wrapped::WrapFrame,
 };
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
 use super::spec::params::{
-    BAND_END, BAND_START, FEED, PLUNGE, Param, ROTARY_EXTENT, SPINDLE_RPM, STEPOVER,
+    BAND_END, BAND_END_FROM, BAND_START, BAND_START_FROM, FEED, PLUNGE, Param, ROTARY_EXTENT,
+    SPINDLE_RPM, STEPOVER,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 
@@ -30,7 +31,11 @@ pub(super) struct Planner;
 
 /// The picked faces measured about the rotary that carries the part.
 pub(super) struct PickedBand {
+    /// The picked faces that run around the rotary axis.
     pub faces: Vec<u32>,
+    /// Picked faces left out because they do not run around the axis, such
+    /// as an end face across it or a bore through it.
+    pub dropped: Vec<u32>,
     /// First and last position along the axis, after the band offsets.
     pub axial: [f64; 2],
     /// Nearest and farthest distance from the axis.
@@ -65,11 +70,23 @@ impl PickedBand {
                 "Pick the faces around the rotary axis for {verb}"
             )));
         }
-        // Measure the picked faces about the rotary: where they lie along
-        // it, how close to and far from it they come, and which way round.
         let mesh = input.part_mesh().map_err(invalid)?;
         let probe = WrapFrame::about_part_rotary(machine, mount, 1.0, seam)
             .map_err(|error| invalid(error.to_string()))?;
+        // A face runs around the axis when its surface faces away from the
+        // axis everywhere: a round, a flat along the bar, an eccentric lobe.
+        // Others are left out with a note, not refused.
+        let (faces, dropped): (Vec<u32>, Vec<u32>) = faces
+            .into_iter()
+            .partition(|&face| runs_around(mesh, face, probe.axis()));
+        if faces.is_empty() {
+            return Err(invalid(format!(
+                "None of the picked faces runs around the rotary axis for {verb}: {}",
+                face_list(&dropped)
+            )));
+        }
+        // Measure the picked faces about the rotary: where they lie along
+        // it, how close to and far from it they come, and which way round.
         let (mut axial, mut radial) = ([f64::INFINITY, f64::NEG_INFINITY], [f64::INFINITY, 0.0]);
         let mut corners = Vec::new();
         for &face in &faces {
@@ -109,11 +126,40 @@ impl PickedBand {
                 .decode(value)
                 .ok_or_else(|| invalid(format!("The band {name} offset must be a length"))),
         };
+        // Each end of the band is taken from the picked faces, the part or
+        // the stock, as Fusion's Front and Back modes are.
+        let mut ends = [axial; 2];
+        for (index, param) in [&BAND_START_FROM, &BAND_END_FROM].into_iter().enumerate() {
+            let from = match parameter(operation, param) {
+                None => "picked",
+                value => param.decode(value).ok_or_else(|| {
+                    invalid("Choose picked faces, the part end or the stock end".into())
+                })?,
+            };
+            ends[index] = match from {
+                "model" => along_range(&probe, mesh.vertices().iter().copied()),
+                "stock" => {
+                    let stock = input.stock_bounds;
+                    let corners = (0..8).map(|corner: usize| {
+                        let pick = |i: usize| {
+                            if corner >> i & 1 == 0 {
+                                stock.min[i]
+                            } else {
+                                stock.max[i]
+                            }
+                        };
+                        chipwise_geom::Point3::new(pick(0), pick(1), pick(2))
+                    });
+                    along_range(&probe, corners)
+                }
+                _ => axial,
+            };
+        }
         // Offsets follow the rotary axis: a positive start offset narrows
         // the band, a positive end offset widens it.
         let axial = [
-            axial[0] + offset(&BAND_START, "start")?,
-            axial[1] + offset(&BAND_END, "end")?,
+            ends[0][0] + offset(&BAND_START, "start")?,
+            ends[1][1] + offset(&BAND_END, "end")?,
         ];
         if axial[0] >= axial[1] {
             return Err(invalid(format!(
@@ -123,10 +169,163 @@ impl PickedBand {
         }
         Ok(Self {
             faces,
+            dropped,
             axial,
             radial,
             sector: finish::covered_sector(corners),
         })
+    }
+}
+
+impl PickedBand {
+    /// The note naming faces left out, for the toolpath's readiness notes.
+    pub fn note(&self) -> Option<String> {
+        (!self.dropped.is_empty()).then(|| {
+            format!(
+                "Left out {}: not around the rotary axis",
+                face_list(&self.dropped)
+            )
+        })
+    }
+
+    /// The planned operation with the note on faces left out, if any.
+    pub fn annotate(&self, mut planned: PlannedOperation) -> PlannedOperation {
+        if let Some(note) = self.note() {
+            let limit_notes = super::next_wall::LIMIT_NOTES;
+            let execution = planned
+                .execution
+                .get_or_insert_with(|| super::OperationExecution {
+                    readouts: serde_json::json!({}),
+                    notes: Vec::new(),
+                });
+            let lines = &mut execution.readouts[limit_notes];
+            match lines.as_array_mut() {
+                Some(lines) => lines.push(note.clone().into()),
+                None => *lines = serde_json::json!([note.clone()]),
+            }
+            execution.notes.push(note);
+        }
+        planned
+    }
+}
+
+/// First and last position of `points` along the rotary axis.
+fn along_range(probe: &WrapFrame, points: impl Iterator<Item = chipwise_geom::Point3>) -> [f64; 2] {
+    points.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], point| {
+        let (along, _) = probe.cylindrical(point);
+        [low.min(along), high.max(along)]
+    })
+}
+
+/// Largest share of a face's surface normal along the axis for it to count
+/// as running around the axis. Tessellation tilts normals a little.
+const AROUND_AXIS_NORMAL: f64 = 0.3;
+
+/// Whether every triangle of a face faces away from the axis rather than
+/// along it.
+fn runs_around(mesh: &chipwise_geom::TriMesh, face: u32, axis: Unit3) -> bool {
+    let vertices = mesh.vertices();
+    mesh.face_triangle_ranges(FaceId(face))
+        .iter()
+        .cloned()
+        .flatten()
+        .filter_map(|index| mesh.triangles().get(index as usize))
+        .all(|&[a, b, c]| {
+            let [a, b, c] = [a, b, c].map(|vertex| vertices[vertex as usize]);
+            let normal = (b - a).cross(c - a);
+            let length = normal.length();
+            length <= 1e-12 || (normal.dot(axis.get()) / length).abs() <= AROUND_AXIS_NORMAL
+        })
+}
+
+/// Which ends of a sector are open, so its arcs may run past them: beyond
+/// the edge, within the cutter's radius and along the band, the part stands
+/// no higher than the picked faces do at the edge. A wall rising past the
+/// edge closes it. Also the faces met in the run-off beyond each open edge.
+fn open_edges(
+    mesh: &chipwise_geom::TriMesh,
+    frame: &WrapFrame,
+    picked: &[u32],
+    axial: [f64; 2],
+    edges: [f64; 2],
+    reach: f64,
+    envelope: f64,
+) -> Result<([bool; 2], Vec<u32>), String> {
+    const RISE_MM: f64 = 0.05;
+    let period = std::f64::consts::TAU * envelope;
+    let vertices = mesh.vertices();
+    // Per side: the picked faces' height at the edge, the part's height
+    // just past it, and the faces there.
+    let mut edge_height = [0.0_f64; 2];
+    let mut past_height = [0.0_f64; 2];
+    let mut beyond = [Vec::new(), Vec::new()];
+    for (index, triangle) in mesh.triangles().iter().enumerate() {
+        let face = mesh.face_of()[index].0;
+        let mut corners = Vec::with_capacity(3);
+        for &vertex in triangle {
+            let point = vertices[vertex as usize];
+            let (along, distance) = frame.cylindrical(point);
+            let arc = frame
+                .chart()
+                .to_chart(point)
+                .map_err(|error| error.to_string())?
+                .y;
+            corners.push((along, distance, arc));
+        }
+        // Long triangles of a round can span the whole band.
+        if corners.iter().all(|&(along, ..)| along < axial[0])
+            || corners.iter().all(|&(along, ..)| along > axial[1])
+        {
+            continue;
+        }
+        let own = picked.contains(&face);
+        for side in 0..2 {
+            // Arc measured outward from the edge, signed: before the start,
+            // past the end.
+            let outward = |arc: f64| {
+                let delta = (arc - edges[side] + period / 2.0).rem_euclid(period) - period / 2.0;
+                if side == 0 { -delta } else { delta }
+            };
+            let pasts: Vec<f64> = corners.iter().map(|&(_, _, arc)| outward(arc)).collect();
+            let (low, high) = pasts
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &past| {
+                    (low.min(past), high.max(past))
+                });
+            if high - low >= period / 2.0 {
+                continue;
+            }
+            for (&(_, distance, _), &past) in corners.iter().zip(&pasts) {
+                if own && past.abs() <= reach {
+                    edge_height[side] = edge_height[side].max(distance);
+                }
+                if !own && past > -1e-6 && past <= reach {
+                    past_height[side] = past_height[side].max(distance);
+                }
+            }
+            if !own && high > 1e-6 && low < reach {
+                beyond[side].push(face);
+            }
+        }
+    }
+    let open = [0, 1].map(|side| past_height[side] <= edge_height[side] + RISE_MM);
+    // Only faces round the axis are cut in the run-off, not an end face.
+    let mut faces: Vec<u32> = (0..2)
+        .filter(|&side| open[side])
+        .flat_map(|side| beyond[side].iter().copied())
+        .filter(|&face| runs_around(mesh, face, frame.axis()))
+        .collect();
+    faces.sort_unstable();
+    faces.dedup();
+    Ok((open, faces))
+}
+
+fn face_list(faces: &[u32]) -> String {
+    let names: Vec<String> = faces.iter().map(|face| format!("face {face}")).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -205,7 +404,8 @@ impl NextPlanner for Planner {
         let envelope = radial[1];
         let frame = WrapFrame::about_part_rotary(&machine, &mount, envelope, seam)
             .map_err(|error| invalid(error.to_string()))?;
-        let (selection, arc) = selection(&frame, input.geometry, &picked.faces).map_err(invalid)?;
+        let (mut selection, arc) =
+            selection(&frame, input.geometry, &picked.faces).map_err(invalid)?;
         let boundary_sweep = arc.end() - arc.start();
         let period = std::f64::consts::TAU * envelope;
         // Start within the shorter angular range. The contact target and the
@@ -226,6 +426,44 @@ impl NextPlanner for Planner {
                 REACH_TOLERANCE_RAD,
             )
             .map_err(|error| invalid(error.to_string()))?;
+        // A sector's arcs run on past an open edge by the cutter's radius
+        // before turning back, as Fusion's passes run off, and turn back at
+        // a wall. The faces they run onto are cut there too.
+        let cutter_radius = input
+            .tool
+            .and_then(|tool| tool["diameter"].as_f64())
+            .unwrap_or(0.0)
+            / 2.0;
+        let mut run_off = [0.0; 2];
+        if sector.is_some() && cutter_radius > 0.0 {
+            let mesh = input.part_mesh().map_err(invalid)?;
+            let edges = [start_arc, start_arc + sweep];
+            let (open, beyond) = open_edges(
+                mesh,
+                &frame,
+                &picked.faces,
+                axial,
+                edges,
+                cutter_radius,
+                envelope,
+            )
+            .map_err(invalid)?;
+            for side in 0..2 {
+                if open[side] {
+                    run_off[side] = cutter_radius;
+                }
+            }
+            if open.iter().any(|open| *open) {
+                for boundary in &mut selection.containment {
+                    boundary.offset = cutter_radius;
+                }
+                if let chipwise_camcore::select::Target::Faces(faces) = &mut selection.target {
+                    faces.extend(beyond.into_iter().map(FaceId));
+                    faces.sort_unstable_by_key(|face| face.0);
+                    faces.dedup();
+                }
+            }
+        }
         let level = radial[0] - envelope - GUIDE_CLEARANCE_MM;
         if envelope + level <= 0.0 {
             return Err(invalid(
@@ -242,22 +480,23 @@ impl NextPlanner for Planner {
             stepover: Stepover::Distance(stepover),
             // Alternating rings keep the rotary from winding up.
             direction: LineDirection::Zigzag,
+            run_off,
         };
-        // A full turn starts one level from the bar's surface, or the
-        // envelope without bar stock: a turn of ramp that takes off what a
-        // rough left, then the rings as one continuous pass, so no ring has
-        // to enter through that stock on its own. A sector cuts arcs to and
-        // fro across it.
+        // A full turn starts just above the bar's surface, or the envelope
+        // without bar stock: a turn of ramp that takes off what a rough
+        // left, then one helix the length of the band, turning one way, so
+        // it leaves no seam and never enters that stock again. A sector
+        // cuts arcs to and fro across it.
         let stock = input.stock.bar(input.part.bbox).map_err(invalid)?;
         let top_level = stock.map_or(0.0, |bar| (bar.radius - envelope).max(0.0));
         let turning;
         let pattern: &dyn Pattern = match sector {
             Some(_) => &layout,
+            // One continuous helix with a turn of ramp in: no seam.
             None => {
-                turning = RotaryRough {
+                turning = HelicalFinish {
                     finish: layout,
                     top_level,
-                    stepdown: top_level - level,
                 };
                 &turning
             }
@@ -296,7 +535,7 @@ impl NextPlanner for Planner {
             },
         )?;
         planned.spindle_rpm = Some(rpm);
-        Ok(planned)
+        Ok(picked.annotate(planned))
     }
 }
 
@@ -358,4 +597,94 @@ pub(super) fn selection(
         ..Selection::default()
     };
     Ok((selection, arc))
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_geom::{FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh};
+
+    use super::*;
+
+    /// A block along X, one face per side: bottom, top, front, right,
+    /// back, left.
+    fn block() -> TriMesh {
+        let (min, max) = (
+            Point3::new(-25.0, -10.0, -10.0),
+            Point3::new(25.0, 10.0, 10.0),
+        );
+        let vertices = vec![
+            min,
+            Point3::new(max.x, min.y, min.z),
+            Point3::new(max.x, max.y, min.z),
+            Point3::new(min.x, max.y, min.z),
+            Point3::new(min.x, min.y, max.z),
+            Point3::new(max.x, min.y, max.z),
+            max,
+            Point3::new(min.x, max.y, max.z),
+        ];
+        let triangles = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let face_of = (0..12).map(|i| FaceId(i / 2)).collect();
+        let faces = (0..6)
+            .map(|id| FaceInfo {
+                id: FaceId(id),
+                hint: SurfaceHint::Freeform,
+            })
+            .collect();
+        TriMesh::new(
+            vertices,
+            triangles,
+            face_of,
+            faces,
+            MeshBuildOptions::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn faces_across_the_axis_are_left_out_and_named() {
+        let mesh = block();
+        // About X the four long sides run around the axis; the two ends do not.
+        let around: Vec<u32> = (0..6)
+            .filter(|&face| runs_around(&mesh, face, Unit3::X))
+            .collect();
+        assert_eq!(around, [0, 1, 2, 4]);
+        // About Y the ends and top and bottom do, the front and back do not.
+        let around: Vec<u32> = (0..6)
+            .filter(|&face| runs_around(&mesh, face, Unit3::Y))
+            .collect();
+        assert_eq!(around, [0, 1, 3, 5]);
+        assert_eq!(face_list(&[3]), "face 3");
+        assert_eq!(face_list(&[3, 5, 7]), "face 3, face 5 and face 7");
+        let band = PickedBand {
+            faces: vec![0],
+            dropped: vec![3, 5],
+            axial: [0.0, 1.0],
+            radial: [0.0, 1.0],
+            sector: None,
+        };
+        assert_eq!(
+            band.note().as_deref(),
+            Some("Left out face 3 and face 5: not around the rotary axis")
+        );
+        let planned = band.annotate(PlannedOperation::default());
+        let execution = planned.execution.unwrap();
+        assert_eq!(execution.notes, [band.note().unwrap()]);
+        assert_eq!(
+            execution.readouts[super::super::next_wall::LIMIT_NOTES],
+            serde_json::json!([band.note().unwrap()])
+        );
+    }
 }

@@ -112,13 +112,17 @@ impl NextPlanner for Planner {
         if edges.is_empty() {
             return Ok(PlannedOperation::default());
         }
-        let tool = input
-            .tool
-            .ok_or_else(|| invalid("Select a chamfer mill or a conical spot drill".into()))?;
+        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        // Without a tool, the cutting calculation's own note says why.
+        let tool = input.tool.ok_or_else(|| {
+            invalid(calculated["notes"][0].as_str().map_or_else(
+                || "No chamfer mill or conical spot drill picked.".into(),
+                str::to_owned,
+            ))
+        })?;
         let id = tool["id"]
             .as_str()
             .ok_or_else(|| invalid("Chamfer tool has no ID".into()))?;
-        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
         let cutting = |param: &Param<f64>| {
             param
                 .decode(param.get(&overrides).or_else(|| param.get(calculated)))
@@ -350,7 +354,7 @@ pub(super) fn checked_path(
         .tolerance
         .share(chipwise_geom::tolerance::ToleranceStage::Tessellation)
         / 4.0;
-    let result = chipwise_gate::chain::with_authorized_removal_with_backend(
+    let result = chipwise_chain::with_authorized_removal_with_backend(
         op,
         input,
         backend,

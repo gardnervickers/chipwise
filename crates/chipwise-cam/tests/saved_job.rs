@@ -1,6 +1,7 @@
 //! A saved job plans as the plan it was saved from (#99, #104). The outline
 //! lists a plan's operations in order without generating their toolpaths.
 
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{Job, Planner, analyse_step, engine::NextRegistry};
 
 /// A 40 x 30 x 10 plate with a closed 20 x 14 x 4 pocket, 3 mm corners.
@@ -34,14 +35,20 @@ fn a_switched_off_wall_finish_still_shapes_the_floor_rest_and_order() {
     let mut planner = Planner::default();
     let registry = NextRegistry::production();
     let initial = planner
-        .outline(&part, Job::default(), registry)
+        .outline(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            registry,
+        )
         .unwrap()
         .job;
     assert_eq!(rest_tool(&initial), "em6");
     let wall = initial
         .operations
         .iter()
-        .position(|op| op.kind == "wall_finish")
+        .position(|op| op.kind == OpKind::WallFinish)
         .expect("pocket wall finish");
 
     let mut saved = initial.clone();

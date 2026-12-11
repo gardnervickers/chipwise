@@ -11,6 +11,9 @@ Without nextest the gate tier falls back to `cargo test`.
 Tiers: the tests listed in scripts/slow-tests.txt form the slow tier, which
 runs after a batch lands on main (docs/integration.md). `gate` (the default)
 runs everything else, `slow` runs only the slow tier and `all` runs both.
+The slow and all tiers then run the release oracles listed in
+scripts/release-oracles.txt: #[ignore]d full-count versions of seeded tests
+whose spread runs in the gate.
 
 Parallelism: CHIPWISE_TEST_JOBS tests at once (default RUST_TEST_THREADS, else
 8; 4 for the slow tier), each with a rayon pool of RAYON_NUM_THREADS threads
@@ -26,25 +29,27 @@ import os
 import shutil
 import subprocess
 import sys
-import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import suite_rules  # noqa: E402
+
 PROFILE = ("--profile", "ci")
 SLOW_TESTS = ROOT / "scripts" / "slow-tests.txt"
-# Gate tests slower than this belong in the slow tier (docs/integration.md).
-GATE_TEST_LIMIT = float(os.environ.get("CHIPWISE_GATE_TEST_LIMIT", "60"))
+RELEASE_ORACLES = ROOT / "scripts" / "release-oracles.txt"
+# No gate test may take longer than this (scripts/suite_rules.py).
+GATE_TEST_LIMIT = suite_rules.TEST_LIMIT
 
 
 def slow_tests(path=SLOW_TESTS):
     """Return (package, test function) pairs from the slow-tier list."""
-    tests = []
-    for line in path.read_text().splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line:
-            package, name = line.split()
-            tests.append((package, name))
-    return tests
+    return suite_rules.parse_slow_list(path.read_text())
+
+
+def release_oracles(path=RELEASE_ORACLES):
+    """Return (package, test function) pairs of the #[ignore]d release oracles."""
+    return suite_rules.parse_slow_list(path.read_text()) if path.exists() else []
 
 
 def slow_filter(tests):
@@ -72,7 +77,7 @@ def doc_selection(selection):
     return [arg for name in names if name in libraries for arg in ("-p", name)]
 
 
-def commands(selection, tier, nextest, tests):
+def commands(selection, tier, nextest, tests, oracles=()):
     if not nextest:
         if tier != "gate":
             raise SystemExit("the slow tier needs cargo-nextest; run inside `nix develop`")
@@ -92,6 +97,14 @@ def commands(selection, tier, nextest, tests):
         # Selected packages without a slow test would make nextest report "no tests to run".
         run += ["-E", slow_filter(tests), "--no-tests=pass"]
     result = [tuple(run)]
+    if tier != "gate" and oracles:
+        # The release oracles are #[ignore]d, so they need a run of their own.
+        oracle_run = ["cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--profile", "slow",
+                      "--test-threads", jobs, *selection]
+        if os.environ.get("CHIPWISE_TEST_PARTITION"):
+            oracle_run += ["--partition", os.environ["CHIPWISE_TEST_PARTITION"]]
+        result.append((*oracle_run, "--run-ignored", "ignored-only", "-E", slow_filter(oracles),
+                       "--no-tests=pass"))
     if tier != "slow":
         docs = doc_selection(selection)
         if docs:
@@ -101,26 +114,16 @@ def commands(selection, tier, nextest, tests):
 
 def slow_gate_tests(junit, limit=GATE_TEST_LIMIT):
     """(seconds, package, test) for gate tests over the limit in a nextest JUnit report."""
-    if not junit.exists():
-        return []
-    found = []
-    for case in ElementTree.parse(junit).iter("testcase"):
-        seconds = float(case.get("time") or 0)
-        if seconds > limit:
-            package = (case.get("classname") or "").split("::")[0]
-            found.append((seconds, package, case.get("name", "").rsplit("::", 1)[-1]))
-    return sorted(found, reverse=True)
+    return suite_rules.slower_than(junit, limit)
 
 
-def report_slow_gate_tests(junit):
-    """Name gate tests that break the slow-tier rule, so the gate does not creep."""
-    slow = slow_gate_tests(junit)
-    if not slow:
-        return
-    print(f"\n{len(slow)} gate test(s) took over {GATE_TEST_LIMIT:.0f} s. Speed them up or move them to"
-          " scripts/slow-tests.txt (paste these lines):", flush=True)
-    for seconds, package, name in slow:
-        print(f"{package} {name}  # {seconds:.0f}", flush=True)
+def report_gate_test_times(junit):
+    """Name the gate tests over the per-test budget; False when one is over the hard limit."""
+    lines, passed = suite_rules.per_test_verdict(suite_rules.slower_than(junit, suite_rules.TEST_BUDGET),
+                                                *suite_rules.host_load(), suite_rules.limit_enforced())
+    if lines:
+        print("\n" + "\n".join(lines), flush=True)
+    return passed
 
 
 def main(argv):
@@ -133,14 +136,17 @@ def main(argv):
     env = os.environ.copy()
     # The slow tier runs fewer, heavier tests, so each gets a bigger pool.
     env.setdefault("RAYON_NUM_THREADS", "4" if args.tier == "slow" else "2")
-    for command in commands(selection, args.tier, has_nextest(), slow_tests()):
+    for command in commands(selection, args.tier, has_nextest(), slow_tests(), release_oracles()):
         print("+ " + " ".join(command), flush=True)
         result = subprocess.run(command, cwd=ROOT, env=env)
+        within_limit = True
         if command[:3] == ("cargo", "nextest", "run") and args.tier == "gate":
-            report_slow_gate_tests(Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
-                                   / "nextest" / "ci" / "junit.xml")
+            within_limit = report_gate_test_times(Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
+                                                  / "nextest" / "ci" / "junit.xml")
         if result.returncode:
             return result.returncode
+        if not within_limit:
+            return 1
     return 0
 
 

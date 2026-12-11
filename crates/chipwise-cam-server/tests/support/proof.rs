@@ -1,9 +1,6 @@
 //! Record disagreements between the real router's snapshot, sheet and NC output
 //! for one planned job. Each run writes its readiness facts to
-//! target/proof-consistency/. The committed workbench samples are inputs for
-//! the readyClaim test, not expectations; refresh them with
-//! CHIPWISE_WRITE_PROOF_FIXTURES=1 and
-//! cargo test -p chipwise-cam-server --test proof_consistency.
+//! target/proof-consistency/.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +21,8 @@ use crate::common::{
 
 const Z_TOLERANCE_MM: f64 = 0.01;
 const SHEET_READY: &str = "READY TO RUN";
+/// A ready sheet with warnings standing: "READY WITH 2 WARNINGS".
+const SHEET_READY_WITH: &str = "READY WITH ";
 const SHEET_INCOMPLETE: &str = "POSTED — PART INCOMPLETE";
 pub(crate) const SHEET_BLOCKED: &str = "NOT READY — DO NOT RUN";
 const UNFINISHED_PREFIX: &str = "The program leaves part of the job undone: ";
@@ -37,8 +36,6 @@ enum Check {
     SnapshotReadiness,
     SwitchedOffCount,
     MaterialLeftCount,
-    ViseCount,
-    FeatureCount,
     ReadyWithUnfinishedWork,
     BottomZ(u64, u64), // sheet setup and operation numbers
     ApproachZ(u64, u64),
@@ -199,6 +196,7 @@ pub(crate) fn snapshot_is_checking(job: &Value) -> bool {
 fn sheet_unfinished<'a>(sheet: &'a Value, label: &str) -> Option<&'a str> {
     match label {
         SHEET_READY => Some(""),
+        label if label.starts_with(SHEET_READY_WITH) => Some(""),
         SHEET_INCOMPLETE => Some(
             rows(&sheet["status"]["sentences"])
                 .find_map(|sentence| {
@@ -250,6 +248,7 @@ fn compare_readiness<'a>(
     let label = sheet["status"]["label"].as_str().unwrap();
     let sheet_state = match label {
         SHEET_READY => "ready",
+        label if label.starts_with(SHEET_READY_WITH) => "ready",
         SHEET_INCOMPLETE => "incomplete",
         SHEET_BLOCKED => "blocked",
         _ => panic!("unexpected setup-sheet status {label:?}"),
@@ -275,9 +274,10 @@ fn compare_readiness<'a>(
     }
 
     let coverage = readiness["coverage"].as_object().expect("coverage counts");
-    assert_eq!(coverage.len(), 4);
+    assert_eq!(coverage.len(), 5);
     let count = |field| coverage[field].as_u64().unwrap() as usize;
-    let (off, left, vise, features) = (
+    let (left_out, off, left, vise, features) = (
+        count("leftOut"),
         count("switchedOff"),
         count("materialLeft"),
         count("viseStopped"),
@@ -294,7 +294,7 @@ fn compare_readiness<'a>(
     }
     assert_eq!(off, ops(snapshot).filter(|op| is_switched_off(op)).count());
     assert_eq!(verification["leftoverCount"], left);
-    let mut counts = vec![
+    let counts = vec![
         (
             SwitchedOffCount,
             sheet_count(
@@ -307,38 +307,27 @@ fn compare_readiness<'a>(
         ),
         (
             MaterialLeftCount,
+            // Only a blocked sheet counts material left, among what its
+            // status lists.
             sheet_count(
-                unfinished.or_else(|| blocked_status_summary(sheet, "with material left")),
+                blocked_status_summary(sheet, "with material left"),
                 "place with material left",
                 "places with material left",
             ),
             left,
         ),
     ];
-    if unfinished.is_some() {
-        counts.extend([
-            (
-                ViseCount,
-                sheet_count(
-                    unfinished,
-                    "operation stopped above the vise",
-                    "operations stopped above the vise",
-                ),
-                vise,
-            ),
-            (
-                FeatureCount,
-                sheet_count(
-                    unfinished,
-                    "feature without its own cut",
-                    "features without their own cut",
-                ),
-                features,
-            ),
-        ]);
-    }
+    // Toolpaths stopped above the vise are a note: the sheet does not list
+    // them as unfinished, and they do not keep a job from reading ready.
+    // Features no toolpath names are not said; stock left on them is.
+    assert!(
+        rows(&readiness["coverageNotes"]).count() == usize::from(vise > 0),
+        "{case:?}: {readiness}"
+    );
+    // Material left holds nothing (it may be meant), so the sheet names
+    // its count only among what blocks a job.
     for (check, sheet, other) in counts {
-        if sheet != Some(other) {
+        if sheet != Some(other) && !(check == MaterialLeftCount && sheet.is_none()) {
             gaps.push(Disagreement {
                 case,
                 check,
@@ -366,9 +355,8 @@ fn compare_readiness<'a>(
     if (sheet_ready || export_ready || snapshot_ready)
         && (snapshot["programEmpty"] == true
             || !server_unfinished.is_empty()
-            || [off, blockers, left, vise, features]
-                .into_iter()
-                .any(|count| count > 0))
+            // Material left does not take ready away.
+            || [left_out, off, blockers].into_iter().any(|count| count > 0))
     {
         gaps.push(Disagreement {
             case,
@@ -792,20 +780,10 @@ pub(crate) fn write_fixture(
         "sheet": {"statusLabel": label, "unfinished": unfinished.unwrap_or_default()},
     });
     let text = format!("{}\n", serde_json::to_string_pretty(&fixture).unwrap());
-    let mut dirs = vec![
-        Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .parent()
-            .unwrap()
-            .join("proof-consistency"),
-    ];
-    if std::env::var("CHIPWISE_WRITE_PROOF_FIXTURES").as_deref() == Ok("1") {
-        dirs.push(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../cam/web-next/tests/fixtures/proof-consistency"),
-        );
-    }
-    for dir in dirs {
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(format!("{name}.json")), &text).unwrap();
-    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .parent()
+        .unwrap()
+        .join("proof-consistency");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{name}.json")), &text).unwrap();
 }

@@ -1,6 +1,6 @@
 [workspace]
 # The Python source distribution ships a subset of these crates.
-members = ["crates/chipwise-*", "cam/spikes/s5-front"]
+members = ["crates/chipwise", "crates/chipwise-*", "cam/spikes/s5-front"]
 exclude = [
     "cam/vendor/specify-core",
     "cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd",
@@ -27,6 +27,24 @@ codegen-units = 1
 [profile.ci]
 inherits = "release"
 lto = false
+codegen-units = 16
+incremental = false
+
+# Worker builds of focused tests (Dec 10 measurement on the NixOS box, one-line
+# edit, 8 jobs): incremental opt-level 2 rebuilt chipwise-cam's tests in 14 s
+# against 117 s under ci, and chipwise-cam-server's in 9 to 14 s against 64 to
+# 101 s. Tests run up to about 1.7 times slower, a few seconds on a coupon. The
+# lane and the gate stay on ci. Float results are the same: no optimisation
+# level changes floating-point semantics.
+[profile.quick]
+inherits = "release"
+lto = false
+opt-level = 2
+codegen-units = 256
+incremental = true
+
+[profile.quick.package."*"]
+opt-level = 3
 codegen-units = 16
 incremental = false
 

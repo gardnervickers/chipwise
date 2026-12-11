@@ -87,7 +87,13 @@ fn trace_edges(
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = AppPlanner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let setup = job.setups[0].id.clone();
@@ -96,7 +102,7 @@ fn trace_edges(
         ..Default::default()
     };
     let id = job
-        .add_operation(TRACE, &setup, targets, None, Default::default())
+        .add_operation(TRACE.as_str(), &setup, targets, None, Default::default())
         .unwrap();
     let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
     for (key, value) in overrides {
@@ -175,7 +181,13 @@ fn a_negative_trace_depth_is_refused() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = AppPlanner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let setup = job.setups[0].id.clone();
@@ -184,7 +196,7 @@ fn a_negative_trace_depth_is_refused() {
         ..Default::default()
     };
     let id = job
-        .add_operation(TRACE, &setup, targets, None, Default::default())
+        .add_operation(TRACE.as_str(), &setup, targets, None, Default::default())
         .unwrap();
     let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
     op.overrides.insert("trace_depth_mm".into(), json!(-1.0));
@@ -219,13 +231,19 @@ fn guide_chains_trace_opposite_cube_edges_without_cutting_across() {
     let expected = picks.each_ref().map(|c| part.resolve_chain(c).unwrap());
     let mut planner = AppPlanner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let setup = job.setups[0].id.clone();
     let id = job
         .add_operation(
-            TRACE,
+            TRACE.as_str(),
             &setup,
             OperationTargets {
                 chains: picks.to_vec(),
@@ -290,7 +308,13 @@ fn picked_edges_ramp_into_each_level_along_the_stroke() {
     let ramps = |angle: f64| {
         let mut planner = AppPlanner::default();
         let mut job = planner
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap()
             .job;
         let setup = job.setups[0].id.clone();
@@ -299,7 +323,7 @@ fn picked_edges_ramp_into_each_level_along_the_stroke() {
             ..Default::default()
         };
         let id = job
-            .add_operation(TRACE, &setup, targets, None, Default::default())
+            .add_operation(TRACE.as_str(), &setup, targets, None, Default::default())
             .unwrap();
         let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
         for (key, value) in [
@@ -345,4 +369,54 @@ fn picked_edges_ramp_into_each_level_along_the_stroke() {
     let (gentle, steep) = (ramps(2.0), ramps(10.0));
     assert!(!gentle.is_empty() && !steep.is_empty());
     assert!(run(&gentle, 2.0) > run(&steep, 10.0));
+}
+
+// A lead set on a trace is the entry: the stroke no longer ramps in, and a
+// lead that cannot start in air refuses the toolpath instead of being left out.
+#[test]
+fn a_trace_lead_that_cannot_start_in_air_refuses_the_toolpath() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let plan = |overrides: &[(&str, serde_json::Value)]| {
+        let mut planner = AppPlanner::default();
+        let mut job = planner
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
+            .unwrap()
+            .job;
+        let setup = job.setups[0].id.clone();
+        let targets = OperationTargets {
+            edges: top_corner_edges(&part),
+            ..Default::default()
+        };
+        let id = job
+            .add_operation(TRACE.as_str(), &setup, targets, None, Default::default())
+            .unwrap();
+        let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+        for (key, value) in overrides {
+            op.overrides.insert((*key).into(), value.clone());
+        }
+        let planned = planner.plan_preview(&part, job).unwrap();
+        NextRegistry::production()
+            .plan_operation(&planned, &id)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    };
+    // The cube's blank stands around the picked edges, so no lead at depth
+    // starts in air.
+    let error = plan(&[("lead_in_line_mm", json!(2.0))]).unwrap_err();
+    assert!(error.contains("No admissible entry, lead-in"), "{error}");
+    let error = plan(&[
+        ("lead_in_line_mm", json!(2.0)),
+        ("lead_out_different", json!(true)),
+    ])
+    .unwrap_err();
+    assert!(
+        error.contains("A trace leads in and out together"),
+        "{error}"
+    );
 }

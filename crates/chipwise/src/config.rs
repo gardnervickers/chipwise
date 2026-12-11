@@ -1,0 +1,2402 @@
+//! The configuration layer: the editable job a host or the workbench changes
+//! through settings, and its adapter to the native CAM planner. No HTTP; the
+//! server is one client of it.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
+
+mod bulk_feeds;
+pub mod catalog;
+mod compat;
+mod setups;
+
+#[cfg(test)]
+mod tests;
+mod tool_library;
+
+use chipwise_cam::{
+    BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY,
+    OriginZ, Part, Planned, Reference, Setup, SetupFixture, Size, Stock, TargetFilter, authoring,
+    cutting,
+    spec::{self, OpKind, Unit, ValueKind, settings as fields},
+};
+use chipwise_post::WorkOffset;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Draft {
+    pub engine: Job,
+    pub settings: Value,
+    pub fixtures: Value,
+    #[serde(default)]
+    pub ops: BTreeMap<String, OpEdit>,
+    #[serde(default)]
+    pub setup_fixtures: BTreeMap<String, String>,
+    /// Authored origin, work offset and note of each setup after the first,
+    /// in client keys. The first setup's origin and offset are the job settings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub setup_settings: BTreeMap<String, Value>,
+    #[serde(default)]
+    deleted: BTreeSet<String>,
+    #[serde(default)]
+    pub accepted: BTreeSet<String>,
+    /// Plan the part from every face it cuts while the job has no setups,
+    /// with suggested operations. A part opened in the workbench starts
+    /// with no setups and this off unless the operator asks for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub every_face: bool,
+    /// Checked stock decisions for each setup. New region keys have a `region:`
+    /// prefix. Older files may have setup-wide keys here or in `accepted`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stock_reviews: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default)]
+    plastic_finish_edited: bool,
+    /// Saved operations that did not plan from the job file they were
+    /// loaded with. Each stays listed, refused, until it plans or is deleted.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unloaded: BTreeSet<String>,
+    /// Enabled operations of the job file this draft was just read from.
+    #[serde(skip)]
+    opened: BTreeSet<String>,
+    /// The tools kept in the shop, as the server last read them. With the
+    /// `tools.shopOnly` setting the job chooses from these alone.
+    #[serde(skip)]
+    pub shop_tools: Vec<Value>,
+}
+
+/// Why a saved operation is listed without a toolpath.
+pub const UNLOADED_REASON: &str = "This saved operation did not load: the part, setup or \
+    preceding operations no longer produce it. Delete it, or add the operation again.";
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OpEdit {
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub targets: Option<Value>,
+    #[serde(deserialize_with = "saved_params")]
+    pub params: Map<String, Value>,
+    pub tool_id: Option<String>,
+    pub duplicate_of: Option<String>,
+    ordered: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub enabled_edited: bool,
+}
+
+/// Saved settings without the roughing strategy of earlier builds, which no
+/// longer chooses anything.
+fn saved_params<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Map<String, Value>, D::Error> {
+    let mut params = Map::deserialize(deserializer)?;
+    params.remove(fields::STRATEGY.client);
+    Ok(params)
+}
+
+/// Read a saved workbench draft of any supported job version. Its engine
+/// job goes through the same reader as a standalone job file.
+pub fn read_draft(mut file: Value) -> Result<Draft, authoring::JobFileError> {
+    let engine = file
+        .get_mut("engine")
+        .filter(|engine| engine.is_object())
+        .map(Value::take)
+        .ok_or_else(|| authoring::JobFileError::Malformed("missing engine job".into()))?;
+    let engine = authoring::read_job_value(engine)?;
+    file["engine"] = serde_json::to_value(&engine)
+        .map_err(|error| authoring::JobFileError::Malformed(error.to_string()))?;
+    let mut draft: Draft = serde_json::from_value(file)
+        .map_err(|error| authoring::JobFileError::Malformed(error.to_string()))?;
+    draft.stamp_authoring();
+    draft.opened = draft
+        .engine
+        .operations
+        .iter()
+        .filter(|op| op.enabled && !draft.is_deleted(&op.id))
+        .map(|op| op.id.clone())
+        .collect();
+    Ok(draft)
+}
+
+impl Draft {
+    pub fn new(filename: &str, sha: &str) -> Self {
+        let mut engine = Job::default();
+        engine.step.filename = filename.to_owned();
+        engine.step.sha256 = sha.to_owned();
+        let tools = cutting::default_library()["tools"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        Self {
+            settings: json!({
+                "material":engine.material,
+                "machine":{"profileId":engine.machine},
+                "post":engine.postprocessor,
+                "coolant":engine.coolant,
+                "stock":{"mode":"offset","sides":2.,"top":1.,"bottom":1.},
+                "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false,"keepOperationOrder":false,
+                    "finishAllowance":{"walls":0.3,"floors":0.2}},
+                "tools":{"restrict":false,"shortestStickout":true,
+                    "allowed":tools.iter().filter_map(|tool| tool["id"].as_str()).collect::<Vec<_>>()},
+                "simulation":{"tolerance":engine.finish_tolerance_mm}
+            }),
+            engine,
+            fixtures: json!({"items":[]}),
+            ops: BTreeMap::new(),
+            setup_fixtures: BTreeMap::new(),
+            setup_settings: BTreeMap::new(),
+            deleted: BTreeSet::new(),
+            accepted: BTreeSet::new(),
+            every_face: true,
+            stock_reviews: BTreeMap::new(),
+            plastic_finish_edited: false,
+            unloaded: BTreeSet::new(),
+            opened: BTreeSet::new(),
+            shop_tools: Vec::new(),
+        }
+    }
+
+    pub fn is_deleted(&self, id: &str) -> bool {
+        self.deleted.contains(id)
+    }
+
+    pub fn ordered_operations(&self, setup: &str) -> Vec<&Operation> {
+        let mut operations = self
+            .engine
+            .operations
+            .iter()
+            .filter(|op| op.setup == setup && !self.is_deleted(&op.id))
+            .collect::<Vec<_>>();
+        operations.sort_by_key(|op| (op.planned_order.or(op.order).unwrap_or(u32::MAX), &op.id));
+        operations
+    }
+
+    pub fn prepare(&self, part: &Part) -> Result<Job, String> {
+        if self.settings["tools"]["shopOnly"] != true {
+            return self.prepare_job(part);
+        }
+        // Only the shop's tools: each one in the job's library, and the
+        // automatic choice limited to them.
+        if self.shop_tools.is_empty() {
+            return Err("Only shop tools is on and the shop keeps no tools: keep tools in the shop, or turn it off".into());
+        }
+        let mut draft = self.clone();
+        let mut allowed = Vec::new();
+        for record in &self.shop_tools {
+            let id = string(&record["id"], "shop tool ID")?;
+            let mut body = record.clone();
+            let fields = body.as_object_mut().ok_or("shop tool must be an object")?;
+            fields.remove("id");
+            fields.remove("mine");
+            if !draft.has_tool(id)? {
+                draft
+                    .save_tool(id, &body)
+                    .map_err(|error| format!("shop tool {id}: {error}"))?;
+            }
+            allowed.push(id.to_owned());
+        }
+        let mut job = draft.prepare_job(part)?;
+        job.tools.restrict = true;
+        job.tools.allowed = allowed;
+        Ok(job)
+    }
+
+    fn prepare_job(&self, part: &Part) -> Result<Job, String> {
+        let mut job = self.engine.clone();
+        job.plan_every_face = self.every_face;
+        let settings = &self.settings;
+        validate_settings(settings)?;
+        if let Some(tolerance) = settings["simulation"]["tolerance"].as_f64() {
+            job.finish_tolerance_mm = tolerance;
+        }
+        job.material = string(&settings["material"], "material")?.into();
+        // A part opened empty has no machine until one is picked, and plans
+        // no setup without one.
+        job.machine = match &settings["machine"]["profileId"] {
+            Value::Null if job.setups.is_empty() => job.machine,
+            Value::Null => {
+                return Err("Pick a machine for this job before planning its setups".into());
+            }
+            profile => cutting::machine_profile(string(profile, "machine.profileId")?)?.name,
+        };
+        job.postprocessor = string(&settings["post"], "post")?.into();
+        crate::post::lookup(&job.postprocessor)?;
+        job.coolant = if settings["coolant"].is_null() {
+            Coolant::default()
+        } else {
+            serde_json::from_value(settings["coolant"].clone())
+                .map_err(|_| "coolant must be auto, flood, mist, air or off")?
+        };
+        // Job settings own the coolant mode. Preserve authored output mappings.
+        job.post_options.coolant = None;
+
+        // Each setup owns its zero and work offset (its setup settings).
+        job.post_options.work_offset = None;
+        job.stock = native_stock(&settings["stock"], part.bbox)?;
+        let workholding = settings.get("workholding");
+        let legacy_job_mode = job.workholding.is_none() && workholding.is_some();
+        if let Some(choice) = workholding {
+            job.workholding = Some(native_workholding(choice)?);
+        }
+        // A setup's rotary line comes from its own setting, resolved on the part.
+        for setup in &mut job.setups {
+            setup.fixture_clearance = match self
+                .setup_settings
+                .get(&setup.id)
+                .map(|values| &values["fixtureClearance"])
+                .filter(|value| !value.is_null())
+            {
+                Some(value) => Some(setup_fixture_clearance(value)?),
+                None => None,
+            };
+            setup.vise = match self
+                .setup_settings
+                .get(&setup.id)
+                .map(|values| &values["vise"])
+                .filter(|value| value.is_object())
+            {
+                Some(value) => Some(setup_vise(value)?),
+                None => None,
+            };
+            setup.rotary_axis = match self
+                .setup_settings
+                .get(&setup.id)
+                .map(|values| &values["rotaryAxis"])
+                .filter(|value| !value.is_null())
+            {
+                Some(value) => Some(chipwise_cam::rotary_plan::rotary_line(part, value)?),
+                None => None,
+            };
+        }
+        // Authored values replace the fallbacks the last plan stored.
+        let mut authored = BTreeSet::new();
+        for setup in &mut job.setups {
+            let Some(values) = self.setup_settings.get(&setup.id) else {
+                continue;
+            };
+            if let Some(origin) = values.get("origin") {
+                setup.origin = compat::configure_origin(native_origin(origin)?, origin)?;
+            }
+            if let Some(offset) = values["wcs"].as_str() {
+                setup.work_offset = offset.into();
+                authored.insert(offset.to_owned());
+            }
+        }
+        // Older workbench files used one offset for every setup. Keep distinct
+        // saved assignments and have the engine allocate any duplicates, and
+        // reallocate an assigned offset that a setup's authored offset now uses.
+        let mut used_offsets = BTreeSet::new();
+        for (index, setup) in job.setups.iter_mut().enumerate() {
+            let own = self
+                .setup_settings
+                .get(&setup.id)
+                .is_some_and(|values| values["wcs"].is_string());
+            if !setup.work_offset.is_empty()
+                && (!own && authored.contains(&setup.work_offset)
+                    || !used_offsets.insert(setup.work_offset.clone()))
+            {
+                setup.work_offset.clear();
+            }
+            if index == 0 && legacy_job_mode {
+                // Older workbench files can carry a stale copy of their primary
+                // fixture after using the job picker.
+                setup.fixture = None;
+            } else if let Some(fixture) = self.setup_fixtures.get(&setup.id) {
+                setup.fixture = Some(setup_fixture(fixture)?);
+            } else if legacy_job_mode {
+                // A previous plan can have copied the job default into a setup.
+                setup.fixture = None;
+            }
+        }
+        let primary = job.setups.first().cloned().unwrap_or_default();
+        let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &primary)?;
+        job.fixtures = native_fixtures(&self.fixtures)?;
+        if !job.setups.is_empty() {
+            let ids = job
+                .setups
+                .iter()
+                .map(|setup| setup.id.as_str())
+                .collect::<BTreeSet<_>>();
+            for item in self.fixtures["items"].as_array().into_iter().flatten() {
+                if let Some(unknown) = fixture_setups(item)?
+                    .into_iter()
+                    .find(|id| !ids.contains(id))
+                {
+                    return Err(format!(
+                        "fixture {} names unknown setup {unknown}",
+                        item["id"]
+                    ));
+                }
+            }
+        }
+        job.fixtures.validate_for_setup(
+            part.bbox,
+            &frame,
+            Some(job.effective_workholding(Some(&primary)).into()),
+        )?;
+
+        let mut job = compat::apply_job_settings(job, settings)?;
+        if settings["prefs"]["keepOperationOrder"].is_null() {
+            // Older drafts recorded manual ordering only on their operations.
+            job.prefs.keep_operation_order = self.ops.values().any(|edit| edit.ordered);
+        }
+        if job.tools.restrict {
+            let available = chipwise_cam::effective_tool_library(&job)?;
+            for id in &job.tools.allowed {
+                let number = id
+                    .strip_prefix('T')
+                    .and_then(|text| text.parse::<u64>().ok());
+                if !available["tools"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|tool| {
+                        tool["id"] == *id
+                            || number.is_some_and(|n| tool["number"].as_u64() == Some(n))
+                    })
+                {
+                    return Err("The tool selection includes a cutter outside the library.".into());
+                }
+            }
+        }
+
+        for op in &mut job.operations {
+            op.calculated = None;
+            op.params = Value::Null;
+            op.readouts = Value::Null;
+            // The planner reads a switched-off suggestion's status so it
+            // shapes the targets it shaped in the plan that switched it off.
+            if !self.switched_off(op) {
+                op.status = None;
+            }
+            if op.enabled {
+                op.reason = None;
+            }
+            op.regions.clear();
+            // The last plan renumbered the setup's order around its floor
+            // rests. A suggestion the operator has not ordered takes its
+            // recognition order again, as the suggestions it is ordered
+            // among do, so the next plan orders them as that plan did.
+            if !is_authored(op) && !self.ops.get(&op.id).is_some_and(|edit| edit.ordered) {
+                op.order = None;
+            }
+            if self.is_deleted(&op.id) {
+                op.enabled = false;
+            }
+            if let Some(edit) = self.ops.get(&op.id) {
+                apply_op_edit(op, edit, settings)?;
+                carry_refused_options(op, edit);
+            }
+            resolve_linked_picks(op, &job.setups, part)?;
+            chipwise_cam::finish_selection::normalize_slopes(&mut op.overrides);
+        }
+        // A name or a saved, unsupported display parameter does not change the CAM inputs.
+        // Keep authored operations, disabled suggestions, and actual native edits.
+        // A suggestion the last plan switched off is offered again, so it
+        // comes back once the work it waited on is switched back on (#291).
+        // If it still cannot plan, this plan switches it off again.
+        job.operations.retain(|op| {
+            !op.enabled && !self.switched_off(op)
+                || is_authored(op)
+                || op.orientation.is_some()
+                || !op.overrides.is_empty()
+                || self.ops.get(&op.id).is_some_and(|edit| {
+                    edit.ordered || edit.enabled_edited || edit.targets.is_some()
+                })
+        });
+        // A stock that cannot hold the part, such as a bar too short for it
+        // and its stick-out from the chuck, is refused here rather than
+        // left for every operation's plan to fail on. A picked stock body
+        // replaces it when the job is planned.
+        if job.bodies.stock.is_none() {
+            let stock = chipwise_cam::rotary_plan::held_stock(&job, part)?;
+            stock.bounds(part.bbox)?;
+            // A vise grip the setup's stock cannot take is refused with the
+            // range it can, rather than left for planning to fail on.
+            for setup in &job.setups {
+                if let Some(vise) = &setup.vise {
+                    let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &stock, setup)?;
+                    vise.check_grip(frame.stock.max[2] - frame.stock.min[2])?;
+                }
+            }
+        }
+        Ok(job)
+    }
+
+    pub fn reconcile(&mut self, planned: &Planned) {
+        let mut engine = planned.job.clone();
+        engine.post_options = self.engine.post_options.clone();
+        if self.engine.workholding.is_none()
+            && self.settings.get("workholding").is_some()
+            && let Some(primary) = engine.setups.first()
+        {
+            // Keep the migrated job mode on subsequent edits and restores.
+            self.setup_fixtures.remove(&primary.id);
+        }
+        let previous: BTreeMap<_, _> = self
+            .engine
+            .operations
+            .iter()
+            .map(|op| (&op.id, op))
+            .collect();
+        engine.operations = planned
+            .job
+            .operations
+            .iter()
+            .map(|result| {
+                let mut op = result.clone();
+                // Geometry restrictions passed to the engine are derived from the raw
+                // edits. Keep their unfiltered templates so resetting edits is reversible.
+                if let Some(before) = previous.get(&op.id) {
+                    op.geometry = before.geometry.clone();
+                    op.geometry_frame = before.geometry_frame.clone();
+                    op.overrides = before.overrides.clone();
+                    if self.is_deleted(&op.id) {
+                        op.enabled = before.enabled;
+                    }
+                } else {
+                    // A suggested operation has no pins yet. What the planner
+                    // left in its overrides (resolved heights) was computed.
+                    op.overrides = Map::new();
+                }
+                op
+            })
+            .collect();
+        for setup in &mut engine.setups {
+            let (Some(values), Some(before)) = (
+                self.setup_settings.get(&setup.id),
+                self.engine
+                    .setups
+                    .iter()
+                    .find(|before| before.id == setup.id),
+            ) else {
+                continue;
+            };
+            // Keep the fallbacks under authored values, so clearing one restores them.
+            if values.get("origin").is_some() {
+                setup.origin = before.origin;
+            }
+            if values.get("wcs").is_some() {
+                setup.work_offset.clone_from(&before.work_offset);
+            }
+        }
+        // A saved operation that did not plan stays listed as refused, so it
+        // never leaves the job unseen.
+        let planned_ids: BTreeSet<_> = engine.operations.iter().map(|op| op.id.clone()).collect();
+        let mut unloaded = BTreeSet::new();
+        let mut saved = std::mem::take(&mut self.opened);
+        saved.append(&mut self.unloaded);
+        for id in saved {
+            if planned_ids.contains(&id) || self.is_deleted(&id) {
+                continue;
+            }
+            if let Some(before) = previous.get(&id) {
+                unloaded.insert(id);
+                let mut op = (*before).clone();
+                op.enabled = true;
+                op.status = Some("refused".into());
+                op.reason = Some(UNLOADED_REASON.into());
+                op.calculated = None;
+                op.params = Value::Null;
+                op.readouts = Value::Null;
+                op.regions.clear();
+                engine.operations.push(op);
+            }
+        }
+        self.unloaded = unloaded;
+        if !self.settings["machine"]["profileId"].is_null() {
+            self.settings["machine"]["profileId"] = json!(engine.machine);
+        }
+        self.settings["prefs"]["keepOperationOrder"] = json!(engine.prefs.keep_operation_order);
+        self.engine = engine;
+        self.stamp_authoring();
+    }
+
+    /// Whether the last plan, rather than the operator, switched this
+    /// suggested operation off. An operation disabled by hand in a job file
+    /// still carries the status of the plan that last ran it.
+    pub fn switched_off(&self, op: &Operation) -> bool {
+        chipwise_cam::switched_off(op)
+            && !self.is_deleted(&op.id)
+            && !self.ops.get(&op.id).is_some_and(|edit| edit.enabled_edited)
+    }
+
+    /// Record each operation's command and method from the workbench kind
+    /// chosen for it, or from its dispatch kind.
+    pub fn stamp_authoring(&mut self) {
+        for op in &mut self.engine.operations {
+            let chosen = self.ops.get(&op.id).and_then(|edit| edit.kind.as_deref());
+            authoring::stamp(op, chosen);
+        }
+    }
+
+    /// The command and method an operation is edited as, after a kind
+    /// chosen in this edit.
+    fn authored_method(
+        &self,
+        op_id: &str,
+        chosen: Option<&str>,
+    ) -> Option<(authoring::CommandId, &'static authoring::Method)> {
+        let op = self.engine.operations.iter().find(|op| op.id == op_id)?;
+        let chosen = chosen.or_else(|| self.ops.get(op_id)?.kind.as_deref());
+        authoring::derive_method_with(op, chosen)
+    }
+
+    /// Check the options an add or edit request pins against the declared
+    /// settings of the operation's method. Only fields the request touches
+    /// are reported, so an earlier saved value never blocks another edit.
+    pub fn check_options(
+        &self,
+        action: &str,
+        op_id: Option<&str>,
+        body: &Value,
+    ) -> Result<(), Vec<authoring::OptionError>> {
+        let Some(params) = body.get("params").and_then(Value::as_object) else {
+            return Ok(());
+        };
+        let chosen = body.get("kind").and_then(Value::as_str);
+        let method = match action {
+            "add" => chosen.and_then(authoring::method_for_client),
+            "edit" => op_id.and_then(|id| self.authored_method(id, chosen)),
+            _ => None,
+        };
+        let Some((command, method)) = method else {
+            return Ok(());
+        };
+        let mut pinned = op_id
+            .and_then(|id| self.ops.get(id))
+            .filter(|_| chosen.is_none())
+            .map(|edit| edit.params.clone())
+            .unwrap_or_default();
+        let mut touched = BTreeSet::new();
+        for (stored, value) in params {
+            let key = client_param(stored);
+            let setting = value.get("value").unwrap_or(value);
+            // A calculated value or a cleared finish limit removes the pin.
+            if value["source"] == "calc" && value.get("value").is_none()
+                || is_finish_setting(key) && setting.is_null()
+            {
+                pinned.remove(key);
+                continue;
+            }
+            touched.insert(key.to_owned());
+            touched.insert(stored.clone());
+            pinned.insert(key.into(), setting.clone());
+        }
+        let slopes = [fields::SLOPE_MIN.client, fields::SLOPE_MAX.client];
+        let errors: Vec<_> = authoring::validate_options(command, method.id, &pinned)
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|error| {
+                touched.contains(&error.field)
+                    || slopes.contains(&error.field.as_str())
+                        && slopes.iter().any(|slope| touched.contains(*slope))
+            })
+            .collect();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    pub fn edit(
+        &mut self,
+        action: &str,
+        op_id: Option<&str>,
+        body: &Value,
+        prior: Option<&Planned>,
+        part: &Part,
+    ) -> Result<Value, String> {
+        object(body, "request")?;
+        let result = match action {
+            "settings" => {
+                if body.get("origin").is_some() || body.get("wcs").is_some() {
+                    return Err(
+                        "A setup's zero and work offset are set on the setup, not the job".into(),
+                    );
+                }
+                if body["prefs"]["finishAllowance"].is_object()
+                    && !self.settings["prefs"]["finishAllowance"].is_object()
+                {
+                    let previous = self.settings["prefs"]["finishAllowance"].as_f64();
+                    self.settings["prefs"]["finishAllowance"] =
+                        json!({"walls":previous.unwrap_or(0.3),"floors":previous.unwrap_or(0.2)});
+                }
+                merge(&mut self.settings, body);
+                if let Some(value) = body["prefs"].get("plasticFinish") {
+                    self.plastic_finish_edited = !value.is_null();
+                }
+                if let Some(material) = body["material"].as_str() {
+                    if !cutting::catalog()["materials"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|entry| entry["name"] == material)
+                    {
+                        return Err(format!("unknown material {material:?}"));
+                    }
+                }
+                object(&self.settings["prefs"], "prefs")?;
+                if !self.plastic_finish_edited {
+                    self.settings["prefs"]["plasticFinish"] =
+                        json!(self.settings["material"] == "acetal");
+                }
+                if let Some(choice) = body.get("workholding") {
+                    self.engine.workholding = Some(native_workholding(choice)?);
+                    if let Some(primary) = self.engine.setups.first_mut() {
+                        primary.fixture = None;
+                        self.setup_fixtures.remove(&primary.id);
+                    }
+                }
+                self.prepare(part)?;
+                json!({})
+            }
+            "fixtures" => {
+                let previous = std::mem::replace(&mut self.fixtures, body.clone());
+                if let Err(reason) = self.prepare(part) {
+                    self.fixtures = previous;
+                    return Err(reason);
+                }
+                json!({})
+            }
+            "tool" => self.save_tool(op_id.ok_or("missing tool ID")?, body)?,
+            "add" => {
+                let kind = string(&body["kind"], "kind")?;
+                let native_kind = native_kind(kind);
+                if !supports_kind(native_kind) {
+                    return Err(chipwise_cam::unavailable_operation_reason(native_kind)
+                        .map_or_else(
+                            || format!("{kind} has no native machining operation."),
+                            str::to_owned,
+                        ));
+                }
+                let setup = self.setup(string(&body["setup"], "setup")?)?.id.clone();
+                let after = optional_text(body, "after")?;
+                let id = Uuid::new_v4().to_string();
+                let base = catalog::operation_name(kind, &Value::Null);
+                let existing: BTreeSet<_> = self
+                    .engine
+                    .operations
+                    .iter()
+                    .filter(|op| !self.is_deleted(&op.id))
+                    .map(|op| catalog::operation_display_name(Some(self), op, &Value::Null))
+                    .collect();
+                let name = if existing.contains(&base) {
+                    (2..)
+                        .map(|n| format!("{base} {n}"))
+                        .find(|candidate| !existing.contains(candidate))
+                        .unwrap()
+                } else {
+                    base
+                };
+                let edit = OpEdit {
+                    kind: Some(kind.into()),
+                    targets: Some(validate_targets(body.get("targets").unwrap_or(&json!({})))?),
+                    ..OpEdit::default()
+                };
+                let targets = decode_targets(edit.targets.as_ref().expect("validated targets"))?;
+                self.insert(
+                    Operation {
+                        id: id.clone(),
+                        name,
+                        setup,
+                        targets: Some(targets),
+                        ..Operation::new(
+                            native_kind
+                                .parse()
+                                .map_err(|error: spec::UnknownOpKind| error.to_string())?,
+                        )
+                    },
+                    edit,
+                    after,
+                )?;
+                self.edit_op(Some(part), &id, body)?;
+                // Automatic filters remain authorable and resolve with the plan.
+                // Check explicit geometry picks before committing the new operation.
+                if has_explicit_targets(&body["targets"])
+                    && let Some(plan) = prior
+                {
+                    plan.validate_target_edit(self.prepare(part)?, &id, part)?;
+                }
+                json!({"opId":id})
+            }
+            "bulk_feeds" => self.bulk_feeds(body)?,
+            "edit" => {
+                let id = op_id.ok_or("missing operation ID")?;
+                self.edit_op(Some(part), id, body)?;
+                if has_targets(&body["targets"])
+                    && let Some(plan) = prior
+                {
+                    plan.validate_target_edit(self.prepare(part)?, id, part)?;
+                }
+                json!({"opId":id})
+            }
+            "delete" => {
+                let id = op_id.ok_or("missing operation ID")?;
+                if let Some(dependent) = self.engine.operations.iter().find(|op| {
+                    if self.is_deleted(&op.id) {
+                        return false;
+                    }
+                    let edited = self.ops.get(&op.id).and_then(|e| e.targets.as_ref());
+                    let source = match edited {
+                        Some(raw) => raw["chainSource"].as_str(),
+                        None => op.chain_source(),
+                    };
+                    source == Some(id)
+                }) {
+                    return Err(format!(
+                        "Operation {} uses these chains. Detach or change its chain source before deleting {id}.",
+                        dependent.id
+                    ));
+                }
+                let index = self.operation_index(id)?;
+                if is_authored(&self.engine.operations[index]) {
+                    self.engine.operations.remove(index);
+                    self.ops.remove(id);
+                } else {
+                    self.deleted.insert(id.into());
+                }
+                json!({})
+            }
+            "duplicate" => {
+                let id = op_id.ok_or("missing operation ID")?;
+                let index = self.operation_index(id)?;
+                let mut op = self.engine.operations[index].clone();
+                validate_op_selections(&op, self.ops.get(id), Some(part))?;
+                let mut edit = self.ops.get(id).cloned().unwrap_or_default();
+                edit.duplicate_of = Some(id.into());
+                if let Some(name) = &mut edit.name {
+                    name.push_str(" copy");
+                }
+                op.id = Uuid::new_v4().to_string();
+                op.calculated = None;
+                if let Some(targets) = edit
+                    .targets
+                    .as_ref()
+                    .filter(|_| supports_kind(op.kind.as_str()))
+                {
+                    op.targets = Some(decode_targets(targets)?);
+                    op.geometry = None;
+                    op.geometry_frame = None;
+                } else if !is_authored(&op) {
+                    if op
+                        .params
+                        .get("auto_chamfer")
+                        .is_some_and(|tag| tag["value"] == true)
+                    {
+                        op.targets = Some(OperationTargets {
+                            filter: Some(TargetFilter::Many(vec![
+                                "allOuterTopEdges".into(),
+                                "allHoleEdges".into(),
+                            ])),
+                            ..OperationTargets::default()
+                        });
+                    } else {
+                        op.geometry = Some(json!({"template":id}));
+                    }
+                }
+                op.params = Value::Null;
+                op.readouts = Value::Null;
+                op.status = None;
+                op.reason = None;
+                op.regions.clear();
+                let new_id = op.id.clone();
+                self.insert(op, edit, Some(id))?;
+                json!({"opId":new_id})
+            }
+            "split_indexes" => {
+                // One fixed-axis operation per visit of an index plan: this
+                // operation takes the first visit and copies take the rest,
+                // in visiting order, each with its own faces.
+                let id = op_id.ok_or("missing operation ID")?;
+                let visits = body["visits"]
+                    .as_array()
+                    .filter(|visits| !visits.is_empty())
+                    .ok_or("visits must be a nonempty array")?;
+                let mut ids = vec![id.to_owned()];
+                for _ in 1..visits.len() {
+                    let previous = ids.last().expect("at least one operation").clone();
+                    let created =
+                        self.edit("duplicate", Some(&previous), &json!({}), prior, part)?;
+                    ids.push(
+                        created["opId"]
+                            .as_str()
+                            .ok_or("duplicate returned no operation")?
+                            .to_owned(),
+                    );
+                }
+                for (visit, op) in visits.iter().zip(&ids) {
+                    let mut faces: Vec<Value> =
+                        visit["faces"].as_array().cloned().unwrap_or_default();
+                    // A shared face is cut where this visit holds part of it.
+                    #[derive(serde::Deserialize)]
+                    struct Share {
+                        face: Value,
+                    }
+                    let shares: Vec<Share> = match &visit["sharedFaces"] {
+                        Value::Null => Vec::new(),
+                        shares => serde_json::from_value(shares.clone())
+                            .map_err(|error| format!("sharedFaces: {error}"))?,
+                    };
+                    faces.extend(shares.into_iter().map(|share| share.face));
+                    let faces: Vec<Value> = faces
+                        .into_iter()
+                        .map(|face| match face.as_u64() {
+                            Some(face) => json!(format!("face-{face}")),
+                            None => face,
+                        })
+                        .collect();
+                    if faces.is_empty() {
+                        return Err("every visit needs at least one face".into());
+                    }
+                    self.edit_op(
+                        Some(part),
+                        op,
+                        &json!({"orientation":visit["orientation"],"targets":{"faces":faces}}),
+                    )?;
+                }
+                json!({"opIds":ids})
+            }
+            "reorder" => {
+                let setup = string(&body["setup"], "setup")?;
+                self.setup(setup)?;
+                if let Some(op) = optional_text(body, "op")? {
+                    // Move relative to the current order, which a client view may not show yet.
+                    let delta = body["by"].as_i64().ok_or("by must be an integer")?;
+                    let mut order = self.visible_in_setup(setup);
+                    let from = order
+                        .iter()
+                        .position(|id| id == op)
+                        .ok_or("That operation is no longer available in this setup.")?;
+                    let last = order.len() as i64 - 1;
+                    let to = (from as i64 + delta).clamp(0, last) as usize;
+                    let moved = order.remove(from);
+                    order.insert(to, moved);
+                    self.order_ops(&order.iter().map(String::as_str).collect::<Vec<_>>());
+                    self.settings["prefs"]["keepOperationOrder"] = json!(true);
+                    return Ok(json!({}));
+                }
+                let order = body["order"]
+                    .as_array()
+                    .ok_or("order must be an array of operation IDs")?
+                    .iter()
+                    .map(|id| string(id, "operation ID"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let expected = self.visible_in_setup(setup);
+                if order.len() != expected.len()
+                    || order.iter().copied().collect::<BTreeSet<_>>()
+                        != expected.iter().map(String::as_str).collect()
+                {
+                    return Err(
+                        "order must list every visible operation of the setup exactly once".into(),
+                    );
+                }
+                self.order_ops(&order);
+                self.settings["prefs"]["keepOperationOrder"] = json!(true);
+                json!({})
+            }
+            "suggest" => self.suggest(body)?,
+            "bodies" => {
+                // Each slot sent is replaced; null leaves it to be generated.
+                let mut selection =
+                    serde_json::to_value(self.engine.bodies).map_err(|error| error.to_string())?;
+                for (key, value) in object(body, "bodies")? {
+                    selection[key.as_str()] = value.clone();
+                }
+                let selection: chipwise_cam::bodies::BodySelection =
+                    serde_json::from_value(selection)
+                        .map_err(|error| format!("bodies: {error}"))?;
+                chipwise_cam::bodies::machined(part, selection)?;
+                self.engine.bodies = selection;
+                json!({"bodies": selection})
+            }
+            "setup" => self.create_setup(body, part)?,
+            "setupEdit" => self.edit_setup(op_id.ok_or("missing setup ID")?, body, part)?,
+            "setupDelete" => self.delete_setup(op_id.ok_or("missing setup ID")?, body)?,
+            "autoToolpaths" => {
+                let id = op_id.ok_or("missing setup ID")?;
+                // Suggestions the operator unticked in the dry run stay out.
+                let skip: Vec<String> = match body.get("skip") {
+                    Some(value) => serde_json::from_value(value.clone())
+                        .map_err(|_| "skip must list operation IDs")?,
+                    None => Vec::new(),
+                };
+                let mut request = body.clone();
+                if let Some(fields) = request.as_object_mut() {
+                    fields.remove("skip");
+                }
+                request["setup"] = json!(id);
+                let result = self.suggest(&request)?;
+                if let Some(setup) = self.engine.setups.iter_mut().find(|setup| setup.id == id) {
+                    setup.suggest = true;
+                }
+                self.deleted.extend(skip);
+                result
+            }
+            "setupSettings" => {
+                let id = op_id.ok_or("missing setup ID")?;
+                let previous = (
+                    self.settings.clone(),
+                    self.setup_settings.clone(),
+                    self.setup_fixtures.clone(),
+                );
+                if let Err(reason) = self
+                    .setup_settings(id, body)
+                    .and_then(|()| self.prepare(part).map(drop))
+                {
+                    (self.settings, self.setup_settings, self.setup_fixtures) = previous;
+                    return Err(reason);
+                }
+                json!({"setupId":id})
+            }
+            _ => return Err(format!("unknown edit action {action}")),
+        };
+        Ok(result)
+    }
+
+    /// Adds a setup with a part face toward the tool. Returns the setup's
+    /// ID: the face's name, numbered when another setup already has it.
+    pub fn add_setup(&mut self, face: &str, fixture: Option<&str>) -> Result<String, String> {
+        let axes = chipwise_cam::SetupAxes::facing(face).ok_or("unknown setup side")?;
+        let fixture = fixture.map(setup_fixture).transpose()?;
+        let id = (1..)
+            .map(|n| {
+                if n == 1 {
+                    face.to_owned()
+                } else {
+                    format!("{face}-{n}")
+                }
+            })
+            .find(|id| !self.engine.setups.iter().any(|setup| setup.id == *id))
+            .expect("an unused setup ID");
+        self.engine.setups.push(Setup {
+            id: id.clone(),
+            axes,
+            fixture,
+            secondary_roughing: face == "bottom",
+            // A part opened empty offers toolpaths only when asked.
+            suggest: self.every_face,
+            ..Setup::default()
+        });
+        Ok(id)
+    }
+
+    fn setup(&self, id: &str) -> Result<&Setup, String> {
+        self.engine
+            .setups
+            .iter()
+            .find(|setup| setup.id == id)
+            .ok_or_else(|| format!("unknown setup {id:?}"))
+    }
+
+    fn operation_index(&self, id: &str) -> Result<usize, String> {
+        if !self.is_deleted(id)
+            && let Some(index) = self.engine.operations.iter().position(|op| op.id == id)
+        {
+            return Ok(index);
+        }
+        Err("That operation is no longer available in this job.".into())
+    }
+
+    fn visible_in_setup(&self, setup: &str) -> Vec<String> {
+        self.ordered_operations(setup)
+            .into_iter()
+            .map(|op| op.id.clone())
+            .collect()
+    }
+
+    fn order_ops(&mut self, order: &[&str]) {
+        for (position, id) in order.iter().enumerate() {
+            if let Some(op) = self.engine.operations.iter_mut().find(|op| op.id == *id) {
+                op.order = Some(position as u32);
+                op.planned_order = None;
+                self.ops.entry((*id).into()).or_default().ordered = true;
+            }
+        }
+    }
+
+    fn insert(&mut self, op: Operation, edit: OpEdit, after: Option<&str>) -> Result<(), String> {
+        let mut order = self.visible_in_setup(&op.setup);
+        let index = match after {
+            Some(after) => order
+                .iter()
+                .position(|id| id == after)
+                .map(|index| index + 1)
+                .ok_or("after must refer to an operation in the same setup")?,
+            None => order.len(),
+        };
+        order.insert(index, op.id.clone());
+        self.ops.insert(op.id.clone(), edit);
+        self.engine.operations.push(op);
+        self.order_ops(&order.iter().map(String::as_str).collect::<Vec<_>>());
+        Ok(())
+    }
+
+    /// Change an operation to another method in place. It keeps its ID,
+    /// place and enabled state. Pins the new method also owns are kept and
+    /// the rest are dropped, from the engine job and from the authored params
+    /// alike. Picks the new method cannot use wait as unresolved and are never
+    /// widened. Returns the dropped pins in workbench spelling.
+    pub fn change_method(&mut self, id: &str, body: &Value) -> Result<Value, String> {
+        object(body, "request")?;
+        let command: authoring::CommandId = serde_json::from_value(body["command"].clone())
+            .map_err(|_| "Choose a known command for the operation.".to_owned())?;
+        let method_id = string(&body["method"], "method")?;
+        let label = authoring::command(command).label;
+        let method = authoring::find_method(command, method_id)
+            .ok_or_else(|| format!("{label} has no method {method_id:?}."))?;
+        let kind = method
+            .kind
+            .filter(|_| authoring::kind_for(command, method.id).is_some())
+            .ok_or_else(|| format!("{} is not available yet.", method.label))?;
+        let index = self.operation_index(id)?;
+        let op = &mut self.engine.operations[index];
+        let mut removed: BTreeSet<String> = authoring::change_method(op, command, method.id)
+            .iter()
+            .map(|key| client_param(key).to_owned())
+            .collect();
+        let owned = authoring::owned_settings(command, method.id);
+        let edit = self.ops.entry(id.into()).or_default();
+        edit.params.retain(|key, _| {
+            let keep = authoring::keeps_pin(&owned, key);
+            if !keep {
+                removed.insert(client_param(key).to_owned());
+            }
+            keep
+        });
+        edit.kind = Some(kind.into());
+        // The authored picks are applied over the engine's on every plan, so
+        // they follow the split or the unusable picks would come back.
+        if let (Some(_), Some(kept)) = (&edit.targets, &op.targets) {
+            edit.targets = Some(serde_json::to_value(kept).map_err(|error| error.to_string())?);
+        }
+        Ok(json!({"removed": removed}))
+    }
+
+    fn edit_op(&mut self, part: Option<&Part>, id: &str, body: &Value) -> Result<(), String> {
+        for limit in [
+            &fields::BOUNDARY,
+            &fields::AVOID,
+            &fields::HEIGHT,
+            &fields::CONTAINMENT,
+        ] {
+            let key = limit.client;
+            if body.get(key).is_some() {
+                return Err(format!("Operation {key} belongs in params."));
+            }
+        }
+        let orientation = body
+            .get("orientation")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|error| format!("Invalid operation orientation: {error}"))?;
+        let index = self.operation_index(id)?;
+        self.validate_flat_finish_edit(index, body)?;
+        let op = &mut self.engine.operations[index];
+        let edit = self.ops.entry(id.into()).or_default();
+        // A saved invalid selection keeps the operation refused, but must not
+        // stop the user from renaming, disabling or otherwise editing it.
+        let saved = selection_issues(op, Some(edit), part);
+        if let Some(reset) = body.get("reset") {
+            if reset == "all" {
+                edit.params.clear();
+                edit.tool_id = None;
+                op.overrides.clear();
+            } else {
+                for key in reset.as_array().ok_or("reset must be an array or all")? {
+                    let key = client_param(string(key, "reset parameter")?);
+                    reset_op_param(op, edit, key);
+                }
+            }
+        }
+        if let Some(params) = body.get("params") {
+            let params = object(params, "params")?;
+            if params.contains_key(fields::BOUNDARY.client)
+                && params.contains_key(fields::CONTAINMENT.client)
+            {
+                return Err(
+                    "Supply only one boundary. Use reset to clear a previous setting.".into(),
+                );
+            }
+            for (stored, value) in params {
+                let key = client_param(stored);
+                // Roughing has one strategy now. A choice sent by an earlier
+                // client is ignored.
+                if key == fields::STRATEGY.client {
+                    continue;
+                }
+                if key != stored
+                    && is_finish_setting(key)
+                    && params.get(key).is_some_and(|other| {
+                        other.get("value").unwrap_or(other) != value.get("value").unwrap_or(value)
+                    })
+                {
+                    return Err(format!("Conflicting values for {key}."));
+                }
+                if key.len() > 80 {
+                    return Err("parameter key is too long".into());
+                }
+                let setting = value.get("value").unwrap_or(value);
+                if value["source"] == "calc" && value.get("value").is_none()
+                    || is_finish_setting(key) && setting.is_null()
+                {
+                    reset_op_param(op, edit, key);
+                } else {
+                    // Both spellings address the same boundary. Replacing either
+                    // must also remove the native copy saved by the last plan.
+                    if key == fields::BOUNDARY.client {
+                        reset_op_param(op, edit, fields::CONTAINMENT.client);
+                    } else if key == fields::CONTAINMENT.client {
+                        reset_op_param(op, edit, fields::BOUNDARY.client);
+                    }
+                    // A depth or stickout picked on the part stays linked in
+                    // its own setting; a typed number replaces the pick (#83).
+                    let linked = [
+                        (fields::TRACE_DEPTH.client, fields::TRACE_DEPTH_TO.client),
+                        (fields::STICKOUT.client, fields::REACH_POINT.client),
+                    ];
+                    if let Some(&(number, pick)) = linked.iter().find(|(number, _)| key == *number)
+                    {
+                        if setting.is_object() {
+                            reset_op_param(op, edit, number);
+                            edit.params.insert(pick.into(), setting.clone());
+                            continue;
+                        }
+                        reset_op_param(op, edit, pick);
+                    }
+                    edit.params.insert(key.into(), setting.clone());
+                }
+            }
+        }
+        if let Some(enabled) = body.get("enabled") {
+            op.enabled = enabled.as_bool().ok_or("enabled must be boolean")?;
+            edit.enabled_edited = true;
+        }
+        if let Some(name) = optional_text(body, "name")? {
+            if name.trim().is_empty() || name.chars().count() > 160 {
+                return Err("name must contain between 1 and 160 characters".into());
+            }
+            edit.name = Some(name.into());
+        }
+        if let Some(tool) = body.get(fields::TOOL.client) {
+            edit.tool_id = optional_text(body, fields::TOOL.client)?.map(str::to_owned);
+            if tool.is_null() {
+                op.overrides.remove(fields::TOOL.native);
+            }
+        }
+        if let Some(targets) = body.get("targets") {
+            if targets.is_null() {
+                edit.targets = None;
+                op.overrides.remove("__workbench_targets");
+                if op.targets.is_some() {
+                    op.targets = Some(OperationTargets::default());
+                }
+            } else {
+                edit.targets = Some(validate_targets(targets)?);
+                if is_authored(op) && supports_kind(op.kind.as_str()) {
+                    op.set_targets(decode_targets(targets)?);
+                }
+            }
+        }
+        if body.get("targets").is_some() {
+            op.unresolved_targets = None;
+        }
+        if let Some(orientation) = orientation {
+            op.orientation = orientation;
+        }
+        let touched = |native: &str| {
+            body["params"].as_object().is_some_and(|params| {
+                params
+                    .keys()
+                    .any(|key| client_param(key) == client_param(native))
+            })
+        };
+        selection_issues(op, Some(edit), part)
+            .into_iter()
+            .find(|(key, _)| touched(key) || saved.iter().all(|(old, _)| old != key))
+            .map_or(Ok(()), |(_, reason)| Err(reason))
+    }
+
+    fn validate_flat_finish_edit(&self, index: usize, body: &Value) -> Result<(), String> {
+        let op = &self.engine.operations[index];
+        if op.kind != OpKind::FlatFinish {
+            return Ok(());
+        }
+        let edit = self.ops.get(&op.id);
+        let reset_tool = body["reset"] == "all"
+            || body["reset"].as_array().is_some_and(|keys| {
+                keys.iter().any(|key| {
+                    key.as_str()
+                        .is_some_and(|key| key == fields::TOOL.native || key == fields::TOOL.client)
+                })
+            });
+        let tool_id = match body.get(fields::TOOL.client) {
+            Some(tool) => tool.as_str(),
+            None if reset_tool => None,
+            None => edit
+                .and_then(|edit| edit.tool_id.as_deref())
+                .or_else(|| {
+                    op.overrides
+                        .get(fields::TOOL.native)
+                        .and_then(Value::as_str)
+                })
+                .or_else(|| op.calculated.as_ref()?.get(fields::TOOL.native)?.as_str()),
+        };
+        for (stored, value) in body["params"].as_object().into_iter().flatten() {
+            let key = client_param(stored);
+            let limited = key == fields::STEPDOWN.client || key == fields::STEPOVER.client;
+            if !limited || value["source"] == "calc" && value.get("value").is_none() {
+                continue;
+            }
+            let value = value.get("value").unwrap_or(value);
+            let message = if key == fields::STEPOVER.client
+                && let Some(id) = tool_id
+            {
+                let number = id
+                    .strip_prefix('T')
+                    .and_then(|digits| digits.parse::<u64>().ok());
+                let catalog = self.tool_catalog()?;
+                let tool = catalog["tools"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|tool| tool["id"] == id || number.is_some_and(|n| tool["number"] == n));
+                flat_finish_range_error(key, value, tool)
+            } else {
+                flat_finish_range_error(key, value, None)
+            };
+            if let Some(message) = message.or_else(|| param_error(key, value, &self.settings)) {
+                return Err(message);
+            }
+        }
+        Ok(())
+    }
+
+    fn suggest(&mut self, body: &Value) -> Result<Value, String> {
+        let setup = string(&body["setup"], "setup")?;
+        self.setup(setup)?;
+        let keep_edited = body.get("keepEdited").map_or(Ok(true), |value| {
+            value.as_bool().ok_or("keepEdited must be boolean")
+        })?;
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        let mut changed = Vec::new();
+        self.engine.operations.retain_mut(|op| {
+            if op.setup != setup {
+                return true;
+            }
+            if self.deleted.remove(&op.id) {
+                op.enabled = true;
+                added.push(op.id.clone());
+            }
+            if keep_edited {
+                return true;
+            }
+            let edited =
+                self.ops.remove(&op.id).is_some() || !op.enabled || op.orientation.is_some();
+            if is_authored(op) {
+                removed.push(op.id.clone());
+                false
+            } else {
+                op.enabled = true;
+                op.overrides.clear();
+                op.orientation = None;
+                op.order = None;
+                if edited {
+                    changed.push(op.id.clone());
+                }
+                true
+            }
+        });
+        Ok(json!({"diff":{"added":added,"removed":removed,"changed":changed}}))
+    }
+
+    pub fn limitations_details(&self) -> Vec<Limitation> {
+        let mut limitations = Vec::new();
+        let settings = &self.settings;
+        let rules = [
+            (
+                settings["stock"]["mode"] == "body",
+                "stock.mode",
+                "Stock from STEP body geometry",
+            ),
+            (
+                matches!(
+                    settings["prefs"]["pocketRoughing"].as_str(),
+                    Some("adaptive" | "offset" | "zigzag")
+                ) && !compat::job_field("prefs", "pocketRoughing"),
+                "prefs.pocketRoughing",
+                "Job-wide pocket roughing strategy",
+            ),
+            (
+                settings["prefs"]["maxEngagementPct"].is_number()
+                    && !compat::job_field("prefs", "maxEngagementPct"),
+                "prefs.maxEngagementPct",
+                "Job-wide radial engagement percentage",
+            ),
+            (
+                !settings["prefs"]["finishAllowance"].is_null()
+                    && !compat::job_field("prefs", "finishAllowance"),
+                "prefs.finishAllowance",
+                "Job-wide finish allowance",
+            ),
+            (
+                settings["prefs"]["cutDirection"] == "conventional"
+                    && !compat::job_field("prefs", "cutDirection"),
+                "prefs.cutDirection",
+                "Job-wide conventional cut direction",
+            ),
+            (
+                settings["prefs"]["autoChamfer"] == true
+                    && !compat::job_field("prefs", "autoChamfer"),
+                "prefs.autoChamfer",
+                "Automatic deburr suggestion",
+            ),
+            (
+                settings["prefs"]["plasticFinish"] == true && !compat::plastic_finish(),
+                "prefs.plasticFinish",
+                "Single full-depth plastic finishing",
+            ),
+            (
+                settings["tools"]["maxStickout"].is_number()
+                    && !compat::job_field("tools", "maxStickout"),
+                "tools.maxStickout",
+                "Maximum permitted tool stickout",
+            ),
+        ];
+        for (active, field, label) in rules {
+            if active {
+                limitations.push(Limitation {
+                    text: format!("{label} is saved and awaits native engine support."),
+                    field: field.into(),
+                    op: None,
+                });
+            }
+        }
+        for (field, value) in settings["machine"].as_object().into_iter().flatten() {
+            if field != "profileId" && !value.is_null() && !compat::machine_field(field) {
+                limitations.push(Limitation {
+                    text: format!(
+                        "Per-job machine limits: {field} is saved and awaits native engine support."
+                    ),
+                    field: format!("machine.{field}"),
+                    op: None,
+                });
+            }
+        }
+        for op in &self.engine.operations {
+            if !op.enabled || self.is_deleted(&op.id) {
+                continue;
+            }
+            if let Some(edit) = self.ops.get(&op.id) {
+                for (key, value) in &edit.params {
+                    if awaiting_param(op.kind.as_str(), key, value, &edit.params) {
+                        limitations.push(Limitation {
+                            text: format!("{key} is saved and awaits native engine support."),
+                            field: key.clone(),
+                            op: Some(op.id.clone()),
+                        });
+                    }
+                }
+            }
+        }
+        limitations
+    }
+}
+
+pub struct Limitation {
+    pub text: String,
+    pub field: String,
+    pub op: Option<String>,
+}
+
+fn object<'a>(value: &'a Value, field: &str) -> Result<&'a Map<String, Value>, String> {
+    value
+        .as_object()
+        .ok_or_else(|| format!("{field} must be an object"))
+}
+
+fn string<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
+    value
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{field} must be nonempty text"))
+}
+
+fn optional_text<'a>(value: &'a Value, field: &str) -> Result<Option<&'a str>, String> {
+    value
+        .get(field)
+        .filter(|value| !value.is_null())
+        .map(|value| string(value, field))
+        .transpose()
+}
+
+fn number(value: &Value, field: &str) -> Result<f64, String> {
+    value
+        .as_f64()
+        .filter(|value| value.is_finite() && value.abs() <= 1e6)
+        .ok_or_else(|| format!("{field} must be a finite number within ±1000000"))
+}
+
+fn optional_number(value: &Value, field: &str) -> Result<Option<f64>, String> {
+    value
+        .get(field)
+        .filter(|value| !value.is_null())
+        .map(|value| number(value, field))
+        .transpose()
+}
+
+fn array_numbers<const N: usize>(value: &Value, field: &str) -> Result<[f64; N], String> {
+    let values = value
+        .as_array()
+        .filter(|values| values.len() == N)
+        .ok_or_else(|| format!("{field} must contain {N} numbers"))?;
+    let mut output = [0.; N];
+    for (index, value) in values.iter().enumerate() {
+        output[index] = number(value, field)?;
+    }
+    Ok(output)
+}
+
+fn merge(target: &mut Value, patch: &Value) {
+    if let (Some(target), Some(patch)) = (target.as_object_mut(), patch.as_object()) {
+        for (key, value) in patch {
+            merge(target.entry(key.clone()).or_insert(Value::Null), value);
+        }
+    } else {
+        *target = patch.clone();
+    }
+}
+
+fn validate_settings(settings: &Value) -> Result<(), String> {
+    for group in ["machine", "stock", "prefs", "tools"] {
+        object(&settings[group], group)?;
+    }
+    if !settings["simulation"].is_null() {
+        object(&settings["simulation"], "simulation")?;
+    }
+    for (group, fields) in [
+        (
+            "machine",
+            &[
+                "powerKw",
+                "rpmMin",
+                "rpmMax",
+                "maxFeed",
+                "rapid",
+                "travelX",
+                "travelY",
+                "travelZ",
+                "toolSlots",
+            ][..],
+        ),
+        ("prefs", &["maxEngagementPct"][..]),
+        ("tools", &["maxStickout"][..]),
+        ("simulation", &["tolerance"][..]),
+    ] {
+        for field in fields {
+            let Some(value) = optional_number(&settings[group], field)? else {
+                continue;
+            };
+            if value <= 0. {
+                return Err(format!("{group}.{field} must be positive"));
+            }
+            if group == "simulation" && !(1e-7..=1.).contains(&value) {
+                return Err("simulation.tolerance must be between 0.0000001 and 1 mm".into());
+            }
+            if *field == "maxEngagementPct" && value > 100. {
+                return Err("prefs.maxEngagementPct must be at most 100".into());
+            }
+            if *field == "toolSlots" && value.fract() != 0. {
+                return Err("machine.toolSlots must be an integer".into());
+            }
+        }
+    }
+    let allowance = &settings["prefs"]["finishAllowance"];
+    let allowances = match allowance {
+        Value::Null => vec![],
+        Value::Object(fields) if fields.len() == 2 => {
+            vec![&allowance["walls"], &allowance["floors"]]
+        }
+        _ => vec![allowance],
+    };
+    if allowances.iter().any(|allowance| {
+        number(allowance, "finishAllowance").is_err() || allowance.as_f64().is_some_and(|x| x < 0.)
+    }) {
+        return Err("prefs.finishAllowance must be nonnegative millimetres or an object with nonnegative walls and floors".into());
+    }
+    let machine = &settings["machine"];
+    if let (Some(min), Some(max)) = (machine["rpmMin"].as_f64(), machine["rpmMax"].as_f64())
+        && min > max
+    {
+        return Err("machine.rpmMin must be at most machine.rpmMax".into());
+    }
+    for (group, fields) in [
+        ("machine", &["rigidTap"][..]),
+        (
+            "prefs",
+            &["autoChamfer", "plasticFinish", "keepOperationOrder"][..],
+        ),
+        ("tools", &["restrict", "shortestStickout", "shopOnly"][..]),
+    ] {
+        for field in fields {
+            if !settings[group][*field].is_null() && !settings[group][*field].is_boolean() {
+                return Err(format!("{group}.{field} must be boolean"));
+            }
+        }
+    }
+    for (field, options) in [
+        ("pocketRoughing", &["adaptive", "offset", "zigzag"][..]),
+        ("cutDirection", &["climb", "conventional"][..]),
+    ] {
+        if let Some(value) = optional_text(&settings["prefs"], field)?
+            && !options.contains(&value)
+        {
+            return Err(format!("unsupported prefs.{field} value {value:?}"));
+        }
+    }
+    if let Some(value) = settings["tools"]
+        .get("allowed")
+        .filter(|value| !value.is_null())
+    {
+        for id in value
+            .as_array()
+            .ok_or("tools.allowed must contain tool IDs")?
+        {
+            string(id, "tool ID")?;
+        }
+    }
+    Ok(())
+}
+
+impl Draft {
+    /// Applies one setup's authored settings. A null value restores the
+    /// planner's fallback.
+    fn setup_settings(&mut self, id: &str, body: &Value) -> Result<(), String> {
+        let index = self
+            .engine
+            .setups
+            .iter()
+            .position(|setup| setup.id == id)
+            .ok_or_else(|| format!("unknown setup {id}"))?;
+        let (_, refused) = settable(&self.engine.setups[index]);
+        let mut values = self.setup_settings.remove(id).unwrap_or_else(|| json!({}));
+        for (key, value) in object(body, "setup settings")? {
+            if let Some(reason) = refused.get(key).filter(|_| !value.is_null()) {
+                return Err(reason.as_str().unwrap_or_default().into());
+            }
+            match key.as_str() {
+                "origin" if !value.is_null() => {
+                    object(value, "origin")?;
+                    compat::configure_origin(native_origin(value)?, value)?;
+                }
+                "wcs" if !value.is_null() => {
+                    if !WorkOffset::CODES.contains(&string(value, "wcs")?) {
+                        return Err("work offset must be G54 through G59.3".into());
+                    }
+                }
+                "fixture" if !value.is_null() => {
+                    setup_fixture(string(value, "fixture")?)?;
+                }
+                "note" if !value.is_null() => {
+                    string(value, "note")?;
+                }
+                "rotaryAxis" if !value.is_null() => {
+                    chipwise_cam::rotary_plan::AxisSetting::parse(value)?;
+                }
+                // Only the vise values sent change; null clears one.
+                "vise" if !value.is_null() => {
+                    let mut vise = values["vise"].as_object().cloned().unwrap_or_default();
+                    for (field, field_value) in object(value, "vise")? {
+                        if field_value.is_null() {
+                            vise.remove(field);
+                        } else {
+                            vise.insert(field.clone(), field_value.clone());
+                        }
+                    }
+                    let vise = Value::Object(vise);
+                    setup_vise(&vise)?;
+                    values["vise"] = vise;
+                    continue;
+                }
+                "fixtureClearance" if !value.is_null() => {
+                    setup_fixture_clearance(value)?;
+                }
+                "origin" | "wcs" | "fixture" | "note" | "rotaryAxis" | "vise"
+                | "fixtureClearance" => {}
+                _ => return Err(format!("unknown setup setting {key}")),
+            }
+            match (key.as_str(), index) {
+                ("fixture", _) => match value.as_str() {
+                    Some(fixture) => {
+                        self.setup_fixtures.insert(id.into(), fixture.into());
+                    }
+                    None => {
+                        self.setup_fixtures.remove(id);
+                    }
+                },
+                _ if value.is_null() => {
+                    values.as_object_mut().expect("setup settings").remove(key);
+                }
+                _ => values[key] = value.clone(),
+            }
+        }
+        if values.as_object().is_some_and(|values| !values.is_empty()) {
+            self.setup_settings.insert(id.into(), values);
+        }
+        // Two setups cannot both claim an offset; one the planner gave is
+        // given again elsewhere.
+        let mut offsets = BTreeMap::new();
+        for (setup, values) in &self.setup_settings {
+            if let Some(offset) = values["wcs"].as_str()
+                && let Some(other) = offsets.insert(offset, setup)
+            {
+                return Err(format!(
+                    "work offset {offset} is already used by setup {other}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The setupSettings fields a setup accepts, and the reason for each field it
+/// refuses. The command and the snapshot both use this.
+pub fn settable(_setup: &Setup) -> (Vec<&'static str>, Map<String, Value>) {
+    (
+        vec![
+            "origin",
+            "wcs",
+            "fixture",
+            "note",
+            "rotaryAxis",
+            "vise",
+            "fixtureClearance",
+        ],
+        Map::new(),
+    )
+}
+
+/// The setup IDs a fixture item names; empty when it applies to every setup.
+fn fixture_setups(item: &Value) -> Result<Vec<&str>, String> {
+    let invalid = || {
+        format!(
+            "fixture {} setup must be a setup ID or a list of them",
+            item["id"]
+        )
+    };
+    match &item["setup"] {
+        Value::Null => Ok(vec![]),
+        Value::String(id) => Ok(vec![id.as_str()]),
+        Value::Array(ids) => ids
+            .iter()
+            .map(|id| id.as_str().ok_or_else(invalid))
+            .collect(),
+        _ => Err(invalid()),
+    }
+}
+
+fn native_origin(origin: &Value) -> Result<Origin, String> {
+    if let Some(custom) = origin.get("custom").filter(|value| !value.is_null()) {
+        array_numbers::<3>(custom, "origin.custom")?;
+        return Ok(Origin::default());
+    }
+    let x = optional_text(origin, "x")?.unwrap_or("min");
+    let y = optional_text(origin, "y")?.unwrap_or("min");
+    if !["min", "center", "max"].contains(&x) || !["min", "center", "max"].contains(&y) {
+        return Err("origin X and Y must be min, center or max".into());
+    }
+    let xy = match (x, y) {
+        ("center", "center") => OriginXY::Center,
+        ("max", "min") => OriginXY::MaxMin,
+        ("min", "max") => OriginXY::MinMax,
+        ("max", "max") => OriginXY::MaxMax,
+        _ => OriginXY::MinMin,
+    };
+    let z = optional_text(origin, "z")?.unwrap_or("stockTop");
+    if !["stockTop", "partTop", "bottom", "top", "center"].contains(&z) {
+        return Err("origin Z must be stockTop, partTop, top, center or bottom".into());
+    }
+    if let Some(offset) = origin.get("offset").filter(|value| !value.is_null()) {
+        array_numbers::<3>(offset, "origin.offset")?;
+    }
+    // X and Y measure from the stock box unless `ref` (or the snapshot's
+    // `reference`) names the part. Z top and bottom follow the referenced box.
+    let named = match optional_text(origin, "ref")? {
+        Some(reference) => Some(reference),
+        None => optional_text(origin, "reference")?,
+    };
+    let (reference, z) = match (named, z) {
+        (None, "partTop") => (Reference::Part, OriginZ::Top),
+        (None, "bottom") => (Reference::Stock, OriginZ::Bottom),
+        (None, "center") => (Reference::Stock, OriginZ::Center),
+        (None, _) => (Reference::Stock, OriginZ::Top),
+        (Some(reference), z) => (
+            match reference {
+                "stock" => Reference::Stock,
+                "part" => Reference::Part,
+                _ => return Err("origin ref must be stock or part".into()),
+            },
+            match z {
+                "stockTop" => OriginZ::StockTop,
+                "partTop" => OriginZ::PartTop,
+                "bottom" => OriginZ::Bottom,
+                "center" => OriginZ::Center,
+                _ => OriginZ::Top,
+            },
+        ),
+    };
+    Ok(Origin {
+        reference,
+        xy,
+        z,
+        ..Origin::default()
+    })
+}
+
+/// The engine stock for the workbench's stock setting.
+fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
+    Ok(match optional_text(value, "mode")?.unwrap_or("offset") {
+        "offset" => {
+            let side = optional_number(value, "sides")?.unwrap_or(0.);
+            let per = &value["perSide"];
+            if !per.is_null() {
+                object(per, "stock.perSide")?;
+            }
+            let low = [
+                optional_number(per, "minX")?.unwrap_or(side),
+                optional_number(per, "minY")?.unwrap_or(side),
+                optional_number(value, "bottom")?.unwrap_or(0.),
+            ];
+            let high = [
+                optional_number(per, "maxX")?.unwrap_or(side),
+                optional_number(per, "maxY")?.unwrap_or(side),
+                optional_number(value, "top")?.unwrap_or(0.),
+            ];
+            if low.iter().chain(&high).any(|amount| *amount < 0.) {
+                return Err("stock offsets must be nonnegative".into());
+            }
+            Stock::grown(low, high)
+        }
+        "box" => Stock::Fixed {
+            size: array_numbers(&value["size"], "stock.size")?,
+            place: Default::default(),
+        },
+        "explicit" => Stock::Bounds {
+            min: array_numbers(&value["min"], "stock.min")?,
+            max: array_numbers(&value["max"], "stock.max")?,
+        },
+        "cylinder" => {
+            // Round bar along a part axis. The length is the part's extent
+            // along that axis plus an equal allowance at each end.
+            let axis = match optional_text(value, "axis")?.unwrap_or("z") {
+                "x" => BarAxis::X,
+                "y" => BarAxis::Y,
+                "z" => BarAxis::Z,
+                _ => return Err("stock.axis must be x, y or z".into()),
+            };
+            let length = match (
+                optional_number(value, "ends")?,
+                optional_number(value, "height")?,
+            ) {
+                (Some(ends), _) => Size::Grow(ends),
+                (None, Some(length)) => {
+                    Size::Fixed(length.max(part.max[axis.index()] - part.min[axis.index()]))
+                }
+                (None, None) => Size::Grow(0.),
+            };
+            // A bar given by its diameter, or grown round the part by a
+            // radial allowance so it follows a changed model.
+            let diameter = match (
+                optional_number(value, "diameter")?,
+                optional_number(value, "grow")?,
+            ) {
+                (Some(_), Some(_)) => {
+                    return Err("stock takes a diameter or a radial grow, not both".into());
+                }
+                (Some(diameter), None) => Size::Fixed(diameter),
+                (None, Some(grow)) => Size::Grow(grow),
+                (None, None) => return Err("stock needs a diameter or a radial grow".into()),
+            };
+            // The chuck's setting makes the held end stick out.
+            Stock::Round {
+                axis,
+                diameter,
+                length,
+                stick_out: [0.; 2],
+            }
+        }
+        "body" => Stock::Bounds {
+            min: part.min,
+            max: part.max,
+        },
+        _ => return Err("stock mode must be offset, box, explicit, cylinder or body".into()),
+    })
+}
+
+/// How far, in mm, every tool keeps from a setup's fixtures.
+fn setup_fixture_clearance(value: &Value) -> Result<f64, String> {
+    value
+        .as_f64()
+        .filter(|mm| (0.0..=50.0).contains(mm))
+        .ok_or_else(|| "fixture clearance must be between 0 and 50 mm".into())
+}
+
+/// A setup's own vise, from its saved settings.
+fn setup_vise(value: &Value) -> Result<chipwise_cam::fixtures::Vise, String> {
+    let mut vise = value.clone();
+    checked_vise(&mut vise)?;
+    serde_json::from_value(vise).map_err(|error| format!("setup vise: {error}"))
+}
+
+fn setup_fixture(fixture: &str) -> Result<SetupFixture, String> {
+    match fixture {
+        "vise" => Ok(SetupFixture::Vise),
+        "clamp" | "clamps" => Ok(SetupFixture::Clamp),
+        "plate" => Ok(SetupFixture::Plate),
+        "none" => Ok(SetupFixture::None),
+        _ => Err("fixture must be vise, clamps, plate or none".into()),
+    }
+}
+
+fn native_workholding(choice: &Value) -> Result<chipwise_cam::Workholding, String> {
+    serde_json::from_value(choice.clone())
+        .map_err(|_| "workholding must be none, vise, clamps or plate".into())
+}
+
+/// A vise's values in range, with cleared values dropped.
+fn checked_vise(vise: &mut Value) -> Result<(), String> {
+    object(vise, "vise")?;
+    for field in [
+        "gripDepth",
+        "jawWidth",
+        "jawThickness",
+        "clearance",
+        "underStockClearance",
+    ] {
+        let min = if matches!(field, "gripDepth" | "clearance" | "underStockClearance") {
+            0.
+        } else {
+            0.0001
+        };
+        if optional_number(vise, field)?.is_some_and(|value| !(min..=1e6).contains(&value)) {
+            return Err(format!("vise.{field} must be between {min} and 1000000 mm"));
+        }
+    }
+    if optional_text(vise, "axis")?.is_some_and(|axis| !["X", "Y", "x", "y"].contains(&axis)) {
+        return Err("vise.axis must be X or Y".into());
+    }
+    vise.as_object_mut()
+        .expect("vise object")
+        .retain(|_, value| !value.is_null());
+    Ok(())
+}
+
+fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
+    let mut native = authored.clone();
+    object(&native, "fixtures")?;
+    let records = native["items"]
+        .as_array_mut()
+        .ok_or("fixtures.items must be an array")?;
+    for record in records {
+        object(record, "fixture")?;
+        if !["clamp", "keepout", "box"].contains(&string(&record["kind"], "fixture.kind")?) {
+            return Err("fixture kind must be clamp, keepout or box".into());
+        }
+        // Clearing an optional control sends null. Treat it like an absent field.
+        for key in ["appliesTo", "setup"] {
+            if record[key].is_null() {
+                record.as_object_mut().expect("fixture object").remove(key);
+            }
+        }
+    }
+    if native.get("vise").is_some_and(|vise| !vise.is_null()) {
+        return Err("A vise is set on each setup's workholding, not on the job.".into());
+    }
+    if let Some(fields) = native.as_object_mut() {
+        fields.remove("vise");
+    }
+    serde_json::from_value(native)
+        .map(Fixtures::Config)
+        .map_err(|error| format!("fixtures: {error}"))
+}
+
+fn validate_targets(value: &Value) -> Result<Value, String> {
+    decode_targets(value)?;
+    Ok(value.clone())
+}
+
+pub fn has_targets(targets: &Value) -> bool {
+    targets["filter"].is_string()
+        || targets["filter"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+        || has_explicit_targets(targets)
+}
+
+pub fn has_explicit_targets(targets: &Value) -> bool {
+    targets["chainSource"].is_string()
+        || ["faces", "edges", "features", "chains"]
+            .iter()
+            .any(|key| targets[key].as_array().is_some_and(|ids| !ids.is_empty()))
+}
+
+fn decode_targets(value: &Value) -> Result<OperationTargets, String> {
+    let targets: OperationTargets =
+        serde_json::from_value(value.clone()).map_err(|error| format!("targets: {error}"))?;
+    let filters: &[String] = match &targets.filter {
+        Some(TargetFilter::One(filter)) => std::slice::from_ref(filter),
+        Some(TargetFilter::Many(filters)) => filters,
+        None => &[],
+    };
+    if filters.iter().any(|filter| {
+        !["allTopFaces", "allHoleEdges", "allOuterTopEdges"].contains(&filter.as_str())
+    }) {
+        return Err("unrecognized geometry filter".into());
+    }
+    Ok(targets)
+}
+
+fn is_authored(op: &Operation) -> bool {
+    op.geometry.is_some() || op.targets.is_some()
+}
+
+pub fn native_kind(kind: &str) -> &str {
+    spec::spec_for_client(kind).map_or(kind, |strategy| strategy.native_kind.as_str())
+}
+
+pub fn is_finish_setting(key: &str) -> bool {
+    fields::FINISH_LIMITS
+        .iter()
+        .any(|setting| setting.client == key)
+}
+
+// An authored override replaces the underlying native value. Preserve both
+// spellings *within* that layer so conflicting saved slopes can be refused.
+fn selection_layer<'a>(
+    op: &'a Operation,
+    edit: Option<&'a OpEdit>,
+    key: &str,
+) -> &'a Map<String, Value> {
+    let native = chipwise_cam::finish_selection::native_key(key);
+    edit.map(|edit| &edit.params)
+        .filter(|params| params.contains_key(native) || params.contains_key(client_param(native)))
+        .unwrap_or(&op.overrides)
+}
+
+pub fn saved_selection<'a>(
+    op: &'a Operation,
+    edit: Option<&'a OpEdit>,
+    native: &str,
+) -> Option<&'a Value> {
+    let layer = selection_layer(op, edit, native);
+    layer
+        .get(client_param(native))
+        .or_else(|| layer.get(native))
+}
+
+pub fn selection_issues(
+    op: &Operation,
+    edit: Option<&OpEdit>,
+    part: Option<&Part>,
+) -> Vec<(&'static str, String)> {
+    chipwise_cam::finish_selection::issues(op.kind.as_str(), part, |key| {
+        selection_layer(op, edit, key).get(key)
+    })
+}
+
+fn validate_op_selections(
+    op: &Operation,
+    edit: Option<&OpEdit>,
+    part: Option<&Part>,
+) -> Result<(), String> {
+    selection_issues(op, edit, part)
+        .into_iter()
+        .next()
+        .map_or(Ok(()), |(_, reason)| Err(reason))
+}
+
+fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
+    edit.params.retain(|stored, _| client_param(stored) != key);
+    if key == fields::TOOL.client || key == fields::TOOL.native {
+        edit.tool_id = None;
+        op.overrides.remove(fields::TOOL.native);
+    }
+    if fields::HOLDING_TABS
+        .iter()
+        .any(|setting| setting.client == key)
+    {
+        op.overrides.remove(fields::TABS.native);
+    }
+    if is_finish_setting(key) {
+        op.overrides.retain(|native, _| client_param(native) != key);
+    } else if let Some(native) = native_param(op.kind.as_str(), key) {
+        op.overrides.remove(native);
+    }
+}
+
+fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {
+    // The hole method a person chose holds the planner to that cycle.
+    if let Some(method) = edit
+        .kind
+        .as_deref()
+        .and_then(chipwise_cam::spec::targets::hole_method)
+    {
+        op.overrides.insert("hole_method".into(), json!(method));
+    }
+    op.overrides.retain(|key, _| {
+        let native = chipwise_cam::finish_selection::native_key(key);
+        !is_finish_setting(client_param(native))
+            || !(edit.params.contains_key(native) || edit.params.contains_key(client_param(native)))
+    });
+    for (key, value) in &edit.params {
+        // Selection limits are inputs to the planner even when malformed or
+        // unsupported. Dropping one here could generate an unrestricted cut.
+        if is_finish_setting(client_param(key)) {
+            op.overrides.insert(key.clone(), value.clone());
+            continue;
+        }
+        let Some(property) = native_param(op.kind.as_str(), key) else {
+            continue;
+        };
+        if param_error(key, value, settings).is_none()
+            && !awaiting_param(op.kind.as_str(), key, value, &edit.params)
+        {
+            let value = match value.as_str() {
+                Some("zigzag") if property == fields::STRATEGY.native => json!("raster"),
+                Some("oneWay") if property == fields::LINKING.native => json!("one-way"),
+                Some(point) if property == fields::START_POINT.native && point != "auto" => {
+                    json!(profile_start_xy(point))
+                }
+                _ => value.clone(),
+            };
+            op.overrides.insert(property.into(), value);
+        }
+    }
+    if supports_parameter(op.kind.as_str(), fields::TABS.native) {
+        match edit
+            .params
+            .get(fields::TABS.client)
+            .and_then(Value::as_bool)
+        {
+            Some(true) => {
+                let placement = edit
+                    .params
+                    .get(fields::TAB_PLACEMENT.client)
+                    .and_then(Value::as_str)
+                    .unwrap_or("auto");
+                let mut tabs = json!({
+                    (fields::TAB_WIDTH.native):edit.params.get(fields::TAB_WIDTH.client).cloned().unwrap_or(json!(3)),
+                    (fields::TAB_HEIGHT.native):edit.params.get(fields::TAB_HEIGHT.client).cloned().unwrap_or(json!(1)),
+                    (fields::TAB_PLACEMENT.native):placement,
+                });
+                tabs[fields::TAB_SHAPE.native] = edit
+                    .params
+                    .get(fields::TAB_SHAPE.client)
+                    .cloned()
+                    .unwrap_or(json!("rectangle"));
+                if placement == "spacing" {
+                    tabs[fields::TAB_SPACING.native] = edit
+                        .params
+                        .get(fields::TAB_SPACING.client)
+                        .cloned()
+                        .unwrap_or(json!(50));
+                } else if let Some(count) = edit.params.get(fields::TAB_COUNT.client) {
+                    tabs[fields::TAB_COUNT.native] = count.clone();
+                } else if placement == "auto" {
+                    tabs[fields::TAB_COUNT.native] = json!(4);
+                }
+                if !matches!(placement, "auto" | "spacing") {
+                    tabs[fields::TAB_POSITIONS.native] = edit
+                        .params
+                        .get(fields::TAB_POSITIONS.client)
+                        .cloned()
+                        .unwrap_or(json!([]));
+                }
+                op.overrides.insert(fields::TABS.native.into(), tabs);
+            }
+            Some(false) => {
+                op.overrides.insert(fields::TABS.native.into(), Value::Null);
+            }
+            None => {}
+        }
+    }
+    if let Some(tool_id) = &edit.tool_id {
+        let native_id = tool_id
+            .strip_prefix('T')
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .and_then(|number| {
+                cutting::default_library()["tools"]
+                    .as_array()?
+                    .iter()
+                    .find(|tool| tool["number"].as_u64() == Some(number))?["id"]
+                    .as_str()
+                    .map(str::to_owned)
+            });
+        op.overrides.insert(
+            fields::TOOL.native.into(),
+            json!(native_id.as_ref().unwrap_or(tool_id)),
+        );
+    }
+    if let Some(targets) = &edit.targets {
+        if supports_kind(op.kind.as_str()) || !is_authored(op) {
+            op.set_targets(decode_targets(targets)?);
+        }
+    }
+    Ok(())
+}
+
+/// Pass saved options the operation's method refuses on to the planner,
+/// which refuses that operation alone and names the field.
+fn carry_refused_options(op: &mut Operation, edit: &OpEdit) {
+    let Some((command, method)) = authoring::derive_method_with(op, edit.kind.as_deref()) else {
+        return;
+    };
+    let Err(errors) = authoring::value_problems(command, method.id, &edit.params) else {
+        return;
+    };
+    for error in errors {
+        let key = native_param(op.kind.as_str(), &error.field).unwrap_or(&error.field);
+        op.overrides
+            .insert(key.to_owned(), edit.params[&error.field].clone());
+    }
+}
+
+pub fn awaiting_param(kind: &str, key: &str, value: &Value, all: &Map<String, Value>) -> bool {
+    if is_finish_setting(client_param(key))
+        || value.is_null()
+        || key == fields::DWELL.client && value.as_f64() == Some(0.)
+    {
+        return false;
+    }
+    if fields::HOLDING_TABS
+        .iter()
+        .any(|setting| setting.client == key)
+    {
+        return all.get(fields::TABS.client) == Some(&json!(true))
+            && !supports_parameter(kind, fields::TABS.native);
+    }
+    native_param(kind, key).is_none()
+        || key == fields::STRATEGY.client
+            && (value == "adaptive" && !supports_parameter(kind, fields::ENGAGEMENT.native)
+                || value == "rest")
+}
+
+fn supports_parameter(kind: &str, parameter: &str) -> bool {
+    engine_kind(kind).is_some_and(|operation| {
+        operation["editable_params"]
+            .as_array()
+            .is_some_and(|keys| keys.iter().any(|key| key == parameter))
+    })
+}
+
+pub fn supports_kind(kind: &str) -> bool {
+    engine_kind(kind).is_some()
+}
+
+pub fn engine_catalog() -> &'static [Value] {
+    static CATALOG: OnceLock<Value> = OnceLock::new();
+    CATALOG
+        .get_or_init(chipwise_cam::operation_catalog)
+        .as_array()
+        .expect("native operation catalog is an array")
+}
+
+fn engine_kind(kind: &str) -> Option<&'static Value> {
+    engine_catalog()
+        .iter()
+        .find(|operation| operation["id"] == kind && operation["available"] != false)
+}
+
+pub fn client_param(key: &str) -> &str {
+    fields::mapped()
+        .find(|setting| setting.native == key)
+        .map_or(key, |setting| setting.client)
+}
+
+pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
+    let setting =
+        fields::mapped().find(|setting| setting.client == key || setting.native == key)?;
+    supports_parameter(kind, setting.native).then_some(setting.native)
+}
+
+pub fn flat_finish_param_max(key: &str, tool: Option<&Value>) -> Option<f64> {
+    if key == fields::STEPDOWN.client {
+        Some(cutting::FLAT_FINISH_MAX_STEPDOWN_MM)
+    } else if key == fields::STEPOVER.client {
+        cutting::flat_finish_max_stepover_mm(tool?)
+    } else {
+        None
+    }
+}
+
+pub fn flat_finish_range_error(key: &str, value: &Value, tool: Option<&Value>) -> Option<String> {
+    let max = flat_finish_param_max(key, tool)?;
+    let amount = value.as_f64()?;
+    (!(0.0 < amount && amount <= max)).then(|| {
+        if key == fields::STEPDOWN.client {
+            format!("Finishing stepdown limit must be greater than zero and at most {max:.2} mm.")
+        } else {
+            format!("Finishing stepover must be greater than zero and at most {max} mm.")
+        }
+    })
+}
+
+fn profile_start_xy(point: &str) -> Option<[f64; 2]> {
+    let (x, y) = point.split_once(',')?;
+    let xy = [x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?];
+    xy.iter().all(|axis| axis.is_finite()).then_some(xy)
+}
+
+pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String> {
+    let field = fields::by_client(client_param(key)).filter(|field| field.server_validates)?;
+    let kind = field.kind;
+    match kind {
+        ValueKind::Text => return None,
+        ValueKind::Bool(message) => return (!value.is_boolean()).then(|| message.into()),
+        ValueKind::Choice(choices) => {
+            return (!value.as_str().is_some_and(|v| choices.contains(&v))).then(|| {
+                field.choice_error.map_or_else(
+                    || format!("Choose one of {}.", choices.join(", ")),
+                    String::from,
+                )
+            });
+        }
+        ValueKind::PartPoint => {
+            // A point, or a face or a place along an edge kept linked (#83).
+            return (!value.is_null() && !spec::is_part_pick(value))
+                .then(|| "Pick a face, an edge or a point on the part.".into());
+        }
+        ValueKind::Heights => {
+            return if value.is_null() {
+                None
+            } else {
+                chipwise_cam::engine::spec::heights::Heights::parse(value).err()
+            };
+        }
+        ValueKind::Orientations => return chipwise_cam::orientations_problem(value),
+        ValueKind::TabPositions => {
+            return value
+                .as_array()
+                .is_none_or(|items| {
+                    items
+                        .iter()
+                        .any(|item| array_numbers::<2>(item, "tab position").is_err())
+                })
+                .then(|| "Each tab position must contain X and Y.".into());
+        }
+        ValueKind::Slope => {
+            return (!value.is_null()
+                && !value
+                    .as_f64()
+                    .is_some_and(|angle| (0.0..=90.0).contains(&angle)))
+            .then(|| "Finishing slope must be between 0 and 90 degrees.".into());
+        }
+        ValueKind::Containment => {
+            if value.is_null() {
+                return None;
+            }
+            let bounds = ["minX", "maxX", "minY", "maxY"].map(|field| value[field].as_f64());
+            return (!matches!(bounds, [Some(a), Some(b), Some(c), Some(d)] if a < b && c < d))
+                .then(|| "Containment needs ordered X and Y bounds.".into());
+        }
+        ValueKind::ProfileStart => {
+            return match value.as_str() {
+                Some("auto") => None,
+                Some(point) if profile_start_xy(point).is_some() => None,
+                _ if array_numbers::<2>(value, "profile start").is_ok() => None,
+                // A point picked on a part edge: the edge and how far along it.
+                _ if (value["edge"].is_string() || value["edge"].is_u64())
+                    && value["at"]
+                        .as_f64()
+                        .is_some_and(|at| (0.0..=1.0).contains(&at)) =>
+                {
+                    None
+                }
+                _ => Some("Enter auto or an X,Y start point in setup coordinates.".into()),
+            };
+        }
+        ValueKind::Positive
+        | ValueKind::NonNegative
+        | ValueKind::Signed
+        | ValueKind::Whole { .. }
+        | ValueKind::Percent
+        | ValueKind::TabCount { .. } => {}
+    }
+
+    let Ok(value) = number(value, field.client) else {
+        return Some("Enter a finite number.".into());
+    };
+    let allows_zero = matches!(
+        kind,
+        ValueKind::NonNegative | ValueKind::Whole { allows_zero: true }
+    );
+    if kind != ValueKind::Signed {
+        if allows_zero && value < 0. {
+            return Some("Enter zero or a positive number.".into());
+        }
+        if !allows_zero && value <= 0. {
+            return Some("Enter a positive number.".into());
+        }
+    }
+    if matches!(kind, ValueKind::Whole { .. } | ValueKind::TabCount { .. }) && value.fract() != 0. {
+        return Some("Enter a whole number.".into());
+    }
+    if kind == ValueKind::Percent && value > 100. {
+        return Some("Enter a percentage up to 100.".into());
+    }
+    if let ValueKind::TabCount { max } = kind
+        && value > f64::from(max)
+    {
+        return Some(format!("Enter a tab count up to {max}."));
+    }
+
+    if !matches!(field.unit, Unit::MmPerMin | Unit::Rpm) {
+        return None;
+    }
+    let machine = &settings["machine"];
+    let profile = machine["profileId"]
+        .as_str()
+        .and_then(|id| cutting::machine_profile(id).ok());
+    if field.unit == Unit::MmPerMin {
+        return machine["maxFeed"]
+            .as_f64()
+            .or_else(|| profile.as_ref().map(|p| p.max_feed_mm_min))
+            .is_some_and(|max| value > max)
+            .then(|| "The requested feed exceeds the machine's maximum feed.".into());
+    }
+    let min = machine["rpmMin"]
+        .as_f64()
+        .or_else(|| profile.as_ref().map(|p| p.min_rpm))
+        .unwrap_or(0.)
+        .max(1.);
+    let max = machine["rpmMax"]
+        .as_f64()
+        .or_else(|| profile.as_ref().map(|p| p.max_rpm))
+        .unwrap_or(f64::MAX);
+    (value < min || value > max)
+        .then(|| format!("Enter a spindle speed between {min} and {max} RPM."))
+}
+
+/// A depth or stickout picked on the part becomes a point in the part's
+/// frame for this plan, read again from the face or edge every time (#83).
+fn resolve_linked_picks(op: &mut Operation, setups: &[Setup], part: &Part) -> Result<(), String> {
+    let down = setups
+        .iter()
+        .find(|setup| setup.id == op.setup)
+        .map_or([0.0, 0.0, -1.0], |setup| setup.axes.z.direction.map(|v| -v));
+    for key in [fields::REACH_POINT.native, fields::TRACE_DEPTH_TO.native] {
+        if let Some(pick) = op.overrides.get(key).filter(|pick| pick.is_object()) {
+            let point = chipwise_cam::spec::resolve_part_pick(part, pick, down).ok_or(
+                "The face or edge picked for a depth is no longer on the part. Pick it again.",
+            )?;
+            op.overrides.insert(key.into(), json!(point));
+        }
+    }
+    Ok(())
+}

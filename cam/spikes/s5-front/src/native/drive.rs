@@ -8,15 +8,19 @@
 use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
 
 use crate::{
-    clearance::ClearedColumns,
-    plan::{HelixEntry, LINK_MARGIN},
     polygon_flow::takes_skipped_load,
+    section::{HelixEntry, LINK_MARGIN},
     section::{Level, MoveKind, PathPoint, Point},
 };
 
-/// Cutting air beats retracting: a floor route may take this much longer
-/// than a retract and still be tried first.
-const STAY_DOWN_BIAS: f64 = 2.0;
+/// A floor route longer than a hop is tried first only when it is no
+/// slower than a retract; past that, retracting is quicker (#283).
+const STAY_DOWN_BIAS: f64 = 1.0;
+/// Height of a hop just above the level's top, mm. The levels above leave
+/// thin crescents where the blank curves through a level, and the stock
+/// audit cannot see stock thinner than its ray pitch (a few tenths of a
+/// millimetre at most): a hop lower than that can graze one at link feed.
+const HOP_MARGIN: f64 = 0.5;
 /// A floor route no longer than this many tool radii is a hop: it is
 /// tried first whatever a retract would take.
 const HOP_RADII: f64 = 4.0;
@@ -35,6 +39,7 @@ pub(super) struct Rates {
     pub(super) travel: f64,
     pub(super) cut: f64,
     pub(super) entry: f64,
+    pub(super) ramp: f64,
 }
 
 /// One run of `distance` mm from rest to rest at up to `rate` mm/s: a
@@ -64,7 +69,8 @@ impl Rates {
             MoveKind::Rapid => self.rapid,
             MoveKind::Link if level => self.travel,
             MoveKind::Link if b.z_chart_depth < a.z_chart_depth => self.entry,
-            MoveKind::Plunge | MoveKind::Ramp => self.entry,
+            MoveKind::Plunge => self.entry,
+            MoveKind::Ramp => self.ramp,
             _ => self.cut,
         } / 60.0;
         run_seconds(distance, rate)
@@ -93,6 +99,8 @@ impl Rates {
 /// The heights travel may use, in chart depth.
 #[derive(Clone, Copy)]
 pub(super) struct Heights {
+    /// Top of the blank.
+    pub(super) blank_top: f64,
     /// Above the blank by the linking clearance.
     pub(super) above_blank: f64,
     /// Rapids across are allowed at or above this.
@@ -190,7 +198,7 @@ fn arrivals(
         // Already there: the pass carries straight on.
         return vec![Vec::new()];
     }
-    let just_above = level.top + LINK_MARGIN;
+    let just_above = level.top + HOP_MARGIN;
     let seconds = |path: &[PathPoint]| heights.rates.path_seconds(from, path);
     let mut lifts: Vec<Vec<PathPoint>> = Vec::new();
     let mut travels = vec![heights.above_blank];
@@ -328,29 +336,12 @@ fn helix(orbit: &[Point], top: f64, depth: f64) -> Result<Vec<PathPoint>, String
     Ok(path)
 }
 
-/// Records accepted cutting motion in the planners' view of the stock.
-fn commit(from: Option<PathPoint>, path: &[PathPoint], stock: &mut ClearedColumns) {
-    let mut previous = from;
-    for &point in path {
-        if let Some(previous) = previous
-            && !matches!(
-                point.kind,
-                MoveKind::Rapid | MoveKind::Retract | MoveKind::Link
-            )
-        {
-            stock.stamp(previous, point);
-        }
-        previous = Some(point);
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level(
     level: &Level,
     passes: Vec<Vec<Point>>,
     entries: Vec<HelixEntry>,
     proposed: Vec<Option<Vec<Point>>>,
-    stock: &mut ClearedColumns,
     tail: &mut Option<PathPoint>,
     heights: Heights,
     first_pass: usize,
@@ -372,7 +363,7 @@ pub(super) fn level(
             let mut entered = false;
             // Start just above this level where the levels above opened the
             // pocket, else from above the blank.
-            for top in [level.top, stock.model.blank_max[2]].map(|z| z + LINK_MARGIN) {
+            for top in [level.top, heights.blank_top].map(|z| z + LINK_MARGIN) {
                 let descent = helix(&entry.orbit, top, depth)?;
                 let start = descent[0];
                 let mut refused_descent = false;
@@ -383,7 +374,6 @@ pub(super) fn level(
                     path.extend_from_slice(&descent[1..]);
                     match offer(*tail, &path, first_pass + accepted) {
                         Ok(()) => {
-                            commit(*tail, &path, stock);
                             *tail = path.last().copied();
                             entered = true;
                             break;
@@ -455,7 +445,6 @@ pub(super) fn level(
                 );
                 match offer(*tail, &path, first_pass + accepted) {
                     Ok(()) => {
-                        commit(*tail, &path, stock);
                         *tail = path.last().copied();
                         cut_ok = true;
                         break;
@@ -528,4 +517,107 @@ pub(super) fn retract(tail: Option<PathPoint>, heights: Heights) -> Option<Vec<P
     let from = tail?;
     (from.z_chart_depth < heights.above_blank)
         .then(|| vec![at(from.xy(), heights.above_blank, MoveKind::Retract)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::section::Section;
+
+    fn level() -> Level {
+        Level {
+            level: 1,
+            top: 0.0,
+            depth: -5.0,
+            tool_radius: 3.0,
+            stepover: 2.0,
+            max_engagement_rad: 1.0,
+            trochoid: false,
+            section: Section {
+                stock_polylines: Vec::new(),
+                removable_polylines: Vec::new(),
+                centre_domain_polylines: Vec::new(),
+                wall_offset_polylines: Vec::new(),
+                protected_polylines: Vec::new(),
+            },
+        }
+    }
+
+    fn heights() -> Heights {
+        Heights {
+            blank_top: 0.0,
+            above_blank: 3.0,
+            rapid_floor: 3.0,
+            retract: None,
+            feed: None,
+            full_retraction: false,
+            rates: Rates {
+                rapid: 15000.0,
+                travel: 3000.0,
+                cut: 1000.0,
+                entry: 300.0,
+                ramp: 500.0,
+            },
+        }
+    }
+
+    /// The first arrival offered from the end of a pass at depth to the
+    /// start of the next along a floor route through `waypoints`.
+    fn first(waypoints: &[Point]) -> Vec<PathPoint> {
+        let from = at([0.0, 0.0], -5.0, MoveKind::Cut);
+        let to = *waypoints.last().unwrap();
+        arrivals(Some(from), to, -5.0, &level(), heights(), Some(waypoints))
+            .into_iter()
+            .next()
+            .unwrap()
+    }
+
+    /// #283: a hop stays down. A floor route longer than a hop goes first
+    /// only when it is no slower than the quickest retract: one between
+    /// one and two times a retract's seconds, which the old bias of 2 kept
+    /// down, now retracts.
+    #[test]
+    fn roughing_retracts_between_passes_when_staying_down_is_slower() {
+        let hop = first(&[[6.0, 0.0]]);
+        assert!(
+            hop.iter().all(|point| point.z_chart_depth == -5.0),
+            "{hop:?}"
+        );
+        let from = Some(at([0.0, 0.0], -5.0, MoveKind::Cut));
+        let rates = heights().rates;
+        let seconds = |path: &[PathPoint]| rates.path_seconds(from, path);
+        // Out along X and back to a start half a millimetre away.
+        let route = |out: f64| [[out, 0.0], [0.0, 0.5]];
+        let ratio = |out: f64| {
+            let arrived = arrivals(
+                from,
+                [0.0, 0.5],
+                -5.0,
+                &level(),
+                heights(),
+                Some(&route(out)),
+            );
+            let floor = arrived
+                .iter()
+                .find(|path| path.iter().all(|point| point.z_chart_depth == -5.0))
+                .map(|path| seconds(path))
+                .unwrap();
+            let retract = arrived
+                .iter()
+                .filter(|path| path.iter().any(|point| point.z_chart_depth > -5.0))
+                .map(|path| seconds(path))
+                .fold(f64::INFINITY, f64::min);
+            (floor / retract, arrived)
+        };
+        let out = (1..400)
+            .map(f64::from)
+            .find(|&out| (1.2..1.8).contains(&ratio(out).0))
+            .expect("a route between one and two retracts long");
+        let (_, arrived) = ratio(out);
+        assert!(
+            arrived[0].iter().any(|point| point.z_chart_depth > -5.0),
+            "{:?}",
+            arrived[0]
+        );
+    }
 }

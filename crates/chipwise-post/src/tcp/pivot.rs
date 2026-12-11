@@ -40,10 +40,10 @@ pub(super) fn angles_at(from: Point, to: Point, fraction: f64) -> Point {
 /// linearly between two states that lowering joined with a straight tip
 /// path and linear angles.
 ///
-/// The programmed point is a rotation of the tip about the pivots, plus the
-/// tool lever when a rotary carries the tool. Its second derivative along
+/// The programmed point is a rotation of the tip about the pivot, plus the
+/// tool lever when the rotary carries the tool. Its second derivative along
 /// the move is at most `w² (r + lever) + 2 w v`, for total angular travel
-/// `w`, tip travel `v` and greatest distance `r` from the pivots, and a
+/// `w`, tip travel `v` and greatest distance `r` from the pivot, and a
 /// chord deviates from a curve by at most an eighth of that.
 pub(super) fn chord_bound(
     machine: &MachineModel,
@@ -67,20 +67,14 @@ pub(super) fn chord_bound(
     } else {
         0.0
     };
-    // Distance from a pivot bounds the distance from its axis. A stage that
-    // rides on another also carries the offset between their pivots, which
-    // is at most the two distances from the tip.
+    // A pivot post has one rotary, and distance from its pivot bounds the
+    // distance from its axis.
     let reach: f64 = machine
         .rotaries()
         .iter()
         .map(|axis| norm(sub(tips[0], axis.pivot)).max(norm(sub(tips[1], axis.pivot))))
         .sum();
-    let stacked = if machine.rotaries().len() > 1 {
-        2.0
-    } else {
-        1.0
-    };
-    let radius = stacked * reach + lever;
+    let radius = reach + lever;
     let speed = norm(sub(tips[1], tips[0]));
     (angular * angular * radius + 2.0 * angular * speed) / 8.0
 }

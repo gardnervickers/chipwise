@@ -3,22 +3,36 @@ use tower::ServiceExt;
 
 use crate::common::*;
 
-// The one golden for /api/operation-kinds: names, editable params and every
-// setting schema. The web-next and workbench JS tests read the same file, and
-// spec_parity no longer repeats it.
+// The kind ids and setting keys /api/operation-kinds serves, one sorted
+// line each, for the workbench literal tests and the config.rs ratchet. A
+// label, default or schema change leaves it alone, and branches that add
+// different settings merge into the regenerated file.
 #[tokio::test]
 async fn operation_kinds_match_the_workbench_fixture() {
     let response = get("/api/operation-kinds").await;
+    let mut lines = std::collections::BTreeSet::new();
+    for kind in response.as_array().unwrap() {
+        lines.insert(format!("kind {}", kind["id"].as_str().unwrap()));
+        if let Some(native) = kind["nativeKind"].as_str() {
+            lines.insert(format!("native {native}"));
+        }
+        for field in kind["schema"]["fields"].as_array().unwrap() {
+            lines.insert(format!("setting {}", field["key"].as_str().unwrap()));
+            if let Some(native) = field["native"].as_str() {
+                lines.insert(format!("setting {native}"));
+            }
+        }
+    }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../cam/web-next/tests/fixtures/operation-kinds.json");
-    let actual = serde_json::to_string_pretty(&response).unwrap() + "\n";
+        .join("tests/fixtures/operation-kind-names.txt");
+    let actual: String = lines.iter().map(|line| format!("{line}\n")).collect();
     if std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1") {
         std::fs::write(&path, &actual).unwrap();
     }
     let expected = std::fs::read_to_string(&path).unwrap();
     assert!(
         actual == expected,
-        "operation kinds changed; diff against {}",
+        "operation kind names changed; diff against {}",
         path.display()
     );
 }
@@ -192,25 +206,23 @@ async fn libraries_assets_and_local_host_are_available() {
         .unwrap();
     assert_eq!(linuxcnc["ext"], ".ngc");
     assert!(linuxcnc["optionsSchema"].is_object());
-    // The root opens the workbench; the old UI stays reachable until removed.
+    // The root opens the workbench, and the Lab serves its own modules.
     let root = request("GET", "/", "text/html", Body::empty(), None).await;
     assert_eq!(root.status(), StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(root.headers()["location"], "/wb/");
     for path in [
-        "/index.html",
-        "/app.js",
-        "/api.js",
-        "/views.js",
-        "/ready-claim.js",
-        "/simulation.js",
-        "/vendor/three.module.min.js",
-        "/vendor/GLTFLoader.js",
+        "/lab/",
+        "/lab/main.js",
+        "/lab/lib/api.js",
+        "/lab/lib/viewport.js",
+        "/lab/vendor/three.module.min.js",
     ] {
         let response = request("GET", path, "text/html", Body::empty(), None).await;
-        let bytes = response_bytes(response, StatusCode::OK).await;
-        if path == "/views.js" {
-            assert!(String::from_utf8(bytes).unwrap().contains("Try a sample:"));
-        }
+        response_bytes(response, StatusCode::OK).await;
+    }
+    for path in ["/index.html", "/app.js", "/views.js"] {
+        let response = request("GET", path, "text/html", Body::empty(), None).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
     }
     let response = app()
         .clone()

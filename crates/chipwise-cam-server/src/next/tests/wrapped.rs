@@ -7,8 +7,8 @@ use chipwise_cam::engine::environment::{assembly_for_machine, part_mesh, setup_m
 use chipwise_camcheck::{
     Case, Operation as OracleOperation, ToolDefinition, gate::standard_gates, posted::PostedCase,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::Vec3;
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
@@ -24,7 +24,7 @@ const SPACING_MM: f64 = 0.3;
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.
-    shaft_wrapped(None, WRAPPED_POCKET, 10.0, None, "wrapped/shaft").await;
+    shaft_wrapped(None, WRAPPED_POCKET.as_str(), 10.0, None, "wrapped/shaft").await;
 }
 
 /// The groove around the shaft: rows and walls turn full circles.
@@ -34,7 +34,7 @@ async fn shaft_groove_runs_all_the_way_around() {
     // The groove floor is the 10.5 mm radius cylinder.
     shaft_wrapped(
         Some(SHAFT_GROOVE),
-        WRAPPED_POCKET,
+        WRAPPED_POCKET.as_str(),
         10.5,
         None,
         "wrapped/shaft-groove",
@@ -52,7 +52,7 @@ async fn shaft_rotary_finish_rings_the_bar() {
     // ahead of them.
     shaft_wrapped(
         Some(SHAFT_GROOVE),
-        ROTARY_FINISH,
+        ROTARY_FINISH.as_str(),
         12.0,
         Some("bm3"),
         "rotary/shaft-finish",
@@ -70,7 +70,7 @@ const LOBE: &[u8] = include_bytes!("../../../../../cam/samples/lobe.step");
 async fn lobe_is_roughed_from_the_bar_in_levels() {
     shaft_wrapped(
         Some(LOBE),
-        ROTARY_ROUGH,
+        ROTARY_ROUGH.as_str(),
         9.0,
         Some("em6"),
         "rotary/lobe-rough",
@@ -112,8 +112,18 @@ async fn shaft_wrapped(
                 "PATCH",
                 &format!("{job}/settings"),
                 json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
-                    "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+                    "machine":{"profileId":"pm728vt"},
                     "workholding":"none"}),
+                StatusCode::OK,
+            )
+            .await;
+            // The zero on the bar's axis at the model's origin.
+            wait_for_plan(&app, &job).await;
+            call(
+                &app,
+                "PATCH",
+                &format!("{job}/setups/top"),
+                json!({"origin":{"custom":[0., 0., 0.]}}),
                 StatusCode::OK,
             )
             .await;
@@ -156,7 +166,7 @@ async fn shaft_wrapped(
     assert_eq!(draft["settings"]["machine"]["profileId"], "pm728vt");
     let setup = draft["engine"]["setups"][0]["id"].clone();
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        op["enabled"] = json!(false);
+        disable_by_hand(op);
     }
     call(&app, "PUT", &file, draft, StatusCode::OK).await;
     // Added the way the workbench adds it: the kind, then a click on the
@@ -201,7 +211,7 @@ async fn shaft_wrapped(
     // Retarget the same operation by selecting its STEP edges manually. The
     // resolved cylindrical floor, cutter choice and every cutting movement
     // must agree with the single face pick, on a sector and on a full band.
-    if kind == WRAPPED_POCKET {
+    if kind == WRAPPED_POCKET.as_str() {
         let chains = part.face_chains(floor_face as usize).unwrap();
         call(
             &app,
@@ -301,7 +311,6 @@ async fn shaft_wrapped(
         &Default::default(),
         4040,
         &DiagnosticLabels::new(None, Some(&planned)),
-        &[],
     )
     .unwrap();
     assert_eq!(checked.text, text);
@@ -363,7 +372,7 @@ async fn shaft_wrapped(
     );
     assert!(metrics.gouge_max_mm <= case.tolerance_mm);
     assert!(metrics.removed_volume_mm3 > 0.);
-    // CHIPWISE_LAB_OUT=cam/web-next/.cache/lab-data writes the case for the Lab.
+    // CHIPWISE_LAB_OUT=cam/lab/.cache/lab-data writes the case for the Lab.
     if let Some(out) = std::env::var_os("CHIPWISE_LAB_OUT") {
         case.id = format!("{case_id}/em3");
         case.tags = vec!["rotary".into(), "wrapped".into()];
@@ -379,21 +388,21 @@ async fn shaft_wrapped(
 
 /// A setup on a machine whose table rotary carries the part says which
 /// line turns on it: suggested from the bar, set from a pick or a line, and
-/// the work zero's Y and Z sit on it.
+/// the work zero's Y and Z sit on it. On the bar coupon, whose face-0 is a
+/// side of the bar.
 #[tokio::test]
-async fn setup_rotary_axis_is_suggested_set_and_seats_the_zero() {
-    let server = App::open_with_registry(None, None).unwrap();
-    let app = super::super::super::router_for(server.clone());
-    let created = call(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({"sample":"shaft"}),
-        StatusCode::ACCEPTED,
-    )
-    .await;
-    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
-    let snapshot = wait_for_plan(&app, &job).await;
+async fn the_bar_coupons_rotary_axis_is_suggested_set_and_seats_the_zero() {
+    let (app, job) = bar_coupon_job();
+    rotary_axis_is_suggested_set_and_seats_the_zero(&app, &job).await;
+}
+
+/// The setup's rotary axis is suggested from the bar, set from a picked face
+/// (face-0, a side of the bar) or a line, and the zero's Y and Z follow the
+/// line. A line across the rotary is refused with the reason, null returns
+/// to the suggestion, and a setting that is neither a pick nor a line is
+/// refused.
+async fn rotary_axis_is_suggested_set_and_seats_the_zero(app: &axum::Router, job: &str) {
+    let snapshot = wait_for_plan(app, job).await;
     let axis = &snapshot["setups"][0]["rotaryAxis"];
     assert_eq!(axis["source"], "suggested", "{axis}");
     assert_eq!(axis["suggestedFrom"], "bar", "{axis}");
@@ -513,8 +522,18 @@ async fn rotary_bar_default_plan_wraps_its_floors() {
         "PATCH",
         &format!("{job}/settings"),
         json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
-            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "machine":{"profileId":"pm728vt"},
             "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    // The zero on the bar's axis at the model's origin.
+    wait_for_plan(&app, &job).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/setups/top"),
+        json!({"origin":{"custom":[0., 0., 0.]}}),
         StatusCode::OK,
     )
     .await;
@@ -543,22 +562,64 @@ async fn rotary_bar_default_plan_wraps_its_floors() {
     }
 }
 
-/// A floor finish after roughing on round bar stock resolves the finishing
-/// stock check (#58).
-#[tokio::test]
-async fn shaft_flat_finish_after_roughing_on_bar_stock() {
-    use chipwise_cam::spec::targets::{FLAT_FINISH, ROUGHING};
+/// A 12 mm bar 24 long along X with a flat 1.5 deep along its -Z side.
+const BAR_FLAT: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/bar-flat.step");
+/// The same bar with its flat only from x 8 to x 18, between two end walls:
+/// the shaft sample's flat.
+const BAR_FLAT_WALLED: &[u8] =
+    include_bytes!("../../../../../cam/fixtures/coupons/bar-flat-walled.step");
+
+/// The bar coupon held as the shaft sample is held: round stock along X with
+/// 1 mm past each end, the 4th-axis mill, no vise and one setup zeroed on the
+/// bar's axis. The setup starts with no suggested toolpaths.
+fn bar_coupon_job() -> (axum::Router, String) {
+    bar_job("bar-flat.step", BAR_FLAT)
+}
+
+/// [bar_coupon_job] on another bar's STEP.
+fn bar_job(name: &str, step: &[u8]) -> (axum::Router, String) {
+    let (_, app, job) = bar_server(name, step);
+    (app, job)
+}
+
+/// [bar_job] with its server, to read the plan.
+fn bar_server(name: &str, step: &[u8]) -> (std::sync::Arc<App>, axum::Router, String) {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
-    let created = call(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({"sample":"shaft"}),
-        StatusCode::ACCEPTED,
-    )
-    .await;
-    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let session = server
+        .create_with(name, step.to_vec(), |draft| {
+            draft.every_face = false;
+            let settings = &mut draft.settings;
+            settings["stock"] = json!({"mode":"cylinder","axis":"x","diameter":12.,"ends":1.});
+            settings["machine"]["profileId"] = json!("pm728vt");
+            settings["workholding"] = json!("none");
+            let top = draft.add_setup("top", None)?;
+            draft
+                .setup_settings
+                .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
+            Ok(())
+        })
+        .unwrap();
+    (server, app, format!("/api/jobs/{}", session.id))
+}
+
+/// A floor finish after roughing on round bar stock resolves the finishing
+/// stock check (#58): on the walled bar coupon, whose flat between end walls
+/// is the shaft sample's, held as the shaft is held.
+#[tokio::test]
+async fn bar_flat_finish_after_roughing_on_bar_stock() {
+    use chipwise_cam::spec::targets::{FLAT_FINISH, ROUGHING};
+    // The flat: the one plane face whose normal points down.
+    let part = chipwise_cam::analyse_step(BAR_FLAT_WALLED).unwrap();
+    let down = |face: &&Value| {
+        face["kind"] == "plane" && face["direction"].as_array().unwrap()[2].as_f64() == Some(-1.0)
+    };
+    let faces = part.analysis["faces"].as_array().unwrap();
+    let [flat] = faces.iter().filter(down).collect::<Vec<_>>()[..] else {
+        panic!("one downward flat: {faces:?}");
+    };
+    let flat = format!("face-{}", flat["id"]);
+    let (app, job) = bar_job("bar-flat-walled.step", BAR_FLAT_WALLED);
     let snapshot = wait_for_plan(&app, &job).await;
     let setup = snapshot["setups"][0]["id"].clone();
     let mut ids = Vec::new();
@@ -572,29 +633,35 @@ async fn shaft_flat_finish_after_roughing_on_bar_stock() {
         )
         .await;
         let op = added["op"]["id"].as_str().unwrap().to_owned();
-        // The 1.5 mm flat on the -Z side, turned up to face the tool.
+        // The flat on the -Z side, turned up to face the tool.
         call(
             &app,
             "PATCH",
             &format!("{job}/ops/{op}"),
             json!({"orientation":{"kind":"tool_axis","axis":[0.,0.,-1.]},
-                "targets":{"faces":["face-2"]}}),
+                "targets":{"faces":[flat]}}),
             StatusCode::OK,
         )
         .await;
         ids.push(op);
     }
-    let planned = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(600)).await;
+    let planned = wait_for_plan(&app, &job).await;
     let ops: Vec<_> = planned["setups"]
         .as_array()
         .unwrap()
         .iter()
         .flat_map(|setup| setup["ops"].as_array().unwrap())
         .collect();
+    // The roughing turns the bar half a turn to cut the flat.
     let roughing = ops.iter().find(|op| op["id"] == ids[0].as_str()).unwrap();
     assert_eq!(roughing["status"], "generated", "{roughing}");
+    assert_eq!(
+        roughing["readouts"]["rotaryIndex"]["A"], 180.0,
+        "{roughing}"
+    );
     // The check resolves on the bar: it either passes or reports the real
-    // stock height, as it does on a box blank.
+    // stock height, as it does on a box blank. Without the fix for #58 it
+    // could not verify the stock at all.
     let finish = ops.iter().find(|op| op["id"] == ids[1].as_str()).unwrap();
     let reason = finish["reason"].as_str().unwrap_or_default();
     assert!(
@@ -654,8 +721,18 @@ async fn lobe_default_plan_roughs_and_finishes_turning() {
         "PATCH",
         &format!("{job}/settings"),
         json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
-            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "machine":{"profileId":"pm728vt"},
             "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    // The zero on the bar's axis at the model's origin.
+    wait_for_plan(&app, &job).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/setups/top"),
+        json!({"origin":{"custom":[0., 0., 0.]}}),
         StatusCode::OK,
     )
     .await;
@@ -679,8 +756,8 @@ async fn lobe_default_plan_roughs_and_finishes_turning() {
         assert_eq!(op["status"], "generated", "{} {}", op["name"], op["reason"]);
     }
     let kinds: Vec<_> = ops.iter().map(|op| op["kind"].as_str().unwrap()).collect();
-    let rough = kinds.iter().position(|kind| *kind == ROTARY_ROUGH);
-    let finish = kinds.iter().position(|kind| *kind == ROTARY_FINISH);
+    let rough = kinds.iter().position(|kind| *kind == ROTARY_ROUGH.as_str());
+    let finish = kinds.iter().position(|kind| *kind == ROTARY_FINISH.as_str());
     assert!(
         rough.is_some() && finish.is_some() && rough < finish,
         "{kinds:?}"
@@ -745,8 +822,18 @@ async fn groove_line_is_engraved_around_the_bar() {
         "PATCH",
         &format!("{job}/settings"),
         json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
-            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "machine":{"profileId":"pm728vt"},
             "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    // The zero on the bar's axis at the model's origin.
+    wait_for_plan(&app, &job).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/setups/top"),
+        json!({"origin":{"custom":[0., 0., 0.]}}),
         StatusCode::OK,
     )
     .await;
@@ -1079,4 +1166,120 @@ async fn bearing_blocks_are_cut_from_round_bar() {
     )
     .await;
     assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+}
+
+/// A rotary finish over the bar's flat, a sector whose edges run out onto
+/// the round: the tool stays down from the first arc to the last, stepping
+/// along the axis at the edges, rather than lifting clear wherever its
+/// contact moves round the ball.
+#[tokio::test]
+async fn coupon_rotary_finish_on_a_flat_stays_down_between_its_arcs() {
+    use chipwise_cam::spec::targets::{ROTARY_FINISH, ROUGHING};
+    use chipwise_toolpath::{MoveKind, Span};
+    let part = chipwise_cam::analyse_step(BAR_FLAT).unwrap();
+    let down = |face: &&Value| {
+        face["kind"] == "plane" && face["direction"].as_array().unwrap()[2].as_f64() == Some(-1.0)
+    };
+    let faces = part.analysis["faces"].as_array().unwrap();
+    let [flat] = faces.iter().filter(down).collect::<Vec<_>>()[..] else {
+        panic!("one downward flat: {faces:?}");
+    };
+    let flat = format!("face-{}", flat["id"]);
+    let (server, app, job) = bar_server("bar-flat.step", BAR_FLAT);
+    let snapshot = wait_for_plan(&app, &job).await;
+    let setup = snapshot["setups"][0]["id"].clone();
+    // The flat roughed to size from below first.
+    let rough = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":ROUGHING,"setup":setup}),
+        StatusCode::OK,
+    )
+    .await;
+    let rough = rough["op"]["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/ops/{rough}"),
+        json!({"orientation":{"kind":"tool_axis","axis":[0.,0.,-1.]},
+            "targets":{"faces":[flat.clone()]},
+            "params":{"leaveWalls":0.0,"leaveFloors":0.0}}),
+        StatusCode::OK,
+    )
+    .await;
+    // A short band clear of the stock past the bar's ends.
+    let finish = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":ROTARY_FINISH,"setup":setup,"targets":{"faces":[flat]},"toolId":"bm3",
+            "params":{"feed":600.0,"plunge":200.0,"rpm":3000.0,"stepover":1.0,
+                "bandStart":2.0,"bandEnd":-18.0}}),
+        StatusCode::OK,
+    )
+    .await;
+    let finish = finish["op"]["id"].as_str().unwrap().to_owned();
+    let planned = wait_for_plan(&app, &job).await;
+    let op = planned["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == finish.as_str())
+        .unwrap();
+    assert_eq!(op["status"], "generated", "{op}");
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let plan = session.lock().unwrap().require_plan().unwrap();
+    let path = plan.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == finish)
+        .unwrap();
+    let moves: Vec<(MoveKind, chipwise_geom::Point3)> = path
+        .spans
+        .iter()
+        .flat_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves
+                .iter()
+                .map(|motion| (motion.kind, motion.curve.start()))
+                .collect(),
+            Span::Simultaneous { samples, .. } => samples
+                .iter()
+                .map(|sample| (sample.kind, sample.tip))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    // Rapids only in and out: the flat's arcs never lift between them.
+    let first_cut = moves.iter().position(|(kind, _)| *kind == MoveKind::Cut).unwrap();
+    let last_cut = moves.iter().rposition(|(kind, _)| *kind == MoveKind::Cut).unwrap();
+    assert!(
+        moves[first_cut..last_cut]
+            .iter()
+            .all(|(kind, _)| *kind != MoveKind::Rapid),
+        "the finish lifts between its arcs"
+    );
+    // The flat's edges are open, running out onto the round, so each arc
+    // runs on past them by the ball's radius before it turns back (#235).
+    // The flat is 1.5 mm deep on a 6 mm bar: it spans 2 acos(4.5 / 6), about
+    // 83 degrees, and 1.5 mm of run-off at each edge adds about 14 more.
+    let angles: Vec<f64> = path
+        .spans
+        .iter()
+        .flat_map(|span| match span {
+            Span::Simultaneous { samples, .. } => samples
+                .iter()
+                .filter(|sample| sample.kind == MoveKind::Cut)
+                .map(|sample| chipwise_trig::atan2(sample.axis.get().z, sample.axis.get().y))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let (low, high) = angles
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &a| {
+            (low.min(a), high.max(a))
+        });
+    let span = (high - low).to_degrees();
+    assert!(span > 100.0, "the arcs span {span:.1} degrees");
 }

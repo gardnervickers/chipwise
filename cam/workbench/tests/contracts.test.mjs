@@ -11,7 +11,7 @@ import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
 import { collisions, issues, pill, rechecking, stopBetween } from '../contracts/status.js';
 import { featurePlans, featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
-import { clock, template } from '../format.js';
+import { clock, template } from '../src/lib/format.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -166,6 +166,8 @@ test('status pill shows the worst open issue without gating on verification', ()
   assert.equal(pill(job({planRevision:3, readiness:{blockers:[]}})).tone, 'busy');  // a server without readiness.state
   const blocked = job({readiness:{state:'blocked', blockers:[{text:'Stock too small', target:{entity:'stock'}}, {text:'x'}]}});
   assert.equal(pill(blocked).text, '2 to fix before posting');
+  // The loaded issues list groups blockers; the pill counts as it does.
+  assert.equal(pill(blocked, {blocking:[{title:'The cutter could not be confirmed clear'}]}).text, 'The cutter could not be confirmed clear');
   assert.equal(pill(job({verification:{error:'boom'}})).retry, true);
   assert.equal(rechecking(job({verification:{pct:40, current:false}})), true);
   assert.equal(rechecking(job()), false);
@@ -201,6 +203,18 @@ test('status pill words the server readiness state and adds no rules of its own'
   assert.equal(at({state:'incomplete', blockers:[], unfinished:['2 features have no toolpath.']}).text, '2 features have no toolpath.');
   assert.equal(at({state:'blocked', blockers:[{kind:'noToolpaths', text:'Add a toolpath'}]}).text, 'Add a toolpath');
   assert.deepEqual(at({state:'blocked', blockers:[{text:'a'}, {text:'b'}, {text:'c'}]}), {tone:'bad', text:'3 to fix before posting', target:undefined});
+});
+
+test('with warnings standing the pill says it can post, never plain ready', () => {
+  const at = (readiness) => pill(job({readiness, planRevision:1}));
+  assert.deepEqual(at({state:'ready', blockers:[], warnings:1}), {tone:'warn', text:'Can post with 1 warning', post:true});
+  assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['2 operations switched off']}).text, 'Can post with 3 warnings');
+  // A toolpath left out of the program is named, not counted among them (ux40 r2 S10).
+  assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['1 toolpath not in the program'],
+    coverage:{leftOut:1}}).text, 'Can post, but 1 toolpath is not in the program');
+  // What holds the post still comes first.
+  assert.equal(at({state:'blocked', blockers:[{text:'Gouge'}], warnings:2}).text, 'Gouge');
+  assert.equal(at({state:'ready', blockers:[], warnings:0}).text, 'Ready to post');
 });
 
 test('proposals address features the way the manifest says', () => {
@@ -239,12 +253,9 @@ test('a feature is offered the runs of toolpaths that machine its kind, same siz
 // The hard rule: the workbench draws whatever the manifest describes and
 // never branches on a toolpath, feature or fixture kind id.
 test('workbench code names no kind ids', () => {
-  const kindsFile = join(root, '../web-next/tests/fixtures/operation-kinds.json');
+  const kindsFile = join(root, '../../crates/chipwise-cam-server/tests/fixtures/operation-kind-names.txt');
   const ids = new Set(['face', 'edge', 'hole', 'pocket', 'slot', 'boss', 'chamfer', 'fillet', 'vise', 'clamps', 'plate']);
-  try {
-    const kinds = JSON.parse(readFileSync(kindsFile, 'utf8'));
-    for (const k of kinds.kinds ?? kinds) if (k?.id) ids.add(k.id);
-  } catch { /* the fixture moves with the old UI */ }
+  for (const line of readFileSync(kindsFile, 'utf8').split('\n')) if (line.startsWith('kind ')) ids.add(line.slice(5));
   const files = [];
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
@@ -277,7 +288,7 @@ test('targets gain and lose features by their address', async () => {
 });
 
 test('spec visibility predicates read sibling values', async () => {
-  const { matchesVisibility } = await import('../ui/fields.js');
+  const { matchesVisibility } = await import('../contracts/fields.js');
   const values = {mode:'peck', depth:3, off:0, kind:'k9'};
   const at = (key) => values[key];
   assert.equal(matchesVisibility(undefined, at), true);

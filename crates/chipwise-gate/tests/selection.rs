@@ -12,13 +12,13 @@ use chipwise_camcore::{
         Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
     },
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{
     FaceId, FaceInfo, Part, Point3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
     plane2d::Contour2,
 };
 use chipwise_kinematics::Setup;
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId};
 use chipwise_tools::{Geometry, Tool, ToolKind};
 
@@ -176,7 +176,7 @@ fn tilted_face_selection_preserves_avoided_stock_through_post_and_replay() {
     let slice = |selection: &Selection| {
         let selected = operation.with_selection(selection);
         let operation = selected.as_input();
-        GateRun::run(&Slice {
+        GateRun::run_twice(&Slice {
             preparation: &[],
             case: &case,
             operation: &operation,

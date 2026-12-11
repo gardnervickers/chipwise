@@ -38,6 +38,9 @@ mod finding;
 mod links;
 #[path = "lower_motion.rs"]
 mod motion;
+#[path = "lower_prefix.rs"]
+mod prefix;
+pub use prefix::{LowerPrefix, OperationBoundary};
 #[path = "lower_select.rs"]
 mod select;
 #[path = "lower_timing.rs"]
@@ -62,6 +65,10 @@ pub struct LowerOptions {
     /// Optional physical rotary assignments for fixed-index operation paths.
     /// A leading reposition may start at the preceding operation's index.
     pub indexed_rotaries: BTreeMap<String, Joints>,
+    /// Send pinned rotaries to their windings exactly as given. Otherwise
+    /// a continuous rotary that does not prefer to unwind takes the angle
+    /// equivalent to its index that is nearest where it stands.
+    pub exact_index_windings: bool,
     /// Initial withdrawal in mm for generated reposition clearance.
     pub rewind_distance_mm: f64,
     /// Minimum work-coordinate Z for XYZ entry after program start and M6.
@@ -86,6 +93,7 @@ impl Default for LowerOptions {
             allow_rewind: true,
             rewind_by_op: BTreeMap::new(),
             indexed_rotaries: BTreeMap::new(),
+            exact_index_windings: false,
             rewind_distance_mm: 10.0,
             xyz_entry_clearance_z: None,
             xyz_rapid_clearance_by_op: BTreeMap::new(),
@@ -139,6 +147,21 @@ pub trait PoseClearance: Send + Sync {
     /// Optionally certify a straight translation at a constant axis, including
     /// both endpoints. A false result leaves the motion to the usual checks.
     fn translation_is_clear(&self, _from: Point3, _to: Point3, _axis: Unit3) -> bool {
+        false
+    }
+    /// Optionally certify a turn of the tool about the line through
+    /// `center` along `direction`, starting at the pose `tip`, `axis`: a
+    /// rigid rotation about that line, during which no material point of
+    /// the assembly leaves the rotated pose by more than `travel` mm. A
+    /// false result leaves the turn to the usual checks.
+    fn rotation_is_clear(
+        &self,
+        _center: Point3,
+        _direction: Unit3,
+        _tip: Point3,
+        _axis: Unit3,
+        _travel: f64,
+    ) -> bool {
         false
     }
     /// Certify each adjacent pair using its supplied material travel bound
@@ -537,6 +560,20 @@ pub fn lower_with_control(
     clearance: Option<&dyn PoseClearance>,
     control: &LowerControl<'_>,
 ) -> Result<Lowered, LoweringError> {
+    lower_from_prefix(toolpaths, machine, setup, options, clearance, control, None)
+}
+
+/// Resume a verified operation prefix or lower fresh, with the same machine
+/// checks and final winding reduction as [lower_with_control].
+pub fn lower_from_prefix(
+    toolpaths: &[Toolpath],
+    machine: &MachineModel,
+    setup: &Setup,
+    options: &LowerOptions,
+    clearance: Option<&dyn PoseClearance>,
+    control: &LowerControl<'_>,
+    mut prefix: Option<LowerPrefix<'_>>,
+) -> Result<Lowered, LoweringError> {
     control.check()?;
     let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
     if options.xyz_entry_clearance_z.is_some_and(|z| {
@@ -602,7 +639,14 @@ pub fn lower_with_control(
     });
     let mut spindle = None;
     let mut positioned_tool = None;
-    for (op, path) in toolpaths.iter().enumerate() {
+    if let Some(trace) = &mut prefix {
+        if let Some(end) = trace.restore(&mut result, toolpaths.len())? {
+            current.clone_from(&end.current);
+            spindle = end.spindle;
+            positioned_tool = end.positioned_tool;
+        }
+    }
+    for (op, path) in toolpaths.iter().enumerate().skip(result.ops.len()) {
         control.report(op, LowerStage::Validate, 0.0)?;
         let validation = ValidateOptions {
             budget: options.tolerance,
@@ -690,6 +734,9 @@ pub fn lower_with_control(
             gauge: gauge.unwrap_or(0.0),
             offset,
             spindle,
+            // Chords share the tessellation stage with what made the path.
+            tessellation_left: options.tolerance.share(ToleranceStage::Tessellation)
+                - path.tolerance.used(ToleranceStage::Tessellation),
             control,
             lever: options
                 .tool_axis_levers
@@ -801,6 +848,9 @@ pub fn lower_with_control(
         control.report(op, LowerStage::Emit, 1.0)?;
         current = prior.or(current);
         spindle = context.spindle;
+        if let Some(trace) = &mut prefix {
+            trace.complete(&result, current.clone(), spindle, positioned_tool);
+        }
     }
     result.max_winding_deg = machine
         .rotaries()
@@ -825,6 +875,9 @@ pub fn lower_with_control(
 
 struct Context<'a> {
     result: &'a mut Lowered,
+    /// The tessellation share in millimetres this path has not used, for
+    /// chording arcs and splines the controller cannot run as they are.
+    tessellation_left: f64,
     control: &'a LowerControl<'a>,
     machine: &'a MachineModel,
     setup: &'a Setup,

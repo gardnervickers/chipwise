@@ -1,6 +1,6 @@
 """Preflight finds golden, ratchet and kind-list tests by scanning sources."""
 
-from scripts.preflight import contract_tests, path_includes, rust_command, scope
+from scripts.preflight import BUILD_OUTPUT, contract_tests, path_includes, rust_command, scope
 from scripts.preflight import test_bodies as bodies_in
 from scripts.preflight import test_names as names_in
 from scripts.rust_tests import slow_gate_tests, slow_tests
@@ -26,12 +26,12 @@ def test_contract_tests_cover_the_known_goldens_and_ratchets():
     tests = set(contract_tests())
     for expected in [
         ("chipwise-cam", "cutting_matches_the_golden"),
-        ("chipwise-cam", "operation_catalog_matches_the_golden"),
-        ("chipwise-cam", "kind_literals_outside_strategy_specs_stay_within_their_file_allowance"),
+        ("chipwise-cam", "the_built_in_stock_model_is_named_only_where_it_is_built"),
         ("chipwise-cam-server", "display_capture_matches_the_golden"),
         ("chipwise-cam-server", "operation_kinds_match_the_workbench_fixture"),
-        ("chipwise-cam-server", "server_kind_and_parameter_tables_match_the_golden"),
-        ("chipwise-cam-server", "draft_setting_literals_stay_within_their_documented_allowances"),
+        ("chipwise-cam-server", "every_client_kind_resolves_to_its_strategy_and_display_id"),
+        ("chipwise-cam-server", "every_strategy_setting_maps_to_its_native_key_and_accepts_its_default"),
+        ("chipwise", "config_setting_literals_stay_within_their_documented_allowances"),
         ("chipwise-trig", "standard_transcendental_calls_only_shrink"),
     ]:
         assert expected in tests
@@ -65,7 +65,7 @@ def test_contract_tests_cover_the_tests_that_list_the_toolpath_kinds():
         ("chipwise-cam", "production_registry_preserves_kind_order_and_planner_families"),
         ("chipwise-cam", "specs_match_their_library_rows"),
         ("chipwise-cam-server", "every_toolpath_kind_has_picker_info"),
-        ("chipwise-cam-server", "unsupported_kind_is_named_and_engine_routes_are_gone"),
+        ("chipwise-cam-server", "next_kinds_are_listed_and_engine_routes_are_gone"),
     ]:
         assert expected in tests
 
@@ -106,7 +106,8 @@ def test_scoped_command_builds_only_the_named_crates():
 def test_scope_follows_the_kind_of_file_that_changed():
     workspace = lambda changed, **more: scope(changed, **more)[0] is None  # noqa: E731
     # Nothing a Rust test reads or a Rust build compiles.
-    assert scope({"AGENTS.md", "docs/research/note.md", "tests/test_preflight.py", "scripts/preflight.py"})[0] == []
+    assert scope({"AGENTS.md", "docs/research/note.md", "tests/test_preflight.py", "scripts/preflight.py",
+                  "scripts/slow-tests.allow.json", "scripts/release-oracles.txt"})[0] == []
     # Test sources reach their own crate.
     assert scope({"crates/chipwise-post/tests/tcp/timing.rs", "README.md"})[0] == ["chipwise-post"]
     # A product change can move a golden it never touches.
@@ -116,11 +117,18 @@ def test_scope_follows_the_kind_of_file_that_changed():
     assert workspace({"crates/chipwise-report/tests/fixtures/real-mold/mold.ngc"})
     assert workspace({"cam/fixtures/coupons/pocket.step"})
     assert workspace({"Cargo.lock"})
-    assert workspace({"cam/web-next/views.js"})
+    assert workspace({"cam/lab/lib/viewport.js"})
     assert workspace({"crates/chipwise-gcode/CONTRACT.md"})
     assert workspace({"tests/fixtures/native-face-apply-normalization.json"})
     # Unknown changes take the whole workspace.
     assert workspace(None)
+
+
+def test_target_directories_left_in_a_build_tree_are_not_part_of_the_change():
+    assert BUILD_OUTPUT.match("target-m4prof/.rustc_info.json")
+    assert BUILD_OUTPUT.match("target/ci/deps/api.d")
+    assert not BUILD_OUTPUT.match("crates/chipwise-cam/tests/target/case.rs")
+    assert not BUILD_OUTPUT.match("targets.md")
 
 
 def test_scope_adds_the_crates_named_on_changed_slow_list_lines():

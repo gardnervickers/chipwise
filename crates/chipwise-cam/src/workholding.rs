@@ -3,7 +3,7 @@
 
 use crate::{Bounds, Operation, SetupProgram, fixtures, plan};
 use chipwise_geom::{Aabb2, Aabb3, Point2, Point3, Unit3, Vec2};
-use chipwise_stockview::DexelStock;
+use chipwise_stockview::StockSnapshot;
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,10 +18,9 @@ const MIN_NOMINAL_GRIP_MM: f64 = 3.;
 const PLATE_CLAMP_N: f64 = 1500.;
 const CONTACT_TOLERANCE_MM: f64 = 0.05;
 
-pub(crate) fn carried_center(setup: &Value, stock: &DexelStock) -> Option<[f64; 3]> {
-    stock
-        .center_of_volume()
-        .map(plan::setup_transform(setup).ok()?)
+pub(crate) fn carried_center(setup: &Value, stock: &dyn StockSnapshot) -> Option<[f64; 3]> {
+    let center = stock.center_of_volume()?.to_array();
+    Some(plan::setup_transform(setup).ok()?(center))
 }
 
 #[derive(Clone, Copy)]
@@ -75,9 +74,7 @@ impl Holding {
         let grip = vise["gripDepth"].as_f64()?;
         let along = usize::from(vise["axis"] == "Y");
         let across = 1 - along;
-        let flip = bounds(&setup["automatic_flip"]["jaw_contact_bounds"]);
-        let grip = flip.map_or(grip, |patch| patch.max[2] - patch.min[2]);
-        let contact = flip.unwrap_or(footprint);
+        let contact = footprint;
         let length = (contact.max[along] - contact.min[along]).min(width);
         let area = grip * length;
         let rated_n = if width <= 80. {
@@ -104,9 +101,7 @@ impl Holding {
             contacts,
             grip_mm: Some(grip),
             contact_area_mm2: 2. * area,
-            jaw_reaction_z: Some(
-                flip.map_or(footprint.min[2] + grip / 2., |patch| midpoint(patch).z),
-            ),
+            jaw_reaction_z: Some(footprint.min[2] + grip / 2.),
         })
     }
 
@@ -241,24 +236,15 @@ struct Seat {
 
 impl Seat {
     fn resolve(setup: &Value, footprint: Bounds) -> Self {
-        let flip = &setup["automatic_flip"];
         let mode = setup["workholding"]["value"].as_str().unwrap_or("");
-        let z = flip["seat_bounds"][0]["max"][2]
-            .as_f64()
-            .unwrap_or(footprint.min[2]);
+        let z = footprint.min[2];
         let rect = xy_bounds(footprint);
-        let mut patches: Vec<_> = if flip.is_object() {
-            rows(&flip["seat_bounds"]).filter_map(bounds).collect()
-        } else {
-            rows(&setup["fixtures"])
-                .filter(|box_| box_["kind"] == "box" && box_["appliesTo"].as_array().is_none())
-                .filter_map(bounds)
-                .filter(|patch| (patch.max[2] - z).abs() <= CONTACT_TOLERANCE_MM)
-                .collect()
-        };
-        let source = if flip.is_object() {
-            "flip supports"
-        } else if !patches.is_empty() {
+        let mut patches: Vec<_> = rows(&setup["fixtures"])
+            .filter(|box_| box_["kind"] == "box" && box_["appliesTo"].as_array().is_none())
+            .filter_map(bounds)
+            .filter(|patch| (patch.max[2] - z).abs() <= CONTACT_TOLERANCE_MM)
+            .collect();
+        let source = if !patches.is_empty() {
             "resolved supports"
         } else if mode == "vise"
             && setup["parallels"] != false
@@ -810,6 +796,44 @@ impl Paths<'_> {
     }
 }
 
+/// Longest bar, as a multiple of its diameter, a chuck holds without a
+/// tailstock before it is reported as lightly held.
+const MAX_CHUCK_STICK_OUT_DIAMETERS: f64 = 4.;
+
+/// How a setup turning on the rotary is held, when a chuck holds it: held
+/// between the chuck and tailstock, held by the chuck alone, or sticking
+/// too far out of the chuck without a tailstock.
+fn chuck_held(setup: &Value) -> Option<(Classification, String)> {
+    let fixtures: Vec<&str> = rows(&setup["fixtures"])
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    if !fixtures.contains(&"chuck") {
+        return None;
+    }
+    let line = &setup["rotary_line"];
+    let along: [f64; 2] = serde_json::from_value(line["along"].clone()).ok()?;
+    let diameter = 2. * line["stock_radius"].as_f64()?;
+    let length = along[1] - along[0];
+    Some(if fixtures.contains(&"tailstock") {
+        (
+            Classification::Ok,
+            format!("Held in the chuck and supported by the tailstock ({length:.1} mm of bar)."),
+        )
+    } else if length > MAX_CHUCK_STICK_OUT_DIAMETERS * diameter {
+        (
+            Classification::Warn,
+            format!(
+                "The bar sticks out {length:.1} mm from the chuck, more than {MAX_CHUCK_STICK_OUT_DIAMETERS:.0} times its {diameter:.1} mm diameter. Support its end with the tailstock."
+            ),
+        )
+    } else {
+        (
+            Classification::Ok,
+            format!("Held in the chuck ({length:.1} mm of Ø{diameter:.1} mm bar)."),
+        )
+    })
+}
+
 pub(crate) fn assess(
     setup: &Value,
     program: &SetupProgram,
@@ -819,24 +843,12 @@ pub(crate) fn assess(
     carried_center: Option<[f64; 3]>,
 ) -> Option<Assessment> {
     let stock = bounds(&setup["incoming_stock"])?;
-    let flip = &setup["automatic_flip"];
     let part_to_work = plan::setup_transform(setup).ok()?;
-    let footprint = if flip.is_object() {
-        bounds(&setup["part_bounds"])?
-    } else {
-        stock
-    };
+    let footprint = stock;
     let (cog, cog_source) = if let Some(center) = carried_center {
         (
             Some(Point3::from_array(center).truncate()),
             "carried stock replay",
-        )
-    } else if flip.is_object() {
-        (
-            serde_json::from_value::<[f64; 3]>(flip["part_center"].clone())
-                .ok()
-                .map(|p| Point3::from_array(p).truncate()),
-            "finished part mesh",
         )
     } else {
         (Some(midpoint(stock).truncate()), "rectangular stock model")
@@ -880,7 +892,7 @@ pub(crate) fn assess(
             path,
             &op.readouts,
             radius,
-            crate::spec::targets::face_mills(&op.kind),
+            crate::spec::targets::face_mills(op.kind),
             holding,
         );
         if demand.has_cut {
@@ -1015,6 +1027,9 @@ pub(crate) fn assess(
     if tabs {
         summary.push_str(" Tab strength is outside this check.");
     }
+    // Turned work held in a chuck does not rest on a seat: what holds it is
+    // the chuck and, between centres, the tailstock.
+    let (classification, summary) = chuck_held(setup).unwrap_or((classification, summary));
     Some(Assessment {
         classification,
         summary,
@@ -1049,6 +1064,26 @@ mod tests {
         };
         let setup = json!({"workholding":{"value":"plate"}});
         (Seat::resolve(&setup, bounds), bounds)
+    }
+
+    /// A bar between the chuck and tailstock is held; a long bar in the
+    /// chuck alone asks for the tailstock; a setup without a chuck is
+    /// assessed on its seat.
+    #[test]
+    fn a_chuck_and_tailstock_hold_turned_work() {
+        let setup = |ids: &[&str], length: f64| {
+            json!({
+                "fixtures": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>(),
+                "rotary_line": {"along": [0., length], "stock_radius": 12.},
+            })
+        };
+        let held = |value: &Value| chuck_held(value).map(|(class, _)| class);
+        assert_eq!(held(&setup(&["chuck", "tailstock"], 150.)), Some(Classification::Ok));
+        assert_eq!(held(&setup(&["chuck"], 90.)), Some(Classification::Ok));
+        let (class, text) = chuck_held(&setup(&["chuck"], 150.)).unwrap();
+        assert_eq!(class, Classification::Warn);
+        assert!(text.contains("tailstock"), "{text}");
+        assert_eq!(held(&setup(&["vise"], 150.)), None);
     }
 
     #[test]
@@ -1116,7 +1151,7 @@ mod tests {
         // 100 N × 10 mm lateral height plus 100 N × 5 mm overhang.
         // Slide uses 1/4 of friction. The yaw and tip cases each use 3/8.
         let load = demand
-            .rate(&Operation::default(), &seat, Some(&holding), 0.2)
+            .rate(&Operation::new(crate::spec::OpKind::Roughing), &seat, Some(&holding), 0.2)
             .unwrap();
         close(load.seat_moment_nm.unwrap(), 1.5);
         close(load.seat_moment_capacity_nm.unwrap(), 4.);
@@ -1138,7 +1173,7 @@ mod tests {
             Some(&holding),
         );
         let load = centered
-            .rate(&Operation::default(), &seat, Some(&holding), 0.2)
+            .rate(&Operation::new(crate::spec::OpKind::Roughing), &seat, Some(&holding), 0.2)
             .unwrap();
         // 100 N downward at X0 Y0 stabilizes each edge by 1000 N mm.
         // The separate lateral slip check still sees 100 N.

@@ -1,3 +1,4 @@
+use crate::spec::OpKind;
 use serde_json::{Map, Value, json};
 
 use super::*;
@@ -31,7 +32,7 @@ fn overrides(heights: Value) -> Map<String, Value> {
     map
 }
 
-fn resolve(kind: &str, setup: &Value, heights: Value) -> Result<Resolved, String> {
+fn resolve(kind: OpKind, setup: &Value, heights: Value) -> Result<Resolved, String> {
     resolve_for(kind, &overrides(heights), setup).map(|resolved| resolved.expect("heights"))
 }
 
@@ -283,13 +284,13 @@ fn holes_take_hole_relative_and_drill_heights() {
 
 #[test]
 fn support_is_published_per_strategy() {
-    let roughing = HeightSupport::for_spec(super::super::spec(ROUGHING).unwrap());
+    let roughing = HeightSupport::for_spec(ROUGHING.spec());
     assert!(roughing.clearance && roughing.retract && roughing.feed && roughing.bottom);
     assert!(!roughing.top && !roughing.holes);
-    let holes = HeightSupport::for_spec(super::super::spec(HOLES).unwrap());
+    let holes = HeightSupport::for_spec(HOLES.spec());
     // Holes feed from the feed height, their cycle R plane (#90).
     assert!(holes.holes && holes.drill_tip && holes.bottom && holes.feed);
-    let finish = HeightSupport::for_spec(super::super::spec(PARALLEL_FINISH).unwrap());
+    let finish = HeightSupport::for_spec(PARALLEL_FINISH.spec());
     assert!(finish.top && finish.bottom);
     let described = holes.describe();
     let bottom = &described["heights"][4];
@@ -345,4 +346,45 @@ fn heights_of_a_cut_that_turns_the_part_are_radii_about_the_rotary() {
 fn a_fixed_axis_cut_on_the_rotary_keeps_planes_along_its_axis() {
     let frame = HeightFrame::for_operation(ROUGHING, &on_the_rotary()).unwrap();
     assert_eq!(frame, HeightFrame::from_setup(&upright()).unwrap());
+}
+
+/// A setup's clearance and retract apply to its operations unless they set
+/// their own; an operation's own height still wins.
+#[test]
+fn setup_heights_fill_the_slots_an_operation_leaves_automatic() {
+    let mut setup = upright();
+    setup["heights"] = json!({
+        "clearance": {"from": "stockTop", "offset": 20},
+        "retract": {"from": "modelTop", "offset": 4},
+    });
+    let inherited = resolve_for(ROUGHING, &Map::new(), &setup)
+        .unwrap()
+        .expect("the setup's heights");
+    assert_eq!(inherited.at(Slot::Clearance), Some(22.0));
+    assert_eq!(inherited.at(Slot::Retract), Some(4.0));
+    let own = resolve(
+        ROUGHING,
+        &setup,
+        json!({"retract": {"from": "stockTop", "offset": 3}}),
+    )
+    .unwrap();
+    assert_eq!(own.at(Slot::Clearance), Some(22.0));
+    assert_eq!(own.at(Slot::Retract), Some(5.0));
+    // Without setup heights nothing changes.
+    assert!(
+        resolve_for(ROUGHING, &Map::new(), &upright())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn flat_finish_takes_top_and_bottom_as_its_height_band() {
+    let mut map = overrides(json!({
+        "top": {"from": "origin", "offset": -2},
+        "bottom": {"from": "origin", "offset": -12},
+    }));
+    apply(crate::spec::targets::FLAT_FINISH, &mut map, &upright()).unwrap();
+    assert_eq!(map["height"], json!({"bottom": -12.0, "top": -2.0}));
+    assert!(map.get("floor_z_mm").is_none());
 }

@@ -554,6 +554,15 @@ fn missing_stock_and_vise_dimensions_do_not_produce_incomplete_instructions() {
 fn status_gates_on_readiness_post_and_verification() {
     let mut value = ready();
     assert_eq!(build(value.clone()).status.label, "READY TO RUN");
+    // Warnings standing, even doubts with nothing unfinished, never read a
+    // plain ready.
+    let mut warned = ready();
+    warned["job"]["readiness"]["warnings"] = json!(2);
+    let status = build(warned.clone()).status;
+    assert_eq!(status.label, "READY WITH 2 WARNINGS");
+    assert_eq!(status.class, "partial");
+    warned["job"]["readiness"]["warnings"] = json!(1);
+    assert_eq!(build(warned).status.label, "READY WITH 1 WARNING");
     value["verify"] = json!({"rev":14, "current":true, "summary":"No collisions."});
     assert_eq!(build(value.clone()).status.sentences[0], "No collisions.");
     value["verify"]["current"] = false.into();
@@ -1016,4 +1025,78 @@ fn not_ready_banner_lists_six_issues_and_preserves_overflow_in_checks() {
     );
     assert!(crate::render_html(&model).contains("<span>+2 more: see Checks and notes</span>"));
     assert!(crate::render_text(&model).contains("\n  +2 more: see Checks and notes\n"));
+}
+
+#[test]
+fn operation_status_becomes_a_note_or_a_failure_with_its_reason() {
+    for (status, reason, tag, text) in [
+        (
+            "skipped",
+            "No material remaining.",
+            "Note",
+            "Skipped: No material remaining.",
+        ),
+        ("skipped", "", "Note", "Skipped."),
+        (
+            "refused",
+            "The tool cannot fit the bore.",
+            "Fail",
+            "Operation refused: The tool cannot fit the bore.",
+        ),
+        ("blocked", "", "Fail", "Operation blocked."),
+        (
+            "generated",
+            "Check the stickout.",
+            "Note",
+            "Check the stickout.",
+        ),
+    ] {
+        let sheet = build(json!({"job":{"setups":[{"ops":[{"status":status,"reason":reason}]}]}}));
+        let notes = &sheet.setups[0].ops[0].notes;
+        assert_eq!(notes.len(), 1, "{status}: {} notes", notes.len());
+        assert_eq!(
+            (notes[0].tag, notes[0].text.as_str()),
+            (tag, text),
+            "{status}"
+        );
+    }
+    let sheet = build(json!({"job":{"setups":[{"ops":[{"status":"generated"}]}]}}));
+    assert!(sheet.setups[0].ops[0].notes.is_empty());
+}
+
+// Lead settings read in plain words, a start picked on an edge says which
+// edge and where, and the detail line states the lead a toolpath enters on
+// whether it was set or left at its default.
+#[test]
+fn lead_settings_read_in_plain_words_and_the_detail_states_the_lead() {
+    let sheet = build(json!({"job":{"setups":[{"ops":[
+        {"params":{"leadInRadius":{"value":2.0,"source":"calc"}}},
+        {"params":{
+            "leadInRadius":{"value":0,"source":"override","calc":2.0},
+            "leadInLine":{"value":3,"source":"override"},
+            "profileStart":{"value":{"edge":"edge-4","at":0.92},"source":"override"},
+        }},
+        {"params":{
+            "leadInRadius":{"value":4,"source":"override","calc":2.0},
+            "leadInLine":{"value":1.5,"source":"override"},
+        }},
+    ]}]}}));
+    let ops = &sheet.setups[0].ops;
+    assert_eq!(ops[0].hint, "lead-in arc 2.0 mm");
+    assert!(ops[0].notes.iter().all(|note| note.tag != "Override"));
+    assert_eq!(ops[1].hint, "lead-in line 3.0 mm");
+    assert_eq!(ops[2].hint, "lead-in arc 4.0 mm with a 1.5 mm line");
+    let overrides: Vec<_> = ops[1]
+        .notes
+        .iter()
+        .filter(|note| note.tag == "Override")
+        .map(|note| note.text.as_str())
+        .collect();
+    for expected in [
+        "lead-in radius set to 0.0, calculated 2.0.",
+        "lead-in line length set to 3.0.",
+        "start point set to edge 4, 92% along.",
+    ] {
+        assert!(overrides.contains(&expected), "{expected}: {overrides:?}");
+    }
 }

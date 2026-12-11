@@ -1,4 +1,4 @@
-use chipwise_post::{PostOptions, WorkOffset};
+use chipwise_post::PostOptions;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -37,51 +37,64 @@ impl Bounds {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub struct SideOffsets {
-    pub min_x: Option<f64>,
-    pub max_x: Option<f64>,
-    pub min_y: Option<f64>,
-    pub max_y: Option<f64>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(into = "StockShape")]
+/// The job's blank, in model coordinates.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Stock {
-    Offsets {
-        min: [f64; 3],
-        max: [f64; 3],
+    /// The part's box grown by an amount on each of its six sides, in mm.
+    #[serde(rename_all = "camelCase")]
+    Relative {
+        x_min: f64,
+        x_max: f64,
+        y_min: f64,
+        y_max: f64,
+        z_min: f64,
+        z_max: f64,
     },
-    Size {
+    /// A box of a given size, placed on the part along each axis.
+    Fixed {
         size: [f64; 3],
+        #[serde(default)]
+        place: [Place; 3],
     },
-    Explicit {
-        min: [f64; 3],
-        max: [f64; 3],
-    },
-    Offset {
-        sides: f64,
-        top: f64,
-        bottom: f64,
-        per_side: SideOffsets,
-    },
-    Box {
-        size: [f64; 3],
-    },
-    /// Round bar stock coaxial with a part-frame axis through the centre of
-    /// the part's bounds.
-    Bar {
+    /// A box at these model coordinates, such as another body's bounds.
+    Bounds { min: [f64; 3], max: [f64; 3] },
+    /// Round bar stock coaxial with a model axis through the centre of the
+    /// part's bounds.
+    Round {
         axis: BarAxis,
-        /// Bar diameter in millimetres. It must enclose the part, which the
-        /// part's bounds alone cannot prove, so it is never inferred.
-        diameter: f64,
-        /// Extra length beyond the part at each end, in millimetres.
-        ends: f64,
+        diameter: Size,
+        /// The bar's length, or what it adds past each end of the part.
+        length: Size,
+        /// More bar past the part's low and high end along the axis, on top
+        /// of `length`: the length a chuck holds and the jaws' clearance.
+        #[serde(default, skip_serializing_if = "no_stick_out")]
+        stick_out: [f64; 2],
     },
 }
 
-/// The part-frame axis a bar runs along.
+/// Where a fixed box sits on the part along one axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    /// Centred on the part.
+    #[default]
+    Center,
+    /// Its low face this far below the part's.
+    FromMin(f64),
+    /// Its high face this far above the part's.
+    FromMax(f64),
+}
+
+/// A size given outright, or as what is added to the part's.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Size {
+    Fixed(f64),
+    Grow(f64),
+}
+
+/// The model axis a bar runs along.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BarAxis {
@@ -109,152 +122,70 @@ pub struct BarBlank {
     pub radius: f64,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum StockShape {
-    Offsets {
-        min: [f64; 3],
-        max: [f64; 3],
-    },
-    Size {
-        size: [f64; 3],
-    },
-    Explicit {
-        min: [f64; 3],
-        max: [f64; 3],
-    },
-    Offset {
-        sides: f64,
-        top: f64,
-        #[serde(default)]
-        bottom: f64,
-        #[serde(default, rename = "perSide")]
-        per_side: SideOffsets,
-    },
-    Box {
-        size: [f64; 3],
-    },
-    Bar {
-        axis: BarAxis,
-        diameter: f64,
-        #[serde(default)]
-        ends: f64,
-    },
+fn no_stick_out(ends: &[f64; 2]) -> bool {
+    *ends == [0.; 2]
 }
 
-impl From<Stock> for StockShape {
-    fn from(stock: Stock) -> Self {
-        match stock {
-            Stock::Offsets { min, max } => Self::Offsets { min, max },
-            Stock::Size { size } => Self::Size { size },
-            Stock::Explicit { min, max } => Self::Explicit { min, max },
-            Stock::Offset {
-                sides,
-                top,
-                bottom,
-                per_side,
-            } => Self::Offset {
-                sides,
-                top,
-                bottom,
-                per_side,
-            },
-            Stock::Box { size } => Self::Box { size },
-            Stock::Bar {
-                axis,
-                diameter,
-                ends,
-            } => Self::Bar {
-                axis,
-                diameter,
-                ends,
-            },
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Stock {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut value = Map::<String, Value>::deserialize(deserializer)?;
-        if let Some(mode) = value.remove("mode") {
-            if value.insert("kind".into(), mode).is_some() {
-                return Err(serde::de::Error::custom(
-                    "stock accepts one of mode or kind",
-                ));
-            }
-        }
-        let shape: StockShape =
-            serde_json::from_value(Value::Object(value)).map_err(serde::de::Error::custom)?;
-        Ok(match shape {
-            StockShape::Offsets { min, max } => Self::Offsets { min, max },
-            StockShape::Size { size } => Self::Size { size },
-            StockShape::Explicit { min, max } => Self::Explicit { min, max },
-            StockShape::Offset {
-                sides,
-                top,
-                bottom,
-                per_side,
-            } => Self::Offset {
-                sides,
-                top,
-                bottom,
-                per_side,
-            },
-            StockShape::Box { size } => Self::Box { size },
-            StockShape::Bar {
-                axis,
-                diameter,
-                ends,
-            } => Self::Bar {
-                axis,
-                diameter,
-                ends,
-            },
-        })
+fn millimetres(value: f64, what: &str) -> Result<f64, String> {
+    if value.is_finite() && (0.0..=1e6).contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!("{what} must be nonnegative millimetres"))
     }
 }
 
 impl Stock {
+    /// The part's box grown by `low` below and `high` above it on each axis.
+    pub fn grown(low: [f64; 3], high: [f64; 3]) -> Self {
+        Self::Relative {
+            x_min: low[0],
+            x_max: high[0],
+            y_min: low[1],
+            y_max: high[1],
+            z_min: low[2],
+            z_max: high[2],
+        }
+    }
+
     /// Resolve the job's stock blank in part coordinates.
     pub fn bounds(&self, part: Bounds) -> Result<Bounds, String> {
-        let bounds = match self {
-            Self::Offsets { min, max } => Bounds {
-                min: std::array::from_fn(|i| part.min[i] - min[i]),
-                max: std::array::from_fn(|i| part.max[i] + max[i]),
-            },
-            Self::Offset {
-                sides,
-                top,
-                bottom,
-                per_side,
+        let bounds = match *self {
+            Self::Relative {
+                x_min,
+                x_max,
+                y_min,
+                y_max,
+                z_min,
+                z_max,
             } => {
-                return Self::Offsets {
-                    min: [
-                        per_side.min_x.unwrap_or(*sides),
-                        per_side.min_y.unwrap_or(*sides),
-                        *bottom,
-                    ],
-                    max: [
-                        per_side.max_x.unwrap_or(*sides),
-                        per_side.max_y.unwrap_or(*sides),
-                        *top,
-                    ],
+                let (low, high) = ([x_min, y_min, z_min], [x_max, y_max, z_max]);
+                let (mut min, mut max) = (part.min, part.max);
+                for i in 0..3 {
+                    min[i] -= millimetres(low[i], "stock offsets")?;
+                    max[i] += millimetres(high[i], "stock offsets")?;
                 }
-                .bounds(part);
+                Bounds { min, max }
             }
-            Self::Size { size } | Self::Box { size } => {
-                let center = std::array::from_fn::<_, 3, _>(|i| (part.min[i] + part.max[i]) / 2.);
+            Self::Fixed { size, place } => {
+                let mut min = [0.; 3];
+                for i in 0..3 {
+                    millimetres(size[i], "stock size")?;
+                    min[i] = match place[i] {
+                        Place::Center => (part.min[i] + part.max[i] - size[i]) / 2.,
+                        Place::FromMin(d) => part.min[i] - millimetres(d, "stock placement")?,
+                        Place::FromMax(d) => {
+                            part.max[i] + millimetres(d, "stock placement")? - size[i]
+                        }
+                    };
+                }
                 Bounds {
-                    min: std::array::from_fn(|i| center[i] - size[i] / 2.),
-                    max: std::array::from_fn(|i| center[i] + size[i] / 2.),
+                    min,
+                    max: std::array::from_fn(|i| min[i] + size[i]),
                 }
             }
-            Self::Explicit { min, max } => Bounds {
-                min: *min,
-                max: *max,
-            },
-            Self::Bar { .. } => {
-                let bar = self.bar(part)?.expect("a bar stock has a bar blank");
+            Self::Bounds { min, max } => Bounds { min, max },
+            Self::Round { .. } => {
+                let bar = self.bar(part)?.expect("a round stock has a bar blank");
                 let along = (0..3)
                     .find(|&i| bar.start[i] != bar.end[i])
                     .unwrap_or_default();
@@ -283,44 +214,126 @@ impl Stock {
         }
         Ok(bounds)
     }
-}
 
-impl Stock {
-    /// The bar blank in part coordinates, for bar stock.
+    /// The stock with a grown bar's diameter measured on the part: the
+    /// circle round the part's farthest vertex from the bar's axis, plus
+    /// twice the growth. A round part in a bar of its own diameter has no
+    /// growth, where the circle round its bounds would add the corners.
+    /// Other stock is returned as it is.
+    pub fn measured(&self, part: &crate::Part) -> Result<Self, String> {
+        let &Self::Round {
+            axis,
+            diameter: Size::Grow(grow),
+            length,
+            stick_out,
+        } = self
+        else {
+            return Ok(self.clone());
+        };
+        let grow = millimetres(grow, "bar stock growth")?;
+        let along = axis.index();
+        let bbox = part.bbox;
+        let center: [f64; 3] = std::array::from_fn(|i| (bbox.min[i] + bbox.max[i]) / 2.);
+        let positions: Vec<f64> =
+            serde_json::from_value(part.mesh["positions"].clone()).unwrap_or_default();
+        // Never narrower than the part's bounds across the axis.
+        let mut radius = (0..3)
+            .filter(|&i| i != along)
+            .map(|i| (bbox.max[i] - bbox.min[i]) / 2.)
+            .fold(0.0, f64::max);
+        if positions.len() < 3 {
+            radius = (0..3)
+                .filter(|&i| i != along)
+                .map(|i| ((bbox.max[i] - bbox.min[i]) / 2.).powi(2))
+                .sum::<f64>()
+                .sqrt();
+        }
+        for vertex in positions.chunks_exact(3) {
+            let across = (0..3)
+                .filter(|&i| i != along)
+                .map(|i| (vertex[i] - center[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            radius = radius.max(across);
+        }
+        Ok(Self::Round {
+            axis,
+            diameter: Size::Fixed(2. * (radius + grow)),
+            length,
+            stick_out,
+        })
+    }
+
+    /// The bar blank in part coordinates, for round stock.
     ///
-    /// The bar is centred on the part's bounds across its axis. Its diameter
-    /// must at least span the part across that axis; a part with corners
-    /// outside the circle is reported by the planner and the verifier.
+    /// The bar is centred on the part's bounds across its axis. A grown
+    /// diameter is the circle round the part's bounds across the axis plus
+    /// twice the growth; [`Stock::measured`] replaces it with the circle
+    /// round the part itself. A fixed one must at least span the part across
+    /// that axis; a part with corners outside the circle is reported by the
+    /// planner and the verifier. A fixed length is centred on the part and
+    /// its stick-out, which each end adds to.
     pub fn bar(&self, part: Bounds) -> Result<Option<BarBlank>, String> {
-        let &Self::Bar {
+        let &Self::Round {
             axis,
             diameter,
-            ends,
+            length,
+            stick_out,
         } = self
         else {
             return Ok(None);
         };
-        if !(diameter.is_finite() && diameter > 0.0 && diameter <= 1e6) {
-            return Err("bar stock needs a positive diameter in millimetres".into());
-        }
-        if !(ends.is_finite() && (0.0..=1e6).contains(&ends)) {
-            return Err("bar stock end allowance must be nonnegative millimetres".into());
-        }
         let along = axis.index();
         let center: [f64; 3] = std::array::from_fn(|i| (part.min[i] + part.max[i]) / 2.);
-        let span = (0..3)
+        let across = (0..3)
             .filter(|&i| i != along)
-            .map(|i| part.max[i] - part.min[i])
-            .fold(0.0, f64::max);
-        if diameter + 1e-7 < span {
-            return Err(format!(
-                "a {diameter} mm bar is narrower than the part's {span:.3} mm across its axis"
-            ));
-        }
+            .map(|i| part.max[i] - part.min[i]);
+        let diameter = match diameter {
+            Size::Fixed(diameter) => {
+                if !(diameter.is_finite() && diameter > 0.0 && diameter <= 1e6) {
+                    return Err("bar stock needs a positive diameter in millimetres".into());
+                }
+                let span = across.fold(0.0, f64::max);
+                if diameter + 1e-7 < span {
+                    return Err(format!(
+                        "a {diameter} mm bar is narrower than the part's {span:.3} mm across its axis"
+                    ));
+                }
+                diameter
+            }
+            Size::Grow(grow) => {
+                across.map(|v| v * v).sum::<f64>().sqrt()
+                    + 2. * millimetres(grow, "bar stock growth")?
+            }
+        };
+        let extent = part.max[along] - part.min[along];
+        let stick_out = [
+            millimetres(stick_out[0], "bar stick-out")?,
+            millimetres(stick_out[1], "bar stick-out")?,
+        ];
+        let ends = match length {
+            Size::Fixed(length) => {
+                let needed = extent + stick_out[0] + stick_out[1];
+                if !(length.is_finite() && length + 1e-7 >= needed && length <= 1e6) {
+                    return Err(if needed > extent {
+                        format!(
+                            "a {length} mm bar is shorter than the part's {extent:.3} mm along its axis and its {:.3} mm stick-out",
+                            stick_out[0] + stick_out[1]
+                        )
+                    } else {
+                        format!(
+                            "a {length} mm bar is shorter than the part's {extent:.3} mm along its axis"
+                        )
+                    });
+                }
+                (length - needed).max(0.) / 2.
+            }
+            Size::Grow(ends) => millimetres(ends, "bar stock end allowance")?,
+        };
         let mut start = center;
         let mut end = center;
-        start[along] = part.min[along] - ends;
-        end[along] = part.max[along] + ends;
+        start[along] = part.min[along] - ends - stick_out[0];
+        end[along] = part.max[along] + ends + stick_out[1];
         Ok(Some(BarBlank {
             start,
             end,
@@ -331,9 +344,13 @@ impl Stock {
 
 impl Default for Stock {
     fn default() -> Self {
-        Self::Offsets {
-            min: [2., 2., 1.],
-            max: [2., 2., 1.],
+        Self::Relative {
+            x_min: 2.,
+            x_max: 2.,
+            y_min: 2.,
+            y_max: 2.,
+            z_min: 1.,
+            z_max: 1.,
         }
     }
 }
@@ -406,6 +423,14 @@ pub struct Origin {
     /// Shift of the zero from the point chosen above, along the setup's axes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<[f64; 3]>,
+    /// A picked face or edge whose centre sets X0 and Y0, such as a hole's
+    /// wall or rim. Z0 still comes from `z`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pick: Option<chipwise_ops_rotary::indexed::AxisPick>,
+    /// The picked centre in model coordinates, derived from `pick` each
+    /// plan; kept when the part no longer has the pick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picked: Option<[f64; 3]>,
 }
 
 impl Origin {
@@ -435,7 +460,8 @@ impl Origin {
 #[serde(default, deny_unknown_fields)]
 pub struct Setup {
     pub id: String,
-    pub side: String,
+    /// How the part is held: the setup's X and Z axes in the model.
+    pub axes: SetupAxes,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixture: Option<SetupFixture>,
     /// Empty until the planner assigns this setup an available work offset.
@@ -443,12 +469,222 @@ pub struct Setup {
     pub work_offset: String,
     pub origin: Origin,
     pub secondary_roughing: bool,
+    /// This setup's own vise, when it is held in one. Absent means the
+    /// default jaws sized to the setup's stock.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub generated: Option<GeneratedSetup>,
+    pub vise: Option<crate::fixtures::Vise>,
+    /// How far, in mm, every tool must stay from this setup's fixtures. The
+    /// replay holds posted programs to it; absent means touching is the
+    /// limit (#154).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixture_clearance: Option<f64>,
     /// The part's line that turns on the machine's table rotary. The work
     /// zero is placed on it; only its position along the line is chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotary_axis: Option<RotaryLine>,
+    /// Turn the part end for end on the rotary: the setup's rotary line, or
+    /// the bar's axis, runs the other way, so its chuck end swaps.
+    #[serde(skip_serializing_if = "is_false")]
+    pub rotary_reversed: bool,
+    /// The rotary chuck (and tailstock) holding this setup's part, for
+    /// collision checks. Only a setup that turns on the rotary has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chuck: Option<crate::fixtures::Chuck>,
+    /// Hold the part still: no rotary turns it, even round stock on a
+    /// machine with one.
+    #[serde(skip_serializing_if = "is_false")]
+    pub three_axis: bool,
+    /// Whether the planner adds the operations it recognizes for this
+    /// setup. Off, only the operator's own operations plan.
+    #[serde(skip_serializing_if = "is_true")]
+    pub suggest: bool,
+    /// The clearance (safe) and retract heights this setup's operations
+    /// use unless they set their own.
+    #[serde(skip_serializing_if = "SetupHeights::is_empty")]
+    pub heights: SetupHeights,
+}
+
+/// A setup's default clearance and retract heights: each a reference (stock
+/// top, model top, a picked point or the work zero) plus an offset along
+/// the setup's Z.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SetupHeights {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<crate::spec::heights::Height>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retract: Option<crate::spec::heights::Height>,
+}
+
+impl SetupHeights {
+    pub fn is_empty(&self) -> bool {
+        self.clearance.is_none() && self.retract.is_none()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        use crate::spec::heights::Reference;
+        for (name, height) in [("clearance", &self.clearance), ("retract", &self.retract)] {
+            let Some(height) = height else {
+                continue;
+            };
+            match height.from {
+                Some(Reference::StockTop | Reference::ModelTop | Reference::Origin) => {}
+                Some(Reference::Selection) if height.point.is_some() => {}
+                _ => {
+                    return Err(format!(
+                        "A setup's {name} height is measured from the stock top, the model \
+                         top, a picked point or the work zero"
+                    ));
+                }
+            }
+            if !height.offset.is_finite() || height.offset.abs() > 1e6 {
+                return Err(format!(
+                    "A setup's {name} height offset must be finite millimetres"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// How a setup holds the part: the machine's X and Z axes as directions in
+/// the model. Y is Z × X, so the frame is right-handed; the tool comes down
+/// along -Z. Each axis keeps the pick it came from, so it can be derived
+/// again when the part changes.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupAxes {
+    pub z: SetupAxis,
+    pub x: SetupAxis,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupAxis {
+    pub direction: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<chipwise_ops_rotary::indexed::AxisPick>,
+}
+
+impl SetupAxis {
+    pub const fn along(direction: [f64; 3]) -> Self {
+        Self {
+            direction,
+            from: None,
+        }
+    }
+}
+
+/// Which way up the part's faces point, by the model axis a setup's Z runs
+/// along: the part's top faces the tool when Z is the model's +Z.
+const FACES: [(&str, [f64; 3]); 6] = [
+    ("top", [0., 0., 1.]),
+    ("bottom", [0., 0., -1.]),
+    ("front", [0., -1., 0.]),
+    ("back", [0., 1., 0.]),
+    ("left", [-1., 0., 0.]),
+    ("right", [1., 0., 0.]),
+];
+
+impl Default for SetupAxes {
+    fn default() -> Self {
+        Self::facing("top").expect("top is a face")
+    }
+}
+
+impl SetupAxes {
+    /// The axes with the named part face toward the tool. X runs along the
+    /// model's +X, or for the left and right faces along its +Z and -Z.
+    pub fn facing(face: &str) -> Option<Self> {
+        let &(_, z) = FACES.iter().find(|(name, _)| *name == face)?;
+        let x = if z[0] == 0. {
+            [1., 0., 0.]
+        } else {
+            [0., 0., -z[0]]
+        };
+        Some(Self {
+            z: SetupAxis::along(z),
+            x: SetupAxis::along(x),
+        })
+    }
+
+    /// The part face toward the tool, when Z runs along a model axis.
+    pub fn face(&self) -> Option<&'static str> {
+        let z = self.rows().ok()?[2];
+        FACES
+            .iter()
+            .find(|(_, direction)| (0..3).all(|i| (direction[i] - z[i]).abs() < 1e-9))
+            .map(|(name, _)| *name)
+    }
+
+    /// The setup's X, Y and Z in model coordinates, as rotation rows that
+    /// take a model direction into the setup.
+    ///
+    /// X is made square to Z. A setup may be tilted to the model: the
+    /// planner then holds the blank as the box round it in the setup's
+    /// frame, which is larger than the blank (#195).
+    pub fn rows(&self) -> Result<[[f64; 3]; 3], String> {
+        let unit = |v: [f64; 3], name: &str| {
+            let n = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+            if !(n.is_finite() && n > 1e-9) {
+                return Err(format!("The setup's {name} axis has no direction"));
+            }
+            Ok(v.map(|c| c / n))
+        };
+        let z = unit(self.z.direction, "Z")?;
+        let along = (0..3).map(|i| self.x.direction[i] * z[i]).sum::<f64>();
+        let x = unit(
+            std::array::from_fn(|i| self.x.direction[i] - along * z[i]),
+            "X",
+        )
+        .map_err(|_| "The setup's X axis cannot run along its Z axis".to_string())?;
+        let y = [
+            z[1] * x[2] - z[2] * x[1],
+            z[2] * x[0] - z[0] * x[2],
+            z[0] * x[1] - z[1] * x[0],
+        ];
+        let mut rows = [x, y, z];
+        // An axis within a millionth of a model axis runs along it exactly,
+        // so picks on square faces give exact frames.
+        for row in &mut rows {
+            if let Some(axis) = (0..3).find(|&i| row[i].abs() > 1. - 1e-6) {
+                *row = std::array::from_fn(|i| if i == axis { row[i].signum() } else { 0. });
+            }
+        }
+        Ok(rows)
+    }
+
+    /// The axes with one axis reversed. Reversing X or Y turns the frame
+    /// about Z; reversing Z turns it about X, so the frame stays right-handed.
+    pub fn flipped(self, axis: usize) -> Self {
+        let negate = |a: SetupAxis| SetupAxis {
+            direction: a.direction.map(|v| -v),
+            from: a.from,
+        };
+        match axis {
+            2 => Self {
+                z: negate(self.z),
+                x: self.x,
+            },
+            _ => Self {
+                z: self.z,
+                x: negate(self.x),
+            },
+        }
+    }
+
+    /// The axes turned a quarter turn about Z, X going to where Y was.
+    pub fn turned(self) -> Result<Self, String> {
+        let [_, y, _] = self.rows()?;
+        Ok(Self {
+            z: self.z,
+            x: SetupAxis::along(y),
+        })
+    }
 }
 
 /// A line in STEP model coordinates. A saved line is read through
@@ -498,24 +734,23 @@ impl RotaryLine {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum GeneratedSetup {
-    FlipPrimary,
-    Flip,
-}
-
 impl Default for Setup {
     fn default() -> Self {
         Self {
             id: "top".into(),
-            side: "top".into(),
+            axes: SetupAxes::default(),
             fixture: None,
             work_offset: String::new(),
             origin: Origin::default(),
             secondary_roughing: false,
-            generated: None,
+            vise: None,
+            fixture_clearance: None,
             rotary_axis: None,
+            rotary_reversed: false,
+            chuck: None,
+            three_axis: false,
+            suggest: true,
+            heights: SetupHeights::default(),
         }
     }
 }
@@ -584,73 +819,88 @@ pub struct ToolLibrary {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeometryFrame {
-    pub side: String,
+    /// The setup's rotation rows ([`SetupAxes::rows`]).
+    pub rotation: [[f64; 3]; 3],
     pub origin_model: [f64; 3],
 }
 
+/// Every field but `kind` may be left out; a missing or unknown kind is
+/// refused, naming the valid kinds. A job file read through
+/// [`crate::authoring::read_job`] may leave the kind to its command and method.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Operation {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub setup: String,
-    /// In-memory dispatch name. Job files from schema version 2 also carry
-    /// the authored command and method, from which it can be derived.
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// In-memory dispatch kind: the strategy that plans this operation.
+    pub kind: crate::spec::OpKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<crate::authoring::CommandId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    #[serde(default)]
     pub name: String,
+    #[serde(default = "enabled")]
     pub enabled: bool,
+    #[serde(default)]
     pub order: Option<u32>,
     /// Sequence after dependency-preserving tool grouping within this setup.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planned_order: Option<u32>,
     /// Optional fixed tool direction for this operation in a rotary setup.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orientation: Option<crate::Orientation>,
+    #[serde(default)]
     pub overrides: Map<String, Value>,
     /// Deserialization compatibility for job files that saved an engine choice.
     #[doc(hidden)]
     #[serde(
+        default,
         rename = "engine",
         skip_serializing,
         deserialize_with = "ignore_engine"
     )]
     pub legacy_engine: (),
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub targets: Option<crate::OperationTargets>,
     /// Picks kept from a method change that the new method cannot use. They
     /// wait to be picked again and are never widened to automatic targets.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unresolved_targets: Option<crate::OperationTargets>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calculated: Option<Value>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub params: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub readouts: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<OperationRegion>,
     /// Cutters in order of first use by this operation's checked motions.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_ids: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry_frame: Option<GeometryFrame>,
 }
 
-impl Default for Operation {
-    fn default() -> Self {
+fn enabled() -> bool {
+    true
+}
+
+impl Operation {
+    /// An enabled operation of `kind` with nothing else set.
+    pub fn new(kind: crate::spec::OpKind) -> Self {
         Self {
             id: String::new(),
             setup: String::new(),
-            kind: String::new(),
+            kind,
             command: None,
             method: None,
             name: String::new(),
@@ -728,10 +978,6 @@ pub struct Job {
     pub prefs: JobPreferences,
     /// Signed stock-deviation threshold in millimetres.
     pub finish_tolerance_mm: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wcs: Option<WorkOffset>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin: Option<Origin>,
     pub postprocessor: String,
     pub post_options: PostOptions,
     pub stock: Stock,
@@ -743,6 +989,15 @@ pub struct Job {
     pub fixtures: Fixtures,
     pub tool_library: ToolLibrary,
     pub operations: Vec<Operation>,
+    /// Which of the part's solids is machined, held as stock or used as
+    /// workholding; unpicked slots are generated.
+    #[serde(skip_serializing_if = "crate::bodies::BodySelection::is_empty")]
+    pub bodies: crate::bodies::BodySelection,
+    /// Plan a job with no setups of its own from every part face it cuts,
+    /// with suggested operations, rather than plan nothing. Off by default:
+    /// a job's setups are its own, or [`crate::Planner::suggest_setups`]'s.
+    #[serde(skip_serializing_if = "is_false")]
+    pub plan_every_face: bool,
     /// Deserialization compatibility for job files that saved an engine choice.
     #[doc(hidden)]
     #[serde(
@@ -774,8 +1029,6 @@ impl Default for Job {
             tools: ToolSelection::default(),
             prefs: JobPreferences::default(),
             finish_tolerance_mm: DEFAULT_FINISH_TOLERANCE_MM,
-            wcs: None,
-            origin: None,
             postprocessor: "linuxcnc".into(),
             post_options: PostOptions::default(),
             stock: Stock::default(),
@@ -785,6 +1038,8 @@ impl Default for Job {
             fixtures: Fixtures::default(),
             tool_library: ToolLibrary::default(),
             operations: Vec::new(),
+            bodies: Default::default(),
+            plan_every_face: false,
             legacy_engine: (),
             accepted_problems: Vec::new(),
             coolant: Coolant::default(),
@@ -812,18 +1067,26 @@ impl Job {
     pub fn workholding_setting(&self, setup: Option<&Setup>) -> (Workholding, &'static str) {
         if let Some(fixture) = setup.and_then(|setup| setup.fixture) {
             (fixture.into(), "setup")
+        } else if self.bodies.fixture.is_some() {
+            // A picked fixture body holds the part in place of a vise.
+            (Workholding::None, "body")
         } else if let Some(workholding) = self.workholding {
             (workholding, "job")
         } else if let Some(fixture) = self.default_setup_fixture {
             (fixture.into(), "job")
-        } else if let Some(workholding) = self.fixtures.authored_workholding() {
+        } else if setup.is_some_and(|setup| setup.vise.is_some()) {
+            (Workholding::Vise, "setup")
+        } else if let Some(workholding) = self
+            .fixtures
+            .authored_workholding(setup.map(|setup| setup.id.as_str()))
+        {
             (workholding, "job")
         } else {
             (Workholding::default(), "auto")
         }
     }
 
-    pub(crate) fn rigid_tapping(&self) -> bool {
+    pub fn rigid_tapping(&self) -> bool {
         self.machine_overrides.rigid_tap.unwrap_or_else(|| {
             self.rigid_tap
                 || crate::catalogs::machine_profile(&self.machine)
@@ -843,10 +1106,6 @@ impl Job {
             return Err("job STEP SHA-256 does not match the uploaded part".into());
         }
         self.fixtures.validate()?;
-        if let Some(origin) = self.origin {
-            origin.validate()?;
-        }
-        let mut sides = BTreeSet::new();
         let mut ids = BTreeSet::new();
         for setup in &self.setups {
             if setup.id.is_empty()
@@ -862,14 +1121,11 @@ impl Job {
                         .into(),
                 );
             }
-            if !["top", "bottom", "front", "back", "left", "right"].contains(&setup.side.as_str())
-                || !sides.insert(&setup.side)
-            {
-                return Err(format!(
-                    "setup {}: use each supported side at most once",
-                    setup.id
-                ));
-            }
+            setup
+                .axes
+                .rows()
+                .map_err(|error| format!("setup {}: {error}", setup.id))?;
+            setup.heights.validate()?;
             if !setup.work_offset.is_empty() {
                 setup.offset_number()?;
             }
@@ -896,5 +1152,153 @@ mod rotary_line_tests {
         ] {
             assert!(serde_json::from_str::<RotaryLine>(bad).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod setup_axes_tests {
+    use super::*;
+
+    fn rows(axes: SetupAxes) -> [[f64; 3]; 3] {
+        axes.rows().unwrap()
+    }
+
+    /// Each part face gives the rotation the six fixed setups used.
+    #[test]
+    fn each_face_turns_the_part_as_the_six_standard_setups() {
+        let expected = [
+            ("top", [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]),
+            ("bottom", [[1., 0., 0.], [0., -1., 0.], [0., 0., -1.]]),
+            ("front", [[1., 0., 0.], [0., 0., 1.], [0., -1., 0.]]),
+            ("back", [[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]]),
+            ("left", [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]]),
+            ("right", [[0., 0., -1.], [0., 1., 0.], [1., 0., 0.]]),
+        ];
+        for (face, want) in expected {
+            let axes = SetupAxes::facing(face).unwrap();
+            assert_eq!(rows(axes), want, "{face}");
+            assert_eq!(axes.face(), Some(face));
+        }
+        assert!(SetupAxes::facing("upside").is_none());
+    }
+
+    /// Flipping keeps the frame right-handed; four quarter turns come back.
+    #[test]
+    fn flips_and_turns_keep_a_right_handed_frame() {
+        let top = SetupAxes::default();
+        assert_eq!(
+            rows(top.flipped(0)),
+            [[-1., 0., 0.], [0., -1., 0.], [0., 0., 1.]]
+        );
+        assert_eq!(rows(top.flipped(1)), rows(top.flipped(0)));
+        assert_eq!(
+            rows(top.flipped(2)),
+            rows(SetupAxes::facing("bottom").unwrap())
+        );
+        let quarter = top.turned().unwrap();
+        assert_eq!(rows(quarter), [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]]);
+        let mut turned = top;
+        for _ in 0..4 {
+            turned = turned.turned().unwrap();
+        }
+        assert_eq!(rows(turned), rows(top));
+    }
+
+    /// A picked X that leans toward Z is squared to it; a tilted frame is
+    /// kept as given and a degenerate pick is refused.
+    #[test]
+    fn picked_axes_are_squared_and_tilted_frames_kept() {
+        let leaning = SetupAxes {
+            z: SetupAxis::along([0., 0., 2.]),
+            x: SetupAxis::along([0., 3., 1.]),
+        };
+        assert_eq!(rows(leaning), [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]]);
+        let tilted = SetupAxes {
+            z: SetupAxis::along([0., 1., 1.]),
+            x: SetupAxis::along([1., 0., 0.]),
+        };
+        let [x, y, z] = rows(tilted);
+        let h = 0.5f64.sqrt();
+        assert_eq!(x, [1., 0., 0.]);
+        assert!(
+            (y[1] - h).abs() < 1e-12 && (y[2] + h).abs() < 1e-12,
+            "{y:?}"
+        );
+        assert!(
+            (z[1] - h).abs() < 1e-12 && (z[2] - h).abs() < 1e-12,
+            "{z:?}"
+        );
+        assert_eq!(tilted.face(), None);
+        let parallel = SetupAxes {
+            z: SetupAxis::along([0., 0., 1.]),
+            x: SetupAxis::along([0., 0., -4.]),
+        };
+        assert!(parallel.rows().unwrap_err().contains("cannot run along"));
+        let empty = SetupAxes {
+            z: SetupAxis::along([0., 0., 0.]),
+            x: SetupAxis::along([1., 0., 0.]),
+        };
+        assert!(empty.rows().is_err());
+    }
+
+    /// A setup tilted 30 degrees about X holds the blank as the box round
+    /// it in the setup's frame, and its outline plans.
+    #[test]
+    fn a_tilted_setup_plans_in_the_box_round_the_blank() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/blind-hole.step"
+        ))
+        .unwrap();
+        let (s, c) = chipwise_trig::sin_cos(30f64.to_radians());
+        let setup = Setup {
+            axes: SetupAxes {
+                z: SetupAxis::along([0., -s, c]),
+                x: SetupAxis::along([1., 0., 0.]),
+            },
+            ..Setup::default()
+        };
+        let mut job = Job {
+            stock: Stock::grown([0.; 3], [0.; 3]),
+            setups: vec![setup.clone()],
+            ..Job::default()
+        };
+        // The automatic vise cannot hold it: its jaws would sit on the box,
+        // not the stock's faces.
+        let refused = crate::Planner::default()
+            .outline(&part, job.clone(), &crate::engine::NextRegistry::default())
+            .err()
+            .unwrap();
+        assert!(refused.contains("tilted"), "{refused}");
+        job.workholding = Some(Workholding::None);
+        let frame = crate::plan::setup_coordinates(part.bbox, &job.stock, &setup).unwrap();
+        // The 30 x 12 section turned 30 degrees: 30 cos + 12 sin by 30 sin + 12 cos.
+        let size: [f64; 3] = std::array::from_fn(|i| frame.stock.max[i] - frame.stock.min[i]);
+        assert!((size[0] - 40.).abs() < 1e-9);
+        assert!((size[1] - (30. * c + 12. * s)).abs() < 1e-9, "{size:?}");
+        assert!((size[2] - (30. * s + 12. * c)).abs() < 1e-9, "{size:?}");
+        let planned = crate::Planner::default()
+            .outline(&part, job, &crate::engine::NextRegistry::default())
+            .unwrap();
+        let rotation = &planned.plan["setups"][0]["rotation"];
+        assert!(
+            (rotation[2][2].as_f64().unwrap() - c).abs() < 1e-12,
+            "{rotation}"
+        );
+    }
+
+    /// Two setups may hold the part the same way up; their IDs must differ.
+    #[test]
+    fn two_setups_may_face_the_same_way() {
+        let mut job = Job::default();
+        let top = Setup::default();
+        let turned = Setup {
+            id: "top-2".into(),
+            axes: top.axes.turned().unwrap(),
+            ..Setup::default()
+        };
+        job.setups = vec![top.clone(), turned];
+        job.validate("").unwrap();
+        job.setups.push(top);
+        assert!(job.validate("").is_err());
     }
 }

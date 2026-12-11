@@ -19,7 +19,9 @@ use tempfile::NamedTempFile;
 
 mod aligned_part;
 mod api;
-mod draft;
+#[cfg(test)]
+mod coupon_selection;
+use chipwise::config as draft;
 mod event_log;
 mod geometry;
 mod lab; // WP-07 Lab
@@ -28,13 +30,13 @@ mod part_cache;
 mod plan_cache;
 mod plan_queue;
 mod presentation;
-mod program;
+use chipwise::program;
 mod release;
 mod sessions;
-mod setup_context;
+use chipwise::setup_context;
 mod simulation;
 #[cfg(test)]
-mod spec_parity;
+mod spec_tables;
 
 pub use aligned_part::{write_aligned_job_parts, write_aligned_parts};
 pub use api::{router, router_with_event_log};
@@ -200,7 +202,8 @@ pub struct File {
 #[derive(Serialize)]
 pub struct PostResult {
     pub files: Vec<File>,
-    warnings: Vec<String>,
+    /// What the program was posted past, one plain line each.
+    pub warnings: Vec<String>,
     checks: Vec<Value>,
 }
 
@@ -249,7 +252,29 @@ fn post_job(
             .into_iter()
             .map(|(name, text)| File { name, text })
             .collect(),
-        warnings: strings(&export["limitations"]),
+        // Each setup held back and what holds it, the post's own
+        // limitations, then each warning it was posted past as the Issues
+        // list words it.
+        warnings: export["held"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|held| {
+                format!(
+                    "{} is held by {}",
+                    held["name"].as_str().unwrap_or_default(),
+                    held["heldBy"]["text"].as_str().unwrap_or_default()
+                )
+            })
+            .chain(strings(&export["limitations"]))
+            .chain(
+                export["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|warning| warning["text"].as_str().map(str::to_owned)),
+            )
+            .collect(),
         checks: released.response["checks"]
             .as_array()
             .cloned()

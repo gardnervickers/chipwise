@@ -1,59 +1,5 @@
 use super::*;
 
-/// Project skipped sweeps on the removable section and remove the footprint of
-/// the motion that actually ran. Overlapping skipped passes form one region.
-pub(crate) fn missed_arrival_gaps(
-    level: &Level,
-    stock: &ClearedColumns,
-    skipped: &[Vec<Point>],
-) -> Vec<LevelGap> {
-    let Some((lo, hi)) = crate::section::bounds(skipped) else {
-        return Vec::new();
-    };
-    let radius = level.tool_radius;
-    let skipped: Paths64 = skipped
-        .iter()
-        .flat_map(|path| sweep(&path.iter().copied().map(scaled).collect(), radius))
-        .collect();
-    let target = rings(&level.section.removable_polylines);
-    let missed = intersect_64(&skipped, &target, FillRule::NonZero);
-    if missed.is_empty() {
-        return Vec::new();
-    }
-    // Keep contiguous chords in a single round sweep. Offsetting each chord
-    // separately repeats a cutter disc at every contour knot and makes the
-    // final boolean resolve thousands of nearly coincident arcs.
-    let mut cleared = Paths64::new();
-    let mut run = Path64::new();
-    for [a, b] in stock.floor_sweeps(level.depth).filter(|&[a, b]| {
-        (0..2).all(|i| {
-            a[i].max(b[i]) >= lo[i] - 2.0 * radius && a[i].min(b[i]) <= hi[i] + 2.0 * radius
-        })
-    }) {
-        let [a, b] = [a, b].map(scaled);
-        if run.last() != Some(&a) {
-            flush_sweep(&mut cleared, &mut run, radius);
-            run.push(a);
-        }
-        if run.len() == 1 || a != b {
-            run.push(b);
-        }
-    }
-    flush_sweep(&mut cleared, &mut run, radius);
-    let remaining = difference_64(&missed, &cleared, FillRule::NonZero);
-    pocket::components(&remaining)
-        .into_iter()
-        .filter(|part| area_paths(part) > (SAG * GRID).powi(2))
-        .map(|part| Gap::new(AdaptiveGapReason::NoCertifiedArrival, &part))
-        .map(|gap| LevelGap {
-            reason: gap.reason,
-            area_mm2: gap.area_mm2,
-            rings: gap.polylines,
-            depth: level.depth,
-        })
-        .collect()
-}
-
 /// What skipped passes were to remove and the stock still holds:
 /// `standing` is the section of the real stock at the level's depth after
 /// the level's accepted motion. Overlapping skipped passes form one region.
@@ -81,19 +27,6 @@ pub(crate) fn uncut_gaps(
             depth: level.depth,
         })
         .collect()
-}
-
-fn flush_sweep(cleared: &mut Paths64, run: &mut Path64, radius: f64) {
-    if run.len() >= 2 {
-        if run[0] == run[1] {
-            cleared.extend(offset(&vec![vec![run[0], run[1]]], radius, EndType::Round));
-            run.remove(0);
-        }
-        if run.len() >= 2 {
-            cleared.extend(sweep(run, radius));
-        }
-    }
-    run.clear();
 }
 
 /// Whether `pass` would cut what an earlier, skipped pass was planned to
@@ -138,6 +71,7 @@ mod tests {
             tool_radius: 1.0,
             stepover: 0.15,
             max_engagement_rad: 0.7,
+            trochoid: true,
             section: Section {
                 stock_polylines: vec![blank.clone()],
                 removable_polylines: vec![blank],

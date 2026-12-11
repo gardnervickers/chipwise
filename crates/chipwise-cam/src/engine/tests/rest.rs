@@ -18,13 +18,13 @@ use chipwise_camcore::{
     select::{Selection, Target},
 };
 use chipwise_contact::ClearanceScene;
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Aabb3, Bvh, Point3, Rigid, Unit3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_ops_surface::{
     pencil::Pencil,
     rest::{FinishPattern, ReferenceTool, RestFinish, RestSettings, RestSource},
     rest_rough::RestRough,
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockBlank, ToolTable};
 use chipwise_toolpath::{Span, Toolpath};
 
@@ -442,14 +442,13 @@ fn mold_rest_chain_posts_replays_and_builds_setup_sheet() {
 
 pub(super) fn mold_draft_well_chain(part: &crate::Part) -> (Job, [String; 4]) {
     let (mut job, _) = mold_rest_prefix(part);
-    job.origin = Some(crate::Origin {
-        custom: Some([0.0, 0.0, part.bbox.max[2]]),
-        ..Default::default()
-    });
-    job.stock = crate::Stock::Offsets {
-        min: [0.0; 3],
-        max: [0.0, 0.0, 0.5],
-    };
+    for setup in &mut job.setups {
+        setup.origin = crate::Origin {
+            custom: Some([0.0, 0.0, part.bbox.max[2]]),
+            ..Default::default()
+        };
+    }
+    job.stock = crate::Stock::grown([0.0; 3], [0.0, 0.0, 0.5]);
     // The built-in 3 mm ball has a 4 mm shank starting 10 mm from the tip.
     // Use a long-reach cutter whose shank stays above this 12 mm well.
     job.tool_library.tools.push(json!({
@@ -710,7 +709,13 @@ fn check_mold_pencil_residue(mut case: Case, post: &chipwise_camcheck::posted::P
 }
 pub(super) fn mold_rest_prefix(part: &crate::Part) -> (Job, String) {
     let mut job = Planner::default()
-        .plan_preview_with_registry(part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     for setup in &mut job.setups {
@@ -719,7 +724,7 @@ pub(super) fn mold_rest_prefix(part: &crate::Part) -> (Job, String) {
     let first = job
         .operations
         .iter_mut()
-        .find(|op| op.kind == "waterline_finish")
+        .find(|op| op.kind == crate::spec::targets::STEEP_SHALLOW_FINISH)
         .unwrap();
     first.overrides.extend([
         ("tool".into(), json!("bm6")),
@@ -754,8 +759,9 @@ pub(super) fn add_mold_rest(job: &mut Job, first: &str, kind: &str, tool: &str) 
 #[test]
 fn rest_kinds_start_the_spindle_before_cutting() {
     let part = crate::analyse_step(super::MOLD).unwrap();
-    use crate::spec::targets::{REST_FINISH, REST_ROUGH};
-    for (kind, tool) in [(REST_FINISH, "bm3"), (REST_ROUGH, "em3")] {
+    use crate::spec::OpKind;
+    for (kind, tool) in [(OpKind::Rest, "bm3"), (OpKind::RestRough, "em3")] {
+        let kind = kind.as_str();
         let (mut job, prior) = mold_rest_prefix(&part);
         let id = add_mold_rest(&mut job, &prior, kind, tool);
         // Keep every residue piece so each kind cuts.

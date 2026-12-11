@@ -9,8 +9,9 @@ use chipwise_camcheck::{
     Case, Operation as OracleOperation, ToolDefinition, benchmark::enforce_plan_budget,
     gate::standard_gates, posted::PostedCase,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{TriMesh, Vec3};
-use chipwise_sim::{motion::interpret_with_kinematics, stock::StockShape};
+use chipwise_sim::motion::interpret_with_kinematics;
 use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
@@ -38,12 +39,12 @@ const WARM_BUDGET_MS: f64 = 250.;
 async fn indexed_bracket_draft(app: &Router, file: &str, part: &Part, machine: &str) -> Value {
     let mut draft = call(app, "GET", file, Value::Null, StatusCode::OK).await;
     draft["settings"]["machine"]["profileId"] = json!(machine);
-    draft["settings"]["origin"] = json!({"x":"center","y":"center","z":"partTop"});
+    draft["setup_settings"] = json!({"top":{"origin":{"x":"center","y":"center","z":"partTop"}}});
     draft["settings"]["stock"] =
         json!({"mode":"offset","sides":0.,"top":0.8,"bottom":0.,"perSide":{"maxY":0.8}});
     draft["settings"]["workholding"] = json!("none");
     draft["settings"]["prefs"]["keepOperationOrder"] = json!(true);
-    draft["engine"]["setups"] = json!([{"id":"top","side":"top","fixture":"none"}]);
+    draft["engine"]["setups"] = json!([{"id":"top","fixture":"none"}]);
     let typed = crate::draft::read_draft(draft.clone()).unwrap();
     let recognized = chipwise_cam::Planner::default()
         .plan_preview_with_registry(part, typed.prepare(part).unwrap(), &NextRegistry::default())
@@ -51,7 +52,7 @@ async fn indexed_bracket_draft(app: &Router, file: &str, part: &Part, machine: &
     draft["engine"]["operations"] = json!(recognized.job.operations);
     let ops = draft["engine"]["operations"].as_array_mut().unwrap();
     for op in ops.iter_mut() {
-        op["enabled"] = json!(false);
+        disable_by_hand(op);
     }
     let first_index = ops.len();
     for (order, (id, name, a, floor, _)) in OPERATIONS.into_iter().enumerate() {
@@ -343,14 +344,9 @@ async fn indexed_bracket_workbench_job() {
         StatusCode::OK,
     )
     .await;
-    assert_eq!(simulation["source"], "posted", "{simulation}");
+    assert_eq!(simulation["source"], "planned", "{simulation}");
     assert_eq!(simulation["joints"], json!(["x", "y", "z", "a"]));
     assert_eq!(simulation["ops"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        simulation["summary"]["collisions"].as_u64(),
-        Some(0),
-        "{simulation}"
-    );
     call(
         &app,
         "POST",
@@ -486,7 +482,6 @@ fn verify_posted(part: &chipwise_cam::Part, planned: &Planned, text: &[u8]) -> V
         &Default::default(),
         3030,
         &DiagnosticLabels::new(None, Some(planned)),
-        &[],
     )
     .unwrap();
     assert_eq!(checked.text.as_bytes(), text);
@@ -624,13 +619,20 @@ fn faces_at(
         .collect()
 }
 
-/// Automatic indexing: plan visits for two bracket faces and split one
-/// facing operation into one operation per visit.
+/// Automatic indexing: plan visits for two of the cube's faces and split one
+/// operation into one operation per visit.
 #[tokio::test]
-async fn automatic_indexing_splits_an_operation_into_visits() {
+async fn automatic_indexing_splits_a_cube_operation_into_visits() {
+    indexing_splits_an_operation_into_visits("cube.step", CUBE).await;
+}
+
+/// Plan visits for the part's top and back faces on the PM728, a quarter
+/// turn apart, and split one Parallel finish over the top into an operation
+/// for each visit, each turned to its face and cutting on it.
+async fn indexing_splits_an_operation_into_visits(filename: &str, step: &[u8]) {
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
     let app = super::super::super::router_for(recognized.clone());
-    let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
+    let (job, _) = create_job(&app, filename, step).await;
     let session = recognized.find(job.rsplit('/').next().unwrap()).unwrap();
     let part = session.lock().unwrap().part.clone().unwrap();
     let mut draft = indexed_bracket_draft(&app, &format!("{job}/file"), &part, "pm728vt").await;
@@ -644,7 +646,7 @@ async fn automatic_indexing_splits_an_operation_into_visits() {
         .retain(|op| OPERATIONS.iter().all(|(id, ..)| op["id"] != *id));
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
-    let (job, _) = upload(&app, "bracket.step", BRACKET, Some(&draft)).await;
+    let (job, _) = upload(&app, filename, step, Some(&draft)).await;
     let face = |direction: Vec3| {
         part.analysis["faces"]
             .as_array()

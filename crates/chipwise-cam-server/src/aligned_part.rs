@@ -7,12 +7,12 @@ use serde_json::json;
 
 use crate::{
     WorkFrameMesh,
-    geometry::{Frame, display_frame, simulation_face_ids},
+    geometry::{Frame, display_frame},
     output, plan_for_part,
     presentation::DiagnosticLabels,
     read_job_with_draft,
     setup_context::SetupContext,
-    simulation::{flip_stock::cleanup_scope, simulation_tools},
+    simulation::simulation_tools,
     work_frame_mesh,
 };
 
@@ -53,7 +53,6 @@ fn write_alignment(
     let dialect = output::lookup("linuxcnc")?;
     let options = output::tcp_options(planned, None)?;
     let mut previous: Option<Frame> = None;
-    let mut face_ids = None;
     for (index, setup) in setups.iter().enumerate() {
         let id = setup["id"].as_str().ok_or("Missing setup ID")?;
         if id.is_empty() || id.contains(['/', '\\']) || id.chars().any(char::is_control) {
@@ -84,8 +83,8 @@ fn write_alignment(
             &options,
             output::PostHeader {
                 number,
-                labels,
-                override_comments: &[],
+                comment: None,
+                operation_names: &output::operation_names(labels, program),
             },
         )?;
         let mut operations = Vec::new();
@@ -142,16 +141,40 @@ fn write_alignment(
         let stock_size = context
             .stock_size()
             .ok_or_else(|| format!("Setup {id} has no incoming stock size"))?;
+        // The setup's fixtures in its work frame, each with the toolpaths it
+        // is in place for, and the clearance every tool keeps from them, so a
+        // standalone replay checks what the product replay does (#154).
+        let fixtures: Vec<_> = setup["fixtures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| {
+                json!({
+                    "id": item["id"], "min": item["min"], "max": item["max"],
+                    "operations": if item["appliesTo"] == "all" {
+                        serde_json::Value::Null
+                    } else {
+                        item["appliesTo"].clone()
+                    },
+                })
+            })
+            .collect();
+        // Each posted tool's catalog definition and holder, so the replay
+        // can build the assembly that sweeps past the fixtures.
+        let assemblies: Vec<_> = lowered
+            .assignments
+            .iter()
+            .filter_map(|(tool_id, assignment)| {
+                let definition = lowered.definitions.get(tool_id)?;
+                Some(json!({
+                    "number": assignment.number,
+                    "tool": definition,
+                    "holder": lowered.library.holder_for(definition),
+                }))
+            })
+            .collect();
         let stl = format!("{id}.stl");
         let mesh = work_frame_mesh(part, planned, id)?;
-        let cleanup = if setup["automatic_flip"].is_object() {
-            if face_ids.is_none() {
-                face_ids = Some(simulation_face_ids(part, mesh.triangles.len())?);
-            }
-            Some(cleanup_scope(setup, planned)?)
-        } else {
-            None
-        };
         crate::write_atomic(&out.join(&stl), &ascii_stl(&mesh)?)?;
         alignment.push(json!({
             "id": id,
@@ -163,8 +186,10 @@ fn write_alignment(
             "stl": stl,
             "operations": operations,
             "tools": tools,
+            "fixtures": fixtures,
+            "fixtureClearanceMm": setup["fixture_clearance_mm"].as_f64().unwrap_or(0.0),
+            "assemblies": assemblies,
             "toPrevious": to_previous,
-            "flipCleanup": cleanup,
         }));
     }
     crate::write_atomic(
@@ -173,7 +198,6 @@ fn write_alignment(
             "finishToleranceMm": planned.job.finish_tolerance_mm,
             "meshDeflectionMm": part.mesh["deflection_mm"].as_f64().unwrap_or_default(),
             "setups": alignment,
-            "faceIds": face_ids,
         }))?,
     )?;
     Ok(())

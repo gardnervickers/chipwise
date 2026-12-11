@@ -1,17 +1,13 @@
 use std::{fs, process::Command};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use chipwise_gcode::{
-    contract::{InterpretedProgram, MachineConfig, Plane, Segment},
-    linuxcnc::interpret,
-};
-use chipwise_geom::{
-    Point2,
-    plane2d::{Containment, OffsetOptions, Region2, Seg2},
-};
+use chipwise_gcode::{contract::MachineConfig, linuxcnc::interpret};
 
 use crate::common::*;
-use crate::posted::{check_playback_times, check_sheet_heights};
+use crate::posted::{
+    assert_posted_flat_rows, check_playback_times, check_sheet_heights, distance_fed_below_a_land,
+    land_at, posted_feed_moves,
+};
 
 #[tokio::test]
 async fn facing_one_way_climb_preserves_material_side_and_retracts_between_rows() {
@@ -73,506 +69,26 @@ async fn facing_one_way_climb_preserves_material_side_and_retracts_between_rows(
     assert!(rows >= 3);
 }
 
-#[tokio::test]
-async fn default_bracket_and_manifold_setup_sheet_heights_match_posted_moves() {
-    for sample in ["bracket", "manifold"] {
-        let job = Job::sample(sample).await;
-        job.plan(1).await;
-        job.verify(1).await;
-        let (setups, text) = check_sheet_heights(sample, &job).await;
-        assert_eq!(setups.len(), 2, "{sample}");
-        for (setup, wcs) in setups.iter().zip(["G54", "G55"]) {
-            assert_eq!(setup.sheet["wcs"], wcs, "{sample}");
-            assert!(setup.facing_retract, "{sample} {wcs}");
-            if wcs == "G54" {
-                assert!(setup.cycle_retract, "{sample} {wcs}");
-            }
-            if sample == "manifold" && wcs == "G55" {
-                assert_manifold_flip_stock(&setup.program, &setup.sheet, &text);
-            }
-        }
-    }
-}
-
-fn assert_manifold_flip_stock(nc: &str, setup: &Value, text: &str) {
-    let holding = |label: &str| {
-        setup["hold"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|fact| fact["label"] == label)
-            .unwrap()["value"]
-            .as_str()
-            .unwrap()
-    };
-    assert_eq!(holding("Stock on entry"), "104 × 74 × 41 mm");
-    assert!(holding("Vise").contains("Stock stands 34.7 mm proud."));
-    assert!(text.contains("Stock on entry 104 x 74 x 41 mm"), "{text}");
-    assert!(text.contains("Check: Z0 is 34.7 mm above the jaw tops."));
-    assert!(nc.contains("(PROGRAM Stock = 104.00 x 74.00 x 41.00 mm)"));
-    assert!(nc.contains("(PROGRAM Z0 is 34.7 mm above the jaw tops)"));
-}
-
-#[tokio::test]
-async fn mold_default_job_posts_flats_without_cross_finishing_the_top_land() {
-    let job = Job::sample("mold").await;
-    let plan = job.plan(1).await;
-    let top = &plan["setups"][0];
-    let operation = |name| {
-        top["ops"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|op| op["name"] == name)
-            .unwrap()
-    };
-    let top_finish = operation("Finish top face Z-1");
-    let floor_finish = operation("Finish floor Z-13");
-    let cross_finish = operation("Cross finish surface");
-    assert_eq!(top_finish["status"], "generated", "{top_finish}");
-    assert_eq!(floor_finish["status"], "generated", "{floor_finish}");
-    assert_eq!(cross_finish["status"], "generated", "{cross_finish}");
-    assert_eq!(top_finish["params"]["linking"]["value"], "oneWay");
-    assert_eq!(floor_finish["params"]["linking"]["value"], "zigzag");
-
-    let post_top = async |revision| {
-        let posted = json_request(
-            "POST",
-            &job.path("/post"),
-            json!({}),
-            Some(revision),
-            StatusCode::OK,
-        )
-        .await;
-        assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
-        let url = posted["files"][0]["url"].as_str().unwrap();
-        let bytes = response_bytes(
-            request("GET", url, "", Body::empty(), None).await,
-            StatusCode::OK,
-        )
-        .await;
-        let program = interpret(
-            std::str::from_utf8(&bytes).unwrap(),
-            &MachineConfig::default(),
-        );
-        (posted, program)
-    };
-    let (posted, program) = post_top(rev(&plan)).await;
-    let feed_moves = |op: &Value| posted_feed_moves(&posted, &program, op["id"].as_str().unwrap());
-    const TOL: f64 = 0.005;
-    assert_posted_mold_floor(feed_moves(top_finish), -1.0, TOL, true);
-    assert_posted_mold_floor(feed_moves(floor_finish), -13.0, TOL, false);
-
-    let land = mold_top_land(top, TOL);
-    let mut cross_distance_below_land = 0.0;
-    for segment in feed_moves(cross_finish) {
-        let [x0, y0, z0] = segment.start_work;
-        let [x1, y1, z1] = segment.end_work;
-        if z0.max(z1) < -1.0 - TOL {
-            cross_distance_below_land += (x1 - x0).hypot(y1 - y0);
-        }
-        if z0.min(z1) > -1.0 + TOL || z0.max(z1) < -1.0 - TOL {
-            continue;
-        }
-        assert!(segment.spline.is_none(), "{segment:?}");
-        let start = Point2::new(x0, y0);
-        let end = Point2::new(x1, y1);
-        let (lo, hi) = if z0 == z1 {
-            (0.0, 1.0)
-        } else {
-            let a = (-1.0 - TOL - z0) / (z1 - z0);
-            let b = (-1.0 + TOL - z0) / (z1 - z0);
-            (a.min(b).max(0.0), a.max(b).min(1.0))
-        };
-        let crosses_land = |motion: Seg2| {
-            if motion.from().distance(motion.to()) < 1e-8 {
-                land.contains(motion.from(), 0.0) == Containment::Inside
-            } else {
-                !land.segment_intervals(motion).unwrap().is_empty()
-            }
-        };
-        let intersects = if let Some(arc) = &segment.arc {
-            assert_eq!(arc.plane, Plane::Xy, "{segment:?}");
-            let center = Point2::new(arc.center_work[0], arc.center_work[1]);
-            let point =
-                |t| center + (start - center).rotate(Point2::from_angle(arc.sweep_radians * t));
-            // Seg2 arcs represent at most one revolution. Split any
-            // multi-turn helix remaining inside the Z band before testing it.
-            let pieces = (arc.sweep_radians.abs() * (hi - lo) / std::f64::consts::PI)
-                .ceil()
-                .max(1.0) as u32;
-            let t = |index| lo + (hi - lo) * f64::from(index) / f64::from(pieces);
-            (0..pieces).any(|index| {
-                crosses_land(Seg2::Arc {
-                    from: point(t(index)),
-                    to: point(t(index + 1)),
-                    center,
-                    ccw: arc.sweep_radians > 0.0,
-                })
-            })
-        } else {
-            crosses_land(Seg2::Line {
-                from: start.lerp(end, lo),
-                to: start.lerp(end, hi),
-            })
-        };
-        assert!(!intersects, "{segment:?}");
-    }
-    assert!(
-        cross_distance_below_land > 100.0,
-        "{cross_distance_below_land} mm"
-    );
-
-    let id = floor_finish["id"].as_str().unwrap();
-    let update = job
-        .edit(
-            "PATCH",
-            &format!("/ops/{id}"),
-            json!({"params":{"linking":"oneWay"}}),
-            rev(&plan),
-        )
-        .await;
-    let explicit = job.plan(rev(&update)).await;
-    let floor = op_by_id(&explicit, id);
-    assert_params(floor, &json!({"linking":"oneWay"}));
-    if floor["status"] == "generated" {
-        let (posted, program) = post_top(rev(&explicit)).await;
-        assert_posted_mold_floor(posted_feed_moves(&posted, &program, id), -13.0, TOL, true);
-    } else {
-        assert!(
-            matches!(floor["status"].as_str(), Some("disabled" | "refused")),
-            "{floor}"
-        );
-        let reason = floor["reason"].as_str().unwrap();
-        assert!(
-            reason.contains("Rough this area first") || reason.contains("One-way finishing needs"),
-            "{floor}"
-        );
-    }
-}
-
-fn posted_feed_moves<'a>(
-    posted: &Value,
-    program: &'a InterpretedProgram,
-    id: &str,
-) -> impl Iterator<Item = &'a Segment> + use<'a> {
-    let section = posted["sections"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|section| section["op"] == id)
-        .unwrap_or_else(|| panic!("Missing posted section for {id}"));
-    let start = section["startLine"].as_u64().unwrap() as usize;
-    let end = section["endLine"].as_u64().unwrap() as usize;
-    program
-        .segments
-        .iter()
-        .filter(move |segment| (start..=end).contains(&segment.line) && segment.is_feed())
-}
-
-fn assert_posted_mold_floor<'a>(
-    feeds: impl Iterator<Item = &'a Segment>,
-    depth: f64,
-    tolerance: f64,
-    one_way: bool,
-) {
-    let mut rows_at_depth = 0;
-    for segment in feeds {
-        let [x0, y0, z0] = segment.start_work;
-        let [x1, y1, z1] = segment.end_work;
-        let lateral = (x1 - x0).abs() > tolerance || (y1 - y0).abs() > tolerance;
-        if z0.min(z1) <= depth + 1.0 && (lateral || segment.arc.is_some()) {
-            if one_way {
-                assert!(
-                    x1 < x0
-                        && (y1 - y0).abs() < tolerance
-                        && segment.arc.is_none()
-                        && segment.spline.is_none(),
-                    "{segment:?}"
-                );
-            }
-            rows_at_depth +=
-                usize::from((z0 - depth).abs() < tolerance && (z1 - depth).abs() < tolerance);
-        }
-    }
-    assert!(rows_at_depth > 0, "No posted rows at Z{depth}");
-}
-
-fn mold_top_land(setup: &Value, tolerance: f64) -> Region2 {
-    let part =
-        chipwise_cam::analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
-    let origin: [f64; 3] = serde_json::from_value(setup["frame"]["originModel"].clone()).unwrap();
-    assert_eq!(
-        setup["frame"]["rotation"],
-        json!([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]])
-    );
-    let positions: Vec<f64> = serde_json::from_value(part.mesh["positions"].clone()).unwrap();
-    let indices: Vec<usize> = serde_json::from_value(part.mesh["indices"].clone()).unwrap();
-    let vertices = positions.as_chunks::<3>().0;
-    let triangles = indices.as_chunks::<3>().0.iter().filter_map(|indices| {
-        let points = indices.map(|index| vertices[index]);
-        points
-            .iter()
-            .all(|p| (p[2] - origin[2] + 1.0).abs() < tolerance)
-            .then(|| points.map(|p| Point2::new(p[0] - origin[0], p[1] - origin[1])))
-    });
-    let land = Region2::from_projected_triangles(triangles, tolerance)
-        .unwrap()
-        .offset(-tolerance, OffsetOptions::default())
-        .unwrap()
-        .region;
-    assert!(land.area() > 1000.0);
-    land
-}
-
-#[tokio::test]
-async fn mold_default_holding_tabs_post_and_retain_four_bridges() {
-    let job = Job::sample("mold").await;
-    let initial = job.plan(1).await;
-    let plan = job
-        .settings(
-            json!({"material":"acetal","coolant":"off","workholding":"plate",
-                   "post":"linuxcnc","prefs":{"plasticFinish":true}}),
-            rev(&initial),
-        )
-        .await;
-    let profile = ops(&plan)
-        .find(|op| op["name"] == "Mill outside profile")
-        .expect("generated mold profile");
-    assert_eq!(profile["status"], "generated", "{profile}");
-    assert_eq!(profile["params"]["floorZ"]["value"], -35.5);
-    let id = profile["id"].as_str().unwrap();
-    let route = format!("/ops/{id}");
-    let update = job
-        .edit(
-            "PATCH",
-            &route,
-            json!({"params":{"holdingTabs":true}}),
-            rev(&plan),
-        )
-        .await;
-    let current = rev(&update);
-    let plan = job.plan(current).await;
-    let profile = op_by_id(&plan, id);
-    assert_eq!(profile["status"], "generated", "{profile}");
-    assert_eq!(profile["params"]["floorZ"]["value"], -37.0);
-    assert_params(
-        profile,
-        &json!({"holdingTabs":true,"tabCount":4,"tabWidth":3,"tabHeight":1}),
-    );
-
-    job.verify(current).await;
-    let posted = json_request(
-        "POST",
-        &job.path("/post"),
-        json!({}),
-        Some(current),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
-    assert!(posted["files"][0]["url"].is_string(), "{posted}");
-    assert!(
-        posted["sections"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|section| section["op"] == id)
-    );
-    let sheet = request(
-        "GET",
-        &job.path(&format!(
-            "/setup-sheet.txt?post={}",
-            posted["postKey"].as_str().unwrap()
-        )),
-        "",
-        Body::empty(),
-        None,
-    )
-    .await;
-    let sheet = String::from_utf8(response_bytes(sheet, StatusCode::OK).await).unwrap();
-    assert!(
-        sheet
-            .lines()
-            .any(|line| line.contains("Retention") && line.contains("4 tabs 3.0 x 1.0 mm")),
-        "{sheet}"
-    );
-
-    let sim = get(&job.path(&format!("/sim?rev={current}&resolution=256"))).await;
-    assert_eq!(sim["summary"]["collisions"], 0);
-    assert_eq!(sim["summary"]["gougeMaxMm"], 0.0);
-    let volume = &sim["volume"];
-    let response = request(
-        "GET",
-        volume["url"].as_str().unwrap(),
-        "",
-        Body::empty(),
-        None,
-    )
-    .await;
-    let bytes = response_bytes(response, StatusCode::OK).await;
-    let dims: [usize; 3] = serde_json::from_value(volume["dims"].clone()).unwrap();
-    let min: [f64; 3] = serde_json::from_value(volume["min"].clone()).unwrap();
-    let max: [f64; 3] = serde_json::from_value(volume["max"].clone()).unwrap();
-    let removal = |point: [f64; 3]| {
-        let [x, y, z] = std::array::from_fn(|axis| {
-            let fraction = (point[axis] - min[axis]) / (max[axis] - min[axis]);
-            assert!((0.0..1.0).contains(&fraction), "{point:?}");
-            (fraction * dims[axis] as f64).floor() as usize
-        });
-        let offset = 2 * (x + dims[0] * (y + dims[1] * z));
-        u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
-    };
-    let cut = |point| {
-        assert!(
-            (1..u16::MAX).contains(&removal(point)),
-            "expected a cut at {point:?}"
-        );
-    };
-    // The four evenly spaced centers on the 12 mm cutter path project to
-    // these positions in the 2 mm band of blank around the part.
-    for [x, y] in [[54.2, 83.0], [113.0, 44.8], [59.8, 1.0], [1.0, 39.2]] {
-        assert_eq!(
-            removal([x, y, -36.5]),
-            u16::MAX,
-            "missing tab near [{x}, {y}]"
-        );
-        cut([x, y, -35.5]);
-    }
-    for [x, y] in [[35.0, 83.0], [113.0, 25.0], [39.0, 1.0], [1.0, 59.0]] {
-        cut([x, y, -36.5]);
-    }
-
-    let update = job
-        .edit("PATCH", &route, json!({"params":{"floorZ":-36.0}}), current)
-        .await;
-    let plan = job.plan(rev(&update)).await;
-    let refusal = &op_by_id(&plan, id)["refusal"];
-    assert_eq!(refusal["code"], "tab_setup", "{refusal}");
-    assert!(
-        refusal["detail"]
-            .as_str()
-            .unwrap()
-            .contains("continuous web")
-    );
-    assert!(refusal["detail"].as_str().unwrap().contains("Z -37.000 mm"));
-
-    let update = job
-        .edit(
-            "PATCH",
-            &route,
-            json!({"reset":["floorZ","tabCount"],"params":{"tabPlacement":"typed","tabPositions":[[50,82],[57,42]]}}),
-            rev(&plan),
-        )
-        .await;
-    let plan = job.plan(rev(&update)).await;
-    let refusal = &op_by_id(&plan, id)["refusal"];
-    assert_eq!(refusal["code"], "tab_placement", "{refusal}");
-    assert!(refusal["detail"].as_str().unwrap().contains("Tab 2"));
-    assert!(refusal["detail"].as_str().unwrap().contains("too far"));
-    assert_eq!(
-        refusal["at"],
-        json!({"frame":"setup","xyz":[57.0,42.0,-37.0]})
-    );
-}
-
-#[tokio::test]
-async fn playback_and_cycle_times_reconcile_for_each_operation_and_setup() {
-    let job = Job::sample("mold").await;
-    job.verify(1).await;
-    let snapshot = job.plan(1).await;
-    check_playback_times(&job, &snapshot).await;
-}
-
-#[tokio::test]
-async fn mold_cross_finish_displays_outside_entries_as_leads() {
-    let job = Job::sample("mold").await;
-    let initial = job.plan(1).await;
-    let mut saved = get(&job.path("/file")).await;
-    // Exercise the outside approach before the neighboring flats and their
-    // rest roughing clear the entry stock.
-    let floor_kind = chipwise_cam::spec::spec(chipwise_cam::spec::targets::FLAT_FINISH)
-        .unwrap()
-        .client_kinds[0]
-        .id;
-    for floor in ops(&initial).filter(|op| op["kind"] == floor_kind) {
-        let id = floor["id"].as_str().unwrap();
-        let operation = saved["engine"]["operations"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|op| op["id"] == id)
-            .unwrap();
-        operation["enabled"] = json!(false);
-        saved["ops"][id]["enabledEdited"] = json!(true);
-    }
-    let restored = job.edit("PUT", "/file", saved, rev(&initial)).await;
-    let initial = job.plan(rev(&restored)).await;
-    let finish = ops(&initial)
-        .find(|op| op["name"] == "Cross finish surface")
-        .unwrap();
-    let id = finish["id"].as_str().unwrap();
-    let edit = job
-        .edit(
-            "PATCH",
-            &format!("/ops/{id}"),
-            json!({"params":{"containment":{"minX":5,"maxX":50,"minY":5,"maxY":70}}}),
-            rev(&initial),
-        )
-        .await;
-    assert_eq!(edit["op"]["status"], "generated", "{}", edit["op"]);
-    let revision = rev(&edit);
-    let updated = job.plan(revision).await;
-    let finish = op_by_id(&updated, id);
-    let paths = get(&job.path(&format!("/toolpaths?ops={}&rev={revision}", finish["n"]))).await;
-    let path = &paths["ops"][0];
-    assert_eq!(path["id"], id);
-    let segments = STANDARD.decode(path["segments"].as_str().unwrap()).unwrap();
-    let kinds = path["kinds"].as_array().unwrap();
-    assert_eq!(segments.len(), kinds.len() * 24);
-    let mut entries = 0;
-    let mut lead_ends = Vec::new();
-    for (segment, kind) in segments.chunks_exact(24).zip(kinds) {
-        let [x0, y0, _, x1, y1, _] = std::array::from_fn(|i| {
-            f32::from_le_bytes(segment[4 * i..4 * i + 4].try_into().unwrap())
-        });
-        if y0 > 70.0 && y1 == 70.0 {
-            assert_eq!(kind, "lead");
-            entries += 1;
-        }
-        if kind == "lead" && lead_ends.len() < 5 {
-            lead_ends.push(([x0, y0], [x1, y1]));
-        }
-        if kind == "cut" {
-            assert!([x0, x1].iter().all(|x| (5.0..=50.0).contains(x)));
-            assert!([y0, y1].iter().all(|y| (5.0..=70.0).contains(y)));
-        }
-    }
-    assert!(
-        entries > 0,
-        "expected an outside lead into Y70: {lead_ends:?}"
-    );
-    assert!(kinds.iter().any(|kind| kind == "cut"));
-}
-
+/// A job file whose operation names no strategy is refused when read,
+/// with the kinds there are.
 #[test]
-fn cli_post_refuses_operations_without_a_strategy() {
+fn cli_post_refuses_an_operation_of_an_unknown_kind() {
     let directory = tempfile::tempdir().unwrap();
     let step = directory.path().join("cube.step");
     let job_file = directory.path().join("cube.json");
     let program = directory.path().join("cube.ngc");
     fs::write(&step, CUBE).unwrap();
     let part = chipwise_cam::analyse_step(CUBE).unwrap();
-    let mut job = chipwise_cam::plan(&part, chipwise_cam::Job::default())
-        .unwrap()
-        .job;
-    job.operations.push(chipwise_cam::Operation {
-        id: "3c1275d1-1008-407e-ba03-abb216640731".into(),
-        setup: job.setups[0].id.clone(),
-        kind: "test_unknown_operation".into(),
-        targets: Some(Default::default()),
-        ..Default::default()
-    });
+    let job = chipwise_cam::Planner::default()
+        .with_suggested_setups(&part, chipwise_cam::Job::default())
+        .unwrap();
+    let mut job = serde_json::to_value(chipwise_cam::plan(&part, job).unwrap().job).unwrap();
+    let setup = job["setups"][0]["id"].clone();
+    job["operations"].as_array_mut().unwrap().push(json!({
+        "id": "3c1275d1-1008-407e-ba03-abb216640731",
+        "setup": setup,
+        "kind": "test_unknown_operation",
+    }));
     fs::write(&job_file, serde_json::to_vec(&job).unwrap()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_chipwise-cam"))
         .arg("post")
@@ -583,8 +99,10 @@ fn cli_post_refuses_operations_without_a_strategy() {
         .arg(&program)
         .output()
         .unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("has no strategy yet"));
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("test_unknown_operation"), "{stderr}");
+    assert!(stderr.contains("expected one of facing,"), "{stderr}");
     assert!(!program.exists());
 }
 
@@ -592,27 +110,15 @@ fn cli_post_refuses_operations_without_a_strategy() {
 /// and require one decision: the same blocked reasons, or the same NC.
 async fn assert_web_and_cli_release_agree(job: &Job, revision: u64) -> Value {
     let report = job.verify(revision).await;
-    // Post as the workbench does: its program number, file name and the
-    // post's option defaults.
+    // Post as the workbench does: its program number and file name, and no
+    // post options, so the job's own are the ones posted and replayed.
     let snapshot = get(&job.route).await;
     let post = snapshot["settings"]["post"].as_str().unwrap_or("linuxcnc");
-    let posts = get("/api/posts").await;
-    let defaults: serde_json::Map<String, Value> = posts
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == post)
-        .and_then(|entry| entry["optionsSchema"]["properties"].as_object())
-        .into_iter()
-        .flatten()
-        .filter(|(_, property)| !property["default"].is_null())
-        .map(|(key, property)| (key.clone(), property["default"].clone()))
-        .collect();
     let web = json_request(
         "POST",
         &job.path("/post"),
         json!({"programNumber":"O1001", "fileName":"test-cube", "split":"perSetup",
-            "post":post, "options":defaults}),
+            "post":post}),
         Some(revision),
         StatusCode::OK,
     )
@@ -697,9 +203,8 @@ async fn export_refuses_a_program_verification_did_not_replay() {
     .await;
     let export = &posted["export"];
     assert_eq!(export["eligible"], false, "{export}");
-    assert_eq!(export["canPostAnyway"], false, "{export}");
     assert!(
-        export["mustResolveReasons"]
+        export["blockedReasons"]
             .as_array()
             .unwrap()
             .iter()
@@ -812,17 +317,30 @@ async fn a_posted_cube_reports_each_sections_spindle_speed_and_path_control() {
     )
     .await;
     assert_eq!(exact["checks"][0]["status"], "pass", "{exact}");
-    assert!(exact["files"][0]["cycleTimeJerkS"].is_number(), "{exact}");
+    // Verification replayed the job's own blended program, so this one is
+    // held, not handed over: it is listed with what holds it and what it
+    // wrote.
+    assert_eq!(exact["files"], json!([]), "{exact}");
+    let held = &exact["export"]["held"][0];
     assert!(
-        exact["sections"]
-            .as_array()
-            .unwrap()
+        held["heldBy"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("differs from the one verification replayed")),
+        "{exact}"
+    );
+    assert!(held["cycleTimeJerkS"].is_number(), "{exact}");
+    let sections = exact["sections"].as_array().unwrap();
+    assert!(!sections.is_empty(), "{exact}");
+    assert!(
+        sections
             .iter()
             .all(|section| section["pathControl"] == json!({"mode":"G61"}))
     );
 }
 
+const POCKET_PLATE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/pocket.step");
 const DRILLED_PLATE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/drilled-plate.step");
+const DISH: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/dish.step");
 
 /// The plastic finishing rule and a pause-free program, on a plate with one
 /// drilled hole: what the server shows of them.
@@ -843,7 +361,15 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
     assert!(depth > 0.0, "{profile}");
     let finish = &profile["readouts"]["contourPasses"]["finishing"];
     let stepdown = finish["stepdownMm"].as_f64().unwrap();
-    assert!((stepdown - depth).abs() < 1e-6, "{finish}");
+    // One pass takes the whole wall that is there: facing took the stock
+    // down to the model's top, and the stock's own top is within its
+    // tolerance of that face.
+    let faced = profile["readouts"]["heights"]["levels"]["modelTop"]
+        .as_f64()
+        .unwrap();
+    let wall = depth + faced;
+    assert!(wall > 0.0, "{profile}");
+    assert!(stepdown > wall - 1e-6 && stepdown < wall + 0.05, "{finish}");
     let finish_feed = finish["feedMmMin"].as_f64().unwrap();
     let radial_stock = profile["params"]["stepover"]["value"].as_f64().unwrap();
     assert_eq!(radial_stock, 0.3);
@@ -904,24 +430,61 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
     let end = section["endLine"].as_u64().unwrap() as usize;
     let mut finish_moves = 0;
     let factor = (1.0 - (1.0 - 2.0 * radial_stock / diameter).powi(2)).sqrt();
+    // Where each move of the section ends, and where the finishing pass runs.
+    let mut ends = Vec::new();
+    let mut finished = Vec::new();
     for line in program.lines().skip(start - 1).take(end - start + 1) {
         let word = |prefix| {
             line.split_whitespace()
                 .find_map(|word| word.strip_prefix(prefix)?.parse::<f64>().ok())
         };
-        // The links between passes run at the same feed above the stock; the
-        // finishing pass is the moves at that feed that end in it.
-        let in_stock = word('Z').is_some_and(|z| z < 0.0);
-        if let Some(feed) = word('F').filter(|feed| in_stock && (feed - finish_feed).abs() < 1e-5) {
-            assert!((word('Z').unwrap() + depth).abs() < 1e-6, "{line}");
+        if let (Some(x), Some(y), Some(z)) = (word('X'), word('Y'), word('Z')) {
+            ends.push([x, y, z]);
+            if word('F').is_some_and(|feed| (feed - finish_feed).abs() < 1e-5)
+                && (z + depth).abs() <= 1e-6
+            {
+                finished.push([x, y]);
+            }
+        }
+        // Links and entries run at the same feed above the cut, some of them
+        // below the stock top where earlier passes cleared it. The finishing
+        // pass is the moves at that feed that end at its depth, and nothing
+        // at that feed goes deeper.
+        let Some(z) = word('Z') else { continue };
+        if let Some(feed) = word('F').filter(|feed| (feed - finish_feed).abs() < 1e-5) {
+            assert!(z > -depth - 1e-6, "{line}");
+            if (z + depth).abs() > 1e-6 {
+                continue;
+            }
             let max_chip = feed / (rpm * flutes) * factor;
             // Acetal carbide wall-finishing profile minimum is 0.0044 × diameter.
             assert!(max_chip >= 0.0044 * diameter, "{max_chip:.8} mm");
             finish_moves += 1;
         }
     }
-    // The plate has four straight sides and four corner arcs.
-    assert_eq!(finish_moves, 8, "expected one finish loop");
+    // The plate has four straight sides and four corner arcs, and the loop
+    // starts and ends half-way along one side, which makes that side two
+    // moves. Three lead moves end at its depth too: the vertical arc and the
+    // arc it leads in on, and the arc it leads out on.
+    assert_eq!(
+        finish_moves,
+        9 + 3,
+        "expected one finish loop and its leads"
+    );
+    // The loop is entered and left on its leads, off the wall (#46, #162):
+    // nothing comes straight down onto a point of the finishing pass or
+    // lifts straight up from one.
+    for pair in ends.windows(2) {
+        let [[x0, y0, z0], [x1, y1, z1]] = [pair[0], pair[1]];
+        let vertical = (x1 - x0).abs() < 1e-6 && (y1 - y0).abs() < 1e-6 && (z1 - z0).abs() > 1e-6;
+        let on_the_pass = finished
+            .iter()
+            .any(|[x, y]| (x - x1).abs() < 1e-6 && (y - y1).abs() < 1e-6);
+        assert!(
+            !(vertical && on_the_pass && z0.min(z1) < -depth + 1e-6),
+            "a vertical move at X{x1} Y{y1} from Z{z0} to Z{z1} is on the finishing pass"
+        );
+    }
 
     let id = profile["id"].as_str().unwrap();
     let edited = job
@@ -939,24 +502,18 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         .iter()
         .find(|note| note["kind"] == "rubbing")
         .unwrap_or_else(|| panic!("no rubbing group: {}", edited["job"]["readiness"]));
-    let notes: Vec<_> = rubbing["targets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|target| target["op"] == id)
-        .filter_map(|target| target["text"].as_str())
-        .collect();
+    // The feed too light to cut is a problem; that spring passes may rub is
+    // advice, not listed (Gardner, 2026-12-09).
+    assert_eq!(rubbing["count"], 1, "{rubbing}");
+    assert_eq!(rubbing["target"]["op"], id, "{rubbing}");
+    let text = rubbing["text"].as_str().unwrap();
     assert!(
-        notes
-            .iter()
-            .any(|note| note.starts_with("Actual maximum chip thickness ")),
-        "{notes:?}"
+        text.starts_with("Actual maximum chip thickness "),
+        "{rubbing}"
     );
     assert!(
-        notes
-            .iter()
-            .any(|note| note.contains("0.0000 mm nominal chip thickness")),
-        "{notes:?}"
+        !text.contains("0.0000 mm nominal chip thickness"),
+        "{rubbing}"
     );
 }
 
@@ -1004,14 +561,17 @@ async fn a_cubes_setup_sheet_names_its_work_frame_and_planned_operations() {
     let job = Job::cube().await;
     let snapshot = job.plan(1).await;
     let snapshot = job
-        .settings(
-            json!({
-                "wcs":"G55", "origin":{"x":"min","y":"min","z":"stockTop"},
-                "coolant":"mist"
-            }),
+        .settings(json!({"coolant":"mist"}), rev(&snapshot))
+        .await;
+    let zeroed = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"wcs":"G55", "origin":{"x":"min","y":"min","z":"stockTop"}}),
             rev(&snapshot),
         )
         .await;
+    let snapshot = job.plan(rev(&zeroed)).await;
     let face = ops(&snapshot)
         .find(|operation| operation["kind"] == "facing")
         .expect("planned facing operation");
@@ -1050,4 +610,332 @@ async fn a_cubes_setup_sheet_names_its_work_frame_and_planned_operations() {
     let (setups, _) = check_sheet_heights("cube in G55", &job).await;
     assert_eq!(setups.len(), 1);
     assert_eq!(setups[0].sheet["wcs"], "G55");
+}
+
+/// Holding tabs on the cube, held on a plate: what the server adds to the
+/// planner's own tab tests. The cube's stock is 29.4 x 29.4 x 27.4 mm.
+#[tokio::test]
+async fn a_cube_on_a_plate_posts_four_holding_tabs_and_refuses_bad_ones() {
+    const STOCK_BOTTOM: f64 = -27.4;
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let plan = job
+        .settings(
+            json!({"material":"acetal","coolant":"off","workholding":"plate",
+                   "post":"linuxcnc","prefs":{"plasticFinish":true}}),
+            rev(&initial),
+        )
+        .await;
+    let profile = ops(&plan)
+        .find(|op| op["name"] == "Mill outside profile")
+        .expect("generated cube profile");
+    assert_eq!(profile["status"], "generated", "{profile}");
+    // Without tabs the profile stops above the stock bottom and leaves a web.
+    let web_floor = profile["params"]["floorZ"]["value"].as_f64().unwrap();
+    assert!(web_floor > STOCK_BOTTOM + 0.1, "{profile}");
+    let id = profile["id"].as_str().unwrap();
+    let route = format!("/ops/{id}");
+    let update = job
+        .edit(
+            "PATCH",
+            &route,
+            json!({"params":{"holdingTabs":true}}),
+            rev(&plan),
+        )
+        .await;
+    let current = rev(&update);
+    let plan = job.plan(current).await;
+    let profile = op_by_id(&plan, id);
+    assert_eq!(profile["status"], "generated", "{profile}");
+    // With tabs it cuts through, and the tabs hold the part.
+    assert_eq!(profile["params"]["floorZ"]["value"], STOCK_BOTTOM);
+    assert_params(
+        profile,
+        &json!({"holdingTabs":true,"tabCount":4,"tabWidth":3,"tabHeight":1}),
+    );
+
+    job.verify(current).await;
+    let posted = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({}),
+        Some(current),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    assert!(posted["files"][0]["url"].is_string(), "{posted}");
+    assert!(
+        posted["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|section| section["op"] == id)
+    );
+    let sheet = request(
+        "GET",
+        &job.path(&format!(
+            "/setup-sheet.txt?post={}",
+            posted["postKey"].as_str().unwrap()
+        )),
+        "",
+        Body::empty(),
+        None,
+    )
+    .await;
+    let sheet = String::from_utf8(response_bytes(sheet, StatusCode::OK).await).unwrap();
+    assert!(
+        sheet
+            .lines()
+            .any(|line| line.contains("Retention") && line.contains("4 tabs 3.0 x 1.0 mm")),
+        "{sheet}"
+    );
+
+    // The path rides over each tab on a plateau one tab height above the
+    // stock bottom. Seen from the 2 mm band of blank around the part, the
+    // plateaus of every pass fall at four places.
+    let paths = get(&job.path(&format!("/toolpaths?ops={}&rev={current}", profile["n"]))).await;
+    let path = &paths["ops"][0];
+    assert_eq!(path["id"], id);
+    let segments = STANDARD.decode(path["segments"].as_str().unwrap()).unwrap();
+    let band = |value: f32| f64::from(value).clamp(1.0, 28.4);
+    let mut tabs: Vec<[f64; 2]> = Vec::new();
+    let mut between: Vec<[f64; 2]> = Vec::new();
+    for segment in segments.chunks_exact(24) {
+        let [x0, y0, z0, x1, y1, z1] = std::array::from_fn(|i| {
+            f32::from_le_bytes(segment[4 * i..4 * i + 4].try_into().unwrap())
+        });
+        let middle = [band((x0 + x1) / 2.0), band((y0 + y1) / 2.0)];
+        let level = |z: f64| (f64::from(z0) - z).abs() < 1e-3 && (f64::from(z1) - z).abs() < 1e-3;
+        let far = |points: &[[f64; 2]], limit: f64| {
+            points
+                .iter()
+                .all(|point| (point[0] - middle[0]).hypot(point[1] - middle[1]) > limit)
+        };
+        if level(STOCK_BOTTOM + 1.0) && far(&tabs, 2.0) {
+            tabs.push(middle);
+        } else if level(STOCK_BOTTOM) && (x1 - x0).hypot(y1 - y0) > 4.0 {
+            between.push(middle);
+        }
+    }
+    assert_eq!(tabs.len(), 4, "{tabs:?}");
+    between.retain(|point| {
+        tabs.iter()
+            .all(|tab| (tab[0] - point[0]).hypot(tab[1] - point[1]) > 6.0)
+    });
+    assert!(!between.is_empty());
+
+    // The simulated stock keeps a bridge at each of them and is cut through
+    // between them.
+    let sim = get(&job.path(&format!("/sim?rev={current}&resolution=256"))).await;
+    assert_eq!(sim["summary"]["collisions"], 0);
+    assert_eq!(sim["summary"]["gougeMaxMm"], 0.0);
+    let volume = &sim["volume"];
+    let response = request(
+        "GET",
+        volume["url"].as_str().unwrap(),
+        "",
+        Body::empty(),
+        None,
+    )
+    .await;
+    let bytes = response_bytes(response, StatusCode::OK).await;
+    let dims: [usize; 3] = serde_json::from_value(volume["dims"].clone()).unwrap();
+    let min: [f64; 3] = serde_json::from_value(volume["min"].clone()).unwrap();
+    let max: [f64; 3] = serde_json::from_value(volume["max"].clone()).unwrap();
+    let removal = |point: [f64; 3]| {
+        let [x, y, z] = std::array::from_fn(|axis| {
+            let fraction = (point[axis] - min[axis]) / (max[axis] - min[axis]);
+            assert!((0.0..1.0).contains(&fraction), "{point:?}");
+            (fraction * dims[axis] as f64).floor() as usize
+        });
+        let offset = 2 * (x + dims[0] * (y + dims[1] * z));
+        u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+    };
+    let cut = |point| {
+        assert!(
+            (1..u16::MAX).contains(&removal(point)),
+            "expected a cut at {point:?}; tabs {tabs:?}"
+        );
+    };
+    for [x, y] in tabs.iter().copied() {
+        assert_eq!(
+            removal([x, y, STOCK_BOTTOM + 0.5]),
+            u16::MAX,
+            "missing tab near [{x}, {y}]; tabs {tabs:?}"
+        );
+        cut([x, y, STOCK_BOTTOM + 1.5]);
+    }
+    for [x, y] in between.iter().copied() {
+        cut([x, y, STOCK_BOTTOM + 0.5]);
+    }
+
+    let update = job
+        .edit(
+            "PATCH",
+            &route,
+            json!({"params":{"floorZ":STOCK_BOTTOM + 1.0}}),
+            current,
+        )
+        .await;
+    let plan = job.plan(rev(&update)).await;
+    let refusal = &op_by_id(&plan, id)["refusal"];
+    assert_eq!(refusal["code"], "tab_setup", "{refusal}");
+    assert!(
+        refusal["detail"]
+            .as_str()
+            .unwrap()
+            .contains("continuous web")
+    );
+    assert!(refusal["detail"].as_str().unwrap().contains("Z -27.400 mm"));
+
+    // The first typed tab is on the part's edge; the second is at its middle.
+    let update = job
+        .edit(
+            "PATCH",
+            &route,
+            json!({"reset":["floorZ","tabCount"],"params":{"tabPlacement":"typed","tabPositions":[[14.7,27.4],[14.7,14.7]]}}),
+            rev(&plan),
+        )
+        .await;
+    let plan = job.plan(rev(&update)).await;
+    let refusal = &op_by_id(&plan, id)["refusal"];
+    assert_eq!(refusal["code"], "tab_placement", "{refusal}");
+    assert!(refusal["detail"].as_str().unwrap().contains("Tab 2"));
+    assert!(refusal["detail"].as_str().unwrap().contains("too far"));
+    assert_eq!(
+        refusal["at"],
+        json!({"frame":"setup","xyz":[14.7,14.7,STOCK_BOTTOM]})
+    );
+}
+
+/// Flat finishing as posted, on a plate with one closed pocket: the top face
+/// in one-way rows and the pocket floor zig-zag. One-way rows on the closed
+/// floor have no opening to enter from, so each is entered by a straight
+/// drop beside the pocket's wall.
+#[tokio::test]
+async fn a_pocket_plates_flats_post_one_way_on_top_and_zigzag_on_the_floor() {
+    let job = Job::upload_step("pocket.step", POCKET_PLATE).await;
+    let plan = job.plan(1).await;
+    let operation = |name| ops(&plan).find(|op| op["name"] == name).unwrap();
+    let top_finish = operation("Finish top face Z-1");
+    let floor_finish = operation("Finish floor Z-5");
+    assert_eq!(top_finish["status"], "generated", "{top_finish}");
+    assert_eq!(floor_finish["status"], "generated", "{floor_finish}");
+    assert_eq!(top_finish["params"]["linking"]["value"], "oneWay");
+    assert_eq!(floor_finish["params"]["linking"]["value"], "zigzag");
+
+    let post = async |revision| {
+        let posted = json_request(
+            "POST",
+            &job.path("/post"),
+            json!({}),
+            Some(revision),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+        let url = posted["files"][0]["url"].as_str().unwrap();
+        let bytes = response_bytes(
+            request("GET", url, "", Body::empty(), None).await,
+            StatusCode::OK,
+        )
+        .await;
+        let program = interpret(
+            std::str::from_utf8(&bytes).unwrap(),
+            &MachineConfig::default(),
+        );
+        (posted, program)
+    };
+    let (posted, program) = post(rev(&plan)).await;
+    let feed_moves = |op: &Value| posted_feed_moves(&posted, &program, op["id"].as_str().unwrap());
+    const TOL: f64 = 0.005;
+    assert_posted_flat_rows(feed_moves(top_finish), -1.0, TOL, true);
+    assert_posted_flat_rows(feed_moves(floor_finish), -5.0, TOL, false);
+
+    let id = floor_finish["id"].as_str().unwrap();
+    let update = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":{"linking":"oneWay"}}),
+            rev(&plan),
+        )
+        .await;
+    let explicit = job.plan(rev(&update)).await;
+    let floor = op_by_id(&explicit, id);
+    assert_params(floor, &json!({"linking":"oneWay"}));
+    // A closed pocket has no opening to enter a one-way row from. The rows
+    // were refused for that until the tool could drop beside the wall.
+    assert_eq!(floor["status"], "generated", "{floor}");
+    let (posted, program) = post(rev(&explicit)).await;
+    assert_posted_flat_rows(posted_feed_moves(&posted, &program, id), -5.0, TOL, true);
+}
+
+/// The dish coupon's default job roughs its cavity with Wavefront Adaptive
+/// and finishes the cavity with one steep-and-shallow pass, split at the
+/// automatic 45°, that works below the top land and never runs along it.
+/// The posted program replays with no gouge, collision or rapid into stock.
+#[tokio::test]
+async fn a_dishs_surface_finish_splits_at_45_degrees_and_stays_off_the_top_land() {
+    let job = Job::upload_step("dish.step", DISH).await;
+    let plan = job.plan(1).await;
+    let top = &plan["setups"][0];
+    let kind = |kind| {
+        let mut found = top["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["kind"] == kind);
+        let op = found
+            .next()
+            .unwrap_or_else(|| panic!("no {kind}: {}", top["ops"]));
+        assert!(found.next().is_none(), "{kind}: {}", top["ops"]);
+        assert_eq!(op["status"], "generated", "{op}");
+        op
+    };
+    kind("adaptive");
+    let surface = kind("steepShallow");
+    let split = &surface["params"]["crossoverSlope"];
+    assert_eq!(split["value"], 45.0, "{split}");
+    assert_eq!(split["source"], "auto", "{split}");
+
+    let report = job.verify(rev(&plan)).await;
+    let dangers: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| {
+            matches!(
+                problem["kind"].as_str(),
+                Some("gouge" | "collision" | "rapid_into_stock")
+            )
+        })
+        .collect();
+    assert!(dangers.is_empty(), "{dangers:?}");
+
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    let url = posted["files"][0]["url"].as_str().unwrap();
+    let bytes = response_bytes(
+        request("GET", url, "", Body::empty(), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let program = interpret(
+        std::str::from_utf8(&bytes).unwrap(),
+        &MachineConfig::default(),
+    );
+    // The blank stands 1 mm over the plate, so the land is at Z-1: the
+    // 30 mm square less the dish's rim, of radius² 12² - 7.5² = 87.75. The
+    // shallow band alone, the dish within 12 sin 45° = 8.5 mm of its middle,
+    // is about 226 mm², which rows at any stepover under 4 mm cover with
+    // more than 50 mm of feed.
+    const TOL: f64 = 0.005;
+    let land = land_at(DISH, top, -1.0, TOL);
+    let area = 30.0 * 30.0 - std::f64::consts::PI * 87.75;
+    assert!((land.area() - area).abs() < 0.01 * area, "{}", land.area());
+    let feeds = posted_feed_moves(&posted, &program, surface["id"].as_str().unwrap());
+    let below = distance_fed_below_a_land(feeds, &land, -1.0, TOL);
+    assert!(below > 50.0, "{below} mm");
 }

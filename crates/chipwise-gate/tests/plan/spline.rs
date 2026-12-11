@@ -8,11 +8,11 @@ use chipwise_camcore::{
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::PlanError,
 };
-use chipwise_gate::chain::{self, FixtureMesh, LowerInput, LowerTool, PlanInput};
+use chipwise_chain::{self as chain, FixtureMesh, LowerInput, LowerTool, PlanInput};
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Aabb3, Point3, Rigid, Unit3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_kinematics::{LowerOptions, Setup, profiles};
 use chipwise_post::{WorkOffset, tcp};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{Feed, MoveKind, PoseSample, Span};
 use chipwise_tools::ToolKind;

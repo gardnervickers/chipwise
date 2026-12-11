@@ -163,8 +163,7 @@ impl Pattern for Slotting {
             return Err(invalid("Slotting requires an incoming stock model."));
         };
         let enclosure = stock
-            .clearance_bounds()
-            .map_err(|_| invalid("Could not read the stock enclosure for slotting."))?
+            .material_bounds()
             .filter(|bounds| !bounds.is_empty())
             .ok_or_else(|| invalid("The stock enclosure is empty."))?;
         let inverse = frame.inverse();

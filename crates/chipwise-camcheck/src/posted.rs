@@ -4,13 +4,14 @@
 
 use std::collections::BTreeMap;
 
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Part, Rigid, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{LowerOptions, Lowered, MachineModel, Setup, lower, profiles};
 use chipwise_post::{
     WorkOffset,
     tcp::{self, Posted, Request, ToolAssignment},
 };
-use chipwise_sim::stock::{RemovalAuthorization, Simulation, StockShape};
+use chipwise_sim::verdict::{RemovalAuthorization, Simulation};
 
 use crate::{
     Case, Error,

@@ -77,8 +77,13 @@ impl SetupAssemblies {
             let mut users = BTreeMap::<&str, ToolUsers>::new();
             for path in &program.toolpaths {
                 let tool = path.tool.0.as_str();
+                // A visit's path belongs to the operation it is a visit of.
+                let id = planned
+                    .visit_of
+                    .get(&path.op.0)
+                    .map_or(path.op.0.as_str(), String::as_str);
                 let operation = operations
-                    .get(path.op.0.as_str())
+                    .get(id)
                     .ok_or_else(|| format!("Unknown canonical operation {}", path.op.0))?;
                 let cut = operation
                     .calculated
@@ -242,7 +247,9 @@ fn holder_clearance(tool: &Value, reach: f64) -> f64 {
     } else {
         number(tool, "flute_length")
     };
-    1.0f64.max(shoulder - reach)
+    // The holder stays clear of the stock top by at least 1 mm, above the
+    // flutes however shallow the cut.
+    1.0 + (shoulder - reach).max(0.0)
 }
 
 pub(crate) fn minimum_stickout(tool: &Value, reach: f64) -> f64 {

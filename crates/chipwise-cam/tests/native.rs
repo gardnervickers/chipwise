@@ -1,9 +1,15 @@
+use chipwise_cam::spec::OpKind;
 use std::sync::{Arc, Mutex};
 
 use chipwise_cam::{
-    CancellationToken, Job, Operation, PLAN_CANCELED, Planner, analyse_step, engine::NextRegistry,
-    plan,
+    CancellationToken, Job, Operation, PLAN_CANCELED, Part, Planned, Planner, analyse_step,
+    engine::NextRegistry,
 };
+
+/// Plan a job on the setups the part calls for.
+fn plan(part: &Part, job: Job) -> Result<Planned, String> {
+    chipwise_cam::plan(part, Planner::default().with_suggested_setups(part, job)?)
+}
 use chipwise_toolpath::{CoolantMode, MachineEvent, Span};
 use serde_json::json;
 
@@ -38,7 +44,7 @@ fn saved_machine_alias_migrates_and_rigid_tap_reaches_operation_params() {
             .job
             .operations
             .iter()
-            .find(|op| op.kind == "facing")
+            .find(|op| op.kind == OpKind::Facing)
             .unwrap();
         let expected = json!({"value":rigid_tap,"source":"job","valid":true});
         assert_eq!(facing.params["rigidTap"], expected);
@@ -59,7 +65,7 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
     );
     let mut job = initial.job;
     for op in &mut job.operations {
-        op.enabled = op.kind == "facing";
+        op.enabled = op.kind == OpKind::Facing;
     }
     for (settings, expected_mode, coolant, source) in [
         (json!({}), "flood", CoolantMode::Flood, "auto"),
@@ -96,7 +102,7 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
             .job
             .operations
             .iter()
-            .find(|op| op.kind == "facing")
+            .find(|op| op.kind == OpKind::Facing)
             .unwrap();
         assert_eq!(
             facing.params["coolant"]["value"], expected_mode,
@@ -123,56 +129,41 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
     }
 }
 
+/// An operation whose kind names no strategy is refused when the job is
+/// read, naming the kinds there are.
 #[test]
-fn operations_without_a_strategy_block_export_until_disabled() {
-    let part = analyse_step(MM).unwrap();
-    let defaults = plan(&part, Job::default()).unwrap();
-    assert!(defaults.has_toolpaths());
-    assert!(defaults.export.eligible);
-    let mut job = defaults.job;
-    let unsupported = "3c1275d1-1008-407e-ba03-abb216640731";
-    job.operations.push(Operation {
-        id: unsupported.into(),
-        setup: job.setups[0].id.clone(),
-        kind: "test_unknown_operation".into(),
-        targets: Some(Default::default()),
-        ..Default::default()
-    });
-    let planned = plan(&part, job).unwrap();
-    assert!(!planned.export.eligible);
-    assert_eq!(planned.readiness["state"], "blocked");
-    let blocked: Vec<_> = planned.readiness["blockers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|blocker| blocker["kind"] == "unavailable")
-        .map(|blocker| blocker["target"]["op"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(blocked, [unsupported]);
-
-    let mut job = planned.job;
-    job.operations
-        .iter_mut()
-        .find(|op| op.id == unsupported)
-        .unwrap()
-        .enabled = false;
-    let planned = plan(&part, job).unwrap();
-    assert!(
-        planned.export.eligible,
-        "{:?}",
-        planned.export.blocking_reasons
-    );
-    assert_eq!(planned.readiness["state"], "ready");
+fn an_operation_of_an_unknown_kind_is_refused_on_reading() {
+    let error = serde_json::from_value::<Operation>(json!({"kind": "test_unknown_operation"}))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("\"test_unknown_operation\""), "{error}");
+    assert!(error.contains("expected one of facing,"), "{error}");
 }
 
 /// Every operation is a possible place to stop. Each stopped plan must leave the
-/// planner with nothing but results an uninterrupted plan would also reach.
+/// planner with nothing but results an uninterrupted plan would also reach. On
+/// the drilled plate: facing, roughing, a floor finish, a spot drill, a drill
+/// and the outside profile, each a place to stop.
 #[test]
-fn a_canceled_plan_stops_without_changing_the_next_one() {
-    let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
+fn a_canceled_plan_of_the_drilled_plate_stops_without_changing_the_next_one() {
+    canceled_plans_leave_the_next_one_alone(include_bytes!(
+        "../../../cam/fixtures/coupons/drilled-plate.step"
+    ));
+}
+
+/// Stop the suggested job's plan at each operation in turn, then plan it
+/// through, and require the same outcomes as a plan that was never stopped.
+fn canceled_plans_leave_the_next_one_alone(step: &[u8]) {
+    let part = analyse_step(step).unwrap();
     let outcomes = |planner: &mut Planner| {
         let planned = planner
-            .plan_preview_with_registry(&part, Job::default(), wavefront::registry())
+            .plan_preview_with_registry(
+                &part,
+                chipwise_cam::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                wavefront::registry(),
+            )
             .unwrap();
         planned
             .operation_outcomes
@@ -202,8 +193,13 @@ fn a_canceled_plan_stops_without_changing_the_next_one() {
                 }
             }
         })));
-        let result =
-            planner.plan_preview_with_registry(&part, Job::default(), wavefront::registry());
+        let result = planner.plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            wavefront::registry(),
+        );
         let Err(error) = result else { break };
         assert_eq!(error, PLAN_CANCELED);
         stops += 1;

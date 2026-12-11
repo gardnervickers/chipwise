@@ -198,7 +198,9 @@ impl RemovalVolumes {
     }
 }
 
-/// A finite part-frame volume in which a specific operation may cut the target.
+/// A finite part-frame volume in which a specific operation may cut the target:
+/// a cylinder, optionally ending in a coaxial conical point below its floor,
+/// as a drilled hole's modelled opening does.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "CylinderDimensions")]
 pub struct RemovalCylinder {
@@ -206,6 +208,12 @@ pub struct RemovalCylinder {
     axis_out: Unit3,
     depth_mm: f64,
     radius_mm: f64,
+    #[serde(skip_serializing_if = "is_flat")]
+    point_mm: f64,
+}
+
+fn is_flat(point_mm: &f64) -> bool {
+    *point_mm == 0.0
 }
 
 #[derive(Deserialize)]
@@ -214,6 +222,8 @@ struct CylinderDimensions {
     axis_out: Unit3,
     depth_mm: f64,
     radius_mm: f64,
+    #[serde(default)]
+    point_mm: f64,
 }
 
 impl TryFrom<CylinderDimensions> for RemovalCylinder {
@@ -226,7 +236,8 @@ impl TryFrom<CylinderDimensions> for RemovalCylinder {
             dimensions.depth_mm,
             dimensions.radius_mm,
         )
-        .ok_or("Removal cylinder needs finite dimensions and positive radius and depth")
+        .and_then(|cylinder| cylinder.with_point(dimensions.point_mm))
+        .ok_or("Removal cylinder needs finite dimensions, positive radius and depth and a nonnegative point")
     }
 }
 
@@ -244,7 +255,17 @@ impl RemovalCylinder {
             axis_out,
             depth_mm,
             radius_mm,
+            point_mm: 0.0,
         })
+    }
+
+    /// The same cylinder ending in a coaxial cone whose apex lies `point_mm`
+    /// below its floor, on the axis. Zero keeps the flat floor.
+    pub fn with_point(self, point_mm: f64) -> Option<Self> {
+        (point_mm.is_finite()
+            && point_mm >= 0.0
+            && (self.mouth - self.axis_out.get() * (self.depth_mm + point_mm)).is_finite())
+        .then_some(Self { point_mm, ..self })
     }
 
     /// Centre of the top cap in the part frame.
@@ -267,6 +288,11 @@ impl RemovalCylinder {
         self.radius_mm
     }
 
+    /// Axial length of the conical point below the floor, zero when flat.
+    pub fn point_mm(self) -> f64 {
+        self.point_mm
+    }
+
     /// Express the cylinder in another rigid frame.
     pub fn transformed<A: Frame, B: Frame>(self, transform: &Rigid<A, B>) -> Option<Self> {
         Self::new(
@@ -276,17 +302,54 @@ impl RemovalCylinder {
                 .into_inner(),
             self.depth_mm,
             self.radius_mm,
-        )
+        )?
+        .with_point(self.point_mm)
     }
 
-    /// Signed Euclidean distance, negative within the finite cylinder.
+    /// Signed Euclidean distance, negative within the finite cylinder and
+    /// its point.
     pub fn signed_distance(self, point: Point3) -> f64 {
         let delta = point - self.mouth;
         let axis = self.axis_out.get();
-        let z = delta.dot(axis);
-        let radial = delta.cross(axis).length() - self.radius_mm;
+        self.meridian_signed_distance(delta.cross(axis).length(), delta.dot(axis))
+    }
+
+    /// [Self::signed_distance] at distance `rho` from the axis and `z` along
+    /// `axis_out` from the mouth. It is convex in (rho, z), so over a box of
+    /// those its largest value is at a corner.
+    pub fn meridian_signed_distance(self, rho: f64, z: f64) -> f64 {
+        let radial = rho - self.radius_mm;
         let axial = z.max(-self.depth_mm - z);
-        radial.max(0.0).hypot(axial.max(0.0)) + radial.max(axial).min(0.0)
+        let cylinder = radial.max(0.0).hypot(axial.max(0.0)) + radial.max(axial).min(0.0);
+        if self.point_mm == 0.0 {
+            return cylinder;
+        }
+        // The solid is convex and turned about the axis, so its distance is
+        // that of the meridian section: the rectangle above the floor and the
+        // triangle from the floor's rim to the apex, joined into one convex
+        // polygon. Within that polygon the depth is the least distance to its
+        // edges; outside it, the distance to the nearest edge.
+        let (r, d, h) = (self.radius_mm, self.depth_mm, self.point_mm);
+        let at = [rho, z];
+        let edges = [
+            ([-r, 0.0], [r, 0.0]),
+            ([r, 0.0], [r, -d]),
+            ([r, -d], [0.0, -d - h]),
+            ([0.0, -d - h], [-r, -d]),
+            ([-r, -d], [-r, 0.0]),
+        ];
+        let mut nearest = f64::INFINITY;
+        let mut inside = true;
+        for ([ax, az], [bx, bz]) in edges {
+            let (ex, ez) = (bx - ax, bz - az);
+            let (px, pz) = (at[0] - ax, at[1] - az);
+            let t = ((px * ex + pz * ez) / (ex * ex + ez * ez)).clamp(0.0, 1.0);
+            let (gx, gz) = (px - t * ex, pz - t * ez);
+            nearest = nearest.min((gx * gx + gz * gz).sqrt());
+            // Clockwise edges: the interior lies to the right of each one.
+            inside &= ex * pz - ez * px <= 0.0;
+        }
+        if inside { -nearest } else { nearest }
     }
 }
 
@@ -329,5 +392,47 @@ mod tests {
             decoded.deviation_distance(Point3::new(2.0, 0.0, -4.25)),
             0.25
         );
+    }
+
+    // A 4 mm bore 3 deep ending in a point 1.5 long: its side runs 2.5 mm
+    // from rim to apex, a 3-4-5 triangle, so the half-angle a has sin 0.8
+    // and cos 0.6.
+    #[test]
+    fn a_pointed_cylinder_measures_its_cone_and_keeps_the_flat_encoding() {
+        let flat = RemovalCylinder::new(Point3::ZERO, Unit3::Z, 3.0, 2.0).unwrap();
+        let drilled = flat.with_point(1.5).unwrap();
+        assert!(flat.with_point(-1.0).is_none());
+        assert_eq!(drilled.point_mm(), 1.5);
+        // Above and beside the cylinder nothing changes.
+        for at in [
+            Point3::new(2.5, 0.0, -1.0),
+            Point3::new(0.0, 0.0, 0.5),
+            Point3::new(1.0, 0.0, -1.0),
+        ] {
+            assert!(
+                (drilled.signed_distance(at) - flat.signed_distance(at)).abs() < 1e-12,
+                "{at}"
+            );
+        }
+        // The apex is on the boundary and a point below it outside by the
+        // gap. One on the axis 0.5 above the apex is inside by its distance
+        // to the side, 0.5 sin a.
+        let apex = Point3::new(0.0, 0.0, -4.5);
+        assert!(drilled.signed_distance(apex).abs() < 1e-12);
+        assert!((drilled.signed_distance(apex - Vec3::Z * 0.5) - 0.5).abs() < 1e-12);
+        let above_apex = apex + Vec3::Z * 0.5;
+        assert!((drilled.signed_distance(above_apex) + 0.4).abs() < 1e-12);
+        // Off the middle of the side along its outward normal (cos a, -sin a).
+        let on_side = Point3::new(1.0, 0.0, -3.75);
+        let off_side = on_side + Vec3::new(0.6, 0.0, -0.8) * 0.25;
+        assert!((drilled.signed_distance(off_side) - 0.25).abs() < 1e-12);
+        assert!(flat.signed_distance(off_side) > 0.25);
+        // A flat cylinder encodes as before; a pointed one round-trips.
+        assert!(!serde_json::to_string(&flat).unwrap().contains("point_mm"));
+        let volumes = RemovalVolumes::from_cylinders(vec![drilled]);
+        let decoded: RemovalVolumes =
+            serde_json::from_str(&serde_json::to_string(&volumes).unwrap()).unwrap();
+        assert_eq!(decoded, volumes);
+        assert!(decoded.contains(above_apex));
     }
 }

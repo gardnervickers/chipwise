@@ -15,6 +15,10 @@ pub struct MachineOverrides {
     pub rpm_max: Option<f64>,
     pub max_feed: Option<f64>,
     pub rigid_tap: Option<bool>,
+    /// Which way the machine's rotary turns for a positive angle: 1 by the
+    /// right hand about its axis, -1 the other way. Replaces the profile's
+    /// sign, which is not measured on the machine.
+    pub rotary_sign: Option<f64>,
 }
 
 impl MachineOverrides {
@@ -266,16 +270,13 @@ pub(crate) fn post_options(job: &Job, coolant: PostCoolant) -> Result<PostOption
     Ok(options)
 }
 
-pub(crate) fn setup_offset_override(job: &Job, first: bool) -> Option<chipwise_post::WorkOffset> {
-    job.post_options.work_offset.or(job.wcs.filter(|_| first))
+pub(crate) fn setup_offset_override(job: &Job, _first: bool) -> Option<chipwise_post::WorkOffset> {
+    job.post_options.work_offset
 }
 
 pub(crate) fn configure_setup(job: &Job, first: bool, setup: &mut Setup) {
     if let Some(offset) = setup_offset_override(job, first) {
         setup.work_offset = offset.code().into();
-    }
-    if let Some(origin) = job.origin {
-        setup.origin = origin;
     }
 }
 
@@ -303,26 +304,24 @@ pub(crate) fn matches_tool(tool: &Value, allowed: &[String]) -> bool {
 
 /// The standard 2 mm job uses the legacy recognition policy. Wider margins
 /// also suggest an outside finish where the mesh qualifies.
-pub(crate) fn has_side_stock(part: Bounds, stock: Bounds, side: &str) -> bool {
-    let normal = match side {
-        "left" | "right" => 0,
-        "front" | "back" => 1,
-        _ => 2,
-    };
+pub(crate) fn has_side_stock(part: Bounds, stock: Bounds, up: [f64; 3]) -> bool {
+    let (normal, _) = model_axis(up);
     (0..3).filter(|axis| *axis != normal).any(|axis| {
         part.min[axis] - stock.min[axis] > 2.0001 || stock.max[axis] - part.max[axis] > 2.0001
     })
 }
 
-pub(crate) fn stock_result(part: Bounds, stock: Bounds, side: &str) -> String {
-    let (normal, negative) = match side {
-        "bottom" => (2, true),
-        "front" => (1, true),
-        "back" => (1, false),
-        "left" => (0, true),
-        "right" => (0, false),
-        _ => (2, false),
-    };
+/// The model axis an axis-aligned setup direction runs along, and whether
+/// it points down that axis.
+fn model_axis(up: [f64; 3]) -> (usize, bool) {
+    let axis = (0..3)
+        .max_by(|&a, &b| up[a].abs().total_cmp(&up[b].abs()))
+        .unwrap_or(2);
+    (axis, up[axis] < 0.)
+}
+
+pub(crate) fn stock_result(part: Bounds, stock: Bounds, up: [f64; 3]) -> String {
+    let (normal, negative) = model_axis(up);
     let lo: [f64; 3] = std::array::from_fn(|i| (part.min[i] - stock.min[i]).max(0.));
     let hi: [f64; 3] = std::array::from_fn(|i| (stock.max[i] - part.max[i]).max(0.));
     let top = if negative { lo[normal] } else { hi[normal] };
@@ -428,9 +427,9 @@ pub(crate) fn reframe_geometry(
     let Some(previous) = &operation.geometry_frame else {
         return Ok(geometry);
     };
-    if previous.side != current.side {
+    if previous.rotation != current.rotation {
         return Err(
-            "the authored target uses another setup side; author it again in the current setup"
+            "the authored target was made with the setup turned another way; author it again in the current setup"
                 .into(),
         );
     }
@@ -526,32 +525,77 @@ mod tests {
     }
 
     #[test]
-    fn stock_modes_produce_checked_physical_bounds() {
+    fn stock_kinds_produce_checked_physical_bounds() {
         let part = Bounds {
             min: [-5., -6., 0.],
             max: [5., 6., 8.],
         };
-        let offset: Stock = serde_json::from_value(json!({"mode":"offset","sides":5.,"top":3.,
-            "perSide":{"minX":2.,"maxY":0.}}))
+        let relative: Stock = serde_json::from_value(json!({"kind":"relative",
+            "xMin":2.,"xMax":5.,"yMin":5.,"yMax":0.,"zMin":0.,"zMax":3.}))
         .unwrap();
         assert_eq!(
-            offset.bounds(part).unwrap(),
+            relative.bounds(part).unwrap(),
             Bounds {
                 min: [-7., -11., 0.],
                 max: [10., 6., 11.]
             }
         );
         let centered: Stock =
-            serde_json::from_value(json!({"mode":"box","size":[12.,14.,10.]})).unwrap();
-        let explicit: Stock = serde_json::from_value(json!({"mode":"explicit",
+            serde_json::from_value(json!({"kind":"fixed","size":[12.,14.,10.]})).unwrap();
+        let at: Stock = serde_json::from_value(json!({"kind":"bounds",
             "min":[-6.,-7.,-1.],"max":[6.,7.,9.]}))
         .unwrap();
+        assert_eq!(centered.bounds(part).unwrap(), at.bounds(part).unwrap());
+        // A fixed box placed 1 mm above the part's top and flush with its
+        // left side.
+        let placed: Stock = serde_json::from_value(json!({"kind":"fixed","size":[12.,14.,10.],
+            "place":[{"fromMin":0.},"center",{"fromMax":1.}]}))
+        .unwrap();
         assert_eq!(
-            centered.bounds(part).unwrap(),
-            explicit.bounds(part).unwrap()
+            placed.bounds(part).unwrap(),
+            Bounds {
+                min: [-5., -7., -1.],
+                max: [7., 7., 9.]
+            }
         );
-        let saved: Stock = serde_json::from_value(serde_json::to_value(offset).unwrap()).unwrap();
-        assert_eq!(saved.bounds(part).unwrap().max, [10., 6., 11.]);
+        let saved: Stock =
+            serde_json::from_value(serde_json::to_value(&relative).unwrap()).unwrap();
+        assert_eq!(saved, relative);
+        // Too small, or a negative offset, is refused.
+        let small: Stock =
+            serde_json::from_value(json!({"kind":"fixed","size":[8.,14.,10.]})).unwrap();
+        assert!(small.bounds(part).is_err());
+        assert!(Stock::grown([-1., 0., 0.], [0.; 3]).bounds(part).is_err());
+        assert!(serde_json::from_value::<Stock>(json!({"mode":"offset","sides":2.})).is_err());
+    }
+
+    #[test]
+    fn round_stock_is_fixed_or_grown_around_the_part() {
+        let part = Bounds {
+            min: [0., -3., -4.],
+            max: [20., 3., 4.],
+        };
+        let grown: Stock = serde_json::from_value(json!({"kind":"round","axis":"x",
+            "diameter":{"grow":1.},"length":{"grow":2.}}))
+        .unwrap();
+        let bar = grown.bar(part).unwrap().unwrap();
+        assert_eq!(bar.start, [-2., 0., 0.]);
+        assert_eq!(bar.end, [22., 0., 0.]);
+        // The circle round the 6 x 8 section, plus 1 mm all round.
+        assert!((bar.radius - 6.).abs() < 1e-12);
+        let fixed: Stock = serde_json::from_value(json!({"kind":"round","axis":"x",
+            "diameter":{"fixed":10.},"length":{"fixed":30.}}))
+        .unwrap();
+        let bar = fixed.bar(part).unwrap().unwrap();
+        assert_eq!((bar.start[0], bar.end[0], bar.radius), (-5., 25., 5.));
+        let thin: Stock = serde_json::from_value(json!({"kind":"round","axis":"x",
+            "diameter":{"fixed":7.},"length":{"grow":0.}}))
+        .unwrap();
+        assert!(thin.bar(part).unwrap_err().contains("narrower"));
+        let short: Stock = serde_json::from_value(json!({"kind":"round","axis":"x",
+            "diameter":{"fixed":10.},"length":{"fixed":19.}}))
+        .unwrap();
+        assert!(short.bar(part).unwrap_err().contains("shorter"));
     }
 
     #[test]
@@ -559,13 +603,13 @@ mod tests {
         let operation = Operation {
             geometry: Some(json!({"centers":[[1.,2.]],"top_z":0.,"bottom_z":-8.,"diameter":4.})),
             geometry_frame: Some(GeometryFrame {
-                side: "top".into(),
+                rotation: crate::SetupAxes::default().rows().unwrap(),
                 origin_model: [4., 5., 6.],
             }),
-            ..Default::default()
+            ..Operation::new(crate::spec::OpKind::Holes)
         };
         let current = GeometryFrame {
-            side: "top".into(),
+            rotation: crate::SetupAxes::default().rows().unwrap(),
             origin_model: [1., 2., 3.],
         };
         let transform =

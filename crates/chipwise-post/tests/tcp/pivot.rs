@@ -75,6 +75,42 @@ fn turning_blocks_follow_the_pivot_in_inverse_time() {
     assert!(post.checks.max_tip_error_mm <= post.checks.rounding_mm + post.checks.linearization_mm);
 }
 
+/// A program whose first move is at an index the table does not stand at:
+/// the tool change turns the table there with the tool retracted, and the
+/// program reads back. Readback once took that turn for a planned move and
+/// refused the program as out of order.
+#[test]
+fn a_program_that_starts_at_an_index_turns_there_at_the_tool_change() {
+    let job = Job::new(
+        "xyza-table",
+        vec![line(
+            [10., 5., 30., 90., 0., 0.],
+            [20., 5., 30., 90., 0., 0.],
+        )],
+    );
+    let post = job.post(PIVOT, &Options::default());
+    let blocks: Vec<_> = post.text.lines().collect();
+    let change = blocks
+        .iter()
+        .position(|block| block.ends_with("M6"))
+        .unwrap();
+    let turn = blocks[change + 1];
+    assert!(turn.starts_with("G0 "), "{turn}");
+    assert_eq!(words(turn, 'A'), Some(90.0), "{turn}");
+    assert!(
+        ['X', 'Y', 'Z']
+            .iter()
+            .all(|&axis| words(turn, axis).is_none()),
+        "{turn}"
+    );
+    // The cut along the axis then turns nothing.
+    let cut = post.move_lines[0].lines.unwrap();
+    assert!(cut.first > change + 2, "{}", post.text);
+    let block = blocks[cut.last - 1];
+    assert!(block.contains("X20"), "{block}");
+    assert!(words(block, 'A').is_none(), "{block}");
+}
+
 #[test]
 fn edited_pivot_blocks_fail_readback_at_their_line() {
     let job = quarter_turn();
@@ -136,12 +172,57 @@ fn a_profile_without_tcp_posts_with_pivot_math_only() {
         assert_eq!(instead.id(), pivot);
         let posted = job.post(pivot, &options);
         assert!(posted.text.contains("G93") && !posted.text.contains("G43.4"));
+        // The TCP post's own options, such as the workbench's defaults for
+        // its TCP switch, don't stop its pivot post.
+        let tcp_defaults = Options {
+            tcp_on_m: Some(428),
+            tcp_off_m: Some(429),
+            ..options.clone()
+        };
+        let swapped = super::tcp::pivot_options(&tcp_defaults);
+        assert_eq!(job.post(pivot, &swapped).text, posted.text);
         // With TCP declared, the TCP post stays.
         assert!(super::tcp::pivot_for(chosen.as_ref(), &quarter_turn().machine).is_none());
     }
     // A pivot post has nothing to fall back to.
     let pivot = super::tcp::lookup(PIVOT).unwrap();
     assert!(super::tcp::pivot_for(pivot.as_ref(), &job.machine).is_none());
+}
+
+/// Five-axis work posts with TCP only. The pivot posts refuse a machine
+/// with two rotaries, and a profile of one that declares no TCP has no
+/// pivot post to fall back to.
+#[test]
+fn two_rotaries_post_with_tcp_only() {
+    let turn = || {
+        vec![line(
+            [10., 5., 30., 0., 0., 0.],
+            [10., 5., 30., 20., 0., 30.],
+        )]
+    };
+    let options = Options::default();
+    for profile in chipwise_kinematics::profiles::NAMES {
+        let mut job = Job::new(profile, turn());
+        if job.machine.rotaries().len() < 2 {
+            continue;
+        }
+        for pivot in ["iso-pivot", PIVOT] {
+            let dialect = super::tcp::lookup(pivot).unwrap();
+            let error = super::tcp::post(&job.request(), dialect.as_ref(), &options).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Input, "{profile}/{pivot}: {error}");
+            assert!(error.message.contains("only with TCP"), "{error}");
+        }
+        let mut record = job.machine.machine().clone();
+        record.tcp = None;
+        job.machine = MachineModel::from_machine(&record).unwrap();
+        for tcp in ["iso-tcp", "linuxcnc-tcp"] {
+            let dialect = super::tcp::lookup(tcp).unwrap();
+            assert!(super::tcp::pivot_for(dialect.as_ref(), &job.machine).is_none());
+            let error = super::tcp::post(&job.request(), dialect.as_ref(), &options).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Input, "{profile}/{tcp}: {error}");
+            assert!(error.message.contains("only with TCP"), "{error}");
+        }
+    }
 }
 
 /// A controller whose TCP switch is another tool-length word, such as
@@ -164,7 +245,11 @@ fn the_profile_names_the_iso_tcp_word() {
     };
     let options = Options::default();
     let haas = with_codes(&["G234"]).post("iso-tcp", &options);
-    assert!(haas.text.lines().any(|line| line.starts_with("G234 H7")), "{}", haas.text);
+    assert!(
+        haas.text.lines().any(|line| line.starts_with("G234 H7")),
+        "{}",
+        haas.text
+    );
     assert!(!haas.text.contains("G43.4") && haas.text.contains("G49"));
     let fanuc = with_codes(&["G43.4", "G43.5"]).post("iso-tcp", &options);
     assert!(fanuc.text.lines().any(|line| line.starts_with("G43.4 H7")));
@@ -240,4 +325,40 @@ fn rapids_turn_in_few_blocks_and_arcs_keep_their_plane_only_at_zero() {
         norm(sub(programmed, [end[0], end[1], end[2]])) < 1e-3,
         "{last}"
     );
+}
+
+/// On a wrapped table the A words are angles modulo 360, negative while the
+/// table turns negative, so a controller that turns by the word's sign and
+/// one that turns the shorter way both follow the plan. The program reads
+/// back to the same unwrapped turns.
+#[test]
+fn a_wrapped_table_posts_angles_modulo_a_turn_signed_by_their_direction() {
+    let mut job = Job::new(
+        "xyza-table",
+        vec![
+            line([10., 5., 30., 0., 0., 0.], [10., 5., 30., -400., 0., 0.]),
+            line([10., 5., 30., -400., 0., 0.], [10., 5., 30., -380., 0., 0.]),
+        ],
+    );
+    let mut wrapped = job.machine.machine().clone();
+    wrapped.rotaries[0].wrapped = true;
+    job.machine = MachineModel::from_machine(&wrapped).unwrap();
+    let post = job.post(PIVOT, &Options::default());
+    let turns = |index: usize| {
+        let lines = post.move_lines[index].lines.unwrap();
+        post.text
+            .lines()
+            .skip(lines.first - 1)
+            .take(lines.last - lines.first + 1)
+            .filter_map(|block| words(block, 'A'))
+            .collect::<Vec<_>>()
+    };
+    let back = turns(0);
+    assert!(back.len() > 4);
+    assert!(back.iter().all(|a| (-360.0..0.0).contains(a)), "{back:?}");
+    // 400 degrees back ends at 320 modulo a turn, written negative.
+    assert_eq!(back.last(), Some(&-40.0));
+    let forward = turns(1);
+    assert!(forward.iter().all(|a| (0.0..360.0).contains(a)), "{forward:?}");
+    assert_eq!(forward.last(), Some(&340.0));
 }

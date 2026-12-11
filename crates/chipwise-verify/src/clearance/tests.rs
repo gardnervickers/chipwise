@@ -296,9 +296,13 @@ fn a_run_of_chords_on_one_fixture_is_one_finding_per_operation() {
             ("slot", "replay.fixture_clearance_unresolved", 0.0),
         ]
     );
+    // A doubt with no contact found is a warning: it does not hold the
+    // program. The contacts beside it do.
     let unsure = &findings[2];
     assert_eq!(unsure.class, Class::Inconclusive);
-    assert!(unsure.blocks_post() && !unsure.dangerous());
+    assert_eq!(unsure.severity, Severity::Warning);
+    assert!(!unsure.blocks_post() && !unsure.dangerous());
+    assert!(findings[0].blocks_post() && findings[1].blocks_post());
 }
 
 #[test]
@@ -326,5 +330,419 @@ fn a_machine_collision_names_the_body_and_times_the_witness() {
     let unsure = machine_finding(&collision(true), &movement, &context(&ops));
     assert_eq!(unsure.code, MACHINE_CLEARANCE_UNRESOLVED);
     assert_eq!(unsure.class, Class::Inconclusive);
-    assert!(unsure.blocks_post() && !unsure.dangerous());
+    assert_eq!(unsure.severity, Severity::Warning);
+    assert!(!unsure.blocks_post() && !unsure.dangerous());
+    assert!(hit.blocks_post());
+}
+
+/// A 2 mm ball on a 10 mm flute, with no holder.
+fn ball() -> Assembly {
+    serde_json::from_value(serde_json::json!({
+        "cutter": Cutter::new(CutterShape::Ball { diameter: 2.0 }, 10.0).unwrap(),
+        "geometry": {
+            "stickout": 20.0, "shank_diameter": 2.0, "neck": null,
+            "gauge_length": null, "spindle_nose": null
+        },
+        "holder": null
+    }))
+    .unwrap()
+}
+
+/// A block 10 x 10 mm whose top face is at Z5.
+fn block() -> TriMesh {
+    box_mesh(Point3::ZERO, Point3::new(10.0, 10.0, 5.0))
+}
+
+fn part_scene(block: &TriMesh) -> ClearanceScene<'_> {
+    let mut scene = ClearanceScene::new();
+    scene.add_part("part", block, 0.0, 0.0).unwrap();
+    scene
+}
+
+/// A pass along X at Y5 with the ball's tip `depth` below the block's top.
+fn dip(depth: f64, line: usize, op: usize) -> JointMove {
+    let z = 5.0 - depth;
+    let mut movement = JointMove::new(
+        MoveKind::Linear,
+        [-3.0, 5.0, z, 0.0, 0.0, 0.0],
+        [13.0, 5.0, z, 0.0, 0.0, 0.0],
+        0.0,
+        16.0,
+    );
+    movement.tool = Some(0);
+    movement.op = Some(op);
+    movement.line = line;
+    movement
+}
+
+#[test]
+fn a_cut_deeper_than_tolerance_is_a_gouge_with_its_depth_and_a_shallower_one_is_not() {
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let block = block();
+    let scene = part_scene(&block);
+    let ball = ball();
+    let tolerance = 0.05;
+    // On the surface, inside the tolerance, and beyond it.
+    for (depth, gouges) in [(0.0, false), (0.03, false), (0.08, true)] {
+        let chords = chords(&machine, &[dip(depth, 21, 1)], 0, 1.0, &same).unwrap();
+        let found = sweep_part(&scene, &ball, &chords, tolerance).unwrap();
+        assert_eq!(!found.is_empty(), gouges, "{depth}: {found:#?}");
+        if !gouges {
+            continue;
+        }
+        let ops = vec!["rough".to_owned(), "surface".to_owned()];
+        let context = Context {
+            tolerance,
+            ..context(&ops)
+        };
+        let findings = gouge_findings(&chords, &found, &context);
+        assert_eq!(findings.len(), 1, "{findings:#?}");
+        let finding = &findings[0];
+        assert_eq!(finding.code, crate::code::GOUGE);
+        assert_eq!(
+            (finding.class, finding.severity),
+            (Class::Gouge, Severity::Error)
+        );
+        assert!(finding.blocks_post() && finding.dangerous());
+        assert_eq!(finding.op.as_deref(), Some("surface"));
+        assert_eq!(finding.line, Some(21));
+        assert_eq!(finding.tool_part, Some(ToolPart::Cutter));
+        assert_eq!(finding.body, Some(Body::Part));
+        assert_eq!(finding.limit, Some(tolerance));
+        let observed = finding.observed.unwrap();
+        assert!((observed - depth).abs() < 0.01, "{observed} for {depth}");
+        let at = finding.at.unwrap();
+        assert_eq!(at.frame, Frame::Part);
+        assert!((at.xyz[2] - 5.0).abs() < 0.1, "{at:?}");
+    }
+}
+
+/// A move the sweep cannot certify within its budget is swept again in
+/// pieces of the same motion: a clear move is then certified clear, and a
+/// gouge is still found with its depth (ux40 r2 S8).
+#[test]
+fn an_uncertified_move_is_certified_in_pieces_and_a_gouge_still_found() {
+    let block = block();
+    let scene = part_scene(&block);
+    let ball = ball();
+    let pose = |x: f64, z: f64| ToolPose {
+        tip: Point3::new(x, 5.0, z),
+        axis: Unit3::Z,
+    };
+    // A sweep allowed too few evaluations for the whole 16 mm pass.
+    let options = SweepOptions {
+        tolerance: 0.05,
+        max_evaluations: 64,
+        ..SweepOptions::default()
+    };
+    for (depth, gouges) in [(0.0, false), (0.08, true)] {
+        let curve =
+            LinearMove::for_gouge(pose(-3.0, 5.0 - depth), pose(13.0, 5.0 - depth), &ball).unwrap();
+        let whole = swept_gouge_batch(&scene, &ball, &[curve], options)
+            .remove(0)
+            .unwrap();
+        if !gouges {
+            assert!(
+                matches!(whole.status, SweepStatus::Unknown { .. }),
+                "{:?}",
+                whole.status
+            );
+        }
+        let found = refine(&scene, &ball, &curve, options, REFINE_LEVELS).unwrap();
+        match found {
+            None => assert!(!gouges, "{depth}"),
+            Some((_, point, Some(found))) => {
+                assert!(gouges, "{depth}: {found} at {point:?}");
+                assert!((found - depth).abs() < 0.01, "{found} for {depth}");
+            }
+            Some(doubt) => panic!("{depth}: still uncertified {doubt:?}"),
+        }
+    }
+}
+
+/// A chord already answered is not swept again, and what the memo gives
+/// back is what the sweep gives. A different part, tool, tolerance or
+/// blend bound is a different question.
+#[test]
+fn the_memo_answers_only_what_was_asked_before_and_as_the_sweep_would() {
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let block = block();
+    let ball = ball();
+    let tolerance = 0.05;
+    // Clear, inside the tolerance and gouging, each on its own line.
+    let moves = [dip(0.0, 21, 0), dip(0.03, 22, 0), dip(0.08, 23, 1)];
+    let chords = chords(&machine, &moves, 0, 1.0, &same).unwrap();
+    let fresh = sweep_part(&part_scene(&block), &ball, &chords, tolerance).unwrap();
+    assert_eq!(fresh.len(), 1, "{fresh:#?}");
+
+    let memo = GougeMemo::default();
+    let scene = PartScene::new(&block).unwrap();
+    let asked = chords.len();
+    assert_eq!(
+        scene.sweep(&ball, &chords, tolerance, Some(&memo)).unwrap(),
+        fresh
+    );
+    assert_eq!(memo.counts(), (0, asked));
+    assert_eq!(
+        scene.sweep(&ball, &chords, tolerance, Some(&memo)).unwrap(),
+        fresh
+    );
+    assert_eq!(memo.counts(), (asked, asked), "nothing was swept twice");
+    // The same part made again is the same part.
+    let again = block.clone();
+    let same_part = PartScene::new(&again).unwrap();
+    assert_eq!(
+        same_part
+            .sweep(&ball, &chords, tolerance, Some(&memo))
+            .unwrap(),
+        fresh
+    );
+    assert_eq!(memo.counts(), (2 * asked, asked));
+
+    // One move changed: only its chords are swept, and the answer is the
+    // fresh one for the new moves.
+    let edited = [moves[0], dip(0.2, 22, 0), moves[2]];
+    let edited_chords = super::chords(&machine, &edited, 0, 1.0, &same).unwrap();
+    let before = memo.counts();
+    let found = scene
+        .sweep(&ball, &edited_chords, tolerance, Some(&memo))
+        .unwrap();
+    assert_eq!(
+        found,
+        sweep_part(&part_scene(&block), &ball, &edited_chords, tolerance).unwrap()
+    );
+    assert_eq!(found.len(), 2);
+    let after = memo.counts();
+    assert!(
+        after.1 > before.1 && after.1 - before.1 < asked,
+        "{before:?} {after:?}"
+    );
+
+    // Each of these is another question: all of it is swept.
+    let swept = |sweep: &dyn Fn() -> Vec<Gouge>| {
+        let before = memo.counts();
+        let found = sweep();
+        let after = memo.counts();
+        assert_eq!(after.0, before.0, "nothing was taken from the memo");
+        (found, after.1 - before.1)
+    };
+    // A looser tolerance, under which the 0.08 mm cut is no gouge.
+    let (found, count) = swept(&|| scene.sweep(&ball, &chords, 0.12, Some(&memo)).unwrap());
+    assert_eq!((found.len(), count), (0, asked));
+    // A taller part, which every pass cuts into.
+    let taller = box_mesh(Point3::ZERO, Point3::new(10.0, 10.0, 5.5));
+    let (found, count) = swept(&|| {
+        PartScene::new(&taller)
+            .unwrap()
+            .sweep(&ball, &chords, tolerance, Some(&memo))
+            .unwrap()
+    });
+    assert_eq!((found.len(), count), (asked, asked));
+    // A flat end mill of the same diameter.
+    let flat: Assembly = serde_json::from_value(serde_json::json!({
+        "cutter": Cutter::new(CutterShape::Flat { diameter: 2.0 }, 10.0).unwrap(),
+        "geometry": {
+            "stickout": 20.0, "shank_diameter": 2.0, "neck": null,
+            "gauge_length": null, "spindle_nose": null
+        },
+        "holder": null
+    }))
+    .unwrap();
+    let (found, count) = swept(&|| scene.sweep(&flat, &chords, tolerance, Some(&memo)).unwrap());
+    assert_eq!(
+        found,
+        sweep_part(&part_scene(&block), &flat, &chords, tolerance).unwrap()
+    );
+    assert_eq!(count, asked);
+    // The same moves blended by the controller, which allows them more.
+    let blended: Vec<_> = moves
+        .iter()
+        .map(|movement| {
+            let mut movement = *movement;
+            movement.blend_mm = 0.05;
+            movement
+        })
+        .collect();
+    let blended_chords = super::chords(&machine, &blended, 0, 1.0, &same).unwrap();
+    let (found, count) = swept(&|| {
+        scene
+            .sweep(&ball, &blended_chords, tolerance, Some(&memo))
+            .unwrap()
+    });
+    assert_eq!((found.len(), count), (0, blended_chords.len()));
+}
+
+#[test]
+fn a_blended_chord_is_allowed_its_bound_before_it_gouges() {
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let block = block();
+    let scene = part_scene(&block);
+    let ball = ball();
+    // 0.08 mm deep at a 0.05 mm tolerance gouges when the path is exact,
+    // and cannot be told from the path's own error when the controller may
+    // blend it by 0.05 mm.
+    let exact = dip(0.08, 21, 0);
+    let mut blended = exact;
+    blended.blend_mm = 0.05;
+    let found = |movement: JointMove| {
+        let chords = chords(&machine, &[movement], 0, 1.0, &same).unwrap();
+        sweep_part(&scene, &ball, &chords, 0.05).unwrap()
+    };
+    assert_eq!(found(exact).len(), 1);
+    assert!(found(blended).is_empty());
+}
+
+/// From #138. The stock sweep measures a gouge where its rays cross it. A
+/// narrow groove whose deepest line runs between two rows of rays measures
+/// shallower than it is, and can pass. The part sweep has no rays.
+#[test]
+fn a_gouge_between_the_stock_rays_is_found_by_the_part_sweep() {
+    use chipwise_dexel::{
+        part::PartMesh,
+        stock::{Settings, StockShape},
+        tool::{Tool, ToolKind},
+    };
+    use chipwise_sim::verdict::simulate;
+
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let tolerance = 0.05;
+    let depth = 0.08;
+    // Rays 0.5 mm apart on this 10 mm block sit at 0.25, 0.75, ..., so the
+    // pass at Y5 runs midway between two rows, and the block's top at Z5 is
+    // between two levels of horizontal rays.
+    let pitch = 0.5;
+    let movement = dip(depth, 21, 0);
+
+    let corner = |i: usize| {
+        [
+            if i & 1 == 0 { 0.0 } else { 10.0 },
+            if i & 2 == 0 { 0.0 } else { 10.0 },
+            if i & 4 == 0 { 0.0 } else { 5.0 },
+        ]
+    };
+    let quads = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let triangles = quads
+        .iter()
+        .flat_map(|[a, b, c, d]| [[*a, *b, *c], [*a, *c, *d]])
+        .collect();
+    let part = PartMesh::new((0..8).map(corner).collect(), triangles).unwrap();
+    let cutter = Tool {
+        id: "T1".into(),
+        number: 1,
+        kind: ToolKind::Ball,
+        diameter: 2.0,
+        corner_radius: 1.0,
+        flute_length: 10.0,
+        stickout: 20.0,
+        gauge_length: None,
+        shank_diameter: 2.0,
+        holder: vec![],
+        tip_angle: 118.0,
+        tip_diameter: 0.0,
+        neck_diameter: None,
+        neck_length: None,
+        revolved: None,
+    };
+    let stock = simulate(
+        &machine,
+        &[movement],
+        StockShape::Box {
+            min: [0.0; 3],
+            max: [10.0, 10.0, 5.0],
+        },
+        &[cutter],
+        Some(&part),
+        Settings {
+            spacing: Some(pitch),
+            finish_tolerance: tolerance,
+        },
+    )
+    .unwrap();
+    let ops = vec!["surface".to_owned()];
+    let context = Context {
+        tolerance,
+        ..context(&ops)
+    };
+    let from_rays = crate::stock_findings(&stock, &context);
+    assert!(
+        from_rays
+            .iter()
+            .all(|finding| finding.class != Class::Gouge),
+        "the rays were expected to miss it: {from_rays:#?}"
+    );
+
+    let block = block();
+    let scene = part_scene(&block);
+    let chords = chords(&machine, &[movement], 0, 1.0, &same).unwrap();
+    let found = sweep_part(&scene, &ball(), &chords, tolerance).unwrap();
+    let findings = gouge_findings(&chords, &found, &context);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let observed = findings[0].observed.unwrap();
+    assert!((observed - depth).abs() < 0.01, "{observed}");
+}
+
+#[test]
+fn a_run_of_gouging_chords_is_one_finding_at_its_deepest_point() {
+    let pose = ToolPose {
+        tip: Point3::ZERO,
+        axis: Unit3::Z,
+    };
+    let chord = |line: usize, op: usize| Chord {
+        from: pose,
+        to: pose,
+        bound_mm: 0.0,
+        t0: line as f64,
+        t1: line as f64 + 1.0,
+        line,
+        op: Some(op),
+        source: None,
+    };
+    let chords = [chord(1, 0), chord(2, 0), chord(3, 0), chord(4, 1)];
+    let gouge = |chord: usize, depth: Option<f64>| Gouge {
+        chord,
+        s: 0.5,
+        point: Point3::new(chord as f64, 0.0, 0.0),
+        depth,
+    };
+    let gouges = [
+        gouge(0, Some(0.2)),
+        gouge(1, Some(0.6)),
+        gouge(2, None),
+        gouge(3, Some(0.3)),
+    ];
+    let ops = vec!["rough".to_owned(), "surface".to_owned()];
+    let findings = gouge_findings(&chords, &gouges, &context(&ops));
+    let summary: Vec<_> = findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.op.as_deref().unwrap(),
+                finding.code.as_str(),
+                finding.observed,
+                finding.line,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("rough", "replay.gouge", Some(0.6), Some(2)),
+            ("rough", "replay.gouge_unresolved", None, Some(3)),
+            ("surface", "replay.gouge", Some(0.3), Some(4)),
+        ]
+    );
+    assert_eq!(findings[0].at.unwrap().xyz[0], 1.0);
+    // A doubt with no gouge found is a warning: it does not hold the
+    // program. The gouges beside it do.
+    assert_eq!(findings[1].class, Class::Inconclusive);
+    assert_eq!(findings[1].severity, Severity::Warning);
+    assert!(!findings[1].blocks_post() && !findings[1].dangerous());
+    assert!(findings[0].blocks_post() && findings[2].blocks_post());
 }

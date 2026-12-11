@@ -18,70 +18,13 @@ use std::{
 
 use crate::presentation::rounded;
 
-pub(crate) type Vec3 = [f64; 3];
-
-#[derive(Clone, Copy)]
-pub(crate) struct Frame {
-    origin: Vec3,
-    rows: [Vec3; 3],
-}
-
-impl Frame {
-    pub(crate) fn from_setup(setup: &Value) -> Result<Self, String> {
-        Ok(Self {
-            origin: read(&setup["origin_model"], "setup origin")?,
-            rows: read(&setup["rotation"], "setup rotation")?,
-        })
-    }
-
-    pub(crate) fn direction(self, direction: Vec3) -> Vec3 {
-        self.rows.map(|row| dot(row, direction))
-    }
-
-    pub(crate) fn work(self, point: Vec3) -> Vec3 {
-        self.direction(std::array::from_fn(|i| point[i] - self.origin[i]))
-    }
-
-    /// A direction in this setup's work frame, in the model frame.
-    pub(crate) fn model_direction(self, direction: Vec3) -> Vec3 {
-        std::array::from_fn(|i| (0..3).map(|j| self.rows[j][i] * direction[j]).sum())
-    }
-
-    pub(crate) fn model(self, point: Vec3) -> Vec3 {
-        std::array::from_fn(|i| {
-            self.origin[i] + (0..3).map(|j| self.rows[j][i] * point[j]).sum::<f64>()
-        })
-    }
-
-    pub(crate) fn model_to_work(
-        self,
-    ) -> Result<chipwise_geom::Rigid<chipwise_geom::Part, chipwise_geom::Work>, String> {
-        use chipwise_geom::glam::{DMat3, DQuat, DVec3};
-
-        let [x, y, z] = self.rows.map(DVec3::from_array);
-        let rotation = DQuat::from_mat3(&DMat3::from_cols(x, y, z).transpose());
-        chipwise_geom::Rigid::from_rotation_translation(rotation, self.work([0.0; 3]).into())
-            .map_err(|error| error.to_string())
-    }
-
-    /// Map a point in this setup's stock frame to another setup's stock frame.
-    pub(crate) fn transform_into(self, other: Self) -> chipwise_kinematics::Transform {
-        let shift = other.work(self.origin);
-        std::array::from_fn(|i| match (i / 4, i % 4) {
-            (3, 3) => 1.,
-            (3, _) => 0.,
-            (row, 3) => shift[row],
-            (row, col) => dot(other.rows[row], self.rows[col]),
-        })
-    }
-}
+use chipwise::frame::dot;
+pub(crate) use chipwise::frame::{Frame, Vec3, setup_frame as display_frame};
+pub use chipwise::mesh::{WorkFrameMesh, work_frame_mesh};
+use chipwise::mesh::{face_triangles, part_indices, part_positions, position};
 
 fn read<T: DeserializeOwned>(value: &Value, label: &str) -> Result<T, String> {
     T::deserialize(value).map_err(|error| format!("{label}: {error}"))
-}
-
-fn dot(a: Vec3, b: Vec3) -> f64 {
-    (0..3).map(|i| a[i] * b[i]).sum()
 }
 
 fn values(value: &Value) -> &[Value] {
@@ -117,24 +60,24 @@ pub(crate) fn feature_count(part: &Part) -> usize {
         .len()
 }
 
-pub(crate) fn display_setup<'a>(
+pub(crate) use chipwise::program::plan_setup as display_setup;
+
+/// The setup a view is drawn in; with no setup planned yet (an empty job),
+/// the model's own frame.
+fn shown_setup<'a>(
     planned: &'a Planned,
     setup: Option<&str>,
+    model: &'a Value,
 ) -> Result<&'a Value, String> {
-    let setups = values(&planned.plan["setups"]);
-    if let Some(id) = setup {
-        return setups
-            .iter()
-            .find(|setup| setup["id"] == id)
-            .ok_or_else(|| format!("unknown setup {id:?}"));
+    let none = planned.plan["setups"].as_array().is_none_or(Vec::is_empty);
+    if setup.is_none() && none {
+        return Ok(model);
     }
-    setups
-        .first()
-        .ok_or_else(|| "plan has no display setup".into())
+    display_setup(planned, setup)
 }
 
-pub(crate) fn display_frame(planned: &Planned, setup: Option<&str>) -> Result<Frame, String> {
-    Frame::from_setup(display_setup(planned, setup)?)
+fn model_frame() -> Value {
+    json!({"origin_model":[0.0, 0.0, 0.0], "rotation":[[1, 0, 0], [0, 1, 0], [0, 0, 1]]})
 }
 
 pub(crate) fn display_bounds(part: &Part, planned: &Planned) -> Result<Bounds, String> {
@@ -147,23 +90,6 @@ pub(crate) fn display_bounds(part: &Part, planned: &Planned) -> Result<Bounds, S
         min: std::array::from_fn(|i| a[i].min(b[i])),
         max: std::array::from_fn(|i| a[i].max(b[i])),
     })
-}
-
-fn part_positions(part: &Part) -> Result<Vec<Vec3>, String> {
-    let flat = values(&part.mesh["positions"]);
-    if !flat.len().is_multiple_of(3) {
-        return Err("invalid STEP mesh positions".into());
-    }
-    flat.chunks_exact(3).map(position).collect()
-}
-
-fn position(coordinates: &[Value]) -> Result<Vec3, String> {
-    let number = |i: usize| coordinates[i].as_f64().ok_or("invalid mesh position");
-    Ok([number(0)?, number(1)?, number(2)?])
-}
-
-fn part_indices(part: &Part) -> Result<Vec<u32>, String> {
-    read(&part.mesh["indices"], "STEP mesh indices")
 }
 
 pub(crate) fn face_id(index: usize) -> String {
@@ -186,10 +112,6 @@ fn edge_id(index: usize) -> String {
     format!("edge-{index}")
 }
 
-fn face_triangles(part: &Part) -> Result<Vec<[usize; 2]>, String> {
-    read(&part.mesh["faces"], "STEP mesh face ranges")
-}
-
 fn edge_polylines(part: &Part) -> impl Iterator<Item = Result<Vec<Vec3>, String>> + '_ {
     values(&part.mesh["edges"])
         .iter()
@@ -202,7 +124,8 @@ pub(crate) fn mesh(
     what: &str,
     setup: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let setup = display_setup(planned, setup)?;
+    let model = model_frame();
+    let setup = shown_setup(planned, setup, &model)?;
     let frame = Frame::from_setup(setup)?;
     let mut glb = Glb::default();
     match what {
@@ -213,13 +136,28 @@ pub(crate) fn mesh(
                 .collect::<Vec<_>>();
             let indices = part_indices(part)?;
             let mut face_ids = vec![None; indices.len() / 3];
+            // With more than one solid, which body each triangle belongs to,
+            // so a view can draw the stock or fixture body apart.
+            let bodies = chipwise_cam::bodies::bodies(part);
+            let body_of: std::collections::HashMap<usize, usize> = bodies
+                .iter()
+                .enumerate()
+                .flat_map(|(body, found)| found.faces.iter().map(move |face| (*face, body)))
+                .collect();
+            let mut body_ids = vec![None; indices.len() / 3];
             for (index, [start, count]) in face_triangles(part)?.into_iter().enumerate() {
-                let triangles = face_ids
-                    .get_mut(start..start + count)
-                    .ok_or("face range outside STEP mesh")?;
-                triangles.fill(Some(face_id(index)));
+                let range = start..start + count;
+                face_ids
+                    .get_mut(range.clone())
+                    .ok_or("face range outside STEP mesh")?
+                    .fill(Some(face_id(index)));
+                body_ids[range].fill(body_of.get(&index).copied());
             }
-            glb.triangles(&vertices, &indices, None, json!({"faceIds": face_ids}))?;
+            let mut extras = json!({"faceIds": face_ids});
+            if bodies.len() > 1 {
+                extras["bodyIds"] = json!(body_ids);
+            }
+            glb.triangles(&vertices, &indices, None, extras)?;
             for (index, polyline) in edge_polylines(part).enumerate() {
                 let vertices = polyline?
                     .into_iter()
@@ -234,16 +172,28 @@ pub(crate) fn mesh(
         }
         "fixtures" => {
             for fixture in values(&setup["fixtures"]) {
-                let bounds = read(fixture, "resolved fixture bounds")?;
-                glb.box_mesh(
-                    bounds,
-                    json!({
-                        "fixtureId": fixture["id"],
-                        "name": fixture["label"],
-                        "kind": fixture["kind"],
-                        "appliesTo": fixture["appliesTo"],
-                    }),
-                )?;
+                // A chuck's jaws are drawn with its cylinder.
+                if !fixture["partOf"].is_null() {
+                    continue;
+                }
+                let extras = json!({
+                    "fixtureId": fixture["id"],
+                    "name": fixture["label"],
+                    "kind": fixture["kind"],
+                    "appliesTo": fixture["appliesTo"],
+                });
+                // A chuck or tailstock is drawn round; its box is for checks.
+                let cylinder = &fixture["cylinder"];
+                if cylinder.is_object() {
+                    glb.cylinder_mesh(
+                        read(&cylinder["start"], "fixture cylinder start")?,
+                        read(&cylinder["end"], "fixture cylinder end")?,
+                        read(&cylinder["radius"], "fixture cylinder radius")?,
+                        extras,
+                    )?;
+                } else {
+                    glb.box_mesh(read(fixture, "resolved fixture bounds")?, extras)?;
+                }
             }
         }
         _ => return Err("mesh what must be part, stock or fixtures".into()),
@@ -256,7 +206,8 @@ pub(crate) fn features(
     planned: &Planned,
     setup: Option<&str>,
 ) -> Result<Value, String> {
-    let setup = display_setup(planned, setup)?;
+    let model = model_frame();
+    let setup = shown_setup(planned, setup, &model)?;
     let frame = Frame::from_setup(setup)?;
     let hole_edge_labels = &setup["hole_edge_labels"];
     let hole_edge_diameters = &setup["hole_edge_diameters"];
@@ -291,9 +242,28 @@ pub(crate) fn features(
         {
             tags.push("outer-wall");
         }
-        let name = face_name(face);
+        // Which way a flat face looks in this setup, so a pick list can
+        // refuse a wall where it takes floors, and a wall never reads as a
+        // level at its middle height.
+        let plane = face["kind"] == "plane";
+        let facing = match normal[2] {
+            _ if !plane => "curved",
+            z if z > 0.999 => "up",
+            z if z < -0.999 => "down",
+            z if z.abs() < 0.001 => "upright",
+            _ => "sloped",
+        };
+        let name = if facing == "upright" {
+            "Wall face"
+        } else {
+            face_name(face)
+        };
         let mut row = json!({
             "id":id, "kind":FACE, "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
+            "looks":facing, "shape":face["kind"],
+            // A cylinder's radius, or a fillet's (a torus's minor radius):
+            // a corner radius or diameter can be read off it.
+            "radius":face["radius"].as_f64().filter(|radius| *radius > 0.0).map(|radius| rounded(radius, 1000.)),
             "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags":tags,
         });
@@ -328,6 +298,8 @@ pub(crate) fn features(
             "faces":face_numbers.into_iter().map(face_id).collect::<Vec<_>>(),
             "z":z.map(|value| rounded(value, 100.)), "size":size,
             "dia":length("diameter"), "depth":length("depth"), "tags":tags,
+            // A hole's axis in the model frame: picks keep to holes along the tool.
+            "axis":record.get("axis"),
         }));
     }
     let edge_faces = part.edge_faces()?;
@@ -490,6 +462,39 @@ pub(crate) fn chamfer_edge_notes(geometry: &Value, op: &Operation, outcome: &Val
 mod tests {
     use super::*;
 
+    /// A chuck is drawn as a closed round cylinder keyed by its fixture ID.
+    #[test]
+    fn a_fixture_cylinder_is_drawn_round() {
+        let mut glb = Glb::default();
+        glb.cylinder_mesh(
+            [0.0, 0.0, 0.0],
+            [50.0, 0.0, 0.0],
+            10.0,
+            json!({"fixtureId":"chuck"}),
+        )
+        .unwrap();
+        let bytes = glb.finish().unwrap();
+        let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let document: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+        assert!(
+            document.to_string().contains("\"fixtureId\":\"chuck\""),
+            "{document}"
+        );
+        let positions = &document["accessors"][0];
+        let close = |value: &Value, want: [f64; 3]| {
+            (0..3).all(|i| (value[i].as_f64().unwrap() - want[i]).abs() < 1e-4)
+        };
+        assert!(close(&positions["min"], [0.0, -10.0, -10.0]), "{positions}");
+        assert!(close(&positions["max"], [50.0, 10.0, 10.0]), "{positions}");
+        assert!(glb_cylinder_refuses_zero_length());
+    }
+
+    fn glb_cylinder_refuses_zero_length() -> bool {
+        Glb::default()
+            .cylinder_mesh([1.0; 3], [1.0; 3], 5.0, Value::Null)
+            .is_err()
+    }
+
     #[test]
     fn spline_preview_displays_the_curve_with_feed_and_kind() {
         use chipwise_geom::{Point3, Unit3};
@@ -548,6 +553,113 @@ mod tests {
                 .iter()
                 .all(|m| m["feed"] == 240.0 && m["move"] == "link")
         );
+    }
+
+    #[test]
+    fn built_operations_carry_their_result_and_a_refusal_has_no_path() {
+        use chipwise_geom::{Curve3, Point3, Unit3};
+        use chipwise_toolpath::{Move, OpId, ToolId};
+
+        let path = Toolpath {
+            op: OpId("made".into()),
+            tool: ToolId("T1".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: Curve3::line(Point3::ZERO, Point3::X).unwrap(),
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(100.0),
+                    tag: Default::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        let frame = Frame {
+            origin: [0.0; 3],
+            rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        };
+        let errors = json!({"errors":[{"text":"Holder hits stock"}]});
+        let refused = json!({"refused":true, "errors":[{"text":"No pass reaches material"}]});
+        let mut encoded = Vec::new();
+        write_built_toolpaths(
+            &mut encoded,
+            [
+                ("made", frame, Some(&path), &errors),
+                ("refused", frame, None, &refused),
+            ],
+        )
+        .unwrap();
+        let built: Value = serde_json::from_slice(&encoded).unwrap();
+        let [made, refused_op] = built["ops"].as_array().unwrap().as_slice() else {
+            panic!("{built}");
+        };
+        assert_eq!(made["id"], "made");
+        assert!(made["segments"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(made["errors"], errors["errors"]);
+        assert!(made.get("refused").is_none());
+        assert_eq!(
+            *refused_op,
+            json!({"id":"refused", "refused":true, "errors":[{"text":"No pass reaches material"}]})
+        );
+    }
+
+    #[test]
+    fn entries_links_and_retracts_display_as_leads_and_keep_their_move_type() {
+        use chipwise_geom::{Point3, Unit3};
+        use chipwise_toolpath::{Move, OpId, ToolId};
+
+        let kinds = [
+            (MoveKind::Rapid, "rapid", "rapid"),
+            (MoveKind::Lead, "lead", "lead"),
+            (MoveKind::Plunge, "plunge", "plunge"),
+            (MoveKind::Ramp, "lead", "ramp"),
+            (MoveKind::Cut, "cut", "cut"),
+            (MoveKind::Link, "lead", "link"),
+            (MoveKind::Retract, "lead", "retract"),
+        ];
+        let moves = kinds
+            .iter()
+            .enumerate()
+            .map(|(index, &(kind, ..))| Move {
+                curve: Curve3::Line {
+                    from: Point3::new(index as f64, 0.0, 0.0),
+                    to: Point3::new(index as f64 + 1.0, 0.0, 0.0),
+                },
+                kind,
+                feed: Feed::PerMinute(100.0 + index as f64),
+                tag: Default::default(),
+            })
+            .collect();
+        let path = Toolpath {
+            op: OpId("shape".into()),
+            tool: ToolId("T1".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves,
+            }],
+            tolerance: Default::default(),
+        };
+        let mut encoded = Vec::new();
+        write_display_operation(
+            &mut encoded,
+            &path,
+            Frame {
+                origin: [0.0; 3],
+                rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            },
+        )
+        .unwrap();
+        let preview: Value = serde_json::from_slice(&encoded).unwrap();
+        let shown: Vec<_> = values(&preview["kinds"])
+            .iter()
+            .map(|kind| kind.as_str().unwrap())
+            .collect();
+        assert_eq!(shown, kinds.map(|(_, shown, _)| shown));
+        let played: Vec<_> = values(&preview["motions"])
+            .iter()
+            .map(|motion| motion["move"].as_str().unwrap())
+            .collect();
+        assert_eq!(played, kinds.map(|(.., played)| played));
     }
 
     #[test]
@@ -632,8 +744,24 @@ pub(crate) fn write_toolpaths(
             continue;
         };
         for id in operations {
-            let Some(path) = program.toolpaths.iter().find(|path| path.op.0 == *id) else {
+            // A multi-orientation operation shows its visits as one toolpath.
+            let mut visits = program
+                .toolpaths
+                .iter()
+                .filter(|path| planned.operation_of(&path.op.0) == id.as_str());
+            let Some(first) = visits.next() else {
                 continue;
+            };
+            let joined;
+            let path = if first.op.0 == *id {
+                first
+            } else {
+                let mut path = first.clone();
+                path.op.0.clone_from(id);
+                path.spans
+                    .extend(visits.flat_map(|visit| visit.spans.iter().cloned()));
+                joined = path;
+                &joined
             };
             writer.write_all(separator)?;
             write_display_operation(&mut writer, path, display)?;
@@ -645,16 +773,37 @@ pub(crate) fn write_toolpaths(
 
 /// Toolpaths planned so far for a revision still being planned, each in its
 /// own setup's work frame, in the same shape as [write_toolpaths].
+/// Each made operation as a display operation with the fields of `result`
+/// added; a refused one is its id and `result` alone.
 pub(crate) fn write_built_toolpaths<'a>(
     mut writer: impl Write,
-    paths: impl IntoIterator<Item = (Frame, &'a Toolpath)>,
+    paths: impl IntoIterator<Item = (&'a str, Frame, Option<&'a Toolpath>, &'a Value)>,
 ) -> io::Result<()> {
     writer.write_all(br#"{"ops":["#)?;
-    for (k, (frame, path)) in paths.into_iter().enumerate() {
+    for (k, (op, frame, path, result)) in paths.into_iter().enumerate() {
         if k > 0 {
             writer.write_all(b",")?;
         }
-        write_display_operation(&mut writer, path, frame)?;
+        let mut fields = result.as_object().cloned().unwrap_or_default();
+        fields.insert("id".into(), op.into());
+        match path {
+            Some(path) => {
+                // The display operation is an object: its closing brace
+                // makes way for the result's fields.
+                let mut display = Vec::new();
+                write_display_operation(&mut display, path, frame)?;
+                display.pop();
+                writer.write_all(&display)?;
+                for (key, value) in fields.iter().filter(|(key, _)| *key != "id") {
+                    writer.write_all(b",")?;
+                    serde_json::to_writer(&mut writer, key)?;
+                    writer.write_all(b":")?;
+                    serde_json::to_writer(&mut writer, value)?;
+                }
+                writer.write_all(b"}")?;
+            }
+            None => serde_json::to_writer(&mut writer, &fields)?,
+        }
     }
     writer.write_all(b"]}")
 }
@@ -898,63 +1047,8 @@ pub(crate) fn reframe_problems(
     Ok(())
 }
 
-pub struct WorkFrameMesh {
-    pub vertices: Vec<[f64; 3]>,
-    pub triangles: Vec<[u32; 3]>,
-}
-
-/// Return the STEP mesh in the same setup coordinates as /mesh and simulation.
-pub fn work_frame_mesh(
-    part: &Part,
-    planned: &Planned,
-    setup: &str,
-) -> Result<WorkFrameMesh, String> {
-    let frame = display_frame(planned, Some(setup))?;
-    let vertices = part_positions(part)?
-        .into_iter()
-        .map(|point| frame.work(point))
-        .collect();
-    let indices = part_indices(part)?;
-    let (triangles, remainder) = indices.as_chunks::<3>();
-    if !remainder.is_empty() {
-        return Err("invalid STEP mesh indices".into());
-    }
-    Ok(WorkFrameMesh {
-        vertices,
-        triangles: triangles.to_vec(),
-    })
-}
-
-/// Build the signed-distance mesh in the same setup coordinates as /mesh.
-pub(crate) fn simulation_mesh(
-    part: &Part,
-    planned: &Planned,
-    setup: &str,
-) -> Result<chipwise_sim::part::PartMesh, String> {
-    let WorkFrameMesh {
-        vertices,
-        triangles,
-    } = work_frame_mesh(part, planned, setup)?;
-    let face_ids = simulation_face_ids(part, triangles.len())?;
-    chipwise_sim::part::PartMesh::with_face_ids(vertices, triangles, face_ids)
-}
-
-pub(crate) fn simulation_face_ids(
-    part: &Part,
-    triangle_count: usize,
-) -> Result<Vec<usize>, String> {
-    let mut face_ids = vec![usize::MAX; triangle_count];
-    for (id, [start, count]) in face_triangles(part)?.into_iter().enumerate() {
-        face_ids
-            .get_mut(start..start + count)
-            .ok_or("face range outside STEP mesh")?
-            .fill(id);
-    }
-    Ok(face_ids)
-}
-
 pub(crate) fn deviation(
-    simulation: &chipwise_sim::stock::Simulation,
+    simulation: &chipwise_sim::verdict::Simulation,
     canceled: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
     const MAX_TRIANGLES: usize = 2_000_000;
@@ -1099,6 +1193,73 @@ impl Glb {
             }),
             extras,
         );
+    }
+
+    /// A closed cylinder from `start` to `end`, its side in 48 facets.
+    fn cylinder_mesh(
+        &mut self,
+        start: Vec3,
+        end: Vec3,
+        radius: f64,
+        extras: Value,
+    ) -> Result<(), String> {
+        const SIDES: usize = 48;
+        let axis: Vec3 = std::array::from_fn(|i| end[i] - start[i]);
+        let length = axis.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if !(length > 0. && radius > 0.) {
+            return Err("fixture cylinder needs a length and a radius".into());
+        }
+        let w: Vec3 = axis.map(|v| v / length);
+        let helper = if w[0].abs() < 0.9 {
+            [1., 0., 0.]
+        } else {
+            [0., 1., 0.]
+        };
+        let cross = |a: Vec3, b: Vec3| -> Vec3 {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let u = {
+            let c = cross(w, helper);
+            let n = c.iter().map(|v| v * v).sum::<f64>().sqrt();
+            c.map(|v| v / n)
+        };
+        let v = cross(w, u);
+        let rim = |centre: Vec3, k: usize| -> Vec3 {
+            let (s, c) = chipwise_trig::sin_cos(std::f64::consts::TAU * k as f64 / SIDES as f64);
+            std::array::from_fn(|i| centre[i] + radius * (c * u[i] + s * v[i]))
+        };
+        let mut points = Vec::with_capacity(4 * SIDES + 2);
+        let mut indices = Vec::with_capacity(12 * SIDES);
+        // The side, its rims shared so its normals turn smoothly.
+        for k in 0..SIDES {
+            points.push(rim(start, k));
+            points.push(rim(end, k));
+        }
+        for k in 0..SIDES {
+            let (a, b) = (2 * k as u32, 2 * ((k + 1) % SIDES) as u32);
+            indices.extend([a, b, a + 1, b, b + 1, a + 1]);
+        }
+        // The two flat ends, each a fan about its centre.
+        for (centre, outward) in [(start, false), (end, true)] {
+            let first = points.len() as u32;
+            points.push(centre);
+            for k in 0..SIDES {
+                points.push(rim(centre, k));
+            }
+            for k in 0..SIDES as u32 {
+                let (a, b) = (first + 1 + k, first + 1 + (k + 1) % SIDES as u32);
+                indices.extend(if outward {
+                    [first, a, b]
+                } else {
+                    [first, b, a]
+                });
+            }
+        }
+        self.triangles(&points, &indices, None, extras)
     }
 
     fn box_mesh(&mut self, bounds: Bounds, extras: Value) -> Result<(), String> {

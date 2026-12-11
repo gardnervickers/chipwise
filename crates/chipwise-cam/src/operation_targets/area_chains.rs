@@ -13,6 +13,8 @@ pub enum OpenClosure {
     Tangent,
     Closest,
     Parallel,
+    /// A straight line from the chain's end back to its start completes it.
+    Join,
 }
 
 const TOL: f64 = 1e-6;
@@ -24,7 +26,14 @@ pub(super) fn geometry(
     resolution: Resolution,
 ) -> Result<Value, String> {
     let targets = op.targets.as_ref().ok_or("Missing area targets.")?;
-    let open = targets.chains.iter().any(|chain| !chain.closed);
+    // A chain completed by a line between its ends bounds an area like a loop.
+    let joined = targets.open_closure == Some(OpenClosure::Join);
+    let open = !joined && targets.chains.iter().any(|chain| !chain.closed);
+    // With stock contours, closed chains outline what stands inside them.
+    let stock = !targets.stock_chains.is_empty();
+    if stock && open {
+        return Err("With stock contours, pick closed loops or join the chain's ends.".into());
+    }
     let mut original = op.clone();
     let base = original.targets.as_mut().unwrap();
     let floor_strategy = matches!(resolution, Resolution::Flat | Resolution::Roughing);
@@ -32,28 +41,19 @@ pub(super) fn geometry(
         && base.features.is_empty()
         && base.edges.is_empty()
         && base.filter.is_none();
-    let floors = if floor_strategy && (standalone || !open) {
+    // A rim's edges also border the face above it, which is not its floor.
+    let floors = if floor_strategy && !joined && !stock && (standalone || !open) {
         matching_floors(surface, &base.chains)?
     } else {
         Vec::new()
     };
+    // Closed chains that name no floor bound the automatic roughing: it
+    // clears the stock inside them down to the part, as a machining boundary.
     if floor_strategy && standalone {
         base.faces.clone_from(&floors);
-        let bottom_set = op
-            .overrides
-            .get("floor_z_mm")
-            .and_then(Value::as_f64)
-            .is_some_and(f64::is_finite)
-            || op
-                .overrides
-                .get("heights")
-                .and_then(|h| h["bottom"]["from"].as_str())
-                .is_some_and(|from| !from.is_empty());
-        if resolution == Resolution::Roughing && base.faces.is_empty() && !bottom_set {
-            return Err("Pick the pocket floor or set Bottom height. These roughing chains do not identify a floor.".into());
-        }
     }
     base.chains.clear();
+    base.stock_chains.clear();
     let mut geometry = geometry_without_chains(&original, templates, surface)?;
     // A complete floor pick retains its native wall/open-mouth classification.
     // A second geometric fence would turn the stock opening into a wall.
@@ -71,11 +71,24 @@ pub(super) fn geometry(
             surface.part.resolve_chain(chain)?;
         }
     } else {
-        let area = region(
-            surface,
-            &targets.chains,
-            targets.open_closure.unwrap_or_default(),
-        )?;
+        let closure = targets.open_closure.unwrap_or_default();
+        let area = if stock {
+            let outer = region(surface, &targets.stock_chains, closure)?;
+            if targets.chains.is_empty() {
+                outer
+            } else {
+                outer
+                    .boolean(
+                        &region(surface, &targets.chains, closure)?,
+                        BooleanOp::Difference,
+                        OffsetOptions { tolerance_mm: TOL },
+                    )
+                    .map_err(|e| e.to_string())?
+                    .region
+            }
+        } else {
+            region(surface, &targets.chains, closure)?
+        };
         restrict(
             &mut geometry,
             &area,
@@ -84,6 +97,9 @@ pub(super) fn geometry(
         )?;
     }
     geometry["resolved_chains"] = json!(targets.chains);
+    if stock {
+        geometry["resolved_stock_chains"] = json!(targets.stock_chains);
+    }
     Ok(geometry)
 }
 
@@ -193,7 +209,10 @@ fn projected_contour(
         .map(|[x, y, _]| Point2::new(x, y))
         .collect();
     points.dedup_by(|a, b| a.distance(*b) < TOL);
-    if !curve.closed {
+    if !curve.closed && method == OpenClosure::Join {
+        let start = points[0];
+        points.push(start);
+    } else if !curve.closed {
         let stock: crate::Bounds = serde_json::from_value(stock.clone())
             .map_err(|_| "Open pocket closure requires setup stock bounds.")?;
         close_to_stock(&mut points, stock, method)?;
@@ -208,17 +227,23 @@ fn restrict(
     open_setup: Option<&Value>,
 ) -> Result<(), String> {
     if resolution == Resolution::Roughing {
-        let intersect = |existing: &Value| -> Result<Region2, String> {
+        // What the boundary limits, before it is limited.
+        let within = |existing: &Value| -> Result<Option<Region2>, String> {
             if existing.is_null() {
-                return Ok(area.clone());
+                return Ok(None);
             }
             let old: Region2 =
                 serde_json::from_value(existing.clone()).map_err(|e| e.to_string())?;
-            let old = match open_setup {
+            Ok(Some(match open_setup {
                 Some(setup) => {
                     super::roughing::extend_open_mouth(old, setup).map_err(|e| e.to_string())?
                 }
                 None => old,
+            }))
+        };
+        let intersect = |existing: &Value| -> Result<Region2, String> {
+            let Some(old) = within(existing)? else {
+                return Ok(area.clone());
             };
             Ok(old
                 .boolean(
@@ -229,6 +254,13 @@ fn restrict(
                 .map_err(|e| e.to_string())?
                 .region)
         };
+        // The boundary as picked, for the planner to move by the tool
+        // containment and offset once it has a tool.
+        geometry["machining_boundary"] = json!({
+            "area": area,
+            "roughing_region": within(&geometry["roughing_region"])?,
+            "pocket_region": within(&geometry["roughing_pocket"]["region"])?,
+        });
         let region = intersect(&geometry["roughing_region"])?;
         if region.components().is_empty() {
             return Err(
@@ -377,6 +409,12 @@ fn close_to_stock(
             };
             route(hits([closest(ends[0])?, closest(ends[1])?])?)?
         }
+        // Joining the ends needs no stock; `projected_contour` does it first.
+        OpenClosure::Join => {
+            let mut joined = points.clone();
+            joined.push(points[0]);
+            joined
+        }
         OpenClosure::Parallel => match route(hits(directions)?) {
             Ok(closed) => closed,
             Err(_) => {
@@ -394,6 +432,7 @@ fn close_to_stock(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spec::OpKind;
     use crate::{Bounds, Job, OperationTargets, Planner, Workholding, analyse_step};
     use chipwise_toolpath::{MoveKind, Span};
 
@@ -442,6 +481,16 @@ mod tests {
     }
 
     #[test]
+    fn joining_the_ends_completes_an_open_chain_without_stock() {
+        let curve = DirectedCurve {
+            points: vec![[0., 0., 0.], [4., 0., 0.], [4., 3., 0.]],
+            closed: false,
+        };
+        let joined = projected_contour(curve, &Value::Null, OpenClosure::Join).unwrap();
+        assert_eq!(joined.signed_area().abs(), 6.);
+    }
+
+    #[test]
     fn intersecting_tangents_need_a_different_open_pocket_closure() {
         let original = vec![
             Point2::new(4., 4.),
@@ -466,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn closed_roughing_chain_without_floor_cannot_use_automatic_template_depth() {
+    fn closed_roughing_chain_without_floor_bounds_automatic_roughing() {
         let sample = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
         let part = analyse_step(sample).unwrap();
         // The cube's underside is a closed loop projected in XY. None of its
@@ -487,31 +536,22 @@ mod tests {
         let setup = json!({"rotation":[[1,0,0],[0,1,0],[0,0,1]], "origin_model":[0,0,0], "stock":part.bbox});
         let surface = SurfaceTargets::new(&part, &setup);
         let templates = [json!({"kind":crate::spec::targets::ROUGHING,"floor_z":-500.})];
-        let mut op = Operation {
-            kind: crate::spec::targets::ROUGHING.into(),
+        let op = Operation {
             targets: Some(OperationTargets {
                 chains,
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::Roughing)
         };
-        for heights in [
-            Value::Null,
-            json!({"bottom":{}}),
-            json!({"bottom":{"offset":-10.}}),
-        ] {
-            op.overrides.insert("heights".into(), heights);
-            assert!(
-                geometry(&op, &templates, &surface, Resolution::Roughing)
-                    .unwrap_err()
-                    .contains("set Bottom height")
-            );
-        }
-        op.overrides.insert(
-            "heights".into(),
-            json!({"bottom":{"from":"modelBottom","offset":1.}}),
-        );
-        assert!(geometry(&op, &templates, &surface, Resolution::Roughing).is_ok());
+        let geometry = geometry(&op, &templates, &surface, Resolution::Roughing).unwrap();
+        assert_eq!(geometry["floor_z"], -500.);
+        assert_eq!(geometry["chain_bounded_roughing"], true);
+        let region: Region2 = serde_json::from_value(geometry["roughing_region"].clone()).unwrap();
+        let [x0, y0, _] = part.bbox.min;
+        let [x1, y1, _] = part.bbox.max;
+        let middle = Point2::new((x0 + x1) / 2., (y0 + y1) / 2.);
+        assert!(region.signed_clearance(middle) > 0.);
+        assert!(region.signed_clearance(Point2::new(x1 + 1., middle.y)) < 0.);
     }
 
     #[test]
@@ -536,10 +576,15 @@ mod tests {
         let mut job = planner
             .plan_preview_with_registry(
                 &part,
-                Job {
-                    workholding: Some(Workholding::None),
-                    ..Job::default()
-                },
+                crate::Planner::default()
+                    .with_suggested_setups(
+                        &part,
+                        Job {
+                            workholding: Some(Workholding::None),
+                            ..Job::default()
+                        },
+                    )
+                    .unwrap(),
                 &crate::engine::NextRegistry::default(),
             )
             .unwrap()
@@ -551,7 +596,7 @@ mod tests {
         let params = serde_json::from_value(json!({"tool":"em10","stepover_mm":2.0})).unwrap();
         let id = job
             .add_operation(
-                crate::spec::targets::FACING,
+                crate::spec::targets::FACING.as_str(),
                 &setup,
                 OperationTargets {
                     chains,

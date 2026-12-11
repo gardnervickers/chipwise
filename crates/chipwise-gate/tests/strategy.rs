@@ -11,10 +11,10 @@ use chipwise_camcore::{
     pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{FaceId, Point3, Rigid, Vec3, glam::DQuat};
 use chipwise_kinematics::Setup;
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{OpId, ToolId};
 use chipwise_tools::{Geometry, Tool, ToolKind};
 
@@ -91,7 +91,7 @@ fn operation<'a>(
 }
 
 fn verify(case: &Case, operation: &OpInput<'_>, machine: &str) -> Result<GateRun, String> {
-    GateRun::verify(&Slice {
+    GateRun::verify_twice(&Slice {
         preparation: &[],
         case,
         operation,

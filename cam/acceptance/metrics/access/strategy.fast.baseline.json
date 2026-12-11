@@ -46,6 +46,26 @@
       "cells_pruned": 68
     }
   },
+  "fast": {
+    "pocket": {
+      "clear_cell_directions": 681,
+      "verified_blocked_witnesses": 135,
+      "unknown_cells": 73,
+      "brute_force_certified": 66,
+      "brute_force_clear": 135,
+      "cells_tested": 340,
+      "cells_pruned": 68
+    },
+    "blade-root": {
+      "clear_cell_directions": 0,
+      "verified_blocked_witnesses": 69,
+      "unknown_cells": 164,
+      "brute_force_certified": 1,
+      "brute_force_clear": 176,
+      "cells_tested": 345,
+      "cells_pruned": 111
+    }
+  },
   "posted": {
     "xyzac-table-table": {
       "iso-tcp": {"collisions": 0, "gouge_mm": 0.0, "max_tilt_deg": 9.433532, "max_turn_rad_per_mm": 0.0},
@@ -56,5 +76,5 @@
       "linuxcnc-tcp": {"collisions": 0, "gouge_mm": 0.0, "max_tilt_deg": 9.433532, "max_turn_rad_per_mm": 0.0}
     }
   },
-  "holder_omission_collisions": 7
+  "holder_omission_collisions": 6
 }

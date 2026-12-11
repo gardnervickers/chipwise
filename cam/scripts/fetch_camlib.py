@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Materialize pinned STEP dependencies and optionally the legacy port source."""
+"""Materialize the pinned STEP dependencies (quiddity, specify-core) with their patches."""
 from __future__ import annotations
 
 import argparse
@@ -129,16 +129,9 @@ def fetch(name: str, pin: dict) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port-source", action="store_true",
-                        help="also materialize camlib (port source only, not built by the workspace)")
-    args = parser.parse_args()
+    argparse.ArgumentParser(description=__doc__).parse_args()
     try:
         for name, pin in json.loads((ROOT / "upstream-sources.json").read_text()).items():
-            if name == "camlib":
-                print("camlib: port source only, not built by the workspace")
-                if not args.port_source:
-                    continue
             fetch(name, pin)
     except subprocess.CalledProcessError as error:
         sys.exit(error.returncode)

@@ -116,6 +116,9 @@ pub struct PlanError {
     pub pose_hit: Option<Box<PoseHit>>,
     /// Explanation suitable for a machinist.
     pub message: String,
+    /// Every piece `skip_unlinkable` left out, when it left out all of
+    /// them; this error is the first. Empty otherwise.
+    pub left_out: Box<[PlanError]>,
 }
 
 impl PlanError {
@@ -136,6 +139,7 @@ impl PlanError {
             assembly_contact: None,
             pose_hit: None,
             message: message.into(),
+            left_out: Box::default(),
         }
     }
 
@@ -158,6 +162,15 @@ impl PlanError {
         fallback: Option<Point3>,
         error: ContactError,
     ) -> Self {
+        if let ContactError::Stopped { location } = error {
+            return Self::new(
+                op,
+                stage,
+                Some(location),
+                PlanErrorKind::Cancelled,
+                "Planning was cancelled.",
+            );
+        }
         let location = match &error {
             ContactError::NonFinite { location, .. }
             | ContactError::InvalidPushDirection { location, .. } => *location,
@@ -168,6 +181,7 @@ impl PlanError {
             | ContactError::Unsupported { location, .. }
             | ContactError::StartInCollision { location, .. }
             | ContactError::Precision { location, .. }
+            | ContactError::WorkLimit { location, .. }
             | ContactError::Clearance { location, .. } => Some(*location),
             _ => None,
         };
@@ -182,11 +196,18 @@ impl PlanError {
     }
 }
 
+/// A point as messages print it: `[x, y, z]` in millimetres to 0.01 mm,
+/// without trailing zeros, as the rest of the product rounds positions.
+pub fn point_text(xyz: [f64; 3]) -> String {
+    let [x, y, z] = xyz.map(|value| (value * 100.0).round() / 100.0 + 0.0);
+    format!("[{x}, {y}, {z}]")
+}
+
 impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ({:?})", self.op.0, self.stage)?;
         if let Some(location) = self.location {
-            write!(f, " at {location} mm")?;
+            write!(f, " at {} mm", point_text(location.to_array()))?;
         }
         write!(f, " — {}", self.message)
     }
@@ -198,5 +219,27 @@ impl std::error::Error for PlanError {
             PlanErrorKind::Contact(error) => Some(error.as_ref()),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A refusal names its place to 0.01 mm, not as raw floats.
+    #[test]
+    fn a_plan_error_rounds_its_place() {
+        let error = PlanError::new(
+            &OpId("op-3".into()),
+            Stage::Linking,
+            Some(Point3::new(-35.0001, 14.936423572036354, 38.9)),
+            PlanErrorKind::NoAdmissibleEntry,
+            "No admissible entry",
+        );
+        assert_eq!(
+            error.to_string(),
+            "op-3 (Linking) at [-35, 14.94, 38.9] mm — No admissible entry"
+        );
+        assert_eq!(point_text([-0.001, 0.0, 2.5]), "[0, 0, 2.5]");
     }
 }

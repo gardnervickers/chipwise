@@ -1,0 +1,222 @@
+//! Layer 3: toolpath generation.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use chipwise_cam::{Planned, Planner, engine::NextRegistry};
+use chipwise_stockview::{StockBuilder, StockView};
+use chipwise_toolpath::Toolpath;
+
+pub use chipwise_cam::CancellationToken;
+
+use crate::{Document, Error, Rev};
+
+/// What an [Engine] is built with.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct EngineOptions {
+    /// The stock model plans run on: it makes each job's first snapshot
+    /// from its blank. The built-in model when `None`.
+    pub stock: Option<Arc<dyn StockBuilder>>,
+    /// The most memory, in bytes, the engine's cache of stock snapshots may
+    /// hold. When `None` the engine asks the operating system how much
+    /// memory is free and takes a quarter, between 512 MiB and 4 GiB.
+    pub stock_cache_bytes: Option<u64>,
+}
+
+/// The planners and the caches shared between calls. One engine serves any
+/// number of documents, from any thread.
+pub struct Engine {
+    // The planner's caches are warm across edits of one document. Plans
+    // through one engine run one at a time.
+    planner: Mutex<Planner>,
+    pub(crate) replay: crate::replay::ReplayMemo,
+}
+
+/// One operation is about to be planned.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct Progress<'a> {
+    pub operation: &'a str,
+    /// Operations finished in this pass.
+    pub done: usize,
+    pub total: usize,
+    /// Shared tool assemblies can require the operations to be planned again.
+    pub pass: usize,
+}
+
+/// How the host follows and stops one [Engine::plan] call.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct PlanControl {
+    /// Cancel this to stop the plan. It returns [Error::Canceled].
+    pub cancel: CancellationToken,
+    /// Called before each operation is planned.
+    pub progress: Option<Arc<dyn Fn(Progress<'_>) + Send + Sync>>,
+    /// Keep the stock the last toolpath leaves, for [Plan::final_stock].
+    /// It is one more stock snapshot held for as long as the plan is.
+    pub keep_final_stock: bool,
+    /// Keep the stock each operation is planned on, for
+    /// [Plan::stock_before]. It changes no toolpath. The built-in stock
+    /// shares what a cut left unchanged, so this costs about what each
+    /// operation removed; heavy roughing approaches one stock per operation.
+    pub record_stock: bool,
+}
+
+impl Engine {
+    pub fn new(options: EngineOptions) -> Self {
+        // A host installs its machines before its first engine; from here
+        // on the catalog is fixed, and the environment is never read for it.
+        chipwise_cam::bundled_machines_only();
+        let mut planner = Planner::default();
+        if let Some(bytes) = options.stock_cache_bytes {
+            planner = planner.with_stock_cache_bytes(bytes);
+        }
+        if let Some(stock) = options.stock {
+            planner = planner.with_stock_builder(stock);
+        }
+        Self {
+            planner: Mutex::new(planner),
+            replay: Default::default(),
+        }
+    }
+
+    /// Generate the toolpaths of every enabled operation, each checked
+    /// against the stock the operations before it leave.
+    pub fn plan(&self, document: &Document, control: &PlanControl) -> Result<Plan, Error> {
+        let mut planner = self.planner.lock().unwrap_or_else(PoisonError::into_inner);
+        planner.set_cancellation(control.cancel.clone());
+        planner.set_progress(control.progress.clone().map(|report| {
+            Box::new(move |progress: chipwise_cam::PlanProgress<'_>| {
+                report(Progress {
+                    operation: progress.operation,
+                    done: progress.done,
+                    total: progress.total,
+                    pass: progress.pass,
+                })
+            }) as Box<dyn Fn(chipwise_cam::PlanProgress<'_>) + Send>
+        }));
+        planner.set_stock_record(control.record_stock);
+        let (part, job) = (document.part().inner(), document.job().clone());
+        let planned = if control.keep_final_stock {
+            planner.plan_with_final_stock_with_registry(part, job, registry())
+        } else {
+            planner.plan_with_stock_checks(part, job, registry())
+        };
+        planner.set_progress(None);
+        planner.set_stock_record(false);
+        planned
+            .map(|planned| Plan {
+                rev: document.rev(),
+                planned: Arc::new(planned),
+            })
+            .map_err(Error::plan)
+    }
+}
+
+/// The toolpaths planned for one revision of a document.
+#[derive(Clone)]
+pub struct Plan {
+    rev: Rev,
+    planned: Arc<Planned>,
+}
+
+impl Plan {
+    /// The document revision this plan was made from.
+    pub fn rev(&self) -> Rev {
+        self.rev
+    }
+
+    /// Setup ids, in machining order.
+    pub fn setups(&self) -> impl Iterator<Item = &str> {
+        self.planned
+            .programs
+            .iter()
+            .map(|program| program.setup.as_str())
+    }
+
+    /// A setup's toolpaths in execution order, in the part frame. Empty for
+    /// an unknown setup.
+    pub fn toolpaths(&self, setup: &str) -> &[Toolpath] {
+        self.planned
+            .programs
+            .iter()
+            .find(|program| program.setup == setup)
+            .map_or(&[], |program| &program.toolpaths)
+    }
+
+    /// The stock a setup starts from, in the part frame, when the setups
+    /// before it have cut it. `None` for a setup that starts from the blank.
+    pub fn stock_at_entry(&self, setup: &str) -> Option<Arc<dyn StockView>> {
+        let program = self.program(setup)?;
+        Some(program.entry_stock.clone()?)
+    }
+
+    /// The stock an operation was planned on, in the part frame. Every
+    /// planned operation has one when the plan was asked to record them
+    /// with [PlanControl::record_stock]; the blank until something is cut.
+    /// Without that, only operations cut at a rotary index have one.
+    pub fn stock_before(&self, operation: &str) -> Option<Arc<dyn StockView>> {
+        let programs = &self.planned.programs;
+        programs
+            .iter()
+            .find_map(|program| program.stock_before.get(operation))
+            .or_else(|| {
+                programs
+                    .iter()
+                    .find_map(|program| program.incoming_stock.get(operation))
+            })
+            .map(|snapshot| snapshot.clone() as Arc<dyn StockView>)
+    }
+
+    /// The stock after the last toolpath, in the part frame, when the plan
+    /// was asked to keep it with [PlanControl::keep_final_stock].
+    pub fn final_stock(&self) -> Option<Arc<dyn StockView>> {
+        Some(self.planned.committed_stock()?.clone())
+    }
+
+    fn program(&self, setup: &str) -> Option<&chipwise_cam::SetupProgram> {
+        self.planned
+            .programs
+            .iter()
+            .find(|program| program.setup == setup)
+    }
+
+    /// The job as planned: the authored job with the setups and operations
+    /// the plan proposed or resolved.
+    pub fn job(&self) -> &chipwise_cam::Job {
+        &self.planned.job
+    }
+
+    /// Plan-wide notes for the operator.
+    pub fn warnings(&self) -> &[String] {
+        &self.planned.warnings
+    }
+
+    /// Whether this is the same plan, not merely an equal one.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.planned, &other.planned)
+    }
+
+    /// The core plan record, for crates of this workspace.
+    #[doc(hidden)]
+    pub fn planned(&self) -> &Planned {
+        &self.planned
+    }
+}
+
+/// The built-in strategies, with Adaptive Wavefront planning every roughing
+/// operation.
+#[doc(hidden)]
+pub fn registry() -> &'static NextRegistry {
+    use chipwise_s5_adapter::{NativeAdapter, PolygonFlow, Settings};
+    static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = NextRegistry::with_builtin_strategies();
+        registry.register_operation_strategy(
+            chipwise_cam::spec::targets::ROUGHING,
+            NativeAdapter::new(PolygonFlow, Settings::default()),
+            "Wavefront PolygonFlow default settings",
+        );
+        registry
+    })
+}

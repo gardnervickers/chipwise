@@ -1,6 +1,7 @@
 //! Height and radial dilation fields on rectangular, cell-centred grids.
 use crate::{
-    Key, MAX_CELLS, Model, PlaneFrame, Profile, Result, StockError, bits, nonnegative, positive,
+    Key, MAX_CELLS, PlaneFrame, Profile, Result, StockError, StockModel, bits, nonnegative,
+    positive,
 };
 use chipwise_cutter::ProfileSegment;
 use chipwise_geom::{Aabb2, Point2, Point3, PointIn, Unit3, UnitIn, Vec2};
@@ -14,6 +15,14 @@ pub struct Grid2 {
     domain: Aabb2,
     dimensions: [usize; 2],
     pitch: Vec2,
+    /// The corner the cell centres are measured from, and the cell of that
+    /// grid this one starts at. A grid made by [Self::window] keeps both
+    /// from the grid it was cut from; any other grid starts at its own
+    /// corner.
+    #[serde(skip)]
+    origin: Point2,
+    #[serde(skip)]
+    first: [usize; 2],
 }
 
 impl Grid2 {
@@ -51,6 +60,42 @@ impl Grid2 {
             domain,
             dimensions,
             pitch,
+            origin: domain.min,
+            first: [0, 0],
+        })
+    }
+
+    /// The cells of this grid in a range of columns and rows, as a grid of
+    /// their own. Its cells are this grid's cells: [Self::center] gives the
+    /// same centres, bit for bit, so a field sampled on a window holds the
+    /// values the whole field holds there. Its domain is the rectangle those
+    /// cells cover, to rounding.
+    pub fn window(
+        self,
+        columns: std::ops::Range<usize>,
+        rows: std::ops::Range<usize>,
+    ) -> Result<Self> {
+        if columns.is_empty()
+            || rows.is_empty()
+            || columns.end > self.dimensions[0]
+            || rows.end > self.dimensions[1]
+        {
+            return Err(StockError::InvalidInput("Grid window is outside its grid"));
+        }
+        let first = [self.first[0] + columns.start, self.first[1] + rows.start];
+        let dimensions = [columns.len(), rows.len()];
+        let corner = |cells: [usize; 2]| {
+            self.origin + self.pitch * Vec2::new(cells[0] as f64, cells[1] as f64)
+        };
+        Ok(Self {
+            domain: Aabb2 {
+                min: corner(first),
+                max: corner([first[0] + dimensions[0], first[1] + dimensions[1]]),
+            },
+            dimensions,
+            pitch: self.pitch,
+            origin: self.origin,
+            first,
         })
     }
 
@@ -81,19 +126,34 @@ impl Grid2 {
     }
 
     pub fn center(self, col: usize, row: usize) -> Option<Point2> {
-        (col < self.dimensions[0] && row < self.dimensions[1])
-            .then(|| self.domain.min + self.pitch * Vec2::new(col as f64 + 0.5, row as f64 + 0.5))
+        (col < self.dimensions[0] && row < self.dimensions[1]).then(|| self.cell(col, row))
     }
 
     pub(crate) fn at(self, i: usize) -> Point2 {
         let width = self.dimensions[0];
-        self.domain.min + self.pitch * Vec2::new((i % width) as f64 + 0.5, (i / width) as f64 + 0.5)
+        self.cell(i % width, i / width)
+    }
+
+    fn cell(self, col: usize, row: usize) -> Point2 {
+        let [col, row] = [self.first[0] + col, self.first[1] + row];
+        self.origin + self.pitch * Vec2::new(col as f64 + 0.5, row as f64 + 0.5)
+    }
+
+    /// Exact sampling identity including the parent origin of a clipped window.
+    pub fn sampling_bits(self) -> impl Iterator<Item = u64> {
+        self.key()
     }
 
     pub(crate) fn key(self) -> impl Iterator<Item = u64> {
-        [self.dimensions[0] as u64, self.dimensions[1] as u64]
-            .into_iter()
-            .chain(rect_key(self.domain))
+        [
+            self.dimensions[0] as u64,
+            self.dimensions[1] as u64,
+            self.first[0] as u64,
+            self.first[1] as u64,
+        ]
+        .into_iter()
+        .chain(rect_key(self.domain))
+        .chain(bits([self.origin.x, self.origin.y]))
     }
 }
 
@@ -140,14 +200,87 @@ pub struct DropField {
     pub tip_heights_mm: Vec<Option<f64>>,
 }
 
+/// Cells along one side of a tile in [top_within].
+const TILE_CELLS: usize = 32;
+
+/// The greatest of `heights` at the cell centres of `grid` within `reach`
+/// of `center`, or `None` when none of them holds material. `heights` gives
+/// the field over a window of the grid. With `tiles` the windows are fixed
+/// tiles of the grid, so a cache of fields serves every footprint that
+/// reaches a tile; without, one window covers the footprint. Either way the
+/// heights are the grid's own ([Grid2::window]), so the answer is the same.
+pub(crate) fn top_within(
+    grid: Grid2,
+    center: Point2,
+    reach: f64,
+    tiles: bool,
+    heights: impl Fn(Grid2) -> Result<Arc<HeightField>>,
+) -> Result<Option<f64>> {
+    let pitch = grid.pitch();
+    let [nx, ny] = grid.dimensions();
+    let min = grid.domain().min;
+    let cell = |value: f64, pitch: f64, count: usize| {
+        ((value / pitch).floor().max(0.0) as usize).min(count - 1)
+    };
+    if center.x + reach < min.x
+        || center.y + reach < min.y
+        || center.x - reach > grid.domain().max.x
+        || center.y - reach > grid.domain().max.y
+    {
+        return Ok(None);
+    }
+    let columns = cell(center.x - reach - min.x, pitch.x, nx)
+        ..cell(center.x + reach - min.x, pitch.x, nx) + 1;
+    let rows = cell(center.y - reach - min.y, pitch.y, ny)
+        ..cell(center.y + reach - min.y, pitch.y, ny) + 1;
+    // The window holding a cell: its tile, or the footprint's own.
+    let window = |column: usize, row: usize| {
+        if tiles {
+            let span = |cell: usize, count: usize| {
+                let first = cell / TILE_CELLS * TILE_CELLS;
+                first..(first + TILE_CELLS).min(count)
+            };
+            (span(column, nx), span(row, ny))
+        } else {
+            (columns.clone(), rows.clone())
+        }
+    };
+    let mut top: Option<f64> = None;
+    // The window the last cell was in: neighbouring cells share it.
+    let mut held: Option<([usize; 2], Arc<HeightField>)> = None;
+    for row in rows.clone() {
+        for column in columns.clone() {
+            let Some(at) = grid.center(column, row) else {
+                continue;
+            };
+            if at.distance_squared(center) > reach * reach {
+                continue;
+            }
+            let (along, across) = window(column, row);
+            let first = [along.start, across.start];
+            if held.as_ref().is_none_or(|(known, _)| *known != first) {
+                held = Some((first, heights(grid.window(along, across)?)?));
+            }
+            let Some((_, field)) = &held else {
+                unreachable!("a window was just read");
+            };
+            let [width, _] = field.grid.dimensions();
+            if let Some(height) = field.heights_mm[column - first[0] + width * (row - first[1])] {
+                top = Some(top.map_or(height, |top| top.max(height)));
+            }
+        }
+    }
+    Ok(top)
+}
+
 pub(crate) fn heightfield(
-    model: &impl Model,
+    model: &impl StockModel,
     frame: &PlaneFrame,
     grid: Grid2,
 ) -> Result<Arc<HeightField>> {
     let mut key = frame_key(frame);
     key.extend(grid.key());
-    model.cache().heights.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.heights), key, || {
         let up = frame.apply_unit(UnitIn::new(Unit3::Z)).into_inner();
         if [
             grid.domain.min,
@@ -171,7 +304,7 @@ pub(crate) fn heightfield(
 }
 
 pub(crate) fn drop_field(
-    model: &impl Model,
+    model: &impl StockModel,
     frame: &PlaneFrame,
     grid: Grid2,
     cutter: &Profile,
@@ -182,7 +315,7 @@ pub(crate) fn drop_field(
     key.extend(grid.key());
     key.push(allowance.to_bits());
     key.extend(profile_key(cutter));
-    model.cache().drops.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.drops), key, || {
         let inverted = cutter.inverted().offset(allowance).map_err(geometry)?;
         let top = inverted.z_range().1;
         let kernel = inverted.translated(-top).map_err(geometry)?;
@@ -284,4 +417,65 @@ fn upper_at_radius(profile: &Profile, radius: f64) -> Option<f64> {
 
 pub(crate) fn geometry(error: impl std::fmt::Display) -> StockError {
     StockError::Geometry(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A field whose height at a centre is a fixed function of its bits,
+    /// with holes, read through windows as a stock would give them.
+    fn synthetic(window: Grid2) -> Result<Arc<HeightField>> {
+        let heights_mm = (0..window.len())
+            .map(|i| {
+                let at = window.at(i);
+                let bits = at.x.to_bits() ^ at.y.to_bits().rotate_left(29);
+                let mixed = bits.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
+                (mixed % 7 != 0).then(|| (mixed % 1000) as f64 * 0.01 + at.x * 0.1)
+            })
+            .collect();
+        Ok(Arc::new(HeightField {
+            grid: window,
+            heights_mm,
+        }))
+    }
+
+    #[test]
+    fn a_footprint_top_is_the_same_from_tiles_and_from_its_own_window() {
+        let grid = Grid2::from_pitch(
+            Aabb2 {
+                min: Point2::new(-13.7, 4.1),
+                max: Point2::new(61.9, 47.3),
+            },
+            0.37,
+        )
+        .unwrap();
+        let whole = synthetic(grid).unwrap();
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut empty = 0;
+        for _ in 0..500 {
+            let center = Point2::new(-20.0 + 90.0 * random(), -2.0 + 56.0 * random());
+            let reach = 0.1 + 9.0 * random();
+            let brute = (0..grid.len())
+                .filter(|&i| grid.at(i).distance_squared(center) <= reach * reach)
+                .filter_map(|i| whole.heights_mm[i])
+                .reduce(f64::max);
+            for tiles in [true, false] {
+                let top = top_within(grid, center, reach, tiles, synthetic).unwrap();
+                assert_eq!(
+                    top.map(f64::to_bits),
+                    brute.map(f64::to_bits),
+                    "{center:?} {reach} tiles {tiles}"
+                );
+            }
+            empty += usize::from(brute.is_none());
+        }
+        assert!(empty > 10 && empty < 300, "{empty} footprints off the grid");
+    }
 }

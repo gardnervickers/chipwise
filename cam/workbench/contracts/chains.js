@@ -73,8 +73,27 @@ export function rimRanges(edges, first, end) {
   return [rim.slice(0,i+1), [rim[0], ...rim.slice(i).reverse()]];
 }
 
+// The two end points of an open chain, where a line joining them closes it.
+export function chainEnds(edges, chain) {
+  const lookup = new Map(edges.map(edge => [edge.id,edge]));
+  const count = new Map();
+  for (const id of chain.edges) for (const v of lookup.get(id)?.vertices ?? []) count.set(v,(count.get(v) ?? 0)+1);
+  const ends = [];
+  for (const id of chain.edges) {
+    const edge = lookup.get(id);
+    edge?.vertices?.forEach((v,i) => { if (count.get(v) === 1) ends.push(i ? edge.points.at(-1) : edge.points[0]); });
+  }
+  return ends.length === 2 ? ends : null;
+}
+
 export function chainsFor(op) {
   return op.targets?.chains?.length ? op.targets.chains : op.resolvedTargets?.chains ?? [];
+}
+
+// How many of a saved chain's edges the current model lacks. Without the
+// model's edge list nothing is known to be missing.
+export function missingEdges(chain, known) {
+  return known ? chain.edges.filter((id) => !known.has(id)).length : 0;
 }
 
 export function hasChainSource(targets) {

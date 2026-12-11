@@ -2,7 +2,7 @@
 
 import pytest
 
-from scripts.check import CAM_FAST_STEP, fast_plan, rust_input
+from scripts.check import CAM_FAST_STEP, acceptance_command, fast_plan, rust_input
 
 
 @pytest.fixture
@@ -124,3 +124,12 @@ def test_fusion_and_packaging_inputs_select_their_own_checks(metadata):
     assert "Verify pinned CAM dependencies" not in package
     pin = plan_for("cam/upstream-sources.json", metadata)
     assert {"Verify pinned CAM dependencies", "Build Python distributions", "Check Python distributions"} <= pin.keys()
+
+
+def test_the_acceptance_step_does_not_inherit_the_rust_tests_thread_pool():
+    # RAYON_NUM_THREADS is the pool per Rust test; the acceptance run plans on every core.
+    command = acceptance_command({"RAYON_NUM_THREADS": "2"})
+    assert command[:3] == ("env", "-u", "RAYON_NUM_THREADS")
+    assert command[3:5] == ("sh", "-c") and "acceptance.py run --tier fast" in command[5]
+    limited = acceptance_command({"RAYON_NUM_THREADS": "2", "CHIPWISE_ACCEPTANCE_THREADS": "8"})
+    assert limited[:2] == ("env", "RAYON_NUM_THREADS=8")

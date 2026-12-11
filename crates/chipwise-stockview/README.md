@@ -113,7 +113,11 @@ analytic blank). A plane the stock was cut to lies on the modelled surface,
 so a section read at that plane, or less than `eₛ` above it, can show the
 whole cut floor as standing or as gone, depending on where the plane falls in
 its ray cell. To ask what a cut at a depth left, read `eₛ` above the depth.
-`section_above_in` is `section_above` restricted to a chart rectangle.
+`section_above`, with or without a chart rectangle to restrict it to,
+needs no lift when the plane's normal is a ray direction of the
+dexel stock: the stock above the plane is then read exactly on the rays
+along that normal, so a cut floor has nothing above it and a skim thinner
+than `eₛ` still does.
 
 - **Plane and cylinder contours.** Interpolated lattice crossings have a
   chart-width sampling allowance of up to one cell diagonal through an
@@ -372,3 +376,53 @@ their existing semantics.
 | WP-25 adaptive 3D | `heightfield` and `drop_field` along the current tool axis, plus planar or radial level sections. |
 | WP-28 rest finishing | `rest_regions` or `finishing_rest_regions`, using the target mesh's face IDs and thickness values to scope rest passes. |
 | WP-30 indexed orchestration | Chain commits on a shared part-frame `DexelStock`. Change query/cutter frames with the setup. Review `history` and retained removal before publishing an indexed operation. |
+
+## Writing a stock model
+
+`StockView` is what planners hold. `StockModel` is what a model implements;
+every `StockModel` is a `StockView`. A model must supply its bounds, its
+pitch, point membership (`contains`), the farthest material along a line
+(`height`) and a surface mesh. Everything else has a default: certificates
+default to "not proved", which is always sound, and derived views are
+computed from the required methods.
+
+To be cut, a model implements `commit`. `lowered` validates a toolpath and
+turns it into timed straight moves, the same ones `DexelStock` sweeps. A
+model that keeps a `StockCache` per snapshot has its sections, height fields
+and clearance scenes kept between queries; return it from `cache`, and
+return a copy without it from `shared`.
+
+`conformance::check` takes a fresh box blank of any model, cuts a slot in it
+and checks the four properties listed on `StockModel`: certificates sound to
+the sampling error, commits that neither add material nor remove it away
+from the cutter, snapshots that do not change, and repeatable answers. It
+also reports how often the model proved a clear region clear. Run it from
+the model's own tests.
+
+## Keeping a job's stock
+
+An application that plans a job keeps more than planners see. `StockSnapshot` is
+a `StockView` with what that takes: a fingerprint of the material to key
+caches on, a size and the allocations behind it to bound them by, the
+material's extents and centre of volume for setting up the next setup, and
+a commit that returns the contacts it found.
+
+The fingerprints, extents and centre are optional. A model that returns
+`None` still plans: what was planned on its snapshots is planned again where
+it would have been reused from a cache, and a later
+setup is held on the blank. `DexelStock` supplies all of them. An
+`Arc<dyn StockSnapshot>` is an `Arc<dyn StockView>` for whoever plans on it.
+
+`conformance::check_snapshot` runs `conformance::check` and then what an
+application relies on: `commit_with_contacts` leaves the stock `commit`
+does and the same stock each time, a rapid through the blank comes back as a
+contact on its own move, different material never shares a fingerprint,
+extents enclose the material, and the allocations a snapshot names are the
+same when asked again. An answer a model leaves out is not checked.
+
+A `StockBuilder` makes a job's first snapshot from its blank, and is where
+an application's model is chosen. The application caches plans on what the
+builder returns, so the builder must build the same snapshot for the same
+blank and tolerance, and its `identity` must differ from that of any builder
+that would build another. A model's `commit_with_contacts` can lower the
+toolpath with `lowered` and place its collisions with `Lowered::contacts`.

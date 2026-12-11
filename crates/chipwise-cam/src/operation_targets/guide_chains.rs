@@ -7,10 +7,13 @@ use chipwise_geom::{Point2, plane2d::Contour2};
 use serde_json::{Value, json};
 
 use super::{DirectedCurve, SurfaceTargets, select_chamfer};
-use crate::{Operation, OperationTargets, engine::spec::targets};
+use crate::{
+    Operation, OperationTargets,
+    engine::spec::{OpKind, targets},
+};
 
 pub(super) fn geometry(
-    kind: &str,
+    kind: OpKind,
     operation: &Operation,
     templates: &[Value],
     surface: &SurfaceTargets<'_>,
@@ -20,12 +23,49 @@ pub(super) fn geometry(
         .as_ref()
         .ok_or("Missing guide selections.")?;
     let transform = crate::plan::setup_transform(surface.setup)?;
+    // A slot picked by the top edges of its two walls, as two open chains.
+    if kind == targets::SLOT
+        && let [first, second] = picks.chains.as_slice()
+    {
+        let rims = [first, second]
+            .map(|chain| surface.part.resolve_curve(chain).map(|curve| curve.in_frame(&transform)));
+        if let [Ok(near), Ok(far)] = &rims
+            && !near.closed
+            && !far.closed
+            && let Some(floor) = wall_floor(surface, [first, second], &transform)
+            && let Some(slot) = slot::between_rims(operation, [near, far], floor, surface.setup)?
+        {
+            return Ok(slot);
+        }
+    }
+    // An open slot picked as one open chain round its rim, as Fusion's Slot
+    // takes one: its first and last straight runs are the opposing walls.
+    if kind == targets::SLOT
+        && let [chain] = picks.chains.as_slice()
+        && let Ok(rim) = surface.part.resolve_curve(chain).map(|curve| curve.in_frame(&transform))
+        && !rim.closed
+        && let Some([near, far]) = slot::opposing_runs(&rim)
+        && let Some(floor) = wall_floor(surface, [chain, chain], &transform)
+        && let Some(slot) = slot::between_rims(operation, [&near, &far], floor, surface.setup)?
+    {
+        return Ok(slot);
+    }
     let mut regions = Vec::new();
     let mut chamfer_guides = Vec::new();
     for (group, chain) in picks.chains.iter().enumerate() {
         let mut curve = surface.part.resolve_curve(chain)?;
         if kind == targets::TRACE {
-            chain.extend_ends(&mut curve.points)?;
+            // The toolpath's tangential extension runs past both ends of an
+            // open chain that sets no extension of its own.
+            let extension = tangential_extension(operation)?;
+            if !chain.closed && !chain.has_extensions() && extension > 0.0 {
+                let mut extended = chain.clone();
+                extended.start_extension = extension;
+                extended.end_extension = extension;
+                extended.extend_ends(&mut curve.points)?;
+            } else {
+                chain.extend_ends(&mut curve.points)?;
+            }
             regions.push(json!({"edges":chain.edges,"model_points":curve.points}));
             continue;
         }
@@ -38,7 +78,7 @@ pub(super) fn geometry(
             .map(|id| id.trim_start_matches("edge-").to_owned())
             .collect::<Vec<_>>();
         match kind {
-            targets::OUTSIDE_PROFILE => {
+            OpKind::OutsideProfile => {
                 // A profile along a rim needs a depth from the wall or the
                 // authored floor. A lone open edge has no inherent inside.
                 let band = wall_band(&profile, guide.closed, z, &ids, templates, surface)?;
@@ -50,7 +90,7 @@ pub(super) fn geometry(
                 regions.push(json!({"guide_profile":profile, "closed":guide.closed,
                     "guide_side":band.as_ref().map(|b| &b["side"]), "floor_z":floor}));
             }
-            targets::WALL_FINISH => {
+            OpKind::WallFinish => {
                 let mut band = wall_band(&profile, guide.closed, z, &ids, templates, surface)?
                     .ok_or("This guide does not follow one qualified wall band. Pick a wall with a resolved side and depth.")?;
                 // Reuse qualified section arcs and their material-side ordering
@@ -66,7 +106,7 @@ pub(super) fn geometry(
                 band.as_object_mut().unwrap().remove("complete_profile");
                 regions.push(json!({"wall_bands":[band],"target_faces":band["faces"],"floor_z":band["floor_z"],"top_z":band["top_z"],"wall_mesh_reserve_mm":band["wall_mesh_reserve_mm"],"max_tool_diameter":band["max_tool_diameter"]}));
             }
-            targets::EDGE_CHAMFER => {
+            OpKind::EdgeChamfer => {
                 chamfer_guides.push(
                     guide
                         .points
@@ -82,9 +122,11 @@ pub(super) fn geometry(
                                 .as_array()
                                 .is_some_and(|a| a.iter().any(|v| v == &id))
                     });
-                    let template = matching.into_iter().next().ok_or_else(|| {
-                        format!("Edge {id} has no qualified chamfer geometry in this setup.")
-                    })?;
+                    // Chamfers follow top outside edges, hole rims and
+                    // modelled chamfers; an edge number means nothing here.
+                    let template = matching.into_iter().next().ok_or(
+                        "Not a chamfer edge in this setup: only top outside edges, hole rims and modelled chamfers.",
+                    )?;
                     let mut region = select_chamfer(
                         template,
                         &OperationTargets {
@@ -96,7 +138,7 @@ pub(super) fn geometry(
                     regions.push(region);
                 }
             }
-            targets::SLOT => {
+            OpKind::Slot => {
                 if let Some(slot) = slot::authored(operation, &guide, surface.setup)? {
                     if regions.contains(&slot) {
                         return Err("Two guides select the same authored slot.".into());
@@ -115,6 +157,11 @@ pub(super) fn geometry(
                     capsule::from_floor(&ids, z, surface)
                         .or_else(|| capsule::from_rim(&ids, &profile, z, surface))
                 });
+                // A slot through the side of the part, from its floor outline.
+                let slot = match slot {
+                    Some(slot) => Some(slot),
+                    None => slot::open_floor(operation, &guide, surface.setup)?,
+                };
                 let slot = slot.ok_or(
                     "Pick a complete straight-slot outline, or pick a straight centerline and specify its width and end shapes."
                 )?;
@@ -131,7 +178,14 @@ pub(super) fn geometry(
         }
     }
     if kind == targets::TRACE {
-        return Ok(json!({"trace_chains":regions}));
+        // The lowest point traced, for the tool's reach from the stock top.
+        let lowest = regions
+            .iter()
+            .flat_map(|region| region["model_points"].as_array().into_iter().flatten())
+            .filter_map(|point| serde_json::from_value::<[f64; 3]>(point.clone()).ok())
+            .map(|point| transform(point)[2])
+            .reduce(f64::min);
+        return Ok(json!({"trace_chains":regions, "reach_floor_z":lowest}));
     }
     if kind == targets::EDGE_CHAMFER {
         let mut result = if regions.len() == 1 {
@@ -356,6 +410,46 @@ fn slot_matches(
                         .any(|id| edge.strip_prefix("edge-") == Some(id.as_str()))
                 })
         })
+}
+
+/// The lowest point, in the setup frame, of the faces either side of the
+/// picked edges: the floor their walls run down to.
+/// The toolpath's tangential extension past each open end, in mm.
+fn tangential_extension(operation: &Operation) -> Result<f64, String> {
+    let key = crate::spec::params::TANGENTIAL_EXTENSION;
+    match operation.overrides.get(key.key()) {
+        None => Ok(0.0),
+        value => key
+            .decode(value)
+            .filter(|mm| *mm >= 0.0)
+            .ok_or_else(|| "The tangential extension must be zero or more.".into()),
+    }
+}
+
+fn wall_floor(
+    surface: &SurfaceTargets<'_>,
+    chains: [&crate::GeometryChain; 2],
+    transform: &impl Fn([f64; 3]) -> [f64; 3],
+) -> Option<f64> {
+    let mesh = &surface.part.mesh;
+    let owners = mesh["edge_face_ids"].as_array()?;
+    let positions = mesh["positions"].as_array()?;
+    let indices = mesh["indices"].as_array()?;
+    let ranges = mesh["faces"].as_array()?;
+    let mut lowest = f64::INFINITY;
+    for id in chains.iter().flat_map(|chain| &chain.edges) {
+        let edge: usize = id.trim_start_matches("edge-").parse().ok()?;
+        for face in owners.get(edge)?.as_array()? {
+            let range = ranges.get(usize::try_from(face.as_u64()?).ok()?)?;
+            let (start, count) = (range[0].as_u64()? as usize, range[1].as_u64()? as usize);
+            for index in indices.iter().skip(start * 3).take(count * 3) {
+                let at = index.as_u64()? as usize * 3;
+                let point = std::array::from_fn(|i| positions.get(at + i).and_then(Value::as_f64).unwrap_or(f64::NAN));
+                lowest = lowest.min(transform(point)[2]);
+            }
+        }
+    }
+    lowest.is_finite().then_some(lowest)
 }
 
 pub(super) fn wall_band(

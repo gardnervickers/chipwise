@@ -26,12 +26,6 @@ mod tests;
 /// Convert ordered checked pass pieces to canonical motion. A linker owns
 /// entry, exit, order and clearance of every connector it supplies.
 pub trait Linker: Send + Sync {
-    /// Whether this linker needs only a conservative native stock enclosure
-    /// before it performs its own clearance checks.
-    fn uses_local_stock(&self) -> bool {
-        false
-    }
-
     /// Link passes in the operation's scene and stock state.
     fn link(
         &self,
@@ -208,14 +202,14 @@ impl Linker for DirectRetractLinker {
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError> {
-        let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
+        let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking, env.tolerance.total())?;
         let avoids = avoid_meshes
             .as_ref()
             .map(|meshes| meshes.scenes(job, Stage::Linking, env.scene.backend()))
             .transpose()?;
         let mut linker = Direct {
             job,
-            stock_bounds: env.stock_bounds(&job.op, Stage::Linking)?,
+            stock_bounds: env.stock_bounds(),
             env,
             avoid_meshes: avoid_meshes.as_ref(),
             avoids: avoids.as_ref(),

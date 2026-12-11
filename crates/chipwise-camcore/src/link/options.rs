@@ -1,7 +1,9 @@
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+
+use super::PieceLinkReport;
 
 use chipwise_geom::{Point3, Unit3};
 use chipwise_toolpath::Clearance;
@@ -81,6 +83,34 @@ impl PartialEq for EntryProbe {
     }
 }
 
+/// Receives the per-piece lead choices of the last accepted plan, so a
+/// caller that links through [`Linker`](crate::pipeline::Linker) can still
+/// say which leads were shortened or replaced.
+#[derive(Clone, Debug, Default)]
+pub struct LeadLog(Arc<Mutex<Vec<PieceLinkReport>>>);
+
+impl LeadLog {
+    /// The choices of the last accepted plan, in execution order.
+    pub fn pieces(&self) -> Vec<PieceLinkReport> {
+        self.0
+            .lock()
+            .map(|pieces| pieces.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn record(&self, pieces: &[PieceLinkReport]) {
+        if let Ok(mut log) = self.0.lock() {
+            *log = pieces.to_vec();
+        }
+    }
+}
+
+impl PartialEq for LeadLog {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Shape of a fed stay-down connector.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -114,6 +144,28 @@ pub enum LeadSide {
     Left,
     /// Right seen from the spindle looking down the axis.
     Right,
+}
+
+/// A lead built from up to three parts, listed from the cut outward: a
+/// horizontal arc tangent to the cut, a straight segment and a vertical arc.
+/// A zero size leaves its part out. Sizes are in mm and angles in radians.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadShape {
+    /// Radius of the horizontal arc on the clear side.
+    pub radius: f64,
+    /// Angle the horizontal arc turns through, up to a half circle.
+    pub sweep: f64,
+    /// Length of the straight segment on the outer end of the arc. Without
+    /// an arc it starts at the cut endpoint.
+    pub line_length: f64,
+    /// Run the straight segment square to the arc end, away from the arc
+    /// centre, instead of along its tangent. Without an arc it runs square
+    /// to the cut on the clear side.
+    pub perpendicular: bool,
+    /// Radius of a quarter arc in the plane of the tool axis on the outer
+    /// end, so the tool reaches depth away from the cut.
+    pub vertical_radius: f64,
 }
 
 /// A lead candidate. All sizes are in mm and all angles in radians.
@@ -158,6 +210,8 @@ pub enum LeadStyle {
         /// Positive axial pitch per turn.
         pitch: f64,
     },
+    /// Arc, line and vertical arc in one lead.
+    Shape(LeadShape),
     /// Use the cut endpoint directly.
     None,
 }
@@ -230,6 +284,9 @@ pub struct LinkOptions {
     /// and increasing pass ID throughout the full operation.
     #[serde(skip)]
     pub entry_probe: Option<EntryProbe>,
+    /// Record the accepted lead choices here. It changes no decision.
+    #[serde(skip)]
+    pub lead_log: Option<LeadLog>,
     /// Piece scheduling preference. Default is AsGiven.
     pub ordering: OrderingMode,
     /// Permit reversal of eligible passes when either milling direction is allowed. Default is false.
@@ -277,6 +334,19 @@ pub struct LinkOptions {
     pub lift_profile: LiftProfile,
     /// Maximum direct fed link length in mm. Default is 2.
     pub direct_link_max_length: f64,
+    /// Widest band of stock in mm, measured in from the cutter's rim, that
+    /// a straight fed drop onto the start of a pass may shave on its way
+    /// down, as beside a wall that still carries its finishing allowance.
+    /// The cutter inside that band must be proved clear of stock down to
+    /// the skin over the start. Default is 0, which never drops this way.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub drop_beside_stock_rim: f64,
+    /// Longest step in mm that may be cut straight from the end of one
+    /// piece to the start of the next, as between rows that cut both ways.
+    /// Its flutes may meet stock; a longer or blocked step is linked
+    /// through air. Default is 0, which never cuts a step.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cutting_step_max_length: f64,
     /// Require a transfer on the retract surface between pieces, bypassing
     /// direct links, stay-down links and local lifts. Default is false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -292,7 +362,8 @@ pub struct LinkOptions {
     /// any retry against the stock its accepted predecessors leave, and
     /// record where it starts with a [`LEFT_OUT_NOTE`](super::LEFT_OUT_NOTE)
     /// comment. Later pieces are still checked against the material the
-    /// omission leaves. Default is false.
+    /// omission leaves. When every piece is left out, linking refuses with
+    /// the first, whose `left_out` lists them all. Default is false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_unlinkable: bool,
     /// Clearance surface selection. Default is automatic.
@@ -316,18 +387,11 @@ pub struct LinkOptions {
     pub reposition_axis_change: f64,
     /// Clearance to uncut stock in mm. The default of 0.4 is twice the roughing planner pitch.
     pub stock_margin: f64,
-    /// Permit rapids within the original stock bound when the stock is proved clear.
-    /// Also use rapid for certified air portions of axial approaches and retracts.
-    /// Try shallow inclined entries where a local stock sweep finds clearance.
-    /// Default is false.
+    /// Permit lateral rapids within the original stock bound when the stock
+    /// is proved clear, and search the stock sweep for the height where an
+    /// axial move changes between rapid and feed. Default is false: axial
+    /// moves take that height from the live stock under the tool.
     pub allow_rapids_inside_stock_bound: bool,
-    /// Two-stage axial moves: rapid the part of an approach or withdrawal
-    /// that the stock sweep proves clear and feed only near the stock, and
-    /// start entries from that local height. Unlike
-    /// `allow_rapids_inside_stock_bound`, lateral moves keep the stock-bound
-    /// policy. Default is false.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub two_stage_axial_moves: bool,
     /// Use rapid for certified air moves and consider an air transfer for
     /// long retraces between previously cut flat-tool stations.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -344,6 +408,10 @@ pub struct LinkOptions {
     pub join_contact_transitions: bool,
 }
 
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
 impl Default for LinkOptions {
     fn default() -> Self {
         let ramp_angle = 3.0_f64.to_radians();
@@ -353,6 +421,7 @@ impl Default for LinkOptions {
             finish_wall_stock: false,
             local_stock_clearance: false,
             entry_probe: None,
+            lead_log: None,
             ordering: OrderingMode::AsGiven,
             allow_reverse: false,
             winding_balance: None,
@@ -378,6 +447,8 @@ impl Default for LinkOptions {
             spline_stay_down: false,
             lift_profile: LiftProfile::LiftLineDrop,
             direct_link_max_length: 2.0,
+            drop_beside_stock_rim: 0.0,
+            cutting_step_max_length: 0.0,
             full_retract_between_pieces: false,
             disable_fixture_ramps: false,
             allow_partial_coverage: false,
@@ -390,7 +461,6 @@ impl Default for LinkOptions {
             reposition_axis_change: 10.0_f64.to_radians(),
             stock_margin: 0.4,
             allow_rapids_inside_stock_bound: false,
-            two_stage_axial_moves: false,
             rapid_air_links: false,
             chip_clearance: false,
             join_contact_transitions: false,
@@ -399,12 +469,6 @@ impl Default for LinkOptions {
 }
 
 impl LinkOptions {
-    /// Axial approaches and withdrawals rapid down to, and from, a height the
-    /// stock sweep proves clear.
-    pub(super) fn rapid_axial_breakpoints(&self) -> bool {
-        self.allow_rapids_inside_stock_bound || self.two_stage_axial_moves
-    }
-
     pub(super) fn valid(&self) -> bool {
         let positive = |v: f64| v.is_finite() && v > 0.0;
         let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
@@ -412,6 +476,8 @@ impl LinkOptions {
         [
             self.max_stay_down_distance,
             self.direct_link_max_length,
+            self.cutting_step_max_length,
+            self.drop_beside_stock_rim,
             self.safe_distance,
             self.retract_distance,
             self.stock_margin,
@@ -458,6 +524,14 @@ impl LinkOptions {
                     }
                     LeadStyle::Ramp { length, angle: a } => positive(length) && angle(a),
                     LeadStyle::Helix { radius, pitch } => positive(radius) && positive(pitch),
+                    LeadStyle::Shape(shape) => {
+                        [shape.radius, shape.line_length, shape.vertical_radius]
+                            .into_iter()
+                            .all(nonnegative)
+                            && (positive(shape.radius) || positive(shape.line_length))
+                            && (shape.radius == 0.0
+                                || (positive(shape.sweep) && shape.sweep <= std::f64::consts::PI))
+                    }
                     LeadStyle::None => true,
                 })
             && self.entry.iter().all(|style| match style {

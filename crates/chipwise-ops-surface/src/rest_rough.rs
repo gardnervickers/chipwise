@@ -400,12 +400,17 @@ pub(crate) fn level_region(
     // Query inside the cutting slab. At a coplanar floor, the section below
     // would still include the plate that is intentionally retained.
     let sample_height = height + residue.settings.tolerance_mm * 0.5;
+    // The stock this level cuts is what stands above it. A slice near the
+    // level cannot tell a floor that earlier roughing cut to this height
+    // from stock (#139).
     let section_frame = frame
-        .level(sample_height)
+        .level(height)
         .map_err(|error| invalid(ctx, error.to_string()))?;
     let section = ctx
         .stock
-        .map(|stock| stock.section(&section_frame, Some(domain), residue.settings.tolerance_mm))
+        .map(|stock| {
+            stock.section_above(&section_frame, Some(domain), residue.settings.tolerance_mm)
+        })
         .transpose()
         .map_err(|error| invalid(ctx, error.to_string()))?;
     if section

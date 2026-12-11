@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::OpKind;
 use super::{Setting, StrategySpec, settings};
 
 /// Workbench and native key for the heights object.
@@ -422,7 +423,8 @@ impl HeightSupport {
             return Self::NONE;
         }
         let mut support = spec.heights;
-        support.bottom |= has(&settings::FLOOR_Z);
+        // A height band limits from below as well as from above.
+        support.bottom |= has(&settings::FLOOR_Z) || has(&settings::HEIGHT);
         support.top |= has(&settings::HEIGHT);
         support
     }
@@ -521,7 +523,7 @@ impl HeightFrame {
     /// The frame an operation's heights are measured in: radii from the
     /// setup's rotary line for an operation that turns the part while it
     /// cuts, planes along the operation's tool axis otherwise.
-    pub fn for_operation(kind: &str, setup: &Value) -> Result<Self, String> {
+    pub fn for_operation(kind: OpKind, setup: &Value) -> Result<Self, String> {
         let line = &setup["rotary_line"];
         if !(super::turns_during_cut(kind) && line.is_object()) {
             return Self::from_setup(setup);
@@ -915,17 +917,37 @@ impl Resolved {
 
 /// Resolve an operation's heights, when it has any, in its own frame.
 pub fn resolve_for(
-    kind: &str,
+    kind: OpKind,
     overrides: &Map<String, Value>,
     setup: &Value,
 ) -> Result<Option<Resolved>, String> {
-    let Some(heights) = Heights::from_overrides(overrides)? else {
-        return Ok(None);
+    let own = Heights::from_overrides(overrides)?;
+    // The setup's clearance and retract fill the slots the operation leaves
+    // automatic.
+    let defaults = setup
+        .get("heights")
+        .filter(|value| !value.is_null())
+        .map(Heights::parse)
+        .transpose()?;
+    let heights = match (own, defaults) {
+        (None, None) => return Ok(None),
+        (own, defaults) => {
+            let mut heights = own.unwrap_or_default();
+            if let Some(defaults) = defaults {
+                if heights.get(Slot::Clearance).is_none() {
+                    heights.clearance = defaults.clearance;
+                }
+                if heights.get(Slot::Retract).is_none() {
+                    heights.retract = defaults.retract;
+                }
+            }
+            heights
+        }
     };
     if heights.is_empty() {
         return Ok(None);
     }
-    let spec = super::spec(kind).ok_or_else(|| format!("{kind} has no heights."))?;
+    let spec = kind.spec();
     let frame = HeightFrame::for_operation(kind, setup)?;
     heights
         .resolve(
@@ -940,7 +962,7 @@ pub fn resolve_for(
 /// overrides, so planning, posting and stock checks all see one value.
 /// Returns the readout, or None when the operation has no heights.
 pub fn apply(
-    kind: &str,
+    kind: OpKind,
     overrides: &mut Map<String, Value>,
     setup: &Value,
 ) -> Result<Option<Value>, String> {
@@ -954,17 +976,30 @@ pub fn apply(
     if let Some(z) = resolved.at(Slot::Clearance) {
         overrides.insert(settings::CLEARANCE.native.into(), json!(z));
     }
-    if let Some(z) = resolved.at(Slot::Bottom) {
-        overrides.insert(settings::FLOOR_Z.native.into(), json!(z));
-    }
-    if let Some(z) = resolved.at(Slot::Top) {
+    // A strategy without its own floor Z takes Bottom as the low end of its
+    // height band, as Top is the high end.
+    let has = |setting: &Setting| {
+        kind.spec().settings.iter().any(|s| std::ptr::eq(*s, setting))
+    };
+    let band_bottom = !has(&settings::FLOOR_Z) && has(&settings::HEIGHT);
+    let band = |overrides: &mut Map<String, Value>, key: &str, z: f64| {
         let mut height = overrides
             .get(settings::HEIGHT.native)
             .filter(|value| value.is_object())
             .cloned()
             .unwrap_or_else(|| json!({}));
-        height["top"] = json!(z);
+        height[key] = json!(z);
         overrides.insert(settings::HEIGHT.native.into(), height);
+    };
+    if let Some(z) = resolved.at(Slot::Bottom) {
+        if band_bottom {
+            band(overrides, "bottom", z);
+        } else {
+            overrides.insert(settings::FLOOR_Z.native.into(), json!(z));
+        }
+    }
+    if let Some(z) = resolved.at(Slot::Top) {
+        band(overrides, "top", z);
     }
     if resolved.drill_tip_through_bottom == Some(true)
         && let Some(depth) = resolved.break_through_depth

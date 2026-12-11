@@ -16,6 +16,8 @@ use super::{Coupon, DEPTH, MAX_TILT, TraceCurve, normal_policy, tilt_away};
 struct Body<F: Fn(Point3, Unit3) -> bool + Send + Sync> {
     kind: PoseHitKind,
     blocks: F,
+    /// Part-frame z at the top of travel, where the machine knows it.
+    top: Option<f64>,
 }
 
 impl<F: Fn(Point3, Unit3) -> bool + Send + Sync> PoseObstacles for Body<F> {
@@ -35,12 +37,19 @@ impl<F: Fn(Point3, Unit3) -> bool + Send + Sync> PoseObstacles for Body<F> {
             self.pose_hit(from.tip.lerp(to.tip, t), axis)
         })
     }
+
+    fn safe_height(&self, tip: Point3, axis: Unit3) -> Option<f64> {
+        let top = self.top?;
+        let rise = axis.get().z;
+        (rise > 0.0).then(|| (top - tip.z) / rise)
+    }
 }
 
 fn body<F: Fn(Point3, Unit3) -> bool + Send + Sync>(blocks: F) -> Body<F> {
     Body {
         kind: PoseHitKind::Body,
         blocks,
+        top: None,
     }
 }
 
@@ -86,6 +95,7 @@ fn travel_is_reported_as_travel() {
     let limit = Body {
         kind: PoseHitKind::Travel,
         blocks: |tip: Point3, _: Unit3| tip.x > 0.2,
+        top: None,
     };
     env.pose_obstacles = Some(&limit);
     let fixed = Fixed(Unit3::Z);
@@ -324,4 +334,295 @@ fn linked_preview_keeps_the_complete_cut_and_reports_the_machine_contacts() {
             .sum::<f64>(),
         8.0
     );
+}
+
+/// Two rows on the floor, 2 mm apart end to start along x, at a level
+/// just above the part so a link can stay down between them.
+struct Rows;
+
+const ROW_LEVEL: f64 = 0.05;
+
+impl chipwise_camcore::pattern::Pattern for Rows {
+    fn generate(
+        &self,
+        _: &chipwise_camcore::pattern::PatternCtx<'_>,
+    ) -> Result<Vec<chipwise_camcore::pattern::Pass>, chipwise_camcore::pipeline::PlanError> {
+        use chipwise_camcore::pattern::{Pass, PassInfo};
+        Ok([(-3.0, -1.0), (1.0, 3.0)]
+            .into_iter()
+            .enumerate()
+            .map(|(id, (from, to))| {
+                Pass::chart_polyline(
+                    PassInfo::cut(u32::try_from(id).unwrap(), ROW_LEVEL),
+                    Polyline2::new(vec![Point2::new(from, 0.0), Point2::new(to, 0.0)]).unwrap(),
+                )
+            })
+            .collect())
+    }
+}
+
+/// Plans the two rows with a stay-down linker, against `machine` if given.
+fn rows_plan(
+    machine: Option<&dyn PoseObstacles>,
+) -> Result<
+    (
+        chipwise_toolpath::Toolpath,
+        chipwise_camcore::pipeline::PlanStats,
+    ),
+    chipwise_camcore::pipeline::PlanError,
+> {
+    use chipwise_camcore::{
+        link::{EntryStyle, LeadStyle, LinkOptions, StandardLinker},
+        pipeline::{PlanOptions, Projection, plan_with_stats},
+    };
+    let coupon = Coupon::new(DQuat::IDENTITY);
+    let bvh = Bvh::new(&coupon.floor);
+    let scene = coupon.scene(&[]);
+    let mut env = coupon.env(&bvh, &scene, &Admissible::All);
+    env.pose_obstacles = machine;
+    let fixed = Fixed(Unit3::Z);
+    let mut job = coupon.job(&fixed, CollisionResponse::Fail);
+    job.pattern = &Rows;
+    job.projection = Projection::CheckOnly;
+    job.depth = ROW_LEVEL;
+    let linker = StandardLinker::new(
+        LinkOptions {
+            entry: vec![EntryStyle::Plunge],
+            lead_in: vec![LeadStyle::None],
+            stock_margin: 0.0,
+            ..LinkOptions::default()
+        },
+        None,
+    );
+    plan_with_stats(&job, &mut env, &linker, &PlanOptions::default())
+}
+
+/// Tip points along every non-cutting move, no more than 0.05 mm apart.
+fn link_points(path: &chipwise_toolpath::Toolpath) -> Vec<Point3> {
+    use chipwise_toolpath::{MoveKind, Span};
+    let mut points = Vec::new();
+    for span in &path.spans {
+        match span {
+            Span::ConstantAxis { moves, .. } => {
+                for item in moves.iter().filter(|item| item.kind != MoveKind::Cut) {
+                    let length = item.curve.length();
+                    let steps = (length / 0.05).ceil().max(1.0) as u32;
+                    points.extend((0..=steps).map(|i| {
+                        item.curve
+                            .point_at(length * f64::from(i) / f64::from(steps))
+                    }));
+                }
+            }
+            Span::Simultaneous { samples, .. } => {
+                points.extend(samples.iter().map(|sample| sample.tip));
+            }
+            Span::Spline { curve, .. } => {
+                points.extend((0..=64).map(|i| curve.point(f64::from(i) / 64.0)));
+            }
+            Span::Reposition { from, to, .. } => points.extend([from.tip, to.tip]),
+            _ => {}
+        }
+    }
+    points
+}
+
+#[test]
+fn a_machine_that_meets_no_link_leaves_the_rows_unchanged() {
+    let (reference, _) = rows_plan(None).unwrap();
+    let nothing = body(|_, _| false);
+    let (path, stats) = rows_plan(Some(&nothing)).unwrap();
+    assert_eq!(path, reference);
+    assert!(stats.work.machine_chord_checks > 0);
+}
+
+/// Height in mm of the body between the rows above the part.
+const BODY_TOP: f64 = 2.0;
+
+#[test]
+fn a_link_that_would_meet_the_machine_goes_over_it() {
+    let (reference, _) = rows_plan(None).unwrap();
+    // The low route between the rows passes through the body.
+    assert!(
+        link_points(&reference)
+            .iter()
+            .any(|point| point.x.abs() < 0.5 && point.z < BODY_TOP)
+    );
+    let between = body(|tip, _| tip.x.abs() < 0.5 && tip.z < BODY_TOP);
+    let (path, stats) = rows_plan(Some(&between)).unwrap();
+    assert_ne!(path, reference);
+    let crossing: Vec<_> = link_points(&path)
+        .into_iter()
+        .filter(|point| point.x.abs() < 0.5)
+        .collect();
+    assert!(!crossing.is_empty());
+    let lowest = crossing.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+    assert!(lowest >= BODY_TOP, "the link dips to z {lowest}");
+    // Both rows are still cut in full.
+    let cut: f64 = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(
+                moves
+                    .iter()
+                    .filter(|item| item.kind == chipwise_toolpath::MoveKind::Cut)
+                    .map(|item| item.curve.length())
+                    .sum::<f64>(),
+            ),
+            _ => None,
+        })
+        .sum();
+    assert!((cut - 4.0).abs() < 1e-9, "{cut}");
+    // A deterministic budget, a little above the 9 machine chords and 12
+    // link candidates measured when this was written.
+    assert!(
+        stats.work.machine_chord_checks <= 12,
+        "{}",
+        stats.work.machine_chord_checks
+    );
+    assert!(
+        stats.work.link_candidates_tried <= 16,
+        "{}",
+        stats.work.link_candidates_tried
+    );
+}
+
+#[test]
+fn a_piece_only_the_machine_keeps_from_linking_names_both_bodies() {
+    let wall = body(|tip, _| tip.x.abs() < 0.5);
+    let error = rows_plan(Some(&wall)).unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+    let hit = error.pose_hit.as_deref().expect("machine finding");
+    assert_eq!(
+        (hit.first.as_str(), hit.second.as_str()),
+        ("Spindle housing", "A chuck")
+    );
+    assert!(hit.location.x.abs() < 0.5, "{hit:?}");
+    assert!(
+        error
+            .message
+            .contains("Spindle housing cannot clear A chuck"),
+        "{}",
+        error.message
+    );
+}
+
+/// Height in mm of a body between the rows that no rung of the retract
+/// ladder clears (the highest tops out near z 83 on this coupon), and the
+/// top of z travel above it.
+const TOWER_TOP: f64 = 100.0;
+const TRAVEL_TOP: f64 = 150.0;
+
+/// A tall body between the rows, under a machine that stops at
+/// `TRAVEL_TOP` and knows that as its safe height when `top` says so.
+fn tower(top: Option<f64>) -> Body<impl Fn(Point3, Unit3) -> bool + Send + Sync> {
+    Body {
+        kind: PoseHitKind::Body,
+        blocks: |tip: Point3, _: Unit3| {
+            (tip.x.abs() < 0.5 && tip.z < TOWER_TOP) || tip.z > TRAVEL_TOP
+        },
+        top,
+    }
+}
+
+#[test]
+fn a_link_boxed_in_by_the_machine_climbs_to_its_safe_height() {
+    let (path, _) = rows_plan(Some(&tower(Some(TRAVEL_TOP)))).unwrap();
+    let points = link_points(&path);
+    let crossing: Vec<_> = points.iter().filter(|point| point.x.abs() < 0.5).collect();
+    assert!(!crossing.is_empty());
+    let lowest = crossing.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+    assert!(lowest >= TOWER_TOP, "the link dips to z {lowest}");
+    // The top of the link is the safe height, less the linker's margin.
+    let highest = points.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (highest - (TRAVEL_TOP - 1.0)).abs() < 1e-6,
+        "the link tops out at z {highest}"
+    );
+    let cut: f64 = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(
+                moves
+                    .iter()
+                    .filter(|item| item.kind == chipwise_toolpath::MoveKind::Cut)
+                    .map(|item| item.curve.length())
+                    .sum::<f64>(),
+            ),
+            _ => None,
+        })
+        .sum();
+    assert!((cut - 4.0).abs() < 1e-9, "{cut}");
+
+    // A link the ladder already gets over never climbs that far.
+    let low = Body {
+        kind: PoseHitKind::Body,
+        blocks: |tip: Point3, _: Unit3| tip.x.abs() < 0.5 && tip.z < BODY_TOP,
+        top: Some(TRAVEL_TOP),
+    };
+    let over = body(|tip, _| tip.x.abs() < 0.5 && tip.z < BODY_TOP);
+    assert_eq!(
+        rows_plan(Some(&low)).unwrap().0,
+        rows_plan(Some(&over)).unwrap().0
+    );
+}
+
+#[test]
+fn without_a_safe_height_the_boxed_in_link_is_still_refused() {
+    let error = rows_plan(Some(&tower(None))).unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+    let hit = error.pose_hit.as_deref().expect("machine finding");
+    assert_eq!(
+        (hit.first.as_str(), hit.second.as_str()),
+        ("Spindle housing", "A chuck")
+    );
+}
+
+/// Records where every chained machine query is seeded from, and answers
+/// as the body it wraps.
+struct Seeds<'a> {
+    body: &'a dyn PoseObstacles,
+    seen: std::sync::Mutex<Vec<(ToolPose, ToolPose)>>,
+}
+
+impl PoseObstacles for Seeds<'_> {
+    fn pose_hit(&self, tip: Point3, axis: Unit3) -> Option<PoseHit> {
+        self.body.pose_hit(tip, axis)
+    }
+
+    fn motion_hit(&self, from: ToolPose, to: ToolPose) -> Option<PoseHit> {
+        self.body.motion_hit(from, to)
+    }
+
+    fn path_hit_from(&self, near: ToolPose, poses: &[ToolPose]) -> Option<PoseHit> {
+        self.seen.lock().unwrap().push((near, poses[0]));
+        self.body.path_hit_from(near, poses)
+    }
+}
+
+#[test]
+fn a_link_is_judged_from_the_end_of_the_previous_piece() {
+    let between = body(|tip, _| tip.x.abs() < 0.5 && tip.z < BODY_TOP);
+    let (reference, _) = rows_plan(Some(&between)).unwrap();
+    let seeds = Seeds {
+        body: &between,
+        seen: Default::default(),
+    };
+    let (path, _) = rows_plan(Some(&seeds)).unwrap();
+    assert_eq!(path, reference);
+    let seen = seeds.seen.into_inner().unwrap();
+    // The link over the body leaves the first row in more than one move.
+    // Each move after the first is judged from where the link began.
+    let seeded: Vec<_> = seen
+        .iter()
+        .filter(|(near, start)| near != start)
+        .map(|(near, _)| *near)
+        .collect();
+    assert!(!seeded.is_empty(), "{seen:?}");
+    assert!(seeded.iter().all(|near| *near == seeded[0]), "{seeded:?}");
+    // The first row ends at x = -1.
+    assert!(seeded[0].tip.x < -0.5, "{:?}", seeded[0]);
 }

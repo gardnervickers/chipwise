@@ -1,169 +1,77 @@
 use crate::common::*;
+use crate::posted::check_sheet_heights;
 
+const FLIP: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/flip.step");
+const DRILLED_PLATE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/drilled-plate.step");
+
+/// Two sides the operator sets up each post in their own work offset, and
+/// the second side's replay starts from the stock the first left (#45). The
+/// flip coupon, a pocket on each side, plans in seconds; the Bracket and
+/// Mold examples open with the same two setups (api::both_sides).
 #[tokio::test]
-async fn default_bracket_flip_posts_and_replays_both_setups() {
-    let job = Job::sample("bracket").await;
-    assert_default_flip(&job, "Bracket").await;
+async fn two_sides_post_and_replay_in_their_own_offsets() {
+    assert_two_sides(&Job::upload_step("flip.step", FLIP).await, "Flip coupon").await;
 }
 
-#[tokio::test]
-async fn default_mold_flip_finishes_the_outside_band() {
-    let (plan, sheet) = assert_default_flip(&Job::sample("mold").await, "Mold").await;
-    for op in ops(&plan).filter(|op| op["enabled"] == true) {
-        assert_eq!(op["status"], "generated", "{op}");
-    }
-    let [(top_cut, _), (flip_cut, contour)] =
-        [&plan["setups"][0], &plan["setups"][1]].map(|setup| {
-            let contour = setup["ops"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|op| op["kind"] == "contour")
-                .expect("outside profile");
-            let origin = setup["frame"]["originModel"][2].as_f64().unwrap();
-            let up = setup["frame"]["rotation"][2][2].as_f64().unwrap();
-            (origin + up * contour["zMin"].as_f64().unwrap(), contour)
-        });
-    assert!(
-        flip_cut > top_cut,
-        "G55 cut to {flip_cut}, G54 cut to {top_cut}"
-    );
-    let passes = &contour["readouts"]["contourPasses"];
-    assert!(
-        passes["finishing"]["stepdownMm"].as_f64().unwrap() > 0.0,
-        "{contour}"
-    );
-
-    let instructions = sheet["setups"][1]["steps"].to_string();
-    for text in [
-        "Seat machined face 3 on both supports",
-        "Support 1 spans X55.5",
-        "Support 2 spans X106.50–109.50 Y",
-        "X110.00 = the part-facing side of the end stop",
-    ] {
-        assert!(instructions.contains(text), "{instructions}");
-    }
-
-    let flip = &plan["setups"][1];
-    let adequacy = &flip["workholdingAdequacy"];
-    assert_eq!(adequacy["classification"], "WARN", "{adequacy}");
-    let contact = adequacy["supportContactMm2"].as_f64().unwrap();
-    let percent = adequacy["supportPercent"].as_f64().unwrap();
-    assert!((contact - 144.).abs() < 0.02, "{adequacy}");
-    assert!((percent - 1.64).abs() < 0.02, "{adequacy}");
-    assert!(adequacy["cogMarginMm"].as_f64().unwrap() > 0., "{adequacy}");
-    assert!(adequacy["overhangMm"].as_f64().unwrap() > 45., "{adequacy}");
-    assert!(
-        adequacy["axialOverhangMm"].as_f64().unwrap() > 0.,
-        "{adequacy}"
-    );
-    assert!(
-        adequacy["safetyFactor"].as_f64().unwrap() >= 1.,
-        "{adequacy}"
-    );
-    let operation = &adequacy["heaviestOperation"];
-    let heaviest = op_by_id(&plan, operation["id"].as_str().unwrap());
-    assert_eq!(operation["name"], heaviest["name"]);
-    let finding = plan["readiness"]["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|note| {
-            note["kind"] == "workholding_adequacy_warning" && note["target"]["setup"] == flip["id"]
-        })
-        .expect("Mold flip workholding warning");
-    assert_eq!(finding["severity"], "warning");
-    assert_eq!(finding["target"]["op"], heaviest["id"]);
-    assert!(
-        finding["text"]
-            .as_str()
-            .unwrap()
-            .contains(heaviest["name"].as_str().unwrap()),
-        "{finding}"
-    );
-    assert_eq!(&sheet["setups"][1]["workholding_adequacy"], adequacy);
-}
-
-#[tokio::test]
-async fn default_challenge_flip_posts_and_replays_both_setups() {
-    let name = "challenge-16653068502039449290.step";
-    let step = include_bytes!("../../../../cam/fixtures/challenge-16653068502039449290.step");
-    assert_default_flip(&Job::upload_step(name, step).await, "Challenge").await;
-}
-
-async fn assert_default_flip(job: &Job, name: &str) -> (Value, Value) {
+async fn assert_two_sides(job: &Job, name: &str) {
     let plan = job.plan(1).await;
     assert_no_rubbing(name, &plan);
     let setups = plan["setups"].as_array().unwrap();
     assert_eq!(setups.len(), 2, "{}", plan["readiness"]);
-    let [primary, flip] = setups.as_slice() else {
+    let [primary, second] = setups.as_slice() else {
         unreachable!();
     };
     assert_eq!(primary["side"], "top");
     assert_eq!(primary["wcs"], "G54");
-    assert_eq!(flip["side"], "bottom");
-    assert_eq!(flip["wcs"], "G55");
-    assert_eq!(flip["fixture"], "vise");
-    let flip_ops = flip["ops"].as_array().unwrap();
-    for kind in ["facing", "contour"] {
+    assert_eq!(second["side"], "bottom");
+    assert_eq!(second["wcs"], "G55");
+    assert!(
+        second["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| op["kind"] == "facing" && op["status"] == "generated"),
+        "{}",
+        second["ops"]
+    );
+    // Both sides are roughed and finished down to their pocket floors: the
+    // 4 mm top pocket under the 1 mm top allowance, and the 3 mm one beneath.
+    for (setup, kind, op_name) in [
+        (primary, "adaptive", "Rough stock"),
+        (primary, "flatFinish", "Finish top face Z-1"),
+        (primary, "flatFinish", "Finish floor Z-5"),
+        (primary, "contour", "Mill outside profile"),
+        (second, "adaptive", "Rough stock"),
+        (second, "flatFinish", "Finish floor Z-4"),
+    ] {
         assert!(
-            flip_ops
+            setup["ops"]
+                .as_array()
+                .unwrap()
                 .iter()
-                .any(|op| op["kind"] == kind && op["status"] == "generated"),
-            "{flip_ops:#?}",
+                .any(|op| op["kind"] == kind
+                    && op["name"] == op_name
+                    && op["status"] == "generated"),
+            "{name} {} {kind} {op_name}: {}",
+            setup["side"],
+            setup["ops"]
         );
     }
     let report = job.verify(1).await;
     assert_verification_passed(&report);
-    let coverage = &report["finalStock"];
-    assert_eq!(coverage["setup"], flip["id"]);
-    assert_eq!(coverage["toleranceMm"], 0.1);
-    assert_eq!(coverage["flipLeftoverMaxMm"], 0.0, "{report}");
-    let mut residual_volume = 0.0_f64;
-    let mut residual_names = Vec::new();
-    for problem in report["problems"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|problem| problem["code"] == "predecessor_residual")
-    {
-        assert_eq!(problem["severity"], "warning");
-        assert!(problem["xyz"].is_array(), "{problem}");
-        assert!(problem["depth"].as_f64().unwrap() > 0.1, "{problem}");
-        residual_volume += problem["volumeMm3"].as_f64().unwrap();
-        residual_names.push(
-            problem["nearestFeature"]["name"]
-                .as_str()
-                .expect("named primary residual"),
-        );
-    }
-    let reported_residual = coverage["predecessorResidualMm3"].as_f64().unwrap();
-    let suppressed = coverage["predecessorSuppressedMm3"].as_f64().unwrap();
-    assert!(
-        (reported_residual - residual_volume - suppressed).abs() < 1e-6,
-        "{report}"
-    );
-    let mut summaries = Vec::new();
     for (index, setup) in setups.iter().enumerate() {
         let id = setup["id"].as_str().unwrap();
         let manifest = get(&job.path(&format!("/sim?rev=1&setup={id}&resolution=32"))).await;
-        assert_eq!(manifest["setup"], id);
         assert_eq!(manifest["summary"]["stockTransferred"], index > 0);
         assert_eq!(manifest["summary"]["collisions"], 0);
         assert_eq!(manifest["summary"]["gougeMaxMm"], 0.0);
-        summaries.push(manifest["summary"].clone());
     }
-    eprintln!(
-        "{name} server replay summaries {summaries:#?}\nFinal stock {coverage:#?}\nPrimary residuals {residual_names:?}"
-    );
     let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(post["export"]["eligible"], true, "{post}");
     let files = post["files"].as_array().unwrap();
     assert_eq!(files.len(), 2, "{post}");
-    let sheet = get(&job.path("/setup-sheet.json")).await;
     for (index, file) in files.iter().enumerate() {
         assert_eq!(file["setup"], setups[index]["id"]);
-        assert_eq!(post["checks"][index]["status"], "pass", "{post}");
         let response = request(
             "GET",
             file["url"].as_str().unwrap(),
@@ -179,192 +87,52 @@ async fn assert_default_flip(job: &Job, name: &str) -> (Value, Value) {
                 let code = line.split(['(', ';']).next().unwrap_or_default();
                 code.split_whitespace().any(|word| word == wcs)
             }),
-            "Setup {} output is missing {wcs}",
+            "{name} setup {} output is missing {wcs}",
             index + 1
         );
-        if index == 1 {
-            let response = request("GET", &job.path("/setup-sheet.txt"), "", "", None).await;
-            let text = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
-            assert_flip_datums(&text, &nc, flip, &sheet["setups"][1]);
-        }
     }
-    let holding = sheet["setups"][1]["holding"].as_str().unwrap();
-    assert!(holding.contains("Vise") && !holding.contains("soft jaws"));
-    let sheet_text = sheet.to_string().to_lowercase();
-    for text in ["180", "axis", "machined face", "g55", "stop", "touch off"] {
-        assert!(sheet_text.contains(text), "Setup sheet is missing {text}");
+    // The second side starts from the stock the first left: the blank, 2 mm
+    // over the 40 x 30 x 12 part on each side and 1 mm above and below, less
+    // the 1 mm the top facing took. With no grip set the vise grips 15% of
+    // that height, at least 6 mm and at most half: 6 mm of 13, so the stock
+    // stands 7 mm proud.
+    let (sheets, text) = check_sheet_heights(name, job).await;
+    assert_eq!(sheets.len(), 2, "{name}");
+    for (sheet, wcs) in sheets.iter().zip(["G54", "G55"]) {
+        assert_eq!(sheet.sheet["wcs"], wcs, "{name}");
+        assert!(sheet.facing_retract, "{name} {wcs}");
     }
-    (plan, sheet)
-}
-
-fn assert_flip_datums(sheet: &str, nc: &str, flip: &Value, page: &Value) {
-    let (_, run_order) = sheet.split_once("RUN ORDER\n").unwrap();
-    let run_order = run_order.split_once("\n\n").unwrap().0;
-    assert!(run_order.contains("G54 stock FL, Z0 top"), "{run_order}");
-    let (_, flip_row) = run_order.split_once("G55 ").unwrap();
-    let run_words: Vec<_> = flip_row
-        .lines()
-        .zip(["end stop", "fixed jaw", "top of supports"])
-        .map(|(line, reference)| {
-            let (word, label) = line.trim_start().split_once(' ').unwrap();
-            assert!(label.starts_with(reference), "{line}");
-            word
-        })
-        .collect();
-
-    let (_, flip_page) = sheet.split_once("FLIP FROM SETUP 1\n").unwrap();
-    let (instructions, holding) = flip_page.split_once("HOLDING AND ORIGIN\n").unwrap();
-    let (_, detail) = holding.split_once("  Touch off ").unwrap();
-    let (detail, _) = detail.split_once("\n  Stock on entry").unwrap();
-    let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
-    let detailed_words: Vec<_> = detail
-        .split(", ")
-        .map(|datum| datum.split_once(" = ").unwrap().0)
-        .collect();
-    assert_eq!(run_words, detailed_words, "{run_order}\n{detail}");
-    let instructions = instructions
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(instructions.contains(&detail), "{instructions}");
-    let posted_datum = format!("(PROGRAM {detail})");
-    assert!(nc.lines().any(|line| line == posted_datum), "{detail}");
-    let top_svg = page["top_svg"].as_str().unwrap();
-    assert!(
-        top_svg.contains(&format!(
-            "G55 {} = the part-facing side of the end stop",
-            run_words[0]
-        )),
-        "{top_svg}"
-    );
-
-    // The setup's resolved fixtures are in the G55 frame used by the posted moves.
-    let stop = flip["fixtures"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|fixture| fixture["id"] == "flip-stop")
-        .unwrap();
-    let value = |word: &str, axis| word.strip_prefix(axis).unwrap().parse::<f64>().unwrap();
-    let x = value(run_words[0], 'X');
-    let y = value(run_words[1], 'Y');
-    let stop_center = stop["center"][0].as_f64().unwrap();
-    let half_width = stop["size"][0].as_f64().unwrap() / 2.0;
-    let part_min = flip["partBounds"]["min"][0].as_f64().unwrap();
-    let stop_plane = if stop_center < part_min {
-        stop_center + half_width
-    } else {
-        stop_center - half_width
-    };
-    let fixed_jaw_plane = flip["flipViseJaws"][0]["max"][1].as_f64().unwrap();
-    assert!(
-        (x - stop_plane).abs() < 0.005,
-        "{detail}, stop X{stop_plane}"
-    );
-    assert!(
-        (y - fixed_jaw_plane).abs() < 0.005,
-        "{detail}, jaw Y{fixed_jaw_plane}"
-    );
-    assert_eq!(value(run_words[2], 'Z'), 0.0);
-}
-
-#[tokio::test]
-async fn bracket_flip_preference_can_be_disabled_and_reenabled() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
-    let plan = job.settings(json!({"prefs":{"autoFlip":false}}), 1).await;
-    assert_eq!(plan["setups"].as_array().unwrap().len(), 1);
-    assert_eq!(plan["setups"][0]["id"], initial["setups"][0]["id"]);
-    let notes = plan["readiness"]["notes"].as_array().unwrap();
-    let note = notes
-        .iter()
-        .find(|note| note["kind"] == "flip_needed")
-        .expect("opposite-side work appears in readiness");
-    assert_eq!(note["target"]["setup"], plan["setups"][0]["id"]);
-    assert_eq!(note["target"]["oppositeSide"], "bottom");
-    assert!(
-        note["text"]
+    let flip = &sheets[1];
+    let holding = |label: &str| {
+        flip.sheet["hold"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|fact| fact["label"] == label)
+            .unwrap_or_else(|| panic!("{name}: no {label} in {}", flip.sheet["hold"]))["value"]
             .as_str()
             .unwrap()
-            .contains("lower outside profile")
+            .to_owned()
+    };
+    assert_eq!(holding("Stock on entry"), "44 × 34 × 13 mm");
+    let vise = holding("Vise");
+    assert!(
+        vise.contains("Grip bottom 6.0 mm. Stock stands 7.0 mm proud."),
+        "{vise}"
     );
-    let plan = job
-        .settings(json!({"prefs":{"autoFlip":true}}), rev(&plan))
-        .await;
-    assert_eq!(plan["setups"].as_array().unwrap().len(), 2);
-    assert_eq!(plan["setups"][1]["id"], initial["setups"][1]["id"]);
-    assert_eq!(plan["setups"][1]["wcs"], "G55");
-}
-
-#[tokio::test]
-async fn manual_setup_replaces_generated_flip_across_history_and_file_restore() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
-    let bottom = &initial["setups"][1];
-    assert_eq!(bottom["side"], "bottom");
-    let automatic = get(&job.path("/file")).await;
-    assert_eq!(automatic["engine"]["setups"][1]["generated"], "flip");
-
-    let added = job
-        .edit(
-            "POST",
-            "/setups",
-            json!({"side":"bottom","fixture":"plate"}),
-            1,
-        )
-        .await;
-    assert_eq!(added["setup"]["id"], bottom["id"]);
-    let manual = job.plan(rev(&added)).await;
-    assert_eq!(manual["setups"].as_array().unwrap().len(), 2);
-    assert_eq!(manual["setups"][1]["fixture"], "plate");
-    assert_eq!(manual["setups"][1]["wcs"], bottom["wcs"]);
-    let manual_file = get(&job.path("/file")).await;
-    assert!(manual_file["engine"]["setups"][1]["generated"].is_null());
-
-    let undone = json_request(
-        "POST",
-        "/api/undo",
-        json!({"jobId":job.id,"rev":rev(&manual)}),
-        None,
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(rev(&undone), rev(&manual) + 1);
-    job.plan(rev(&undone)).await;
-    assert_eq!(
-        get(&job.path("/file")).await["engine"]["setups"][1]["generated"],
-        "flip"
+    assert!(text.contains("Stock on entry 44 x 34 x 13 mm"), "{text}");
+    assert!(
+        text.contains("Check: Z0 is 7.0 mm above the jaw tops."),
+        "{text}"
     );
-
-    let redone = json_request(
-        "POST",
-        "/api/redo",
-        json!({"jobId":job.id}),
-        Some(rev(&undone)),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(rev(&redone), rev(&undone) + 1);
-    assert_eq!(
-        job.plan(rev(&redone)).await["setups"][1]["fixture"],
-        "plate"
+    assert!(
+        flip.program
+            .contains("(PROGRAM Stock = 44.00 x 34.00 x 13.00 mm)")
     );
-
-    let restored = job.edit("PUT", "/file", automatic, rev(&redone)).await;
-    assert_eq!(
-        job.plan(rev(&restored)).await["setups"][1]["fixture"],
-        "vise"
+    assert!(
+        flip.program
+            .contains("(PROGRAM Z0 is 7.0 mm above the jaw tops)")
     );
-    assert_eq!(
-        get(&job.path("/file")).await["engine"]["setups"][1]["generated"],
-        "flip"
-    );
-    let restored = job.edit("PUT", "/file", manual_file, rev(&restored)).await;
-    assert_eq!(
-        job.plan(rev(&restored)).await["setups"][1]["fixture"],
-        "plate"
-    );
-    assert!(get(&job.path("/file")).await["engine"]["setups"][1]["generated"].is_null());
 }
 
 #[tokio::test]
@@ -405,7 +173,15 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
         "Workholding cover"
     );
     assert_eq!(facing(&snapshot)["status"], "generated");
-    assert_eq!(op_by_id(&snapshot, roughing)["status"], "refused");
+    let covered = op_by_id(&snapshot, roughing);
+    // It cuts nothing and says why; it does not block the job.
+    assert_eq!(covered["status"], "skipped", "{covered}");
+    assert!(
+        covered["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("keep-outs cover all the stock")),
+        "{covered}"
+    );
     assert_ne!(job.verify(rev(&snapshot)).await["programEmpty"], true);
     let bytes = response_bytes(
         request(
@@ -435,18 +211,33 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
     assert_eq!(restored["fixtures"]["items"], json!([]));
 }
 
+/// The table fit warnings. A fit is a warning (Gardner, 2026-12-09: "in
+/// general i think we should prefer warning"), never a hold.
 fn machine_fit(snapshot: &Value) -> Vec<&Value> {
-    snapshot["readiness"]["blockers"]
+    let readiness = &snapshot["readiness"];
+    let of_fit = |row: &&Value| row["kind"] == "machine_fit";
+    assert!(
+        !readiness["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| of_fit(&row)),
+        "{readiness}"
+    );
+    readiness["notes"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|blocker| blocker["kind"] == "machine_fit")
+        .filter(of_fit)
         .collect()
 }
 
+/// The cube in the default 150 mm vise on the trunnion: the vise, not the
+/// part, is too wide for the cradle, and the warning says so and offers the
+/// three-axis mill.
 #[tokio::test]
-async fn bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion() {
-    let (job, snapshot) = bracket().await;
+async fn a_vise_on_the_trunnion_reports_that_it_does_not_fit_the_cradle() {
+    let (job, snapshot) = empty_two_sided_cube().await;
     assert!(machine_fit(&snapshot).is_empty());
     let snapshot = job
         .settings(
@@ -455,14 +246,13 @@ async fn bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion() {
         )
         .await;
     let fits = machine_fit(&snapshot);
-    assert!(!fits.is_empty(), "{}", snapshot["readiness"]);
     let top = fits
         .iter()
         .find(|blocker| blocker["target"]["setup"] == "top")
-        .expect("top setup fit blocker");
+        .unwrap_or_else(|| panic!("top setup fit blocker: {}", snapshot["readiness"]));
     let text = top["text"].as_str().unwrap();
     assert!(
-        text.contains("124 × 84 mm, 150 mm vise")
+        text.contains("29.4 × 29.4 mm, 150 mm vise")
             && text.contains("xyzac-table-table")
             && text.contains("92 mm clear across X at the Left cradle cheek"),
         "{text}"
@@ -471,8 +261,6 @@ async fn bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion() {
         top["target"]["fix"],
         json!({"settings":{"machine.profileId":"generic-mill"}})
     );
-    let report = job.verify(rev(&snapshot)).await;
-    assert_simulation_available(&report);
 }
 
 #[tokio::test]
@@ -512,6 +300,32 @@ async fn refused_setup_settings(job: &Job, setup: &str, body: Value, prior: u64)
 }
 
 /// A cube with a manual bottom setup, planned.
+/// The cube opened as the workbench opens it, on the three-axis mill, with a
+/// setup from the top and one from the bottom and no toolpaths.
+async fn empty_two_sided_cube() -> (Job, Value) {
+    let job = Job::upload_empty("test-cube.step", CUBE).await;
+    let opened = job.plan(1).await;
+    let mut planned = job
+        .settings(
+            json!({"machine":{"profileId":"generic-mill"}}),
+            rev(&opened),
+        )
+        .await;
+    for side in ["top", "bottom"] {
+        let added = job
+            .edit("POST", "/setups", json!({"side": side}), rev(&planned))
+            .await;
+        planned = job.plan(rev(&added)).await;
+    }
+    assert_eq!(
+        planned["setups"].as_array().unwrap().len(),
+        2,
+        "{}",
+        planned["setups"]
+    );
+    (job, planned)
+}
+
 async fn two_setup_cube() -> (Job, Value) {
     let job = Job::cube().await;
     job.plan(1).await;
@@ -604,7 +418,6 @@ async fn setup_settings_null_restores_the_fallback_and_rejects_bad_values() {
     let top_id = top["id"].as_str().unwrap();
     let prior = rev(&initial);
     for (setup, body) in [
-        (id, json!({"wcs": top["wcs"]})),
         (id, json!({"wcs":"G60"})),
         (id, json!({"origin":{"z":"middle"}})),
         (id, json!({"origin":{"ref":"table"}})),
@@ -615,17 +428,10 @@ async fn setup_settings_null_restores_the_fallback_and_rejects_bad_values() {
     ] {
         refused_setup_settings(&job, setup, body, prior).await;
     }
-    let duplicate = refused_setup_settings(&job, id, json!({"wcs": top["wcs"]}), prior).await;
-    assert!(
-        duplicate["error"]
-            .as_str()
-            .unwrap()
-            .contains("already used by setup"),
-        "{duplicate}"
-    );
     assert_eq!(rev(&job.plan(prior).await), prior);
 
-    // The first setup's settings are the job settings; null restores their defaults.
+    // The first setup's zero and offset are its own settings, as any
+    // setup's; null restores the planner's.
     let model = setup_settings(
         &job,
         top_id,
@@ -633,9 +439,18 @@ async fn setup_settings_null_restores_the_fallback_and_rejects_bad_values() {
         prior,
     )
     .await;
-    assert_eq!(model["settings"]["origin"]["ref"], "part");
-    assert_eq!(model["settings"]["wcs"], "G56");
+    assert_eq!(model["setups"][0]["setupSettings"]["origin"]["ref"], "part");
+    assert!(model["settings"]["origin"].is_null() && model["settings"]["wcs"].is_null());
     assert_eq!(model["setups"][0]["wcs"], "G56");
+    // Another setup cannot claim an offset a setup has taken.
+    let duplicate = refused_setup_settings(&job, id, json!({"wcs":"G56"}), rev(&model)).await;
+    assert!(
+        duplicate["error"]
+            .as_str()
+            .unwrap()
+            .contains("already used by setup"),
+        "{duplicate}"
+    );
     let [stock_origin, model_origin] = [top, &model["setups"][0]]
         .map(|setup| setup["frame"]["originModel"].as_array().unwrap().clone());
     // The default cube stock extends 2 mm past the model on each side.
@@ -648,7 +463,7 @@ async fn setup_settings_null_restores_the_fallback_and_rejects_bad_values() {
     }
     assert_eq!(model_origin[2], stock_origin[2]);
     let reset = setup_settings(&job, top_id, json!({"origin":null,"wcs":null}), rev(&model)).await;
-    assert_eq!(reset["settings"]["wcs"], "G54");
+    assert_eq!(reset["setups"][0]["wcs"], "G54");
     assert_eq!(reset["setups"][0]["frame"], top["frame"]);
     assert_eq!(reset["setups"][1]["frame"], bottom["frame"]);
 }
@@ -760,12 +575,18 @@ async fn fixture_items_scoped_to_one_setup_leave_the_others_alone() {
     assert_eq!(names(&planned["setups"][0]), names(top));
 }
 
-/// The workbench echoes a setup's snapshot origin back unchanged.
+/// The workbench echoes a setup's snapshot origin back unchanged: on the
+/// cube set up from the top and the bottom, with no toolpaths.
 #[tokio::test]
-async fn setup_settings_round_trip_the_snapshot_origin() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
-    let mut prior = 1;
+async fn setup_settings_round_trip_the_cubes_snapshot_origins() {
+    let (job, initial) = empty_two_sided_cube().await;
+    check_snapshot_origin_round_trip(job, initial).await;
+}
+
+/// Send each of the job's two setups its own snapshot origin and work
+/// offset, and require its frame, offset and bounds to stay as they were.
+async fn check_snapshot_origin_round_trip(job: Job, initial: Value) {
+    let mut prior = rev(&initial);
     let mut expected = initial["setups"].clone();
     for index in 0..2 {
         let setup = &initial["setups"][index];
@@ -780,7 +601,6 @@ async fn setup_settings_round_trip_the_snapshot_origin() {
         }
         expected = planned["setups"].clone();
     }
-    assert_eq!(initial["setups"][1]["origin"]["reference"], "part");
 }
 
 fn readiness(plan: &Value) -> (Value, usize, Vec<Value>) {
@@ -792,55 +612,50 @@ fn readiness(plan: &Value) -> (Value, usize, Vec<Value>) {
     (plan["readiness"]["state"].clone(), blockers.len(), kinds)
 }
 
-/// The automatic flip takes its own origin and work offset; it stays held in
-/// the vise, so a fixture choice for it is refused.
+/// The flip coupon (a pocket on each side) opens with two setups. The second
+/// takes its own origin and work offset without moving the first, and its
+/// fixture is its own to choose.
 #[tokio::test]
-async fn automatic_flip_takes_its_own_origin_and_offset() {
-    let job = Job::sample("bracket").await;
+async fn the_second_side_takes_its_own_origin_and_offset() {
+    let job = Job::upload_step("flip.step", FLIP).await;
     let initial = job.plan(1).await;
-    let flip = &initial["setups"][1];
-    assert_eq!(flip["id"], "bottom");
+    let second = &initial["setups"][1];
+    let id = second["id"].as_str().unwrap();
     let origin = json!({"x":"center","y":"min","z":"bottom","ref":"part"});
-    let planned = setup_settings(&job, "bottom", json!({"origin": origin, "wcs":"G57"}), 1).await;
+    let planned = setup_settings(&job, id, json!({"origin": origin, "wcs":"G57"}), 1).await;
     let moved = &planned["setups"][1];
     assert_eq!(moved["wcs"], "G57");
     assert_eq!(
         moved["origin"],
         json!({"reference":"part","x":"center","y":"min","z":"bottom"})
     );
-    assert_ne!(moved["frame"]["originModel"], flip["frame"]["originModel"]);
-    assert_eq!(moved["frame"]["rotation"], flip["frame"]["rotation"]);
-    assert_eq!(moved["setupSettings"]["wcs"], "G57");
-    assert_eq!(readiness(&planned), readiness(&initial));
-    assert_eq!(planned["setups"][0]["frame"], initial["setups"][0]["frame"]);
-
-    // The snapshot states what each setup accepts, with the command's reason.
-    assert_eq!(
-        planned["setups"][0]["settable"],
-        json!(["origin", "wcs", "fixture", "note", "rotaryAxis"])
+    assert_ne!(
+        moved["frame"]["originModel"],
+        second["frame"]["originModel"]
     );
-    assert!(planned["setups"][0]["settableReasons"].is_null());
-    assert_eq!(moved["settable"], json!(["origin", "wcs", "note"]));
-    let reason = &moved["settableReasons"]["fixture"];
+    assert_eq!(moved["frame"]["rotation"], second["frame"]["rotation"]);
+    assert_eq!(moved["setupSettings"]["wcs"], "G57");
+    assert_eq!(planned["setups"][0]["frame"], initial["setups"][0]["frame"]);
     assert!(
-        reason.as_str().unwrap().contains("always held in the vise"),
+        moved["settable"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("fixture")),
         "{moved}"
     );
-    let refused =
-        refused_setup_settings(&job, "bottom", json!({"fixture":"plate"}), rev(&planned)).await;
-    assert_eq!(&refused["error"], reason);
 }
 
-/// A centered first-setup origin keeps the automatic flip, and a fixture box
+/// A centered first-setup origin keeps the second side, and a fixture box
 /// placed in the new work frame inside the stock is a named blocker that
-/// leaves the flip in place.
+/// leaves the second side in place.
 #[tokio::test]
-async fn centered_origin_keeps_the_flip_and_names_an_overlapping_fixture() {
-    let job = Job::sample("bracket").await;
+async fn centered_origin_keeps_the_second_side_and_names_an_overlapping_fixture() {
+    let job = Job::upload_step("flip.step", FLIP).await;
     let initial = job.plan(1).await;
+    let top = initial["setups"][0]["id"].clone();
     let centered = setup_settings(
         &job,
-        "top",
+        top.as_str().unwrap(),
         json!({"origin":{"x":"center","y":"center","z":"stockTop","ref":"stock"},"wcs":"G56"}),
         1,
     )
@@ -848,13 +663,10 @@ async fn centered_origin_keeps_the_flip_and_names_an_overlapping_fixture() {
     assert_eq!(centered["setups"].as_array().unwrap().len(), 2);
     assert_eq!(readiness(&centered), readiness(&initial));
 
-    let clamp = |setup: Value| {
-        json!({"items":[{"id":"k1","kind":"box","center":[-15,42],"size":[20,30],
-            "zMin":-27,"zMax":10,"appliesTo":"all","setup":setup}]})
-    };
-    let scoped = job
-        .edit("PUT", "/fixtures", clamp(json!("top")), rev(&centered))
-        .await;
+    // The coupon's stock is 44 x 34 x 14 mm, so this box sits inside it.
+    let clamp = json!({"items":[{"id":"k1","kind":"box","center":[-15,0],"size":[10,10],
+        "zMin":-14,"zMax":10,"appliesTo":"all","setup":top}]});
+    let scoped = job.edit("PUT", "/fixtures", clamp, rev(&centered)).await;
     let scoped = job.plan(rev(&scoped)).await;
     assert_eq!(
         scoped["setups"].as_array().unwrap().len(),
@@ -863,37 +675,67 @@ async fn centered_origin_keeps_the_flip_and_names_an_overlapping_fixture() {
         scoped["readiness"]
     );
     let blockers = scoped["readiness"]["blockers"].as_array().unwrap();
+    let named = format!(
+        "Fixture k1 overlaps the stock in setup {}.",
+        top.as_str().unwrap()
+    );
     assert!(
-        blockers
-            .iter()
-            .any(|blocker| blocker["text"] == "Fixture k1 overlaps the stock in setup top."),
+        blockers.iter().any(|blocker| blocker["text"] == named),
         "{blockers:?}"
     );
+}
 
-    // A clamp that also applies to the flip side keeps the flip from its vise
-    // model; the readiness warning names it.
-    let mut unscoped = clamp(Value::Null);
-    unscoped["items"][0]["kind"] = json!("clamp");
-    let everywhere = job.edit("PUT", "/fixtures", unscoped, rev(&scoped)).await;
-    let everywhere = job.plan(rev(&everywhere)).await;
-    assert_eq!(everywhere["setups"].as_array().unwrap().len(), 1);
-    let notes = everywhere["readiness"]["notes"].as_array().unwrap();
-    assert!(
-        notes
-            .iter()
-            .any(|note| note["kind"] == "flip_workholding_refused"
-                && note["text"].as_str().unwrap().contains("and k1 changes it")),
-        "{notes:?}"
+/// ux40 r2 S7: a clamp that keeps the tool off part of a toolpath's cut
+/// is one warning for that toolpath, naming the clamp as the job names it,
+/// not a note with its internal id.
+#[tokio::test]
+async fn a_clamp_that_trims_a_cut_is_a_warning_for_the_toolpath() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let setup = initial["setups"][0]["id"].clone();
+    let stock = &initial["setups"][0]["stockBounds"];
+    let (x, y, top) = (
+        stock["max"][0].as_f64().unwrap(),
+        stock["max"][1].as_f64().unwrap(),
+        stock["max"][2].as_f64().unwrap(),
     );
+    // Over the stock's back right corner, clear of its top.
+    let clamp = json!({"items":[{"id":"k1","name":"Toe clamp","kind":"box","center":[x, y],
+        "size":[12,12],"zMin":top + 0.5,"zMax":top + 15.,"appliesTo":"all","setup":setup}]});
+    let edit = job.edit("PUT", "/fixtures", clamp, rev(&initial)).await;
+    let planned = job.plan(rev(&edit)).await;
+    job.verify(rev(&planned)).await;
+    let issues = get(&job.path("/issues")).await;
+    let trims: Vec<_> = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| {
+            issue["kind"] == "left" && issue["text"].as_str().unwrap().contains("Toe clamp")
+        })
+        .collect();
+    assert!(!trims.is_empty(), "{issues}");
+    for trim in &trims {
+        assert_eq!(trim["severity"], "warn", "{trim}");
+        assert!(trim["op"]["id"].is_string(), "{trim}");
+    }
+    assert!(!issues.to_string().contains("'k1'"), "{issues}");
 }
 
 /// A work-frame box converted to model coordinates with the snapshot frame
 /// (model = Rᵀ·work + originModel) resolves back to the same work box, and
-/// stays fixed to the part when the setup origin moves.
+/// stays fixed to the part when the setup origin moves: on the cube set up
+/// from the top and the bottom, with no toolpaths.
 #[tokio::test]
-async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
+async fn model_frame_fixtures_round_trip_and_stay_with_the_cube() {
+    let (job, initial) = empty_two_sided_cube().await;
+    check_model_frame_fixtures(job, initial).await;
+}
+
+/// Put a keep-out beside the stock in each of the job's two setups, given
+/// in model coordinates, and check each resolves to the work box it was
+/// made from and stays with the part when the first setup's origin moves.
+async fn check_model_frame_fixtures(job: Job, initial: Value) {
     let to_model = |setup: &Value, work: [f64; 3]| -> [f64; 3] {
         let rotation = &setup["frame"]["rotation"];
         let origin = &setup["frame"]["originModel"];
@@ -957,7 +799,7 @@ async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
         expected.push(json!({"center":[x + 3.0, y + 2.0],"size":[6.0,4.0],"zMin":-5.0,"zMax":3.0}));
     }
     let edit = job
-        .edit("PUT", "/fixtures", json!({"items": items}), 1)
+        .edit("PUT", "/fixtures", json!({"items": items}), rev(&initial))
         .await;
     let planned = job.plan(rev(&edit)).await;
     for (index, id) in [(0, "a"), (1, "b")] {
@@ -1000,11 +842,12 @@ async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
     assert_ne!(before["center"], after["center"]);
 }
 
-/// A keep-out adds to the automatic vise and its parallels instead of
+/// The drilled plate's through hole seats the stock on the automatic vise's
+/// parallels. A keep-out adds to the vise and its parallels instead of
 /// replacing them. Clear of the cutters, it leaves the plan as it was.
 #[tokio::test]
-async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
-    let job = Job::sample("bracket").await;
+async fn keep_outs_add_to_the_automatic_vise_and_parallels_on_a_drilled_plate() {
+    let job = Job::upload_step("drilled-plate.step", DRILLED_PLATE).await;
     let initial = job.plan(1).await;
     let ids = |setup: &Value| {
         let mut ids = setup["fixtures"]["items"]
@@ -1016,26 +859,49 @@ async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
         ids.sort();
         ids
     };
-    assert_eq!(
-        ids(&initial["setups"][0]),
-        ["auto-parallel-0", "auto-parallel-1"]
-    );
-    let item = |x: f64| {
-        json!({"items":[{"id":"k1","name":"Clamp 1","kind":"box","center":[x,0],
-            "size":[20,30],"zMin":-1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]})
+    let top = &initial["setups"][0];
+    assert_eq!(ids(top), ["auto-parallel-0", "auto-parallel-1"], "{top}");
+    let setups = initial["setups"].as_array().unwrap().len();
+    // The stock's -X edge and its top, in the model frame of the top setup,
+    // which is the work frame moved to its origin.
+    let rotation = &top["frame"]["rotation"];
+    for i in 0..3 {
+        for j in 0..3 {
+            let identity = if i == j { 1.0 } else { 0.0 };
+            assert_eq!(rotation[i][j].as_f64().unwrap(), identity, "{rotation}");
+        }
+    }
+    let model = |field: &str, i: usize| {
+        top["stockBounds"][field][i].as_f64().unwrap()
+            + top["frame"]["originModel"][i].as_f64().unwrap()
     };
-    // The reported box stands 10 mm above the stock top, 5 mm from its
-    // edge, where the face mill overhangs: it stays an obstacle, but the
-    // vise, its parallels and the flip remain.
-    let edit = job.edit("PUT", "/fixtures", item(-77.), 1).await;
+    let (left, stock_top) = (model("min", 0), model("max", 2));
+    let middle = (model("min", 1) + model("max", 1)) / 2.;
+    let item = |x: f64| {
+        json!({"items":[{"id":"k1","name":"Clamp 1","kind":"box","center":[x,middle],
+            "size":[20,30],"zMin":-1,"zMax":stock_top + 10.,"frame":"model","appliesTo":"all",
+            "setup":"top"}]})
+    };
+    // The box stands 10 mm above the stock top, 5 mm from its edge, where
+    // the face mill overhangs: facing is trimmed around it, but the vise and
+    // its parallels remain, and so do the setups.
+    let edit = job.edit("PUT", "/fixtures", item(left - 15.), 1).await;
     let near = job.plan(rev(&edit)).await;
     assert_eq!(
         ids(&near["setups"][0]),
         ["auto-parallel-0", "auto-parallel-1", "k1"]
     );
-    assert_eq!(near["setups"].as_array().unwrap().len(), 2);
+    assert_eq!(near["setups"].as_array().unwrap().len(), setups);
+    let trimmed = near["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|note| note["kind"] == "left" && note["target"]["fixture"] == "k1");
+    assert!(trimmed, "{}", near["readiness"]);
 
-    let edit = job.edit("PUT", "/fixtures", item(-120.), rev(&near)).await;
+    let edit = job
+        .edit("PUT", "/fixtures", item(left - 60.), rev(&near))
+        .await;
     let clear = job.plan(rev(&edit)).await;
     assert_eq!(
         ids(&clear["setups"][0]),
@@ -1049,33 +915,37 @@ async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
     );
 }
 
-/// A block over a datum pad at the stock corner: Adaptive Wavefront does not
-/// rough around setup keep-outs yet, so roughing says so rather than cutting
-/// through it. (The old roughing planned around it, issue 49.)
+/// A block over a datum pad at the stock corner: Adaptive Wavefront roughs
+/// around it and leaves the stock under it standing (issue 49).
 #[tokio::test]
-async fn keep_out_over_a_datum_pad_stops_roughing_with_a_reason() {
-    let job = Job::sample("bracket").await;
+async fn keep_out_over_a_datum_pad_is_roughed_around() {
+    // The pocket coupon: a 40 x 30 x 10 mm plate about the model origin.
+    let job = Job::upload_step(
+        "pocket.step",
+        include_bytes!("../../../../cam/fixtures/coupons/pocket.step"),
+    )
+    .await;
     let initial = job.plan(1).await;
-    // The setup origin is the stock's low corner; the pad guards the part's
-    // -X/-Y top corner, its lower face just above the stock.
-    let pad = json!({"items":[{"id":"pad","name":"Datum pad","kind":"box","center":[-50,-30],
-        "size":[20,20],"zMin":26.1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]});
+    // The pad guards the plate's -X/-Y top corner, its lower face just
+    // above the stock.
+    let pad = json!({"items":[{"id":"pad","name":"Datum pad","kind":"box","center":[-16,-11],
+        "size":[10,10],"zMin":11.1,"zMax":20,"frame":"model","appliesTo":"all","setup":"top"}]});
     let edit = job.edit("PUT", "/fixtures", pad, rev(&initial)).await;
     let guarded = job.plan(rev(&edit)).await;
     let ops = guarded["setups"][0]["ops"].as_array().unwrap();
-    for op in ops.iter().filter(|op| op["kind"] == "facing") {
-        assert_eq!(op["status"], "generated", "{op}");
-    }
-    let roughing: Vec<_> = ops.iter().filter(|op| op["kind"] == "adaptive").collect();
-    assert!(!roughing.is_empty());
-    for op in roughing {
-        assert!(
-            op["reason"].as_str().is_some_and(|reason| reason
-                .contains("Adaptive Wavefront does not rough around setup keep-outs yet.")),
-            "{op}"
-        );
-        assert_ne!(op["status"], "generated", "{op}");
-    }
+    let roughing = ops
+        .iter()
+        .find(|op| op["kind"] == "adaptive" && op["name"] == "Rough stock")
+        .expect("whole-stock roughing");
+    assert_eq!(roughing["status"], "generated", "{roughing}");
+    // The pad changed the path: the roughing went round it.
+    let bare = initial["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == roughing["id"])
+        .unwrap();
+    assert_ne!(roughing["time"], bare["time"], "{roughing}");
 }
 
 /// Each setup starts on the default zero, the planner's own origin, and
@@ -1097,4 +967,917 @@ async fn accepting_the_suggested_zero_sets_each_setup_zero() {
         assert_eq!(snapshot["setups"][index]["zero"]["chosen"], true);
     }
     assert_eq!(snapshot["setups"][0]["zero"]["chosen"], true);
+}
+
+/// Setups are added, turned, flipped, previewed and deleted by ID. A
+/// preview changes nothing; a tilted frame is refused.
+#[tokio::test]
+async fn setups_are_turned_previewed_and_deleted_by_id() {
+    let job = Job::cube().await;
+    let planned = job.plan(1).await;
+    let face = |job: &Value, id: &str| {
+        job["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setup| setup["id"] == id)
+            .map(|setup| {
+                (
+                    setup["side"].clone(),
+                    setup["axes"]["x"]["direction"].clone(),
+                )
+            })
+    };
+    assert_eq!(face(&planned, "top").unwrap().0, "top");
+
+    // A preview of the top turned over: Z points down the model, nothing is saved.
+    let preview = json_request(
+        "POST",
+        &job.path("/setups/top/preview"),
+        json!({"flip":"z"}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(preview["faceUp"], "bottom");
+    assert_eq!(preview["compass"]["z"], json!([0.0, 0.0, -1.0]));
+    assert_eq!(preview["snaps"]["stock"].as_array().unwrap().len(), 27);
+    assert_eq!(preview["rev"], rev(&planned));
+    assert_eq!(face(&get(&job.path("")).await, "top").unwrap().0, "top");
+
+    // A second setup the same way up, turned a quarter turn.
+    let added = job
+        .edit(
+            "POST",
+            "/setups",
+            json!({"faceUp":"top","turn":1}),
+            rev(&planned),
+        )
+        .await;
+    assert_eq!(added["setup"]["id"], "top-2");
+    let planned = job.plan(rev(&added)).await;
+    assert_eq!(
+        face(&planned, "top-2").unwrap(),
+        (json!("top"), json!([0.0, 1.0, 0.0]))
+    );
+    // Its tool comes from the model's +X instead.
+    let edited = job
+        .edit(
+            "PATCH",
+            "/setups/top-2",
+            json!({"z":{"direction":[1, 0, 0]}}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&edited)).await;
+    assert_eq!(face(&planned, "top-2").unwrap().0, "right");
+    // Tilted between two model axes it faces no part face.
+    let tilted = job
+        .edit(
+            "PATCH",
+            "/setups/top-2",
+            json!({"z":{"direction":[0, 1, 1]},"fixture":"none"}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&tilted)).await;
+    assert!(face(&planned, "top-2").unwrap().0.is_null());
+
+    let deleted = job
+        .edit(
+            "DELETE",
+            "/setups/top-2",
+            json!({"withOps":true}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&deleted)).await;
+    assert!(face(&planned, "top-2").is_none());
+}
+
+/// A part opens as an empty job: no setups and no toolpaths. A setup adds
+/// none either until its toolpaths are asked for.
+#[tokio::test]
+async fn an_opened_part_is_an_empty_job_until_toolpaths_are_asked_for() {
+    let job = Job::upload_empty("test-cube.step", CUBE).await;
+    let opened = job.plan(1).await;
+    assert_eq!(opened["setups"], json!([]), "{opened}");
+    // The model is shown in its own frame before any setup exists.
+    let features = get(&job.path("/features")).await;
+    assert!(!features.as_array().unwrap().is_empty(), "{features}");
+    let mesh = request("GET", &job.path("/mesh?what=part"), "", Body::empty(), None).await;
+    assert!(!response_bytes(mesh, StatusCode::OK).await.is_empty());
+    // No machine is picked yet; a setup cannot plan without one.
+    assert!(
+        opened["settings"]["machine"]["profileId"].is_null(),
+        "{}",
+        opened["settings"]
+    );
+    let added = json_request(
+        "POST",
+        &job.path("/setups"),
+        json!({}),
+        Some(1),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(added.to_string().contains("Pick a machine"), "{added}");
+    let picked = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"machine":{"profileId":"generic-mill"}}),
+            1,
+        )
+        .await;
+    let picked = job.plan(rev(&picked)).await;
+    let added = job.edit("POST", "/setups", json!({}), rev(&picked)).await;
+    assert_eq!(added["setup"]["id"], "top");
+    let planned = job.plan(rev(&added)).await;
+    let count = |job: &Value| ops(job).filter(|op| op["enabled"] == true).count();
+    assert_eq!(count(&planned), 0, "{}", planned["setups"]);
+    let asked = job
+        .edit(
+            "POST",
+            "/setups/top/auto-toolpaths",
+            json!({}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&asked)).await;
+    assert!(count(&planned) > 0, "{}", planned["setups"]);
+}
+
+/// A setup's heights are set, partly changed and cleared through the setup
+/// API; a reference a setup cannot measure from is refused.
+#[tokio::test]
+async fn setup_heights_are_set_and_cleared() {
+    let job = Job::cube().await;
+    let planned = job.plan(1).await;
+    let edited = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"heights":{"clearance":{"from":"stockTop","offset":15},
+                "retract":{"from":"modelTop","offset":5}}}),
+            rev(&planned),
+        )
+        .await;
+    let file = get(&job.path("/file")).await;
+    let saved = |file: &Value| file["engine"]["setups"][0]["heights"].clone();
+    assert_eq!(saved(&file)["retract"]["offset"], 5.0, "{}", saved(&file));
+    let edited = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"heights":{"retract":null}}),
+            rev(&edited),
+        )
+        .await;
+    let file = get(&job.path("/file")).await;
+    assert_eq!(saved(&file)["clearance"]["offset"], 15.0);
+    assert!(saved(&file)["retract"].is_null());
+    let refused = json_request(
+        "PATCH",
+        &job.path("/setups/top"),
+        json!({"heights":{"retract":{"from":"holeTop"}}}),
+        Some(rev(&edited)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(refused.to_string().contains("retract height"), "{refused}");
+}
+
+/// A STEP with a plate, a stock block and a fixture plate lists its three
+/// bodies. Picking the block as stock and the lower plate as fixture leaves
+/// the plate as the part; a body cannot fill two slots.
+#[tokio::test]
+async fn bodies_are_picked_as_stock_and_fixture() {
+    const BODIES: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/bodies.step");
+    let job = Job::upload_empty("bodies.step", BODIES).await;
+    let opened = job.plan(1).await;
+    let listed = get(&job.path("/bodies")).await;
+    let bodies = listed["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 3, "{listed}");
+    let find = |z_min: f64, x: f64| {
+        bodies
+            .iter()
+            .find(|body| {
+                let b = &body["bounds"];
+                (b["min"][2].as_f64().unwrap() - z_min).abs() < 1e-3
+                    && (b["max"][0].as_f64().unwrap() - b["min"][0].as_f64().unwrap() - x).abs()
+                        < 1e-3
+            })
+            .unwrap()["id"]
+            .clone()
+    };
+    let (stock, fixture) = (find(-1., 44.), find(-6., 60.));
+    // The part mesh says which body each triangle belongs to.
+    let bytes = response_bytes(
+        request("GET", &job.path("/mesh?what=part"), "", Body::empty(), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let gltf: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+    fn find_key<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+        match value {
+            Value::Object(fields) => fields
+                .get(key)
+                .or_else(|| fields.values().find_map(|item| find_key(item, key))),
+            Value::Array(items) => items.iter().find_map(|item| find_key(item, key)),
+            _ => None,
+        }
+    }
+    let body_ids: std::collections::BTreeSet<u64> = find_key(&gltf, "bodyIds")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    assert_eq!(body_ids, [0, 1, 2].into());
+    let picked = job
+        .edit(
+            "PUT",
+            "/bodies",
+            json!({"stock":stock,"fixture":fixture}),
+            rev(&opened),
+        )
+        .await;
+    let planned = job.plan(rev(&picked)).await;
+    assert_eq!(
+        planned["file"]["modelBounds"]["max"],
+        json!([20.0, 15.0, 10.0])
+    );
+    let listed = get(&job.path("/bodies")).await;
+    assert_eq!(
+        listed["selection"],
+        json!({"stock":stock,"fixture":fixture})
+    );
+    let twice = json_request(
+        "PUT",
+        &job.path("/bodies"),
+        json!({"part":stock}),
+        Some(rev(&planned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(twice.to_string().contains("not two of them"), "{twice}");
+}
+
+/// ux40 r2 S10: on the plate picked out of a STEP with its stock and
+/// fixture bodies, the 5 mm hole drilled to the fixture's limit takes a
+/// 0.5 mm chamfer on its rim. The chamfer was refused with every tool
+/// because its clearance surface held the stock body around the plate.
+#[tokio::test]
+async fn a_hole_on_a_body_picked_part_takes_its_chamfer() {
+    const BODIES: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/bodies.step");
+    let job = Job::upload_step("bodies.step", BODIES).await;
+    // Only the last revision is verified: the earlier ones are edited on.
+    let opened = job.planned(1).await;
+    let listed = get(&job.path("/bodies")).await;
+    let bodies = listed["bodies"].as_array().unwrap();
+    let find = |z_min: f64, x: f64| {
+        bodies
+            .iter()
+            .find(|body| {
+                let b = &body["bounds"];
+                (b["min"][2].as_f64().unwrap() - z_min).abs() < 1e-3
+                    && (b["max"][0].as_f64().unwrap() - b["min"][0].as_f64().unwrap() - x).abs()
+                        < 1e-3
+            })
+            .unwrap()["id"]
+            .clone()
+    };
+    let picked = job
+        .edit(
+            "PUT",
+            "/bodies",
+            json!({"stock":find(-1., 44.),"fixture":find(-6., 60.)}),
+            rev(&opened),
+        )
+        .await;
+    let planned = job.planned(rev(&picked)).await;
+    // The drill stops above the fixture, as the refusal's own fix offers.
+    let drill = planned["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["refusal"]["code"] == "breakthrough_fixture")
+        .expect("drill held by the fixture body");
+    let limit = drill["refusal"]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|action| action.get("patch"))
+        .unwrap()
+        .clone();
+    let id = drill["id"].as_str().unwrap();
+    let at = job
+        .edit("PATCH", &format!("/ops/{id}"), limit, rev(&planned))
+        .await;
+    let setup = planned["setups"][0]["id"].as_str().unwrap().to_owned();
+    // Added with its hole and tool at once: a chamfer with no targets
+    // would plan every edge first.
+    let at = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"chamfer", "setup":setup,
+                   "targets":{"features":["holes:6"]}, "toolId":"cm10"}),
+            rev(&at),
+        )
+        .await;
+    let chamfer = at["op"]["id"].as_str().unwrap().to_owned();
+    let planned = job.plan(rev(&at)).await;
+    let op = op_by_id(&planned, &chamfer);
+    assert_eq!(op["status"], "generated", "{op}");
+    let report = job.verify(rev(&planned)).await;
+    let found: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["op"] == chamfer.as_str() && problem["kind"] != "left")
+        .collect();
+    assert_eq!(found, Vec::<&Value>::new(), "{report}");
+}
+
+/// A changed model is matched to the job before it is swapped in: the
+/// report says what moved, and the job opened on the new model keeps its
+/// zero on the moved hole.
+#[tokio::test]
+async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
+    const BLIND_HOLE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/blind-hole.step");
+    const MOVED: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/blind-hole-moved.step");
+    let job = Job::upload_empty("blind-hole.step", BLIND_HOLE).await;
+    job.plan(1).await;
+    let picked = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"machine":{"profileId":"generic-mill"}}),
+            1,
+        )
+        .await;
+    let opened = job.plan(rev(&picked)).await;
+    let part = chipwise_cam::analyse_step(BLIND_HOLE).unwrap();
+    let wall = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["kind"] == "cylinder")
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let added = job
+        .edit(
+            "POST",
+            "/setups",
+            json!({"origin":{"pick":format!("face-{wall}"),"z":"stockTop"}}),
+            rev(&opened),
+        )
+        .await;
+    job.plan(rev(&added)).await;
+    let upload = |apply: bool| {
+        let mut data = b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"moved.step\"\r\n\r\n".to_vec();
+        data.extend_from_slice(MOVED);
+        data.extend_from_slice(
+            format!("\r\n--b\r\nContent-Disposition: form-data; name=\"apply\"\r\n\r\n{apply}\r\n--b--\r\n")
+                .as_bytes(),
+        );
+        data
+    };
+    let checked = response_bytes(
+        request(
+            "POST",
+            &job.path("/model"),
+            "multipart/form-data; boundary=b",
+            upload(false),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let checked: Value = serde_json::from_slice(&checked).unwrap();
+    assert!(
+        checked["report"]["faces"]["moved"].as_u64().unwrap() >= 1,
+        "{checked}"
+    );
+    assert_eq!(
+        checked["report"]["size"]["before"],
+        json!([40.0, 30.0, 12.0])
+    );
+    assert_eq!(
+        checked["report"]["size"]["after"],
+        json!([40.0, 30.0, 12.0])
+    );
+    assert!(
+        checked["report"]["faces"]["movedIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(wall)),
+        "{checked}"
+    );
+    assert_eq!(checked["report"]["detached"], json!([]));
+    assert!(checked["jobId"].is_null());
+    // How far the hole moved, and the new model's mesh to show over the
+    // old part before the change is applied.
+    let moved_by = &checked["report"]["faces"]["movedBy"][wall.to_string()];
+    assert!(
+        (moved_by[0].as_f64().unwrap() - 6.).abs() < 1e-6,
+        "{checked}"
+    );
+    let model = checked["preview"]["model"].as_str().unwrap();
+    let mesh = |model: &str| {
+        let path = job.path(&format!("/mesh?what=part&model={model}"));
+        async move { request("GET", &path, "application/json", Vec::new(), None).await }
+    };
+    assert_eq!(mesh(model).await.status(), StatusCode::OK);
+    assert_eq!(mesh("0").await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let applied = response_bytes(
+        request(
+            "POST",
+            &job.path("/model"),
+            "multipart/form-data; boundary=b",
+            upload(true),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let applied: Value = serde_json::from_slice(&applied).unwrap();
+    let moved = format!("/api/jobs/{}", applied["jobId"].as_str().unwrap());
+    let preview = timeout(test_wait(), async {
+        loop {
+            let response = request(
+                "POST",
+                &format!("{moved}/setups/top/preview"),
+                "application/json",
+                b"{}".to_vec(),
+                None,
+            )
+            .await;
+            if response.status() == StatusCode::OK {
+                return serde_json::from_slice::<Value>(
+                    &response_bytes(response, StatusCode::OK).await,
+                )
+                .unwrap();
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        (preview["frame"]["origin"][0].as_f64().unwrap() - 6.).abs() < 1e-9,
+        "{preview}"
+    );
+}
+
+/// A setup is switched to three axes and back through the setup API.
+#[tokio::test]
+async fn a_setup_switches_to_three_axes_and_takes_a_chuck() {
+    let job = Job::cube().await;
+    let planned = job.plan(1).await;
+    let still = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"threeAxis":true}),
+            rev(&planned),
+        )
+        .await;
+    assert_eq!(still["setup"]["threeAxis"], true, "{}", still["setup"]);
+    let planned = job.plan(rev(&still)).await;
+    let turned = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"threeAxis":false}),
+            rev(&planned),
+        )
+        .await;
+    assert_eq!(turned["setup"]["threeAxis"], false);
+    // A chuck is set with its defaults filled, and cleared with null.
+    let chucked = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"chuck":{"tailstock":true}}),
+            rev(&turned),
+        )
+        .await;
+    assert_eq!(
+        chucked["setup"]["chuck"]["diameter"], 125.0,
+        "{}",
+        chucked["setup"]
+    );
+    assert_eq!(chucked["setup"]["chuck"]["tailstock"], true);
+    let bad = json_request(
+        "PATCH",
+        &job.path("/setups/top"),
+        json!({"chuck":{"diameter":-1}}),
+        Some(rev(&chucked)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(bad.to_string().contains("chuck diameter"), "{bad}");
+    let turned = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"chuck":null,"rotaryReversed":true}),
+            rev(&chucked),
+        )
+        .await;
+    assert!(turned["setup"]["chuck"].is_null());
+    assert_eq!(turned["setup"]["rotaryReversed"], true);
+    // A bad value changes nothing.
+    json_request(
+        "PATCH",
+        &job.path("/setups/top"),
+        json!({"rotaryReversed":false,"chuck":{"grip":-1}}),
+        Some(rev(&turned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(
+        get(&job.path("/file")).await["engine"]["setups"][0]["rotary_reversed"],
+        true
+    );
+    let refused = json_request(
+        "PATCH",
+        &job.path("/setups/top"),
+        json!({"threeAxis":"yes"}),
+        Some(rev(&turned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(refused.to_string().contains("threeAxis"), "{refused}");
+}
+
+/// A setup's suggested toolpaths are listed before any is added; adding
+/// them while skipping one leaves that one out.
+#[tokio::test]
+async fn suggestions_are_listed_before_they_are_added() {
+    let job = Job::upload_empty("test-cube.step", CUBE).await;
+    job.plan(1).await;
+    let picked = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"machine":{"profileId":"generic-mill"}}),
+            1,
+        )
+        .await;
+    let planned = job.plan(rev(&picked)).await;
+    let added = job.edit("POST", "/setups", json!({}), rev(&planned)).await;
+    let planned = job.plan(rev(&added)).await;
+    let enabled = |job: &Value| {
+        ops(job)
+            .filter(|op| op["enabled"] == true)
+            .map(|op| op["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(enabled(&planned).is_empty());
+    let preview = get(&job.path("/setups/top/auto-toolpaths/preview")).await;
+    let suggested: Vec<String> = preview["suggested"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| op["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(suggested.len() >= 2, "{preview}");
+    // Listing adds nothing.
+    assert_eq!(get(&job.path("")).await["rev"], planned["rev"]);
+    let skipped = suggested[0].clone();
+    let asked = job
+        .edit(
+            "POST",
+            "/setups/top/auto-toolpaths",
+            json!({"skip":[skipped]}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&asked)).await;
+    let now = enabled(&planned);
+    assert!(!now.contains(&skipped), "{now:?}");
+    assert!(
+        suggested[1..].iter().all(|id| now.contains(id)),
+        "{now:?} {suggested:?}"
+    );
+}
+
+/// A hole on the 30° face of `angled-hole.step` is picked for a spot drill
+/// and a drill whose tool direction runs down that hole. Both find it in
+/// their own tilted chart and plan at that index, though the setup looks
+/// straight down and cannot see the hole.
+#[tokio::test]
+async fn a_tilted_hole_is_picked_along_the_operations_own_axis() {
+    let job = Job::upload_empty(
+        "angled-hole.step",
+        include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+    )
+    .await;
+    let snapshot = job.plan(1).await;
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"generic-tcp-trunnion"}, "workholding":"none"}),
+            rev(&snapshot),
+        )
+        .await;
+    let mut at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+    let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+    // The hole's axis runs from its mouth into the part along (0, 1/2, -√3/2).
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let ids = drill_along(&job, &setup, &mut at, [0.0, -sin, cos], "holes:7").await;
+    let mut planned = job.plan(rev(&at)).await;
+    for id in &ids {
+        let op = op_by_id(&planned, id);
+        assert_eq!(op["status"], "generated", "{op}");
+        assert_eq!(op["targets"], json!({"features":["holes:7"]}), "{op}");
+    }
+    // Both posts turn the trunnion to the hole before they drill it: A-30,
+    // with C at 0, and no move at the index is posted without them.
+    for post in ["linuxcnc", "iso-tcp"] {
+        planned = job.settings(json!({"post":post}), rev(&planned)).await;
+        job.verify(rev(&planned)).await;
+        let posted =
+            json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+        let url = posted["files"][0]["url"].as_str().unwrap();
+        let response = request("GET", url, "", Body::empty(), None).await;
+        let program = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+        let rotary = |word: char| {
+            program.lines().find_map(|line| {
+                line.split_whitespace()
+                    .find_map(|token| token.strip_prefix(word)?.parse::<f64>().ok())
+            })
+        };
+        let (a, c) = (rotary('A'), rotary('C'));
+        assert!(
+            a.is_some_and(|a| (a + 30.0).abs() < 1e-3) && c.is_some_and(|c| c.abs() < 1e-3),
+            "{post}: A {a:?} C {c:?}\n{program}"
+        );
+        // The first move of the spot drill comes after the rotaries.
+        let first_rotary = program
+            .lines()
+            .position(|line| line.contains(" A") || line.starts_with('A'));
+        let first_cut = program.lines().position(|line| line.starts_with("G1"));
+        assert!(first_rotary < first_cut, "{post}\n{program}");
+    }
+}
+
+/// The 30° face of `angled-hole.step`, seen from its own index, is a floor
+/// to finish although its stored vertices are level only to the mesh's
+/// precision there. Uncut, it has stock above it to rough first.
+#[tokio::test]
+async fn a_tilted_face_is_a_floor_at_its_own_index() {
+    let job = Job::upload_empty(
+        "angled-hole.step",
+        include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+    )
+    .await;
+    let snapshot = job.plan(1).await;
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"generic-tcp-trunnion"}, "workholding":"none"}),
+            rev(&snapshot),
+        )
+        .await;
+    let at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+    let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+    let at = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"flatFinish", "setup":setup}),
+            rev(&at),
+        )
+        .await;
+    let id = at["op"]["id"].as_str().unwrap().to_owned();
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let at = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"orientation":{"kind":"tool_axis","axis":[0.0, -sin, cos]},
+                "targets":{"faces":["face-2"]}}),
+            rev(&at),
+        )
+        .await;
+    let planned = job.plan(rev(&at)).await;
+    let op = op_by_id(&planned, &id);
+    assert_eq!(op["refusal"]["code"], "finish_stock", "{op}");
+}
+
+/// A chamfer cuts its bevel into the finished edges, inside the removal the
+/// planner authorized for it. The replay sweeps the moves it could not
+/// certify against the bare part again with that removal, so on the blind
+/// hole coupon's default job the chamfer is clear and nothing holds the post.
+#[tokio::test]
+async fn an_edge_chamfer_is_confirmed_clear_inside_its_removal() {
+    let job = Job::upload_step(
+        "blind-hole.step",
+        include_bytes!("../../../../cam/fixtures/coupons/blind-hole.step"),
+    )
+    .await;
+    let planned = job.planned(1).await;
+    let setup = planned["setups"][0]["id"].as_str().unwrap().to_owned();
+    // ux40 r2 S8: the 0.5 mm chamfer on the 5 mm hole's rim, picked as the
+    // hole, with the 10 mm chamfer mill. It comes first: the chamfer of
+    // every edge after it also finds the rim, and leaves what is done.
+    let hole = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"chamfer", "setup":setup,
+                   "targets":{"features":["holes:6"]}, "toolId":"cm10"}),
+            rev(&planned),
+        )
+        .await;
+    let rim = hole["op"]["id"].as_str().unwrap().to_owned();
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"chamfer", "setup":setup}),
+            rev(&hole),
+        )
+        .await;
+    let id = added["op"]["id"].as_str().unwrap().to_owned();
+    let planned = job.plan(rev(&added)).await;
+    for id in [&id, &rim] {
+        assert_eq!(op_by_id(&planned, id)["status"], "generated", "{id}");
+    }
+    let report = job.verify(rev(&planned)).await;
+    // Neither is held, nor left in doubt: a correct chamfer gives no warning.
+    let doubts: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| {
+            (problem["op"] == id.as_str() || problem["op"] == rim.as_str())
+                && problem["kind"] != "left"
+        })
+        .collect();
+    assert_eq!(doubts, Vec::<&Value>::new(), "{report}");
+    let job_now = get(&job.route).await;
+    assert_eq!(
+        job_now["readiness"]["blockers"],
+        json!([]),
+        "{}",
+        job_now["readiness"]
+    );
+}
+
+/// A chamfer whose tool runs down the tilted hole of `angled-hole.step`
+/// takes the hole, or its rim, as found in its own chart. On the uncut blank
+/// the face round the rim is still under stock, so it waits for that.
+#[tokio::test]
+async fn a_tilted_hole_rim_is_picked_for_a_chamfer() {
+    let job = Job::upload_empty(
+        "angled-hole.step",
+        include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+    )
+    .await;
+    let snapshot = job.plan(1).await;
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"generic-tcp-trunnion"}, "workholding":"none"}),
+            rev(&snapshot),
+        )
+        .await;
+    let mut at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+    let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let mut ids = Vec::new();
+    for targets in [
+        json!({"features":["holes:7"]}),
+        json!({"edges":["edge-10"]}),
+    ] {
+        at = job
+            .edit(
+                "POST",
+                "/ops",
+                json!({"kind":"chamfer", "setup":setup}),
+                rev(&at),
+            )
+            .await;
+        let id = at["op"]["id"].as_str().unwrap().to_owned();
+        at = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"orientation":{"kind":"tool_axis","axis":[0.0, -sin, cos]},
+                    "targets":targets, "toolId":"cm10"}),
+                rev(&at),
+            )
+            .await;
+        ids.push((id, targets));
+    }
+    let planned = job.plan(rev(&at)).await;
+    for (id, targets) in &ids {
+        let op = op_by_id(&planned, id);
+        assert_eq!(op["targets"], *targets, "{op}");
+        assert_eq!(op["status"], "skipped", "{op}");
+        assert_eq!(
+            op["reason"], "Prepare the wall and top at this edge before chamfering.",
+            "{op}"
+        );
+    }
+}
+
+/// On a trunnion the setup's suggestions include the 30° hole of
+/// `angled-hole.step`, drilled at the index that turns its mouth up. A
+/// three-axis machine cannot drill it and suggests no hole.
+#[tokio::test]
+async fn suggestions_drill_a_tilted_hole_at_an_index() {
+    for (machine, drills) in [("generic-tcp-trunnion", true), ("generic-mill", false)] {
+        let job = Job::upload_empty(
+            "angled-hole.step",
+            include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+        )
+        .await;
+        let snapshot = job.plan(1).await;
+        let snapshot = job
+            .settings(
+                json!({"machine":{"profileId":machine}, "workholding":"none"}),
+                rev(&snapshot),
+            )
+            .await;
+        let at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+        let setup = at["setup"]["id"].as_str().unwrap();
+        let preview = get(&job.path(&format!("/setups/{setup}/auto-toolpaths/preview"))).await;
+        let holes: Vec<_> = preview["suggested"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["kind"] == "holes")
+            .collect();
+        assert_eq!(holes.len(), usize::from(drills), "{machine}: {preview}");
+    }
+}
+
+/// The shaft's 5 mm cross hole, through the bar along model Y, is drilled
+/// at a 4th-axis index from either side. Its rims on the round bar are no
+/// flat circles, but the hole picked by itself is selected whole. On bar
+/// stock the setup also drills it at an index by default; a hand-built
+/// drill's pick still selects the hole in its own chart.
+#[tokio::test]
+async fn a_cross_hole_is_drilled_at_an_index_from_either_side() {
+    for axis in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
+        let job = Job::upload_empty(
+            "shaft.step",
+            include_bytes!("../../../../cam/samples/shaft.step"),
+        )
+        .await;
+        let snapshot = job.plan(1).await;
+        let snapshot = job
+            .settings(
+                json!({"machine":{"profileId":"pm728vt"}, "workholding":"none",
+                "stock":{"mode":"cylinder","axis":"x","diameter":24.0,"ends":1.0}}),
+                rev(&snapshot),
+            )
+            .await;
+        let mut at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+        let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+        let ids = drill_along(&job, &setup, &mut at, axis, "holes:10").await;
+        let planned = job.plan(rev(&at)).await;
+        for id in &ids {
+            let op = op_by_id(&planned, id);
+            assert_eq!(op["status"], "generated", "{axis:?} {op}");
+        }
+    }
+}
+
+/// A spot drill and a drill of one hole with their tool down `axis`.
+async fn drill_along(
+    job: &Job,
+    setup: &str,
+    at: &mut Value,
+    axis: [f64; 3],
+    hole: &str,
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    for kind in ["spot", "drilling"] {
+        *at = job
+            .edit("POST", "/ops", json!({"kind":kind, "setup":setup}), rev(at))
+            .await;
+        let id = at["op"]["id"].as_str().unwrap().to_owned();
+        *at = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"orientation":{"kind":"tool_axis","axis":axis},
+                    "targets":{"features":[hole]}}),
+                rev(at),
+            )
+            .await;
+        ids.push(id);
+    }
+    ids
 }

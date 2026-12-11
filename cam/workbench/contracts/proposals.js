@@ -5,7 +5,7 @@
 // by the spec's declared targets when the manifest carries them, otherwise by
 // what this job already uses on features of the same kind. No kind id is named.
 
-import { get } from '../format.js';
+import { get } from '../src/lib/format.ts';
 
 // How a toolpath addresses a feature comes from the manifest: by its id, by
 // its faces, or by the edge id.
@@ -36,9 +36,25 @@ export function declares(manifest, kind, feature) {
   const t = kind.schema?.targets;
   if (!t) return null;
   const address = manifest.feature(feature.kind)?.address;
-  if (address === 'faces') return Boolean(t.faces?.length);
+  if (address === 'faces') return Boolean(t.faces?.length) && facesTake(t.faces, feature);
   if (address === 'edges') return Boolean(t.edges?.length);
   return Boolean(t.featureKinds?.includes(feature.kind));
+}
+
+// Whether a kind's face targets take this face, by which way it looks in
+// the setup (the features list's looks and shape). Floors and tops take only
+// up-facing flat faces, a bore wall a cylinder, walls upright or curved
+// faces, an upward surface anything not facing down; the rest take any face.
+// A face listed without its looks is taken.
+const FLOORS = new Set(['planarUp', 'floor']);
+export function facesTake(targets, face) {
+  if (!face.looks) return true;
+  if (targets.every((t) => FLOORS.has(t) || t === 'boreWall')) {
+    return face.looks === 'up' || targets.includes('boreWall') && face.shape === 'cylinder';
+  }
+  if (targets.every((t) => t === 'upwardSurface')) return face.looks !== 'down';
+  if (targets.every((t) => t === 'wall' || t === 'outerContourWall')) return face.looks === 'upright' || face.looks === 'curved';
+  return true;
 }
 
 export function machineFeature(manifest, job, features, feature, setupId) {

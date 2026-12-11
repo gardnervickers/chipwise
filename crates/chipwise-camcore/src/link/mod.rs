@@ -7,6 +7,8 @@ mod cycles;
 mod entry;
 mod finish_stock;
 mod in_piece;
+mod lead;
+mod live;
 mod links;
 mod options;
 mod order;
@@ -16,8 +18,8 @@ mod stock;
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use cleared_plane::ClearedPlane;
 pub use options::{
-    ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadSide, LeadStyle, LiftProfile,
-    LinkOptions, OrderingMode, StockLinking, WindingBalance,
+    ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadLog, LeadShape, LeadSide,
+    LeadStyle, LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
 };
 pub use prepared::{
     DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,
@@ -28,7 +30,7 @@ use std::{
     borrow::Cow,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -54,11 +56,15 @@ use self::{
         Checks, EntryScreen, LineCertificates, LinkAvoids, Motion, StockCertificates, SupportCache,
     },
     clearance::{assembly_radius, clearance_surface},
+    live::LiveStock,
     order::{order, reverse_piece},
-    stock::{LocalStock, corners},
+    stock::{LocalStock, corners, travel_clearance},
 };
 
-/// Prefix of the path note emitted when an operation retains partial coverage.
+/// Start of the one path note of an operation that keeps partial coverage,
+/// followed by ` M of N at X Y Z: ` and a reason: M of the N scheduled
+/// pieces were passed over or left out, and the reason is the commonest
+/// refusal among them, placed at its first piece in part-frame mm.
 pub const PARTIAL_COVERAGE_NOTE: &str = "Partial surface coverage";
 /// Start of the comment for each piece `skip_unlinkable` leaves out,
 /// followed by ` at X Y Z: ` with its part-frame start in mm and the reason.
@@ -148,6 +154,44 @@ pub enum LeadSelection {
     },
 }
 
+/// Why a lead candidate was passed over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeadBlock {
+    /// The outer end of the lead is not in air.
+    Start,
+    /// The lead's own motion is not clear: stock, the part, the workholding
+    /// or a machine body is in its way, or it cannot be built at that size.
+    Path,
+    /// The lead is clear, but no approach to its start or withdrawal from
+    /// its end is.
+    Approach,
+}
+
+/// What was in the way of a lead candidate passed over: the first check its
+/// motion fails, in the order the linker checks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeadObstacle {
+    /// The cutter would meet stock: in-process material it may not cut
+    /// on that motion, or the outer end of the lead stands in stock.
+    Stock,
+    /// The cutter would cut into the part, or into a zone of it kept clear.
+    Part,
+    /// A fixture, clamp or vise.
+    Workholding,
+    /// The tool's neck, shank or holder, or the spindle nose, would meet
+    /// stock or the part.
+    Holder,
+    /// A fixed machine body.
+    Machine,
+    /// A zone set to be kept clear.
+    AvoidZone,
+    /// The motion could not be built, or the check that stopped it could
+    /// not be told apart again.
+    Unknown,
+}
+
 /// Accepted approach into a lead or piece.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -161,6 +205,11 @@ pub enum EntrySelection {
     },
     /// A checked ramp within the surviving part of a fixture-clipped pass.
     FixtureRamp,
+    /// A fed drop beside stock that only the cutter's rim touches.
+    DropBesideStock,
+    /// A fed drop down a column the operation has already cut, then a
+    /// plunge through the rest.
+    DropDownOwnColumn,
 }
 
 /// Accepted choices in execution order, attributed to the original piece.
@@ -180,6 +229,28 @@ pub struct PieceLinkReport {
     pub lead_out: LeadSelection,
     /// Entry when the connector included an approach.
     pub entry: Option<EntrySelection>,
+    /// Why the first lead-in candidate passed over was, when one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in_blocked: Option<LeadBlock>,
+    /// Why the first lead-out candidate passed over was, when one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_out_blocked: Option<LeadBlock>,
+    /// What was in the way of the first lead-in candidate passed over,
+    /// for a candidate whose start or motion was blocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in_obstacle: Option<LeadObstacle>,
+    /// What was in the way of the first lead-out candidate passed over,
+    /// for a candidate whose start or motion was blocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_out_obstacle: Option<LeadObstacle>,
+    /// Where the lead-in joins the cut, in the part frame, when a lead-in
+    /// candidate was passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in_at: Option<Point3>,
+    /// Where the lead-out leaves the cut, in the part frame, when a
+    /// lead-out candidate was passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_out_at: Option<Point3>,
 }
 
 /// Diagnostic report for the accepted plan.
@@ -212,6 +283,11 @@ enum CutArcAudit {
 }
 
 impl<'a> StandardLinker<'a> {
+    /// The policy this linker certifies moves against.
+    pub fn options(&self) -> &LinkOptions {
+        &self.options
+    }
+
     /// Select the linking policy and the initial fixed stock snapshot.
     pub fn new(options: LinkOptions, stock: Option<&'a dyn StockView>) -> Self {
         Self {
@@ -304,7 +380,7 @@ impl<'a> StandardLinker<'a> {
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
         let verified_arcs = arc_audit == CutArcAudit::AlreadyChecked;
         job_check(passes, job, env, &self.options)?;
-        let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
+        let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking, env.tolerance.total())?;
         let avoids = avoid_meshes
             .as_ref()
             .map(|meshes| meshes.scenes(job, Stage::Linking, env.scene.backend()))
@@ -393,7 +469,11 @@ impl<'a> StandardLinker<'a> {
                     .flat_map(|pass| &pass.samples)
                     .all(|s| s.axis == chipwise_geom::Unit3::Z)
         });
-        let probe_bounds = probe_stock.and_then(StockView::entry_probe_bounds);
+        // The probe stands in for the distance source only where the two
+        // have the same box.
+        let probe_bounds = probe_stock
+            .filter(|stock| stock.boundary_within_bounds())
+            .and_then(StockView::material_bounds);
         let probe_stock = probe_stock.filter(|_| probe_bounds.is_some());
         let backend = env.scene.backend();
         let initial = self
@@ -411,15 +491,12 @@ impl<'a> StandardLinker<'a> {
                 .flat_map(corners)
                 .collect(),
             (None, None) if let Some(stock) = self.stock.filter(|_| self.local_stock) => stock
-                .clearance_bounds()
-                .map_err(error)?
+                .material_bounds()
                 .into_iter()
                 .flat_map(corners)
                 .collect(),
             (None, None) if let Some(bounds) = probe_bounds => corners(bounds).into(),
-            (None, None) => env
-                .bound_vertices(env.stock_bounds(&job.op, Stage::Linking)?)
-                .collect(),
+            (None, None) => env.bound_vertices(env.stock_bounds()).collect(),
         };
         let stock_bounds = (!stock_support.is_empty()).then(|| Aabb3::from_points(&stock_support));
         // In the absence of an occupancy source, use a solid enclosing box
@@ -440,6 +517,9 @@ impl<'a> StandardLinker<'a> {
             .transpose()
             .map_err(error)?;
         let fixture_relink = passes.iter().any(ResolvedPass::has_fixture_split);
+        // Every snapshot this linker checks against shares the incoming
+        // stock's sampling; the virtual box stands in for no stock and is exact.
+        let travel_clearance = travel_clearance(self.stock, env.tolerance.total());
         let fixture_support = fixture_relink.then(|| env.fixture_bounds().flat_map(corners));
         let support: Vec<_> = env
             .part
@@ -455,6 +535,7 @@ impl<'a> StandardLinker<'a> {
         let count = AtomicUsize::new(0);
         let support_cache = SupportCache::default();
         let line_certificates = LineCertificates::default();
+        let cut_track = check::CutTrack::default();
         let fixed = ClearanceChecker::new(
             env.scene,
             env.assembly,
@@ -507,7 +588,9 @@ impl<'a> StandardLinker<'a> {
         };
         let mut stock_certificates = StockCertificates::default();
         let mut cursor = 0;
-        let mut last_piece = None;
+        // Where each linked piece began, latest last, for taking back
+        // trailing pieces whose final retract is refused.
+        let mut linked_pieces = Vec::new();
         while cursor < schedule.len() {
             let chunk = &schedule[cursor..cursor + batch_size.min(schedule.len() - cursor)];
             let from = state.spans.len();
@@ -555,6 +638,18 @@ impl<'a> StandardLinker<'a> {
                 } else {
                     None
                 };
+                // Entries and axial moves read their heights from the stock
+                // this batch is checked against.
+                let live = successor
+                    .or(self.stock)
+                    .zip(stock_bounds)
+                    .map(|(stock, bounds)| {
+                        LiveStock::new(
+                            stock,
+                            bounds,
+                            env.assembly.cutter().profile().max_radius(),
+                        )
+                    });
                 let probe_scenes;
                 let local = local_view.map(|stock| {
                     LocalStock::new(stock, self.local_stock, env.scene.backend()).with_scope(scoped)
@@ -568,6 +663,7 @@ impl<'a> StandardLinker<'a> {
                     stock_support: &stock_support,
                     support_cache: &support_cache,
                     line_certificates: &line_certificates,
+                    cut_track: &cut_track,
                     scene_checked: verified_arcs,
                     stock_certificates: &stock_certificates,
                     virtual_stock: self.stock.is_none(),
@@ -575,14 +671,19 @@ impl<'a> StandardLinker<'a> {
                     test_fault: self.test_fault,
                     fixed: &fixed,
                     avoid: avoids.as_ref().map(LinkAvoids::new),
+                    machine: Default::default(),
                     stock_bounds,
                     stock,
                     local_stock: local,
                     entry_screen: None,
                     incoming_stock: self.stock.filter(|_| !rolling),
+                    live: live.as_ref(),
                     finish_stock,
                     count: &count,
+                    entry_gouge: AtomicU64::new(f64::NAN.to_bits()),
+                    entry_held: std::sync::atomic::AtomicBool::new(false),
                     radius,
+                    travel_clearance,
                 };
                 if let Some(view) = probe_stock {
                     if let Some(probe) = probe
@@ -643,10 +744,12 @@ impl<'a> StandardLinker<'a> {
                         }
                     }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
-                    let mark = self.options.skip_unlinkable.then(|| state.checkpoint());
-                    let result = state.piece(&checks, surface, pass.as_ref(), *item);
-                    if result.is_ok() && mark.is_some() {
-                        last_piece = mark;
+                    let mark = self.options.skip_unlinkable.then(|| state.checkpoint(&cut_track));
+                    let result =
+                        state.piece(&checks, surface, pass.as_ref(), *item, simulate && linked > 0);
+                    // A piece partial coverage skipped emitted nothing.
+                    if let (Ok(true), Some(mark)) = (&result, mark) {
+                        linked_pieces.push(mark);
                     }
                     let profile = link_profile
                         .as_mut()
@@ -662,12 +765,14 @@ impl<'a> StandardLinker<'a> {
                                 );
                             }
                         }
-                        // An accepted prefix may already have opened this entry.
-                        // Commit just that prefix and retry the unchanged piece.
+                        // An accepted prefix may already have opened this entry,
+                        // or another way round the machine. Commit just that
+                        // prefix and retry the unchanged piece.
                         Err(error)
                             if simulate
                                 && linked > 0
-                                && error.kind == PlanErrorKind::NoAdmissibleEntry =>
+                                && (error.kind == PlanErrorKind::NoAdmissibleEntry
+                                    || error.pose_hit.is_some()) =>
                         {
                             if let Some((profile, queries)) = profile {
                                 profile.retry_queries += queries;
@@ -704,16 +809,17 @@ impl<'a> StandardLinker<'a> {
                     return Err(inconclusive());
                 }
                 if cursor == schedule.len() {
-                    // A last piece with no clear final retract is taken back
-                    // and left out, so the one before it finishes the path.
+                    // Each last piece with no clear final retract is taken
+                    // back and left out, so the one before it finishes the
+                    // path.
                     loop {
                         match state.finish(&checks, surface) {
                             Ok(()) => break,
                             Err(error)
                                 if error.stage == Stage::Linking
-                                    && let Some(mark) = last_piece.take() =>
+                                    && let Some(mark) = linked_pieces.pop() =>
                             {
-                                state.restore(mark);
+                                state.restore(mark, &cut_track);
                                 state.left_out.push(error);
                             }
                             Err(error) => return Err(error),
@@ -779,6 +885,9 @@ impl<'a> StandardLinker<'a> {
                             }
                             snapshot = Some(next);
                             stock_commits += 1;
+                            // A later retract is checked against stock these
+                            // pieces cut, so they can no longer be taken back.
+                            linked_pieces.clear();
                             if let Some(profile) = &mut link_profile {
                                 profile.stock_certificate_hits += stock_certificates.hits();
                             }
@@ -795,7 +904,12 @@ impl<'a> StandardLinker<'a> {
 
         if !state.left_out.is_empty() {
             if state.reports.is_empty() {
-                return Err(state.left_out.swap_remove(0));
+                // Refuse with the first, carrying every piece left out so
+                // the caller can name each one.
+                let left_out = std::mem::take(&mut state.left_out);
+                let mut first = left_out[0].clone();
+                first.left_out = left_out.into_boxed_slice();
+                return Err(first);
             }
             let notes: Vec<_> = state
                 .left_out
@@ -810,17 +924,39 @@ impl<'a> StandardLinker<'a> {
                 .collect();
             state.spans.splice(0..0, notes);
         }
-        if state.skipped_entries > 0 {
-            if state.reports.is_empty() {
-                return Err(state.first_entry_refusal.expect("entry refusal"));
+        if !state.entry_refusals.is_empty() && state.reports.is_empty() {
+            return Err(state.entry_refusals.swap_remove(0));
+        }
+        let refusals: Vec<_> = state.entry_refusals.iter().chain(&state.left_out).collect();
+        if self.options.allow_partial_coverage && !refusals.is_empty() {
+            // Stock heights differ from piece to piece without changing
+            // the reason.
+            fn reason(error: &PlanError) -> (Option<&str>, bool) {
+                let mut parts = error.message.splitn(2, check::INCOMING_STOCK);
+                (parts.next(), parts.next().is_some())
             }
-            state.spans.insert(
-                0,
-                Span::Event(MachineEvent::Comment(format!(
-                    "{PARTIAL_COVERAGE_NOTE}. No clear entry for {} cutting pieces.",
-                    state.skipped_entries,
-                ))),
+            let common = refusals
+                .iter()
+                .enumerate()
+                .max_by_key(|&(index, error)| {
+                    let count = refusals
+                        .iter()
+                        .filter(|other| reason(other) == reason(error))
+                        .count();
+                    (count, std::cmp::Reverse(index))
+                })
+                .map(|(_, error)| *error)
+                .expect("a refusal");
+            let [x, y, z] = common.location.unwrap_or_default().to_array();
+            let note = format!(
+                "{PARTIAL_COVERAGE_NOTE} {} of {} at {x} {y} {z}: {}",
+                refusals.len(),
+                schedule.len(),
+                common.message
             );
+            state
+                .spans
+                .insert(0, Span::Event(MachineEvent::Comment(note)));
         }
         if let Some(mut work) = local_profile {
             if let Some(stock) = &local_incoming {
@@ -849,6 +985,9 @@ impl<'a> StandardLinker<'a> {
                 first.map_or_else(|| "Invalid linked motion.".into(), ToString::to_string),
             )
         })?;
+        if let Some(log) = &self.options.lead_log {
+            log.record(&state.reports);
+        }
         Ok((
             path.spans,
             LinkReport {
@@ -862,10 +1001,6 @@ impl<'a> StandardLinker<'a> {
 }
 
 impl Linker for StandardLinker<'_> {
-    fn uses_local_stock(&self) -> bool {
-        self.local_stock || self.options.local_stock_clearance
-    }
-
     fn fingerprint(
         &self,
         h: &mut crate::pipeline::FingerprintHasher,

@@ -40,6 +40,11 @@ impl CancellationToken {
         self.0.load(Ordering::Relaxed)
     }
 
+    /// The flag itself, for work that polls an atomic.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0
+    }
+
     /// Return the operation's cancellation error if requested.
     pub fn check(&self, op: &OpId, stage: Stage) -> Result<(), PlanError> {
         if self.is_cancelled() {
@@ -117,6 +122,32 @@ pub trait PoseObstacles: Send + Sync {
     /// follows the line between them.
     fn motion_hit(&self, from: ToolPose, to: ToolPose) -> Option<PoseHit>;
 
+    /// A finding on the chords through `poses`, in order, else `None`,
+    /// judged on the rotary branch the machine continues on from `near`:
+    /// the pose the motion leaves from in the program. A machine with more
+    /// than one way to reach an axis can meet different bodies on each, and
+    /// lowering keeps the one continuous with the move before. The default
+    /// asks [`Self::motion_hit`] chord by chord, for a provider whose
+    /// verdict does not depend on the branch.
+    fn path_hit_from(&self, near: ToolPose, poses: &[ToolPose]) -> Option<PoseHit> {
+        let _ = near;
+        poses
+            .windows(2)
+            .find_map(|pair| self.motion_hit(pair[0], pair[1]))
+    }
+
+    /// The machine's own safe height for a retract from `tip` along `axis`:
+    /// the distance along the axis at which the retract reaches the top of
+    /// travel, as a retract to home Z or to the limit does, with the way up
+    /// clear of machine bodies. `None` when it cannot be determined, as the
+    /// default says. The linker climbs there only after every lower route
+    /// between two pieces has been refused, and checks that route as any
+    /// other.
+    fn safe_height(&self, tip: Point3, axis: Unit3) -> Option<f64> {
+        let _ = (tip, axis);
+        None
+    }
+
     /// Append stable content for every input that affects a verdict. The
     /// default opts the operation out of caching.
     fn fingerprint(&self, h: &mut FingerprintHasher) {
@@ -171,33 +202,8 @@ impl PlanEnv<'_> {
 
     // A support plane needs only the material enclosure. Defer contouring
     // until the linker needs detailed swept clearance.
-    pub(crate) fn stock_bounds(&self, op: &OpId, stage: Stage) -> Result<Option<Aabb3>, PlanError> {
-        self.stock_bounds_with(op, stage, false)
-    }
-
-    pub(super) fn stock_bounds_with(
-        &self,
-        op: &OpId,
-        stage: Stage,
-        local: bool,
-    ) -> Result<Option<Aabb3>, PlanError> {
-        let Some(stock) = self.stock else {
-            return Ok(None);
-        };
-        let bounds = if local {
-            stock.clearance_bounds()
-        } else {
-            stock.conservative_bounds()
-        };
-        bounds.map_err(|error| {
-            PlanError::new(
-                op,
-                stage,
-                None,
-                PlanErrorKind::CollisionUnresolved,
-                format!("Could not bound the incoming stock for clearance. {error}"),
-            )
-        })
+    pub(crate) fn stock_bounds(&self) -> Option<Aabb3> {
+        self.stock.and_then(StockView::material_bounds)
     }
 
     /// Part vertices and the corners of the incoming stock's conservative

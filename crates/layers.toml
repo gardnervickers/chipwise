@@ -9,7 +9,6 @@ chipwise-gcode = { rank = 10, tier = "foundation" }
 # Guided-front adaptive clearing kernel; depends only on chipwise-trig.
 chipwise-adaptive = { rank = 10, tier = "foundation" }
 # LGPL-2.1-or-later translation of FreeCAD's 2D adaptive clearing; depends only on chipwise-trig.
-chipwise-adaptive-classic = { rank = 10, tier = "foundation" }
 
 chipwise-geom = { rank = 20, tier = "library" }
 chipwise-cutter = { rank = 30, tier = "library" }
@@ -25,6 +24,8 @@ chipwise-verify = { rank = 65, tier = "library" }
 chipwise-stockview = { rank = 80, tier = "library" }
 chipwise-camcore = { rank = 90, tier = "library" }
 chipwise-post = { rank = 95, tier = "library" }
+# The plan, link, lower and post chain shared by the app and the gate.
+chipwise-chain = { rank = 97, tier = "library" }
 
 chipwise-ops-prismatic = { rank = 100, tier = "strategy" }
 chipwise-ops-surface = { rank = 100, tier = "strategy" }
@@ -37,6 +38,9 @@ chipwise-gate-extension = { rank = 130, tier = "harness" }
 
 chipwise-cam = { rank = 200, tier = "app" }
 chipwise-s5-adapter = { rank = 200, tier = "app" }
+# The library a host links: job, stock, toolpaths, simulation and posting.
+# No HTTP; the server is one client of it.
+chipwise = { rank = 200, tier = "app" }
 chipwise-cam-server = { rank = 200, tier = "app" }
 chipwise-report = { rank = 200, tier = "app" }
 chipwise-part-insight = { rank = 200, tier = "app" }

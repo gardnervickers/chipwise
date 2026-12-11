@@ -46,7 +46,7 @@ pub struct SheetModel {
 #[derive(Debug, Serialize)]
 pub struct Status {
     pub class: &'static str,
-    pub label: &'static str,
+    pub label: String,
     pub sentences: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub more: Option<usize>,
@@ -56,7 +56,7 @@ impl Status {
     fn draft(reason: &str) -> Self {
         Self {
             class: "draft",
-            label: "DRAFT — NOT POSTED",
+            label: "DRAFT — NOT POSTED".into(),
             sentences: vec![reason.into()],
             more: None,
         }
@@ -199,6 +199,14 @@ fn value_text(value: &Value, format: fn(f64) -> String) -> String {
         shown(text).into()
     } else if value.is_null() {
         MISSING.into()
+    } else if let (Some(edge), Some(at)) =
+        (value.get("edge"), value.get("at").and_then(Value::as_f64))
+    {
+        // A place picked along a part edge.
+        let edge = edge
+            .as_str()
+            .map_or_else(|| edge.to_string(), |id| id.replace("edge-", ""));
+        format!("edge {edge}, {:.0}% along", at * 100.0)
     } else {
         value.to_string()
     }
@@ -440,7 +448,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         blockers.extend_from_slice(&job.readiness.blocked_coverage);
         return Status {
             class: "bad",
-            label: "NOT READY — DO NOT RUN",
+            label: "NOT READY — DO NOT RUN".into(),
             sentences: blockers,
             more,
         };
@@ -475,12 +483,24 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
     } else {
         summary
     };
+    // Warnings never hold the program, but a sheet with warnings standing
+    // never reads a plain ready.
+    let warnings = job.readiness.warnings;
     Status {
-        class: if incomplete { "partial" } else { "ok" },
-        label: if incomplete {
-            "POSTED — PART INCOMPLETE"
+        class: if incomplete || warnings > 0 {
+            "partial"
         } else {
-            "READY TO RUN"
+            "ok"
+        },
+        label: if incomplete {
+            "POSTED — PART INCOMPLETE".into()
+        } else if warnings > 0 {
+            format!(
+                "READY WITH {warnings} {}",
+                if warnings == 1 { "WARNING" } else { "WARNINGS" }
+            )
+        } else {
+            "READY TO RUN".into()
         },
         more: None,
         sentences: vec![
@@ -829,6 +849,21 @@ fn strategy(op: &Op, include_tabs: bool) -> String {
     }
     if let Some(plunge) = p.number(P::Plunge) {
         items.push(format!("plunge {} mm/min", integer(plunge)));
+    }
+    // The lead a toolpath enters on, set or left at its default.
+    let line = p.number(P::LeadInLine).filter(|line| *line > 0.0);
+    match (
+        p.number(P::LeadInRadius).filter(|radius| *radius > 0.0),
+        line,
+    ) {
+        (Some(radius), Some(line)) => items.push(format!(
+            "lead-in arc {} mm with a {} mm line",
+            length(radius),
+            length(line)
+        )),
+        (Some(radius), None) => items.push(format!("lead-in arc {} mm", length(radius))),
+        (None, Some(line)) => items.push(format!("lead-in line {} mm", length(line))),
+        (None, None) => {}
     }
     if let Some(value) = p.number(P::Engagement) {
         items.push(format!("{} % engagement", compact(value)));
@@ -1766,11 +1801,8 @@ fn setup_page(
     let finished = setup
         .finished_faces
         .unwrap_or(index > 0 && change.is_some());
-    let generated_vise = setup.flip_vise_jaws.is_some();
-    let soft_jaws = finished && !generated_vise;
-    let entry_jaw_top = setup
-        .entry_jaw_top
-        .or_else(|| setup.flip_vise_jaws.map(|jaws| jaws[0].max[2]));
+    let soft_jaws = finished;
+    let entry_jaw_top = setup.entry_jaw_top;
     let parallels = setup.parallels.unwrap_or(vise.is_some());
     let grip = vise.and_then(|v| v.grip_depth);
     let jaw_width = vise.and_then(|v| v.jaw_width);
@@ -1794,21 +1826,13 @@ fn setup_page(
         .zip(piece.stock)
         .map(|(jaw_top, stock)| stock.max[2] - jaw_top)
         .or_else(|| stock_size.zip(grip).map(|(size, grip)| size[2] - grip));
-    let mut origin = origin_words(
+    let origin = origin_words(
         setup.origin.as_ref().unwrap_or(&job.settings.origin),
         piece,
         finished,
         index > 0,
         native_frame,
     );
-    if let Some([_, _, z]) = &setup.touch_off_labels {
-        origin.z.clone_from(z);
-    }
-    if let Some(summary) = &setup.touch_off_summary {
-        origin.short.clone_from(summary);
-    } else if generated_vise && !setup.touch_off.is_empty() {
-        origin.short = setup.touch_off.replace(", ", "\n");
-    }
     let stock_bottom = piece
         .stock
         .zip(origin.zero[2])
@@ -2104,19 +2128,25 @@ fn setup_page(
             opt(stock_size, |v| format!("{} mm", dimensions(v, compact))),
             "",
         ),
-        Fact::new("Vise", vise_detail, ""),
-        Fact::new(
-            if generated_vise {
-                "Supports and stop"
-            } else {
-                "Clamps"
-            },
-            fixture_list(&fixtures.items, false),
-            "",
-        ),
-        Fact::new("Keep-outs", fixture_list(&fixtures.items, true), ""),
-        Fact::new("Deepest cut", deepest, ""),
     ];
+    // Only the holding this setup uses: a vise, clamps, keep-outs.
+    if has_vise {
+        hold.push(Fact::new("Vise", vise_detail, ""));
+    }
+    for (label, keepouts) in [("Clamps", false), ("Keep-outs", true)] {
+        if fixtures
+            .items
+            .iter()
+            .any(|item| (item.kind == "keepout") == keepouts)
+        {
+            hold.push(Fact::new(
+                label,
+                fixture_list(&fixtures.items, keepouts),
+                "",
+            ));
+        }
+    }
+    hold.push(Fact::new("Deepest cut", deepest, ""));
     let approach_z_mm = posted_file
         .and_then(|file| file.approach_z_mm)
         .or_else(|| setup_nc.and_then(|program| program.approach_z_mm));
@@ -2185,7 +2215,7 @@ fn setup_page(
     } else {
         if let Some((_, toward, turn)) = &change {
             steps_title = format!("Flip from setup {index}");
-            if let Some(previous) = previous.filter(|_| !generated_vise) {
+            if let Some(previous) = previous {
                 steps.push(format!(
                     "Remove the part and deburr. The finished {} face goes {toward}.",
                     previous.name()
@@ -2202,7 +2232,7 @@ fn setup_page(
                 "Remove the part and deburr. Confirm which side is up before re-fixturing.".into()
             });
         }
-        if let Some(grip) = grip.filter(|_| !generated_vise) {
+        if let Some(grip) = grip {
             steps.push(format!(
                 "Use {}{parallels_words}. Grip the bottom {} mm{}.",
                 if soft_jaws { "soft jaws" } else { "the vise" },
@@ -2219,13 +2249,12 @@ fn setup_page(
             ));
         }
     }
-    if !generated_vise && !setup.touch_off.is_empty() && wcs != MISSING {
+    if !setup.touch_off.is_empty() && wcs != MISSING {
         steps.push(format!("Set {wcs}. {}.", setup.touch_off));
         if !origin.stock_top.is_empty() {
             steps.push(origin.stock_top.clone());
         }
-    } else if !generated_vise
-        && wcs != MISSING
+    } else if wcs != MISSING
         && (!origin.custom.is_empty()
             || [&origin.x, &origin.y, &origin.z]
                 .into_iter()
@@ -2287,11 +2316,6 @@ fn setup_page(
                 size: item.size?,
                 height: fixture_height(item),
                 keep_out: item.kind == "keepout",
-                mounted_z: item
-                    .z_min
-                    .zip(item.z_max)
-                    .filter(|_| generated_vise)
-                    .map(|(low, high)| [low, high]),
             })
         })
         .collect();
@@ -2313,7 +2337,6 @@ fn setup_page(
                 jaw_width: vise?.jaw_width?,
                 grip,
                 soft_jaws,
-                flip_jaws: setup.flip_vise_jaws.map(|jaws| jaws.map(to_wcs)),
             })
         }),
         parallels,
@@ -2325,8 +2348,6 @@ fn setup_page(
         } else {
             &origin.custom
         },
-        flip_touch_off: (generated_vise && !setup.touch_off.is_empty())
-            .then_some(setup.touch_off.as_str()),
         fixtures: geom_fixtures,
         features: geom_features,
         lowest_side_cut: grip_limit,

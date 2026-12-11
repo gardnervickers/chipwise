@@ -2,69 +2,24 @@
 //! machine. Each setup is the part turned so its tool comes down -Z. By default X0 Y0 is on the
 //! minimum corner of the rotated original blank and Z0 is on its top.
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
+use crate::spec::OpKind;
 use crate::spec::targets::{self as strategy_targets, HOLE_FEATURE_FAMILY};
 use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
-mod flip;
-mod flip_holding;
 mod operation_geometry;
-pub(crate) use flip::FlipCandidate;
-pub(crate) use flip_holding::FlipHolding;
 pub(crate) use operation_geometry::chamfer_edge_data;
 
 pub const PLAN_FORMAT: &str = "specify-cam-plan";
-
-#[derive(Clone, Copy, serde::Serialize)]
-pub(crate) enum AutomaticFlip {
-    Vise { clearance_mm: f64 },
-    UnsupportedFixture,
-}
-
-struct ResolvedFlip {
-    holding: FlipHolding,
-    profile: Option<Value>,
-}
 
 type V3 = [f64; 3];
 type Rows = [[f64; 3]; 3];
 type Tri = [V3; 3];
 
-/// The directions a tool can come from, by the hole axis it enters along (from the opening into
-/// the hole), as rotations (rows) that turn that axis to -Z. Each is a proper rotation.
-const SETUPS: [(&str, V3, Rows); 6] = [
-    (
-        "top",
-        [0., 0., -1.],
-        [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
-    ),
-    (
-        "bottom",
-        [0., 0., 1.],
-        [[1., 0., 0.], [0., -1., 0.], [0., 0., -1.]],
-    ),
-    (
-        "front",
-        [0., 1., 0.],
-        [[1., 0., 0.], [0., 0., 1.], [0., -1., 0.]],
-    ),
-    (
-        "back",
-        [0., -1., 0.],
-        [[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]],
-    ),
-    (
-        "left",
-        [1., 0., 0.],
-        [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]],
-    ),
-    (
-        "right",
-        [-1., 0., 0.],
-        [[0., 0., -1.], [0., 1., 0.], [1., 0., 0.]],
-    ),
-];
+/// The part faces a plan with no setups of its own tries, in order: the
+/// first is where roughing runs.
+const FACES: [&str; 6] = ["top", "bottom", "front", "back", "left", "right"];
 /// An axis counts as along a setup direction within this (cosine); oblique holes are skipped.
 const AXIS_TOLERANCE: f64 = 1e-6;
 /// Families made on a lathe.
@@ -79,32 +34,20 @@ pub struct Options {
     pub top_stock: f64,
     pub bottom_stock: f64,
     pub skin: f64,
-    pub rough_from: String,
     /// Rough the part again from the opposite side, for pockets that open away from the
     /// rough-from setup. That setup faces off the bottom stock and the web as well.
     pub second_side: bool,
     pub stock: Option<Bounds>,
     pub origin: Option<Origin>,
     pub finish_outer: bool,
-    /// Depth of the primary gripping band, for an opposite-side profile.
-    pub flip_grip: Option<f64>,
-    /// Include opposite-side work that the primary setup leaves in stock.
-    pub flip_detection: Option<FlipDetection>,
+    /// Height above the stock bottom where the first side's side cuts stop
+    /// (the vise grip and its side clearance), for an opposite-side profile.
+    pub second_side_grip: Option<f64>,
     pub setups: Vec<Setup>,
-    /// The origin a saved job gives its automatic flip.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub flip_origin: Option<Origin>,
+    /// With no setups, plan from every part face rather than plan nothing.
+    pub every_face: bool,
     /// Use rigid taps for the generated thread operations.
     pub tap_threads: bool,
-}
-
-/// Inputs for finding remaining work from the opposite approach.
-#[derive(Clone, Copy, Debug, serde::Serialize)]
-pub struct FlipDetection {
-    /// Effective vise side-cut limit measured up from the stock bottom.
-    pub vise_side_height_mm: Option<f64>,
-    /// Ignore stock thickness at or below the job's finish tolerance.
-    pub tolerance_mm: f64,
 }
 
 impl Default for Options {
@@ -114,28 +57,15 @@ impl Default for Options {
             top_stock: 1.,
             bottom_stock: 0.,
             skin: 0.5,
-            rough_from: "top".into(),
             second_side: false,
             stock: None,
             origin: None,
             finish_outer: false,
-            flip_grip: None,
-            flip_detection: None,
-            flip_origin: None,
+            second_side_grip: None,
             setups: Vec::new(),
+            every_face: true,
             tap_threads: false,
         }
-    }
-}
-
-fn opposite_of(name: &str) -> &'static str {
-    match name {
-        "top" => "bottom",
-        "bottom" => "top",
-        "front" => "back",
-        "back" => "front",
-        "left" => "right",
-        _ => "left",
     }
 }
 
@@ -176,19 +106,12 @@ pub(crate) fn show(x: f64) -> String {
 fn show3(p: V3) -> String {
     format!("[{}, {}, {}]", show(p[0]), show(p[1]), show(p[2]))
 }
-fn setup_for(axis: V3) -> Result<Option<&'static str>, String> {
-    let a = unit(axis)?;
-    Ok(SETUPS
-        .iter()
-        .find(|(_, d, _)| dot(a, *d) > 1. - AXIS_TOLERANCE)
-        .map(|(n, _, _)| *n))
-}
-fn rows_of(name: &str) -> &'static Rows {
-    &SETUPS
-        .iter()
-        .find(|(n, _, _)| *n == name)
-        .expect("known setup")
-        .2
+#[cfg(test)]
+/// Rotation rows of a setup with the named part face toward the tool.
+fn face_rows(name: &str) -> Rows {
+    crate::model::SetupAxes::facing(name)
+        .and_then(|axes| axes.rows().ok())
+        .expect("a known part face")
 }
 fn box_corners(lo: V3, hi: V3) -> [V3; 8] {
     let mut out = [[0.; 3]; 8];
@@ -217,12 +140,7 @@ pub fn setup_coordinates(
     setup: &Setup,
 ) -> Result<SetupCoordinates, String> {
     let stock = stock.bounds(part)?;
-    let side = SETUPS
-        .iter()
-        .find(|(side, _, _)| *side == setup.side)
-        .map(|(side, _, _)| *side)
-        .ok_or_else(|| format!("unknown setup side {}", setup.side))?;
-    let frame = Frame::new(side, stock, stock, part, setup.origin);
+    let frame = Frame::new(setup.axes.rows()?, stock, stock, part, setup.origin);
     Ok(SetupCoordinates {
         rotation: frame.rows,
         origin_model: frame.origin_model,
@@ -250,6 +168,45 @@ pub(crate) fn stock_bounds(stock: Bounds, setup: &Value, to_model: bool) -> Opti
     Some(Bounds { min, max })
 }
 
+/// The box round the part in a setup's frame; `point` takes a model point
+/// into the frame. For a frame square to the model that is the model's box
+/// turned. In a tilted frame the box round the turned model box reaches
+/// past the part wherever the part does not fill the corners of its box, by
+/// millimetres, and a facing to its top stops that far above the part.
+/// There the part's own vertices give its extent, as an indexed operation
+/// takes the part's top and bottom (`engine/indexed.rs`). The vertices lie
+/// on the part's surface, so this is the part as every check knows it, to
+/// the mesh's deflection. `vertices` is the mesh's flat position list;
+/// without one the turned box stands.
+pub(crate) fn part_extent(
+    rows: &Rows,
+    point: impl Fn(V3) -> V3,
+    (lo, hi): (V3, V3),
+    vertices: &Value,
+) -> (V3, V3) {
+    let boxed = bounds(&box_corners(lo, hi).map(&point));
+    let square = rows.iter().flatten().all(|v| *v == 0.0 || v.abs() == 1.0);
+    let positions: Vec<f64> = vertices
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .collect();
+    if square || positions.len() < 9 || positions.len() % 3 != 0 {
+        return boxed;
+    }
+    let turned: Vec<V3> = positions
+        .chunks_exact(3)
+        .map(|p| point([p[0], p[1], p[2]]))
+        .collect();
+    let tight = bounds(&turned);
+    // The part is never outside the box round its model box.
+    (
+        std::array::from_fn(|axis| tight.0[axis].max(boxed.0[axis])),
+        std::array::from_fn(|axis| tight.1[axis].min(boxed.1[axis])),
+    )
+}
+
 fn bounds(points: &[V3]) -> (V3, V3) {
     let mut lo = points[0];
     let mut hi = points[0];
@@ -274,13 +231,13 @@ struct Frame {
 
 impl Frame {
     fn new(
-        name: &str,
+        rows: Rows,
         stock_box: Bounds,
         model_stock: Bounds,
         part: Bounds,
         origin: Origin,
     ) -> Self {
-        let rows = rows_of(name);
+        let rows = &rows;
         let rotated = |b: Bounds| bounds(&box_corners(b.min, b.max).map(|p| rotate(rows, p)));
         let (lo, hi) = rotated(if origin.reference == Reference::Stock {
             model_stock
@@ -298,6 +255,11 @@ impl Frame {
             if let Some(axis) = axis {
                 xy[i] = axis.pick(lo[i], hi[i]);
             }
+        }
+        // A picked feature's centre, such as a hole's, sets X0 and Y0.
+        if let Some(point) = origin.picked {
+            let at = rotate(rows, point);
+            xy = [at[0], at[1]];
         }
         let (zeroed_on, zero) = if let Some(custom) = origin.custom {
             ("custom", rotate(rows, custom))
@@ -349,10 +311,21 @@ impl Frame {
     }
     fn describe(&self, out: &mut Map<String, Value>) {
         out.insert("zero".into(), json!(self.zeroed_on));
-        let rotation: Vec<Vec<i64>> = self
+        // A square frame keeps its whole numbers; a tilted one its cosines.
+        let rotation: Vec<Vec<Value>> = self
             .rows
             .iter()
-            .map(|row| row.iter().map(|v| *v as i64).collect())
+            .map(|row| {
+                row.iter()
+                    .map(|v| {
+                        if v.fract() == 0. {
+                            json!(*v as i64)
+                        } else {
+                            json!(v)
+                        }
+                    })
+                    .collect()
+            })
             .collect();
         out.insert("rotation".into(), json!(rotation));
         out.insert("origin_model".into(), json!(self.origin_model));
@@ -480,6 +453,167 @@ pub(crate) fn indexed_flats(part: &crate::Part, setup: &Value) -> Result<Vec<Val
     .into_iter()
     .filter(|op| op["kind"] == strategy_targets::FLAT_FINISH)
     .collect())
+}
+
+/// Chamfer and deburr templates for the edges a setup document's chart (an
+/// operation's index frame) sees, found as the setup's own are.
+pub(crate) fn indexed_edges(part: &crate::Part, setup: &Value) -> Result<Vec<Value>, String> {
+    let rows: Rows =
+        serde_json::from_value(setup["rotation"].clone()).map_err(|e| e.to_string())?;
+    let origin_model = v3(&setup["origin_model"])?;
+    let stock: Bounds =
+        serde_json::from_value(setup["stock"].clone()).map_err(|e| e.to_string())?;
+    let frame = Frame {
+        rows,
+        zeroed_on: "custom",
+        shift: scale(rotate(&rows, origin_model), -1.0),
+        stock: (stock.min, stock.max),
+        origin_model,
+        triangles: OnceCell::new(),
+    };
+    let faces: HashMap<u64, &Value> = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
+        .collect();
+    let features = part.analysis["features"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let all = mesh_triangles(&part.mesh)?;
+    let mut chamfers =
+        operation_geometry::chamfers(&part.mesh, &all, &frame, &faces, &features, &[]);
+    // A rim names the hole whose wall it bounds, so picking the hole picks it.
+    let walls: Vec<(&str, Vec<u64>)> = features
+        .iter()
+        .filter(|feature| feature["family"] == HOLE_FEATURE_FAMILY)
+        .filter_map(|feature| {
+            let walls = feature["faces"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_u64);
+            Some((feature["id"].as_str()?, walls.collect()))
+        })
+        .collect();
+    for template in &mut chamfers {
+        let mut named = Vec::new();
+        for path in template["chamfer_paths"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            let holes: Vec<&str> = walls
+                .iter()
+                .filter(|(_, walls)| {
+                    path["faces"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_u64)
+                        .any(|face| walls.contains(&face))
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for id in holes {
+                if let Some(ids) = path["features"].as_array_mut()
+                    && !ids.iter().any(|known| known == id)
+                {
+                    ids.push(json!(id));
+                }
+                named.push(id);
+            }
+        }
+        if let Some(ids) = template["features"].as_array_mut() {
+            for id in named {
+                if !ids.iter().any(|known| known == id) {
+                    ids.push(json!(id));
+                }
+            }
+        }
+    }
+    Ok(chamfers)
+}
+
+/// Spot, drill and counterbore templates for the holes whose axis runs down
+/// the chart Z of a setup document (an operation's index frame), placed in
+/// that chart and marked as authored there. Each names its hole's wall
+/// faces, so a face pick selects the hole as it does in a setup.
+pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<Value>, String> {
+    let rows: Rows =
+        serde_json::from_value(setup["rotation"].clone()).map_err(|e| e.to_string())?;
+    let faces: HashMap<u64, &Value> = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
+        .collect();
+    let mut drills = Vec::new();
+    let mut seats = Vec::new();
+    for feature in part.analysis["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature["family"] == HOLE_FEATURE_FAMILY)
+    {
+        let (Some(id), Ok(axis)) = (feature["id"].as_str(), v3(&feature["record"]["axis"])) else {
+            continue;
+        };
+        // The record's axis runs from the mouth into the part, down the chart.
+        // A plain through hole is also entered from its exit, up the chart.
+        let along = dot(rows[2], unit(axis)?);
+        let plain = !["cbore", "spotface", "csink", "outer_steps"]
+            .iter()
+            .any(|key| truthy(feature["record"].get(*key)));
+        let record = if along < AXIS_TOLERANCE - 1. {
+            feature["record"].clone()
+        } else if along > 1. - AXIS_TOLERANCE && plain && feature["record"]["bottom"] == "through" {
+            let mut exit = feature["record"].clone();
+            let depth = f(&exit, "depth")?;
+            exit["location"] = json!(add(v3(&exit["location"])?, scale(axis, depth)));
+            exit["axis"] = json!(scale(axis, -1.));
+            exit
+        } else {
+            continue;
+        };
+        let record = &record;
+        let walls: Vec<u64> = feature["faces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .filter(|id| faces.get(id).is_some_and(|face| face["kind"] == "cylinder"))
+            .collect();
+        let template = |kind: OpKind, key: &str| {
+            json!({"kind": kind, "hole": record, "features": [id],
+                "target_key": format!("axis-{key}-{id}")})
+        };
+        let place = |template: Value| -> Result<Value, String> {
+            let mut geometry = crate::rotary_plan::hole_in_chart(&template, setup)?;
+            geometry["hole_faces"] = json!({id: walls});
+            Ok(geometry)
+        };
+        if record["cbore"].is_object() {
+            seats.push(place(template(
+                strategy_targets::COUNTERBORE_KIND,
+                "cbore",
+            ))?);
+        }
+        drills.push(place(template(strategy_targets::HOLES, "hole"))?);
+    }
+    let mut templates = operation_geometry::spots(&drills);
+    for (spot, drill) in templates.iter_mut().zip(&drills) {
+        for key in ["hole_faces", "index_chart"] {
+            spot[key] = drill[key].clone();
+        }
+        spot["target_key"] = json!(format!(
+            "axis-spot-{}",
+            drill["features"][0].as_str().unwrap_or("")
+        ));
+    }
+    templates.extend(drills);
+    templates.extend(seats);
+    Ok(templates)
 }
 
 fn nums(v: &Value) -> Result<Vec<f64>, String> {
@@ -777,8 +911,8 @@ fn surface_error(
     Ok(worst + 1e-4 * 3f64.sqrt())
 }
 
-struct Entry {
-    setup: &'static str,
+struct Entry<'a> {
+    setup: &'a str,
     axis: V3,
     mouth: V3,
     reversed: bool,
@@ -982,12 +1116,12 @@ fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thre
 }
 
 struct Context<'a> {
-    frames: &'a HashMap<&'static str, Frame>,
-    preferred: &'a [&'static str],
+    frames: &'a HashMap<&'a str, Frame>,
+    preferred: &'a [&'a str],
     triangles: Option<&'a [Tri]>,
     mesh_faces: Option<&'a [Value]>,
     faces: &'a HashMap<u64, &'a Value>,
-    part_faces: &'a HashMap<&'static str, f64>,
+    part_faces: &'a HashMap<&'a str, f64>,
     all_features: &'a [Value],
 }
 
@@ -1049,11 +1183,11 @@ impl Context<'_> {
 }
 
 /// A hole as setup-frame geometry, or why it is skipped.
-fn hole_geometry(
+fn hole_geometry<'a>(
     feature: &Value,
-    cx: &Context,
+    cx: &Context<'a>,
     thread: Option<&Thread>,
-) -> Result<Result<(&'static str, Hole, Vec<String>), String>, String> {
+) -> Result<Result<(&'a str, Hole, Vec<String>), String>, String> {
     let record = &feature["record"];
     let id = feature["id"].as_str().unwrap_or("").to_string();
     let axis0 = unit(v3(&record["axis"])?)?;
@@ -1077,7 +1211,13 @@ fn hole_geometry(
     let mut options: Vec<Entry> = vec![];
     let mut blocked: Vec<&str> = vec![];
     for (axis, mouth, reversed) in entries {
-        let Some(setup) = setup_for(axis)? else {
+        // The first setup whose tool comes down this axis. Setups that face
+        // the same way see the same material above the opening.
+        let Some(&setup) = cx
+            .preferred
+            .iter()
+            .find(|name| dot(cx.frames[**name].rows[2], axis) < AXIS_TOLERANCE - 1.)
+        else {
             continue;
         };
         let steps = if reversed { vec![] } else { steps_of(record)? };
@@ -1106,6 +1246,11 @@ fn hole_geometry(
             )));
         }
         let axis = v3(&record["axis"])?;
+        if axis0.iter().any(|v| v.abs() > 1. - AXIS_TOLERANCE) {
+            return Ok(Err(
+                "no setup's tool comes down its axis: add a setup facing it".into(),
+            ));
+        }
         return Ok(Err(format!(
             "oblique axis [{}, {}, {}]: needs a setup this bridge does not make",
             show(r(axis[0])),
@@ -1383,7 +1528,10 @@ fn thread_operations(holes: &[Hole]) -> Vec<Value> {
 
 /// A closed slot with round ends as an operation of its own, cut to size: which setup, and the
 /// operation. None if it is not that shape or no setup can reach it; roughing is then all it gets.
-fn slot_operation(feature: &Value, cx: &Context) -> Result<Option<(&'static str, Value)>, String> {
+fn slot_operation<'a>(
+    feature: &Value,
+    cx: &Context<'a>,
+) -> Result<Option<(&'a str, Value)>, String> {
     let record = &feature["record"];
     let index = |key: &str| {
         ["x", "y", "z"]
@@ -1421,10 +1569,10 @@ fn slot_operation(feature: &Value, cx: &Context) -> Result<Option<(&'static str,
         p
     };
     for name in cx.preferred {
-        if rows_of(name)[2][depth_axis].abs() < 0.99 {
+        let frame = &cx.frames[name];
+        if frame.rows[2][depth_axis].abs() < 0.99 {
             continue;
         }
-        let frame = &cx.frames[name];
         let mesh = frame.triangles(triangles);
         let (a, b) = (
             frame.point(model(lo + radius, d_lo)),
@@ -1661,7 +1809,7 @@ fn edge_operations(
     triangles: &[Tri],
     cx: &Context,
     faces: &HashMap<u64, &Value>,
-    setup: &'static str,
+    setup: &str,
     part_top: f64,
     floor: f64,
     holes: &[Hole],
@@ -1669,7 +1817,7 @@ fn edge_operations(
 ) -> Result<(Vec<Value>, Vec<String>), String> {
     let nothing = (vec![], vec![]);
     let frame = &cx.frames[setup];
-    let rows = rows_of(setup);
+    let rows = &frame.rows;
     let Some(ranges) = mesh["faces"].as_array() else {
         return Ok(nothing);
     };
@@ -1856,6 +2004,24 @@ fn finish_surface(
                 .filter_map(Value::as_u64)
         })
         .collect();
+    // Concave fillets and blends have no other finish. Convex rounds are
+    // the edge chamfer's.
+    let blends: std::collections::HashSet<u64> = analysis["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|feature| {
+            matches!(feature["family"].as_str(), Some("fillets" | "blends"))
+                && feature["record"]["side"] != "convex"
+        })
+        .flat_map(|feature| {
+            feature["faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+        })
+        .collect();
     let face_triangles = |face: &Value| {
         let id = face["id"].as_u64()?;
         if dedicated_faces.contains(&id) {
@@ -1892,9 +2058,18 @@ fn finish_surface(
                 .filter_map(vertical_component)
                 .any(|component| (0.03..0.42).contains(&component))
         };
+        // A cylinder across the tool, such as a fillet between a floor and
+        // a wall, curves in Z. One along the tool is a wall corner.
+        let lying = || {
+            kind == "cylinder"
+                && face["id"].as_u64().is_some_and(|id| blends.contains(&id))
+                && v3(&face["direction"])
+                    .is_ok_and(|axis| rotate(&frame.rows, axis)[2].abs() < 0.99)
+        };
         if matches!(kind, "other" | "sphere" | "torus" | "freeform")
             || kind.contains("spline")
             || matches!(kind, "cone" | "plane") && draft()
+            || lying()
         {
             targets.extend(face["id"].as_u64());
             for triangle in triangles {
@@ -2046,33 +2221,10 @@ fn upright(feature: &Value, faces: &HashMap<u64, &Value>, rows: &Rows) -> Result
 
 /// The cam plan for an analysis (and optionally its mesh).
 pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result<Value, String> {
-    plan_impl(analysis, mesh, options, None, None)
+    plan_impl(analysis, mesh, options)
 }
 
-pub(crate) fn plan_with_flip(
-    analysis: &Value,
-    mesh: &Value,
-    options: &Options,
-    automatic_flip: Option<AutomaticFlip>,
-) -> Result<Value, String> {
-    plan_impl(analysis, Some(mesh), options, automatic_flip, None)
-}
-
-pub(crate) fn flip_origin() -> Origin {
-    Origin {
-        reference: Reference::Part,
-        z: OriginZ::Bottom,
-        ..Origin::default()
-    }
-}
-
-fn plan_impl(
-    analysis: &Value,
-    mesh: Option<&Value>,
-    options: &Options,
-    automatic_flip: Option<AutomaticFlip>,
-    automatic_setup: Option<&ResolvedFlip>,
-) -> Result<Value, String> {
+fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result<Value, String> {
     if analysis.get("features").is_none() || analysis.get("dimensioning").is_none() {
         return Err("not a specify-core analysis".into());
     }
@@ -2089,20 +2241,50 @@ fn plan_impl(
         }
     }
     let (part_lo, part_hi) = part_box.ok_or("the analysis has no part bounds")?;
-    let rough_from: &'static str = SETUPS
-        .iter()
-        .map(|s| s.0)
-        .find(|n| *n == options.rough_from)
-        .ok_or_else(|| {
-            format!(
-                "rough_from must be one of {}",
-                SETUPS.map(|s| s.0).join(", ")
-            )
-        })?;
+    let vertices = mesh.map_or(&Value::Null, |m| &m["positions"]);
+    let part_in = |frame: &Frame| {
+        part_extent(
+            &frame.rows,
+            |p| frame.point(p),
+            (part_lo, part_hi),
+            vertices,
+        )
+    };
+    // A job with no setups of its own plans nothing, or tries every part
+    // face, roughing from the top.
+    let faces_tried: Vec<Setup>;
+    if options.setups.is_empty() && !options.every_face {
+        return Ok(plan_document(
+            analysis,
+            Bounds {
+                min: part_lo,
+                max: part_hi,
+            },
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ));
+    }
+    let setups: &[Setup] = if options.setups.is_empty() {
+        faces_tried = FACES
+            .iter()
+            .map(|face| Setup {
+                id: (*face).into(),
+                axes: crate::model::SetupAxes::facing(face).expect("a known part face"),
+                origin: options.origin.unwrap_or_default(),
+                ..Setup::default()
+            })
+            .collect();
+        &faces_tried
+    } else {
+        &options.setups
+    };
+    let rough_from: &str = &setups[0].id;
 
     // The stock is the part's box grown by the margins: top and bottom along the rough-from
     // direction, the margin across it.
-    let up = rows_of(rough_from)[2];
+    let up = setups[0].axes.rows()?[2];
     let (mut stock_lo, mut stock_hi) = (part_lo, part_hi);
     for i in 0..3 {
         let (grow_lo, grow_hi) = if up[i] > 0.5 {
@@ -2123,32 +2305,27 @@ fn plan_impl(
         min: part_lo,
         max: part_hi,
     };
-    let opposite = opposite_of(rough_from);
-    let mut frames: HashMap<&'static str, Frame> = SETUPS
+    // A later setup starts from what the earlier ones leave, which is at
+    // most the blank. Its heights clear the blank until the carried stock
+    // reaches them (#119).
+    let mut frames: HashMap<&str, Frame> = setups
         .iter()
-        .map(|(name, _, _)| {
-            let primary = *name == rough_from;
-            if automatic_setup.is_some() && *name == opposite {
-                let origin = options.flip_origin.unwrap_or_else(flip_origin);
-                return (*name, Frame::new(name, stock, stock, part, origin));
-            }
-            let origin = options
-                .setups
-                .iter()
-                .find(|s| s.side == *name)
-                .map_or(options.origin.unwrap_or_default(), |s| s.origin);
-            let stock_box = if primary { stock } else { part };
-            (*name, Frame::new(name, stock_box, stock, part, origin))
+        .map(|setup| {
+            let rows = setup.axes.rows()?;
+            Ok((
+                setup.id.as_str(),
+                Frame::new(rows, stock, stock, part, setup.origin),
+            ))
         })
-        .collect();
-    let part_faces: HashMap<&'static str, f64> = frames
+        .collect::<Result<_, String>>()?;
+    // The setup that turns the part over from the rough-from setup.
+    let opposite: Option<&str> = setups
         .iter()
-        .map(|(n, fr)| {
-            (
-                *n,
-                bounds(&box_corners(part_lo, part_hi).map(|p| fr.point(p))).0[2],
-            )
-        })
+        .find(|setup| frames[setup.id.as_str()].rows[2] == up.map(|v| -v))
+        .map(|setup| setup.id.as_str());
+    let part_faces: HashMap<&str, f64> = frames
+        .iter()
+        .map(|(n, fr)| (*n, part_in(fr).0[2]))
         .collect();
     let missing = mesh.is_some_and(|m| truthy(m.get("missing")));
     let triangles = match mesh {
@@ -2158,7 +2335,9 @@ fn plan_impl(
     // Second-side roughing: floors that face the opposite setup's tool, below the part's face
     // there, which roughing from the rough-from side cannot reach. Hole floors are drilled.
     let mut second_floor: Option<f64> = None;
-    if let (true, Some(m), Some(all)) = (options.second_side, mesh, triangles.as_deref()) {
+    if let (true, Some(m), Some(all), Some(opposite)) =
+        (options.second_side, mesh, triangles.as_deref(), opposite)
+    {
         let holes: Vec<_> = analysis["features"]
             .as_array()
             .into_iter()
@@ -2180,7 +2359,7 @@ fn plan_impl(
             .iter()
             .filter_map(|hole| flat_hole_bottom(&hole["record"], frame))
             .collect();
-        let face_top = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p))).1[2];
+        let face_top = part_in(frame).1[2];
         let mut lowest: Option<f64> = None;
         for (fi, range) in m["faces"].as_array().into_iter().flatten().enumerate() {
             if hole_faces.contains(&(fi as u64)) {
@@ -2217,13 +2396,11 @@ fn plan_impl(
                 lowest = Some(lowest.map_or(a[2], |l: f64| l.min(a[2])));
             }
         }
-        let explicit_flip = options
+        let explicit_second_side = options
             .setups
             .iter()
-            .any(|setup| setup.side == opposite && setup.secondary_roughing);
-        if automatic_setup.is_some() {
-            second_floor = lowest;
-        } else if lowest.is_some() || explicit_flip && options.flip_grip.is_some() {
+            .any(|setup| setup.id == opposite && setup.secondary_roughing);
+        if lowest.is_some() || explicit_second_side && options.second_side_grip.is_some() {
             let low = lowest.unwrap_or(face_top);
             // Deep enough to take off the web roughing leaves on the first side, too.
             let frame = frames.get_mut(opposite).expect("every setup has a frame");
@@ -2231,30 +2408,12 @@ fn plan_impl(
             let floor = low.min(face_top - options.skin - 0.3);
             second_floor = Some(
                 options
-                    .flip_grip
+                    .second_side_grip
                     .map_or(floor, |grip| floor.min(frame.stock.1[2] - grip - 0.2)),
             );
         }
     }
-    let mut preferred: Vec<&'static str> = if options.setups.is_empty() {
-        std::iter::once(rough_from)
-            .chain(SETUPS.iter().map(|s| s.0).filter(|n| *n != rough_from))
-            .collect()
-    } else {
-        options
-            .setups
-            .iter()
-            .filter_map(|setup| {
-                SETUPS
-                    .iter()
-                    .find(|entry| entry.0 == setup.side)
-                    .map(|entry| entry.0)
-            })
-            .collect()
-    };
-    if automatic_setup.is_some() && !preferred.contains(&opposite) {
-        preferred.push(opposite);
-    }
+    let preferred: Vec<&str> = setups.iter().map(|setup| setup.id.as_str()).collect();
     let faces: HashMap<u64, &Value> = analysis
         .get("faces")
         .and_then(Value::as_array)
@@ -2290,8 +2449,8 @@ fn plan_impl(
         part_faces: &part_faces,
         all_features,
     };
-    let mut by_setup: HashMap<&'static str, Vec<Hole>> = HashMap::new();
-    let mut slots: HashMap<&'static str, Vec<Value>> = HashMap::new();
+    let mut by_setup: HashMap<&str, Vec<Hole>> = HashMap::new();
+    let mut slots: HashMap<&str, Vec<Value>> = HashMap::new();
     let (mut skipped, mut covered, mut warnings) = (vec![], vec![], vec![]);
     let asked = threads(analysis, &mut warnings);
     if mesh.is_none() {
@@ -2337,7 +2496,7 @@ fn plan_impl(
             // Cut by its slot's operation.
         } else if family == "fillets"
             && feature["record"]["side"] == "convex"
-            && !upright(feature, &faces, rows_of(rough_from))?
+            && !upright(feature, &faces, &frames[rough_from].rows)?
         {
             skipped.push(skip(id, format!("r{} edge round: not reached from the roughing setup with its wall at size, so it stays sharp (break it by hand)", show(f(&feature["record"], "radius")?))));
         } else if ["chamfers", "oriented_chamfers"].contains(&family) {
@@ -2353,12 +2512,12 @@ fn plan_impl(
         } else if triangles.is_none() {
             skipped.push(skip(
                 id,
-                format!("{family}: no operation of its own; give the mesh to rough it"),
+                "no toolpath of its own; give the part mesh to rough it".into(),
             ));
-        } else if reachable(feature, &faces, rows_of(rough_from))? {
+        } else if reachable(feature, &faces, &frames[rough_from].rows)? {
             covered.push(json!(id));
         } else {
-            skipped.push(skip(id, format!("{family}: faces away from the {rough_from} setup, where roughing runs; not planned")));
+            skipped.push(skip(id, format!("roughing in setup {rough_from} can't reach it, so no toolpath is planned for it")));
         }
     }
 
@@ -2370,11 +2529,10 @@ fn plan_impl(
         let setup_slots = slots.remove(name).unwrap_or_default();
         let mut ops: Vec<Value> = vec![];
         let mut outside_profile = None;
-        let second = (*name == opposite).then_some(second_floor).flatten();
-        let flip = (*name == opposite).then_some(automatic_setup).flatten();
+        let second = (Some(*name) == opposite).then_some(second_floor).flatten();
         let mut opposite_profile = false;
-        if *name == rough_from || second.is_some() || flip.is_some() {
-            let part = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
+        if *name == rough_from || second.is_some() {
+            let part = part_in(frame);
             let (part_top, part_bottom) = (part.1[2], part.0[2]);
             if frame.stock.1[2] - part_top > 1e-6 {
                 let mut targets: Vec<_> = faces
@@ -2388,13 +2546,9 @@ fn plan_impl(
                     })
                     .collect();
                 targets.sort_unstable();
-                let mut facing = json!({
+                ops.push(json!({
                     "kind": strategy_targets::FACING, "floor_z": r(part_top), "target_faces": targets
-                });
-                if flip.is_some() {
-                    facing["required_flip_cut"] = json!(true);
-                }
-                ops.push(facing);
+                }));
             }
             if let Some(m) = mesh
                 && (*name == rough_from || second.is_some())
@@ -2496,11 +2650,8 @@ fn plan_impl(
                     {
                         outside_profile = solid_ops.pop();
                     }
-                    if flip.is_some() {
-                        roughing["required_flip_cut"] = json!(true);
-                        solid_ops.retain(|op| op["top_face"] != true);
-                    } else if second.is_some()
-                        && options.flip_grip.is_some()
+                    if second.is_some()
+                        && options.second_side_grip.is_some()
                         && let Some(profile) = operation_geometry::outer_wall_target(
                             m,
                             triangles.as_deref().expect("qualified mesh"),
@@ -2514,8 +2665,6 @@ fn plan_impl(
                         outside_profile = Some(profile);
                     }
                     let mut surface_finishes = Vec::new();
-                    let mut cross_finish = None;
-                    let mut ball_rest = None;
                     if *name == rough_from {
                         if let Some((z, split, targets)) =
                             triangles.as_deref().and_then(|triangles| {
@@ -2538,18 +2687,11 @@ fn plan_impl(
                             // quarter turn. Either reads as the plan's angle.
                             finish["pass_angle_deg"] = json!(0.);
                             if split {
-                                let mut steep = finish.clone();
-                                steep["kind"] = json!(strategy_targets::WATERLINE_FINISH);
-                                steep
-                                    .as_object_mut()
-                                    .expect("finish target")
-                                    .remove("pass_angle_deg");
-                                steep["slope_from_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
-                                steep["slope_to_deg"] = json!(90.);
-                                // A corner-radius end mill fits smaller floor blends
-                                // than a ball of the same diameter. The shallow pass
-                                // targets the whole surface; waterline still targets
-                                // the steep walls with a ball.
+                                // Steep and shallow surfaces take one pass:
+                                // levels on the steep band, rows on the rest.
+                                finish["kind"] = json!(strategy_targets::STEEP_SHALLOW_FINISH);
+                                // A corner-radius end mill fits smaller floor
+                                // blends than a ball of the same diameter.
                                 let tight_blend = all_features.iter().any(|feature| {
                                     matches!(feature["family"].as_str(), Some("fillets" | "blends"))
                                         && feature["record"]["radius"]
@@ -2560,46 +2702,46 @@ fn plan_impl(
                                 });
                                 if tight_blend {
                                     finish["prefer_corner_radius_tool"] = json!(true);
-                                    let mut cross = finish.clone();
-                                    cross["target_key"] = json!("surface-cross-finish");
-                                    cross["cross_finish"] = json!(true);
-                                    cross["pass_angle_deg"] = json!(90.);
-                                    cross_finish = Some(cross);
-                                    let mut rest = finish.clone();
-                                    rest["target_key"] = json!("surface-ball-rest");
-                                    rest["ball_rest"] = json!(true);
-                                    ball_rest = Some(rest);
-                                } else {
-                                    finish["slope_from_deg"] = json!(0.);
-                                    finish["slope_to_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
                                 }
-                                surface_finishes.extend([finish, steep]);
+                                surface_finishes.push(finish);
                             } else {
                                 surface_finishes.push(finish);
                             }
                         }
                     }
+                    // The surface finish takes the risers at its shoulders
+                    // (finish_surface). A stepped-shoulder wall finish of
+                    // only those faces would cut them again, with a flat end
+                    // mill sized for the riser alone.
+                    let surfaced: std::collections::BTreeSet<u64> = surface_finishes
+                        .iter()
+                        .flat_map(|finish| finish["target_faces"].as_array().into_iter().flatten())
+                        .filter_map(Value::as_u64)
+                        .collect();
+                    solid_ops.retain(|op| {
+                        let shoulder = op["kind"] == strategy_targets::WALL_FINISH
+                            && op["target_key"]
+                                .as_str()
+                                .is_some_and(|key| key.starts_with("shoulder-"));
+                        let mut faces = op["target_faces"]
+                            .as_array()
+                            .or_else(|| op["faces"].as_array())
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_u64)
+                            .peekable();
+                        !(shoulder
+                            && faces.peek().is_some()
+                            && faces.all(|face| surfaced.contains(&face)))
+                    });
                     // Surface finishes follow the floors' rest roughing, so
                     // they enter over roughed pockets rather than full stock.
                     ops.extend(solid_ops);
                     ops.extend(surface_finishes);
-                    ops.extend(cross_finish);
-                    ops.extend(ball_rest);
                 }
             }
-            if let Some(mut profile) = flip.and_then(|flip| flip.profile.clone()) {
-                profile["kind"] = json!(strategy_targets::OUTSIDE_PROFILE);
-                profile["target_key"] = json!("flip-outside");
-                profile["top_z"] = json!(r(part_top));
-                profile["required_flip_cut"] = json!(true);
-                opposite_profile = true;
-                outside_profile = Some(profile);
-            }
         }
-        if ops.is_empty()
-            && holes.is_empty()
-            && setup_slots.is_empty()
-            && !options.setups.iter().any(|setup| setup.side == *name)
+        if ops.is_empty() && holes.is_empty() && setup_slots.is_empty() && options.setups.is_empty()
         {
             continue;
         }
@@ -2627,9 +2769,7 @@ fn plan_impl(
         }
         let adjacent_bores = operation_geometry::bores_next_to_finishes(&ops, holes);
         if let Some(first_finish) = ops.iter().position(|op| {
-            op["kind"]
-                .as_str()
-                .is_some_and(strategy_targets::is_wall_finish)
+            OpKind::of(&op["kind"]).is_some_and(strategy_targets::is_wall_finish)
                 || operation_geometry::is_recessed_floor(op)
         }) && !adjacent_bores.is_empty()
         {
@@ -2708,9 +2848,7 @@ fn plan_impl(
         // Chamfers follow the outside profile, which prepares the outer
         // wall below the edges they break.
         if let Some(wall) = outside_profile.as_ref().filter(|op| {
-            op["kind"]
-                .as_str()
-                .is_some_and(strategy_targets::is_wall_finish)
+            OpKind::of(&op["kind"]).is_some_and(strategy_targets::is_wall_finish)
                 && op["needs_roughing"] == true
         }) {
             let mut preparation = wall.clone();
@@ -2746,12 +2884,7 @@ fn plan_impl(
             }
         }
         let mut setup = Map::new();
-        let config = options.setups.iter().find(|setup| setup.side == *name);
-        setup.insert("id".into(), json!(config.map_or(*name, |setup| &setup.id)));
-        setup.insert("side".into(), json!(name));
-        if let Some(flip) = flip {
-            setup.insert("automatic_flip".into(), json!(flip.holding));
-        }
+        setup.insert("id".into(), json!(name));
         if opposite_profile {
             setup.insert("opposite_profile".into(), json!(true));
         }
@@ -2826,105 +2959,9 @@ fn plan_impl(
         }
     }
 
-    let candidate = options
-        .flip_detection
-        .filter(|_| automatic_setup.is_none())
-        .and_then(|options| {
-            // Existing secondary roughing follows its own coverage path. A setup
-            // added only for holes or slots can still need a flip cleanup plan.
-            if second_floor.is_some() && setups.iter().any(|setup| setup["side"] == opposite) {
-                return None;
-            }
-            flip::detect(
-                setups.iter().find(|setup| setup["side"] == rough_from)?,
-                &frames[rough_from],
-                part,
-                mesh?,
-                triangles.as_deref()?,
-                all_features,
-                options,
-            )
-        });
-    if let (Some(mode), Some(candidate), Some(mesh), Some(triangles)) = (
-        automatic_flip,
-        candidate.as_ref(),
-        mesh,
-        triangles.as_deref(),
-    ) {
-        let origin = options.flip_origin.unwrap_or_else(flip_origin);
-        let opposite_frame = Frame::new(opposite, stock, stock, part, origin);
-        let tolerance = options
-            .flip_detection
-            .expect("automatic flip has detection inputs")
-            .tolerance_mm;
-        let primary = setups
-            .iter()
-            .find(|setup| setup["id"] == candidate.primary_setup)
-            .expect("flip candidate has a primary setup");
-        let resolved = match mode {
-            AutomaticFlip::Vise { clearance_mm } => flip_holding::resolve(
-                candidate,
-                primary,
-                &frames[rough_from],
-                &opposite_frame,
-                part,
-                mesh,
-                triangles,
-                &faces,
-                tolerance,
-                clearance_mm,
-            ),
-            AutomaticFlip::UnsupportedFixture => Err(
-                flip_holding::FlipHoldingRefusal::unsupported_fixture(candidate),
-            ),
-        };
-        let resolved = resolved.and_then(|holding| {
-            let profile = holding.profile_floor_z.map(|floor| {
-                let refuse = |detail| flip_holding::FlipHoldingRefusal::unsupported_cut(candidate, detail);
-                let error = surface_error(mesh, &faces, mesh["deflection_mm"].as_f64().unwrap_or(0.04)).map_err(refuse)?;
-                operation_geometry::outer_wall_target(mesh, triangles, &opposite_frame, &faces, floor, error)
-                    .map_err(refuse)?
-                    .ok_or_else(|| refuse("The lower outside profile has no continuous cutter-accessible outline.".into()))
-            }).transpose()?;
-            Ok(ResolvedFlip { holding, profile })
-        });
-        match resolved {
-            Ok(resolved) => {
-                let mut plan = plan_impl(analysis, Some(mesh), options, None, Some(&resolved))?;
-                plan["flip_candidate"] = json!(candidate);
-                if let Some(primary) = plan["setups"].as_array_mut().and_then(|setups| {
-                    setups
-                        .iter_mut()
-                        .find(|setup| setup["id"] == candidate.primary_setup)
-                }) {
-                    for operation in primary["operations"].as_array_mut().into_iter().flatten() {
-                        if operation["kind"] == strategy_targets::FACING {
-                            operation["flip_preparation_z"] = operation["floor_z"].clone();
-                        }
-                        if let Some(profile) = &candidate.lower_profile
-                            && (operation["kind"] == strategy_targets::OUTSIDE_PROFILE
-                                || operation["kind"] == strategy_targets::WALL_FINISH
-                                    && operation["needs_roughing"] == true)
-                        {
-                            operation["flip_preparation_z"] = json!(profile.primary_z_mm[1]);
-                        }
-                    }
-                }
-                return Ok(plan);
-            }
-            Err(refusal) => {
-                let mut plan = plan_document(analysis, part, setups, covered, skipped, warnings);
-                plan["flip_candidate"] = json!(candidate);
-                plan["flip_refusal"] = json!(refusal);
-                return Ok(plan);
-            }
-        }
-    }
-    let mut plan = plan_document(analysis, part, setups, covered, skipped, warnings);
-    if let Some(candidate) = candidate {
-        plan["flip_candidate"] = json!(candidate);
-    }
-    Ok(plan)
+    Ok(plan_document(
+        analysis, part, setups, covered, skipped, warnings,
+    ))
 }
 
 fn plan_document(
@@ -2958,7 +2995,7 @@ mod drill_point_tests {
             min: [0., 0., 0.],
             max: [10., 10., 10.],
         };
-        let frame = Frame::new("top", stock, stock, stock, Origin::default());
+        let frame = Frame::new(face_rows("top"), stock, stock, stock, Origin::default());
         let cone = json!({"kind": "cone"});
         let triangles = [
             [[4., 4., 3.], [6., 4., 3.], [5., 5., 0.5]],
@@ -2997,7 +3034,7 @@ mod finish_surface_tests {
             max: [10., 10., 10.],
         };
         // Zeroed on the stock top: model Z10 is Z0.
-        let frame = Frame::new("top", stock, stock, stock, Origin::default());
+        let frame = Frame::new(face_rows("top"), stock, stock, stock, Origin::default());
         // A facet that drops `fall` over 1 mm leans atan(fall) from level:
         // 0.5 is about 27 degrees, 2 about 63.
         let facet = |fall: f64, z: f64| [[2., 2., z], [3., 2., z - fall], [2., 3., z]];
@@ -3032,5 +3069,31 @@ mod finish_surface_tests {
             surface("sphere", HOLE_FEATURE_FAMILY, &[level, shallow, steep]),
             None
         );
+    }
+
+    /// A concave fillet lying across the tool, such as one between a slot
+    /// floor and its wall, has no other finish. A wall corner along the tool
+    /// is the wall finish's, and a convex round is the edge chamfer's.
+    #[test]
+    fn only_a_concave_fillet_across_the_tool_is_a_surface_to_finish() {
+        let stock = Bounds {
+            min: [0., 0., 0.],
+            max: [10., 10., 10.],
+        };
+        let frame = Frame::new(face_rows("top"), stock, stock, stock, Origin::default());
+        let part = (stock.min, stock.max);
+        let level = [[2., 2., 8.], [3., 2., 8.], [2., 3., 8.]];
+        let steep = [[2., 2., 8.], [3., 2., 6.], [2., 3., 8.]];
+        let fillet = |axis: [f64; 3], side: &str| {
+            let analysis = json!({
+                "faces": [{"id": 0, "kind": "cylinder", "direction": axis}],
+                "features": [{"family": "fillets", "faces": [0], "record": {"side": side}}],
+            });
+            let mesh = json!({"faces": [[0, 2]]});
+            finish_surface(&analysis, &mesh, &[level, steep], &frame, part)
+        };
+        assert_eq!(fillet([1., 0., 0.], "concave"), Some((-4., true, vec![0])));
+        assert_eq!(fillet([0., 0., 1.], "concave"), None);
+        assert_eq!(fillet([1., 0., 0.], "convex"), None);
     }
 }

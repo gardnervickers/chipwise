@@ -26,11 +26,11 @@ use crate::{ApiError, JsonInput, draft::Draft, presentation, sessions::App};
 
 #[path = "workbench/issues.rs"]
 mod issues;
-pub(crate) use issues::round_numbers;
+pub(crate) use issues::{collect as collect_issues, round_numbers};
 #[path = "workbench/proposals.rs"]
 mod proposals;
 #[path = "workbench/shop.rs"]
-mod shop;
+pub(crate) mod shop;
 
 pub(super) fn router() -> Router<Arc<App>> {
     Router::new()
@@ -86,6 +86,9 @@ const BATCH_ACTIONS: &[&str] = &[
     "reorder",
     "setup",
     "setupSettings",
+    "setupEdit",
+    "setupDelete",
+    "bodies",
 ];
 
 fn batch_commands(body: &Value) -> Result<&Vec<Value>, String> {
@@ -138,10 +141,15 @@ pub(super) fn apply_batch(
     Ok(json!({"opId":op_id, "results":results}))
 }
 
+// The workbench is the page, the bundle esbuild makes of its TypeScript
+// (build.rs), three.js (loaded once through the page's import map) and the
+// fonts.
 macro_rules! workbench_assets {
     ($($file:literal),+ $(,)?) => {
         fn bytes(path: &str) -> Option<&'static [u8]> {
             match path {
+                "app.js" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/workbench/app.js"))),
+                "app.css" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/workbench/app.css"))),
                 $($file => Some(include_bytes!(concat!("../../../cam/workbench/", $file))),)+
                 _ => None,
             }
@@ -153,46 +161,10 @@ macro_rules! workbench_assets {
 
 workbench_assets!(
     "index.html",
-    "workbench.css",
-    "main.js",
-    "api.js",
+    // The simulation worker: sim.js starts itself in a Worker from its own
+    // URL, so it is served as well as bundled.
     "sim.js",
-    "format.js",
-    "contracts/manifest.js",
-    "contracts/document.js",
-    "contracts/timeline.js",
-    "contracts/status.js",
-    "contracts/proposals.js",
-    "contracts/ladder.js",
-    "contracts/chains.js",
-    "contracts/progress.js",
-    "contracts/replan.js",
-    "ui/route.js",
-    "ui/opsteps.js",
-    "ui/drawer.js",
-    "ui/snaps.js",
-    "view/viewport.js",
-    "view/volume.js",
-    "view/moves.js",
-    "view/paths.js",
-    "ui/tree.js",
-    "ui/inspector.js",
-    "ui/fields.js",
-    "ui/feedtable.js",
-    "ui/jobsum.js",
-    "ui/compound.js",
-    "ui/planes.js",
-    "ui/adder.js",
-    "ui/glyphs.js",
-    "ui/items.js",
-    "contracts/setup.js",
-    "ui/options.js",
-    "ui/scrubber.js",
-    "ui/menus.js",
-    "ui/shop.js",
     "vendor/three.module.min.js",
-    "vendor/GLTFLoader.js",
-    "vendor/BufferGeometryUtils.js",
     "vendor/LICENSE",
     "vendor/fonts/barlow-latin-400-normal.woff2",
     "vendor/fonts/barlow-latin-500-normal.woff2",
@@ -281,8 +253,6 @@ fn entity_kinds() -> Value {
                     // Modes the job's post or machine cannot drive, with why.
                     "unsupported":"coolantStatus.unsupported",
                     "choices":choices(&[("auto","Auto"),("flood","Flood (M8)"),("mist","Mist (M7)"),("air","Air blast"),("off","Off")])})),
-                with(field("wcs","First work offset","choice","wcs",settings("wcs")), json!({"scope":"job",
-                    "choices":choices(&[("G54","G54"),("G55","G55"),("G56","G56"),("G57","G57"),("G58","G58"),("G59","G59")])})),
             ],
         },
         // The job as a whole: how hard its automatic feeds push.
@@ -298,19 +268,26 @@ fn entity_kinds() -> Value {
         "fixture": {
             "label": "Workholding",
             "summary": "{kind} · grips {gripDepth} mm",
+            // Each setup has its own workholding: the type and the vise
+            // are that setup's settings, never shared with another setup.
             "fields": [
-                with(field("kind","Type","choice","workholding.value",settings("workholding")), json!({"scope":"job",
+                with(field("kind","Type","choice","workholding.value",setup_setting("fixture")), json!({"scope":"setup",
+                    "source":"workholding.source",
                     "choices":choices(&[("vise","Vise"),("clamps","Clamps"),("plate","Fixture plate"),("none","None")])})),
-                with(field("gripDepth","Grip depth","number","fixtures.vise.gripDepth",fixtures("vise.gripDepth")),
-                    with(mm.clone(), json!({"scope":"job","source":"fixtures.vise.gripDepthSource","visibleWhen":{"key":"kind","in":["vise"]}}))),
-                with(field("jawWidth","Jaw width","number","fixtures.vise.jawWidth",fixtures("vise.jawWidth")),
-                    with(mm.clone(), json!({"scope":"job","visibleWhen":{"key":"kind","in":["vise"]}}))),
-                with(field("jawThickness","Jaw thickness","number","fixtures.vise.jawThickness",fixtures("vise.jawThickness")),
-                    with(mm.clone(), json!({"scope":"job","tier":"standard","visibleWhen":{"key":"kind","in":["vise"]}}))),
-                with(field("clearance","Clearance above jaws","number","fixtures.vise.clearance",fixtures("vise.clearance")),
-                    with(mm.clone(), json!({"scope":"job","tier":"standard","visibleWhen":{"key":"kind","in":["vise"]}}))),
-                with(field("underStockClearance","Clearance under stock","number","fixtures.vise.underStockClearance",fixtures("vise.underStockClearance")),
-                    with(mm.clone(), json!({"scope":"job","tier":"standard","source":"fixtures.vise.underStockClearanceSource","visibleWhen":{"key":"kind","in":["vise"]}}))),
+                with(field("gripDepth","Grip depth","number","fixtures.vise.gripDepth",setup_setting("vise.gripDepth")),
+                    with(mm.clone(), json!({"scope":"setup","source":"fixtures.vise.gripDepthSource","visibleWhen":{"key":"kind","in":["vise"]}}))),
+                with(field("jawWidth","Jaw width","number","fixtures.vise.jawWidth",setup_setting("vise.jawWidth")),
+                    with(mm.clone(), json!({"scope":"setup","visibleWhen":{"key":"kind","in":["vise"]}}))),
+                with(field("jawThickness","Jaw thickness","number","fixtures.vise.jawThickness",setup_setting("vise.jawThickness")),
+                    with(mm.clone(), json!({"scope":"setup","tier":"standard","visibleWhen":{"key":"kind","in":["vise"]}}))),
+                with(field("clearance","Clearance above jaws","number","fixtures.vise.clearance",setup_setting("vise.clearance")),
+                    with(mm.clone(), json!({"scope":"setup","tier":"standard","visibleWhen":{"key":"kind","in":["vise"]}}))),
+                // Every tool keeps this far from the setup's fixtures, and
+                // the replay checks the posted program against it.
+                with(field("fixtureClearance","Keep tools this far from fixtures","number","fixtureClearance",setup_setting("fixtureClearance")),
+                    with(mm.clone(), json!({"scope":"setup","default":0}))),
+                with(field("underStockClearance","Clearance under stock","number","fixtures.vise.underStockClearance",setup_setting("vise.underStockClearance")),
+                    with(mm.clone(), json!({"scope":"setup","tier":"standard","source":"fixtures.vise.underStockClearanceSource","visibleWhen":{"key":"kind","in":["vise"]}}))),
             ],
             "proposals": ["auto-fixture"],
         },
@@ -338,9 +315,6 @@ fn entity_kinds() -> Value {
                     "choices":choices(&[("G54","G54"),("G55","G55"),("G56","G56"),("G57","G57"),("G58","G58"),("G59","G59"),
                         ("G59.1","G59.1"),("G59.2","G59.2"),("G59.3","G59.3")])})),
                 with(field("touchOff","Touch off","text","touchOff",Value::Null), json!({"group":"Work origin","wide":true})),
-                with(field("fixture","Holds the part","choice","workholding.value",setup_setting("fixture")), json!({"group":"Workholding",
-                    "source":"workholding.source",
-                    "choices":choices(&[("vise","Vise"),("clamps","Clamps"),("plate","Fixture plate"),("none","None")])})),
                 with(field("keepOut","Keep clear of","items","fixtures.items",fixtures("items")), json!({"group":"Things to avoid",
                     "widget":"items","wide":true})),
                 with(field("operatorNote","Operator note","text","operatorNote",setup_setting("note")), json!({"group":"Notes","wide":true})),
@@ -503,7 +477,7 @@ fn setup_route() -> Value {
         {"id":"part","label":"Part","hint":"Which bodies are the part","shows":"file"},
         {"id":"stock","label":"Stock","hint":"Size, allowances and material"},
         {"id":"fixture","label":"Fixture","hint":"What holds the part, and what to keep clear of"},
-        {"id":"placement","label":"Placement","hint":"How deep it is gripped, and whether everything clears","shows":"checks"},
+        {"id":"placement","label":"Placement","hint":"Whether everything clears the workholding","shows":"checks"},
         {"id":"rotary","label":"Rotary axis","hint":"The line the part turns about on the rotary table","needs":"rotaryAxis"},
         {"id":"zero","label":"Zero","hint":"Where the work offset sits on the part","gate":true},
     ])
@@ -520,10 +494,11 @@ const FIELD_STEPS: &[(&str, &str, &str)] = &[
     ("fixture", "kind", "fixture"),
     ("fixture", "jawWidth", "fixture"),
     ("fixture", "jawThickness", "fixture"),
-    ("fixture", "gripDepth", "placement"),
-    ("fixture", "clearance", "placement"),
-    ("fixture", "underStockClearance", "placement"),
-    ("setup", "fixture", "fixture"),
+    // A setup's vise is set up in one place, with what else holds it.
+    ("fixture", "gripDepth", "fixture"),
+    ("fixture", "clearance", "fixture"),
+    ("fixture", "underStockClearance", "fixture"),
+    ("fixture", "fixtureClearance", "fixture"),
     ("setup", "keepOut", "fixture"),
     ("setup", "operatorNote", "placement"),
     ("setup", "originX", "zero"),
@@ -641,19 +616,46 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
-            // Rows can be laid along an edge picked on the part, and a
-            // slope read off a picked face.
+            // Geometric values read off the part (#83): rows laid along a
+            // picked edge, a slope or radius read off a picked face, and
+            // depths kept linked to a picked point, written to `pickKey`.
             {
                 use chipwise_cam::spec::settings::{
-                    CROSSOVER_SLOPE, PASS_ANGLE, REST_SLOPE, SLOPE_MAX, SLOPE_MIN,
+                    CHAMFER_ANGLE, CHAMFER_WIDTH, CROSSOVER_SLOPE, CUT_OVER_HOLES, PASS_ANGLE,
+                    REACH_POINT, REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_SLOPE,
+                    SLOPE_MAX, SLOPE_MIN, START_POINT, STICKOUT, TRACE_DEPTH, TRACE_DEPTH_TO,
                 };
                 if key == PASS_ANGLE.client {
                     field["pick"] = json!("edgeAngle");
-                } else if [&SLOPE_MIN, &SLOPE_MAX, &REST_SLOPE, &CROSSOVER_SLOPE]
+                } else if key == START_POINT.client {
+                    // A closed pass can start at a point picked on an edge.
+                    field["pick"] = json!("startPoint");
+                } else if [
+                    &SLOPE_MIN,
+                    &SLOPE_MAX,
+                    &REST_SLOPE,
+                    &CROSSOVER_SLOPE,
+                    &CHAMFER_ANGLE,
+                ]
+                .iter()
+                .any(|s| key == s.client)
+                {
+                    field["pick"] = json!("faceSlope");
+                } else if key == REFERENCE_CORNER_RADIUS.client {
+                    field["pick"] = json!("faceRadius");
+                } else if [&REFERENCE_DIAMETER, &CUT_OVER_HOLES]
                     .iter()
                     .any(|s| key == s.client)
                 {
-                    field["pick"] = json!("faceSlope");
+                    field["pick"] = json!("faceDiameter");
+                } else if key == CHAMFER_WIDTH.client {
+                    field["pick"] = json!("chamferFace");
+                } else if key == TRACE_DEPTH.client {
+                    field["pick"] = json!("depthBelow");
+                    field["pickKey"] = json!(TRACE_DEPTH_TO.client);
+                } else if key == STICKOUT.client {
+                    field["pick"] = json!("reachPoint");
+                    field["pickKey"] = json!(REACH_POINT.client);
                 }
             }
             // Feeds read as one table under the cutter, always shown; next
@@ -717,19 +719,31 @@ fn automatic_rows(fields: &mut Vec<Value>) {
     });
 }
 
-/// Linking has three controls: stay down within, entry and ramp angle, each
-/// shown only where the toolpath has it. The rest of its leads and links
-/// are automatic, so they are left out rather than tucked away.
+/// Linking has stay down within, entry, ramp angle and order, and on a
+/// toolpath that leads in and out along its cut, the lead block and the
+/// start point. Each is shown only where the toolpath has it. The rest of
+/// its links are automatic, so they are left out rather than tucked away.
 fn linking_rows(fields: &mut Vec<Value>) {
-    use chipwise_cam::spec::settings::{ENTRY, LINKING, PATTERN, RAMP_ANGLE, STAY_DOWN};
+    use chipwise_cam::spec::settings::{
+        ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, START_POINT,
+        STAY_DOWN,
+    };
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
     // the one control for it.
     let rows = !fields.iter().any(|field| field["key"] == PATTERN.client);
     fields.retain(|field| {
         !linking.contains(&field["family"].as_str().unwrap_or_default())
-            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE]
+            || [
+                &STAY_DOWN,
+                &ENTRY,
+                &FLOOR_ENTRY,
+                &RAMP_ANGLE,
+                &LINK_ORDER,
+                &START_POINT,
+            ]
                 .iter()
+                .chain(LEADS)
                 .any(|setting| field["key"] == setting.client)
             || rows && field["key"] == LINKING.client
     });
@@ -846,7 +860,9 @@ fn authored_commands() -> Value {
                     "label": method.label,
                     "kind": method.kind,
                     "search": method.search,
-                    "available": method.available(),
+                    // A withdrawn toolpath stays out of the picker.
+                    "available": method.available()
+                        && !method.kind.is_some_and(picker::withdrawn),
                     "cycles": method.cycles().iter().map(|choice| json!({
                         "value": choice.value,
                         "label": choice.label,
@@ -938,6 +954,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A full-turn rotary finish still plans on the slow ring path, so the
+    /// pane does not offer the choice.
+    #[test]
+    fn rotary_finish_does_not_offer_a_full_turn() {
+        let manifest = manifest();
+        let finish = manifest["toolpathKinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|kind| kind["id"] == chipwise_cam::spec::targets::ROTARY_FINISH)
+            .unwrap();
+        let extent = finish["schema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"] == "rotaryExtent")
+            .unwrap();
+        assert_eq!(extent["tier"], "hidden", "{extent}");
     }
 
     /// Every listed kind names the command and method it carries out, and
@@ -1061,31 +1097,45 @@ mod tests {
         assert_eq!(seen, [true; 4]);
     }
 
-    /// Linking shows at most stay down within, entry and ramp angle, always
-    /// shown; the other
-    /// leads and links are automatic.
+    /// Linking shows at most stay down within, entry, ramp angle and order,
+    /// and on a toolpath that leads in and out along its cut, the lead block
+    /// and the start point. All are always shown; the other links are automatic.
     #[test]
-    fn linking_shows_only_stay_down_entry_and_ramp_angle() {
-        use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE, STAY_DOWN};
+    fn linking_shows_stay_down_entry_ramp_angle_order_and_the_lead_block() {
+        use chipwise_cam::spec::settings::{
+            ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, RAMP_ANGLE, START_POINT, STAY_DOWN,
+        };
         let manifest = manifest();
         let mut seen = 0;
+        let mut leads = 0;
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
             for field in kind["schema"]["fields"].as_array().unwrap() {
                 if field["step"] != "linking" || field["tier"] == "hidden" {
                     continue;
                 }
+                let key = field["key"].as_str().unwrap();
+                let lead = LEADS.iter().any(|setting| setting.client == key);
                 assert!(
-                    [STAY_DOWN.client, ENTRY.client, RAMP_ANGLE.client]
-                        .contains(&field["key"].as_str().unwrap()),
+                    lead || [
+                        STAY_DOWN.client,
+                        ENTRY.client,
+                        FLOOR_ENTRY.client,
+                        RAMP_ANGLE.client,
+                        LINK_ORDER.client,
+                        START_POINT.client
+                    ]
+                    .contains(&key),
                     "{} {}",
                     kind["id"],
                     field["key"]
                 );
+                leads += usize::from(lead);
                 assert_eq!(field["core"], true, "{} {}", kind["id"], field["key"]);
                 seen += 1;
             }
         }
         assert!(seen > 0);
+        assert!(leads > 0);
     }
 
     /// Every toolpath the picker lists says what it is for, and its stage is
@@ -1108,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn every_listed_asset_exists_and_every_module_is_listed() {
+    fn every_listed_asset_exists() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/workbench");
         for asset in ASSETS {
             assert!(
@@ -1116,31 +1166,8 @@ mod tests {
                 "missing workbench asset {asset}"
             );
         }
-        let mut stack = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                let relative = path
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if relative.starts_with("tests") || relative.starts_with("node_modules") {
-                    continue;
-                }
-                if path.is_dir() {
-                    stack.push(path);
-                } else if relative.ends_with(".js")
-                    || relative.ends_with(".css")
-                    || relative.ends_with(".html")
-                {
-                    assert!(
-                        ASSETS.contains(&relative.as_str()),
-                        "{relative} is not served"
-                    );
-                }
-            }
-        }
+        assert!(bytes("app.js").is_some_and(|js| !js.is_empty()));
+        assert!(bytes("app.css").is_some_and(|css| !css.is_empty()));
     }
 
     #[test]

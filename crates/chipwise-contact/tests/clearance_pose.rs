@@ -198,6 +198,68 @@ fn holder_wall_and_bore_reach() {
     }
 }
 
+/// A boundary point inside the tool proves a pose blocked without the full
+/// report. Wherever the quick check says so the report agrees, from well
+/// clear to deep in the obstacle, and deep in it the quick check does say so.
+#[test]
+fn a_boundary_point_inside_the_tool_proves_the_pose_blocked() {
+    let assembly = with_holder();
+    let wall = box_mesh(Point3::new(1.2, -3.0, -8.0), Point3::new(4.0, 3.0, 0.0));
+    let slab = floor();
+    let reach = assembly.reach_for_opening(4.0).unwrap();
+    // The holder comes down onto a wall beside the tool, as a fixture and as
+    // part of the workpiece, and the cutter goes down into a floor.
+    let scenes = [
+        (fixture(&wall), -reach),
+        (part(&wall, 0.0), -reach),
+        (part(&slab, 0.0), 0.0),
+    ];
+    for (scene, touching) in &scenes {
+        let options = SweepOptions {
+            tolerance: TOL,
+            ..SweepOptions::default()
+        };
+        let checker = ClearanceChecker::new(scene, &assembly, options).unwrap();
+        for step in -3..=3 {
+            let pose = at(0.0, 0.0, touching - 0.05 * f64::from(step));
+            let report = checker.pose_report(pose.tip, pose.axis).unwrap();
+            for gouge_tolerance in [TOL, 8.0 * TOL] {
+                let clear = report.clearance.ok && report.gouge.lower_bound >= -gouge_tolerance;
+                let quick = checker.proves_blocked(pose, gouge_tolerance);
+                assert!(!(quick && clear), "{pose:?}: {report:?}");
+                // Clear above the touching height and blocked below it.
+                assert!(clear || step >= 0, "{pose:?}: {report:?}");
+                assert!(!clear || step <= 0, "{pose:?}: {report:?}");
+                // A tenth of a millimetre in, a boundary point is found.
+                assert!(quick || step < 2, "{pose:?} at {gouge_tolerance}");
+            }
+        }
+    }
+    // Where removal is authorized the report may certify what a boundary
+    // point would rule out, so the quick check stands aside.
+    let (mut scene, touching) = (part(&slab, 0.0), 0.0);
+    let buried = at(0.0, 0.0, touching - 0.5);
+    let options = SweepOptions {
+        tolerance: TOL,
+        ..SweepOptions::default()
+    };
+    assert!(
+        ClearanceChecker::new(&scene, &assembly, options)
+            .unwrap()
+            .proves_blocked(buried, TOL)
+    );
+    scene.set_authorized_removal(chipwise_geom::removal::RemovalVolumes::from_cylinders(
+        vec![
+            chipwise_geom::removal::RemovalCylinder::new(Point3::ZERO, Unit3::Z, 1.0, 1.0).unwrap(),
+        ],
+    ));
+    assert!(
+        !ClearanceChecker::new(&scene, &assembly, options)
+            .unwrap()
+            .proves_blocked(buried, TOL)
+    );
+}
+
 #[test]
 fn shank_end_has_its_own_cap() {
     let tool = assembly(

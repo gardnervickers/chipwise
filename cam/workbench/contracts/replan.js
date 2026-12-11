@@ -27,9 +27,38 @@ export function firstChanged(order, before, after) {
   return null;
 }
 
+// The toolpaths a simulation of an earlier plan still plays truly: the
+// longest run from the start of the job, in cutting order, whose toolpaths
+// are the same ones in the same places with the same prints. Each cuts the
+// same stock as before, so the earlier simulation of them is still right;
+// from the first difference on, the stock they start from may not be.
+// `before` is the plan that was simulated and `after` what is known of the
+// new one, each {order, prints}; a toolpath not made yet has no print.
+export function unchangedPrefix(before, after) {
+  const same = new Set();
+  if (!before?.order || !after?.order) return same;
+  for (let i = 0; i < before.order.length; i++) {
+    const id = before.order[i];
+    const print = after.prints.get(id);
+    if (after.order[i] !== id || print == null || print !== before.prints.get(id)) break;
+    same.add(id);
+  }
+  return same;
+}
+
 // Whether a sign of planning for `rev` is news. A plan the page has already
 // loaded is done: a late progress event, or a snapshot that was in flight
 // while it was published, must not start that revision over.
 export function planningIsNews(rev, published) {
   return !(published >= rev);
+}
+
+// A simulation plays as soon as its toolpaths are made, before the plan is
+// checked. These are the setups whose simulation of plan `rev` still plays
+// without what the check found and has not been asked for it: the ones to
+// fetch again once that check is done. `sims` maps a setup to {rev,
+// timeline, partial, asked}.
+export function awaitingChecks(sims, rev) {
+  return [...sims].filter(([, sim]) => sim.rev === rev && !sim.partial && !sim.asked && sim.timeline?.verified === false)
+    .map(([id]) => id);
 }

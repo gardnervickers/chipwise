@@ -23,7 +23,13 @@ fn outside_profile(material: &str, prefs: &JobPreferences, wanted: Value) -> Out
     let defaults = Job::default();
     let part = analyse_step(TALL_BLOCK).unwrap();
     let outline = Planner::default()
-        .outline(&part, defaults.clone(), NextRegistry::production())
+        .outline(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, defaults.clone())
+                .unwrap(),
+            NextRegistry::production(),
+        )
         .unwrap();
     let mut normalized = (*outline.setup_geometry).clone();
     crate::normalize_operations(&mut normalized, &mut defaults.clone(), &part, Some(&tools))
@@ -34,7 +40,7 @@ fn outside_profile(material: &str, prefs: &JobPreferences, wanted: Value) -> Out
         .job
         .operations
         .iter()
-        .find(|op| op.setup == setup["id"] && op.kind == "outside_profile")
+        .find(|op| op.setup == setup["id"] && op.kind == OpKind::OutsideProfile)
         .expect("the block's outside profile")
         .clone();
     let target = normalized["setups"][0]["operations"]
@@ -51,6 +57,7 @@ fn outside_profile(material: &str, prefs: &JobPreferences, wanted: Value) -> Out
         tools: &tools,
         job_material: material,
         machine: &machine,
+        rigid_tap: true,
         coolant: PostCoolant::Flood,
         coolant_details: &coolant_details,
         setup: &inputs,
@@ -169,3 +176,4 @@ fn authored_spring_passes_are_kept_in_plastic_with_a_rubbing_note() {
         "{result}"
     );
 }
+

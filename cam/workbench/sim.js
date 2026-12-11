@@ -62,6 +62,9 @@ function prepareTimeline(manifest) {
     splineSteps[index] = clamp(Math.ceil(Math.sqrt(.75*Math.max(first,last)/.05)),1,4096);
   }
   return {
+    // A simulation plays before its plan is checked; `problems` are the
+    // check's, and are empty until then.
+    verified:manifest.verified !== false,
     joints, jointIndex, kinematics, ops, tools, problems, count, total,
     t0:Float64Array.from(segments.t0),
     t1:Float64Array.from(segments.t1),
@@ -127,6 +130,18 @@ export function atTime({ count, t0, t1, total }, value) {
 export function motionAt({ count, move, moves, feed, actual, rpm }, { index }) {
   if (index < 0 || index >= count) return null;
   return { move:moves[move[index]] ?? null, feed:feed[index], actual:actual?.[index] ?? feed[index], rpm:rpm[index] };
+}
+
+// A toolpath's first cutting move, while the playhead at `time` has not yet
+// reached it: until then a tool being chosen stands there. -1 once the
+// playhead is past it, or when the toolpath has no cutting move.
+export function heldCut({ count, ops, op, kind, t0 }, id, time = -Infinity) {
+  const index = ops.findIndex((o) => o.id === id);
+  if (index < 0) return -1;
+  for (let i = 0; i < count; i++) {
+    if (op[i] === index && kind[i] !== 0) return time <= t0[i] + 1e-6 ? i : -1;
+  }
+  return -1;
 }
 
 export function jointsAt(timeline, { index, fraction }, result = new Float64Array(timeline.joints.length)) {

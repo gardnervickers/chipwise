@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 
 use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind};
 use chipwise_cutter::{Assembly, AxialCylinder};
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Aabb3, Part, Point3, PointIn, Rigid, Unit3};
 use chipwise_kinematics::{
     MachineBodyChecker, MachineGeometry, MachineModel, PoseClearance, Setup,
 };
-use chipwise_sim::{motion::JointMove, stock::StockShape};
+use chipwise_sim::motion::JointMove;
 use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
 use chipwise_verify::clearance::machine_collision;
 

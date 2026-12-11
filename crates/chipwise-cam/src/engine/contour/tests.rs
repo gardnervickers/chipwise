@@ -1,21 +1,25 @@
+use crate::spec::OpKind;
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Instant};
 
 use chipwise_camcheck::{
     Case, Fixture, Operation, ToolDefinition, benchmark::enforce_plan_budget, gate,
     posted::PostedCase,
 };
-use chipwise_camcore::chart::{Chart, ChartGeometry};
+use chipwise_camcore::{
+    chart::{Chart, ChartGeometry},
+    link::LeadShape,
+};
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Curve3, Point3, Rigid, Unit3, Vec3};
 use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp;
 use chipwise_report::{ReportInput, build_model, render_text};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, EngagementDensity, ToolTable};
 use chipwise_toolpath::{Feed, MAX_WEAR_RADIUS_MM, MoveKind, Span, ValidateOptions};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{LEAD_IN, Lead, boundaries, lead, profile_start, release_order};
+use super::{Lead, boundaries, leads, profile_start, release_order};
 use crate::{
     Job, OperationPlanningSource, Part, Planned, Planner, Setup, SetupProgram, analyse_step, chain,
     effective_tool_library,
@@ -60,27 +64,163 @@ fn bulges_and_explicit_start_are_in_the_setup_chart() {
     });
     let boundary = boundaries(&geometry, &Value::Null, 0.01).unwrap().remove(0);
     let entry = json!({"start_xy_mm":[4.,0.]});
-    let point = profile_start(&Value::Null, &entry).unwrap().unwrap();
+    let point = profile_start(&Value::Null, &entry, &edge_part(), |point| point)
+        .unwrap()
+        .unwrap();
     let boundary = boundary.with_start_near(point, 0.01).unwrap();
     assert_eq!(boundary.contour.segments()[0].from(), point);
     assert!(boundary.contour.to_bulges().iter().any(|v| v[2] != 0.));
 }
 
 #[test]
-fn lead_size_zero_disables_the_legacy_lead() {
-    let settings = json!({"lead_in_mm": 0.});
+fn an_open_chain_extends_by_one_distance_or_by_one_for_each_end() {
+    use super::tangential_extensions as read;
+    assert_eq!(read(&json!({})).unwrap(), (0.0, 0.0));
     assert_eq!(
-        lead(&settings, &Value::Null, LEAD_IN, false).unwrap(),
-        Lead::None
+        read(&json!({"tangential_extension_mm": 3.0})).unwrap(),
+        (3.0, 3.0)
     );
-    for kind in [json!(true), json!("arc"), json!("line")] {
-        let settings = json!({"lead_in_type":kind, "lead_in_mm":0.});
-        assert!(lead(&settings, &Value::Null, LEAD_IN, false).is_err());
-    }
-    let entry = json!({"lead_in":{"kind":"arc", "size_mm":1.5}});
+    // The end's own distance counts only once it is asked for.
+    let both = json!({"tangential_extension_mm": 3.0, "tangential_end_extension_mm": 1.0});
+    assert_eq!(read(&both).unwrap(), (3.0, 3.0));
+    let mut separate = both.clone();
+    separate["tangential_end_different"] = json!(true);
+    assert_eq!(read(&separate).unwrap(), (3.0, 1.0));
     assert_eq!(
-        lead(&Value::Null, &entry, LEAD_IN, false).unwrap(),
-        Lead::Arc(1.5)
+        read(&json!({"tangential_extension_mm": 3.0, "tangential_end_different": true})).unwrap(),
+        (3.0, 0.0)
+    );
+    assert!(read(&json!({"tangential_extension_mm": -1.0})).is_err());
+
+    // The extension reaches the open guide and leaves a loop alone.
+    let geometry = json!({"regions":[
+        {"guide_profile":[[0.,0.,0.],[8.,0.,0.]], "closed":false, "guide_side":"outside"},
+        {"outer":[[0.,10.,0.],[8.,10.,0.],[8.,15.,0.],[0.,15.,0.]]},
+    ]});
+    let [open, closed] = boundaries(&geometry, &Value::Null, 0.01)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let extended = open.extended(3.0, 1.0, 1e-4).unwrap();
+    let ends = extended.contour.segments();
+    assert_eq!(ends[0].from().x, -3.0);
+    assert_eq!(ends[ends.len() - 1].to().x, 9.0);
+    assert_eq!(closed.clone().extended(3.0, 1.0, 1e-4).unwrap(), closed);
+}
+
+#[test]
+fn a_composed_lead_is_offered_again_with_a_vertical_arc() {
+    use chipwise_camcore::link::LeadStyle;
+    let shape = LeadShape {
+        radius: 2.0,
+        sweep: std::f64::consts::FRAC_PI_2,
+        line_length: 3.0,
+        perpendicular: false,
+        vertical_radius: 0.0,
+    };
+    let mut styles = vec![LeadStyle::Shape(shape), LeadStyle::None];
+    assert!(super::with_vertical_arc(&mut styles));
+    // The lead as set comes first; the lifted one is as high as it is long.
+    assert_eq!(styles[0], LeadStyle::Shape(shape));
+    assert_eq!(
+        styles[1],
+        LeadStyle::Shape(LeadShape {
+            vertical_radius: 3.0,
+            ..shape
+        })
+    );
+    assert_eq!(styles[2], LeadStyle::None);
+    // A lead that already has its vertical arc, or none at all, is left.
+    let mut lifted = vec![styles[1]];
+    assert!(!super::with_vertical_arc(&mut lifted));
+    assert_eq!(lifted.len(), 1);
+    let mut none = vec![LeadStyle::None];
+    assert!(!super::with_vertical_arc(&mut none));
+}
+
+/// A part with one L-shaped edge, 8 mm along X then 4 mm along Y.
+fn edge_part() -> Part {
+    Part {
+        chamfer_surface: None,
+        sha256: String::new(),
+        bbox: crate::Bounds {
+            min: [0.; 3],
+            max: [8., 4., 0.],
+        },
+        analysis: json!({}),
+        mesh: json!({"edges":[[0.,0.,0., 8.,0.,0., 8.,4.,0.]]}),
+    }
+}
+
+// A start picked on an edge is read off the part each time, in the setup
+// chart, so it follows the model. An edge the part no longer has is said.
+#[test]
+fn a_start_picked_on_an_edge_follows_the_part() {
+    use chipwise_geom::Point2;
+
+    let start = |pick: Value, part: &Part, shift: f64| {
+        profile_start(&json!({"start_point": pick}), &Value::Null, part, |point| {
+            point + Vec3::new(shift, 0.0, 0.0)
+        })
+    };
+    let part = edge_part();
+    // Half-way along 12 mm of edge is 6 mm along its first, 8 mm leg.
+    let half = start(json!({"edge": 0, "at": 0.5}), &part, 0.0);
+    assert_eq!(half.unwrap(), Some(Point2::new(6.0, 0.0)));
+    // The workbench's edge name, three quarters along, in a shifted setup.
+    let late = start(json!({"edge": "edge-0", "at": 0.75}), &part, 10.0);
+    assert_eq!(late.unwrap(), Some(Point2::new(18.0, 1.0)));
+    // The same pick on a changed part moves with its edge.
+    let mut longer = edge_part();
+    longer.mesh = json!({"edges":[[0.,0.,0., 16.,0.,0., 16.,8.,0.]]});
+    let moved = start(json!({"edge": 0, "at": 0.5}), &longer, 0.0);
+    assert_eq!(moved.unwrap(), Some(Point2::new(12.0, 0.0)));
+    assert_eq!(
+        start(json!({"edge": 3, "at": 0.5}), &part, 0.0).unwrap_err(),
+        "The start point's edge 3 is no longer in the part. Pick it again."
+    );
+    assert_eq!(
+        start(json!({"edge": 0, "at": 1.5}), &part, 0.0).unwrap_err(),
+        "The picked start point must be between the ends of its edge"
+    );
+}
+
+#[test]
+fn profile_leads_default_to_a_cutter_sized_arc_and_a_straight_lead_under_wear() {
+    let arc = |radius| {
+        Lead::Shape(LeadShape {
+            radius,
+            sweep: std::f64::consts::FRAC_PI_2,
+            line_length: 0.0,
+            perpendicular: false,
+            vertical_radius: 0.0,
+        })
+    };
+    // A 6 mm cutter leads in on a 1.5 mm arc, a 12 mm cutter on the 2 mm cap.
+    assert_eq!(
+        leads(&json!({}), Some(6.0), false).unwrap(),
+        (arc(1.5), arc(1.5), 0.0)
+    );
+    assert_eq!(leads(&json!({}), Some(12.0), false).unwrap().0, arc(2.0));
+    assert_eq!(
+        leads(&json!({"lead_in_radius_mm": 0.}), Some(6.0), false).unwrap(),
+        (Lead::None, Lead::None, 0.0)
+    );
+    assert_eq!(
+        leads(&json!({}), None, true).unwrap(),
+        (Lead::Line(2.0), Lead::Line(2.0), 0.0)
+    );
+    // An overlap alone leaves the wear default in place.
+    assert_eq!(
+        leads(&json!({"lead_overlap_mm": 1.0}), None, true).unwrap(),
+        (Lead::Line(2.0), Lead::Line(2.0), 1.0)
+    );
+    // A lead the user set is kept under wear, where the linker judges it.
+    assert_eq!(
+        leads(&json!({"lead_in_radius_mm": 3.}), Some(6.0), true)
+            .unwrap()
+            .0,
+        arc(3.0)
     );
 }
 
@@ -90,7 +230,7 @@ fn bottom_setup_profiles_along_its_mounted_axis() {
     let job = Job {
         setups: vec![Setup {
             id: "bottom".into(),
-            side: "bottom".into(),
+            axes: crate::SetupAxes::facing("bottom").unwrap(),
             ..Setup::default()
         }],
         ..Job::default()
@@ -103,7 +243,7 @@ fn bottom_setup_profiles_along_its_mounted_axis() {
         .job
         .operations
         .iter()
-        .find(|operation| operation.kind == "outside_profile")
+        .find(|operation| operation.kind == OpKind::OutsideProfile)
         .expect("bottom profile operation");
     let Some(path) = program
         .toolpaths
@@ -128,7 +268,7 @@ fn indexed_contour_refuses_wear_before_planning_motion() {
     let job = serde_json::from_value(json!({
         "machine":"xyza-table",
         "workholding":"none",
-        "setups":[{"id":"top","side":"top"}],
+        "setups":[{"id":"top"}],
         "operations":[{
             "id":"5398e9d8-8381-4ff9-9f6e-8cbf390cfa96",
             "setup":"top",
@@ -183,7 +323,7 @@ fn samples_profile_through_the_app() {
         baseline.job.step.filename = format!("{name}.step");
         let mut total = 0;
         for operation in &mut baseline.job.operations {
-            operation.enabled = operation.kind == "outside_profile";
+            operation.enabled = operation.kind == OpKind::OutsideProfile;
             total += usize::from(operation.enabled);
         }
         assert!(total > 0, "{name} has no resolved exterior profile");
@@ -288,7 +428,7 @@ fn bracket_wear_profiles_through_the_app() {
         .job;
     let mut profiles = Vec::new();
     for operation in &mut job.operations {
-        operation.enabled = operation.kind == "outside_profile";
+        operation.enabled = operation.kind == OpKind::OutsideProfile;
         if operation.enabled {
             operation
                 .overrides
@@ -560,6 +700,7 @@ fn replay_program(
             tolerance: env.tolerance,
             scene: &scene,
             stock: &env.stock,
+            remember: None,
             tools: &lower_tools,
         },
         &LowerControl {
@@ -897,7 +1038,7 @@ fn save_workbench_job(directory: &Path, name: &str, part: &Part, plan: &Planned)
                 "material":job.material,"machine":{"profileId":job.machine},
                 "post":job.postprocessor,"coolant":job.coolant,"wcs":setup["work_offset"],
                 "origin":{"custom":setup["origin_model"]},
-                "stock":{"mode":"explicit","min":stock.min,"max":stock.max},
+                "stock":{"kind":"bounds","min":stock.min,"max":stock.max},
                 "workholding":job.effective_workholding(job.setups.first()),
                 "prefs":job.prefs,"tools":job.tools,
                 "simulation":{"tolerance":job.finish_tolerance_mm},
@@ -1095,32 +1236,16 @@ fn contour_parameter_errors() {
                 "test-op (Contour setup): feed_mm_min must be a finite number at [0, 0, 0] mm",
             ),
             (
-                json!({"overrides": {"lead_in_type": "bad"}}),
-                "test-op (Contour setup): Choose line, arc, arc with line, or none for the contour lead at [0, 0, 0] mm",
+                json!({"overrides": {"lead_in_radius_mm": "bad"}}),
+                "test-op (Contour setup): Lead-in radius must be zero or more at [0, 0, 0] mm",
             ),
             (
-                json!({"overrides": {"lead_out_type": false}}),
-                "test-op (Contour setup): Contour lead type must be a string at [0, 0, 0] mm",
+                json!({"overrides": {"lead_in_sweep_deg": 0.}}),
+                "test-op (Contour setup): Lead-in sweep angle must be more than 0° and at most 180° at [0, 0, 0] mm",
             ),
             (
-                json!({"overrides": {"lead_in_mm": "bad"}}),
-                "test-op (Contour setup): lead size must be a finite number at [0, 0, 0] mm",
-            ),
-            (
-                json!({"overrides": {"lead_out_mm": "bad"}}),
-                "test-op (Contour setup): lead size must be a finite number at [0, 0, 0] mm",
-            ),
-            (
-                json!({"overrides": {"lead_out_type": "arc", "lead_out_mm": 0.}}),
-                "test-op (Contour setup): Arc and line leads need a positive size at [0, 0, 0] mm",
-            ),
-            (
-                json!({"overrides": {"profile_entry": {"lead_in": {"size_mm": "bad"}}}}),
-                "test-op (Contour setup): lead size must be a finite number at [0, 0, 0] mm",
-            ),
-            (
-                json!({"overrides": {"profile_entry": {"lead_out": {"kind": "bad"}}}}),
-                "test-op (Contour setup): Choose line, arc, arc with line, or none for the contour lead at [0, 0, 0] mm",
+                json!({"overrides": {"lead_out_different": true, "lead_out_line_mm": -1.}}),
+                "test-op (Contour setup): Lead-out line length must be zero or more at [0, 0, 0] mm",
             ),
             (
                 json!({"overrides": {"clearance_z_mm": "bad"}}),
@@ -1308,4 +1433,16 @@ fn tabs_and_wear_change_the_profile_motion() {
     let worn = plan(Some("compensation"), json!("wear"));
     assert!(worn.uses_wear_compensation());
     assert!(worn != plain);
+}
+
+#[test]
+fn tabs_by_distance_and_ramped_shape_reach_the_profile() {
+    let tabs = super::tabs(&json!({
+        "placement": "spacing", "spacing_mm": 40., "width": 3., "height": 1., "shape": "trapezoid"
+    }))
+    .unwrap()
+    .unwrap();
+    assert!(matches!(tabs.placement, chipwise_geom::plane2d::TabPlacement::Spacing(s) if s == 40.));
+    assert!(matches!(tabs.shape, chipwise_geom::plane2d::TabShape::Trapezoid { rise_per_mm } if rise_per_mm == 1.));
+    assert!(super::tabs(&json!({"placement": "spacing", "width": 3., "height": 1.})).is_err());
 }

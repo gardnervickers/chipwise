@@ -213,9 +213,10 @@ pub struct Finding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t: Option<f64>,
     /// The measured value in millimetres: a gouge depth, a stock thickness.
+    /// An angle, in degrees, where the code says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<f64>,
-    /// The value it was judged against, in millimetres.
+    /// The value it was judged against, in the unit of `observed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<f64>,
     /// Sampling pitch of the check in millimetres: detail finer than this
@@ -225,6 +226,9 @@ pub struct Finding {
     /// Volume involved, in cubic millimetres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_mm3: Option<f64>,
+    /// The face of the part involved, by its number in the part's mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<usize>,
     /// The part of the tool assembly involved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_part: Option<ToolPart>,
@@ -242,6 +246,11 @@ pub struct Finding {
     /// line for. Shown to people; never matched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// [Finding::id] of the finding this one follows from. The check went
+    /// on without something that finding reports missing, so this one may
+    /// not stand once that is put right: resolve that one first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caused_by: Option<String>,
 }
 
 impl Finding {
@@ -262,11 +271,13 @@ impl Finding {
             limit: None,
             resolution: None,
             volume_mm3: None,
+            face: None,
             tool_part: None,
             machine_part: None,
             body: None,
             fingerprint: None,
             detail: None,
+            caused_by: None,
         }
     }
 

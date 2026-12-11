@@ -19,10 +19,8 @@ impl CuttingSpec {
 
     pub(super) const UNSUPPORTED: Self = Self::new(CutModel::Unsupported, &[]);
 
-    pub(crate) fn for_operation(kind: &str) -> Self {
-        // Match registry kinds, including their native aliases. Client
-        // aliases have already been translated for operations that use them.
-        super::spec(kind).map_or(Self::UNSUPPORTED, |strategy| strategy.cutting)
+    pub(crate) fn for_operation(kind: super::OpKind) -> Self {
+        kind.spec().cutting
     }
 }
 
@@ -47,6 +45,8 @@ pub(crate) enum CutModel {
     Chamfer,
     Tapping,
     ThreadMill,
+    /// Contour cut data for a mill, chamfer cut data for a chamfer mill.
+    Trace,
 }
 
 const END_MILL: &[&str] = &["end_mill"];
@@ -68,7 +68,7 @@ pub(super) const SCALLOP: CuttingSpec =
 pub(super) const FLAT: CuttingSpec = CuttingSpec::new(CutModel::FlatFinish, FLAT_MILLS);
 pub(super) const PROFILE: CuttingSpec = CuttingSpec::new(CutModel::OutsideProfile, FLAT_MILLS);
 pub(super) const SPOT: CuttingSpec = CuttingSpec::new(CutModel::Spot, &["spot_drill"]);
-pub(super) const TAP: CuttingSpec = CuttingSpec::new(CutModel::Tapping, &["tap", "thread_mill"]);
+pub(super) const TAP: CuttingSpec = CuttingSpec::new(CutModel::Tapping, &["tap"]);
 pub(super) const DRILLING: CuttingSpec = CuttingSpec::new(CutModel::Drilling, &["drill"]);
 pub(super) const REAMING: CuttingSpec = CuttingSpec::new(CutModel::Reaming, &["reamer"]);
 pub(super) const HOLES: CuttingSpec = CuttingSpec::new(CutModel::Holes, &["drill", "end_mill"]);
@@ -87,8 +87,12 @@ pub(super) const REST_ROUGH: CuttingSpec =
     CuttingSpec::new(CutModel::Smallest(CutKind::Roughing), PROFILE_MILLS);
 pub(super) const PENCIL: CuttingSpec =
     CuttingSpec::new(CutModel::Smallest(CutKind::Parallel), &["ball_mill"]);
-pub(super) const TRACE: CuttingSpec =
-    CuttingSpec::new(CutModel::Fixed(CutKind::Contour), PROFILE_MILLS);
+/// A trace follows its edges with an end mill, or engraves or breaks them
+/// with a chamfer mill.
+pub(super) const TRACE: CuttingSpec = CuttingSpec::new(
+    CutModel::Trace,
+    &["end_mill", "bull_mill", "ball_mill", "chamfer_mill"],
+);
 pub(super) const ROTARY_ROUGH: CuttingSpec =
     CuttingSpec::new(CutModel::Fixed(CutKind::Roughing), FLAT_MILLS);
 pub(super) const ROTARY_FINISH: CuttingSpec =

@@ -224,8 +224,15 @@ pub fn connect(
         .iter()
         .any(|span| matches!(span, Span::Simultaneous { .. }));
     if turned || from.axis.angle_to(&to.axis) > ANGULAR_EPS {
+        // After the next toolpath's spindle and coolant events, so the part
+        // turns and the tool travels at that toolpath's speed.
+        let events = next
+            .spans
+            .iter()
+            .take_while(|span| matches!(span, Span::Event(_)))
+            .count();
         next.spans.insert(
-            0,
+            events,
             Span::Reposition {
                 from,
                 to,
@@ -296,6 +303,57 @@ fn unit(vector: Vec3) -> Option<Unit3> {
 mod tests {
     use super::*;
     use chipwise_kinematics::profiles;
+
+    #[test]
+    fn the_boundary_to_a_new_orientation_follows_the_next_spindle_start() {
+        use chipwise_geom::Curve3;
+        use chipwise_toolpath::{
+            Feed, MachineEvent, Move, MoveKind, OpId, SpindleDirection, ToolId,
+        };
+        let machine = profiles::named("xyza-table").unwrap();
+        let rapid = |axis: Unit3, from: Point3, to: Point3| Span::ConstantAxis {
+            axis,
+            moves: vec![Move {
+                curve: Curve3::Line { from, to },
+                kind: MoveKind::Rapid,
+                feed: Feed::Rapid,
+                tag: Default::default(),
+            }],
+        };
+        let path = |op: &str, spans| Toolpath {
+            op: OpId(op.into()),
+            tool: ToolId("t".into()),
+            spans,
+            tolerance: Default::default(),
+        };
+        let previous = path(
+            "top",
+            vec![rapid(Unit3::Z, Point3::new(0., 0., 20.), Point3::new(0., 0., 10.))],
+        );
+        let spindle = |rpm| {
+            Span::Event(MachineEvent::Spindle {
+                rpm,
+                direction: SpindleDirection::Cw,
+            })
+        };
+        let mut next = path(
+            "side",
+            vec![
+                spindle(1700.0),
+                rapid(Unit3::Y, Point3::new(0., 20., 0.), Point3::new(0., 10., 0.)),
+            ],
+        );
+        let bounds = Aabb3::from_points([Point3::new(-5., -5., -5.), Point3::new(5., 5., 5.)]);
+        connect(&previous, &mut next, &machine, &Setup::default(), bounds).unwrap();
+        assert_eq!(next.spans[0], spindle(1700.0));
+        assert!(matches!(
+            next.spans[1],
+            Span::Reposition {
+                reason: RepositionReason::OrientationChange,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn positive_a_rotates_part_y_into_the_spindle_and_uses_nearest_winding() {

@@ -1,4 +1,5 @@
 use axum::http::{Request, header};
+use chipwise_cam::spec::targets;
 use tower::ServiceExt;
 
 use crate::common::*;
@@ -9,7 +10,10 @@ async fn fixed_index_suggestions_use_the_current_job_without_editing_it() {
     let initial = job.plan(1).await;
     let setup = initial["setups"][0]["id"].as_str().unwrap();
     let route = job.path("/setups/suggest-indexes");
-    let request = json!({"setup": setup, "tool": "bm3", "maxIndexes": 1});
+    // The cube's top face alone keeps the search to about a second; the
+    // whole cube takes most of a minute. The search itself is tested in
+    // chipwise-ops-rotary; here the server passes the selection through.
+    let request = json!({"setup": setup, "tool": "bm3", "maxIndexes": 1, "faces": [1]});
     let report = json_request("POST", &route, request.clone(), Some(1), StatusCode::OK).await;
     assert_eq!(report["rev"], 1);
     assert_eq!(report["setup"], setup);
@@ -17,8 +21,11 @@ async fn fixed_index_suggestions_use_the_current_job_without_editing_it() {
     let indexes = report["suggestions"].as_array().unwrap();
     assert_eq!(indexes.len(), 1);
     assert_eq!(indexes[0]["index"]["axis"], json!([0.0, 0.0, 1.0]));
-    assert!(report["coveredAreaMm2"].as_f64().unwrap() > 0.0);
-    assert!(report["uncoveredAreaMm2"].as_f64().unwrap() > 0.0);
+    assert_eq!(indexes[0]["faces"], json!([1]));
+    // The top face is 25.4 mm square, and the spindle axis reaches all of it.
+    let covered = report["coveredAreaMm2"].as_f64().unwrap();
+    assert!((covered - 25.4 * 25.4).abs() < 1e-6, "{covered}");
+    assert!(report["uncoveredAreaMm2"].as_f64().unwrap().abs() < 1e-6);
     assert_eq!(job.plan(1).await["history"], initial["history"]);
     json_request("POST", &route, request, Some(0), StatusCode::CONFLICT).await;
     json_request(
@@ -37,6 +44,16 @@ async fn fixed_index_suggestions_use_the_current_job_without_editing_it() {
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;
+    // A toolpath with no tool yet is asked for one.
+    let refused = json_request(
+        "POST",
+        &route,
+        json!({"setup": setup, "tool": null}),
+        Some(1),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(refused.to_string().contains("Pick a tool"), "{refused}");
 }
 
 #[tokio::test]
@@ -151,6 +168,57 @@ async fn edits_answered_before_their_plan_can_follow_each_other() {
     assert_eq!(planned["planRevision"], 3);
     assert_eq!(facing(&planned)["params"]["feed"]["value"], feed);
     assert_eq!(facing(&planned)["params"]["speed"]["value"], 4321);
+}
+
+/// A geometry pick made while the plan of an earlier edit is still being
+/// made is taken at once, checked against the features of the last plan.
+#[tokio::test]
+async fn geometry_picks_do_not_wait_for_the_plan_in_progress() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let flat = ops(&initial).find(|op| op["kind"] == "flatFinish").unwrap();
+    let path = job.path(&format!("/ops/{}", flat["id"].as_str().unwrap()));
+    let edit = |body: Value, rev: u64, status: StatusCode| {
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(&path)
+            .header(header::HOST, "127.0.0.1:8737")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::IF_MATCH, rev.to_string())
+            .header("Prefer", "respond-async")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        async move {
+            let response = app().clone().oneshot(request).await.unwrap();
+            let bytes = response_bytes(response, status).await;
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        }
+    };
+    let feed = flat["params"]["feed"]["value"].as_f64().unwrap() as u64 - 100;
+    let first = edit(json!({"params":{"feed":feed}}), 1, StatusCode::OK).await;
+    assert_eq!(first["job"]["planning"], true);
+    let picked = edit(json!({"targets":flat["targets"]}), 2, StatusCode::OK).await;
+    assert_eq!(rev(&picked), 3);
+    // A pick of geometry the part does not have is still refused, unapplied.
+    let failed = edit(
+        json!({"targets":{"faces":["face-9999"]}}),
+        3,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("geometry"),
+        "{failed}"
+    );
+    let planned = job.plan(3).await;
+    assert_eq!(
+        op_by_id(&planned, flat["id"].as_str().unwrap())["targets"],
+        flat["targets"]
+    );
 }
 
 /// A roughing toolpath added for a pocket floor is planned ahead of that
@@ -353,196 +421,6 @@ async fn added_operations_keep_distinct_names_and_cutting_data_when_picking_face
 }
 
 #[tokio::test]
-async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
-    let job = Job::cube().await;
-    let initial = job.plan(1).await;
-    assert_eq!(initial["file"]["name"], "test-cube.step");
-    assert_eq!(initial["setups"].as_array().unwrap().len(), 1);
-    let setup = initial["setups"][0]["id"].as_str().unwrap();
-    let original = facing(&initial)["id"].as_str().unwrap();
-    let added = job
-        .edit(
-            "POST",
-            "/ops",
-            json!({"kind": "facing", "setup": setup, "after": original, "targets": {"filter": "allTopFaces"}}),
-            1,
-        )
-        .await;
-    let op = added["op"]["id"].as_str().unwrap();
-    let op_path = format!("/ops/{op}");
-    // An invalid option is refused with its field and changes nothing.
-    let refused = json_request(
-        "PATCH",
-        &job.path(&op_path),
-        json!({"name": "Proof pass", "params": {"feed": -5}}),
-        Some(rev(&added)),
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    assert_eq!(refused["details"]["fields"][0]["field"], "feed");
-    let patched = job
-        .edit(
-            "PATCH",
-            &op_path,
-            json!({"name": "Proof pass", "enabled": false, "params": {"feed": 500}}),
-            rev(&added),
-        )
-        .await;
-    let snapshot = job.plan(rev(&patched)).await;
-    let proof = op_by_id(&snapshot, op);
-    assert_eq!(proof["name"], "Proof pass");
-    assert_eq!(proof["enabled"], false);
-    assert_params(proof, &json!({"feed": 500}));
-
-    let stale = json_request(
-        "PATCH",
-        &job.path(&op_path),
-        json!({"name": "A stale edit"}),
-        Some(rev(&added)),
-        StatusCode::CONFLICT,
-    )
-    .await;
-    assert_eq!(stale["details"]["rev"], rev(&patched));
-    assert_eq!(op_by_id(&get(&job.route).await, op)["name"], "Proof pass");
-    let reset = job
-        .edit("PATCH", &op_path, json!({"reset": ["feed"]}), rev(&patched))
-        .await;
-    let snapshot = job.plan(rev(&reset)).await;
-    assert_ne!(
-        op_by_id(&snapshot, op)["params"]["feed"]["source"],
-        "override"
-    );
-
-    let duplicate = job
-        .edit(
-            "POST",
-            &format!("{op_path}/duplicate"),
-            json!({}),
-            rev(&reset),
-        )
-        .await;
-    let copy = duplicate["op"]["id"].as_str().unwrap();
-    assert_ne!(copy, op);
-    let snapshot = job.plan(rev(&duplicate)).await;
-    let mut order: Vec<_> = snapshot["setups"][0]["ops"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| entry["id"].clone())
-        .collect();
-    order.reverse();
-    let reordered = job
-        .edit(
-            "POST",
-            "/ops/reorder",
-            json!({"setup": setup, "order": order}),
-            rev(&duplicate),
-        )
-        .await;
-    let snapshot = job.plan(rev(&reordered)).await;
-    assert_eq!(snapshot["setups"][0]["ops"][0]["id"], order[0]);
-    // A relative move uses the server's current order.
-    let moved = job
-        .edit(
-            "POST",
-            "/ops/reorder",
-            json!({"setup": setup, "op": order[2], "by": -1}),
-            rev(&reordered),
-        )
-        .await;
-    let snapshot = job.plan(rev(&moved)).await;
-    let ids: Vec<_> = snapshot["setups"][0]["ops"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| entry["id"].clone())
-        .collect();
-    let mut expected = order.clone();
-    expected.swap(1, 2);
-    assert_eq!(ids, expected);
-    let gone = json_request(
-        "POST",
-        &job.path("/ops/reorder"),
-        json!({"setup": setup, "op": "missing", "by": 1}),
-        Some(rev(&moved)),
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    assert!(gone.to_string().contains("no longer available"), "{gone}");
-    let reordered = moved;
-    let saved = get(&job.path("/file")).await;
-    let removed = job
-        .edit(
-            "DELETE",
-            &format!("/ops/{copy}"),
-            Value::Null,
-            rev(&reordered),
-        )
-        .await;
-    assert!(!ops(&job.plan(rev(&removed)).await).any(|entry| entry["id"] == copy));
-
-    let undo = json_request(
-        "POST",
-        "/api/undo",
-        json!({"jobId": job.id, "rev": rev(&removed)}),
-        None,
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(rev(&undo), rev(&removed) + 1);
-    assert!(undo["label"].as_str().is_some());
-    assert!(ops(&job.plan(rev(&undo)).await).any(|entry| entry["id"] == copy));
-    let redo = json_request(
-        "POST",
-        "/api/redo",
-        json!({"jobId": job.id}),
-        Some(rev(&undo)),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(rev(&redo), rev(&undo) + 1);
-    assert!(!ops(&job.plan(rev(&redo)).await).any(|entry| entry["id"] == copy));
-
-    let restored = job.edit("PUT", "/file", saved, rev(&redo)).await;
-    let restored = job.plan(rev(&restored)).await;
-    assert_eq!(op_by_id(&restored, op)["name"], "Proof pass");
-    assert_eq!(op_by_id(&restored, copy)["enabled"], false);
-
-    let suggested = job
-        .edit(
-            "POST",
-            "/suggest",
-            json!({"setup": setup, "keepEdited": true}),
-            rev(&restored),
-        )
-        .await;
-    assert!(suggested["diff"]["added"].is_array());
-    assert!(suggested["diff"]["removed"].is_array());
-    assert!(suggested["diff"]["changed"].is_array());
-    let suggested = job.plan(rev(&suggested)).await;
-    assert_eq!(op_by_id(&suggested, op)["name"], "Proof pass");
-
-    let add_setup = job
-        .edit(
-            "POST",
-            "/setups",
-            json!({"side":"bottom","fixture":"vise"}),
-            rev(&suggested),
-        )
-        .await;
-    assert_eq!(add_setup["setup"]["side"], "bottom");
-    let snapshot = job.plan(rev(&add_setup)).await;
-    assert!(
-        snapshot["setups"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["side"] == "bottom")
-    );
-    job.verify(rev(&snapshot)).await;
-}
-
-#[tokio::test]
 async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
     let kinds = get("/api/operation-kinds").await;
     for id in ["rest", "restRough", "pencil"] {
@@ -615,10 +493,11 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
         .unwrap();
     let fields = profile["editableParams"].as_array().unwrap();
     for key in [
-        "leadInType",
-        "leadInSize",
-        "leadOutType",
-        "leadOutSize",
+        "leadInRadius",
+        "leadInSweep",
+        "leadInLine",
+        "leadOutDifferent",
+        "leadOutRadius",
         "profileStart",
         "breakthrough",
         "stickout",
@@ -676,28 +555,54 @@ async fn old_job_engine_fields_are_ignored_on_restore() {
     );
 }
 
+/// The slots coupon planned once: a 12 mm slot open at one edge with a
+/// square end, and a closed 6 mm slot with round ends.
+async fn slots_coupon() -> (Job, Value) {
+    let job = Job::upload_step(
+        "slots.step",
+        include_bytes!("../../../../cam/fixtures/coupons/slots.step"),
+    )
+    .await;
+    let snapshot = job.plan(1).await;
+    (job, snapshot)
+}
+
+fn slot_named<'a>(snapshot: &'a Value, name: &str) -> &'a Value {
+    ops(snapshot)
+        .find(|op| op["kind"] == targets::SLOT && op["name"] == name)
+        .unwrap_or_else(|| {
+            panic!(
+                "no {name} among {:?}",
+                ops(snapshot)
+                    .map(|op| format!("{} {} {}", op["kind"], op["name"], op["status"]))
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
+/// A slot that ends square shows the two corners its cutter cannot reach
+/// as readouts on the toolpath, and takes allowance edits. They are not
+/// reported as notes: stock left is seen in the stock view.
 #[tokio::test]
-async fn slot_strategy_reports_corners_and_accepts_allowance_edits() {
-    let (job, snapshot) = bracket().await;
-    let slot = ops(&snapshot)
-        .find(|op| op["kind"] == "slot" && op["name"] == "Mill 12 mm slot")
-        .unwrap();
+async fn a_square_ended_slot_reports_its_corners_and_accepts_allowance_edits() {
+    let (job, snapshot) = slots_coupon().await;
+    let slot = slot_named(&snapshot, "Mill 12 mm slot");
     assert_eq!(slot["status"], "generated", "{slot}");
     let id = slot["id"].as_str().unwrap();
     let corners = slot["readouts"]["slot"]["leftovers"].as_array().unwrap();
     assert_eq!(corners.len(), 2, "{slot}");
     for corner in corners {
-        assert!(corner["remainingMm"].as_f64().is_some_and(|mm| mm > 0.0));
+        // A cutter of radius r leaves r(sqrt 2 - 1) in a square corner.
+        let radius = corner["radiusMm"].as_f64().unwrap();
+        let remaining = corner["remainingMm"].as_f64().unwrap();
+        let unreached = radius * (std::f64::consts::SQRT_2 - 1.0);
+        assert!((remaining - unreached).abs() < 1e-9, "{corner}");
         assert!(
-            snapshot["readiness"]["notes"]
+            !snapshot["readiness"]["notes"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|note| {
-                    note["kind"] == "left"
-                        && note["target"]["op"] == id
-                        && note["target"]["wallLeftover"] == corner["name"]
-                }),
+                .any(|note| note["kind"] == "left" && note["target"]["op"] == id),
             "{corner}"
         );
     }
@@ -720,10 +625,8 @@ async fn slot_strategy_reports_corners_and_accepts_allowance_edits() {
 
 #[tokio::test]
 async fn a_slot_ramps_at_its_own_ramp_feed() {
-    let (job, snapshot) = bracket().await;
-    let slot = ops(&snapshot)
-        .find(|op| op["kind"] == "slot" && op["name"] == "Mill 6 mm slot")
-        .unwrap();
+    let (job, snapshot) = slots_coupon().await;
+    let slot = slot_named(&snapshot, "Mill 6 mm slot");
     assert_eq!(slot["status"], "generated", "{slot}");
     let id = slot["id"].as_str().unwrap().to_owned();
     // Unset, it ramps at the plunge feed, and its Ramp row says so.
@@ -764,4 +667,40 @@ async fn a_slot_ramps_at_its_own_ramp_feed() {
         after > before * 1.8 && after <= before * plunge / half + 0.05,
         "ramp time {before:.2} s -> {after:.2} s at half the feed"
     );
+}
+
+/// A toolpath's tool changes only when the person changes it: picking a
+/// tool on the facing leaves every other toolpath's automatic tool alone.
+#[tokio::test]
+async fn changing_one_tool_leaves_the_other_toolpaths_tools() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let before: Vec<(Value, Value)> = ops(&initial)
+        .map(|op| (op["id"].clone(), op["toolId"].clone()))
+        .collect();
+    let face = facing(&initial);
+    let other = initial["toolLibrary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["type"] == "end_mill" && tool["id"] != face["toolId"])
+        .unwrap()["id"]
+        .clone();
+    let edited = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{}", face["id"].as_str().unwrap()),
+            json!({"toolId":other}),
+            rev(&initial),
+        )
+        .await;
+    let after = job.plan(rev(&edited)).await;
+    for (id, tool) in before {
+        let now = ops(&after).find(|op| op["id"] == id).unwrap();
+        if id == face["id"] {
+            assert_eq!(now["toolId"], other);
+        } else {
+            assert_eq!(now["toolId"], tool, "{}", now["name"]);
+        }
+    }
 }

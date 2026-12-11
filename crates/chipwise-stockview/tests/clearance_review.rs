@@ -7,8 +7,8 @@ use chipwise_contact::{
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
 use chipwise_stockview::{
-    AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, StockAbove, StockBlank,
-    StockView, swept_stock_above, swept_stock_clear,
+    AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, Region, StockAbove,
+    StockBlank, StockView, swept_stock_above, swept_stock_clear,
 };
 use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Span};
 use std::{f64::consts::TAU, sync::Arc};
@@ -167,10 +167,11 @@ fn local_stock_clearance_remains_available_above_the_boundary_budget() {
     let enclosure = bounds(p(0.0, -200.5, -200.5), p(401.0, 200.5, 200.5));
     let empty_corner = bounds(p(10.0, 180.0, 180.0), p(11.0, 181.0, 181.0));
     assert!(enclosure.contains_point(empty_corner.center()));
-    assert_eq!(stock.clearance_bounds().unwrap(), Some(enclosure));
-    assert!(stock.excludes_box(empty_corner));
-    assert!(!stock.excludes_box(bounds(p(10.0, 0.0, 0.0), p(11.0, 1.0, 1.0))));
-    assert!(!stock.excludes_box(bounds(Point3::ZERO, Point3::ZERO)));
+    assert_eq!(stock.material_bounds(), Some(enclosure));
+    let clear = |bounds| stock.probe(&Region::Box(bounds), 0.0).is_clear();
+    assert!(clear(empty_corner));
+    assert!(!clear(bounds(p(10.0, 0.0, 0.0), p(11.0, 1.0, 1.0))));
+    assert!(!clear(bounds(Point3::ZERO, Point3::ZERO)));
     let coarse = stock.distance_source().unwrap();
     assert!(coarse.contains(p(10.0, 0.0, 0.0)));
     assert!(!coarse.contains(empty_corner.center()));
@@ -189,13 +190,18 @@ fn axial_cylinder_certificate_uses_the_round_shape_of_a_prior_cut() {
     let high = p(10.0, 10.0, 8.5);
     let low = p(10.0, 10.0, 4.25);
     let radius = 2.5;
-    assert!(!original.excludes_axial_cylinder(high, low, radius));
-    assert!(stock.excludes_axial_cylinder(high, low, radius));
-    assert!(stock.excludes_axial_cylinder(low, high, radius));
-    assert!(!stock.excludes_box(bounds(p(7.5, 7.5, 4.25), p(12.5, 12.5, 8.5))));
-    assert!(!stock.excludes_axial_cylinder(high, p(10.0, 10.0, 3.99), radius));
-    assert!(!stock.excludes_axial_cylinder(high, low, 3.01));
-    assert!(!stock.excludes_axial_cylinder(high, p(10.01, 10.0, 4.25), radius));
+    let clear = |stock: &DexelStock, start, end, radius| {
+        let cylinder = Region::Cylinder { start, end, radius };
+        stock.probe(&cylinder, 0.0).is_clear()
+    };
+    assert!(!clear(&original, high, low, radius));
+    assert!(clear(&stock, high, low, radius));
+    assert!(clear(&stock, low, high, radius));
+    let around = Region::Box(bounds(p(7.5, 7.5, 4.25), p(12.5, 12.5, 8.5)));
+    assert!(!stock.probe(&around, 0.0).is_clear());
+    assert!(!clear(&stock, high, p(10.0, 10.0, 3.99), radius));
+    assert!(!clear(&stock, high, low, 3.01));
+    assert!(!clear(&stock, high, p(10.01, 10.0, 4.25), radius));
 }
 
 #[test]
@@ -329,6 +335,38 @@ fn local_sweeps_use_the_committed_opening_and_distinguish_tool_roles() {
         false,
         0.1
     ));
+}
+
+#[test]
+fn a_stock_with_no_material_left_has_no_box_and_nothing_to_meet() {
+    let blank = bounds(Point3::ZERO, p(2.0, 2.0, 2.0));
+    let stock = DexelStock::new(StockBlank::Box(blank), settings(0.25)).unwrap();
+    assert_eq!(stock.material_bounds(), Some(blank));
+    let tools = table(&[("flat", flat(8.0, 4.0))]);
+    let cut = path(
+        "all of it",
+        "flat",
+        vec![lines(Unit3::Z, &[p(-6.0, 1.0, -0.5), p(8.0, 1.0, -0.5)])],
+    );
+    let gone = commit(&stock, &cut, &tools);
+    assert_eq!(gone.material_bounds(), None);
+    assert!(!gone.boundary_within_bounds());
+    assert!(LocalStockClearance::new(&gone, blank).is_none());
+
+    let tool = flat(0.4, 0.5);
+    let pose = |x| ToolPose {
+        tip: p(x, 1.0, 1.0),
+        axis: Unit3::Z,
+    };
+    let motion = LinearMove::new(pose(0.5), pose(1.5), &tool).unwrap();
+    assert!(swept_stock_clear(&gone, &motion, &tool, false, 0.1));
+    // No enclosure is left to measure a top from.
+    assert_eq!(
+        swept_stock_above(&gone, &motion, 0.1, 0.4),
+        StockAbove::Unresolved
+    );
+    // The blank it was cut from still answers for itself.
+    assert!(!swept_stock_clear(&stock, &motion, &tool, false, 0.1));
 }
 
 #[test]
@@ -558,11 +596,16 @@ fn boxes_just_outside_a_curved_dexel_blank_are_excluded() {
         let at = p(30.0, cos * (radius + outside), sin * (radius + outside));
         let half = p(0.001, 0.001, 0.001);
         assert!(
-            stock.excludes_clearance_box(bounds(at - half, at + half)),
+            stock
+                .probe(&Region::Box(bounds(at - half, at + half)), 0.0)
+                .is_clear(),
             "box outside the bar at {at:?}"
         );
         let inside = p(30.0, cos * (radius - outside), sin * (radius - outside));
-        if !stock.excludes_clearance_box(bounds(inside - half, inside + half)) {
+        if !stock
+            .probe(&Region::Box(bounds(inside - half, inside + half)), 0.0)
+            .is_clear()
+        {
             missed += 1;
         }
     }

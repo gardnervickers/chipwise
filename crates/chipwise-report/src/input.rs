@@ -275,6 +275,8 @@ pub struct Readiness {
     pub notes: Vec<Note>,
     pub unfinished: Option<Vec<String>>,
     pub blocked_coverage: Vec<String>,
+    /// How many warnings stand: the workbench's "Worth a look" rows.
+    pub warnings: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -357,11 +359,7 @@ pub struct Setup {
     pub(crate) part_bounds: Option<crate::diagram::Bounds>,
     pub(crate) entry_jaw_top: Option<f64>,
     pub touch_off: String,
-    pub touch_off_labels: Option<[String; 3]>,
-    pub touch_off_summary: Option<String>,
     pub operator_note: String,
-    /// Modeled jaws in work coordinates for a generated flip.
-    pub(crate) flip_vise_jaws: Option<[crate::diagram::Bounds; 2]>,
     pub finished_faces: Option<bool>,
     pub parallels: Option<bool>,
     /// Native cycle estimate, including tool change and dwell time.
@@ -585,6 +583,8 @@ pub(crate) enum ProgramParam {
     TabPlacement,
     Through,
     ParallelsClearX,
+    LeadInRadius,
+    LeadInLine,
 }
 
 impl ProgramParam {
@@ -619,6 +619,8 @@ impl ProgramParam {
             Self::TabPlacement => &["tabPlacement"],
             Self::Through => &["through"],
             Self::ParallelsClearX => &["parallelsClearX"],
+            Self::LeadInRadius => &["leadInRadius"],
+            Self::LeadInLine => &["leadInLine"],
         }
     }
 }
@@ -644,6 +646,19 @@ pub(crate) fn parameter_display(key: &str) -> (&str, NumberStyle) {
         "stickout" => ("stickout", Length),
         "clearance" | "clearanceHeight" => ("planned clearance", Length),
         "retract" | "retractHeight" => ("planned retract", Length),
+        "leadInRadius" => ("lead-in radius", Length),
+        "leadInSweep" => ("lead-in sweep angle", Compact),
+        "leadInLine" => ("lead-in line length", Length),
+        "leadInPerpendicular" => ("perpendicular lead-in line", Compact),
+        "leadInVertical" => ("vertical lead-in radius", Length),
+        "leadOutDifferent" => ("different lead out", Compact),
+        "leadOutRadius" => ("lead-out radius", Length),
+        "leadOutSweep" => ("lead-out sweep angle", Compact),
+        "leadOutLine" => ("lead-out line length", Length),
+        "leadOutPerpendicular" => ("perpendicular lead-out line", Compact),
+        "leadOutVertical" => ("vertical lead-out radius", Length),
+        "leadOverlap" => ("finishing overlap", Length),
+        "profileStart" => ("start point", Compact),
         _ => (key, Compact),
     }
 }

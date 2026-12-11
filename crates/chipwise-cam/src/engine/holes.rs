@@ -11,6 +11,7 @@
 //! milling uses the recognized pitch. With a clockwise cutter, an internal
 //! right-hand thread climbs bottom-up and cuts conventionally top-down.
 
+use crate::spec::OpKind;
 use std::collections::BTreeMap;
 
 use chipwise_camcore::{
@@ -68,16 +69,14 @@ impl NextPlanner for Planner {
             .as_f64()
             .filter(|v| v.is_finite() && *v > 0.0)
             .ok_or_else(|| invalid("The hole tool needs a positive diameter.".into()))?;
-        let kind = kind(operation, tool).map_err(invalid)?;
+        let kind = kind(operation, tool, input.job.rigid_tapping()).map_err(invalid)?;
         let mut thread_mill = if kind == HoleKind::ThreadMill {
             Some(thread_mill_parameters(operation, tool).map_err(invalid)?)
         } else {
             None
         };
         if matches!(kind, HoleKind::Tapping) && !input.job.rigid_tapping() {
-            return Err(invalid(
-                "Rigid tapping requires a machine with spindle synchronization enabled.".into(),
-            ));
+            return Err(invalid("This machine doesn't tap rigidly.".into()));
         }
         let selection = selection(operation).map_err(invalid)?;
         let number = |param: &Param<f64>| optional_number(operation, param).map_err(invalid);
@@ -114,7 +113,7 @@ impl NextPlanner for Planner {
         let mut tap_pilot = None;
         let breakthrough = number(&params::BREAKTHROUGH)?.unwrap_or(1.0);
         let heights =
-            heights::resolve_for(&operation.kind, &operation.overrides, input.operation_setup)
+            heights::resolve_for(operation.kind, &operation.overrides, input.operation_setup)
                 .map_err(invalid)?;
         let CycleLevels {
             initial: clearance,
@@ -334,11 +333,24 @@ impl NextPlanner for Planner {
         };
         let selected = op.with_selection(&selection);
         let op = selected.as_input();
-        let to_next_error = |error: PlanError| NextPlanError::Strategy {
-            operation: error.op.0,
-            stage: format!("{:?}", error.stage),
-            location: error.location.map(|point| point.to_array()),
-            message: error.message,
+        // A machine body or fixture witness stays with the error, so the
+        // refusal names what was hit instead of guessing from the text.
+        let to_next_error = |error: PlanError| {
+            if error.pose_hit.is_some() || error.assembly_contact.is_some() {
+                NextPlanError::Pipeline {
+                    linear_lead_proven: false,
+                    stage: format!("{:?}", error.stage),
+                    message: error.message.clone(),
+                    source: Box::new(error),
+                }
+            } else {
+                NextPlanError::Strategy {
+                    operation: error.op.0,
+                    stage: format!("{:?}", error.stage),
+                    location: error.location.map(|point| point.to_array()),
+                    message: error.message,
+                }
+            }
         };
         let cycle_transfer_floor_point = transfer_floor
             .map(|retract| chart.lift(Point2::ZERO, retract).map(|lifted| lifted.point))
@@ -348,11 +360,14 @@ impl NextPlanner for Planner {
             clearance: clearance_choice,
             ordering: OrderingMode::AsGiven,
             allow_rapids_inside_stock_bound: true,
+            // A milled hole pattern moves between its holes inside one
+            // pass. Those moves are rapids where they are proved clear.
+            rapid_air_links: true,
             cycle_transfer_floor_point,
             ..Default::default()
         };
         drop(prepare);
-        let scene_error = |failure: chipwise_gate::Failure| match failure.plan_error {
+        let scene_error = |failure: chipwise_chain::Failure| match failure.plan_error {
             Some(error) => to_next_error(*error),
             None => NextPlanError::Strategy {
                 operation: operation.id.clone(),
@@ -374,7 +389,7 @@ impl NextPlanner for Planner {
             input
                 .chain
                 .with_input(&op, link_options.clone(), |env_input| {
-                    chipwise_gate::chain::with_planning_environment_with_backend(
+                    chipwise_chain::with_planning_environment_with_backend(
                         &op,
                         env_input,
                         input.contact_backend,
@@ -479,7 +494,7 @@ impl NextPlanner for Planner {
             } else {
                 env_input
             };
-            chipwise_gate::chain::with_permitted_removal_with_backend(
+            chipwise_chain::with_permitted_removal_with_backend(
                 &op,
                 env_input,
                 &authorized_removal,
@@ -500,11 +515,18 @@ impl NextPlanner for Planner {
                 scene_error(failure)
             })
         })?;
-        // A drill's tip travels past the depth its full diameter reaches.
+        // A drill's tip travels past the depth its full diameter reaches. A
+        // through hole that full diameter does not reach the exit of is left
+        // short, as a depth limited above a fixture leaves it, and says so.
+        let leftovers = short_through_hole_readouts(
+            &strategy.short_through_holes(&op, input.job.finish_tolerance_mm),
+            input.resolved_setup,
+        );
         let execution = strategy
             .drill_depths(&op)
             .map(|(tip, full)| super::OperationExecution {
-                readouts: json!({"drillDepths": {"tipTravelMm": tip, "fullDiameterMm": full}}),
+                readouts: json!({"drillDepths": {"tipTravelMm": tip, "fullDiameterMm": full,
+                    "leftovers": leftovers}}),
                 notes: Vec::new(),
             });
         Ok(PlannedOperation {
@@ -579,14 +601,15 @@ fn breakthrough_refusal(
     let tip = error.location?;
     let axis = strategy.axis.get();
     let to_setup = crate::plan::setup_transform(input.resolved_setup).ok()?;
-    let stock_bottom = input.resolved_setup["stock"]["min"][2].as_f64()?;
+    // What lies under the part starts at the surface it rests on.
+    let stock_bottom = crate::fixtures::held_stock(input.resolved_setup).ok()?.min[2];
     if to_setup(contact_at.to_array())[2] > stock_bottom + 1e-6
         || to_setup(tip.to_array())[2] >= stock_bottom
+        // A tip below the surface the part rests on breaks through, whether
+        // or not the model names the hole as through.
         || !strategy.holes.iter().any(|hole| {
             let travel = hole.mouth - tip;
-            hole.through
-                && travel.cross(axis).length() <= 1e-6
-                && travel.dot(axis) >= hole.depth_mm - 1e-6
+            travel.cross(axis).length() <= 1e-6 && travel.dot(axis) >= hole.depth_mm - 1e-6
         })
     {
         return None;
@@ -607,11 +630,24 @@ fn breakthrough_refusal(
             })
             .then_some(limit)
     });
-    let raise_mm = lift_mm.filter(|_| {
-        support.is_some_and(|base| base.name == *fixture)
-            && environment::operation_frame(input.resolved_setup)
-                .is_ok_and(|(_, setup_axis)| setup_axis.angle_to(&strategy.axis) < 1e-9)
-    });
+    // Raising the stock on parallels clears the vise base under it: by the
+    // lift along a drill square to the setup, and for a tilted drill by as
+    // far as its tip goes below the top of the base.
+    let raise_mm = support
+        .is_some_and(|base| base.name == *fixture)
+        .then(|| {
+            let square = environment::operation_frame(input.resolved_setup)
+                .is_ok_and(|(_, setup_axis)| setup_axis.angle_to(&strategy.axis) < 1e-9);
+            if square {
+                *lift_mm
+            } else {
+                let gap = input.resolved_setup["vise"]["underStockClearance"]
+                    .as_f64()
+                    .unwrap_or(0.);
+                Some(stock_bottom - gap - to_setup(tip.to_array())[2] + 0.01)
+            }
+        })
+        .flatten();
     Some(NextPlanError::BreakthroughFixture {
         operation: error.op.0.clone(),
         location: tip.to_array(),
@@ -619,6 +655,32 @@ fn breakthrough_refusal(
         raise_mm,
         depth_limit_z_mm,
     })
+}
+
+/// One stock-left readout per through hole a drill leaves short, at the
+/// depth its full diameter stops, in setup coordinates.
+fn short_through_hole_readouts(short: &[(Hole, f64)], setup: &Value) -> Vec<Value> {
+    let Ok(to_setup) = crate::plan::setup_transform(setup) else {
+        return Vec::new();
+    };
+    short
+        .iter()
+        .enumerate()
+        .map(|(index, (hole, full))| {
+            let name = format!("Drilled hole {}", index + 1);
+            let stop = hole.mouth - hole.axis.get() * *full;
+            let xyz = to_setup(stop.to_array());
+            let remaining = hole.depth_mm - full;
+            let diameter = hole.diameter_mm;
+            // A hole left short is a part not finished: a warning, located
+            // where the full diameter stops (ux40 r2 S10).
+            json!({
+                "name": name, "xyz": xyz, "diameterMm": diameter, "remainingMm": remaining,
+                "severity": "warning",
+                "text": format!("{name} (Ø{diameter:.2} mm) is not drilled through; it stops {remaining:.2} mm above the exit. Raise the part on parallels or relieve the fixture under it to drill through."),
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn hole_notes(notes: &[HoleNote]) -> Value {
@@ -651,7 +713,7 @@ pub(crate) fn breakthroughs(
         .ok()?
         .unwrap_or(1.0);
     let axial_stock = axial_stock(operation).ok()?;
-    let heights = heights::resolve_for(&operation.kind, &operation.overrides, setup).ok()?;
+    let heights = heights::resolve_for(operation.kind, &operation.overrides, setup).ok()?;
     let drills = regions(geometry)
         .filter(|group| !group["refusal"].is_string())
         .filter_map(|group| {
@@ -691,13 +753,13 @@ pub(crate) fn breakthroughs(
     Some(drills)
 }
 
-fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
+fn kind(operation: &Operation, tool: &Value, rigid_tap: bool) -> Result<HoleKind, String> {
     let tap_mode = || params::TAP_MODE.decode(operation.overrides.get(params::TAP_MODE.key()));
-    Ok(match operation.kind.as_str() {
-        "spot" | "spot_drill" => HoleKind::SpotDrill,
-        "thread" | "thread_mill" => HoleKind::ThreadMill,
+    Ok(match operation.kind {
+        OpKind::Spot => HoleKind::SpotDrill,
+        OpKind::Thread => HoleKind::ThreadMill,
         // Only rigid tapping is implemented. Other holders never fall back to it.
-        "tap" | "tapping" => match tap_mode() {
+        OpKind::Tap => match tap_mode() {
             Some("threadMill") => HoleKind::ThreadMill,
             Some(mode @ ("floating" | "floating_holder" | "manual")) => {
                 return Err(format!(
@@ -709,16 +771,19 @@ fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
                     }
                 ));
             }
+            // Unset on a machine that can't tap rigidly: planning chose a
+            // thread mill, unless a tap was picked (a thread mill has teeth).
+            None if !rigid_tap && tool.get("tooth_height").is_some() => HoleKind::ThreadMill,
             _ => HoleKind::Tapping,
         },
-        "counterbore" => HoleKind::Counterbore,
-        "reaming" => HoleKind::Reaming,
-        "bore" => HoleKind::Bore,
-        "drilling" => HoleKind::Drilling,
-        "holes" if matches!(tool["type"].as_str(), Some("end_mill" | "boring_bar")) => {
+        OpKind::Counterbore => HoleKind::Counterbore,
+        OpKind::Reaming => HoleKind::Reaming,
+        OpKind::Bore => HoleKind::Bore,
+        OpKind::Drilling => HoleKind::Drilling,
+        OpKind::Holes if matches!(tool["type"].as_str(), Some("end_mill" | "boring_bar")) => {
             HoleKind::Bore
         }
-        "holes" => HoleKind::Drilling,
+        OpKind::Holes => HoleKind::Drilling,
         _ => return Err(format!("Unsupported hole operation {}", operation.kind)),
     })
 }
@@ -1179,11 +1244,86 @@ fn modeled_bore(
             });
         let mouth = origin + axis.get() * hi;
         let floor = origin + axis.get() * lo;
-        // Hole recognition rounds the axial step depth to two decimals.
-        if mouth.distance(nominal_mouth) > 0.01 || floor.distance(nominal_floor) > 0.01 {
+        // The wall must lie on the programmed axis and start at or below the
+        // programmed mouth. A stepped hole's narrower wall starts below its
+        // mouth, at a counterbore floor, and a through hole's ends at the
+        // part while the drill runs on past it. A wall that runs on past the
+        // programmed floor, as a through bore cut halfway from each end
+        // does, is authorized down to that floor only. Hole recognition
+        // rounds the axial step depth to two decimals.
+        let along = |point: Point3| (point - nominal_mouth).dot(axis.get());
+        let offset = mouth - nominal_mouth;
+        let off_axis = (offset - axis.get() * offset.dot(axis.get())).length();
+        if off_axis > 0.01 || along(mouth) > 0.01 || hi - lo <= 0.0 {
             return None;
         }
-        RemovalCylinder::new(mouth, axis, hi - lo, radius)
+        let runs_on = along(floor) < along(nominal_floor) - 0.01;
+        let depth = along(mouth) - along(floor).max(along(nominal_floor));
+        let bore = RemovalCylinder::new(mouth, axis, depth, radius)?;
+        if runs_on {
+            return Some(bore);
+        }
+        // A drill whose point the model keeps cuts that cone too: authorize
+        // the whole modelled opening, which is air in the model just as the
+        // bore is, so the drill's point is proven against it and not cell by
+        // cell against the faceted cone (#76).
+        Some(
+            drill_point(part, mesh, feature, origin, axis, lo, radius)
+                .and_then(|point| bore.with_point(point))
+                .unwrap_or(bore),
+        )
+    })
+}
+
+/// The axial length of the hole's modelled drill point below the bore's
+/// floor at `floor` along `axis` from `origin`: a cone face of the feature
+/// whose rim meets that floor, whose apex lies on the axis, and whose every
+/// vertex lies within the cone from that rim to that apex.
+fn drill_point(
+    part: &crate::Part,
+    mesh: &TriMesh,
+    feature: &Value,
+    origin: Point3,
+    axis: Unit3,
+    floor: f64,
+    radius: f64,
+) -> Option<f64> {
+    const EPS: f64 = 0.01;
+    feature["faces"].as_array()?.iter().find_map(|member| {
+        let id = u32::try_from(member.as_u64()?).ok()?;
+        let face = part.analysis["faces"].get(id as usize)?;
+        if face["kind"] != "cone" || face["id"].as_u64() != Some(u64::from(id)) {
+            return None;
+        }
+        let vertices: Vec<_> = mesh
+            .face_triangle_ranges(FaceId(id))
+            .iter()
+            .cloned()
+            .flatten()
+            .filter_map(|index| mesh.triangle(index))
+            .flatten()
+            .map(|vertex| {
+                let delta = vertex - origin;
+                let axial = delta.dot(axis.get());
+                (axial, (delta - axis.get() * axial).length())
+            })
+            .collect();
+        let (apex, apex_radial) = vertices
+            .iter()
+            .copied()
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let rim = vertices
+            .iter()
+            .map(|v| v.0)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let point = floor - apex;
+        (apex_radial <= EPS
+            && (rim - floor).abs() <= EPS
+            && point > EPS
+            && vertices
+                .iter()
+                .all(|&(axial, radial)| radial <= radius * (axial - apex) / point + EPS))
+        .then_some(point)
     })
 }
 

@@ -4,7 +4,11 @@ use super::*;
 
 /// A stored kind taken from the command table, not spelled here.
 fn some_kind() -> &'static str {
-    commands()[0].methods[0].strategy().unwrap().native_kind
+    commands()[0].methods[0]
+        .strategy()
+        .unwrap()
+        .native_kind
+        .as_str()
 }
 
 #[test]

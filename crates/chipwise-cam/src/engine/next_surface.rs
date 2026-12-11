@@ -2,7 +2,8 @@
 
 use chipwise_camcore::{
     link::{
-        EntryProbe, EntryStyle, LinkOptions, OrderingMode, PARTIAL_COVERAGE_NOTE, StockLinking,
+        EntryProbe, EntryStyle, LeadLog, LeadShape, LeadStyle, LinkOptions, OrderingMode,
+        StockLinking,
     },
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
@@ -27,14 +28,15 @@ use serde_json::{Value, json};
 use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_range};
 
 use super::spec::params::{
-    AVOID, BOUNDARY, CONTAINMENT, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND, FLOOR_Z, HEIGHT,
-    CROSSOVER_SLOPE, LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, SLOPE_OVERLAP, PATTERN, PLUNGE, Param, RAMP, RAMP_ANGLE, SCALLOP_SEEDS,
-    SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER,
-    STOCK_TO_LEAVE, ramp_angle_deg,
+    AVOID, BOUNDARY, CONTAINMENT, CROSSOVER_SLOPE, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND,
+    FLOOR_Z, HEIGHT, LINK_ORDER, LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param,
+    RAMP, RAMP_ANGLE, SCALLOP_SEEDS, SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN, SLOPE_OVERLAP,
+    SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER, STOCK_TO_LEAVE, ramp_angle_deg,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error,
+    leads::{Leads, outcomes},
 };
 
 /// Entry ramp angle for surface finishes, in degrees. A finish enters the
@@ -54,6 +56,20 @@ fn set_entry_ramp_angle(entry: &mut [EntryStyle], angle: f64) {
             | EntryStyle::RampFollowingPass { ramp_angle } => *ramp_angle = angle,
             _ => {}
         }
+    }
+}
+
+/// The piece order the operation asks for: `nearest`, which stays on the
+/// feature it is cutting, or `pattern`, the rows or levels in turn across
+/// the part.
+fn link_order(
+    operation: &crate::Operation,
+    nearest: OrderingMode,
+    pattern: OrderingMode,
+) -> OrderingMode {
+    match LINK_ORDER.decode(operation.overrides.get(LINK_ORDER.key())) {
+        Some("pattern") => pattern,
+        _ => nearest,
     }
 }
 
@@ -195,20 +211,26 @@ impl NextPlanner for FinishingPlanner {
             retract: feed,
             rapid: None,
         };
-        // A parallel finish keeps the rows it can enter and reports the
-        // pieces it cannot, rather than refusing the whole surface. The
-        // suggested ball rest pass still refuses: on its own it would repeat
-        // the first parallel pass with the same cutter.
-        let partial_coverage = matches!(kind, FinishKind::Parallel | FinishKind::SteepShallow)
-            && geometry["ball_rest"] != true
+        // A surface finish keeps the passes it can enter and
+        // reports the pieces it cannot, rather than refusing the whole
+        // surface over one corner the roughing did not reach. The suggested
+        // ball rest pass still refuses: on its own it would repeat the first
+        // parallel pass with the same cutter.
+        let partial_coverage = matches!(
+            kind,
+            FinishKind::Parallel
+                | FinishKind::SteepShallow
+                | FinishKind::Waterline
+                | FinishKind::Scallop
+        ) && geometry["ball_rest"] != true
             || geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
         let run = |pattern: &dyn Pattern, mut options: LinkOptions, selection: &Selection| {
             options.spline_stay_down = spline_stay_down;
             options.allow_partial_coverage = partial_coverage;
+            // A piece it cannot connect is left out and reported, not the
+            // whole finish refused.
+            options.skip_unlinkable = partial_coverage;
             set_entry_ramp_angle(&mut options.entry, ramp_angle.to_radians());
-            // Rapid down to just above the incoming stock and feed only the
-            // rest of each entry (#29).
-            options.two_stage_axial_moves = true;
             let job = OpInput {
                 op: OpId(operation.id.clone()),
                 tool: ToolId(tool.into()),
@@ -268,9 +290,11 @@ impl NextPlanner for FinishingPlanner {
         };
 
         let parallel = |selection: &Selection| -> Result<PlannedOperation, NextPlanError> {
-            let direction = if matches!(
+            // Rows cut both ways unless one-way rows are asked for, so the
+            // cutter stays on the surface from one row to the next.
+            let direction = if !matches!(
                 LINKING.decode(operation.overrides.get(LINKING.key())),
-                Some("zigzag")
+                Some("oneWay" | "one-way")
             ) || PATTERN.decode(operation.overrides.get(PATTERN.key()))
                 == Some("zigzag")
             {
@@ -289,9 +313,23 @@ impl NextPlanner for FinishingPlanner {
                 } else {
                     0.0
                 });
+            let stepover = positive(&STEPOVER)?;
             let mut options = LinkOptions {
+                ordering: link_order(operation, OrderingMode::ShortestLink, OrderingMode::AsGiven),
                 stock_linking: StockLinking::Incoming,
+                local_stock_clearance: true,
+                // Beside a wall that still carries its allowance, drop
+                // straight onto the start of a row.
+                drop_beside_stock_rim: 1.0,
                 full_retract_between_pieces: direction != CuttingDirection::Zigzag,
+                // Rows that cut both ways step across to the next row on
+                // the surface. Twice the row spacing covers neighbours
+                // whose ends do not line up.
+                cutting_step_max_length: if direction == CuttingDirection::Zigzag {
+                    2.0 * stepover
+                } else {
+                    0.0
+                },
                 ..LinkOptions::default()
             };
             // A straight raster can usually enter across the blank edge.
@@ -302,7 +340,7 @@ impl NextPlanner for FinishingPlanner {
             });
             let pattern = ParallelFinish {
                 angle: angle.to_radians(),
-                stepover: positive(&STEPOVER)?,
+                stepover,
                 direction,
             };
             submit(
@@ -313,7 +351,9 @@ impl NextPlanner for FinishingPlanner {
                 selection,
             )
         };
-        let waterline = |selection: &Selection| -> Result<PlannedOperation, NextPlanError> {
+        let waterline = |selection: &Selection,
+                         stepdown: f64|
+         -> Result<PlannedOperation, NextPlanError> {
             let mesh = input.part_mesh().map_err(error)?;
             let part = Bvh::new(mesh).with_simd_candidates(
                 input.contact_backend == chipwise_contact::ContactBackend::Simd,
@@ -321,25 +361,64 @@ impl NextPlanner for FinishingPlanner {
             let pattern = Waterline {
                 part: &part,
                 allowance,
-                stepdown: positive(&STEPDOWN)?,
+                stepdown,
                 detect_flats: true,
                 flat_angle_tolerance: 0.1_f64.to_radians(),
                 stepover: positive(&STEPOVER)?,
                 max_scallop: None,
             };
-            submit(
+            let mut options = LinkOptions {
+                // Levels finish area by area, each through all its levels,
+                // as Fusion orders contours by area (#183).
+                ordering: link_order(operation, OrderingMode::ByRegion, OrderingMode::ByDepth),
+                stock_linking: StockLinking::Incoming,
+                local_stock_clearance: true,
+                drop_beside_stock_rim: 1.0,
+                // A level steps down the wall to the next one, and
+                // a flat's row steps across to the next, where the
+                // two are within twice their spacing.
+                cutting_step_max_length: 2.0 * positive(&STEPOVER)?.max(stepdown),
+                ..LinkOptions::default()
+            };
+            // A waterline pass has no lead unless one is set. A lead
+            // that is set comes before the pass's own entry and may cut
+            // the finishing skin on its way to the wall. Roughing leaves
+            // steps beside the wall, so the lead is tried again with a
+            // vertical arc that starts above them. Where neither fits,
+            // the planning record says so.
+            let leads = Leads::of(operation, 0.0).map_err(error)?;
+            let lead_log = LeadLog::default();
+            if leads.lead_in.is_some() || leads.lead_out.is_some() {
+                let styles = |lead: Option<LeadShape>| {
+                    let mut styles = Vec::new();
+                    if let Some(lead) = lead {
+                        styles.push(LeadStyle::Shape(lead));
+                        if lead.vertical_radius == 0.0 {
+                            styles.push(LeadStyle::Shape(LeadShape {
+                                vertical_radius: lead.radius.max(lead.line_length).max(stepdown),
+                                ..lead
+                            }));
+                        }
+                    }
+                    styles.push(LeadStyle::None);
+                    styles
+                };
+                options.lead_in = styles(leads.lead_in);
+                options.lead_out = styles(leads.lead_out);
+                options.cutting_leads = true;
+                options.lead_log = Some(lead_log.clone());
+            }
+            let mut planned = submit(
                 &pattern.fixed(axis.0, feed),
                 &pattern
                     .fixed(axis.0, feed)
                     .prefix(WATERLINE_ENTRY_PROBE_PASSES),
                 WATERLINE_ENTRY_PROBE_PASSES,
-                LinkOptions {
-                    ordering: OrderingMode::ByRegion,
-                    stock_linking: StockLinking::Incoming,
-                    ..LinkOptions::default()
-                },
+                options,
                 selection,
-            )
+            )?;
+            planned.record.leads.extend(outcomes(&lead_log.pieces()));
+            Ok(planned)
         };
 
         let mut planned = if kind == FinishKind::Scallop {
@@ -417,6 +496,8 @@ impl NextPlanner for FinishingPlanner {
                     LinkOptions {
                         ordering: OrderingMode::AsGiven,
                         stock_linking: StockLinking::Incoming,
+                        local_stock_clearance: true,
+                        drop_beside_stock_rim: 1.0,
                         ..LinkOptions::default()
                     },
                     &selection,
@@ -477,7 +558,7 @@ impl NextPlanner for FinishingPlanner {
         } else if kind == FinishKind::Parallel {
             parallel(&selection)?
         } else if kind == FinishKind::Waterline {
-            waterline(&selection)?
+            waterline(&selection, positive(&STEPDOWN)?)?
         } else {
             // Steep first, then the shallow rows, each over its own band
             // of the slopes the selection allows.
@@ -493,7 +574,19 @@ impl NextPlanner for FinishingPlanner {
                 ));
             }
             let (steep, shallow) = slope_bands(&selection, crossover, overlap);
-            let steep = waterline(&steep);
+            // Levels as far apart as the rows' cusp allows on the shallowest
+            // slope of the steep band: there a level spacing s along the
+            // axis leaves the same cusp as rows s / sin(slope) apart. A
+            // stepdown set on the toolpath wins.
+            let stepdown = match wanted(&STEPDOWN)? {
+                Some(stepdown) if stepdown > 0.0 => stepdown,
+                _ => {
+                    let shallowest = steep.slope.map_or(0.0, |(low, _)| low);
+                    let matched = positive(&STEPOVER)? * chipwise_trig::sin(shallowest);
+                    matched.max(positive(&STEPDOWN)?)
+                }
+            };
+            let steep = waterline(&steep, stepdown);
             let shallow = parallel(&shallow);
             match (steep, shallow) {
                 (Ok(steep), Ok(shallow)) => followed_by(steep, shallow),
@@ -503,12 +596,9 @@ impl NextPlanner for FinishingPlanner {
             }
         };
         if let Some(path) = &planned.path
-            && let Some(chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(
-                note,
-            ))) = path.spans.first()
-            && note.starts_with(PARTIAL_COVERAGE_NOTE)
+            && let Ok(to_setup) = crate::plan::setup_transform(input.resolved_setup)
+            && let Some(note) = crate::coverage_warning(&path.spans, &to_setup)
         {
-            let note = note.clone();
             planned
                 .execution
                 .get_or_insert_with(|| OperationExecution {
@@ -677,6 +767,15 @@ fn finishing_error(
             .map_or(String::new(), |(_, height)| {
                 format!(" Incoming stock stands {height}")
             });
+        // The linker names what blocks the piece when it knows: the holder,
+        // or lifting out of the previous piece.
+        let blocker =
+            detail
+                .split_once(" What blocks it is ")
+                .map_or(String::new(), |(_, rest)| {
+                    let sentence = rest.split(" Incoming stock stands ").next().unwrap_or(rest);
+                    format!(" What blocks it is {sentence}")
+                });
         let alternative = match kind {
             FinishKind::Parallel => {
                 "Change the pass angle to approach from an open edge, or raise Floor Z."
@@ -688,7 +787,7 @@ fn finishing_error(
             }
         };
         format!(
-            "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{stock_height} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"
+            "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{blocker}{stock_height} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"
         )
     } else {
         return error;
@@ -734,8 +833,11 @@ fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
 pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
     // Generated finish geometry also carries target_faces for display. Only
     // the resolver's authored face set restricts cutting contact.
+    // Steep and shallow always keeps to its faces: unbounded, its levels
+    // would follow every wall of the part.
     let target = if input.geometry["selected_floor_z"].is_number()
-        || crate::operation_targets::rest_kind(&input.operation.kind)
+        || (crate::operation_targets::rest_kind(input.operation.kind.as_str())
+            || input.operation.kind == super::spec::targets::STEEP_SHALLOW_FINISH)
             && input.geometry["target_faces"].is_array()
     {
         Target::Faces(
@@ -824,7 +926,7 @@ pub(super) fn selection_for_target(
         .collect::<Result<_, _>>()
         .map_err(error)?;
     let height = value(&HEIGHT)
-        .map(|height| height_range(&input.operation.kind, height))
+        .map(|height| height_range(input.operation.kind.as_str(), height))
         .transpose()
         .map_err(error)?;
     Ok(Selection {
@@ -959,6 +1061,54 @@ mod tests {
     }
 
     #[test]
+    fn a_finish_refusal_keeps_what_the_linker_says_blocks_it() {
+        use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage};
+        use chipwise_toolpath::OpId;
+        use serde_json::json;
+
+        let refused = |detail: &str| {
+            let source = PlanError::new(
+                &OpId("op".into()),
+                Stage::Linking,
+                None,
+                PlanErrorKind::NoAdmissibleEntry,
+                detail,
+            );
+            let error = super::finishing_error(
+                super::NextPlanError::Pipeline {
+                    linear_lead_proven: false,
+                    message: source.to_string(),
+                    source: Box::new(source),
+                    stage: "Link".into(),
+                },
+                crate::Bounds {
+                    min: [0.0; 3],
+                    max: [10.0; 3],
+                },
+                super::FinishKind::Parallel,
+                &json!({}),
+            );
+            let super::NextPlanError::Pipeline { message, .. } = error else {
+                unreachable!()
+            };
+            message
+        };
+        let holder = refused(
+            "No admissible entry, lead-in or link reaches this piece. What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first. Incoming stock stands 1.0 mm above the tool tip at this entry point.",
+        );
+        assert!(
+            holder.starts_with(
+                "The cutter cannot reach a finishing pass with a clear approach or withdrawal. What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first. Incoming stock stands 1.0 mm"
+            ),
+            "{holder}"
+        );
+        let plain = refused(
+            "No admissible entry, lead-in or link reaches this piece. Rough this area first.",
+        );
+        assert!(!plain.contains("What blocks it"), "{plain}");
+    }
+
+    #[test]
     fn boundary_sources_keep_their_geometry_mode_and_signed_offset() {
         use chipwise_camcore::select::{BoundaryGeometry, ToolContainment};
         use serde_json::json;
@@ -1029,64 +1179,40 @@ mod tests {
         }
     }
 
+    /// On the dome coupon, so the one surface finish plans in seconds. That
+    /// the mold's own finish generates is checked by its integration test.
     #[test]
-    fn faced_mold_generates_cross_finish_and_explains_entry_refusals() {
-        let part = analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
+    fn a_faced_dome_generates_its_surface_finish_and_reuses_it() {
+        let part =
+            analyse_step(include_bytes!("../../../../cam/fixtures/coupons/dome.step")).unwrap();
         let mut job = Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap()
             .job;
+        let surface = super::super::spec::targets::STEEP_SHALLOW_FINISH;
         for operation in &mut job.operations {
-            operation.enabled &= matches!(
-                operation.kind.as_str(),
-                "facing" | "parallel_finish" | "waterline_finish"
-            );
+            operation.enabled &=
+                [super::super::spec::OpKind::Facing, surface].contains(&operation.kind);
         }
         let mut planner = Planner::default();
-        ENTRY_PROBE_REFUSALS.set(0);
         let cold = planner.plan_preview(&part, job.clone()).unwrap();
 
-        let operation = |id| cold.job.operations.iter().find(|op| op.id == id).unwrap();
+        // The suggested surface finish is one steep-and-shallow pass, and
+        // it keeps the rows and levels it can enter.
         let published: Vec<_> = cold
             .programs
             .iter()
             .flat_map(|setup| &setup.toolpaths)
             .map(|path| path.op.0.as_str())
-            // Other registered strategies may also publish; only check finishing.
-            .filter(|id| id.contains("-parallel_finish-") || id.contains("-waterline_finish-"))
+            .filter(|id| id.contains(surface.as_str()))
             .collect();
-        // The parallel finish keeps the rows it can enter; the waterline and
-        // the ball rest pass still refuse at their first entry.
-        assert_eq!(
-            published,
-            [
-                "top-parallel_finish-94b94e787248beee",
-                "top-parallel_finish-acce26915cf2086f"
-            ]
-        );
-        // At the finishing entry angle one of the two refusals comes from
-        // its entry-probe prefix; the other comes from the full linker.
-        assert_eq!(ENTRY_PROBE_REFUSALS.get(), 1);
-
-        for (id, guidance) in [(
-            "top-waterline_finish-94b94e787248beee",
-            "finish a shallower band",
-        )] {
-            let refused = operation(id);
-            assert!(refused.enabled);
-            assert_eq!(refused.status.as_deref(), Some("refused"));
-            let reason = refused.reason.as_deref().unwrap();
-            assert!(reason.contains("Rough an entry opening"), "{reason}");
-            assert!(reason.contains(guidance), "{reason}");
-            assert!(reason.contains("near setup X"), "{reason}");
-        }
-        let rest = operation("top-parallel_finish-be3dcc38178570ba");
-        assert!(rest.enabled);
-        assert_eq!(rest.status.as_deref(), Some("refused"));
-        let reason = rest.reason.as_deref().unwrap();
-        // The coarse stock bound lets rest finishing reach the entry probe.
-        assert!(reason.contains("Rough an entry opening"), "{reason}");
-        assert!(!reason.contains("lattice"), "{reason}");
+        assert_eq!(published.len(), 1, "{published:?}");
 
         let warm = planner.plan_preview(&part, job).unwrap();
         let activity: Vec<_> = warm
@@ -1100,7 +1226,7 @@ mod tests {
             .iter()
             .filter(|outcome| outcome.planning.is_some())
             .count();
-        assert!(planned >= 5);
+        assert!(planned >= 2, "{planned}");
         assert_eq!(activity.len(), planned);
         assert!(
             activity

@@ -1,0 +1,58 @@
+// Keys over the workbench. Esc steps back one thing at a time: a picking
+// mode, a panel, the add pane, a menu, the selection, the open toolpath,
+// then working in one setup.
+import { S, redraw, viewport } from './state.ts';
+import { redo, saveJob, undo } from './session.ts';
+import { stepSpeed, togglePlay } from './plan.ts';
+import { closeMenu, closePanel, deselect, leaveAdding, openAdder, setFocus, setSelection, takeFirstProposal } from './select.ts';
+import { openOp, pickBox, removeLastPick, selectionFaces, stepRung } from './picking.ts';
+import { disarm } from './setup.ts';
+import { opAct } from './edits.ts';
+import { openTabAt } from './inspect.ts';
+import { closeDrawer, hideShop } from './shop.ts';
+import { update } from './view.ts';
+
+export function deletesToolpath(target: Element | null) {
+  return Boolean(S.doc?.ops.has(S.selected) && !pickBox(openOp()) && !S.sel && !S.panel && target?.closest?.('.left'));
+}
+
+export function onKey(e: KeyboardEvent) {
+  if (S.shop.open) { if (e.key === 'Escape') hideShop(); return; }
+  if (e.key === 'Escape' && S.drawer?.open) { closeDrawer(); return; }
+  if (S.ctxMenu && e.key === 'Escape') { S.ctxMenu = null; redraw(); return; }
+  const target = e.target as HTMLElement;
+  if (target.closest?.('input,select,textarea,[role="slider"]')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void saveJob(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) void redo(); else void undo(); return; }
+  if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && S.lastHover && stepRung(e.shiftKey)) { e.preventDefault(); return; }
+  if (e.key === ']') { stepSpeed(1); return; }
+  if (e.key === '[') { stepSpeed(-1); return; }
+  // On an open toolpath, keys 1 to 5 jump to its tabs.
+  if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && openTabAt(Number(e.key) - 1)) return;
+  if (e.key === 'Escape') {
+    if (S.armed) { disarm(); update(); return; }
+    if (S.orientPick) { S.orientPick = null; update(); return; }
+    if (S.valuePick) { S.valuePick = null; viewport.setLines(); viewport.setHighlight(selectionFaces()); update(); return; }
+    if (S.zeroPick) { S.zeroPick = null; S.snapHot = null; update(); return; }
+    if (S.menu) { closeMenu(); return; }
+    if (S.panel) { closePanel(); return; }
+    if (leaveAdding()) return;
+    if (S.chain && !S.chain.paused) { S.chain = null; viewport.setLines(); update(); return; }
+    if (S.live) { S.live = null; S.heightGhost = null; viewport.setHighlight(selectionFaces()); update(); return; }
+    if (S.sel) setSelection(null);
+    else if (S.doc?.ops.has(S.selected)) deselect();
+    else if (S.focus) setFocus(null);
+    return;
+  }
+  // While picking, Backspace takes the last pick off rather than deleting the toolpath.
+  if ((e.key === 'Delete' || e.key === 'Backspace') && removeLastPick()) { e.preventDefault(); return; }
+  // Delete takes the open toolpath away only with focus in the job browser,
+  // where its row is: never from its pane, the view or the page, and never
+  // while picking.
+  if ((e.key === 'Delete' || e.key === 'Backspace') && deletesToolpath(target)) { e.preventDefault(); opAct('delete'); return; }
+  if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { e.preventDefault(); openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
+  if (target.closest?.('button')) return;
+  if (e.key === 'Enter' && S.sel && !S.selected) { takeFirstProposal(); return; }
+  if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'f') viewport.fit();
+}

@@ -8,24 +8,27 @@
 //! shared Selection API.
 
 use chipwise_camcore::{
-    link::EntryStyle,
+    link::{EntryStyle, LeadLog, LeadSelection, LeadShape, LeadStyle},
     pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_geom::{
-    Point2, PointIn, Unit3, UnitIn, Vec3,
-    plane2d::{Contour2, OffsetOptions, Region2, TabPlacement, TabShape},
+    Point2, Point3, PointIn, Vec3,
+    plane2d::{Contour2, TabPlacement, TabShape},
 };
 use chipwise_ops_prismatic::contour::{
-    Boundary, Compensation, Contour, Direction, Finishing, Lead, Ordering, Side, StockCutting, Tabs,
+    Boundary, Compensation, Contour, DEFAULT_RAMP_ANGLE_DEG, Direction, Finishing, Lead, Ordering,
+    Side, StockCutting, Tabs,
 };
-use chipwise_stockview::{DexelStock, PlaneFrame};
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
 use super::ramp_feed::RAMP_FEED_READOUT;
 use super::spec::params::{self, Param};
-use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
+use super::{
+    NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
+    leads::{LeadEnd, Leads, outcomes},
+};
 
 mod stock_links;
 
@@ -147,7 +150,11 @@ impl NextPlanner for Planner {
             .get(&settings)
             .or_else(|| params::PROFILE_ENTRY.get(input.geometry))
             .unwrap_or(&Value::Null);
-        let profile_start = profile_start(&settings, profile_entry).map_err(invalid)?;
+        let to_chart = frame.frame.inverse();
+        let profile_start = profile_start(&settings, profile_entry, input.part, |point| {
+            to_chart.apply_point(PointIn::new(point)).into_inner()
+        })
+        .map_err(invalid)?;
         let radial_stock = optional_number(
             &params::LEAVE_WALLS,
             params::LEAVE_WALLS
@@ -187,6 +194,17 @@ impl NextPlanner for Planner {
             tolerance,
         )
         .map_err(invalid)?;
+        // An open chain's passes run on past its ends by the tangential
+        // extension, and past its end by a distance of its own when asked.
+        let (extension, end_extension) = tangential_extensions(&settings).map_err(invalid)?;
+        if extension > 0. || end_extension > 0. {
+            for boundary in &mut boundaries {
+                *boundary = boundary
+                    .clone()
+                    .extended(extension, end_extension, tolerance / 100.)
+                    .map_err(|error| invalid(format!("Tangential extension: {error}")))?;
+            }
+        }
         if let Some(start) = profile_start {
             let [boundary] = boundaries.as_mut_slice() else {
                 return Err(invalid(
@@ -197,6 +215,21 @@ impl NextPlanner for Planner {
                 .clone()
                 .with_start_near(start, tolerance)
                 .map_err(|error| invalid(error.to_string()))?;
+        } else {
+            // With no authored start, a closed loop starts on its longest
+            // straight edge, where the leads have the most room: half-way
+            // along it, or a quarter of the way where holding tabs are on,
+            // because a tab sits in the middle of that edge.
+            let tabbed = params::TABS
+                .get(&settings)
+                .is_some_and(|tabs| !tabs.is_null() && tabs != &Value::Bool(false));
+            let fraction = if tabbed { 0.25 } else { 0.5 };
+            for boundary in &mut boundaries {
+                *boundary = boundary
+                    .clone()
+                    .with_start_on_longest_edge(fraction, tolerance)
+                    .map_err(|error| invalid(error.to_string()))?;
+            }
         }
         release_order(&mut boundaries);
         let ordering = if boundaries
@@ -210,20 +243,7 @@ impl NextPlanner for Planner {
         let mut tabs =
             tabs(params::TABS.get(&settings).unwrap_or(&Value::Null)).map_err(tab_error)?;
         if let Some(tabs) = &mut tabs {
-            let flip = input.resolved_setup["automatic_flip"].is_object()
-                && input.geometry["required_flip_cut"] == true
-                && boundaries
-                    .iter()
-                    .all(|boundary| boundary.side == Side::Outside && boundary.contour.is_closed());
-            let bottom = if flip {
-                let incoming = input.chain.job_stock().query_view().ok_or_else(|| {
-                    tab_error("Holding tabs on a flip need a carried stock snapshot.".into())
-                })?;
-                flip_web_bottom(&incoming, frame.frame, &boundaries, radial_stock, tolerance)
-                    .map_err(tab_error)?
-            } else {
-                stock.min[2]
-            };
+            let bottom = stock.min[2];
             if floor > bottom + 1e-6 {
                 let adjustment = if crate::fixtures::lowest_side_depth(input.operation_setup)
                     .is_some_and(|limit| limit > bottom + 1e-6)
@@ -239,6 +259,23 @@ impl NextPlanner for Planner {
                 )));
             }
             tabs.height += (bottom - floor).max(0.);
+        }
+        let wear = compensation == Compensation::Wear;
+        let diameter = input
+            .tool
+            .and_then(|tool| tool["diameter"].as_f64())
+            .filter(|diameter| diameter.is_finite() && *diameter > 0.0);
+        let (lead_in, lead_out, overlap) = leads(&settings, diameter, wear).map_err(invalid)?;
+        // The leads enter and leave at the start of the loop at full depth,
+        // so the tabs keep the leads' reach away from it.
+        if let Some(tabs) = &mut tabs {
+            let reach = |lead: Lead| match lead {
+                Lead::Shape(shape) => shape.radius + shape.line_length,
+                Lead::Line(size) | Lead::Arc(size) => size,
+                Lead::ArcWithLine(size) => 2.0 * size,
+                Lead::None => 0.0,
+            };
+            tabs.seam_clearance = reach(lead_in).max(reach(lead_out));
         }
         let pattern = Contour {
             boundaries,
@@ -258,14 +295,18 @@ impl NextPlanner for Planner {
             tabs,
             ordering,
             compensation,
+            overlap,
         };
-        let wear = compensation == Compensation::Wear;
-        let lead_in = lead(&settings, profile_entry, LEAD_IN, wear).map_err(invalid)?;
         let lateral_leads = !matches!(lead_in, Lead::None);
-        let mut links = pattern.link_options(
-            lead_in,
-            lead(&settings, profile_entry, LEAD_OUT, wear).map_err(invalid)?,
-        );
+        let mut links = pattern.link_options(lead_in, lead_out);
+        // A profile that stops short of the stock's underside, as in a vise,
+        // leaves a ledge at its last level, and a lead whose outer end is
+        // over that ledge would rest on it. The same lead with a vertical
+        // arc starts above the ledge and comes down to depth off the wall.
+        // Wear compensation changes on the lead's straight part and keeps
+        // the lead it was given.
+        let lifted = [&mut links.lead_in, &mut links.lead_out]
+            .map(|styles| compensation != Compensation::Wear && with_vertical_arc(styles));
         if input.geometry["regions"]
             .as_array()
             .is_some_and(|r| r.len() > 1 && r.iter().any(|r| r.get("guide_profile").is_some()))
@@ -277,7 +318,7 @@ impl NextPlanner for Planner {
         let span = Vec3::from_array(stock.max) - Vec3::from_array(stock.min);
         let ramp_angle = params::ramp_angle_deg(params::RAMP_ANGLE.get(&settings))
             .map_err(invalid)?
-            .unwrap_or(8.0);
+            .unwrap_or(DEFAULT_RAMP_ANGLE_DEG);
         let ramp_angle_deg = ramp_angle;
         let ramp_angle = ramp_angle.to_radians();
         links.entry = vec![
@@ -372,6 +413,7 @@ impl NextPlanner for Planner {
                 .from_stock(cutting)
                 .with_feeds(finish_feed, stock_ramp)
                 .with_lateral_leads(lateral_leads)
+                .with_ramp_angle(ramp_angle)
         });
         let strategy = from_stock
             .as_ref()
@@ -400,6 +442,9 @@ impl NextPlanner for Planner {
             clearance_margin: links.safe_distance,
             parameters: Default::default(),
         };
+        // The linker's record of which leads went in as set.
+        let lead_log = LeadLog::default();
+        links.lead_log = Some(lead_log.clone());
         let (mut planned, stock_report) = if let Some(from_stock) = &from_stock {
             let (planned, report) = stock_links::plan(chain, op, links, from_stock)?;
             (planned, Some(report))
@@ -441,69 +486,28 @@ impl NextPlanner for Planner {
                 notes,
             });
         }
-        planned
+        let execution = planned
             .execution
             .get_or_insert_with(|| super::OperationExecution {
                 readouts: json!({}),
                 notes: Vec::new(),
+            });
+        execution.readouts[RAMP_FEED_READOUT] = json!(ramp_used);
+        // Leads that were shortened or replaced go on the planning record.
+        // The lead with its vertical arc is the lead that was asked for.
+        planned.record.leads = outcomes(&lead_log.pieces())
+            .into_iter()
+            .filter(|lead| {
+                let end = match lead.end {
+                    LeadEnd::In => 0,
+                    LeadEnd::Out => 1,
+                };
+                !(lifted[end]
+                    && matches!(lead.used, LeadSelection::Style { index: 1, scale } if scale == 1.0))
             })
-            .readouts[RAMP_FEED_READOUT] = json!(ramp_used);
+            .collect();
         planned.spindle_rpm = Some(spindle);
         Ok(planned)
-    }
-}
-
-fn flip_web_bottom(
-    stock: &DexelStock,
-    frame: PlaneFrame,
-    boundaries: &[Boundary],
-    radial_stock: f64,
-    tolerance: f64,
-) -> Result<f64, String> {
-    // Look beneath the flipped part, alongside the retained wall. The clamped
-    // part extends farther down than this web. Allow for transverse dexel error
-    // so the finished wall itself does not count as stock outside the profile.
-    let down = frame.apply_unit(UnitIn::new(Unit3::NEG_Z)).into_inner();
-    let wall = Region2::from_contours(
-        boundaries
-            .iter()
-            .map(|boundary| boundary.contour.clone())
-            .collect(),
-        tolerance,
-    )
-    .map_err(|error| error.to_string())?;
-    let probes = wall
-        .offset(
-            radial_stock + 2.0 * tolerance,
-            OffsetOptions {
-                tolerance_mm: (tolerance / 8.0).clamp(1e-7, 0.01),
-            },
-        )
-        .map_err(|error| error.to_string())?;
-    let mut remaining_samples = 100_000_usize;
-    let mut bottom = f64::INFINITY;
-    for component in probes.region.components() {
-        for segment in component.outer.segments() {
-            let count = (segment.length() / tolerance).ceil() as usize;
-            remaining_samples = remaining_samples.checked_sub(count).ok_or_else(|| {
-                "The flip contour exceeds the carried stock sampling limit.".to_owned()
-            })?;
-            for sample in 0..count {
-                let xy = segment.point_at((sample as f64 + 0.5) / count as f64);
-                let origin = frame.apply_point(PointIn::new(xy.extend(0.0))).into_inner();
-                if let Some(height) = stock
-                    .height_at(origin, down)
-                    .map_err(|error| error.to_string())?
-                {
-                    bottom = bottom.min(-height);
-                }
-            }
-        }
-    }
-    if bottom.is_finite() {
-        Ok(bottom)
-    } else {
-        Err("No carried web was found alongside the flip contour.".into())
     }
 }
 
@@ -524,6 +528,52 @@ fn number(param: &Param<f64>, value: Option<&Value>, label: &str) -> Result<f64,
     param
         .decode(value)
         .ok_or_else(|| format!("{label} must be a finite number"))
+}
+
+/// After a composed lead with no vertical arc, offer the same lead with one
+/// as high as the lead is long. Returns whether it was added.
+fn with_vertical_arc(styles: &mut Vec<LeadStyle>) -> bool {
+    let Some(&LeadStyle::Shape(shape)) = styles.first() else {
+        return false;
+    };
+    if shape.vertical_radius > 0.0 {
+        return false;
+    }
+    styles.insert(
+        1,
+        LeadStyle::Shape(LeadShape {
+            vertical_radius: shape.radius.max(shape.line_length),
+            ..shape
+        }),
+    );
+    true
+}
+
+/// How far an open chain is extended before its start and past its end.
+fn tangential_extensions(settings: &Value) -> Result<(f64, f64), String> {
+    let start = optional_number(
+        &params::TANGENT_EXTENSION,
+        params::TANGENT_EXTENSION.get(settings),
+        "tangential extension",
+        0.,
+    )?;
+    let end_differs = match params::TANGENT_END_DIFFERENT.get(settings) {
+        None => false,
+        Some(value) => params::TANGENT_END_DIFFERENT
+            .decode(Some(value))
+            .ok_or("separate end extension must be on or off")?,
+    };
+    let end = if end_differs {
+        optional_number(
+            &params::TANGENT_END_EXTENSION,
+            params::TANGENT_END_EXTENSION.get(settings),
+            "end extension",
+            0.,
+        )?
+    } else {
+        start
+    };
+    Ok((start, end))
 }
 
 fn optional_number(
@@ -659,64 +709,45 @@ fn finishing(settings: &Value, calculated: &Value) -> Result<Option<Finishing>, 
     }))
 }
 
-struct LeadParams {
-    entry: &'static Param<Value>,
-    kind: &'static Param<str>,
-    size: &'static Param<f64>,
-}
-
-const LEAD_IN: LeadParams = LeadParams {
-    entry: &params::PROFILE_ENTRY_LEAD_IN,
-    kind: &params::LEAD_IN_TYPE,
-    size: &params::LEAD_IN_SIZE,
-};
-const LEAD_OUT: LeadParams = LeadParams {
-    entry: &params::PROFILE_ENTRY_LEAD_OUT,
-    kind: &params::LEAD_OUT_TYPE,
-    size: &params::LEAD_OUT_SIZE,
-};
-
-fn lead(settings: &Value, entry: &Value, lead: LeadParams, wear: bool) -> Result<Lead, String> {
-    let entry = lead.entry.get(entry).unwrap_or(&Value::Null);
-    let kind = lead
-        .kind
-        .get(settings)
-        .or_else(|| params::PROFILE_ENTRY_LEAD_KIND.get(entry))
-        .map(|value| {
-            lead.kind
-                .decode(Some(value))
-                .ok_or("Contour lead type must be a string")
-        })
-        .transpose()?;
-    let size = lead
-        .size
-        .get(settings)
-        .or_else(|| params::PROFILE_ENTRY_LEAD_SIZE.get(entry))
-        .map(|value| number(lead.size, Some(value), "lead size"))
-        .transpose()?;
-    let default = if (!wear && size.is_none()) || size == Some(0.) {
-        "none"
-    } else {
-        "line"
-    };
-    let size = size.unwrap_or(2.);
-    match kind.unwrap_or(default) {
-        "arc" if size > 0. => Ok(Lead::Arc(size)),
-        "arc_with_line" if size > 0. => Ok(Lead::ArcWithLine(size)),
-        "line" if size > 0. => Ok(Lead::Line(size)),
-        "arc" | "arc_with_line" | "line" => Err("Arc and line leads need a positive size".into()),
-        "none" => Ok(Lead::None),
-        _ => Err("Choose line, arc, arc with line, or none for the contour lead".into()),
+/// The profile's leads from the shared lead block. With nothing set, wear
+/// compensation takes the straight 2 mm lead its control needs and every
+/// other profile a quarter arc sized to the cutter.
+fn leads(settings: &Value, diameter: Option<f64>, wear: bool) -> Result<(Lead, Lead, f64), String> {
+    let get = |key: &'static str| settings.get(key).filter(|value| !value.is_null());
+    // A catalog cutter always has a diameter; 1 mm stands in without one.
+    let radius = diameter.map_or(1.0, |diameter| Leads::default_radius(diameter / 2.0));
+    let leads =
+        Leads::read(get, radius).map_err(|message| message.trim_end_matches('.').to_owned())?;
+    if wear
+        && !Leads::shape_keys()
+            .into_iter()
+            .any(|key| get(key).is_some())
+    {
+        return Ok((Lead::Line(2.0), Lead::Line(2.0), leads.overlap));
     }
+    let lead = |shape: Option<_>| shape.map_or(Lead::None, Lead::Shape);
+    Ok((lead(leads.lead_in), lead(leads.lead_out), leads.overlap))
 }
 
-fn profile_start(settings: &Value, entry: &Value) -> Result<Option<Point2>, String> {
+/// Where a closed pass starts: nothing for automatic, a setup XY point, or a
+/// pick on a part edge (`{"edge": 12, "at": 0.4}`, the edge and how far
+/// along it). A pick is read off the part each time, through `to_chart`
+/// from the part frame to the setup chart, so the start follows the model.
+pub(super) fn profile_start(
+    settings: &Value,
+    entry: &Value,
+    part: &crate::Part,
+    to_chart: impl Fn(Point3) -> Point3,
+) -> Result<Option<Point2>, String> {
     let value = params::START_POINT
         .get(settings)
         .or_else(|| params::PROFILE_ENTRY_START.get(entry))
         .unwrap_or(&Value::Null);
     if value.is_null() || value == "auto" {
         return Ok(None);
+    }
+    if value.is_object() {
+        return picked_start(value, part, to_chart).map(Some);
     }
     let point: [f64; 2] = serde_json::from_value(value.clone())
         .map_err(|_| "Profile start must be auto or a setup XY point")?;
@@ -727,6 +758,54 @@ fn profile_start(settings: &Value, entry: &Value) -> Result<Option<Point2>, Stri
     Ok(Some(point))
 }
 
+/// The setup XY of a start picked on a part edge: the point `at` of the way
+/// along the edge, from 0 at its first end to 1 at its last.
+fn picked_start(
+    pick: &Value,
+    part: &crate::Part,
+    to_chart: impl Fn(Point3) -> Point3,
+) -> Result<Point2, String> {
+    let edge = match &pick["edge"] {
+        Value::String(id) => id.strip_prefix("edge-").unwrap_or(id).parse().ok(),
+        other => other.as_u64(),
+    }
+    .ok_or("The picked start point names no edge")?;
+    let at = pick["at"]
+        .as_f64()
+        .filter(|at| (0.0..=1.0).contains(at))
+        .ok_or("The picked start point must be between the ends of its edge")?;
+    let points: Vec<Point3> = part.mesh["edges"]
+        .get(edge as usize)
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            format!("The start point's edge {edge} is no longer in the part. Pick it again.")
+        })?
+        .chunks_exact(3)
+        .filter_map(|p| Some(Point3::new(p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?)))
+        .map(to_chart)
+        .collect();
+    let length: f64 = points
+        .windows(2)
+        .map(|pair| pair[0].distance(pair[1]))
+        .sum();
+    if points.len() < 2 || !length.is_finite() || length <= 0.0 {
+        return Err(format!(
+            "The start point's edge {edge} has no usable geometry"
+        ));
+    }
+    let mut left = at * length;
+    for pair in points.windows(2) {
+        let step = pair[0].distance(pair[1]);
+        if left <= step {
+            let point = pair[0] + (pair[1] - pair[0]) * if step > 0.0 { left / step } else { 0.0 };
+            return Ok(Point2::new(point.x, point.y));
+        }
+        left -= step;
+    }
+    let last = points[points.len() - 1];
+    Ok(Point2::new(last.x, last.y))
+}
+
 fn tabs(value: &Value) -> Result<Option<Tabs>, String> {
     if value.is_null() || params::TABS.decode(Some(value)) == Some(false) {
         return Ok(None);
@@ -735,6 +814,11 @@ fn tabs(value: &Value) -> Result<Option<Tabs>, String> {
         .decode(params::TAB_PLACEMENT.get(value))
         .unwrap_or("auto")
     {
+        "spacing" => TabPlacement::Spacing(number(
+            &params::TAB_SPACING,
+            params::TAB_SPACING.get(value),
+            "tab spacing",
+        )?),
         "auto" | "evenly" | "auto evenly" => {
             if let Some(spacing) = params::TAB_SPACING.get(value) {
                 TabPlacement::Spacing(number(&params::TAB_SPACING, Some(spacing), "tab spacing")?)
@@ -794,6 +878,7 @@ fn tabs(value: &Value) -> Result<Option<Tabs>, String> {
             "tab corner clearance",
             0.,
         )?,
+        seam_clearance: 0.,
         on_finishing: params::TAB_ON_FINISHING
             .decode(params::TAB_ON_FINISHING.get(value))
             .unwrap_or(true),

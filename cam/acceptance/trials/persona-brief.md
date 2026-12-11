@@ -26,7 +26,7 @@ ${feature_set}
 **${mode} mode.** ${mode_guidance}
 
 - **PASS** — You would run the posted job as-is within the scope of this round.
-- **FAIL** — A listed feature misbehaved within the scope of this round, or unsafe or contradictory output got through. A job labelled READY, verified or ready-to-run while coverage or readiness says it is incomplete is a false-ready failure.
+- **FAIL** — A listed feature misbehaved within the scope of this round, or unsafe or contradictory output got through. Stock left on the part is never a failure by itself and never a false ready: the job does not report it, the stock view shows it, and it may be meant. A false-ready failure is a ready, verified or ready-to-run label over a blocker (a gouge, a collision, no program), or over a switched-off or missing toolpath that the job does not show.
 - **BLOCKED** — You decline because the job needs a feature absent from the list above. Name the missing feature. A BLOCKED verdict that names any listed feature counts as FAIL.
 
 When judging readiness, compare the setup sheet and downloads with the workbench coverage and readiness findings. A false-ready finding takes precedence over a missing feature.
@@ -72,7 +72,13 @@ Append to `log.md` as you work, with a wall-clock timestamp on each entry. Recor
 - **Major** is substantial rework, misleading output or a material concern that you can recover from or work around within the trial.
 - **BLOCKER** is a required step or constraint you cannot achieve through the UI, or an output you would refuse to run because of an unresolved program or setup issue.
 
-Finish with a short `report.md` even if you did not get to posting. State which stages you completed and list the files you downloaded. Say whether you got G-code out, whether you would run it and under what conditions, and which parts of the shop challenge you confirmed or left unmet. Summarise the blocker, major and minor struggles and link to their evidence in the log, screenshots or downloaded programs. Cite G-code line numbers when relevant. Close your browser context after saving your evidence and report.
+Finish with a short `report.md` even if you did not get to posting. Open it with three judgements, each a word and a few sentences of why:
+
+- **Experience:** good, mixed or poor. How it felt to use the workbench: finding things, picking geometry, editing and replanning, the simulation and the findings.
+- **Toolpaths reasonable:** yes, partly or no. Judge the strategies, tools, depths, feeds and speeds, order, links and leftovers as a machinist would.
+- **Would run the program:** yes, after changes or no. Name the changes, or what stops you.
+
+Then state which stages you completed and list the files you downloaded. Say whether you got G-code out and which parts of the shop challenge you confirmed or left unmet. Summarise the blocker, major and minor struggles and link to their evidence in the log, screenshots or downloaded programs. Cite G-code line numbers when relevant. Close your browser context after saving your evidence and report.
 
 End `report.md` with this block. Choose one verdict and one false-ready value. Use comma-separated feature IDs or `none`. Give trial-relative evidence paths for a false-ready finding, or `none` when there is no such finding.
 

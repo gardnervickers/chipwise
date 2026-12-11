@@ -56,7 +56,10 @@ fn standard_transcendental_calls_only_shrink() {
     for crate_dir in fs::read_dir(root.join("crates")).unwrap() {
         let name = crate_dir.unwrap().file_name().into_string().unwrap();
         let src = Path::new("crates").join(&name).join("src");
-        if name.starts_with("chipwise-") && name != "chipwise-trig" && root.join(&src).is_dir() {
+        if (name == "chipwise" || name.starts_with("chipwise-"))
+            && name != "chipwise-trig"
+            && root.join(&src).is_dir()
+        {
             scan(&root, &src, &mut found);
         }
     }

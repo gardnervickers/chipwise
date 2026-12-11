@@ -5,7 +5,9 @@ use chipwise_geom::{Point3, Unit3};
 use rayon::prelude::*;
 
 use super::{
-    pose_query::{Certificate, PoseReport, Query, evaluate, query, validate_pose},
+    pose_query::{
+        Certificate, ClearanceOptions, PoseReport, Query, evaluate, query, validate_pose,
+    },
     scene::{ClearanceScene, DistanceSource},
     solid::{
         MAX_COORDINATE, PlacedTool, Prepared, prepare_assembly, prepare_cutting, radial_scale,
@@ -13,7 +15,8 @@ use super::{
     support::{ContactError, ToolPose},
     sweep::{
         PoseCurve, SweepOptions, SweepStatus, SweptClearance, SweptGouge, interval_legacy_range,
-        interval_lower, radius, sweep, sweep_collision, sweep_cutting, two_sided,
+        interval_lower, radius, sweep, sweep_collision, sweep_collision_with, sweep_cutting,
+        two_sided,
     },
     threshold,
 };
@@ -63,6 +66,29 @@ impl<'scene> ClearanceChecker<'scene> {
         options: SweepOptions,
     ) -> Result<SweptClearance, ContactError> {
         sweep_collision(self.scene, &self.solids, self.radius, curve, options)
+    }
+
+    /// [Self::swept_clearance] for callers that use only
+    /// [super::SweptReport::status], as [super::swept_clearance_status]: a
+    /// pose stops scanning an obstacle once a witness violates the required
+    /// margin. The status is the same; the margins, witness and lower bound
+    /// reported for a violation can be less refined.
+    pub fn swept_clearance_status(
+        &self,
+        curve: &dyn PoseCurve,
+        options: SweepOptions,
+    ) -> Result<SweptClearance, ContactError> {
+        sweep_collision_with(
+            self.scene,
+            &self.solids,
+            self.radius,
+            curve,
+            options,
+            ClearanceOptions {
+                stop_at_margin_witness: true,
+                ..ClearanceOptions::default()
+            },
+        )
     }
 
     /// Runs the swept gouge report, preparing the cutting profile on first use.
@@ -126,6 +152,34 @@ impl<'scene> ClearanceChecker<'scene> {
     /// Looks for a boundary point that violates the collision or gouge
     /// threshold at this pose. A miss leaves clearance unresolved.
     pub fn sampled_violation(&self, pose: ToolPose) -> bool {
+        self.sampled_violation_within(pose, self.options.tolerance, false)
+    }
+
+    /// Whether a boundary point proves that [Self::pose_report] at this pose
+    /// reports a collision, or a gouge lower bound below `-gouge_tolerance`.
+    ///
+    /// A hit is a point of an obstacle's boundary closer to the tool than
+    /// the rule allows, so the certified lower bounds of the report cannot
+    /// be above it. A miss proves nothing: the report still has to be read.
+    /// Where removal is authorized the report can certify a pose that such a
+    /// point would rule out, so this always misses there.
+    ///
+    /// A search over many blocked poses can ask this first. The report on a
+    /// tool buried in an obstacle resolves its depth, which costs far more.
+    /// It looks from more points of the tool than [Self::sampled_violation]:
+    /// the middle and the sides of every band of its profile, so that a
+    /// holder resting on a wall beside a clear cutter is found.
+    pub fn proves_blocked(&self, pose: ToolPose, gouge_tolerance: f64) -> bool {
+        self.scene.authorized_removal.is_empty()
+            && gouge_tolerance.is_finite()
+            && gouge_tolerance >= 0.0
+            && self.sampled_violation_within(pose, gouge_tolerance, true)
+    }
+
+    /// Look for an obstacle boundary point nearer the tool than its rule
+    /// allows, from the probe and the low end of each solid, and with
+    /// `bands` from the middle and four sides of each band of its profile.
+    fn sampled_violation_within(&self, pose: ToolPose, gouge_tolerance: f64, bands: bool) -> bool {
         if validate_pose(pose, self.options.tolerance).is_err() {
             return false;
         }
@@ -142,7 +196,7 @@ impl<'scene> ClearanceChecker<'scene> {
                         return false;
                     }
                     let limit = if gouge {
-                        obstacle.allowance - self.options.tolerance
+                        obstacle.allowance - gouge_tolerance
                     } else {
                         obstacle.required_clearance
                     };
@@ -151,8 +205,19 @@ impl<'scene> ClearanceChecker<'scene> {
                         if !tool.expanded(limit.max(0.0)).intersects(&bounds) {
                             return false;
                         }
+                        let band_points = solid
+                            .cylinders
+                            .iter()
+                            .filter(|band| bands && band.z_low < band.z_high)
+                            .flat_map(|band| {
+                                let center = Point3::Z * band.z_low.midpoint(band.z_high);
+                                let reach = 0.75 * band.r_max;
+                                [Point3::ZERO, Point3::X, -Point3::X, Point3::Y, -Point3::Y]
+                                    .map(|direction| center + direction * reach)
+                            });
                         [solid.probe, Point3::Z * solid.z_low]
                             .into_iter()
+                            .chain(band_points)
                             .any(|local| {
                                 let point = placed.part(local);
                                 let Some(hit) = obstacle.source.nearest_boundary(point) else {

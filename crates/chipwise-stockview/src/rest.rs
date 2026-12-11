@@ -1,5 +1,9 @@
 //! Voxel-centre connected components of stock beyond the target surface.
-use crate::{MAX_CELLS, Model, Result, StockError, nonnegative};
+use crate::{MAX_CELLS, Result, StockError, StockModel, nonnegative};
+
+/// Coarsest review cell, in mm, that still resolves rest material for a
+/// small finishing cutter.
+const MAX_REVIEW_CELL_MM: f64 = 1.0;
 use chipwise_dexel::part::{PartMesh, PartSurfaceIndex, SurfaceSeed};
 use chipwise_geom::{Aabb3, FaceId, Point3, TriMesh, Vec3};
 use rayon::prelude::*;
@@ -24,7 +28,7 @@ struct Cell {
 }
 
 pub(crate) fn regions(
-    model: &impl Model,
+    model: &impl StockModel,
     part: &TriMesh,
     tolerance: f64,
 ) -> Result<Vec<RestRegion>> {
@@ -33,13 +37,14 @@ pub(crate) fn regions(
         part,
         tolerance,
         None,
+        MAX_CELLS,
         #[cfg(test)]
         false,
     )
 }
 
 pub(crate) fn regions_in(
-    model: &impl Model,
+    model: &impl StockModel,
     part: &TriMesh,
     tolerance: f64,
     bounds: Aabb3,
@@ -49,16 +54,18 @@ pub(crate) fn regions_in(
         part,
         tolerance,
         Some(bounds),
+        MAX_CELLS,
         #[cfg(test)]
         false,
     )
 }
 
-fn regions_with<const OPTIMIZED: bool, M: Model>(
+fn regions_with<const OPTIMIZED: bool, M: StockModel>(
     model: &M,
     part: &TriMesh,
     tolerance: f64,
     clip: Option<Aabb3>,
+    max_cells: usize,
     #[cfg(test)] report: bool,
 ) -> Result<Vec<RestRegion>> {
     #[cfg(test)]
@@ -100,25 +107,41 @@ fn regions_with<const OPTIMIZED: bool, M: Model>(
             stop[axis] = grid_index(clip.max[axis].next_up());
         }
     }
-    let dims: [usize; 3] = std::array::from_fn(|axis| stop[axis].saturating_sub(origin[axis]));
-    let n = dims
-        .into_iter()
-        .try_fold(1usize, usize::checked_mul)
-        .filter(|&n| n <= MAX_CELLS)
-        .ok_or(StockError::LimitExceeded(
-            "Rest review exceeds the voxel budget",
-        ))?;
+    let native: [usize; 3] = std::array::from_fn(|axis| stop[axis].saturating_sub(origin[axis]));
+    // A large stock is reviewed on a coarser lattice of whole native cells,
+    // each sampled at its centre, rather than refused. Rest material thinner
+    // than a coarse cell can then be missed, so the lattice coarsens only
+    // as far as it still resolves a small finishing cutter.
+    let count = |stride: usize| {
+        native
+            .into_iter()
+            .map(|n| n.div_ceil(stride))
+            .try_fold(1usize, usize::checked_mul)
+            .filter(|&n| n <= max_cells)
+    };
+    let stride = (1..=native.into_iter().max().unwrap_or(1).max(1))
+        .find(|&stride| count(stride).is_some())
+        .unwrap_or(usize::MAX);
+    let cell = pitch * stride as f64;
+    if stride == usize::MAX || cell.max_element() > MAX_REVIEW_CELL_MM {
+        return Err(StockError::LimitExceeded(
+            "This stock is too large to check for rest material in detail. Pick the faces or region to finish.",
+        ));
+    }
+    let dims: [usize; 3] = native.map(|n| n.div_ceil(stride));
+    let n = dims.into_iter().product::<usize>();
     if n == 0 {
         return Ok(Vec::new());
     }
     let [nx, ny, nz] = dims;
-    let point = |x, y, z| {
+    let point = |x: usize, y: usize, z: usize| {
+        let centre = |origin: usize, i: usize| (origin + i * stride) as f64 + 0.5 * stride as f64;
         bounds.min
             + pitch
                 * Vec3::new(
-                    (origin[0] + x) as f64 + 0.5,
-                    (origin[1] + y) as f64 + 0.5,
-                    (origin[2] + z) as f64 + 0.5,
+                    centre(origin[0], x),
+                    centre(origin[1], y),
+                    centre(origin[2], z),
                 )
     };
     // Column-major internally so we can share one parity classification per
@@ -164,7 +187,7 @@ fn regions_with<const OPTIMIZED: bool, M: Model>(
                         nearest,
                         seed,
                         tolerance,
-                        pitch,
+                        cell,
                     )
                 };
                 if crossings.len().is_multiple_of(2) {
@@ -253,10 +276,10 @@ fn regions_with<const OPTIMIZED: bool, M: Model>(
         let count = queue.len() as f64;
         result.push(RestRegion {
             bounds: Aabb3 {
-                min: extent.min - pitch * 0.5,
-                max: extent.max + pitch * 0.5,
+                min: extent.min - cell * 0.5,
+                max: extent.max + cell * 0.5,
             },
-            volume_mm3: count * pitch.x * pitch.y * pitch.z,
+            volume_mm3: count * cell.x * cell.y * cell.z,
             max_thickness_mm: maximum,
             mean_thickness_mm: sum / count,
             faces: faces.into_iter().collect(),
@@ -281,7 +304,7 @@ fn classify_run(
     start: usize,
     point: &impl Fn(usize) -> Point3,
     crossings: &[f64],
-    model: &impl Model,
+    model: &impl StockModel,
     part: &PartMesh,
     nearest: &PartSurfaceIndex<'_>,
     seed: &mut SurfaceSeed,
@@ -340,6 +363,7 @@ fn classify_run(
 #[cfg(test)]
 mod tests {
     use super::{StockError, regions_with};
+    use crate::StockModel;
     use crate::{DexelStock, StockBlank, fixtures::*};
     use chipwise_geom::Unit3;
     use rayon::ThreadPoolBuilder;
@@ -373,13 +397,15 @@ mod tests {
             load();
         }
         let start = Instant::now();
-        let optimized = regions_with::<true, _>(&stock, &part, 0.15, None, baseline)?;
+        let optimized =
+            regions_with::<true, _>(&stock, &part, 0.15, None, super::MAX_CELLS, baseline)?;
         if baseline {
             println!("rest indexed {:.3} s", start.elapsed().as_secs_f64());
             load();
         }
         let start = Instant::now();
-        let reference = regions_with::<false, _>(&stock, &part, 0.15, None, baseline)?;
+        let reference =
+            regions_with::<false, _>(&stock, &part, 0.15, None, super::MAX_CELLS, baseline)?;
         if baseline {
             println!("rest baseline {:.3} s", start.elapsed().as_secs_f64());
             load();
@@ -414,6 +440,35 @@ mod tests {
             local.iter().map(|r| r.volume_mm3).sum::<f64>()
                 < full.iter().map(|r| r.volume_mm3).sum()
         );
+    }
+
+    #[test]
+    fn a_stock_over_the_cell_budget_is_reviewed_on_a_coarser_lattice() {
+        let part = mold();
+        let stock = DexelStock::new(StockBlank::Box(part.bounds()), settings(0.3)).unwrap();
+        let full = super::regions(&stock, &part, 0.15).unwrap();
+        let cells =
+            |regions: &[super::RestRegion]| regions.iter().map(|r| r.volume_mm3).sum::<f64>();
+        // A budget under half the native lattice doubles the cell: the
+        // review still finds the rest material, within a coarse cell.
+        let native = stock
+            .native_dimensions()
+            .unwrap()
+            .into_iter()
+            .product::<usize>();
+        let coarse = regions_with::<true, _>(&stock, &part, 0.15, None, native / 4, false).unwrap();
+        assert!(!coarse.is_empty());
+        let ratio = cells(&coarse) / cells(&full);
+        assert!((0.8..1.25).contains(&ratio), "{ratio}");
+        for region in &coarse {
+            assert!(
+                full.iter().any(|r| r.bounds.intersects(&region.bounds)),
+                "{region:?}"
+            );
+        }
+        // No budget fits a lattice that resolves a finishing cutter: refuse.
+        let refused = regions_with::<true, _>(&stock, &part, 0.15, None, 8, false);
+        assert!(matches!(refused, Err(StockError::LimitExceeded(_))));
     }
 
     #[test]

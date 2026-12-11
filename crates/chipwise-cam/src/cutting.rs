@@ -1,5 +1,6 @@
 //! Resolve feeds and speeds for an operation and its engagement inputs.
 
+use crate::engine::spec::settings as setting;
 use chipwise_feeds::{
     CalculationOptions, CalculationOutcome, CoolantMode, CutIntent, CutPoint, CutResult,
     ExplainRequest, Explanation, IntentOutcome, IntentRequest, LimitKind, MachineProfile,
@@ -13,7 +14,11 @@ use chipwise_feeds::{EngagementRequest, deflection_limited_engagement};
 use chipwise_ops_prismatic::holes::BoreOrbits;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::OnceLock};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex, OnceLock},
+};
 
 pub const DEFAULT_MATERIAL: &str = "aluminum";
 pub const DEFAULT_MACHINE: &str = "generic-mill";
@@ -352,10 +357,10 @@ impl CutData {
         use CutKind::*;
 
         let kind = self.kind;
-        let stepdown = op["stepdown_mm"].as_f64().unwrap_or(base.doc_mm);
+        let stepdown = op[setting::STEPDOWN.native].as_f64().unwrap_or(base.doc_mm);
         let doc = match kind {
             // A contour's geometric span may include air above the faced part.
-            Contour if overrides.get("stepdown_mm").is_none() => stepdown.min(base.doc_mm),
+            Contour if overrides.get(setting::STEPDOWN.native).is_none() => stepdown.min(base.doc_mm),
             Contour | Facing | Roughing | Adaptive | AdaptivePocket | Bore | Pocket | Slot => {
                 stepdown
             }
@@ -374,11 +379,11 @@ impl CutData {
                 .as_f64()
                 .or_else(|| op["clearing"]["stepover_mm"].as_f64())
                 .or_else(|| op["radial_stepover_mm"].as_f64())
-                .or_else(|| op["stepover_mm"].as_f64())
+                .or_else(|| op[setting::STEPOVER.native].as_f64())
         }
         .unwrap_or(base.woc_mm);
-        let rpm = op["spindle_rpm"].as_f64().unwrap_or(base.rpm);
-        let programmed_feed = op["feed_mm_min"].as_f64();
+        let rpm = op[setting::SPINDLE_RPM.native].as_f64().unwrap_or(base.rpm);
+        let programmed_feed = op[setting::FEED.native].as_f64();
         let feed = programmed_feed.map_or(base.feed_mm_min, |feed| feed / conversion);
         let result = cut_at_feed(request, base, doc, width, rpm, feed);
         let mut values = readouts(&result, machine);
@@ -409,9 +414,9 @@ impl CutData {
         let number = |field: &str| self.values[field].as_f64().unwrap_or_default();
         let baseline_feed = number("feed_mm_min");
         let baseline_rpm = number("spindle_rpm");
-        let feed = operation["feed_mm_min"].as_f64().unwrap_or(baseline_feed);
-        let rpm = operation["spindle_rpm"].as_f64().unwrap_or(baseline_rpm);
-        let radial_passes = operation["radial_passes"].as_u64().unwrap_or(0);
+        let feed = operation[setting::FEED.native].as_f64().unwrap_or(baseline_feed);
+        let rpm = operation[setting::SPINDLE_RPM.native].as_f64().unwrap_or(baseline_rpm);
+        let radial_passes = operation[setting::RADIAL_PASSES.native].as_u64().unwrap_or(0);
         let min_passes = self.values["radial_passes"].as_u64().unwrap_or(0);
         if radial_passes < min_passes {
             return (readouts, true);
@@ -479,7 +484,7 @@ fn exceeds_load(cut: &CutResult, deflection: bool) -> bool {
 
 impl TapLoad {
     fn readouts(&self, operation: &Value, machine: &MachineProfile) -> (Value, bool) {
-        let rpm = operation["spindle_rpm"]
+        let rpm = operation[setting::SPINDLE_RPM.native]
             .as_f64()
             .unwrap_or(self.baseline.rpm);
         if rpm == self.baseline.rpm {
@@ -581,6 +586,10 @@ pub fn calculate(
     Ok(cut.values)
 }
 
+/// Cutting data for one of a job's operations. The calculation depends on
+/// nothing but its inputs, so a replan that asks again, which is every
+/// replan for the operations an edit did not touch, gets the earlier answer
+/// instead of running the solver again.
 pub(crate) fn calculate_for_job(
     material: &str,
     machine: MachineProfile,
@@ -588,8 +597,41 @@ pub(crate) fn calculate_for_job(
     kind: CutKind,
     operation: &Value,
     coolant: CoolantMode,
-) -> Result<CutData, String> {
-    calculate_with_kind(material, machine, tool, Some(kind), operation, coolant)
+) -> Result<Arc<CutData>, String> {
+    /// Answers kept; past this the memo starts again.
+    const REMEMBERED: usize = 4096;
+    static CUTS: OnceLock<Mutex<HashMap<[u8; 32], Arc<CutData>>>> = OnceLock::new();
+    let key = serde_json::to_vec(&(material, &machine, tool, kind.as_str(), operation))
+        .map(|bytes| {
+            let mut digest = Sha256::new();
+            digest.update(&bytes);
+            digest.update(format!("{coolant:?}"));
+            <[u8; 32]>::from(digest.finalize())
+        })
+        .ok();
+    let cuts = CUTS.get_or_init(Mutex::default);
+    if let Some(key) = key
+        && let Some(data) = cuts.lock().ok().and_then(|cuts| cuts.get(&key).cloned())
+    {
+        return Ok(data);
+    }
+    let data = Arc::new(calculate_with_kind(
+        material,
+        machine,
+        tool,
+        Some(kind),
+        operation,
+        coolant,
+    )?);
+    if let Some(key) = key
+        && let Ok(mut cuts) = cuts.lock()
+    {
+        if cuts.len() >= REMEMBERED {
+            cuts.clear();
+        }
+        cuts.insert(key, data.clone());
+    }
+    Ok(data)
 }
 
 fn calculate_with_kind(
@@ -640,6 +682,9 @@ fn calculate_with_kind(
             | CutKind::Facing
             | CutKind::Chamfer
             | CutKind::Swarf
+            | CutKind::Roughing
+            | CutKind::Adaptive
+            | CutKind::AdaptivePocket
     ) {
         let mut cut = calculate_cut(
             profile.clone(),
@@ -689,7 +734,7 @@ fn add_slotting_reference(
 ) {
     let slot = json!({
         "top_z_mm":operation["top_z_mm"],
-        "floor_z_mm":operation["floor_z_mm"],
+        "floor_z_mm":operation[setting::FLOOR_Z.native],
         "engagement_doc_mm":operation["engagement_doc_mm"],
         "cut_intent":operation["cut_intent"],
     });
@@ -737,7 +782,7 @@ fn calculate_contour(
     ] {
         let roughing = json!({
             "top_z_mm":operation["top_z_mm"],
-            "floor_z_mm":operation["floor_z_mm"],
+            "floor_z_mm":operation[setting::FLOOR_Z.native],
             "engagement_doc_mm":operation["engagement_doc_mm"],
             "cut_intent":operation["cut_intent"],
         });
@@ -844,13 +889,13 @@ fn calculate_cut(
         .unwrap_or(snapshot.tool.stickout_mm)
         .min(snapshot.tool.stickout_mm);
     let depth = operation["engagement_doc_mm"].as_f64().or_else(|| {
-        operation["floor_z_mm"]
+        operation[setting::FLOOR_Z.native]
             .as_f64()
             .map(|floor| top - floor)
             .filter(|depth| *depth > 0.0)
     });
     let fixed_width = operation["engagement_woc_mm"].as_f64();
-    let full_depth_finish = kind == Contour && operation["full_depth_finish"] == true;
+    let full_depth_finish = kind == Contour && operation[setting::FULL_DEPTH_FINISH.native] == true;
     if full_depth_finish && let Some(depth) = depth.filter(|depth| *depth > reach + 1e-7) {
         return Err(format!(
             "Full-depth wall finishing needs {depth:.2} mm of axial engagement, but the selected tool has {reach:.2} mm of usable flute length at its mounted reach."
@@ -858,7 +903,7 @@ fn calculate_cut(
     }
 
     if matches!(kind, Drilling | Reaming | BoringCycle) {
-        let depth = top - required_number(operation, "depth_z_mm")?;
+        let depth = top - required_number(operation, setting::DEPTH_Z.native)?;
         if depth <= 0.0 {
             return Err("drilling depth must be below the hole entry plane".into());
         }
@@ -881,7 +926,7 @@ fn calculate_cut(
                 .map_err(|error| error.to_string())
             })?;
         let mut cut = summarize(kind, result, request, notes, explanations, diameter, 1.0);
-        let tip_travel = if operation["depth_reference"] == "full_diameter" {
+        let tip_travel = if operation[setting::DEPTH_REFERENCE.native] == "full_diameter" {
             depth + drill_tip_length(tool)?
         } else {
             depth
@@ -980,7 +1025,7 @@ fn calculate_cut(
             )
         }
         Chamfer => {
-            let width = required_number(operation, "width_mm")?;
+            let width = required_number(operation, setting::CHAMFER_WIDTH.native)?;
             let depth = width / chamfer_slope(tool)?;
             (depth, Some(depth), Some(width), Some(width))
         }
@@ -997,22 +1042,20 @@ fn calculate_cut(
         None
     };
     let long = long_roughing(&snapshot.tool, kind);
-    // Rest clearing around small corners can require a slender cutter at
-    // full setup reach. Keep the deflection constraint and give the solver
-    // a shallower axial envelope for that cut.
-    let max_doc = if long && operation["adaptive_rest"] == true {
-        max_doc.min(diameter * 0.10)
-    } else {
-        max_doc
-    };
     let authored_doc = operation["authored_stepdown_mm"].as_f64();
     let fixed_doc = authored_doc
         .map(|doc| doc.min(depth.unwrap_or(reach)))
         .or(fixed_doc);
     let authored_width = operation["authored_stepover_mm"].as_f64();
-    let min_doc_mm = if operation["profile_entry"].is_object() && fixed_doc.is_none() {
+    let min_doc_mm = if operation[setting::PROFILE_ENTRY.native].is_object() && fixed_doc.is_none() {
         // An exterior pass can open into the whole stock allowance. Let the
         // calculator find a shallow pass that meets the deflection limit.
+        Some(max_doc.min(diameter * 0.025))
+    } else if long && operation["adaptive_rest"] == true && fixed_doc.is_none() {
+        // Rest clearing around small corners can require a slender cutter
+        // at full setup reach. It takes the deepest pass its deflection
+        // limit allows under the ordinary roughing cap, down to a shallow
+        // one.
         Some(max_doc.min(diameter * 0.025))
     } else {
         (adaptive && !long && fixed_doc.is_none()).then_some(max_doc.min(diameter * 1.5))
@@ -1085,8 +1128,8 @@ fn calculate_cut(
     let mut bore_ramp_feed = None;
     if kind == Bore {
         let target = required_number(operation, "diameter_mm")?
-            - 2.0 * operation["radial_allowance_mm"].as_f64().unwrap_or(0.0);
-        let planned_bore = operation.get("bore_finish_allowance_mm").is_some();
+            - 2.0 * operation[setting::LEAVE_WALLS.native].as_f64().unwrap_or(0.0);
+        let planned_bore = operation.get(setting::BORE_FINISH_ALLOWANCE.native).is_some();
         let fit_tolerance = operation["bore_fit_tolerance_mm"].as_f64().unwrap_or(0.0);
         let matched = planned_bore && (target - diameter).abs() <= fit_tolerance;
         if matched {
@@ -1094,7 +1137,7 @@ fn calculate_cut(
             conversion_ratio = result.plunge_mm_min / result.feed_mm_min;
         } else {
             let contour_diameter_mm = if planned_bore {
-                let allowance = required_number(operation, "bore_finish_allowance_mm")?;
+                let allowance = required_number(operation, setting::BORE_FINISH_ALLOWANCE.native)?;
                 let orbits = BoreOrbits::new(
                     (target - diameter) / 2.0,
                     diameter / 2.0,
@@ -1283,13 +1326,13 @@ fn tapping(
         tool["tool_material"].as_str().unwrap_or("hss"),
         coolant,
     );
-    let pitch = operation["pitch_mm"]
+    let pitch = operation[setting::PITCH.native]
         .as_f64()
         .unwrap_or(required_number(tool, "pitch_mm")?);
     let mut options = TappingOptions {
         nominal_diameter_mm: required_number(tool, "diameter")?,
         pitch_mm: pitch,
-        tap_drill_mm: operation["tap_drill_mm"].as_f64(),
+        tap_drill_mm: operation[setting::TAP_DRILL.native].as_f64(),
         metric_v_thread: true,
         tap_flutes: tool["flutes"].as_i64().unwrap_or(3) as i32,
         chamfer_threads: 3.0,
@@ -1376,7 +1419,7 @@ fn thread_milling(
         &snapshot,
         &ThreadMillOptions {
             major_diameter_mm: required_number(operation, "diameter_mm")?,
-            pitch_mm: required_number(operation, "pitch_mm")?,
+            pitch_mm: required_number(operation, setting::PITCH.native)?,
             internal: operation["internal"].as_bool().unwrap_or(true),
             engaged_length_mm: snapshot.tool.flute_length_mm,
             max_radial_passes: 4,
@@ -1432,6 +1475,46 @@ fn thread_milling(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A job's cut asked again with the same inputs is the earlier answer,
+    /// and one input changed is a new calculation.
+    #[test]
+    fn a_repeated_job_cut_is_answered_from_memory() {
+        let library = default_library();
+        let tool = library["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == "em3")
+            .unwrap();
+        let machine = || machine_profile(DEFAULT_MACHINE).unwrap();
+        let cut = |floor: f64| json!({"kind": CutKind::Adaptive.as_str(), "top_z_mm": 0.0, "floor_z_mm": floor});
+        let ask = |floor: f64| {
+            calculate_for_job(
+                DEFAULT_MATERIAL,
+                machine(),
+                tool,
+                CutKind::Adaptive,
+                &cut(floor),
+                CoolantMode::Flood,
+            )
+            .unwrap()
+        };
+        let first = ask(-3.0);
+        assert!(Arc::ptr_eq(&first, &ask(-3.0)));
+        let deeper = ask(-4.0);
+        assert!(!Arc::ptr_eq(&first, &deeper));
+        let fresh = calculate_with_kind(
+            DEFAULT_MATERIAL,
+            machine(),
+            tool,
+            Some(CutKind::Adaptive),
+            &cut(-3.0),
+            CoolantMode::Flood,
+        )
+        .unwrap();
+        assert_eq!(first.values, fresh.values);
+    }
 
     #[test]
     fn full_depth_wall_finish_explains_insufficient_flute_length_or_reach() {

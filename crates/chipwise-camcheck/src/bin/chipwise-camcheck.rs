@@ -41,6 +41,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
     let mut native_splines = false;
     let mut selected = BTreeSet::new();
     let mut out = None;
+    let mut lab_out = None;
     let mut baseline = false;
     while let Some(flag) = args.next() {
         match (cmd.as_str(), flag.as_str()) {
@@ -52,6 +53,9 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
                 };
             }
             ("run", "--baseline") => baseline = true,
+            ("run", "--lab") if lab_out.is_none() => {
+                lab_out = Some(PathBuf::from(args.next().ok_or_else(usage)?));
+            }
             ("run", "--level") => {
                 options.level = match args.next().as_deref() {
                     Some("l3") => Level::L3,
@@ -114,7 +118,14 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
                 )?;
                 Ok(true)
             } else {
-                run(&cases, &options, l4, out.as_deref(), baseline)
+                run(
+                    &cases,
+                    &options,
+                    l4,
+                    out.as_deref(),
+                    lab_out.as_deref(),
+                    baseline,
+                )
             }
         }
         "export" | "post" | "stl" if selected.len() == 1 => {
@@ -153,7 +164,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
 }
 
 fn usage() -> Box<dyn std::error::Error> {
-    "usage: chipwise-camcheck list | run [--tier fast|full] [--level l3|l4] [--machine PROFILE] [--dialect ID] [--setup NAME] [--native-splines] [--case ID]... [--out DIR] [--baseline] | export --case ID --out DIR | post --case ID --machine PROFILE [--dialect ID] [--setup NAME] [--native-splines] --out FILE | lab --out DIR [--case ID]... [--tier fast|full] | stl --case ID --out FILE".into()
+    "usage: chipwise-camcheck list | run [--tier fast|full] [--level l3|l4] [--machine PROFILE] [--dialect ID] [--setup NAME] [--native-splines] [--case ID]... [--out DIR] [--baseline] [--lab DIR] | export --case ID --out DIR | post --case ID --machine PROFILE [--dialect ID] [--setup NAME] [--native-splines] --out FILE | lab --out DIR [--case ID]... [--tier fast|full] | stl --case ID --out FILE".into()
 }
 
 #[derive(Serialize)]
@@ -188,10 +199,12 @@ fn run(
     options: &RunOptions,
     l4: Option<L4Options<'_>>,
     out: Option<&Path>,
+    lab_out: Option<&Path>,
     baseline: bool,
 ) -> CliResult<bool> {
     let start = Instant::now();
     let mut entries = Vec::new();
+    let mut lab_entries = Vec::new();
     let mut timings = BTreeMap::new();
     for case in cases {
         let mut entry = Entry {
@@ -258,8 +271,20 @@ fn run(
                     };
                     entry.report = Some(name);
                 }
-                if baseline && let Some(timing) = report.timing {
+                if baseline && let Some(timing) = report.timing.clone() {
                     timings.insert(case.id.clone(), timing);
+                }
+                // The Lab's files for this case, from this run's report, are
+                // written and checked as part of the run.
+                if let Some(lab_out) = lab_out {
+                    match lab::export_case(lab_out, case, report, options.tier, &lab::metrics_root())
+                    {
+                        Ok(lab_entry) => lab_entries.push(lab_entry),
+                        Err(err) => {
+                            entry.passed = false;
+                            entry.error = Some(err.to_string());
+                        }
+                    }
                 }
             }
             Err(err) => entry.error = Some(err.to_string()),
@@ -275,6 +300,9 @@ fn run(
             elapsed_s: (start.elapsed().as_secs_f64() * 1e6).round() / 1e6,
         },
     };
+    if let Some(lab_out) = lab_out {
+        lab::write_index(lab_out, options.tier, lab_entries)?;
+    }
     if let Some(out) = out {
         if baseline {
             write_json(&out.join("timings.json"), &timings)?;

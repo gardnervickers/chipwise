@@ -474,6 +474,68 @@ fn fixture_trim_preserves_selected_explicit_contact_chords() {
     }
 }
 
+/// A shank whose flat underside runs along the top of a clamp touches it
+/// and clears it nowhere: no pose has a witness short of the bare margin and
+/// none proves the margin. Trimming used to sweep each such chord at the
+/// bare margin first, refining an exact distance at every pose. A profile
+/// that passed a clamp this way took minutes to plan. The reserved margin
+/// decides the same chords at once.
+#[test]
+fn fixture_trim_decides_motion_that_touches_a_fixture_in_seconds() {
+    let (part, chart) = (flat_part(), chart());
+    // The shank's underside is 4 mm above the tip, level with the clamp.
+    let assembly = Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 1.0 }, 4.0).unwrap(),
+        AssemblyGeometry {
+            stickout: 7.0,
+            shank_diameter: 3.0,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let clamp = box_mesh(Point3::new(1.0, -2.0, 0.0), Point3::new(4.0, 2.0, 4.0));
+    let (bvh, mut scene) = (Bvh::new(&part), scene(&part));
+    scene
+        .add_mesh("clamp", ObstacleKind::Fixture, &clamp, 0.0)
+        .unwrap();
+    let env = env(&bvh, &scene, &assembly, &Admissible::All);
+    let pattern = Passes(
+        (0..4)
+            .map(|pass| Pass::Poses {
+                info: PassInfo::cut(pass, 0.0),
+                samples: [-4.0, 4.0]
+                    .map(|y| explicit(Point3::new(-0.1 * f64::from(pass), y, 0.0)))
+                    .to_vec(),
+            })
+            .collect(),
+    );
+    let selection = Selection::default();
+    let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let job = job.with_selection(&selection);
+    let started = std::time::Instant::now();
+    let resolved = resolve_with_options(&job.as_input(), &env, &PlanOptions::for_setup()).unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(resolved.fixture_leftovers, ["clamp"]);
+    // Only motion beside the clamp is kept.
+    assert!(!resolved.passes.is_empty());
+    for pass in &resolved.passes {
+        for sample in &pass.samples {
+            assert!(
+                sample.tip.y.abs() > 2.0,
+                "kept {:?} over the clamp",
+                sample.tip
+            );
+        }
+    }
+    assert!(
+        elapsed.as_secs_f64() < 5.0,
+        "trimming four passes that touch a clamp took {elapsed:?}"
+    );
+}
+
 fn tool_pose(sample: &PoseSample) -> ToolPose {
     ToolPose {
         tip: sample.tip,

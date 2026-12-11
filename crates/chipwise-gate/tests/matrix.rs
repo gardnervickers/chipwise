@@ -25,12 +25,9 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
     select::Selection,
 };
+use chipwise_chain::{self as chain, Failure, LowerInput, LowerTool, PlanInput, Stage};
 use chipwise_contact::ClearanceScene;
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
-use chipwise_gate::{
-    Failure, Stage,
-    chain::{self, LowerInput, LowerTool, PlanInput},
-};
 use chipwise_geom::{Bvh, Region2, TriMesh, Unit3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_kinematics::{MachineModel, Setup, profiles};
 use chipwise_stockview::StockView;

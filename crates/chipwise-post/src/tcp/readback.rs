@@ -4,15 +4,20 @@
 
 use chipwise_gcode::{
     contract::{
-        Arc, CutterCompensation, EventKind, Interpolation, Segment, Severity, SpindleDirection,
+        Arc, CutterCompensation, EventKind, Interpolation, MachineConfig, Segment, Severity,
+        SpindleDirection,
     },
     linuxcnc::{TracedProgram, interpret_with_tcp_block_trace, source_lines},
 };
-use chipwise_kinematics::{LoweredItem, Pose, add, cross, dot, norm, rotate, scale, sub};
+use chipwise_kinematics::{
+    AXIS_DEPARTURE_TOLERANCE_DEG, LoweredItem, Pose, add, axis_departure_deg, cross, dot, norm,
+    rotate, scale, sub,
+};
 use chipwise_toolpath::{CompensationChange, MoveKind, RepositionReason};
 
 use super::{
-    Checks, DecodedMove, Error, ErrorKind, OperationHeights, Request, TcpMove, abc,
+    AxisDeparture, Checks, DecodedMove, Error, ErrorKind, OperationHeights, Request, TcpMove, abc,
+    commanded_config,
     curve::{Curve, arc_error_bound, plane_axes},
     emit::{Piece, Plan, Rate, SYNC_PITCH_FORMAT, error, move_semantic},
     joints, pivot, xyz,
@@ -51,7 +56,10 @@ fn record_heights(heights: &mut OperationHeights, segment: &Segment, local_retra
 }
 
 pub(super) fn decode(plan: &Plan<'_>, text: &str) -> TracedProgram {
-    let config = &plan.posted.machine_config;
+    decode_from(plan, text, &plan.posted.machine_config)
+}
+
+fn decode_from(plan: &Plan<'_>, text: &str, config: &MachineConfig) -> TracedProgram {
     let gauge = |tool: Option<u32>| {
         tool.and_then(|t| plan.posted.gauge_lengths.get(&t))
             .copied()
@@ -161,7 +169,14 @@ pub(super) fn verify(
     if let Some(segment) = dwells.next() {
         return Err(fail(Some(segment.line), "Unexpected dwell".into()));
     }
-    let mut motions = decoded.segments.iter().filter(|s| !s.is_dwell());
+    // A tool change turns the rotaries to where the tool's first move
+    // starts, with the tool retracted. Where they already stand there the
+    // block decodes to no motion; where they do not, it is a turn in place
+    // that comes before the planned motion.
+    let mut motions = decoded
+        .segments
+        .iter()
+        .filter(|s| !s.is_dwell() && !plan.posted.rotary_position_lines.contains(&s.line));
     let mut path_events = decoded
         .events
         .iter()
@@ -172,6 +187,8 @@ pub(super) fn verify(
     let mut mapping = Vec::with_capacity(plan.pieces.len());
     let mut spindle_speeds_rpm = vec![Vec::new(); request.lowered.ops.len()];
     let mut operation_heights = plan.posted.operation_heights.clone();
+    // The operation and end point of the last upward fed move of a withdrawal.
+    let mut fed_withdrawal = None;
     for piece in &plan.pieces {
         let Some(segment) = motions.next() else {
             return Err(fail(
@@ -215,10 +232,23 @@ pub(super) fn verify(
         if !plan.multi {
             // The lift at the start of a same-tool transfer establishes its
             // traverse plane. The operation's own retract occurs in its path.
-            let local_retract = motion.semantic == MoveKind::Retract
+            // A withdrawal feeds while it is beside stock and rapids the
+            // rest, so the rapid that carries a fed withdrawal on upward is
+            // part of the retract. A rapid after a canned cycle's return is
+            // not: the cycle's own return plane is its retract.
+            let continues_withdrawal = motion.semantic == MoveKind::Rapid
+                && fed_withdrawal == Some((motion.op, segment.start_work));
+            let local_retract = (motion.semantic == MoveKind::Retract || continues_withdrawal)
                 && !matches!(&request.lowered.items[item],
                     LoweredItem::Reposition(link) if link.reason == RepositionReason::Start);
             record_heights(&mut operation_heights[motion.op], segment, local_retract);
+            let upward = segment.end_work[2] > segment.start_work[2]
+                && segment.start_work[..2] == segment.end_work[..2];
+            fed_withdrawal = (upward
+                && segment.cycle.is_none()
+                && (matches!(motion.semantic, MoveKind::Retract | MoveKind::Lead)
+                    || continues_withdrawal))
+                .then_some((motion.op, segment.end_work));
         }
         if segment.is_feed()
             && segment.spindle_direction != SpindleDirection::Off
@@ -254,6 +284,7 @@ pub(super) fn verify(
             "Missing program end".into(),
         ));
     }
+    checks.axis_departure = axis_departure(request, plan, text);
     // Undo floating-point noise from applying and removing work and tool offsets.
     let scale = 10_f64.powi(plan.linear_format.decimals as i32);
     let on_grid = |z: f64| (z * scale).round() / scale;
@@ -267,6 +298,59 @@ pub(super) fn verify(
         spindle_speeds_rpm,
         operation_heights,
         decoded: readback,
+    })
+}
+
+/// The commanded tool axis against the planned one, on the cutting moves of
+/// the program read from the machine as the program finds it.
+///
+/// The decoding above starts each rotary where the first move does. A
+/// program that starts there commands no rotary word for it, so that
+/// decoding cannot tell a program that positions its rotaries from one that
+/// leaves them wherever they are. Read it again from the controller's own
+/// start; when that is the same start, the rotary checks already hold.
+fn axis_departure(request: &Request<'_>, plan: &Plan<'_>, text: &str) -> Option<AxisDeparture> {
+    let assumed = &plan.posted.machine_config;
+    let config = commanded_config(assumed, request.setup.start_joints);
+    let initial = |config: &MachineConfig| {
+        [&config.rotary_a, &config.rotary_b, &config.rotary_c]
+            .map(|axis| axis.as_ref().map(|axis| axis.initial_deg))
+    };
+    if !plan.multi || initial(&config) == initial(assumed) {
+        return None;
+    }
+    let decoded = decode_from(plan, text, &config).program;
+    let motions = decoded.segments.iter().filter(|s| !s.is_dwell());
+    let mut largest: Option<AxisDeparture> = None;
+    let mut first_beyond = None;
+    for (piece, segment) in plan.pieces.iter().zip(motions) {
+        if piece.line != segment.line || segment.is_rapid() {
+            continue;
+        }
+        let (_, motion) = plan.moves[piece.move_index];
+        let [from, to] = piece.fraction.map(|f| {
+            super::joints(
+                [0.0; 3],
+                pivot::angles_at(abc(motion.from), abc(motion.to), f),
+            )
+        });
+        for actual in [segment.start_rotary(), segment.end_rotary()] {
+            let actual = super::joints([0.0; 3], actual);
+            let degrees = axis_departure_deg(plan.kin.as_ref(), from, to, actual);
+            if first_beyond.is_none() && degrees > AXIS_DEPARTURE_TOLERANCE_DEG {
+                first_beyond = Some(segment.line);
+            }
+            if largest.is_none_or(|known| degrees > known.degrees) {
+                largest = Some(AxisDeparture {
+                    degrees,
+                    line: segment.line,
+                });
+            }
+        }
+    }
+    largest.map(|largest| AxisDeparture {
+        line: first_beyond.unwrap_or(largest.line),
+        ..largest
     })
 }
 
@@ -719,7 +803,7 @@ fn actual_arc(segment: &Segment, arc: &Arc) -> (Curve, f64) {
         normal,
         sweep: arc.sweep_radians.abs(),
     };
-    let radius = (curve.to[u] - curve.center[u]).hypot(curve.to[v] - curve.center[v]);
+    let radius = chipwise_trig::hypot(curve.to[u] - curve.center[u], curve.to[v] - curve.center[v]);
     (curve, radius)
 }
 

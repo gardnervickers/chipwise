@@ -8,7 +8,7 @@ use chipwise_camcore::{
     pattern::{ContourPath, LineDirection, ParallelLines, Pass, Pattern, PatternCtx, Tab},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
 };
-use chipwise_gate::chain::{FixtureMesh, LowerInput, LowerTool, PlanInput, lower, plan_and_link};
+use chipwise_chain::{FixtureMesh, LowerInput, LowerTool, PlanInput, lower, plan_and_link};
 use chipwise_geom::{
     Chart, Curve3, Part, Point2, Point3, PointIn, Region2, Rigid, Unit3, UnitIn, Vec3,
     glam::DQuat,
@@ -259,6 +259,7 @@ fn path(strategy: Strategy, rotation: DQuat) -> TwinPath {
         tabs: None,
         ordering: Default::default(),
         compensation: Default::default(),
+        overlap: 0.0,
     };
     let standard_links = || LinkOptions {
         entry: vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }],

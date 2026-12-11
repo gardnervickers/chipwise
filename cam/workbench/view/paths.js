@@ -31,8 +31,10 @@ export class PathLayer {
     if (this.focused === id) this.focused = null;
   }
 
-  // Adds one op's path, or replaces it.
+  // Adds one op's path, or replaces it. A path in focus stays in focus, so
+  // a toolpath made again shows its new path at once.
   put({id, positions, kinds, motions}) {
+    const focused = this.focused === id;
     this.drop(id);
     const n = positions.length/6;
     if (!n) return;
@@ -72,9 +74,18 @@ export class PathLayer {
     bold.geometry.setDrawRange(0,0);
     this.group.add(base,bold);
     this.ops.set(id,{base,bold,cumulative,n});
+    if (this.quieted) { this.quieted = false; this.quiet(true); }
+    if (focused) this.focus(id, this.focusT);
   }
 
   setTimes(times) { this.times = times; }
+
+  // Faint, so the part's edges read through while picks are made.
+  quiet(on) {
+    if (this.quieted === on || this.ghost) return;
+    this.quieted = on;
+    for (const op of this.ops.values()) { op.base.material.opacity = on ? .12 : .28; op.bold.material.opacity = on ? .3 : .95; }
+  }
 
   // Machine time of one op's path, in seconds, from its lengths and feeds.
   seconds(id) {
@@ -89,6 +100,7 @@ export class PathLayer {
       if (old) old.base.visible = old.bold.visible = false;
     }
     this.focused = id;
+    this.focusT = t;
     const op = this.ops.get(id);
     if (!op) return;
     op.base.visible = op.bold.visible = true;

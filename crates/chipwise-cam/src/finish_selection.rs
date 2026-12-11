@@ -15,7 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 mod finish_class_capture;
 
 pub fn supports_kind(kind: &str) -> bool {
-    FinishClass::for_native_kind(kind) == FinishClass::Surface
+    kind.parse()
+        .is_ok_and(|kind| FinishClass::for_native_kind(kind) == FinishClass::Surface)
 }
 
 fn regions(geometry: &Value) -> &[Value] {
@@ -53,8 +54,7 @@ pub(crate) fn assign_flat_faces(
         .iter()
         .filter(|(operation, geometry)| {
             operation.enabled
-                && spec::native_targets(&operation.kind)
-                    .is_some_and(|targets| targets.owns_flat_faces)
+                && spec::native_targets(operation.kind).owns_flat_faces
                 && geometry.get("refusal").is_none()
         })
         .filter_map(|(operation, geometry)| {
@@ -79,7 +79,7 @@ pub(crate) fn assign_flat_faces(
                 .overrides
                 .get("height")
                 .filter(|value| !value.is_null())
-                .map(|value| height_range(&operation.kind, value))
+                .map(|value| height_range(operation.kind.as_str(), value))
                 .transpose()
                 .ok()?;
             let allowance = operation
@@ -116,7 +116,7 @@ pub(crate) fn assign_flat_faces(
         })
         .collect();
     for (operation, geometry) in entries {
-        if !supports_kind(&operation.kind) {
+        if !supports_kind(operation.kind.as_str()) {
             continue;
         }
         let mut by_allowance = BTreeMap::<_, BTreeSet<_>>::new();
@@ -154,6 +154,9 @@ const SETTINGS: &[&str] = &[
 
 // Swarf, floor and rest patterns take centre rectangles and selection limits.
 fn supports_setting(kind: &str, key: &str) -> bool {
+    let Ok(kind) = kind.parse() else {
+        return false;
+    };
     match FinishClass::for_native_kind(kind) {
         FinishClass::Surface => true,
         FinishClass::Rest | FinishClass::LimitedSelection => key != "boundary",
@@ -469,27 +472,23 @@ mod tests {
         let floor = |id, orientation, enabled| {
             (
                 Operation {
-                    kind: owner.native_kind.into(),
                     orientation,
                     enabled,
-                    ..Operation::default()
+                    ..Operation::new(owner.native_kind)
                 },
                 json!({"flat_levels":[{"z": -1.0, "faces":[id]}]}),
             )
         };
         let finish = |kind: &str| {
             (
-                Operation {
-                    kind: kind.into(),
-                    ..Operation::default()
-                },
+                Operation::new(kind.parse().unwrap()),
                 json!({"target_faces":[1, 2, 3, 4]}),
             )
         };
         // Every surface finishing kind receives the floor protection.
         let finishing: Vec<_> = crate::spec::specs()
             .iter()
-            .map(|strategy| strategy.native_kind)
+            .map(|strategy| strategy.native_kind.as_str())
             .filter(|kind| supports_kind(kind))
             .collect();
         assert_eq!(finishing.len(), 4);
@@ -541,7 +540,7 @@ mod tests {
     /// reason, under the native key and under the workbench's slope names.
     #[test]
     fn invalid_saved_selections_name_every_offending_setting() {
-        const FINISH: &str = spec::targets::PARALLEL_FINISH;
+        const FINISH: &str = spec::targets::PARALLEL_FINISH.as_str();
         const ONE_BOUNDARY: &str = "An operation can have only one boundary.";
         const SLOPE: &str = "Finishing slope must be between 0 and 90 degrees.";
         let part = Part {
@@ -563,7 +562,7 @@ mod tests {
                 vec![("boundary", "Supply one boundary object.")],
             ),
             (
-                spec::targets::FACING,
+                spec::targets::FACING.as_str(),
                 json!({"boundary":silhouette}),
                 vec![("boundary", "facing does not support boundary.")],
             ),

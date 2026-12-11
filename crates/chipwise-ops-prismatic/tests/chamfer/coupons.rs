@@ -4,13 +4,13 @@ use chipwise_camcheck::{
     Case, ToolDefinition,
     gate::{Comparison, Expected, Location, Measurement, Threshold},
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, PointIn, SurfaceHint, TriMesh, Unit3,
     UnitIn,
     plane2d::{Contour2, Seg2},
 };
 use chipwise_ops_prismatic::chamfer::Edge;
-use chipwise_sim::stock::StockShape;
 use chipwise_tools::{Geometry, Tool, ToolKind};
 
 use super::{DEPTH, OP, PITCH, TOL, WIDTH};

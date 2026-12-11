@@ -1,6 +1,10 @@
 //! Setup-local machining regions for selected pockets and bores.
 
-use std::collections::{BTreeMap, BTreeSet};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Mutex, OnceLock},
+};
 
 use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2, Seg2};
 use serde::{Deserialize, Serialize};
@@ -79,6 +83,44 @@ pub(crate) fn neck_tool_limit(
     smallest: f64,
     largest: f64,
 ) -> Option<f64> {
+    // A pure function of its inputs that offsets the region a dozen times,
+    // asked again on every replan: earlier answers are kept.
+    const REMEMBERED: usize = 1024;
+    static LIMITS: OnceLock<Mutex<HashMap<[u8; 32], Option<f64>>>> = OnceLock::new();
+    let key = serde_json::to_vec(&(
+        &rest["roughing_region"],
+        allowance,
+        finisher,
+        smallest,
+        largest,
+    ))
+    .map(|bytes| <[u8; 32]>::from(Sha256::digest(&bytes)))
+    .ok();
+    let limits = LIMITS.get_or_init(Mutex::default);
+    if let Some(key) = key
+        && let Some(limit) = limits.lock().ok().and_then(|l| l.get(&key).copied())
+    {
+        return limit;
+    }
+    let limit = neck_tool_limit_uncached(rest, allowance, finisher, smallest, largest);
+    if let Some(key) = key
+        && let Ok(mut limits) = limits.lock()
+    {
+        if limits.len() >= REMEMBERED {
+            limits.clear();
+        }
+        limits.insert(key, limit);
+    }
+    limit
+}
+
+fn neck_tool_limit_uncached(
+    rest: &Value,
+    allowance: f64,
+    finisher: f64,
+    smallest: f64,
+    largest: f64,
+) -> Option<f64> {
     // A strip under 1.5 mm wide is the wall allowance or the crescent the
     // minimum clearing width leaves in a square corner.
     const SLIVER_MM: f64 = 0.75;
@@ -96,6 +138,24 @@ pub(crate) fn neck_tool_limit(
         let half_width = 0.5 * crate::spec::adaptive::min_clearing_width(radius);
         let centres = grow(&region, -(radius + allowance))?;
         let entered = grow(&grow(&centres, -half_width)?, half_width)?;
+        // Nor does it enter a piece with no room for its round helix. The
+        // kernel can sometimes loop into one on a racetrack, but not at
+        // every level, and a level it misses leaves the piece standing.
+        let helix_room = chipwise_adaptive::min_helix_room(
+            radius,
+            crate::spec::adaptive::link_clearance(radius),
+        );
+        let mut entered_pieces = Vec::new();
+        for component in entered.components() {
+            let contours: Vec<_> = std::iter::once(component.outer.clone())
+                .chain(component.holes.iter().cloned())
+                .collect();
+            let piece = Region2::from_contours(contours.clone(), options.tolerance_mm).ok()?;
+            if !grow(&piece, -helix_room)?.components().is_empty() {
+                entered_pieces.extend(contours);
+            }
+        }
+        let entered = Region2::from_contours(entered_pieces, options.tolerance_mm).ok()?;
         let cleared = grow(&entered, radius)?;
         let left = swept
             .boolean(&cleared, BooleanOp::Difference, options)
@@ -217,7 +277,7 @@ pub(super) fn geometry(
 ) -> Result<Value, String> {
     if !targets.edges.is_empty() || targets.filter.is_some() {
         return Err(
-            "Select pocket or bore features, bore walls, or floor faces for roughing.".into(),
+            "Select pockets, slots, steps, shoulders, bores or floor faces for roughing.".into(),
         );
     }
     let template = templates
@@ -280,24 +340,27 @@ pub(super) fn geometry(
         let feature = features
             .iter()
             .find(|feature| feature["id"] == *id)
-            .ok_or_else(|| format!("Feature {id} has no recognized pocket or bore geometry."))?;
-        match feature["family"].as_str() {
+            .ok_or_else(|| format!("Feature {id} is not on this part."))?;
+        let adjacency = &surface.part.mesh["face_adjacency"];
+        let candidates = match feature["family"].as_str() {
             Some("holes") => continue,
-            Some("pockets" | "open_pockets" | "closed_pockets") => {}
+            Some("pockets" | "open_pockets" | "closed_pockets" | "slots") => {
+                pocket_floors(feature, rotation[2], &horizontal, adjacency)
+                    .filter(|faces| !faces.is_empty())
+                    .or_else(|| foot_floors(feature, rotation[2], &horizontal, adjacency))
+            }
+            // A step or shoulder is roughed down to its own floor; a riser
+            // down to the floor at its foot.
+            Some("step_levels" | "through_steps" | "risers") => {
+                foot_floors(feature, rotation[2], &horizontal, adjacency)
+            }
             _ => {
                 return Err(format!(
-                    "Feature {id} has no recognized pocket or bore geometry."
+                    "Feature {id} is not something roughing cuts down to."
                 ));
             }
         }
-        let candidates = pocket_floors(
-            feature,
-            rotation[2],
-            &horizontal,
-            &surface.part.mesh["face_adjacency"],
-        )
-        .filter(|faces| !faces.is_empty())
-        .ok_or_else(|| format!("Pocket {id} has no upward-facing floor in this setup."))?;
+        .ok_or_else(|| format!("Feature {id} has no upward-facing floor in this setup."))?;
         floors.extend(candidates);
     }
     let floors: Vec<_> = floors.into_iter().collect();
@@ -374,6 +437,11 @@ pub(super) fn geometry(
     Ok(geometry)
 }
 
+/// How far a neighbouring face may rise above a picked floor and still fall
+/// away from it, and twice the smallest plan area (mm²) of its triangles
+/// that the footprint keeps.
+const FALLING_EPS_MM: f64 = 1e-6;
+
 fn floor_region(
     surface: &SurfaceTargets<'_>,
     floors: &[u64],
@@ -392,11 +460,47 @@ fn floor_region(
         .map(|p| p[2])
         .reduce(f64::min)
         .ok_or("The selected roughing floors have no surface.")?;
+    // A face that falls away from the floor's edge (a chamfer, fillet or
+    // turned surface below it) bounds nothing at the floor's height: the
+    // cutter overhangs it to finish the edge, and through it the floor
+    // reaches the part's outline and opens to the stock beyond.
+    let adjacency = &mesh["face_adjacency"];
+    let falling: Vec<u64> = floors
+        .iter()
+        .flat_map(|&face| neighbours(adjacency, face))
+        .filter(|face| !floors.contains(face))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut overhang = Vec::new();
+    for face in falling {
+        let face_triangles = selected_triangles(
+            &mesh["positions"],
+            &mesh["indices"],
+            &mesh["faces"],
+            &[face],
+        )?
+        .into_iter()
+        .map(|t| t.map(|p| transform(p).map(crate::plan::r)))
+        .collect::<Vec<_>>();
+        if face_triangles
+            .iter()
+            .flatten()
+            .all(|p| p[2] <= floor + FALLING_EPS_MM)
+        {
+            // A wall's triangles stand on edge and cover no area.
+            overhang.extend(face_triangles.into_iter().filter(|[a, b, c]| {
+                let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
+                (u[0] * v[1] - u[1] * v[0]).abs() > FALLING_EPS_MM
+            }));
+        }
+    }
     // The incoming-stock sections and collision checks are built from the
     // machined surface triangles. A separately tessellated CAD edge can have
     // different corner stations, changing the remaining stock at a finish wall.
     let footprint = triangles
         .iter()
+        .chain(&overhang)
         .map(|t| t.map(|[x, y, _]| Point2::new(x, y)))
         .collect::<Vec<_>>();
     let region = Region2::union_triangles(&footprint, options)
@@ -531,7 +635,7 @@ mod tests {
         .unwrap();
         let setup = crate::Setup {
             id: "front".into(),
-            side: "front".into(),
+            axes: crate::SetupAxes::facing("front").unwrap(),
             ..crate::Setup::default()
         };
         let coordinates =
@@ -566,6 +670,61 @@ mod tests {
     }
 }
 
+/// The faces next to face `id` in the part's STEP topology.
+fn neighbours(adjacency: &Value, id: u64) -> impl Iterator<Item = u64> + '_ {
+    adjacency[id as usize]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|neighbor| {
+            neighbor["face"]
+                .as_str()?
+                .strip_prefix("face-")?
+                .parse()
+                .ok()
+        })
+}
+
+/// The floor a feature is roughed down to: its own faces that face up in
+/// this setup, or else the up-facing faces next to it at its foot, the
+/// lowest of them. `None` when it has neither.
+fn foot_floors(
+    feature: &Value,
+    setup_axis: [f64; 3],
+    horizontal: &BTreeMap<u64, [f64; 3]>,
+    adjacency: &Value,
+) -> Option<BTreeSet<u64>> {
+    let members: Vec<u64> = feature["faces"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_u64)
+        .collect();
+    let own: BTreeSet<u64> = members
+        .iter()
+        .copied()
+        .filter(|id| horizontal.contains_key(id))
+        .collect();
+    if !own.is_empty() {
+        return Some(own);
+    }
+    let height = |id: &u64| -> f64 {
+        let centroid = horizontal[id];
+        (0..3).map(|i| centroid[i] * setup_axis[i]).sum()
+    };
+    let neighbours: Vec<u64> = members
+        .iter()
+        .flat_map(|&id| neighbours(adjacency, id))
+        .filter(|id| horizontal.contains_key(id))
+        .collect();
+    let lowest = neighbours.iter().map(height).reduce(f64::min)?;
+    Some(
+        neighbours
+            .into_iter()
+            .filter(|id| (height(id) - lowest).abs() <= 0.025)
+            .collect(),
+    )
+}
+
 pub(super) fn pocket_floors(
     feature: &Value,
     setup_axis: [f64; 3],
@@ -593,19 +752,7 @@ pub(super) fn pocket_floors(
     Some(
         members
             .clone()
-            .chain(members.flat_map(|id| {
-                adjacency[id as usize]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|neighbor| {
-                        neighbor["face"]
-                            .as_str()?
-                            .strip_prefix("face-")?
-                            .parse()
-                            .ok()
-                    })
-            }))
+            .chain(members.flat_map(|id| neighbours(adjacency, id)))
             .filter(|id| {
                 horizontal
                     .get(id)

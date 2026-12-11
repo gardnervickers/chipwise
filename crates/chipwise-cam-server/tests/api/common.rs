@@ -146,12 +146,27 @@ impl Job {
     }
 
     pub(crate) async fn upload_step(name: &str, step: &[u8]) -> Self {
+        Self::upload(name, step, true).await
+    }
+
+    /// A part opened as the workbench opens it: an empty job.
+    pub(crate) async fn upload_empty(name: &str, step: &[u8]) -> Self {
+        Self::upload(name, step, false).await
+    }
+
+    async fn upload(name: &str, step: &[u8], auto_toolpaths: bool) -> Self {
         let permit = ACTIVE_JOBS.acquire().await.unwrap();
         let mut data = format!(
             "--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/step\r\n\r\n"
         )
         .into_bytes();
         data.extend_from_slice(step);
+        // Most tests start from the suggested setups and toolpaths.
+        if auto_toolpaths {
+            data.extend_from_slice(
+                b"\r\n--step-boundary\r\nContent-Disposition: form-data; name=\"autoToolpaths\"\r\n\r\ntrue",
+            );
+        }
         data.extend_from_slice(b"\r\n--step-boundary--\r\n");
         let response = request(
             "POST",
@@ -170,7 +185,29 @@ impl Job {
     }
 
     pub(crate) async fn plan(&self, revision: u64) -> Value {
+        self.plan_within(revision, test_wait()).await
+    }
+
+    /// The planned revision, without waiting for its verification: for a
+    /// revision the test only edits further.
+    pub(crate) async fn planned(&self, revision: u64) -> Value {
         timeout(test_wait(), async {
+            loop {
+                let job = get(&self.route).await;
+                // Readiness stays "checking" while the plan verifies.
+                if rev(&job) >= revision && job["planning"] == false {
+                    return job;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("job plan completed")
+    }
+
+    /// [Job::plan] with its own limit, for a job known to plan for minutes.
+    pub(crate) async fn plan_within(&self, revision: u64, wait: Duration) -> Value {
+        timeout(wait, async {
             loop {
                 let job = get(&self.route).await;
                 assert_eq!(job["jobId"], self.id);
@@ -307,12 +344,6 @@ pub(crate) fn assert_floor_generated(op: &Value) {
     }
 }
 
-pub(crate) async fn bracket() -> (Job, Value) {
-    let job = Job::sample("bracket").await;
-    let snapshot = job.plan(1).await;
-    (job, snapshot)
-}
-
 pub(crate) fn assert_no_rubbing(job: &str, snapshot: &Value) {
     let notes: Vec<_> = snapshot["readiness"]["notes"]
         .as_array()
@@ -321,6 +352,41 @@ pub(crate) fn assert_no_rubbing(job: &str, snapshot: &Value) {
         .filter(|note| note["kind"] == "rubbing")
         .collect();
     assert!(notes.is_empty(), "{job}: {notes:?}");
+}
+
+/// Every feed move of a posted program runs with the spindle on at a
+/// positive speed (#115).
+#[allow(dead_code)] // tests/sample_parts.rs checks every sample's programs with it.
+pub(crate) fn assert_spindle_on_for_every_cut(name: &str, program: &str) {
+    let (mut on, mut speed, mut motion, mut cuts) = (false, 0.0, "G0", 0);
+    for (number, line) in program.lines().enumerate() {
+        let code = line.split(['(', ';']).next().unwrap_or("");
+        let words: Vec<&str> = code.split_ascii_whitespace().collect();
+        for word in &words {
+            match *word {
+                "M3" | "M03" | "M4" | "M04" => on = true,
+                "M5" | "M05" | "M6" | "M06" => on = false,
+                "G0" | "G00" => motion = "G0",
+                "G1" | "G01" | "G2" | "G02" | "G3" | "G03" => motion = "G1",
+                _ => {}
+            }
+            if let Some(s) = word.strip_prefix('S').and_then(|s| s.parse::<f64>().ok()) {
+                speed = s;
+            }
+        }
+        let moves = words
+            .iter()
+            .any(|word| matches!(word.as_bytes().first(), Some(b'X' | b'Y' | b'Z')));
+        if moves && motion == "G1" {
+            cuts += 1;
+            assert!(
+                on && speed > 0.0,
+                "{name} line {}: feed move with the spindle off: {line}",
+                number + 1
+            );
+        }
+    }
+    assert!(cuts > 0, "{name}: {program}");
 }
 
 /// A posted program must not pause in the cut or feed nowhere: no G4, G82 or

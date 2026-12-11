@@ -3,7 +3,7 @@
 // (meshes, segments, volumes) and never what kind of toolpath it draws.
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
-import { atTime, cutterProfile, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js';
+import { atTime, cutterProfile, heldCut, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js';
 import { StockVolume } from './volume.js';
 import { PathLayer } from './paths.js';
 
@@ -19,6 +19,30 @@ const CUBE_FACES = {
   top:[[0,0,1],[1,0,0],[0,1,0]], front:[[0,-1,0],[1,0,0],[0,0,1]], right:[[1,0,0],[0,1,0],[0,0,1]],
   back:[[0,1,0],[-1,0,0],[0,0,1]], left:[[-1,0,0],[0,-1,0],[0,0,1]], bottom:[[0,0,-1],[1,0,0],[0,-1,0]],
 };
+
+// The twelve edges of a box, as line-segment pairs.
+function boxEdges(a, b) {
+  const c = [[a[0],a[1]],[b[0],a[1]],[b[0],b[1]],[a[0],b[1]]];
+  const pts = [];
+  for (let i = 0; i < 4; i++) {
+    const [p, q] = [c[i], c[(i+1)%4]];
+    for (const z of [a[2], b[2]]) pts.push(new V3(p[0],p[1],z), new V3(q[0],q[1],z));
+    pts.push(new V3(p[0],p[1],a[2]), new V3(p[0],p[1],b[2]));
+  }
+  return pts;
+}
+
+// A round bar filling a box along one axis (0, 1 or 2): its two end circles
+// and four lines along its side, as line-segment pairs.
+function barEdges(a, b, axis) {
+  const [i, j] = [0, 1, 2].filter((k) => k !== axis);
+  const r = Math.min(b[i]-a[i], b[j]-a[j])/2, ci = (a[i]+b[i])/2, cj = (a[j]+b[j])/2;
+  const at = (t, end) => { const p = [0, 0, 0]; p[axis] = end; p[i] = ci + r*Math.cos(t); p[j] = cj + r*Math.sin(t); return new V3(...p); };
+  const pts = [];
+  for (const end of [a[axis], b[axis]]) for (let k = 0; k < 48; k++) pts.push(at(k/48*Math.PI*2, end), at((k+1)/48*Math.PI*2, end));
+  for (let k = 0; k < 4; k++) pts.push(at(k*Math.PI/2, a[axis]), at(k*Math.PI/2, b[axis]));
+  return pts;
+}
 
 function dispose(object) {
   object.traverse((child) => {
@@ -46,6 +70,7 @@ function toolModel(tool) {
       const mesh = new THREE.Mesh(new THREE.LatheGeometry(points.map((p) => new THREE.Vector2(...p)),32),
         kind === 'cutter' ? metal(0xf2f6fb) : metal(0x9db8e0,.32));
       mesh.rotation.x = Math.PI/2;
+      mesh.userData.holder = kind !== 'cutter';
       model.add(mesh);
     }
     return model;
@@ -63,19 +88,20 @@ function toolModel(tool) {
   const cutter = new THREE.Mesh(new THREE.LatheGeometry(points,32),metal(0xf2f6fb));
   cutter.rotation.x = Math.PI/2;
   model.add(cutter);
-  const cylinder = (d, z0, h, material) => {
+  const cylinder = (d, z0, h, material, holder = false) => {
     if (!(d > 0 && h > 0)) return;
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(d/2,d/2,h,32),material);
     mesh.rotation.x = Math.PI/2;
     mesh.position.z = z0+h/2;
     mesh.renderOrder = 7;
+    mesh.userData.holder = holder;
     model.add(mesh);
   };
   const stickout = tool?.stickout ?? length;
   cylinder(tool?.shankDiameter ?? radius*2,length,stickout-length,metal(0xdfe8f3));
   let z = stickout;
   for (const {diameter, length:h} of tool?.holder ?? []) {
-    cylinder(diameter,z,h,metal(0x9db8e0,.28));
+    cylinder(diameter,z,h,metal(0x9db8e0,.28),true);
     z += h;
   }
   return model;
@@ -83,7 +109,47 @@ function toolModel(tool) {
 
 // Snap marker colours: the stock box orange, the model box blue, points
 // on the part's own edges green.
-const SNAP_COLORS = {stock:0xf5a524, part:0x6cc4ff, model:0x7ee081};
+// A polyline as a band 2 × `width` pixels wide: each segment is a
+// quad whose corners the vertex shader pushes apart across the segment on
+// screen. WebGL draws plain lines one pixel wide.
+// `hidden` draws only where the part covers the band, faintly; otherwise it
+// is drawn where in sight, pulled a touch toward the camera so the faces it
+// lies on do not hide it.
+function bandMaterial(color, width, hidden = false) {
+  return new THREE.ShaderMaterial({
+    uniforms:{color:{value:new THREE.Color(color)}, width:{value:width}, size:{value:new THREE.Vector2(400,300)}, alpha:{value:hidden ? .3 : 1}, pull:{value:hidden ? 0 : .0015}},
+    vertexShader:`attribute vec3 other; attribute float across; uniform float width; uniform vec2 size; uniform float pull;
+      void main() {
+        vec4 a = projectionMatrix*modelViewMatrix*vec4(position,1.), b = projectionMatrix*modelViewMatrix*vec4(other,1.);
+        vec2 d = normalize((b.xy/b.w - a.xy/a.w)*size + 1e-9);
+        gl_Position = a + vec4(vec2(-d.y,d.x)*across*width/size*a.w, -pull*a.w, 0.);
+      }`,
+    fragmentShader:`uniform vec3 color; uniform float alpha; void main() { gl_FragColor = vec4(color, alpha); }`,
+    depthTest:true, depthFunc:hidden ? THREE.GreaterDepth : THREE.LessEqualDepth, depthWrite:false, transparent:true,
+  });
+}
+
+function band(points, material) {
+  const pos = [], other = [], across = [], index = [];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i-1], b = points[i], n = pos.length/3;
+    // Each end's offset is taken across the segment, toward the other end.
+    pos.push(...a,...a,...b,...b);
+    other.push(...b,...b,...a,...a);
+    across.push(1,-1,1,-1);
+    index.push(n,n+1,n+2,n,n+2,n+3);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  geometry.setAttribute('other',new THREE.Float32BufferAttribute(other,3));
+  geometry.setAttribute('across',new THREE.Float32BufferAttribute(across,1));
+  geometry.setIndex(index);
+  const mesh = new THREE.Mesh(geometry,material);
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
+const SNAP_COLORS = {stock:0xf5a524, part:0x6cc4ff, model:0x7ee081, body:0xeaf4ff, fixture:0xb89cff};
 const snapTextures = new Map();
 // One marker picture per kind, box and state: a square corner, a diamond
 // edge middle, a ring for a face or box centre; the hot one ringed in white.
@@ -139,6 +205,9 @@ export class Viewport extends EventTarget {
     this.partMaterial = new THREE.MeshStandardMaterial({color:PART,metalness:.25,roughness:.42,
       polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1});
     this.fixtureMaterial = new THREE.MeshStandardMaterial({color:0x223c69,metalness:.2,roughness:.7,transparent:true});
+    // A stock body from the file, seen through to the part inside it.
+    this.stockBodyMaterial = new THREE.MeshStandardMaterial({color:0xf5a524,metalness:.1,roughness:.6,transparent:true,opacity:.16,depthWrite:false});
+    this.bodyRoles = {};
     this.highlight = new THREE.MeshBasicMaterial({color:0x8fd6ff,transparent:true,opacity:.55,depthWrite:false,
       side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
     this.hoverMaterial = this.highlight.clone();
@@ -187,7 +256,8 @@ export class Viewport extends EventTarget {
     // Edges a click would take, drawn over the part.
     this.lines = new THREE.Group();
     this.lines.renderOrder = 11;
-    this.lineMaterial = new THREE.LineBasicMaterial({color:0x8fd6ff,depthTest:false,transparent:true});
+    this.lineMaterial = bandMaterial(0x8fd6ff, 1.5);
+    this.hiddenLineMaterial = bandMaterial(0x8fd6ff, 1, true);
     this.work.add(this.lines);
     // The line a setup's part turns about on a rotary table, when shown.
     this.axis = null;
@@ -196,6 +266,7 @@ export class Viewport extends EventTarget {
     this.setups = new Map();     // id → {group, part, fixtures, paths, volume, frame, center, ...}
     this.active = null;
     this.layers = {stock:true, paths:true, fixtures:true, lens:true};
+    this.heat = false;
     this.view = 'part';
     this.lock = 'work';
     this.cam = {th:HOME[0], ph:HOME[1], r:600, t:new V3()};
@@ -243,6 +314,7 @@ export class Viewport extends EventTarget {
     this.renderer.setSize(w,h,false);
     this.camera.aspect = w/h;
     this.camera.updateProjectionMatrix();
+    for (const m of [this.lineMaterial, this.hiddenLineMaterial]) m?.uniforms.size.value.set(w/2,h/2);
     this.dirty();
   }
 
@@ -286,7 +358,10 @@ export class Viewport extends EventTarget {
     }
     s.frame = frame;
     this.placeOrigin(s, wcs);
-    if (!this.active) this.activate(id,false);
+    // The setup in view sits again on its new stock (a new size moves its centre).
+    // A pinned setup (an open setup panel) stays in view.
+    if (this.pinned ? this.pinned === id && this.active !== id : !this.active || this.active === id && !this.transition) this.activate(id,false);
+    else if (this.active === id && !this.transition) this.activate(id,false);
     this.layoutMachine();
   }
 
@@ -340,11 +415,39 @@ export class Viewport extends EventTarget {
     return scene;
   }
 
+  // Another version of the part drawn see-through over the one in view, as
+  // a re-import compares them; null takes it away.
+  async setModelGhost(id, bytes) {
+    for (const s of this.setups.values()) if (s.modelGhost) { s.group.remove(s.modelGhost); dispose(s.modelGhost); s.modelGhost = null; }
+    if (!bytes) { this.dirty(); return; }
+    const s = this.setup(id);
+    const scene = await this.loadMesh(bytes);
+    scene.updateMatrixWorld(true);
+    const ghost = new THREE.Group();
+    const fill = new THREE.MeshBasicMaterial({color:0x8fd6ff, transparent:true, opacity:.22, depthWrite:false, side:THREE.DoubleSide});
+    const lines = new THREE.LineBasicMaterial({color:0x8fd6ff, transparent:true, opacity:.9, depthTest:false});
+    scene.traverse((node) => {
+      if (!node.isMesh) return;
+      const geometry = node.geometry.clone().applyMatrix4(node.matrixWorld);
+      ghost.add(new THREE.Mesh(geometry, fill));
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 30), lines);
+      edges.renderOrder = 9;
+      ghost.add(edges);
+    });
+    dispose(scene);
+    s.modelGhost = ghost;
+    s.group.add(ghost);
+    this.dirty();
+  }
+
   async setPart(id, bytes) {
     const s = this.setup(id);
     const scene = await this.loadMesh(bytes);
     if (s.part) { s.group.remove(s.part); dispose(s.part); }
-    for (const face of s.faces?.values() ?? []) if (face.outline) { s.group.remove(face.outline); face.outline.geometry.dispose(); }
+    for (const face of s.faces?.values() ?? []) {
+      if (face.outline) { s.group.remove(face.outline); face.outline.geometry.dispose(); }
+      if (face.mesh) { s.group.remove(face.mesh); face.mesh.geometry.dispose(); }
+    }
     const part = new THREE.Group();
     s.faces = new Map();
     scene.updateMatrixWorld(true);
@@ -354,6 +457,8 @@ export class Viewport extends EventTarget {
       const faceIds = geometry.userData?.faceIds;
       const mesh = new THREE.Mesh(geometry,this.partMaterial);
       mesh.userData.faceIds = faceIds;
+      mesh.userData.bodyIds = geometry.userData?.bodyIds;
+      this.styleBodies(mesh);
       part.add(mesh);
       if (faceIds) this.indexFaces(s,geometry,faceIds);
     });
@@ -361,6 +466,32 @@ export class Viewport extends EventTarget {
     s.part = part;
     s.group.add(part);
     this.applyOpen(s);
+  }
+
+  // Which bodies of the file are the stock and the fixture; their
+  // triangles draw see-through and as workholding.
+  setBodyRoles(roles = {}) {
+    if (roles.stock === this.bodyRoles.stock && roles.fixture === this.bodyRoles.fixture) return;
+    this.bodyRoles = {...roles};
+    for (const s of this.setups.values()) s.part?.children.forEach((mesh) => this.styleBodies(mesh));
+    this.dirty();
+  }
+
+  styleBodies(mesh) {
+    const bodies = mesh.userData?.bodyIds;
+    const geometry = mesh.geometry;
+    geometry.clearGroups();
+    const {stock, fixture} = this.bodyRoles;
+    if (!bodies || stock == null && fixture == null) { mesh.material = this.partMaterial; return; }
+    // Runs of triangles drawn with the material of their body's role.
+    const role = (t) => bodies[t] === stock ? 1 : bodies[t] === fixture ? 2 : 0;
+    let start = 0;
+    for (let t = 1; t <= bodies.length; t++) {
+      if (t < bodies.length && role(t) === role(start)) continue;
+      geometry.addGroup(start * 3, (t - start) * 3, role(start));
+      start = t;
+    }
+    mesh.material = [this.partMaterial, this.stockBodyMaterial, this.fixtureMaterial];
   }
 
   // One highlight mesh per STEP face, built lazily from the triangle face ids.
@@ -422,16 +553,20 @@ export class Viewport extends EventTarget {
     this.dirty();
   }
 
-  // Polylines in the setup frame to light as edges; none clears them.
+  // Polylines in the setup frame to light as edges, a few pixels wide so
+  // they read against the part; none clears them.
   setLines(polylines = [], labels = []) {
     for (const child of [...this.lines.children]) {
       this.lines.remove(child);
-      if (child.isLine) child.geometry.dispose();
+      if (child.isMesh) child.geometry.dispose();
     }
     for (const points of polylines) {
-      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points.map((p) => new V3(...p))),this.lineMaterial);
+      const line = band(points,this.lineMaterial);
       line.renderOrder = 11;
-      this.lines.add(line);
+      const behind = new THREE.Mesh(line.geometry,this.hiddenLineMaterial);
+      behind.frustumCulled = false;
+      behind.renderOrder = 11;
+      this.lines.add(line,behind);
     }
     for (const {at,text} of labels) {
       const {material,aspect} = this.chainLabel(text);
@@ -533,6 +668,18 @@ export class Viewport extends EventTarget {
     this.dirty();
   }
 
+  // Whether a finding's mark (or the marker) is under a screen point: such
+  // a click is about the finding, never a pick on the part.
+  markAt(x, y) {
+    const s = this.setups.get(this.active);
+    const r = this.canvas.getBoundingClientRect();
+    const dots = [...(s?.errors?.children ?? []), ...(this.marker.visible ? [this.marker] : [])];
+    return dots.some((dot) => {
+      const p = dot.getWorldPosition(new V3()).project(this.camera);
+      return Math.hypot((p.x+1)/2*r.width + r.left - x, (1-p.y)/2*r.height + r.top - y) < 10;
+    });
+  }
+
   // Outlines the faces of features no toolpath cuts yet on one setup; they
   // show with that setup. An empty list clears them.
   setOpen(id, faces = []) {
@@ -602,72 +749,73 @@ export class Viewport extends EventTarget {
   async setVolume(id, metadata, decoded, signal) {
     const s = this.setup(id);
     const volume = new StockVolume(this.renderer);
+    volume.setHeat(this.heat);
     await volume.upload(metadata,decoded,signal);
     s.volume?.dispose();
     s.volume = volume;
-    s.oldVolume = false;
     s.group.add(volume.mesh);
     this.syncVisibility();
   }
 
   hasVolume(id) { return Boolean(this.setups.get(id)?.volume); }
 
+  // Stock coloured by its thickness over the part, in every setup.
+  setHeat(on) {
+    this.heat = Boolean(on);
+    for (const s of this.setups.values()) s.volume?.setHeat(this.heat);
+    this.dirty();
+  }
+
   // ---------- playhead ----------
 
   setTimeline(id, timeline) {
     const s = this.setup(id);
     s.timeline = timeline;
-    s.stale = false;
     if (this.preview?.setup === id) this.previewTool(this.preview);
   }
 
   // While a toolpath's tool is being chosen, its tool and holder stand at
-  // the first cut so their size and reach can be judged against the part.
-  // null hands the tool back to the playhead.
+  // the first cut so their size and reach can be judged against the part,
+  // until the playhead reaches that cut; from there the tool follows the
+  // playhead again. null hands the tool back to the playhead.
   previewTool(target) {
     this.preview = target;
+    this.syncHolder();
     const playhead = this.playhead;
-    if (!target) {
-      if (playhead) this.setPlayhead(...playhead);
-      else this.showTool(null);
+    if (playhead && (!target || playhead[0] === target.setup)) {
+      this.setPlayhead(...playhead);
       return;
     }
+    if (!target) { this.showTool(null); return; }
     if (this.active !== target.setup && this.setups.has(target.setup)) this.activate(target.setup,true);
-    this.placePreview();
+    this.placePreview(this.previewCut());
     this.placeTool();
     this.dirty();
   }
 
-  // The tool and its pose at the start of the toolpath's first cutting move.
-  placePreview() {
+  // The previewed toolpath's first cutting move while the playhead at t has
+  // not reached it, else -1.
+  previewCut(t) {
     const s = this.setups.get(this.preview.setup);
-    const timeline = s?.timeline;
-    const op = timeline?.ops?.findIndex(({id}) => id === this.preview.op) ?? -1;
-    let index = -1;
-    if (op >= 0 && !s.stale) {
-      for (let i = 0; i < timeline.count; i++) {
-        if (timeline.op[i] === op && timeline.kind[i] !== 0) { index = i; break; }
-      }
-    }
+    return s?.timeline ? heldCut(s.timeline,this.preview.op,t) : -1;
+  }
+
+  // The tool and its pose at the start of the toolpath's first cutting move.
+  placePreview(index) {
     if (index < 0) { this.showTool(null); return; }
+    const timeline = this.setups.get(this.preview.setup).timeline;
     this.motion = null;
     this.pose = poseAt(timeline,jointsAt(timeline,{index,fraction:0}),'part',index);
     this.showTool(timeline.tools[timeline.tool[index]]);
   }
 
-  // While a setup's toolpaths are being made again its simulation is out of
-  // date: the stock holds still and fades, the tool is put away, and only the
-  // paths finished so far play. A new timeline and volume end it.
-  setStale(id) {
+  // Draws one toolpath whole in place of the playhead's, as for the open
+  // toolpath while it waits behind the fence for its new plan.
+  showPath(id, op) {
     const s = this.setups.get(id);
     if (!s) return;
-    s.stale = s.oldVolume = true;
-    if (s.volume) {
-      s.volume.setTime(0);
-      s.volume.mesh.material.uniforms.opacity.value = .2;
-    }
-    if (id === this.active) this.showTool(null);
-    this.syncVisibility();
+    s.paths.focus(op, null);
+    this.dirty();
   }
 
   // t is the setup clock in seconds; op the display op id whose path is in focus.
@@ -676,13 +824,16 @@ export class Viewport extends EventTarget {
     this.motion = null;
     const s = this.setups.get(id);
     if (!s) return;
+    // The playhead turns the view to its setup, unless another is pinned:
+    // then its tool is not shown over the pinned setup's part.
+    if (this.pinned && this.pinned !== id) { this.showTool(null); return; }
     if (id !== this.active) this.activate(id,true);
-    if (!s.oldVolume) s.volume?.setTime(t);
+    s.volume?.setTime(t);
     s.paths.focus(op,t);
     const timeline = s.timeline;
     // Past what a simulation of the toolpaths made so far covers, only
     // their paths play.
-    if (s.stale || timeline?.partial && t > timeline.total) this.showTool(null);
+    if (timeline?.partial && t > timeline.total) this.showTool(null);
     else if (timeline?.count) {
       const head = atTime(timeline,t);
       // Between moves (a dwell, a tool change) nothing is moving.
@@ -692,7 +843,10 @@ export class Viewport extends EventTarget {
       const toolIndex = timeline.tool[head.index];
       this.showTool(timeline.tools[toolIndex]);
     }
-    if (this.preview) this.placePreview();
+    if (this.preview?.setup === id) {
+      const cut = this.previewCut(t);
+      if (cut >= 0) this.placePreview(cut);
+    }
     this.placeTool();
     this.dirty();
   }
@@ -705,6 +859,15 @@ export class Viewport extends EventTarget {
     if (!tool) return;
     if (!this.toolModels.has(key)) this.toolModels.set(key,toolModel(tool));
     this.tool.add(this.toolModels.get(key));
+    this.syncHolder();
+  }
+
+  // While a toolpath is open or picked for, the holder's see-through bulk
+  // would sit over the work, so only the cutter and shank show; choosing the
+  // toolpath's tool brings the holder back, to judge its reach.
+  syncHolder() {
+    const shown = !(this.picking || this.editing) || Boolean(this.preview);
+    this.tool.traverse((node) => { if (node.userData.holder) node.visible = shown; });
   }
 
   placeTool() {
@@ -719,7 +882,7 @@ export class Viewport extends EventTarget {
     } else this.stage.position.set(0,0,0);
     this.tool.position.copy(tip);
     this.tool.quaternion.setFromUnitVectors(new V3(0,0,1),axis.normalize());
-    this.tool.visible = this.layers.paths && this.toolKey !== undefined && this.toolKey !== '';
+    this.tool.visible = this.layers.paths && !this.toolQuiet() && this.toolKey !== undefined && this.toolKey !== '';
     this.head.position.set(0,90,tip.z+120);
   }
 
@@ -778,17 +941,50 @@ export class Viewport extends EventTarget {
     }
   }
 
+  // While a toolpath's picks are being made, the part stands clear: no
+  // stock left over it and no tool in front of it, and its path is faint.
+  setPicking(on) {
+    if (this.picking === Boolean(on)) return;
+    this.picking = Boolean(on);
+    if (this.picking) this.revealed = false;
+    this.syncVisibility();
+  }
+
+  // While a toolpath is open for editing, the stock left stays out of the
+  // way of its part and path until the playhead is moved or played. Once the
+  // sim has been played, opening a toolpath keeps its stock in view: the
+  // part with its holes drawn open would say they are cut.
+  setEditing(on) {
+    if (this.editing === Boolean(on)) return;
+    this.editing = Boolean(on);
+    this.syncVisibility();
+  }
+
+  // The tool stands over the part only while it is being chosen, or once
+  // the playhead has been moved or played.
+  toolQuiet() {
+    return (this.picking || this.editing && !this.preview) && !this.revealed;
+  }
+
+  reveal() {
+    if (this.revealed) return;
+    this.revealed = true;
+    this.syncVisibility();
+  }
+
   syncVisibility() {
-    const moving = this.transition;
+    const moving = this.transition, quiet = (this.picking || this.editing) && !this.revealed;
     for (const [id, s] of this.setups) {
       const shown = id === this.active || (moving && s === moving.from);
       const own = moving ? s === moving.from : id === this.active;
       s.group.visible = Boolean(own || (!moving && shown));
-      if (s.volume) s.volume.mesh.visible = this.layers.stock;
+      if (s.volume) s.volume.mesh.visible = this.layers.stock && !quiet;
       s.paths.group.visible = this.layers.paths && !moving;
+      s.paths.quiet(Boolean(this.picking));
       if (!moving) s.fixtures.visible = id === this.active && this.layers.fixtures;
     }
-    this.tool.visible = this.layers.paths && !moving && Boolean(this.toolKey);
+    this.tool.visible = this.layers.paths && !moving && !this.toolQuiet() && Boolean(this.toolKey);
+    this.syncHolder();
     this.dirty();
   }
 
@@ -835,11 +1031,24 @@ export class Viewport extends EventTarget {
     return new V3(0,0,s ? s.center.z-(s.bottom ?? 0) : 0);
   }
 
+  // Far enough to see the stock and, when shown, the workholding round it:
+  // a chuck bigger than the bar must not leave the camera inside it.
   fitRadius() {
     const s = this.setups.get(this.active);
     const half = this.camera.fov/2*Math.PI/180;
     const h = Math.min(half,Math.atan(Math.tan(half)*this.camera.aspect));
-    return (s?.radius ?? 100)*1.35/Math.sin(h);
+    let radius = s?.radius ?? 100;
+    if (s?.fixtures?.visible && s.fixtures.children.length) {
+      const box = new THREE.Box3().setFromObject(s.fixtures);
+      if (!box.isEmpty()) radius = Math.max(radius, box.getBoundingSphere(new THREE.Sphere()).radius);
+    }
+    return radius*1.35/Math.sin(h);
+  }
+
+  // Quiets everything but what a toolpath cuts, leaving the camera alone.
+  emphasize() {
+    this.dimTarget = 1;
+    this.dirty();
   }
 
   camTo(th, ph, r, t, ms = 480) {
@@ -948,6 +1157,34 @@ export class Viewport extends EventTarget {
     return {face, point, normal};
   }
 
+  // Every face of the part along the line of sight at the cursor, nearest
+  // first, each once.
+  facesAt(x, y) {
+    const s = this.setups.get(this.active);
+    if (!s?.part || this.transition) return [];
+    this.raycaster.setFromCamera(this.ndc(x,y),this.camera);
+    const out = [];
+    for (const hit of this.raycaster.intersectObjects(s.part.children,false)) {
+      const face = hit.object.userData.faceIds?.[hit.faceIndex];
+      if (face != null && !out.includes(face)) out.push(face);
+    }
+    return out;
+  }
+
+  // Whether a setup-frame point on the part is in sight: no part surface
+  // stands between it and the camera. Points on an edge sit on its faces,
+  // so a small allowance keeps the faces it lies on from hiding it.
+  seen(point) {
+    const s = this.setups.get(this.active);
+    if (!s?.part) return true;
+    const at = new V3(...point).applyMatrix4(this.work.matrixWorld);
+    const from = this.camera.getWorldPosition(new V3());
+    const far = from.distanceTo(at);
+    this.raycaster.set(from, at.clone().sub(from).normalize());
+    const hit = this.raycaster.intersectObjects(s.part.children,false)[0];
+    return !hit || hit.distance >= far - Math.max(.3, far*1e-3);
+  }
+
   // Screen positions of setup-frame points given as arrays.
   projectAll(points) { return points.map((p) => this.project(new V3(...p))); }
 
@@ -1005,16 +1242,10 @@ export class Viewport extends EventTarget {
   // keep one size on screen and draw over the part.
   setSnaps(snaps = [], hot = null, boxes = []) {
     for (const child of [...this.snaps.children]) { this.snaps.remove(child); child.geometry?.dispose(); child.material?.dispose(); }
-    for (const {box, ref} of boxes) {
+    for (const {box, ref, axis} of boxes) {
       if (!box?.min || !box?.max) continue;
       const [a, b] = [box.min, box.max];
-      const c = [[a[0],a[1]],[b[0],a[1]],[b[0],b[1]],[a[0],b[1]]];
-      const pts = [];
-      for (let i = 0; i < 4; i++) {
-        const [p, q] = [c[i], c[(i+1)%4]];
-        for (const z of [a[2], b[2]]) pts.push(new V3(p[0],p[1],z), new V3(q[0],q[1],z));
-        pts.push(new V3(p[0],p[1],a[2]), new V3(p[0],p[1],b[2]));
-      }
+      const pts = axis == null ? boxEdges(a, b) : barEdges(a, b, axis);
       const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
         new THREE.LineDashedMaterial({color:SNAP_COLORS[ref],dashSize:2.5,gapSize:2,transparent:true,opacity:.85,depthTest:false}));
       lines.computeLineDistances();
@@ -1069,10 +1300,13 @@ export class Viewport extends EventTarget {
     };
     this.orbit = orbit;
     c.addEventListener('contextmenu',(e) => e.preventDefault());
+    // `grab(x, y)` (set by the app) claims a press for a handle under it;
+    // that drag then moves the handle instead of the camera.
     c.addEventListener('pointerdown',(e) => {
       c.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId,[e.clientX,e.clientY]);
-      drag = {moved:0,pan:e.button === 2 || e.button === 1 || e.shiftKey,d0:0};
+      const grab = e.button === 0 && pointers.size === 1 ? this.grab?.(e.clientX,e.clientY) : null;
+      drag = {moved:0,pan:e.button === 2 || e.button === 1 || e.shiftKey,d0:0,grab};
     });
     c.addEventListener('pointermove',(e) => {
       if (!pointers.has(e.pointerId)) {
@@ -1082,6 +1316,7 @@ export class Viewport extends EventTarget {
       const old = pointers.get(e.pointerId), dx = e.clientX-old[0], dy = e.clientY-old[1];
       pointers.set(e.pointerId,[e.clientX,e.clientY]);
       drag.moved += Math.abs(dx)+Math.abs(dy);
+      if (drag.grab) { this.dispatchEvent(new CustomEvent('grab',{detail:{grab:drag.grab,x:e.clientX,y:e.clientY}})); return; }
       if (drag.moved > 4) this.dispatchEvent(new CustomEvent('hover',{detail:null}));
       if (pointers.size === 2) {
         const a = [...pointers.values()], d = Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1]);
@@ -1092,6 +1327,7 @@ export class Viewport extends EventTarget {
     const up = (e) => {
       if (!pointers.has(e.pointerId)) return;
       pointers.delete(e.pointerId);
+      if (drag?.grab) { this.dispatchEvent(new CustomEvent('grab',{detail:{grab:drag.grab,x:e.clientX,y:e.clientY,done:true}})); drag = null; return; }
       if (drag && drag.moved <= 4 && e.type === 'pointerup' && e.button === 0) {
         this.dispatchEvent(new CustomEvent('click',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey,alt:e.altKey}}));
       }

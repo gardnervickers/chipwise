@@ -40,15 +40,18 @@ fn mold_timing_waterline_shallow_vise() {
 fn mold_preview(kind: &str, floor: Option<f64>, vise: bool) {
     let part = analyse_step(MOLD).unwrap();
     let mut planner = Planner::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
-    let finish = job
-        .operations
-        .iter_mut()
-        .find(|op| op.kind == kind)
+    let suggested = planner
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap();
+    let mut job = suggested.job.clone();
+    let id = add_mold_finish(&mut job, &part, kind);
+    let finish = job.operations.iter_mut().find(|op| op.id == id).unwrap();
     if let Some(floor) = floor {
         finish.overrides.insert("floor_z_mm".into(), json!(floor));
     }

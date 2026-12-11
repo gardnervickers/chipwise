@@ -2,7 +2,8 @@ mod support;
 
 use chipwise_geom::{Point3, Unit3};
 use chipwise_stockview::{
-    CommitOptions, CylinderChart, DexelStock, EngagementDensity, Grid2, Pose, StockBlank, StockView,
+    CommitOptions, CylinderChart, DexelStock, EngagementDensity, Grid2, Pose, StockBlank,
+    StockView, measure, measure::Engage,
 };
 use rayon::ThreadPoolBuilder;
 use std::{hint::black_box, process::Command, time::Instant};
@@ -76,9 +77,8 @@ fn measure_errors() {
             .abs();
         let rotary = rotary(h);
         let chart = CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Z, 4.6).unwrap();
-        let section = rotary
-            .cylinder_section(&chart, Some([-6.5, 6.5]), h * 0.5)
-            .unwrap();
+        let section =
+            measure::cylinder_section(&rotary, &chart, Some([-6.5, 6.5]), h * 0.5).unwrap();
         let groove = section
             .components
             .iter()
@@ -195,15 +195,13 @@ fn measure_costs() {
     }
     let chart = CylinderChart::new(p(0.0, 0.0, 15.0), Unit3::X, Point3::Z, 18.0).unwrap();
     timed("mold cylinder section (cold)", || {
-        stock.cylinder_section(&chart, None, 0.2).unwrap()
+        measure::cylinder_section(&stock, &chart, None, 0.2).unwrap()
     });
     timed("mold heightfield (cold)", || {
         stock.heightfield(&xy(0.0), grid).unwrap()
     });
     timed("mold drop field (cold)", || {
-        stock
-            .drop_field(&xy(0.0), grid, tool.cutter().profile(), 0.05)
-            .unwrap()
+        measure::drop_field(&stock, &xy(0.0), grid, tool.cutter().profile(), 0.05).unwrap()
     });
     let started = Instant::now();
     let count = 1000;

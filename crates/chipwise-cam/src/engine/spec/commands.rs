@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Setting, SettingChoice, StrategySpec, settings};
+use super::{OpKind, Setting, SettingChoice, StrategySpec, settings};
 use crate::Operation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
@@ -45,11 +45,15 @@ pub struct Method {
     /// The canonical workbench kind. `None` while the method has no planner.
     pub kind: Option<&'static str>,
     pub search: &'static [&'static str],
+    /// Kept out of the add-toolpath picker while it plans too slowly to
+    /// offer. Saved and suggested toolpaths of its kind still plan.
+    pub withheld: bool,
 }
 
 impl Method {
+    /// Whether the picker offers this method.
     pub fn available(&self) -> bool {
-        self.kind.is_some()
+        self.kind.is_some() && !self.withheld
     }
 
     /// The strategy that plans this method.
@@ -107,6 +111,16 @@ const fn method(
         label,
         kind: Some(kind),
         search,
+        withheld: false,
+    }
+}
+
+/// A method kept out of the picker until it plans in seconds.
+#[allow(dead_code)]
+const fn withheld(method: Method) -> Method {
+    Method {
+        withheld: true,
+        ..method
     }
 }
 
@@ -132,13 +146,13 @@ static COMMANDS: &[Command] = &[
             method(
                 "wrapped_pocket",
                 "Wrapped pocket",
-                super::targets::WRAPPED_POCKET,
+                super::targets::WRAPPED_POCKET.as_str(),
                 &["wrapped", "rotary", "4th axis"],
             ),
             method(
                 "rotary_rough",
                 "Rotary rough",
-                super::targets::ROTARY_ROUGH,
+                super::targets::ROTARY_ROUGH.as_str(),
                 &["rotary", "4th axis", "turn"],
             ),
         ],
@@ -190,7 +204,7 @@ static COMMANDS: &[Command] = &[
             method(
                 "rotary_finish",
                 "Rotary finish",
-                super::targets::ROTARY_FINISH,
+                super::targets::ROTARY_FINISH.as_str(),
                 &["rotary", "4th axis"],
             ),
         ],
@@ -263,13 +277,13 @@ static COMMANDS: &[Command] = &[
             method(
                 "planar",
                 "Trace",
-                super::targets::TRACE,
+                super::targets::TRACE.as_str(),
                 &["planar", "engrave", "line"],
             ),
             method(
                 "wrapped",
                 "Wrapped engraving",
-                super::targets::WRAPPED_TRACE,
+                super::targets::WRAPPED_TRACE.as_str(),
                 &["wrapped", "engrave", "rotary"],
             ),
         ],
@@ -385,7 +399,7 @@ pub fn recipes() -> &'static [Recipe] {
 const CANONICAL: &[(&str, &str)] = &[("holes", "drill"), ("drilling", "drill")];
 
 /// Dispatch kinds with no workbench kind of their own.
-const UNLISTED: &[(&str, CommandId, &str)] = &[("bore", CommandId::MachineHoles, "bore")];
+const UNLISTED: &[(OpKind, CommandId, &str)] = &[(OpKind::Bore, CommandId::MachineHoles, "bore")];
 
 pub fn commands() -> &'static [Command] {
     COMMANDS
@@ -435,7 +449,7 @@ pub fn method_for_client(kind: &str) -> Option<(CommandId, &'static Method)> {
 
 /// Every method a stored dispatch kind can carry out.
 pub fn methods_for_kind(kind: &str) -> Vec<(CommandId, &'static Method)> {
-    if let Some(&(_, command, id)) = UNLISTED.iter().find(|(native, ..)| *native == kind) {
+    if let Some(&(_, command, id)) = UNLISTED.iter().find(|(native, ..)| native.as_str() == kind) {
         return find_method(command, id)
             .map(|method| vec![(command, method)])
             .unwrap_or_default();
@@ -457,7 +471,7 @@ pub fn methods_for_kind(kind: &str) -> Vec<(CommandId, &'static Method)> {
 }
 
 /// The dispatch kind for a method with no stored kind.
-pub fn kind_for(command: CommandId, method: &str) -> Option<&'static str> {
+pub fn kind_for(command: CommandId, method: &str) -> Option<OpKind> {
     let method = find_method(command, method)?;
     match method.kind {
         Some(_) => Some(method.strategy()?.native_kind),
@@ -477,7 +491,7 @@ pub(crate) fn chosen_client(op: &Operation) -> Option<&'static str> {
                 .then_some("bore")
         })
         .or_else(|| {
-            let cycles = super::native_spec(&op.kind)?.display.hole_cycles?;
+            let cycles = super::native_spec(op.kind.as_str())?.display.hole_cycles?;
             let calculated = op.calculated.as_ref()?;
             Some(cycles.kind(
                 calculated["operation_kind"].as_str(),
@@ -486,7 +500,7 @@ pub(crate) fn chosen_client(op: &Operation) -> Option<&'static str> {
         })
         .or_else(|| {
             let peck = op.overrides.get(settings::PECK.native)?.as_f64()?;
-            (peck > 0. && super::native_spec(&op.kind)?.display.hole_cycles.is_some())
+            (peck > 0. && super::native_spec(op.kind.as_str())?.display.hole_cycles.is_some())
                 .then_some("peck")
         })
 }
@@ -540,6 +554,7 @@ mod tests {
                     assert!(!method.available());
                     continue;
                 };
+                assert_eq!(method.available(), !method.withheld, "{kind}");
                 assert!(
                     listed_client_kinds().any(|listed| listed == kind),
                     "{}:{} names unlisted kind {kind}",
@@ -556,11 +571,6 @@ mod tests {
     #[test]
     fn aliases_resolve_through_their_canonical_kind() {
         let resolved = |kind| method_for_client(kind).map(|(command, method)| (command, method.id));
-        assert_eq!(resolved("face"), Some((CommandId::FaceStock, "face")));
-        assert_eq!(
-            resolved("pocket_roughing"),
-            Some((CommandId::ClearMaterial, "adaptive"))
-        );
         assert_eq!(resolved("holes"), Some((CommandId::MachineHoles, "drill")));
         assert_eq!(
             resolved("spot_drill"),
@@ -570,15 +580,6 @@ mod tests {
         assert_eq!(
             resolved("thread_mill"),
             Some((CommandId::Thread, "thread_mill"))
-        );
-        assert_eq!(resolved("deburr"), Some((CommandId::Chamfer, "chamfer")));
-        assert_eq!(
-            resolved("rest-rough"),
-            Some((CommandId::ClearMaterial, "rest"))
-        );
-        assert_eq!(
-            resolved("rest_pocket"),
-            Some((CommandId::FinishFaces, "rest"))
         );
     }
 
@@ -620,13 +621,13 @@ mod tests {
         assert_eq!(cycles(CommandId::MachineHoles, "spot"), ["G81", "G82"]);
         assert_eq!(cycles(CommandId::MachineHoles, "ream"), ["G85", "G89"]);
         assert!(cycles(CommandId::MachineHoles, "bore").is_empty());
-        let modes = find_method(CommandId::Thread, "tap")
-            .unwrap()
-            .offered(&settings::TAP_MODE)
-            .iter()
-            .map(|choice| choice.value)
-            .collect::<Vec<_>>();
-        assert_eq!(modes, ["rigid", "threadMill"]);
+        // Tap only taps: thread milling is its own entry in the picker.
+        assert!(
+            find_method(CommandId::Thread, "tap")
+                .unwrap()
+                .offered(&settings::TAP_MODE)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -634,11 +635,8 @@ mod tests {
         let planar = find_method(CommandId::Trace, "planar").unwrap();
         assert!(planar.available());
         assert!(std::ptr::eq(&command(CommandId::Trace).methods[0], planar));
-        assert_eq!(kind_for(CommandId::Trace, "planar"), Some("trace"));
-        let op = Operation {
-            kind: "trace".into(),
-            ..Operation::default()
-        };
+        assert_eq!(kind_for(CommandId::Trace, "planar"), Some(OpKind::Trace));
+        let op = Operation::new(OpKind::Trace);
         assert_eq!(
             derive_method(&op).map(|(_, method)| method.id),
             Some("planar")
@@ -649,9 +647,8 @@ mod tests {
     fn stored_kinds_derive_the_authored_choice() {
         let derive = |kind: &str, overrides: Value| {
             let op = Operation {
-                kind: kind.into(),
                 overrides: overrides.as_object().cloned().unwrap_or_default(),
-                ..Operation::default()
+                ..Operation::new(kind.parse().unwrap())
             };
             derive_method(&op).map(|(command, method)| (command.as_str(), method.id))
         };
@@ -679,7 +676,7 @@ mod tests {
             derive("drilling", json!({})),
             Some(("machine_holes", "drill"))
         );
-        assert_eq!(derive("tapping", json!({})), Some(("thread", "tap")));
+        assert_eq!(derive("tap", json!({})), Some(("thread", "tap")));
         assert_eq!(
             derive("rest_rough", json!({})),
             Some(("clear_material", "rest"))
@@ -721,7 +718,7 @@ mod tests {
             "id": "a", "setup": "s1", "command": "machine_holes", "method": "peck",
         })))
         .unwrap();
-        assert_eq!(job.operations[0].kind, "holes");
+        assert_eq!(job.operations[0].kind, OpKind::Holes);
 
         let error = read_job(&job_file(json!({
             "id": "b", "setup": "s1", "kind": "facing", "command": "machine_holes", "method": "drill",
@@ -797,7 +794,6 @@ mod tests {
     fn changing_method_keeps_shared_pins_and_sets_aside_unusable_picks() {
         let mut op = Operation {
             id: "a".into(),
-            kind: "holes".into(),
             command: Some(CommandId::MachineHoles),
             method: Some("drill".into()),
             overrides: json!({"peck_mm": 1.0, "spindle_rpm": 3000, "tool": "T1"})
@@ -809,11 +805,11 @@ mod tests {
                 features: vec!["hole-1".into()],
                 ..OperationTargets::default()
             }),
-            ..Operation::default()
+            ..Operation::new(OpKind::Holes)
         };
         let removed = change_method(&mut op, CommandId::FaceStock, "face");
         assert_eq!(removed, ["peck_mm"]);
-        assert_eq!(op.kind, "facing");
+        assert_eq!(op.kind, OpKind::Facing);
         assert_eq!(op.method.as_deref(), Some("face"));
         assert!(op.overrides.contains_key("spindle_rpm"));
         assert!(op.overrides.contains_key("tool"));
@@ -823,5 +819,27 @@ mod tests {
         let kept = op.targets.as_ref().unwrap();
         assert_eq!(kept.faces, [4]);
         assert!(kept.features.is_empty() && kept.filter.is_none());
+    }
+
+    #[test]
+    fn changing_method_renames_only_a_name_that_said_the_old_method() {
+        let op = |name: &str| Operation {
+            id: "a".into(),
+            name: name.into(),
+            command: Some(CommandId::FinishFaces),
+            method: Some("scallop".into()),
+            ..Operation::new(OpKind::ScallopFinish)
+        };
+        let mut named = op("Scallop finish");
+        change_method(&mut named, CommandId::FinishFaces, "parallel");
+        assert_eq!(
+            named.name,
+            find_method(CommandId::FinishFaces, "parallel")
+                .unwrap()
+                .label
+        );
+        let mut own = op("Dome");
+        change_method(&mut own, CommandId::FinishFaces, "parallel");
+        assert_eq!(own.name, "Dome");
     }
 }

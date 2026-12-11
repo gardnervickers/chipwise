@@ -19,7 +19,7 @@ use chipwise_kinematics::{
     Joints, Kinematics, LowerOptions, Lowered, LoweredItem, LoweringError, MachineModel,
     PoseClearance, Setup, TcpMove, lower, profiles,
 };
-use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
+use chipwise_stockview::{AnalyticStock, DexelSettings, DexelStock, StockBlank, StockView};
 use chipwise_toolpath::{
     Clearance, CycleKind, Feed, HoleCycle, HoleTarget, MoveKind, OpId, Pose, PoseSample,
     RepositionReason, Span, ToolId, Toolpath,
@@ -406,6 +406,75 @@ fn contact_provider_uses_the_lowering_displacement_bound() {
     assert!(certificate.path_clear(&poses, &[0.0]).is_ok());
     assert_eq!(certificate.path_clear(&poses, &[50.0]), Err(0));
     assert_eq!(certificate.path_clear(&poses, &[f64::NAN]), Err(0));
+}
+
+/// A turn about a line is cleared when the whole assembly stays outside
+/// the cylinder about that line that encloses every obstacle, by the
+/// turn's travel; otherwise it is left to the step-by-step checks.
+#[test]
+fn contact_provider_clears_a_turn_outside_the_obstacles_cylinder() {
+    let obstacle = box_mesh(Point3::splat(-1.0), Point3::ONE);
+    let mut scene = ClearanceScene::new();
+    scene.add_part("obstacle", &obstacle, 0.0, 0.0).unwrap();
+    let assembly = tool();
+    let certificate =
+        ContactPoseClearance::new(&scene, &assembly, None, SweepOptions::default()).unwrap();
+    let turn = |tip: Point3, axis: Unit3, travel: f64| {
+        certificate.rotation_is_clear(Point3::ZERO, Unit3::X, tip, axis, travel)
+    };
+    let down = -Unit3::Z;
+    // Pointing away from the line, or along it, well clear of the box.
+    assert!(turn(Point3::new(0.0, 0.0, 20.0), Unit3::Z, 0.5));
+    assert!(turn(Point3::new(0.0, 0.0, 20.0), Unit3::X, 0.5));
+    // Pointing at the line: the shank's far end still clears the box.
+    assert!(turn(Point3::new(0.0, 0.0, 20.0), down, 0.5));
+    // The shank reaches past the box's corners, or the tip comes too close,
+    // or the turn's travel takes it into the box's cylinder.
+    assert!(!turn(Point3::new(0.0, 0.0, 10.0), down, 0.5));
+    assert!(!turn(Point3::new(0.0, 0.0, 2.0), Unit3::Z, 0.5));
+    assert!(!turn(Point3::new(0.0, 0.0, 20.0), Unit3::Z, 18.0));
+}
+
+/// A round bar holds its stock within its radius of its axis, closer than
+/// the corners of its box. A tool turning about the bar just outside it is
+/// cleared, over the uncut blank and over sampled stock alike.
+#[test]
+fn contact_provider_clears_a_turn_just_outside_a_round_bar() {
+    let scene = ClearanceScene::new();
+    let assembly = tool();
+    let blank = StockBlank::Cylinder {
+        start: Point3::ZERO,
+        end: Point3::new(40.0, 0.0, 0.0),
+        radius: 10.0,
+    };
+    let analytic = AnalyticStock::new(blank, 0.005).unwrap();
+    let sampled = DexelStock::new(
+        blank,
+        DexelSettings {
+            spacing: Some(0.25),
+            finish_tolerance: 0.01,
+        },
+    )
+    .unwrap();
+    let stocks: [&dyn StockView; 2] = [&analytic, &sampled];
+    for stock in stocks {
+        let certificate =
+            ContactPoseClearance::new(&scene, &assembly, Some(stock), SweepOptions::default())
+                .unwrap();
+        let turn = |center: Point3, height: f64| {
+            let tip = center + Point3::new(20.0, 0.0, height);
+            certificate.rotation_is_clear(center, Unit3::X, tip, Unit3::Z, 0.1)
+        };
+        // The box's corners reach 14.1 mm from the axis; the bar 10 mm,
+        // and what a sampled model may hold beyond it under 0.4 mm more.
+        // The tool is 1 mm in radius.
+        assert!(turn(Point3::ZERO, 12.0));
+        assert!(!turn(Point3::ZERO, 11.05));
+        // About a line beside the axis the bar reaches 15 mm.
+        let beside = Point3::new(0.0, 5.0, 0.0);
+        assert!(turn(beside, 17.0));
+        assert!(!turn(beside, 16.05));
+    }
 }
 
 struct Poses(Vec<Vec<PoseSample>>);

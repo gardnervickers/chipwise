@@ -370,7 +370,7 @@ impl MachineModel {
 }
 
 /// Mounting and optional physical references for one lowered program.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Setup {
     /// Row-major legacy rigid transform from part to zero-angle work space.
     pub work_from_part: Transform,

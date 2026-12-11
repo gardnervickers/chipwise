@@ -1,8 +1,13 @@
 //! Closed-form primitives shared by the blank and the dexel initializer.
-use crate::{Cache, Model, Occupancy, Result, StockError, positive};
+use crate::{
+    CommitOptions, Occupancy, Result, SharedStock, StockCache, StockContact, StockError,
+    StockModel, StockSnapshot, ToolTable, positive,
+};
 use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3};
+use chipwise_toolpath::Toolpath;
 use serde::Serialize;
 use std::{
+    any::Any,
     f64::consts::{FRAC_PI_2, PI, TAU},
     sync::Arc,
 };
@@ -81,7 +86,7 @@ pub struct AnalyticStock {
     blank: StockBlank,
     bounds: Aabb3,
     tolerance: f64,
-    cache: Arc<Cache>,
+    cache: Arc<StockCache>,
 }
 
 impl AnalyticStock {
@@ -115,7 +120,7 @@ impl AnalyticStock {
             blank,
             bounds,
             tolerance,
-            cache: Arc::new(Cache::default()),
+            cache: Arc::new(StockCache::default()),
         })
     }
 
@@ -197,7 +202,7 @@ impl AnalyticStock {
     }
 }
 
-impl Model for AnalyticStock {
+impl StockModel for AnalyticStock {
     fn bounds(&self) -> Aabb3 {
         self.bounds
     }
@@ -230,16 +235,16 @@ impl Model for AnalyticStock {
         self.blank.signed_distance(point).max(0.0)
     }
 
-    fn cache(&self) -> &Cache {
-        &self.cache
+    fn cache(&self) -> Option<&StockCache> {
+        Some(&self.cache)
     }
 
-    fn owned_occupancy(&self) -> Arc<dyn crate::clearance::Occupied> {
+    fn shared(&self) -> Option<SharedStock> {
         // The cached scene keeps its source alive without retaining its cache.
-        Arc::new(Self {
+        Some(SharedStock::new(Self {
             cache: Arc::default(),
             ..self.clone()
-        })
+        }))
     }
 
     fn analytic(&self) -> Option<&AnalyticStock> {
@@ -248,6 +253,56 @@ impl Model for AnalyticStock {
 
     fn mesh(&self) -> Result<Option<TriMesh>> {
         crate::clearance::blank_mesh(self.blank, self.tolerance).map(Some)
+    }
+}
+
+/// The exact blank as a snapshot: it measures itself and shares nothing,
+/// and it cannot be cut.
+impl StockSnapshot for AnalyticStock {
+    fn estimated_bytes(&self) -> usize {
+        size_of::<Self>()
+    }
+
+    fn extents(&self, clip: Option<Aabb3>) -> Option<Aabb3> {
+        let Some(clip) = clip else {
+            return Some(self.bounds);
+        };
+        // A clipped cylinder's box is not the clip of its box.
+        let StockBlank::Box(bounds) = self.blank else {
+            return None;
+        };
+        let inside = Aabb3 {
+            min: bounds.min.max(clip.min),
+            max: bounds.max.min(clip.max),
+        };
+        (!inside.is_empty()).then_some(inside)
+    }
+
+    fn center_of_volume(&self) -> Option<Point3> {
+        Some(match self.blank {
+            StockBlank::Box(bounds) => bounds.center(),
+            StockBlank::Cylinder { start, end, .. } => start.midpoint(end),
+        })
+    }
+
+    fn commit_with_contacts(
+        &self,
+        _path: &Toolpath,
+        _tools: &ToolTable,
+        _options: CommitOptions,
+    ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)> {
+        Err(StockError::AnalyticCommit)
+    }
+
+    fn fresh_view(&self) -> Arc<dyn StockSnapshot> {
+        Arc::new(Self {
+            cache: Arc::default(),
+            ..self.clone()
+        })
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 

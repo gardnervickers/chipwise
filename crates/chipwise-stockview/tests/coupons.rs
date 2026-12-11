@@ -5,7 +5,7 @@ use chipwise_geom::{
     Bvh, Containment, FaceId, MeshBuildOptions, Point2, Point3, SurfaceHint, TriMesh, Unit3,
 };
 use chipwise_stockview::{
-    AnalyticStock, CommitOptions, CylinderChart, DexelStock, Grid2, StockBlank, StockView,
+    AnalyticStock, CommitOptions, CylinderChart, DexelStock, Grid2, StockBlank, StockView, measure,
 };
 use std::f64::consts::PI;
 use support::*;
@@ -118,9 +118,7 @@ fn partly_machined_prism() {
     }
     let second = ball(0.5, 1.2);
     let grid = Grid2::new(rect(q(6.975, 3.225), q(7.025, 7.025)), [1, 76]).unwrap();
-    let drop = stock
-        .drop_field(&xy(0.0), grid, second.cutter().profile(), 0.1)
-        .unwrap();
+    let drop = measure::drop_field(&stock, &xy(0.0), grid, second.cutter().profile(), 0.1).unwrap();
     check(drop.tip_heights_mm[75].unwrap(), 4.1, bound);
     let d = grid.center(0, 0).unwrap().y - 3.0;
     check(
@@ -135,9 +133,8 @@ fn rotary_groove_and_seam_straddling_flat() {
     let h = 0.15;
     let stock = rotary(h);
     let chart = |r| CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Z, r).unwrap();
-    let on_groove = stock
-        .cylinder_section(&chart(4.6), Some([-6.5, 6.5]), h * 0.6)
-        .unwrap();
+    let on_groove =
+        measure::cylinder_section(&stock, &chart(4.6), Some([-6.5, 6.5]), h * 0.6).unwrap();
     assert_eq!(on_groove.components.len(), 2);
     let mut groove = Vec::new();
     let mut holes = Vec::new();
@@ -168,9 +165,8 @@ fn rotary_groove_and_seam_straddling_flat() {
     // Chart Y's polar reference puts the same cut a quarter turn away
     // from the seam. The axial and lifted angular oracles stay identical.
     let shifted = CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Y, 4.6).unwrap();
-    let shifted_section = stock
-        .cylinder_section(&shifted, Some([-6.5, 6.5]), h * 0.6)
-        .unwrap();
+    let shifted_section =
+        measure::cylinder_section(&stock, &shifted, Some([-6.5, 6.5]), h * 0.6).unwrap();
     let loops: Vec<_> = shifted_section
         .components
         .iter()
@@ -180,15 +176,13 @@ fn rotary_groove_and_seam_straddling_flat() {
     assert_eq!(loops.len(), 1);
     check_rotary_flat(&shifted, &loops[0].points, PI / 2.0, false, h);
 
-    let bitmap = stock
-        .cylinder_section_raster(&chart(4.6), [-6.5, 6.5], h)
-        .unwrap();
+    let bitmap = measure::cylinder_section_raster(&stock, &chart(4.6), [-6.5, 6.5], h).unwrap();
     let [nx, ny] = bitmap.grid.dimensions();
     for x in 0..nx {
         assert_eq!(bitmap.at(x, ny), bitmap.at(x, 0));
     }
 
-    let below = stock.cylinder_section(&chart(3.0), None, h).unwrap();
+    let below = measure::cylinder_section(&stock, &chart(3.0), None, h).unwrap();
     assert_eq!(below.components.len(), 1);
     assert_eq!(below.components[0].boundaries.len(), 2);
     assert!(
@@ -337,7 +331,7 @@ fn rest_islands_are_connected_and_disappear_after_finishing() {
     let stock = commit(&stock, &block(2.0, -0.5, 4.0, 9.0), &tool);
     let stock = commit(&stock, &block(8.5, -0.5, 4.0, 9.0), &tool);
     let stock = commit(&stock, &block(-0.5, 2.5, 2.5, 6.0), &tool);
-    let regions = stock.rest_regions(&part, 0.01).unwrap();
+    let regions = measure::rest_regions(&stock, &part, 0.01).unwrap();
     assert_eq!(regions.len(), 2);
     check(regions[0].volume_mm3, 1.5 * 2.0 * 0.5, 0.25);
     check(regions[1].volume_mm3, 1.5 * 8.0 * 0.5, 0.5);
@@ -349,7 +343,11 @@ fn rest_islands_are_connected_and_disappear_after_finishing() {
         assert_eq!(region.faces, vec![FaceId(1)]);
     }
     let finished = commit(&stock, &block(-0.5, -0.5, 13.0, 9.0), &tool);
-    assert!(finished.rest_regions(&part, 0.01).unwrap().is_empty());
+    assert!(
+        measure::rest_regions(&finished, &part, 0.01)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -385,7 +383,7 @@ fn local_mold_staircase_is_attributed_to_its_sloped_face() {
             &tools,
         );
     }
-    let regions = stock.rest_regions(&part, 0.015).unwrap();
+    let regions = measure::rest_regions(&stock, &part, 0.015).unwrap();
     assert!(!regions.is_empty());
     assert!(regions.iter().map(|r| r.volume_mm3).sum::<f64>() > 1.0);
     for region in regions {
@@ -488,11 +486,10 @@ fn analytic_sections_and_heights_match_uncut_dexels() {
     .unwrap();
     let chart = CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Z, 2.0).unwrap();
     let boundary_chart = CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Z, 3.0).unwrap();
-    let boundary = analytic
-        .cylinder_section_raster(&boundary_chart, [-4.0, 4.0], 0.13)
-        .unwrap();
+    let boundary =
+        measure::cylinder_section_raster(&analytic, &boundary_chart, [-4.0, 4.0], 0.13).unwrap();
     assert!(boundary.material.iter().all(|&material| material));
-    let band = analytic.cylinder_section(&chart, None, 1.0).unwrap();
+    let band = measure::cylinder_section(&analytic, &chart, None, 1.0).unwrap();
     assert_eq!(band.components.len(), 1);
     let band = &band.components[0];
     assert_eq!(band.boundaries[0].points[0], Point2::new(-4.0, 0.0));
@@ -508,7 +505,7 @@ fn analytic_cylinder_chart_finds_thin_seam_patch_and_oblique_intersection() {
     )
     .unwrap();
     let chart = CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Z, 1.0).unwrap();
-    let material = stock.cylinder_section(&chart, None, 2.0).unwrap();
+    let material = measure::cylinder_section(&stock, &chart, None, 2.0).unwrap();
     assert_eq!(material.components.len(), 1);
     let boundary = &material.components[0].boundaries[0];
     assert_eq!(boundary.winding, 0);
@@ -526,7 +523,7 @@ fn analytic_cylinder_chart_finds_thin_seam_patch_and_oblique_intersection() {
     };
     let stock = AnalyticStock::new(blank, 0.001).unwrap();
     let chart = CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Z, 1.2).unwrap();
-    let section = stock.cylinder_section(&chart, None, 0.5).unwrap();
+    let section = measure::cylinder_section(&stock, &chart, None, 0.5).unwrap();
     assert_eq!(section.components.len(), 1);
     let boundaries = &section.components[0].boundaries;
     assert_eq!([boundaries[0].winding, boundaries[1].winding], [-1, 1]);
@@ -536,4 +533,71 @@ fn analytic_cylinder_chart_finds_thin_seam_patch_and_oblique_intersection() {
             check(p.x.hypot(p.y), 2.0, 1e-10);
         }
     }
+}
+
+/// A window of a grid is sampled at the whole grid's own points, so a field
+/// read in pieces holds the heights of the field read at once, bit for bit.
+#[test]
+fn a_window_of_a_grid_holds_the_whole_fields_heights() {
+    let stock = prism(0.2);
+    let (normal, y) = tilted();
+    let frames = [xy(0.0), plane(p(3.1, -0.7, 1.9), Unit3::X, axis(y))];
+    assert!(normal.get().z < 1.0);
+    for frame in frames {
+        let grid = Grid2::from_pitch(rect(q(-1.37, -2.11), q(27.83, 17.29)), 0.173).unwrap();
+        let whole = stock.heightfield(&frame, grid).unwrap();
+        let [nx, ny] = grid.dimensions();
+        let mut solid = 0;
+        for (columns, rows) in [
+            (0..nx, 0..ny),
+            (5..23, 7..8),
+            (nx - 9..nx, 0..ny),
+            (17..18, 31..40),
+            (64..96, 32..64),
+        ] {
+            let window = grid.window(columns.clone(), rows.clone()).unwrap();
+            assert_eq!(window.dimensions(), [columns.len(), rows.len()]);
+            let part = stock.heightfield(&frame, window).unwrap();
+            for (r, row) in rows.clone().enumerate() {
+                for (c, column) in columns.clone().enumerate() {
+                    let bits = |at: Point2| [at.x.to_bits(), at.y.to_bits()];
+                    assert_eq!(
+                        bits(window.center(c, r).unwrap()),
+                        bits(grid.center(column, row).unwrap())
+                    );
+                    let (here, there) = (
+                        part.heights_mm[c + columns.len() * r],
+                        whole.heights_mm[column + nx * row],
+                    );
+                    assert_eq!(here.map(f64::to_bits), there.map(f64::to_bits));
+                    solid += usize::from(here.is_some());
+                }
+            }
+            // A window of a window is a window of the grid.
+            if columns.len() > 2 && rows.len() > 2 {
+                let inner = window
+                    .window(1..columns.len() - 1, 1..rows.len() - 1)
+                    .unwrap();
+                assert_eq!(
+                    inner,
+                    grid.window(
+                        columns.start + 1..columns.end - 1,
+                        rows.start + 1..rows.end - 1
+                    )
+                    .unwrap()
+                );
+            }
+        }
+        assert!(solid > 1000, "{solid} samples in stock");
+        assert!(grid.window(0..nx + 1, 0..1).is_err());
+        assert!(grid.window(3..3, 0..1).is_err());
+
+        // The top is the greatest height of the field, and nothing else.
+        let top = stock.top_height(&frame, grid).unwrap();
+        let greatest = whole.heights_mm.iter().flatten().copied().reduce(f64::max);
+        assert_eq!(top.map(f64::to_bits), greatest.map(f64::to_bits));
+        assert!(top.is_some());
+    }
+    let off = Grid2::new(rect(q(100.0, 100.0), q(101.0, 101.0)), [4, 4]).unwrap();
+    assert_eq!(stock.top_height(&xy(0.0), off).unwrap(), None);
 }

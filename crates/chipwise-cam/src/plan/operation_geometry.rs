@@ -67,7 +67,7 @@ impl Section<'_> {
                 || triangles
                     .iter()
                     .flatten()
-                    .any(|p| (p[2] - z).abs() > 0.0001)
+                    .any(|p| (p[2] - z).abs() > FLAT_SPREAD_MM)
                 || reserved_floor(triangles, z, holes, slots)
             {
                 continue;
@@ -91,6 +91,12 @@ impl Section<'_> {
         levels
     }
 }
+
+/// How far a plane's mesh vertices may stand from its level and still be
+/// a floor. Mesh positions are stored to 0.1 µm per coordinate, so a plane
+/// tilted to a frame, such as a 30° face seen from its own index, spreads
+/// by more than that alone (0.12 µm on `angled-hole.step`).
+const FLAT_SPREAD_MM: f64 = 0.0005;
 
 fn reserved_floor(triangles: &[Tri], z: f64, holes: &[Hole], slots: &[Value]) -> bool {
     holes.iter().any(|hole| {
@@ -283,8 +289,18 @@ fn slot_pocket(
     level: &Level,
     face: u64,
 ) -> Option<SlotPocket> {
-    let record = &feature["record"];
-    if feature["family"] != "pockets" || !record["end_radius"].is_null() {
+    // A rectangular blind slot is the same shape as an open pocket with
+    // sharp corners; the recogniser only reports it in other terms.
+    let blind_slot;
+    let record = if feature["family"] == "rectangular_blind_slots" {
+        blind_slot = blind_slot_as_pocket(&feature["record"])?;
+        &blind_slot
+    } else if feature["family"] == "pockets" {
+        &feature["record"]
+    } else {
+        return None;
+    };
+    if !record["end_radius"].is_null() {
         return None;
     }
     let axis = |key: &str| ["x", "y", "z"].iter().position(|a| record[key] == *a);
@@ -397,6 +413,29 @@ fn slot_pocket(
         })
     });
     Some(SlotPocket { sharp_floor, slot })
+}
+
+/// A rectangular blind slot's record in the terms of a pocket's: its extent
+/// along its axis, its centre across it, and its depth range, from its
+/// centre and sizes.
+fn blind_slot_as_pocket(slot: &Value) -> Option<Value> {
+    let axis = |key: &str| ["x", "y", "z"].iter().position(|a| slot[key] == *a);
+    let (l, w, d) = (axis("axis")?, axis("width_axis")?, axis("depth_axis")?);
+    let at = |axis: usize| slot["at"][axis].as_f64();
+    let (length, width, depth) = (
+        slot["length"].as_f64()?,
+        slot["width"].as_f64()?,
+        slot["depth"].as_f64()?,
+    );
+    Some(json!({
+        "width_axis": slot["width_axis"], "long_axis": slot["axis"],
+        "width": width, "length": length, "depth": depth,
+        "w_center": at(w)?,
+        "lo": at(l)? - length / 2., "hi": at(l)? + length / 2.,
+        "d_lo": at(d)? - depth / 2., "d_hi": at(d)? + depth / 2.,
+        "open_sign": slot["depth_sign"],
+        "end_radius": null, "corner_radius": null,
+    }))
 }
 
 fn replace_slot_floor(slot: &mut Value, floor: &mut Value) {
@@ -536,9 +575,7 @@ fn flat_finish(roughing: &Value, section: &Section<'_>, z: f64, top: f64, faces:
 }
 
 pub(super) fn is_recessed_floor(op: &Value) -> bool {
-    op["kind"]
-        .as_str()
-        .is_some_and(strategy_targets::owns_flat_faces)
+    crate::spec::OpKind::of(&op["kind"]).is_some_and(strategy_targets::owns_flat_faces)
         && op["top_face"] != true
 }
 
@@ -671,13 +708,25 @@ pub(super) fn outer_wall_target(
         outer = reversed(&outer);
     }
     // Establish that the lower outline encloses the entire projected target.
-    // Half-plane checks include the mesh error and also refuse concave loops
-    // where passing a vertices-only test could miss a triangle crossing a wall.
+    // The outline must be convex, within the mesh error, so that no triangle
+    // crossing a wall can pass a vertices-only test; then every vertex must
+    // lie inside it or within the mesh error of it. The convexity test
+    // allows the mesh error: a section through faces joined at a seam can
+    // wobble by a chord's sagitta.
+    let margin = surface_error + 0.002;
+    let points: Vec<(f64, f64)> = outer.iter().map(|cut| cut.0).collect();
+    let perimeter: f64 = outer
+        .iter()
+        .map(|&(a, b, _)| (b.0 - a.0).hypot(b.1 - a.1))
+        .sum();
+    if convex_hull_area(&points) - area(&outer).abs() / 2. > perimeter * margin {
+        return Ok(None);
+    }
     let outside = |point: (f64, f64)| {
-        outer.iter().any(|&(a, b, _)| {
-            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-            dx * (point.1 - a.1) - dy * (point.0 - a.0) < -(surface_error + 0.002) * dx.hypot(dy)
-        })
+        !contains(&outer, point)
+            && outer
+                .iter()
+                .all(|&(a, b, _)| segment_distance(point, a, b) > margin)
     };
     if triangles.iter().flatten().any(|p| outside((p[0], p[1]))) {
         return Ok(None);
@@ -709,6 +758,46 @@ pub(super) fn outer_wall_target(
         );
         geometry
     }))
+}
+
+/// Area of the convex hull of `points` (Andrew's monotone chain).
+fn convex_hull_area(points: &[(f64, f64)]) -> f64 {
+    let mut sorted = points.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    sorted.dedup();
+    if sorted.len() < 3 {
+        return 0.;
+    }
+    let turn = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+    };
+    let mut hull: Vec<(f64, f64)> = Vec::new();
+    for pass in [false, true] {
+        let start = hull.len();
+        let points: Box<dyn Iterator<Item = &(f64, f64)>> = if pass {
+            Box::new(sorted.iter().rev())
+        } else {
+            Box::new(sorted.iter())
+        };
+        for &p in points {
+            while hull.len() >= start + 2
+                && turn(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.
+            {
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop();
+    }
+    let n = hull.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (hull[i], hull[(i + 1) % n]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum::<f64>()
+        .abs()
+        / 2.
 }
 
 pub(super) fn attach_exterior_wall_band(
@@ -774,4 +863,61 @@ pub(super) fn exterior_contour_edges(
             .then(|| id.to_string())
         })
         .collect()
+}
+
+#[cfg(test)]
+mod blind_slot_tests {
+    use super::*;
+
+    /// A 12 mm slot, 28 mm long and 11 mm deep, centred at X-6, Y0, Z10.5
+    /// and open upward, reads as a pocket from X-20 to X8 and Z5 to Z16.
+    #[test]
+    fn a_rectangular_blind_slot_reads_as_a_sharp_cornered_pocket() {
+        let slot = json!({
+            "axis": "x", "open_sign": -1, "length": 28.0, "width_axis": "y",
+            "depth_axis": "z", "depth_sign": 1, "width": 12.0, "depth": 11.0,
+            "at": [-6.0, 0.0, 10.5],
+        });
+        assert_eq!(
+            blind_slot_as_pocket(&slot),
+            Some(json!({
+                "width_axis": "y", "long_axis": "x",
+                "width": 12.0, "length": 28.0, "depth": 11.0,
+                "w_center": 0.0, "lo": -20.0, "hi": 8.0, "d_lo": 5.0, "d_hi": 16.0,
+                "open_sign": 1, "end_radius": null, "corner_radius": null,
+            }))
+        );
+        // Along another axis the same sizes land on the other coordinates.
+        let turned = json!({
+            "axis": "y", "length": 28.0, "width_axis": "x", "depth_axis": "z",
+            "depth_sign": 1, "width": 12.0, "depth": 11.0, "at": [3.0, -6.0, 10.5],
+        });
+        let pocket = blind_slot_as_pocket(&turned).unwrap();
+        assert_eq!(pocket["long_axis"], "y");
+        assert_eq!(pocket["w_center"], 3.0);
+        assert_eq!(
+            (pocket["lo"].as_f64(), pocket["hi"].as_f64()),
+            (Some(-20.0), Some(8.0))
+        );
+        // A record without its centre is not a slot to plan.
+        assert_eq!(
+            blind_slot_as_pocket(&json!({"axis": "x", "width_axis": "y"})),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod convex_tests {
+    use super::convex_hull_area;
+
+    /// A square with a sagitta's wobble on one side has the square's hull;
+    /// a notch takes area from the outline but not from the hull.
+    #[test]
+    fn hull_area_ignores_inner_points() {
+        let square = [(0., 0.), (10., 0.), (10., 10.), (0., 10.)];
+        assert!((convex_hull_area(&square) - 100.).abs() < 1e-9);
+        let wobble = [(0., 0.), (5., 0.005), (10., 0.), (10., 10.), (0., 10.)];
+        assert!((convex_hull_area(&wobble) - 100.).abs() < 1e-9);
+    }
 }

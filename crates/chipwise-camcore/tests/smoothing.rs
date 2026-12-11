@@ -750,7 +750,10 @@ fn smooths_noisy_sphere_fields_with_binding_turn_limits() {
     }
 }
 
+/// The sphere check above on a row across the whole mold's cavity floor. The
+/// suite runs the sphere; this runs after each landing.
 #[test]
+#[ignore = "release oracle: the noisy sphere check on one row of the whole mold mesh"]
 fn smooths_noisy_mold_floor_with_a_binding_turn_limit() {
     let mold = mold();
     let fixture = Fixture::new(&mold, 1.0);

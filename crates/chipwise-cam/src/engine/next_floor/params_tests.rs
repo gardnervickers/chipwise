@@ -109,6 +109,10 @@ fn floor_parameter_errors() {
                 "test-op: stepdown_mm must be a finite number.",
             ),
             (
+                json!({"overrides": {"floor_entry": "sideways"}}),
+                "test-op: Choose automatic or ramp for the floor entry.",
+            ),
+            (
                 json!({"overrides": {"stepdown_mm": 0.}}),
                 "test-op: The finishing stepdown limit must be greater than zero and at most 0.60 mm.",
             ),

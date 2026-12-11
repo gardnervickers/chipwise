@@ -227,15 +227,29 @@ fn check_endpoint(
     }
 }
 
+/// A few seeded fibres through the mold for each cutter, for the suite.
 #[test]
+fn a_few_seeded_mold_transverse_fibres_match_locate_and_gouge() {
+    check_transverse_fibres(20, [400, 380, 130]);
+}
+
+#[test]
+#[ignore = "release oracle: 320 seeded fibres through the mold for each of 8 cutters and 2 allowances"]
 fn seeded_mold_transverse_fibres_match_locate_and_gouge() {
-    const CASTS: usize = 320;
+    check_transverse_fibres(320, [4_001, 5_000, 500]);
+}
+
+/// Cast this many seeded transverse fibres through the mold for each cutter
+/// shape and allowance, and compare the blocked spans with independent
+/// locates and gouge queries. `least` is how many located ends, resolved
+/// gouge points and penetrating points the run must have checked.
+fn check_transverse_fibres(casts: usize, least: [usize; 3]) {
     let mesh = mold();
     let bvh = Bvh::new(&mesh);
     let budget = ToleranceBudget::finishing();
     let mut rng = Seed(0x93A9_5CFE_F31E_011B);
     let bounds = mesh.bounds();
-    let cast_samples: Vec<_> = (0..CASTS)
+    let cast_samples: Vec<_> = (0..casts)
         .map(|_| {
             let z = 2.0 * rng.uniform() - 1.0;
             let azimuth = TAU * rng.uniform();
@@ -380,15 +394,15 @@ fn seeded_mold_transverse_fibres_match_locate_and_gouge() {
         }
     }
     assert!(
-        checked_ends > 4_000,
+        checked_ends >= least[0],
         "{checked_ends} independently located ends"
     );
     assert!(
-        checked_gouge >= 5_000 && checked_penetrating >= 500,
+        checked_gouge >= least[1] && checked_penetrating >= least[2],
         "{checked_gouge} resolved gouge points ({checked_penetrating} penetrating)"
     );
     println!(
         "{} seeded mould fibre queries, {checked_ends} exterior endpoints, max |dt| {max_error:.3e} mm, {checked_gouge} certified gouge points ({checked_penetrating} penetrating), {ambiguous_gouge} ambiguous oracle brackets",
-        CASTS * 8 * 2
+        casts * 8 * 2
     );
 }

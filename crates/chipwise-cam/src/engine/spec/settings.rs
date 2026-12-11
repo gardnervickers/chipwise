@@ -51,15 +51,21 @@ macro_rules! options {
     };
 }
 
+// How the cutter reaches a floor. Only automatic plans until the linker
+// offers the others (#177).
+const FLOOR_ENTRIES: &[SettingChoice] = options!(
+    "auto" => "Automatic", "ramp" => "Ramp",
+);
 const PATTERNS: &[SettingChoice] =
     options!("parallel" => "Parallel", "zigzag" => "Zig-zag", "offset" => "Offset");
 pub(super) const FLOOR_PATTERNS: &[SettingChoice] = options!(
     "parallel" => "Parallel", "zigzag" => "Zig-zag",
     "offset" => "Offset, inside out", "offset-outside-in" => "Offset, outside in",
 );
-const PROFILE_LEADS: &[SettingChoice] = options!("line" => "Line", "arc" => "Arc", "arc_with_line" => "Arc with line", "none" => "None");
 // Only implemented processes are offered. Saved floating or manual modes
 // still read, and planning refuses them.
+const BAND_ENDS: &[SettingChoice] =
+    options!("picked" => "Picked faces", "model" => "Part end", "stock" => "Stock end");
 const TAP_MODES: &[SettingChoice] =
     options!("rigid" => "Rigid tapping (G33.1)", "threadMill" => "Thread mill");
 pub(super) const REST_PATTERNS: &[SettingChoice] =
@@ -82,6 +88,22 @@ const BOUNDARY_CLEANUP_VISIBLE: VisibleWhen = VisibleWhen::All(&[
         values: &["oneWay", "one-way"],
     },
 ]);
+// Centerline slot settings apply only to an open centerline pick.
+const OPEN_CHAIN_VISIBLE: VisibleWhen = VisibleWhen::Truthy { key: "openChain" };
+// An open chain's end takes its own extension once that is asked for.
+const TANGENT_END_VISIBLE: VisibleWhen = VisibleWhen::All(&[
+    OPEN_CHAIN_VISIBLE,
+    VisibleWhen::Truthy {
+        key: "tangentialEndDifferent",
+    },
+]);
+// A machining boundary's containment applies once a closed loop is picked.
+const CLOSED_CHAIN_VISIBLE: VisibleWhen = VisibleWhen::Truthy { key: "closedChain" };
+// Tabs spaced by distance show their spacing; counted ones their count.
+const TAB_SPACING_VISIBLE: VisibleWhen = VisibleWhen::Equals {
+    key: TAB_PLACEMENT.client,
+    value: "spacing",
+};
 const FINISH_STEPDOWN_VISIBLE: VisibleWhen = VisibleWhen::Equals {
     key: FINISH_STEPDOWN_MODE.client,
     value: "value",
@@ -96,6 +118,8 @@ settings! {
     SPINDLE_RPM = ("rpm", "spindle_rpm", "Spindle", Rpm, Positive, None, Standard, family = SettingFamily::Feeds);
     FEED = ("feed", "feed_mm_min", "Feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     STICKOUT = ("stickout", "stickout_mm", "Stickout", Mm, Positive, None, Standard, family = SettingFamily::Tool);
+    // The deepest point the automatic stickout must reach, picked on the part (#83).
+    REACH_POINT = ("stickoutReach", "reach_point", "Reach down to", None, ValueKind::PartPoint, None, Hidden, family = SettingFamily::Tool);
     TOOL = ("toolId", "tool", "Tool", None, ValueKind::Text, None, Panel, maps = false, family = SettingFamily::Tool, widget = Some(Widget::Tool));
     PLUNGE = ("plunge", "plunge_mm_min", "Plunge / ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     RAMP = ("ramp", "ramp_mm_min", "Ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
@@ -114,28 +138,49 @@ settings! {
     PATTERN = ("pattern", "pattern", "Pattern", None, Choice(&["parallel", "zigzag", "offset", "offset-outside-in"]), Some(Text("parallel")), Essential, choices = PATTERNS);
     PASS_ANGLE = ("passAngle", "pass_angle_deg", "Pass angle", Deg, Signed, None, Standard, family = SettingFamily::Orientation);
     LINKING = ("linking", "linking", "Linking", None, Choice(&["one-way", "oneWay", "zigzag"]), Some(Text("oneWay")), Standard, choices = options!("oneWay" => "One-way", "zigzag" => "Zig-zag"), family = SettingFamily::Links);
+    LINK_ORDER = ("linkOrder", "link_order", "Order", None, Choice(&["nearest", "pattern"]), Some(Text("nearest")), Standard, choices = options!("nearest" => "Nearest first", "pattern" => "Pattern order"), family = SettingFamily::Links);
     CUT_DIRECTION = ("cutDirection", "cut_direction", "Cut direction", None, Choice(&["climb", "conventional"]), Some(Text("climb")), Essential, choices = options!("climb" => "Climb", "conventional" => "Conventional"));
     ENGAGEMENT = ("radialEngagementPct", "max_engagement_pct", "Radial engagement", Pct, Percent, None, Standard);
     STRATEGY = ("strategy", "strategy", "Strategy", None, Choice(&["adaptive", "adaptive_experimental", "adaptive_classic", "pocket", "offset", "zigzag", "raster", "automatic", "rest"]), None, Hidden, choice_error = Some("Choose a supported strategy."), choices = options!("adaptive" => "Adaptive", "adaptive_experimental" => "Adaptive", "adaptive_classic" => "Adaptive", "pocket" => "Pocket", "offset" => "Offset", "zigzag" => "Zig-zag", "raster" => "Raster", "automatic" => "Automatic", "rest" => "Rest"));
     CHIP_CLEARANCE = ("chipClearance", "chip_clearance", "Clear chips in deep closed cavities", None, ValueKind::Bool("Choose whether to retract for chip clearance."), Some(Bool(true)), Hidden, family = SettingFamily::Links, visible_when = Some(CHIP_CLEARANCE_VISIBLE));
     CUT_OVER_HOLES = ("cutOverHoles", "cut_over_holes_mm", "Cut over holes up to", Mm, NonNegative, Some(Number(50.0)), Hidden, family = SettingFamily::Links);
-    SLOT_WIDTH = ("slotWidth", "slot_width_mm", "Centerline slot width", Mm, Positive, None, Standard, family = SettingFamily::Geometry);
-    SLOT_START_END = ("slotStartEnd", "slot_start_end", "Centerline start end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry);
-    SLOT_FINISH_END = ("slotFinishEnd", "slot_finish_end", "Centerline finish end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry);
+    FLOOR_ENTRY = ("floorEntry", "floor_entry", "Entry", None, Choice(&["auto", "ramp"]), Some(Text("auto")), Standard, choices = FLOOR_ENTRIES, family = SettingFamily::Leads);
+    SLOT_WIDTH = ("slotWidth", "slot_width_mm", "Centerline slot width", Mm, Positive, None, Standard, family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    SLOT_START_END = ("slotStartEnd", "slot_start_end", "Centerline start end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    // Fusion's Tangential fragment extension distance on Slot and Trace.
+    TANGENTIAL_EXTENSION = ("tangentialExtension", "tangential_extension_mm", "Tangential extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Links);
+    SLOT_FINISH_END = ("slotFinishEnd", "slot_finish_end", "Centerline finish end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    // Fusion's Tool containment and Additional offset for a machining
+    // boundary; the spellings are spec::adaptive's BOUNDARY_* keys.
+    BOUNDARY_CONTAINMENT = ("boundaryContainment", "boundary_containment", "Tool containment", None, Choice(&["inside", "center", "outside"]), Some(Text("inside")), Standard, choices = options!("inside" => "Tool inside boundary", "center" => "Tool center on boundary", "outside" => "Tool outside boundary"), family = SettingFamily::Geometry, visible_when = Some(CLOSED_CHAIN_VISIBLE));
+    BOUNDARY_OFFSET = ("boundaryOffset", "boundary_offset_mm", "Additional offset", Mm, Signed, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(CLOSED_CHAIN_VISIBLE));
     SIDE = ("side", "side", "Cutter side", None, Choice(&["outside", "inside", "on"]), None, Essential, choices = options!("outside" => "Outside / right of open guide", "inside" => "Inside / left of open guide", "on" => "On the guide"), family = SettingFamily::Geometry);
+    // Fusion's Tangential Extension Distance on 2D Contour: an open chain's
+    // passes run on past its ends, along the tangent there.
+    TANGENT_EXTENSION = ("tangentialExtension", "tangential_extension_mm", "Tangential extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    TANGENT_END_DIFFERENT = ("tangentialEndDifferent", "tangential_end_different", "Separate end extension", None, ValueKind::Bool("Choose whether the end of the chain is extended by its own distance."), Some(Bool(false)), Standard, family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    TANGENT_END_EXTENSION = ("tangentialEndExtension", "tangential_end_extension_mm", "End extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(TANGENT_END_VISIBLE));
     TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top"), family = SettingFamily::Heights);
     TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);
+    // The trace depth down to a point picked on the part, kept linked (#83).
+    TRACE_DEPTH_TO = ("traceDepthTo", "trace_depth_to", "Depth down to", None, ValueKind::PartPoint, None, Hidden, family = SettingFamily::Heights);
     ROTARY_EXTENT = ("rotaryExtent", "rotary_extent", "Extent", None, Choice(&["picked", "full_turn"]), Some(Text("picked")), Essential, choices = options!("picked" => "Picked faces", "full_turn" => "Full turn"));
+    // Fusion's Front mode and Back mode for rotary toolpaths.
+    BAND_START_FROM = ("bandStartFrom", "band_start_from", "Band start", None, Choice(&["picked", "model", "stock"]), Some(Text("picked")), Essential, choices = BAND_ENDS);
+    BAND_END_FROM = ("bandEndFrom", "band_end_from", "Band end", None, Choice(&["picked", "model", "stock"]), Some(Text("picked")), Essential, choices = BAND_ENDS);
     BAND_START = ("bandStart", "band_start_mm", "Band start offset", Mm, Signed, None, Essential);
     BAND_END = ("bandEnd", "band_end_mm", "Band end offset", Mm, Signed, None, Essential);
     FACE_SKIM = ("finishSkim", "finish_skim_mm", "Final skim", Mm, NonNegative, None, Advanced);
     FACE_SKIM_FEED = ("finishSkimFeed", "finish_skim_feed_mm_min", "Final skim feed", MmPerMin, Positive, None, Advanced, family = SettingFamily::Feeds, visible_when = Some(VisibleWhen::Truthy { key: "finishSkim" }));
-    FACE_RUN_PAST = ("runPast", "run_past_mm", "Run past stock", Mm, NonNegative, None, Advanced, family = SettingFamily::Links);
-    FACE_OVERLAP = ("edgeOverlap", "edge_overlap_mm", "Overlap past edge", Mm, NonNegative, None, Advanced, family = SettingFamily::Links);
+    FACE_RUN_PAST = ("runPast", "run_past_mm", "Pass extension", Mm, NonNegative, None, Standard, family = SettingFamily::Links);
+    FACE_OVERLAP = ("edgeOverlap", "edge_overlap_mm", "Stock offset", Mm, NonNegative, None, Standard, family = SettingFamily::Links);
     BOUNDARY_CLEANUP = ("boundaryCleanup", "boundary_cleanup", "Boundary cleanup pass", None, ValueKind::Bool("Choose whether to include a boundary cleanup pass."), Some(Bool(false)), Hidden, visible_when = Some(BOUNDARY_CLEANUP_VISIBLE));
 
     // Compound panel values are opaque in this scalar metadata.
     CONTAINMENT = ("containment", "containment", "Containment", None, ValueKind::Containment, None, Panel, family = SettingFamily::FinishLimits, widget = Some(Widget::Containment));
+    // 3+2 roughing: the locked orientations one roughing operation cuts
+    // from in turn. The native spelling is spec::adaptive::ORIENTATIONS.
+    ORIENTATIONS = ("orientations", "orientations", "Angles", None, ValueKind::Orientations, None, Panel, family = SettingFamily::Orientation, widget = Some(Widget::Orientations));
     BOUNDARY = ("boundary", "boundary", "Boundary", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Boundary));
     AVOID = ("avoid", "avoid", "Avoid", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Avoid));
     HEIGHT = ("height", "height", "Height", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Height));
@@ -155,11 +200,7 @@ settings! {
     ROUGHING_FEED = ("roughingFeed", "roughing_feed_mm_min", "Roughing feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     BREAKTHROUGH = ("breakthrough", "breakthrough_mm", "Breakthrough", Mm, NonNegative, None, Standard, family = SettingFamily::Heights);
     COMPENSATION = ("compensation", "compensation", "Compensation", None, Choice(&["computer", "wear"]), Some(Text("computer")), Advanced, choices = options!("computer" => "Computer", "wear" => "Wear"));
-    LEAD_IN_TYPE = ("leadInType", "lead_in_type", "Lead in", None, Choice(&["arc", "arc_with_line", "line", "none"]), Some(Text("line")), Advanced, choices = PROFILE_LEADS, family = SettingFamily::Leads);
-    LEAD_IN_SIZE = ("leadInSize", "lead_in_mm", "Lead-in length or radius", Mm, Positive, None, Advanced, family = SettingFamily::Leads);
-    LEAD_OUT_TYPE = ("leadOutType", "lead_out_type", "Lead out", None, Choice(&["arc", "arc_with_line", "line", "none"]), Some(Text("line")), Advanced, choices = PROFILE_LEADS, family = SettingFamily::Leads);
-    LEAD_OUT_SIZE = ("leadOutSize", "lead_out_mm", "Lead-out length or radius", Mm, Positive, None, Advanced, family = SettingFamily::Leads);
-    START_POINT = ("profileStart", "start_point", "Start point (auto or X, Y)", Mm, ValueKind::ProfileStart, None, Advanced, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
+    START_POINT = ("profileStart", "start_point", "Start point", Mm, ValueKind::ProfileStart, None, Advanced, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
 
     // Native-only scalar overrides can appear in the workbench's extra fields.
     SPOT_DIAMETER = ("spot_diameter_mm", "spot_diameter_mm", "Spot diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Holes);
@@ -219,7 +260,9 @@ settings! {
     TAB_COUNT = ("tabCount", "count", "Count", Tabs, ValueKind::TabCount { max: 256 }, Some(Number(4.0)), Panel, maps = false);
     TAB_WIDTH = ("tabWidth", "width", "Width", Mm, Positive, Some(Number(3.0)), Panel, maps = false);
     TAB_HEIGHT = ("tabHeight", "height", "Height", Mm, Positive, Some(Number(1.0)), Panel, maps = false);
-    TAB_PLACEMENT = ("tabPlacement", "placement", "Placement", None, Choice(&["auto", "positions", "pick", "typed"]), Some(Text("auto")), Panel, maps = false, choices = options!("auto" => "Auto evenly", "pick" => "Pick in view", "typed" => "Typed positions table"));
+    TAB_PLACEMENT = ("tabPlacement", "placement", "Placement", None, Choice(&["auto", "spacing", "positions", "pick", "typed"]), Some(Text("auto")), Panel, maps = false, choices = options!("auto" => "Number of tabs", "spacing" => "By distance", "pick" => "Pick in view", "typed" => "Typed positions table"));
+    TAB_SPACING = ("tabSpacing", "spacing_mm", "Distance between tabs", Mm, Positive, Some(Number(50.0)), Panel, maps = false, visible_when = Some(TAB_SPACING_VISIBLE));
+    TAB_SHAPE = ("tabShape", "shape", "Shape", None, Choice(&["rectangle", "trapezoid"]), Some(Text("rectangle")), Panel, maps = false, choices = options!("rectangle" => "Rectangular", "trapezoid" => "Ramped"));
     TAB_POSITIONS = ("tabPositions", "positions", "Tab positions", None, ValueKind::TabPositions, None, Panel, maps = false, widget = Some(Widget::TabPositions));
 }
 
@@ -253,7 +296,30 @@ settings! {
     MODE = ("mode", "", "Mode", None, ValueKind::Text, Some(Text("rigid")), Essential, maps = false, server_validates = false, choices = TAP_MODES, family = SettingFamily::Threads);
 }
 
-const DEFINITIONS: &[&[&Setting]] = &[CATALOG_FIELDS, HOLE_GEOMETRY, HOLDING_TABS, LEGACY];
+const LEAD_OUT_VISIBLE: VisibleWhen = VisibleWhen::Truthy {
+    key: "leadOutDifferent",
+};
+
+// One lead block for every toolpath that enters and leaves along the cut:
+// a horizontal arc, a straight segment on its outer end and a vertical arc.
+// A zero size leaves that part out.
+settings! {
+    pub const LEADS: Leads;
+    LEAD_IN_RADIUS = ("leadInRadius", "lead_in_radius_mm", "Lead-in radius", Mm, NonNegative, None, Advanced);
+    LEAD_IN_SWEEP = ("leadInSweep", "lead_in_sweep_deg", "Lead-in sweep angle", Deg, Positive, Some(Number(90.0)), Advanced);
+    LEAD_IN_LINE = ("leadInLine", "lead_in_line_mm", "Lead-in line length", Mm, NonNegative, Some(Number(0.0)), Advanced);
+    LEAD_IN_PERPENDICULAR = ("leadInPerpendicular", "lead_in_perpendicular", "Perpendicular lead-in line", None, ValueKind::Bool("Choose whether the lead-in line is perpendicular."), Some(Bool(false)), Advanced);
+    LEAD_IN_VERTICAL = ("leadInVertical", "lead_in_vertical_radius_mm", "Vertical lead-in radius", Mm, NonNegative, Some(Number(0.0)), Advanced);
+    LEAD_OUT_DIFFERENT = ("leadOutDifferent", "lead_out_different", "Different lead out", None, ValueKind::Bool("Choose whether the lead out differs from the lead in."), Some(Bool(false)), Advanced);
+    LEAD_OUT_RADIUS = ("leadOutRadius", "lead_out_radius_mm", "Lead-out radius", Mm, NonNegative, None, Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_SWEEP = ("leadOutSweep", "lead_out_sweep_deg", "Lead-out sweep angle", Deg, Positive, Some(Number(90.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_LINE = ("leadOutLine", "lead_out_line_mm", "Lead-out line length", Mm, NonNegative, Some(Number(0.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_PERPENDICULAR = ("leadOutPerpendicular", "lead_out_perpendicular", "Perpendicular lead-out line", None, ValueKind::Bool("Choose whether the lead-out line is perpendicular."), Some(Bool(false)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_VERTICAL = ("leadOutVertical", "lead_out_vertical_radius_mm", "Vertical lead-out radius", Mm, NonNegative, Some(Number(0.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OVERLAP = ("leadOverlap", "lead_overlap_mm", "Finishing overlap", Mm, NonNegative, Some(Number(0.0)), Advanced);
+}
+
+const DEFINITIONS: &[&[&Setting]] = &[CATALOG_FIELDS, HOLE_GEOMETRY, HOLDING_TABS, LEADS, LEGACY];
 
 fn definitions() -> impl Iterator<Item = &'static Setting> {
     DEFINITIONS.iter().flat_map(|family| family.iter().copied())
@@ -277,21 +343,24 @@ pub fn display_unit(key: &str) -> Unit {
         .map_or(Unit::None, |setting| setting.unit)
 }
 
-pub const COMMON_CUT: &[&Setting] = &[&SPINDLE_RPM, &FEED, &STICKOUT];
+pub const COMMON_CUT: &[&Setting] = &[&SPINDLE_RPM, &FEED, &STICKOUT, &REACH_POINT];
 pub const REST_COMMON: &[&Setting] = &[
     &TOOL, &PLUNGE, &STEPOVER, &FLOOR_Z, &CLEARANCE, &HEIGHTS, &SLOPE_MIN, &SLOPE_MAX,
 ];
-// Derive the typed family from the native list until its ownership can move.
-pub const REST_FIELDS: &[&Setting] = &{
-    const KEYS: &[&str] = crate::operation_settings::REST_FIELDS;
-    let mut fields = [&REST_SOURCE; KEYS.len()];
-    let mut index = 0;
-    while index < KEYS.len() {
-        fields[index] = setting_for(KEYS[index]);
-        index += 1;
-    }
-    fields
-};
+/// Rest settings every rest kind resolves, with the selection limits.
+pub const REST_FIELDS: &[&Setting] = &[
+    &REST_SOURCE,
+    &REFERENCE_DIAMETER,
+    &REFERENCE_CORNER_RADIUS,
+    &REFERENCE_ALLOWANCE,
+    &REST_TOLERANCE,
+    &MIN_REST_VOLUME,
+    &REST_OVERLAP,
+    &STOCK_TO_LEAVE,
+    &CONTAINMENT,
+    &AVOID,
+    &HEIGHT,
+];
 
 pub(super) const TOOL_PLUNGE: &[&Setting] = &[&TOOL, &PLUNGE];
 pub const FINISH_LIMITS: &[&Setting] = &[
@@ -318,32 +387,6 @@ pub(super) const THREAD_PASSES: &[&Setting] = &[
     &THREAD_HAND,
 ];
 
-const fn setting_for(native: &str) -> &'static Setting {
-    let mut index = 0;
-    while index < CATALOG_FIELDS.len() {
-        let setting = CATALOG_FIELDS[index];
-        if same_key(native.as_bytes(), setting.native.as_bytes()) {
-            return setting;
-        }
-        index += 1;
-    }
-    panic!("Rest field is missing a setting definition");
-}
-
-const fn same_key(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut index = 0;
-    while index < left.len() {
-        if left[index] != right[index] {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
-
 // Adapter fields and legacy spellings outside the catalog and client mappings.
 settings! {
     CONTOUR_FINISH_PASSES = ("finishPasses", "finish_passes", "Finish passes", Passes, Whole { allows_zero: true }, None, Hidden);
@@ -356,14 +399,8 @@ settings! {
     SLOTTING_FEED = ("slotting_feed_mm_min", "slotting_feed_mm_min", "Slotting feed", MmPerMin, Positive, None, Hidden, family = SettingFamily::Feeds);
     PROFILE_ENTRY = ("profile_entry", "profile_entry", "Profile entry", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
     PROFILE_ENTRY_START = ("start_xy_mm", "start_xy_mm", "Profile start coordinates", Mm, ValueKind::ProfileStart, None, Hidden, family = SettingFamily::Leads, widget = Some(Widget::Point));
-    PROFILE_ENTRY_LEAD_IN = ("lead_in", "lead_in", "Profile entry lead in", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::Geometry));
-    PROFILE_ENTRY_LEAD_OUT = ("lead_out", "lead_out", "Profile entry lead out", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::Geometry));
-    PROFILE_ENTRY_LEAD_KIND = ("kind", "kind", "Profile entry lead type", None, ValueKind::Text, None, Hidden, family = SettingFamily::Leads);
-    PROFILE_ENTRY_LEAD_SIZE = ("size_mm", "size_mm", "Profile entry lead size", Mm, Signed, None, Hidden, family = SettingFamily::Leads);
-    TAB_SPACING = ("spacing_mm", "spacing_mm", "Tab spacing", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);
     TAB_WIDTH_MM = ("width_mm", "width_mm", "Tab width", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);
     TAB_HEIGHT_MM = ("height_mm", "height_mm", "Tab height", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);
-    TAB_SHAPE = ("shape", "shape", "Tab shape", None, Choice(&["rectangle", "trapezoid"]), None, Hidden, family = SettingFamily::Tabs);
     TAB_RISE = ("rise_per_mm", "rise_per_mm", "Tab ramp rise", None, NonNegative, None, Hidden, family = SettingFamily::Tabs);
     TAB_CORNER_CLEARANCE = ("corner_clearance_mm", "corner_clearance_mm", "Tab corner clearance", Mm, NonNegative, None, Hidden, family = SettingFamily::Tabs);
     TAB_ON_FINISHING = ("on_finishing", "on_finishing", "Tabs on finishing passes", None, ValueKind::Bool("Choose whether to keep tabs on finishing passes."), None, Hidden, family = SettingFamily::Tabs);

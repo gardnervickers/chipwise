@@ -112,17 +112,9 @@ impl StandardLinker<'_> {
         let stock = self.stock.or(env.stock).ok_or_else(|| {
             invalid("Supply the incoming stock to certify the hole cycle's rapid planes.")
         })?;
-        let stock_bounds = stock.clearance_bounds().map_err(|error| {
-            PlanError::new(
-                &job.op,
-                Stage::Linking,
-                location,
-                PlanErrorKind::CollisionUnresolved,
-                format!("Could not query incoming stock for hole cycles. {error}"),
-            )
-        })?;
+        let stock_bounds = stock.material_bounds();
         let support = stock_bounds.map(corners);
-        let avoids = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
+        let avoids = AvoidMeshes::for_job(job, env.part, Stage::Linking, env.tolerance.total())?;
         let avoid_scenes = avoids
             .as_ref()
             .map(|meshes| meshes.scenes(job, Stage::Linking, env.scene.backend()))
@@ -148,11 +140,14 @@ impl StandardLinker<'_> {
             support_cache: &SupportCache::default(),
             line_certificates: &LineCertificates::default(),
             stock_certificates: &StockCertificates::default(),
+            cut_track: &super::check::CutTrack::default(),
+            live: None,
             virtual_stock: false,
             #[cfg(test)]
             test_fault: self.test_fault,
             fixed: &fixed,
             avoid: avoid_scenes.as_ref().map(LinkAvoids::new),
+            machine: Default::default(),
             stock_bounds,
             stock: None,
             local_stock: Some(LocalStock::new(stock, true, env.scene.backend())),
@@ -160,7 +155,10 @@ impl StandardLinker<'_> {
             incoming_stock: Some(stock),
             finish_stock: None,
             count: &AtomicUsize::new(0),
+            entry_gouge: std::sync::atomic::AtomicU64::new(f64::NAN.to_bits()),
+            entry_held: std::sync::atomic::AtomicBool::new(false),
             radius: assembly_radius(env.assembly),
+            travel_clearance: super::stock::travel_clearance(Some(stock), env.tolerance.total()),
         };
 
         // A transfer floor keeps moves between holes at or above it: only
@@ -210,7 +208,8 @@ impl StandardLinker<'_> {
                 axis,
             };
             let approach = rapid_route(&checks, home, hole.top, home, axis)?;
-            if !checks.station_air(station, self.options.stock_margin)? {
+            // The R plane ends a rapid.
+            if !checks.station_air(station, checks.travel_margin(self.options.stock_margin))? {
                 return Err(checks.error(
                     hole.top,
                     PlanErrorKind::CollisionUnresolved,
@@ -290,15 +289,37 @@ impl StandardLinker<'_> {
 
 fn plunge_error(checks: &Checks<'_, '_, '_>, plunge: Motion) -> PlanError {
     let bottom = plunge.end().tip;
-    let failure = fixture_hit(checks, plunge).unwrap_or(PlanErrorKind::CollisionUnresolved);
-    checks.error(
+    let hit = fixture_hit(checks, plunge);
+    let mut error = checks.error(
         bottom,
-        failure,
+        hit.as_ref()
+            .map_or(PlanErrorKind::CollisionUnresolved, |(kind, _)| kind.clone()),
         "The hole's plunge or withdrawal cannot clear the retained part, fixture or non-cutting assembly. Check the hole axis, cutter diameter and reach.",
-    )
+    );
+    error.assembly_contact = hit.map(|(_, contact)| Box::new(contact));
+    error
 }
 
-fn fixture_hit(checks: &Checks<'_, '_, '_>, plunge: Motion) -> Option<PlanErrorKind> {
+/// A hole cycle rapid that cannot clear the scene. When a fixture is what
+/// it meets, the error carries that witness, so it is named as the fixture
+/// and not guessed from the text.
+fn route_error(checks: &Checks<'_, '_, '_>, route: &[Motion], at: Point3) -> PlanError {
+    let mut error = checks.error(
+        at,
+        PlanErrorKind::CollisionUnresolved,
+        "A hole cycle rapid cannot clear the part, fixture or incoming stock. Raise the R or initial plane, or change the setup.",
+    );
+    error.assembly_contact = route
+        .iter()
+        .find_map(|&motion| fixture_hit(checks, motion))
+        .map(|(_, contact)| Box::new(contact));
+    error
+}
+
+fn fixture_hit(
+    checks: &Checks<'_, '_, '_>,
+    plunge: Motion,
+) -> Option<(PlanErrorKind, chipwise_contact::Contact)> {
     // Refusal diagnosis uses a witnessed collision. An unresolved sweep or an
     // incoming-stock failure alone cannot identify a fixture as the cause.
     let options = SweepOptions {
@@ -334,11 +355,14 @@ fn fixture_hit(checks: &Checks<'_, '_, '_>, plunge: Motion) -> Option<PlanErrorK
         let lift = top - tool_bottom + obstacle.required_clearance + checks.env.tolerance.total();
         (lift.is_finite() && lift > 0.0).then_some(lift)
     });
-    Some(PlanErrorKind::HoleFixtureCollision {
-        fixture: hit.obstacle_name,
-        contact_at: hit.witness_part_point,
-        lift_mm,
-    })
+    Some((
+        PlanErrorKind::HoleFixtureCollision {
+            fixture: hit.obstacle_name.clone(),
+            contact_at: hit.witness_part_point,
+            lift_mm,
+        },
+        hit,
+    ))
 }
 
 fn return_tip(hole: HoleTarget, axis: Unit3) -> Point3 {
@@ -380,13 +404,9 @@ fn check_route(
     if checks.exterior_transfer(route)? {
         return Ok(());
     }
-    Err(checks.avoid_error(pass).unwrap_or_else(|| {
-        checks.error(
-            at,
-            PlanErrorKind::CollisionUnresolved,
-            "A hole cycle rapid cannot clear the part, fixture or incoming stock. Raise the R or initial plane, or change the setup.",
-        )
-    }))
+    Err(checks
+        .avoid_error(pass)
+        .unwrap_or_else(|| route_error(checks, route, at)))
 }
 
 fn append_route(spans: &mut Vec<Span>, axis: Unit3, route: Vec<Motion>) {

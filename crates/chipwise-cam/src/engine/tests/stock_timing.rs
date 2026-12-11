@@ -105,7 +105,14 @@ fn production_sample_commit_cache_storage() {
     for (name, step) in DEFAULT_SAMPLES {
         let part = analyse_step(step).unwrap();
         let mut planner = Planner::default();
-        planner.plan_preview(&part, Job::default()).unwrap();
+        planner
+            .plan_preview(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+            )
+            .unwrap();
         planner.operations.commits.report_storage(name);
     }
 }
@@ -321,7 +328,7 @@ pub(in crate::engine) fn plan_measured(
             .with_simd_candidates(backend == chipwise_contact::ContactBackend::Simd);
         &local
     };
-    let options = chipwise_gate::chain::planning_options(&input.link_options);
+    let options = chipwise_chain::planning_options(&input.link_options);
     let linker = StandardLinker::new(input.link_options, Some(input.stock));
     let stages = super::timing::StageTiming::default();
     let mut env = PlanEnv {
@@ -387,7 +394,13 @@ fn sample_contact_backend_timing() {
     ] {
         let part = analyse_step(step).unwrap();
         let mut job = Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap()
             .job;
         for operation in &mut job.operations {

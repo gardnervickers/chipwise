@@ -4,7 +4,6 @@ use chipwise_camcore::{
     pattern::PatternCtx,
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
-use chipwise_contact::DistanceSource;
 use chipwise_geom::{
     BooleanOp, ChartPoint, FaceId, OffsetOptions, Point2, Point3, PointIn, Region2, TriMesh, Unit3,
     plane2d::{ClassifiedEdge2, Plane2dError, classify_open_edges},
@@ -436,8 +435,7 @@ impl LevelFamily for PlanarLevels<'_> {
             // Local sections determine material at each cut. A conservative
             // depth interval covers them without meshing the entire blank.
             let bounds = stock
-                .clearance_bounds()
-                .map_err(stock_error)?
+                .material_bounds()
                 .ok_or_else(|| empty_stock(ctx, floor))?;
             for x in [bounds.min.x, bounds.max.x] {
                 for y in [bounds.min.y, bounds.max.y] {
@@ -448,16 +446,12 @@ impl LevelFamily for PlanarLevels<'_> {
             }
         } else {
             // The enclosure can include empty space after facing. Use the
-            // current boundary for the whole-blank schedule.
-            let source = stock.distance_source().map_err(stock_error)?;
-            let bounds = source.bounds().ok_or_else(|| empty_stock(ctx, floor))?;
-            source
-                .boundary_candidates(&bounds, &mut |triangle| {
-                    for point in triangle.vertices {
-                        include(point);
-                    }
-                })
-                .map_err(|err| geometry_error(ctx, floor, err.to_string()))?;
+            // current material for the whole-blank schedule.
+            let [low, high] = stock
+                .material_extent_in(&frame.inverse(), Unit3::Z)
+                .map_err(stock_error)?
+                .ok_or_else(|| empty_stock(ctx, floor))?;
+            (bottom, top) = (low, high);
         }
         if !top.is_finite() || !bottom.is_finite() {
             return Err(geometry_error(
@@ -634,11 +628,21 @@ impl PlanarLevels<'_> {
             expand(&shadow, radius + params.radial_allowance + reserve)?,
             radius,
         )?;
+        // At the floor, a pick the tool cannot get into is refused. One the
+        // part fills at this depth holds nothing to reach: a boundary picked
+        // on a rim, whose own floor lies above the operation's, ends there.
         if let Some(extent) = picked_floor.or(ctx.region)
             && level.depth == params.floor + params.bottom_allowance
             && combine(extent, &cutter_keep_out, BooleanOp::Difference)?
                 .components()
                 .is_empty()
+            && !combine(
+                &combine(&stock, extent, BooleanOp::Intersection)?,
+                &part_reserved,
+                BooleanOp::Difference,
+            )?
+            .components()
+            .is_empty()
         {
             return Err(error(
                 ctx,
@@ -649,9 +653,7 @@ impl PlanarLevels<'_> {
             ));
         }
         let approach_stock = if ctx.region.is_some()
-            && let Some(bounds) = incoming
-                .clearance_bounds()
-                .map_err(|err| geometry(err.to_string()))?
+            && let Some(bounds) = incoming.material_bounds()
         {
             let inverse = frame.inverse().to_matrix();
             let half = bounds.extent() * 0.5;
@@ -754,7 +756,7 @@ pub fn stock_section(
     let window = ctx
         .region
         .map(|extent| extent.bounds().expanded(air_margin + radius + pitch));
-    Ok(stock
+    let planar = stock
         .section(&frame, window, pitch)
         .map_err(|err| match err {
             StockError::LimitExceeded(reason) => {
@@ -770,7 +772,43 @@ pub fn stock_section(
             _ => geometry_error(ctx, depth, format!("Reading the planar stock section: {err}")),
         })?
         .region
-        .clone())
+        .clone();
+    if planar.components().is_empty() {
+        return Ok(planar);
+    }
+    // A cut made at this depth, by this operation or an earlier one, leaves
+    // the stock's surface in the plane itself, where the planar section
+    // still reads it as stock. Only what also stands strictly above the
+    // plane is material for a tip at this depth; that read is exact along
+    // the tool axis.
+    let clip = window.unwrap_or(planar.bounds()).expanded(pitch);
+    let Ok(above) = stock.section_above(&frame, Some(clip), pitch) else {
+        return Ok(planar);
+    };
+    let options = OffsetOptions {
+        tolerance_mm: (ctx.tolerance.share(ToleranceStage::Contact) / 8.0).min(0.005),
+    };
+    // Sideways the footprint is sampled, good to a cell. Grown by one it
+    // cannot take real stock off the section; at the edge of a cut it
+    // leaves a rim of air that thin.
+    let Ok(above) = above
+        .region
+        .offset(pitch, options)
+        .map(|grown| grown.region)
+    else {
+        return Ok(planar);
+    };
+    for finer in [1.0, 8.0, 64.0] {
+        let options = OffsetOptions {
+            tolerance_mm: options.tolerance_mm / finer,
+        };
+        if let Ok(result) = planar.boolean(&above, BooleanOp::Intersection, options) {
+            return Ok(result.region);
+        }
+    }
+    // The cut floor then counts as stock: a pass through air, never a
+    // missed one.
+    Ok(planar)
 }
 
 fn reserve_bores(

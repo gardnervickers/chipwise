@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use crate::{Operation, finish_selection::flat_target_faces};
 
 use super::spec::params::{
-    BOUNDARY_CLEANUP, CUT_DIRECTION, CUT_OVER_HOLES, FEED, FLOOR_SKIN, LEAVE_FLOORS, LEAVE_WALLS,
-    LINKING, PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
+    BOUNDARY_CLEANUP, CUT_DIRECTION, CUT_OVER_HOLES, FEED, FLOOR_ENTRY, FLOOR_SKIN, LEAVE_FLOORS,
+    LEAVE_WALLS, LINKING, PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -106,7 +106,9 @@ impl NextPlanner for Planner {
                     _ => return Err(error("Floor linking must be one-way or zigzag.".into())),
                 };
                 FloorPattern::Parallel {
-                    angle_rad: number(&PASS_ANGLE, 0.0)?.to_radians(),
+                    angle_rad: parameter(op, &PASS_ANGLE)
+                        .map(|_| number(&PASS_ANGLE, 0.0).map(f64::to_radians))
+                        .transpose()?,
                     zigzag,
                 }
             }
@@ -175,7 +177,21 @@ impl NextPlanner for Planner {
         let skin = FLOOR_SKIN
             .decode(FLOOR_SKIN.get(calculated))
             .unwrap_or(nominal_skin);
-        let links = pattern.link_options(max_depth, skin.min(max_depth));
+        let mut links = pattern.link_options(max_depth, skin.min(max_depth));
+        // The pattern comes in from an open side where a row starts at one.
+        // Elsewhere it drops straight down beside the wall's allowance and
+        // plunges through the floor skin. Asked to ramp, it ramps along the
+        // row through the skin instead (#177).
+        match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value))) {
+            None | Some(Some("auto")) => {}
+            // The straight drop would be taken before any entry in the list.
+            Some(Some("ramp")) => links.drop_beside_stock_rim = 0.0,
+            Some(_) => {
+                return Err(error(
+                    "Choose automatic or ramp for the floor entry.".into(),
+                ));
+            }
+        }
         let one_way = links.full_retract_between_pieces;
         let job = OpInput {
             op: OpId(op.id.clone()),
@@ -209,8 +225,20 @@ impl NextPlanner for Planner {
             parameters: Default::default(),
         };
         let selected = job.with_selection(&selection);
-        let mut planned = chain(&selected.as_input(), links)
-            .map_err(|error| floor_link_error(error, input.resolved_setup, one_way))?;
+        let safe = super::finish_excess::safe_limits(
+            links
+                .finish_stock
+                .expect("floor finishing checks its stock"),
+            tool["diameter"].as_f64().unwrap_or(0.0),
+            super::finish_excess::Engagement::Floor,
+        );
+        let (mut planned, warning) = super::finish_excess::plan(
+            links,
+            safe,
+            input.resolved_setup,
+            |links| chain(&selected.as_input(), links),
+            |error| floor_link_error(error, input.resolved_setup, one_way),
+        )?;
         planned.spindle_rpm = Some(rpm);
         if planned.path.is_some() {
             planned.execution = Some(OperationExecution {
@@ -218,6 +246,7 @@ impl NextPlanner for Planner {
                 notes: Vec::new(),
             });
         }
+        super::finish_excess::warn(&mut planned, warning);
         Ok(planned)
     }
 }

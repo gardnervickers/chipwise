@@ -3,7 +3,9 @@
 //! plain title and what to do (`detail`), the setup and toolpath it belongs
 //! to, a target the workbench can select, where it is on the part when known,
 //! one-click `fixes` (command batches for `POST /commands`) and whether the
-//! operator may accept it. See `present` for the wording rules.
+//! operator may accept it. An issue that only follows from another names it
+//! in `causedBy`, so the list says which to fix first. See `present` for the
+//! wording rules.
 
 #[path = "issues/present.rs"]
 mod present;
@@ -23,7 +25,7 @@ pub(super) async fn issues(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let state = job.lock()?;
     let snapshot = state.snapshot(&id);
     let verification = state
@@ -86,6 +88,8 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "code": problem.map(|p| &p["code"]),
             "machinePart": problem.map(|p| &p["machinePart"]),
             "reason": problem.map(|p| &p["reason"]),
+            "finding": problem.map(|p| &p["finding"]),
+            "causedByFinding": problem.map(|p| &p["causedByFinding"]),
             "acceptable": false,
         }));
     }
@@ -125,6 +129,25 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "acceptable": false,
         }));
     }
+    // Coverage worth knowing that leaves nothing undone (toolpaths the vise
+    // holds above the part's bottom): notes, not warnings.
+    for (index, text) in snapshot["readiness"]["coverageNotes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .enumerate()
+    {
+        out.push(json!({
+            "id": format!("coverageNote:{index}"),
+            "severity": "info",
+            "source": "coverage",
+            "text": text,
+            "target": Value::Null,
+            "at": Value::Null,
+            "acceptable": false,
+        }));
+    }
     for note in snapshot["readiness"]["notes"]
         .as_array()
         .into_iter()
@@ -134,12 +157,19 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
         if problem.is_some_and(|pid| problems.iter().any(|p| p["id"].as_u64() == Some(pid))) {
             continue;
         }
+        // That no toolpath names a feature is not an issue: stock left on
+        // its faces is, and the replay lists that.
+        if crate::presentation::names_features_without_cut(note) {
+            continue;
+        }
         out.push(json!({
             "id": format!("note:{}", out.len()),
             "severity": if note["severity"] == "warning" { "warn" } else { "info" },
             "source": "plan",
             "kind": note["kind"],
             "text": note["text"],
+            "reason": note["reason"],
+            "fix": note["fix"],
             "detail": note["detail"],
             "count": note["count"],
             "targets": note["targets"],
@@ -163,8 +193,13 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "code": problem["code"],
             "machinePart": problem["machinePart"],
             "reason": problem["reason"],
+            "finding": problem["finding"],
+            "causedByFinding": problem["causedByFinding"],
             "text": problem["text"],
-            "target": {"problem": pid, "op": problem["op"], "setup": problem["setup"]},
+            "gap": problem["gapReason"],
+            // The faces a stock-left row is about are outlined on the part.
+            "target": {"problem": pid, "op": problem["op"], "setup": problem["setup"],
+                "faces": problem["faces"]},
             "at": at(problem),
             "accepted": problem["accepted"] == true,
             "acceptable": problem["accepted"] != true && output::can_accept(problem),
@@ -202,6 +237,76 @@ mod tests {
         assert_eq!(issues[3]["at"]["xyz"], json!([1.0, 2.0, 3.0]));
     }
 
+    /// From #152: a finding that only follows from another names the row
+    /// that one is listed in, wherever that row came from.
+    #[test]
+    fn a_consequence_names_the_issue_to_fix_first() {
+        let snapshot = json!({
+            // The toolpath that could not be lowered is a readiness blocker.
+            "readiness": {"blockers": [
+                {"kind":"limit","text":"Face cannot run","target":{"problem":1,"setup":"top","op":"a"}},
+            ]},
+            "setups": [{"id":"top","ops":[{"id":"a","name":"Face"},{"id":"b","name":"Slot"}]}],
+        });
+        let verification = json!({"problems": [
+            {"id":1,"severity":"error","kind":"limit","code":"lower.invalid_toolpath",
+             "text":"Face cannot run","setup":"top","op":"a","finding":"why-a"},
+            {"id":2,"severity":"error","kind":"rapid_into_stock","code":"replay.rapid_into_stock",
+             "text":"Cutter contacts stock during a rapid","setup":"top","op":"b",
+             "xyz":[1.0,2.0,3.0],"finding":"rapid-b","causedByFinding":"why-a"},
+            {"id":3,"severity":"error","kind":"gouge","code":"replay.gouge",
+             "text":"Cutter removes material inside the part","setup":"top","op":"b",
+             "finding":"gouge-b"},
+        ]});
+        let issues = collect(&snapshot, Some(&verification));
+        let by_id = |id: &str| {
+            issues
+                .iter()
+                .find(|issue| issue["id"] == id)
+                .unwrap_or_else(|| panic!("no {id} in {issues:#?}"))
+        };
+        assert_eq!(by_id("problem:2")["causedBy"], "blocker:0");
+        assert!(by_id("blocker:0").get("causedBy").is_none());
+        assert!(by_id("problem:3").get("causedBy").is_none());
+        // Only the link is shown; the ids behind it stay inside.
+        for issue in &issues {
+            assert!(issue.get("findings").is_none(), "{issue}");
+            assert!(issue.get("causedByFinding").is_none(), "{issue}");
+        }
+
+        // A cause that is not in the list is not named.
+        let mut alone = verification.clone();
+        alone["problems"].as_array_mut().unwrap().remove(0);
+        let issues = collect(
+            &json!({"readiness":{"blockers":[]},"setups":[]}),
+            Some(&alone),
+        );
+        assert!(issues.iter().all(|issue| issue.get("causedBy").is_none()));
+    }
+
+    /// A thread the replay finds not cut is a note that carries the hole's
+    /// faces. It is not a warning: the hole may be meant plain.
+    #[test]
+    fn a_thread_that_was_not_cut_is_a_note_with_the_holes_faces() {
+        let snapshot = json!({
+            "readiness": {"state":"ready","blockers":[],"unfinished":[]},
+            "setups": [{"id":"top","name":"Top","ops":[]}],
+        });
+        let verification = json!({"problems":[
+            {"id":1,"severity":"note","kind":"left","code":"replay.thread_not_cut","source":"threads",
+             "text":"M5×0.8 hole is not threaded","setup":"top","op":null,"xyz":[10.0, 10.0, -1.0],
+             "faces":["face-7"],"count":1},
+        ]});
+        let issues = collect(&snapshot, Some(&verification));
+        let [issue] = issues.as_slice() else {
+            panic!("{issues:#?}");
+        };
+        assert_eq!(issue["severity"], "info");
+        assert_eq!(issue["title"], "M5×0.8 hole is not threaded");
+        assert_eq!(issue["target"]["faces"], json!(["face-7"]));
+        assert_eq!(issue["at"]["xyz"], json!([10.0, 10.0, -1.0]));
+    }
+
     #[test]
     fn the_fallback_machine_is_the_default_machine() {
         assert_eq!(
@@ -224,5 +329,40 @@ mod tests {
         let ids: Vec<_> = issues.iter().map(|i| i["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["unfinished:0", "problem:4", "note:1"]);
         assert_eq!(issues[0]["severity"], "warn");
+    }
+
+    /// A toolpath the vise holds above the part's bottom is a note, not a
+    /// warning. That no toolpath names a feature is not listed at all: the
+    /// replay lists the features that keep stock.
+    #[test]
+    fn a_vise_hold_up_is_a_note_and_an_unnamed_feature_is_not_listed() {
+        let snapshot = json!({
+            "readiness": {"state":"ready","blockers":[],"unfinished":[],
+                "coverageNotes":["1 operation stopped above the vise"],
+                "notes":[{"kind":"vise","count":1,
+                    "text":"Mill outside profile: stops at Z-7.0, above the vise jaws. The lowest 6.0 mm of the part is left for another setup.",
+                    "target":{"op":"op-4","name":"Mill outside profile"},
+                    "targets":[{"op":"op-4","name":"Mill outside profile"}]},
+                    {"kind":"fillet","count":4,"text":"4 fillet notes",
+                    "detail":"General roughing targets this area. No verified operation explicitly targets the feature.",
+                    "targets":[{"feature":"fillets:1"}]}]},
+            "setups": [{"id":"top","name":"Top","ops":[{"id":"op-4","n":4,"name":"Mill outside profile"}]}],
+        });
+        let issues = collect(&snapshot, Some(&json!({"problems":[]})));
+        let titles: Vec<_> = issues
+            .iter()
+            .map(|i| i["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles, ["Stops at Z-7, above the vise jaws"], "{issues:#?}");
+        assert!(
+            issues.iter().all(|issue| issue["severity"] == "info"),
+            "{issues:#?}"
+        );
+        assert_eq!(issues[0]["op"]["id"], "op-4");
+        let warnings = issues
+            .iter()
+            .filter(|issue| issue["severity"] == "warn")
+            .count();
+        assert_eq!(warnings, 0);
     }
 }

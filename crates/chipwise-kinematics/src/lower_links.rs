@@ -15,6 +15,9 @@ use super::{
 const MAX_CLEARANCE_ATTEMPTS: u32 = 7;
 const MAX_SWEEP_DEPTH: u8 = 20;
 const MAX_SWEEP_QUERIES: usize = 131_072;
+/// A leg that moves the tip and turns each rotary by no more than this, in
+/// mm and degrees, is not a move.
+const PHANTOM: f64 = 1e-9;
 const MAX_CYCLE_MOVES: usize = 65_536;
 
 type RepositionTrace = Vec<(Joints, Joints, MoveKind)>;
@@ -237,8 +240,13 @@ impl Context<'_> {
                 }
                 *a = last;
                 // Radial tangent calculations can reproduce a surface point
-                // a few ulps away. Avoid a phantom rapid between them.
-                if a[3..] == b[3..] && tip(*a).distance(tip(*b)) <= 1e-12 {
+                // a few ulps away, and a rotary wound many turns its angle.
+                // Avoid a phantom rapid between them: it would take no time.
+                let turned = a[3..]
+                    .iter()
+                    .zip(&b[3..])
+                    .fold(0.0_f64, |turned, (a, b)| turned.max((a - b).abs()));
+                if turned <= PHANTOM && tip(*a).distance(tip(*b)) <= PHANTOM {
                     return false;
                 }
                 last = *b;
@@ -311,8 +319,19 @@ impl Context<'_> {
         }
 
         let radius = self.options.clearance_radius_mm;
+        let turned = self.certified_turn(chain, provider, radius);
         let mut remaining = MAX_SWEEP_QUERIES;
-        for &(from, to, _) in chain {
+        for (leg, &(from, to, _)) in chain.iter().enumerate() {
+            if turned.contains(&leg) {
+                // The last pose of the turn starts the next leg.
+                if !turned.contains(&(leg + 1)) {
+                    let Some(last) = sample(to, 1.0) else {
+                        return Ok(Err(tip(to)));
+                    };
+                    first = Sample { f: 0.0, ..last };
+                }
+                continue;
+            }
             let Some(last) = sample(to, 1.0) else {
                 return Ok(Err(tip(to)));
             };
@@ -373,6 +392,121 @@ impl Context<'_> {
         Ok(Ok(()))
     }
 
+    /// The legs of `chain` that one certificate clears as a whole: the
+    /// longest run that turns a single rotary and nothing else. In the part
+    /// frame such a run is a rigid rotation of the tool about one line, so
+    /// the provider can clear it once for its whole travel instead of once
+    /// per step. The line is found from three of the run's poses and every
+    /// pose of the run is checked to lie on that rotation.
+    fn certified_turn(
+        &self,
+        chain: &[(Joints, Joints, MoveKind)],
+        provider: &dyn PoseClearance,
+        radius: f64,
+    ) -> std::ops::Range<usize> {
+        let turning = |(from, to, _): &(Joints, Joints, MoveKind)| {
+            let mut moved = self
+                .machine
+                .rotaries()
+                .iter()
+                .map(|axis| axis.name.index())
+                .filter(|&i| from[i] != to[i]);
+            moved.next().filter(|_| moved.next().is_none())
+        };
+        let mut best = 0..0;
+        let mut start = 0;
+        while start < chain.len() {
+            let Some(slot) = turning(&chain[start]) else {
+                start += 1;
+                continue;
+            };
+            let end = start
+                + chain[start..]
+                    .iter()
+                    .take_while(|leg| turning(leg) == Some(slot))
+                    .count();
+            if end - start > best.len() {
+                best = start..end;
+            }
+            start = end;
+        }
+        // A short turn is cheaper to check step by step.
+        if best.len() < 4 {
+            return 0..0;
+        }
+        let poses: Option<Vec<_>> = std::iter::once(chain[best.start].0)
+            .chain(chain[best.clone()].iter().map(|&(_, to, _)| to))
+            .map(|joints| Some((tip(joints), self.orientation(joints)?)))
+            .collect();
+        let Some(poses) = poses else {
+            return 0..0;
+        };
+        // A point carried a fixed distance up the tool, for a tip that lies
+        // on the line itself.
+        let reach = radius.max(1.0);
+        let carried = |(tip, axis): (Point3, Unit3)| tip + axis.get() * reach;
+        let n = poses.len() - 1;
+        let picks = [poses[0], poses[n / 3], poses[2 * n / 3]];
+        let line = [picks.map(|pose| pose.0), picks.map(carried)]
+            .into_iter()
+            .filter_map(|[a, b, c]| rotation_line(a, b, c))
+            .max_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(center, direction, _)| (center, direction));
+        let Some((center, direction)) = line else {
+            return 0..0;
+        };
+        let d = direction.get();
+        let place = |point: Point3| {
+            let v = point - center;
+            (v.dot(d), (v - d * v.dot(d)).length())
+        };
+        let scale = poses
+            .iter()
+            .map(|pose| pose.0.abs().max_element())
+            .fold(reach, f64::max);
+        let eps = 1e-9 * scale;
+        // Which way the carried point lies round the line from the tip:
+        // with the distances, this tells a turned pose from its mirror
+        // image.
+        let side = |pose: (Point3, Unit3)| {
+            let off = |point: Point3| {
+                let v = point - center;
+                v - d * v.dot(d)
+            };
+            d.dot(off(pose.0).cross(off(carried(pose))))
+        };
+        let (tip0, carried0, side0) = (place(poses[0].0), place(carried(poses[0])), side(poses[0]));
+        let rigid = poses.iter().all(|&pose| {
+            let (a, b) = (place(pose.0), place(carried(pose)));
+            (a.0 - tip0.0).abs() <= eps
+                && (a.1 - tip0.1).abs() <= eps
+                && (b.0 - carried0.0).abs() <= eps
+                && (b.1 - carried0.1).abs() <= eps
+                && (side(pose) - side0).abs() <= eps * scale
+        });
+        if !rigid {
+            return 0..0;
+        }
+        // Within a leg the rotary turns evenly while the tip follows the
+        // chord between its poses, so the tool is the turned tool moved by
+        // the gap between chord and arc. A chord of a circle of radius r
+        // over an angle t, travelled evenly, stays within r t^2 / 8 of the
+        // point travelling the arc. The poses fit the turn to `eps`.
+        let travel = chain[best.clone()]
+            .iter()
+            .map(|&(from, to, _)| {
+                let turned = self.angular_span(from, to);
+                tip0.1 * turned * turned / 8.0
+            })
+            .fold(0.0, f64::max)
+            + 4.0 * eps;
+        if provider.rotation_is_clear(center, direction, poses[0].0, poses[0].1, travel) {
+            best
+        } else {
+            0..0
+        }
+    }
+
     pub(super) fn cycle(
         &mut self,
         start: &State,
@@ -410,6 +544,22 @@ impl Context<'_> {
         }));
         Ok(())
     }
+}
+
+/// The line a point turning about it passes `a`, `b` and `c` on: the axis
+/// through the circle's centre, with the circle's size squared as a
+/// measure of how well three points fix it.
+fn rotation_line(a: Point3, b: Point3, c: Point3) -> Option<(Point3, Unit3, f64)> {
+    let (u, v) = (b - a, c - a);
+    let normal = u.cross(v);
+    let area = normal.length_squared();
+    if area <= 1e-18 * u.length_squared().max(v.length_squared()).powi(2) {
+        return None;
+    }
+    let center = a
+        + (v.cross(normal) * u.length_squared() + normal.cross(u) * v.length_squared())
+            / (2.0 * area);
+    Some((center, Unit3::new(normal)?, area))
 }
 
 fn raise(surface: Clearance, height: f64) -> Clearance {
@@ -539,13 +689,13 @@ fn radial_transfer(
     };
     let intervals = (angle / FRAC_PI_4).ceil().max(1.0) as usize;
     let radial = |fraction: f64| {
-        let (sin, cos) = (angle * fraction).sin_cos();
+        let (sin, cos) = chipwise_trig::sin_cos(angle * fraction);
         x * cos + y * sin
     };
     // Equal-radius adjacent surface points are joined through the intersection
     // of their tangents. Both straight moves stay outside even across a diameter.
     let outer = radial_a.length().max(radial_b.length()).max(radius);
-    let extension = outer / (angle / (2.0 * intervals as f64)).cos();
+    let extension = outer / chipwise_trig::cos(angle / (2.0 * intervals as f64));
     let mut waypoints = Vec::with_capacity(intervals * 2 + 2);
     waypoints.push(a + x * outer);
     for index in 0..intervals {
@@ -721,6 +871,6 @@ fn fine_bore_shift(axis: Vec3, cycle: HoleCycle) -> Vec3 {
         Vec3::X
     };
     let x = (reference - axis * axis.dot(reference)).normalize();
-    let (sin, cos) = cycle.shift_angle.unwrap_or_default().sin_cos();
+    let (sin, cos) = chipwise_trig::sin_cos(cycle.shift_angle.unwrap_or_default());
     -(x * cos + axis.cross(x) * sin) * cycle.shift.unwrap_or_default()
 }

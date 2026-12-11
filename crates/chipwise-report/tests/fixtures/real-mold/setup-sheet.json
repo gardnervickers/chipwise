@@ -153,16 +153,6 @@
           "detail": ""
         },
         {
-          "label": "Clamps",
-          "value": "None",
-          "detail": ""
-        },
-        {
-          "label": "Keep-outs",
-          "value": "None",
-          "detail": ""
-        },
-        {
           "label": "Deepest cut",
           "value": "Z −35.219 mm (op 2, rough3d)",
           "detail": ""

@@ -305,6 +305,7 @@ fn both_dialects_preserve_two_tool_modal_sequence_ranges_and_decode() {
             (
                 "(OP 1: Fixture operation)",
                 "T3 M6",
+                "G0 B10 C12",
                 "G43 H7",
                 "G43.4 H7",
                 &[
@@ -318,6 +319,7 @@ fn both_dialects_preserve_two_tool_modal_sequence_ranges_and_decode() {
             (
                 "(OP 2: Finish operation)",
                 "T8 M6",
+                "G0 B15 C14",
                 "G43 H13",
                 "G43.4 H13",
                 &[
@@ -334,18 +336,21 @@ fn both_dialects_preserve_two_tool_modal_sequence_ranges_and_decode() {
             if linux {
                 expected.push("M429");
             }
+            // The rotaries turn to the first move with the tool retracted,
+            // before length compensation or TCP comes on.
             expected.extend([
                 "G49",
                 "G91 G28 Z0",
                 "G90",
                 sequence.1,
-                if linux { sequence.2 } else { sequence.3 },
+                sequence.2,
+                if linux { sequence.3 } else { sequence.4 },
             ]);
             if linux {
                 expected.push("M428");
             }
             item_ranges.push((start, expected.len()));
-            for block in sequence.4 {
+            for block in sequence.5 {
                 expected.push(block);
                 item_ranges.push((expected.len(), expected.len()));
             }
@@ -373,7 +378,8 @@ fn both_dialects_preserve_two_tool_modal_sequence_ranges_and_decode() {
                 if i == 0 { "T3 M6" } else { "T8 M6" }
             );
             assert_eq!(expected[change.retract_line.unwrap() - 1], "G91 G28 Z0");
-            assert_eq!(change.length_line, change.line + 1);
+            // The rotaries are positioned between the M6 and the length.
+            assert_eq!(change.length_line, change.line + 2);
             let warning = post
                 .warnings
                 .iter()

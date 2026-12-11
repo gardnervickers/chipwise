@@ -1,3 +1,4 @@
+use crate::spec::OpKind;
 use std::{collections::BTreeMap, fs, path::Path};
 
 use chipwise_camcheck::{
@@ -5,11 +6,11 @@ use chipwise_camcheck::{
     gate, posted::PostedCase,
 };
 use chipwise_camcore::chart::PlaneChart;
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     ChartGeometry, Curve3, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceBudget,
 };
 use chipwise_post::tcp;
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::ValidateOptions;
 
 use crate::{
@@ -64,14 +65,14 @@ fn chamfer_workbench_samples() {
     ] {
         let part = analyse_step(step).unwrap();
         let mut job = Job {
-            stock: Stock::Offsets {
-                min: [0., 0., if bottom { 0.5 } else { 0.0 }],
-                max: [0., 0., if bottom { 0.0 } else { 0.5 }],
-            },
+            stock: Stock::grown(
+                [0., 0., if bottom { 0.5 } else { 0.0 }],
+                [0., 0., if bottom { 0.0 } else { 0.5 }],
+            ),
             setups: vec![if bottom {
                 Setup {
                     id: "bottom".into(),
-                    side: "bottom".into(),
+                    axes: crate::SetupAxes::facing("bottom").unwrap(),
                     ..Setup::default()
                 }
             } else {
@@ -83,17 +84,23 @@ fn chamfer_workbench_samples() {
         // allowance, so the chamfer planner reads the committed snapshot.
         job.prefs.keep_operation_order = true;
         let mut job = AppPlanner::default()
-            .plan_preview_with_registry(&part, job, &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, job)
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap()
             .job;
         job.step.filename = format!("{}.step", if bottom { "bracket" } else { name });
         let chosen = job
             .operations
             .iter()
-            .find(|op| op.kind == "edge_chamfer" && !bottom)
+            .find(|op| op.kind == OpKind::EdgeChamfer && !bottom)
             .map(|op| op.id.clone());
         for op in &mut job.operations {
-            op.enabled = op.kind == "facing" || chosen.as_ref() == Some(&op.id);
+            op.enabled = op.kind == OpKind::Facing || chosen.as_ref() == Some(&op.id);
         }
         let setup_id = job.setups[0].id.clone();
         let id = chosen.unwrap_or_else(|| {
@@ -318,6 +325,7 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
             tolerance: env.tolerance,
             scene: &scene,
             stock: &env.stock,
+            remember: None,
             tools: &lower_tools,
         },
         &Default::default(),
@@ -426,7 +434,7 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
 fn sample_widths(
     setup: &Value,
     path: &chipwise_toolpath::Toolpath,
-    sim: &chipwise_sim::stock::Simulation,
+    sim: &chipwise_sim::verdict::Simulation,
 ) -> (f64, usize, usize) {
     let origin = Point3::from_array(serde_json::from_value(setup["origin_model"].clone()).unwrap());
     let mount = environment::setup_mount(setup).unwrap().work_from_part;
@@ -587,7 +595,7 @@ fn save_job(dir: &Path, name: &str, part: &Part, job: &Job) {
         "job":{"engine":job,"settings":{"material":job.material,"machine":{"profileId":job.machine},
             "post":job.postprocessor,"coolant":job.coolant,"wcs":"G54",
             "origin":{"x":"min","y":"min","z":"stockTop"},
-            "stock":{"mode":"explicit","min":bounds.min,"max":bounds.max},
+            "stock":{"kind":"bounds","min":bounds.min,"max":bounds.max},
             "prefs":job.prefs,"tools":job.tools,"simulation":{"tolerance":job.finish_tolerance_mm}},
             "fixtures":{"items":[]}},
     });
@@ -598,52 +606,73 @@ fn save_job(dir: &Path, name: &str, part: &Part, job: &Job) {
     .unwrap();
 }
 
+/// A plate whose four top edges are chamfered gets a default edge chamfer
+/// and outside profile.
 #[test]
-fn default_bracket_job_chamfers_after_the_outside_profile() {
-    // The manifold default job has no chamfer operation.
-    for (name, step) in [("bracket", BRACKET)] {
-        let part = analyse_step(step).unwrap();
-        let job = AppPlanner::default()
-            .plan_preview_with_registry(&part, Job::default(), NextRegistry::production())
-            .unwrap()
-            .job;
-        let position = |kind| job.operations.iter().position(|op| op.kind == kind);
-        let chamfer = position("edge_chamfer").expect("default chamfer");
-        let profile = position("outside_profile").expect("default outside profile");
-        assert!(profile < chamfer, "{name}: chamfer before outside profile");
-        let profile_id = job.operations[profile].id.clone();
-        let id = job.operations[chamfer].id.clone();
-        let planned = AppPlanner::default()
-            .plan_with_final_stock(&part, job)
-            .unwrap();
-        assert!(
-            planned.programs[0]
-                .toolpaths
-                .iter()
-                .any(|path| path.op.0 == profile_id && path.cutting_length() > 0.0),
-            "{name}: missing outside profile cuts"
-        );
-        let outcome = planned
-            .operation_outcomes
-            .iter()
-            .find(|outcome| outcome["id"] == id)
-            .unwrap();
-        assert_eq!(outcome["status"], "planned", "{name}: {}", **outcome);
-        let path = planned.programs[0]
+fn the_chamfered_plates_default_job_chamfers_after_the_outside_profile() {
+    chamfers_after_the_outside_profile(
+        "chamfered plate",
+        include_bytes!("../../../../../cam/fixtures/coupons/chamfered-plate.step"),
+    );
+}
+
+/// The part's default job orders its edge chamfer after its outside
+/// profile, and with the profile's stock taken the chamfer plans and cuts.
+fn chamfers_after_the_outside_profile(name: &str, step: &[u8]) {
+    let part = analyse_step(step).unwrap();
+    let job = AppPlanner::default()
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            NextRegistry::production(),
+        )
+        .unwrap()
+        .job;
+    let position = |kind| job.operations.iter().position(|op| op.kind == kind);
+    let chamfer = position(OpKind::EdgeChamfer).expect("default chamfer");
+    let profile = position(OpKind::OutsideProfile).expect("default outside profile");
+    assert!(profile < chamfer, "{name}: chamfer before outside profile");
+    let profile_id = job.operations[profile].id.clone();
+    let id = job.operations[chamfer].id.clone();
+    let planned = AppPlanner::default()
+        .plan_with_final_stock(&part, job)
+        .unwrap();
+    assert!(
+        planned.programs[0]
             .toolpaths
             .iter()
-            .find(|path| path.op.0 == id)
-            .expect("chamfer path");
-        assert!(path.cutting_length() > 0.0, "{name}");
-    }
+            .any(|path| path.op.0 == profile_id && path.cutting_length() > 0.0),
+        "{name}: missing outside profile cuts"
+    );
+    let outcome = planned
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == id)
+        .unwrap();
+    assert_eq!(outcome["status"], "planned", "{name}: {}", **outcome);
+    let path = planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == id)
+        .expect("chamfer path");
+    assert!(path.cutting_length() > 0.0, "{name}");
 }
 
 #[test]
-fn default_bracket_switches_no_chamfer_off() {
-    // Top-face corner cones open away from the flipped setup's spindle.
-    let part = analyse_step(BRACKET).unwrap();
+fn the_chamfered_plates_default_job_switches_no_chamfer_off() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/chamfered-plate.step"
+    ))
+    .unwrap();
     let planned = AppPlanner::default()
-        .plan_with_final_stock(&part, Job::default())
+        .plan_with_final_stock(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+        )
         .unwrap();
     // Without Adaptive Wavefront, which the application registers, the
     // roughing suggestions are switched off here; no chamfer may be.
@@ -651,7 +680,7 @@ fn default_bracket_switches_no_chamfer_off() {
         .job
         .operations
         .iter()
-        .filter(|op| op.kind == "edge_chamfer")
+        .filter(|op| op.kind == OpKind::EdgeChamfer)
         .map(|op| op.id.as_str())
         .collect();
     assert!(!chamfers.is_empty());
@@ -800,11 +829,28 @@ fn chamfer_parameter_errors() {
     );
 }
 
+/// On the chamfered plate's default chamfer, cut with a 10 mm 90° chamfer
+/// mill (#181).
 #[test]
-fn a_pinned_tip_offset_is_never_replaced() {
-    let part = analyse_step(BRACKET).unwrap();
+fn a_pinned_tip_offset_on_the_chamfered_plate_is_never_replaced() {
+    pinned_tip_offset_is_never_replaced(include_bytes!(
+        "../../../../../cam/fixtures/coupons/chamfered-plate.step"
+    ));
+}
+
+/// Pin the default chamfer's tip offset at 0, 0.5 mm and past the cutter's
+/// usable band: the contact moves down the cone by the offset, and an offset
+/// that does not fit is reported rather than replaced by a cut at the tip.
+fn pinned_tip_offset_is_never_replaced(step: &[u8]) {
+    let part = analyse_step(step).unwrap();
     let job = AppPlanner::default()
-        .plan_preview_with_registry(&part, Job::default(), NextRegistry::production())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            NextRegistry::production(),
+        )
         .unwrap()
         .job;
     let id = job
@@ -820,7 +866,13 @@ fn a_pinned_tip_offset_is_never_replaced() {
         let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
         op.overrides.insert("tip_offset_mm".into(), json!(offset));
         let planned = AppPlanner::default()
-            .plan_preview_with_registry(&part, job, NextRegistry::production())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, job)
+                    .unwrap(),
+                NextRegistry::production(),
+            )
             .unwrap();
         let path = NextRegistry::production()
             .plan_operation(&planned, &id)

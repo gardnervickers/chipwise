@@ -11,78 +11,229 @@
 //! whose arguments cannot be kept make the record opaque, and the operation
 //! keeps the whole-stock key.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::traces::input_key;
 
 use chipwise_contact::ContactBackend;
-use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point3, TriMesh, Unit3};
+use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point2, Point3, TriMesh, Unit3};
 use chipwise_stockview::{
-    Bitmap, CommitOptions, CommitRecord, CutterColumnAudit, CylinderChart, CylinderSection,
-    DropField, Engagement, EngagementBand, EngagementDensity, EngagementSummary, FlatCutterSweep,
-    Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Profile, RestRegion, SourceLog,
-    StockDistance, StockError, StockScenes, StockView, ToolTable, Toolpath,
+    Bitmap, CommitOptions, CommitRecord, CutterColumnAudit, Engagement, EngagementBand,
+    EngagementDensity, FlatCutterSweep, Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection,
+    Pose, Presence, Profile, Region, RestRegion, SourceLog, StockDistance, StockError,
+    StockReadTiles, StockScenes, StockSnapshot, StockView, ToolTable, Toolpath,
 };
+
+mod inputs;
+use inputs::TrialInputs;
 
 type Answer<T> = Result<T, StockError>;
 type Check = Box<dyn Fn(&dyn StockView) -> bool + Send + Sync>;
 
+// A large record falls back to the complete snapshot key. The retained
+// evidence and the operation result also share the read table's byte budget.
+const MAX_EVIDENCE_BYTES: usize = 16 * 1024 * 1024;
+
+struct SizedCheck {
+    verify: Check,
+    bytes: usize,
+}
+
+impl SizedCheck {
+    fn new(verify: Check, heap_bytes: usize) -> Self {
+        let bytes = size_of_val(&*verify).saturating_add(heap_bytes);
+        Self { verify, bytes }
+    }
+}
+
+enum PendingCheck {
+    Ready(SizedCheck),
+    /// Distance sources and trial successors keep accepting questions until
+    /// the planner returns. Freeze their evidence before charging the entry.
+    Deferred(Box<dyn FnOnce() -> Option<SizedCheck> + Send>),
+}
+
 /// Questions being recorded while one operation plans.
 #[derive(Default)]
-pub(crate) struct Reads(Mutex<Option<Vec<Check>>>);
+pub(crate) struct Reads {
+    recording: Mutex<Option<Recording>>,
+    full_record: bool,
+}
+
+#[derive(Default)]
+struct Recording {
+    checks: Vec<PendingCheck>,
+    known_bytes: usize,
+    tiles: Option<StockReadTiles>,
+}
 
 impl Reads {
     pub(crate) fn new() -> Self {
-        Self(Mutex::new(Some(Vec::new())))
+        Self::with_full_record(false)
+    }
+
+    /// Registered planners can inspect every field of a trial commit.
+    pub(crate) fn exact() -> Self {
+        Self::with_full_record(true)
+    }
+
+    fn with_full_record(full_record: bool) -> Self {
+        Self {
+            recording: Mutex::new(Some(Recording::default())),
+            full_record,
+        }
     }
 
     /// The planner read stock in a way that cannot be replayed.
     pub(crate) fn opaque(&self) {
-        *self.0.lock().expect("stock read log") = None;
+        *self.recording.lock().expect("stock read log") = None;
+    }
+
+    fn recording(&self) -> bool {
+        self.recording.lock().expect("stock read log").is_some()
     }
 
     fn push(&self, check: Check) {
-        if let Some(checks) = self.0.lock().expect("stock read log").as_mut() {
-            checks.push(check);
+        self.push_local(check, 0, |_| false);
+    }
+
+    fn push_local(
+        &self,
+        check: Check,
+        heap_bytes: usize,
+        describe: impl FnOnce(&mut StockReadTiles) -> bool,
+    ) {
+        let check = SizedCheck::new(check, heap_bytes);
+        let bytes = check.bytes;
+        self.enqueue(PendingCheck::Ready(check), bytes, describe);
+    }
+
+    fn defer(
+        &self,
+        heap_bytes: usize,
+        freeze: impl FnOnce() -> Option<SizedCheck> + Send + 'static,
+    ) {
+        let bytes = size_of_val(&freeze).saturating_add(heap_bytes);
+        self.enqueue(PendingCheck::Deferred(Box::new(freeze)), bytes, |_| false);
+    }
+
+    fn enqueue(
+        &self,
+        check: PendingCheck,
+        bytes: usize,
+        describe: impl FnOnce(&mut StockReadTiles) -> bool,
+    ) {
+        let mut slot = self.recording.lock().expect("stock read log");
+        if let Some(recording) = slot.as_mut() {
+            recording.known_bytes = recording
+                .known_bytes
+                .saturating_add(size_of::<PendingCheck>())
+                .saturating_add(bytes);
+            if recording.known_bytes > MAX_EVIDENCE_BYTES {
+                *slot = None;
+                return;
+            }
+            if recording
+                .tiles
+                .as_mut()
+                .is_some_and(|tiles| !describe(tiles))
+            {
+                recording.tiles = None;
+            }
+            recording.checks.push(check);
         }
     }
 
-    /// Whether this stock answers every question recorded so far as before.
-    /// An opaque record holds for no stock.
-    fn holds(&self, stock: &dyn StockView) -> bool {
-        self.0
-            .lock()
-            .expect("stock read log")
-            .as_ref()
-            .is_some_and(|checks| checks.iter().all(|check| check(stock)))
+    pub(crate) fn finish(self) -> Option<ReadLog> {
+        self.seal()
     }
 
-    /// The replayable record, or `None` if any read was opaque.
-    pub(crate) fn finish(self) -> Option<ReadLog> {
-        let checks = self.0.into_inner().expect("stock read log")?;
-        Some(ReadLog(checks.into()))
+    /// Detach the log even if a caller kept a trial successor. Further
+    /// queries cannot mutate the checks held by the cache.
+    fn seal(&self) -> Option<ReadLog> {
+        let recording = self.recording.lock().expect("stock read log").take()?;
+        let mut bytes = size_of::<ReadLog>()
+            + 2 * size_of::<usize>()
+            + recording.checks.len() * size_of::<Check>();
+        if let Some(tiles) = &recording.tiles {
+            bytes = bytes.saturating_add(2 * size_of::<usize>() + tiles.retained_bytes());
+        }
+        if bytes > MAX_EVIDENCE_BYTES {
+            return None;
+        }
+        let mut checks = Vec::with_capacity(recording.checks.len());
+        for pending in recording.checks {
+            let check = match pending {
+                PendingCheck::Ready(check) => check,
+                PendingCheck::Deferred(freeze) => freeze()?,
+            };
+            bytes = bytes.saturating_add(check.bytes);
+            if bytes > MAX_EVIDENCE_BYTES {
+                return None;
+            }
+            checks.push(check.verify);
+        }
+        Some(ReadLog {
+            checks: checks.into(),
+            tiles: recording.tiles.map(Arc::new),
+            bytes,
+        })
     }
 }
 
 /// Every stock question an operation's planner asked, with its answer.
 #[derive(Clone)]
-pub(crate) struct ReadLog(Arc<[Check]>);
+pub(crate) struct ReadLog {
+    checks: Arc<[Check]>,
+    tiles: Option<Arc<StockReadTiles>>,
+    bytes: usize,
+}
 
 impl ReadLog {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.bytes
+    }
+
     /// Whether this stock answers every recorded question as before.
     pub(crate) fn holds(&self, stock: &dyn StockView) -> bool {
-        self.0.iter().all(|check| check(stock))
+        self.checks.iter().all(|check| check(stock))
+    }
+
+    /// Every read must have a complete footprint before page identity alone
+    /// can certify the operation. A missing proof replays the original log.
+    pub(crate) fn holds_snapshot(&self, stock: &dyn StockSnapshot) -> bool {
+        self.tiles.as_ref().is_some_and(|tiles| tiles.holds(stock)) || self.holds(stock)
     }
 }
 
 /// A commit record as its readers see it. Planners read its collisions,
-/// with their times, and the volume it removed. A record without collisions
-/// is the same answer at any position on the replay clock, so a cut that only
-/// lengthens earlier machining does not change it.
-fn commit_answer(record: &CommitRecord) -> Option<String> {
-    let mut value = serde_json::to_value(record).ok()?;
-    if record.collisions.is_empty() {
-        value.as_object_mut()?.remove("time_s");
+/// with their times, and whether it removed any material, never how much.
+/// A record without collisions is the same answer at any position on the
+/// replay clock, so a cut that only lengthens earlier machining does not
+/// change it. A cut elsewhere that leaves less for the commit to remove
+/// does not change it either.
+fn commit_answer(record: &CommitRecord, full: bool) -> Option<[u8; 32]> {
+    if full {
+        return input_key(record);
     }
-    serde_json::to_string(&value).ok()
+    let CommitRecord {
+        op,
+        move_count,
+        removed_mm3,
+        time_s,
+        collisions,
+        chord_bound_mm,
+        profile_bound_mm,
+    } = record;
+    input_key(&(
+        op,
+        move_count,
+        *removed_mm3 > 0.0,
+        (!collisions.is_empty()).then_some(time_s),
+        collisions,
+        chord_bound_mm,
+        profile_bound_mm,
+    ))
 }
 
 /// A stock view that records each question and its answer.
@@ -105,7 +256,14 @@ enum Log<'a> {
 }
 
 impl<'a> Recorder<'a> {
-    pub(crate) fn new(inner: &'a dyn StockView, reads: &'a Reads) -> Self {
+    pub(crate) fn new(inner: &'a dyn StockSnapshot, reads: &'a Reads) -> Self {
+        if let Some(recording) = reads.recording.lock().expect("stock read log").as_mut() {
+            recording.tiles = recording
+                .checks
+                .is_empty()
+                .then(|| StockReadTiles::for_snapshot(inner))
+                .flatten();
+        }
         Self {
             inner: View::Borrowed(inner),
             reads: Log::Borrowed(reads),
@@ -133,21 +291,41 @@ impl Recorder<'_> {
     /// outcome and a successor that answers those questions as before.
     fn record_commit(
         &self,
-        commit: impl Fn(&dyn StockView) -> Answer<Arc<dyn StockView>> + Send + Sync + 'static,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        prepared: bool,
     ) -> Answer<Arc<dyn StockView>> {
-        let result = commit(self.inner());
-        let after = Arc::new(Reads::new());
-        let expected = result
-            .as_ref()
-            .map(|_| ())
-            .map_err(|error| format!("{error:?}"));
-        let successor = after.clone();
-        self.reads()
-            .push(Box::new(move |stock| match (commit(stock), &expected) {
-                (Ok(next), Ok(())) => successor.holds(next.as_ref()),
-                (Err(error), Err(message)) => format!("{error:?}") == *message,
-                _ => false,
-            }));
+        let result = if prepared {
+            self.inner().commit_prepared(path, tools, options)
+        } else {
+            self.inner().commit(path, tools, options)
+        };
+        if !self.reads().recording() {
+            return result;
+        }
+        let Some(inputs) = TrialInputs::new(path, tools) else {
+            self.reads().opaque();
+            return result;
+        };
+        let after = Arc::new(Reads::with_full_record(self.reads().full_record));
+        let expected_error = result.as_ref().err().map(input_key);
+        let child = after.clone();
+        let heap = inputs.retained_bytes();
+        self.reads().defer(heap, move || {
+            let successor = child.seal()?;
+            let bytes = heap.saturating_add(successor.retained_bytes());
+            Some(SizedCheck::new(
+                Box::new(move |stock| {
+                    match (expected_error, inputs.commit(stock, options, prepared)) {
+                        (None, Ok(next)) => successor.holds(next.as_ref()),
+                        (Some(Some(key)), Err(error)) => input_key(&error) == Some(key),
+                        _ => false,
+                    }
+                }),
+                bytes,
+            ))
+        });
         result.map(|next| {
             Arc::new(Recorder {
                 inner: View::Owned(next),
@@ -156,17 +334,67 @@ impl Recorder<'_> {
         })
     }
 
-    fn ask<T: PartialEq + Send + Sync + 'static>(
+    fn ask<T: InlineAnswer + serde::Serialize + PartialEq + Send + Sync + 'static>(
         &self,
         question: impl Fn(&dyn StockView) -> T + Send + Sync + 'static,
     ) -> T
     where
         T: Clone,
     {
+        self.ask_local(question, |_| false)
+    }
+
+    fn ask_local<T: InlineAnswer + serde::Serialize + Clone + PartialEq + Send + Sync + 'static>(
+        &self,
+        question: impl Fn(&dyn StockView) -> T + Send + Sync + 'static,
+        describe: impl FnOnce(&mut StockReadTiles) -> bool,
+    ) -> T {
         let answer = question(self.inner());
+        if !answer.is_inline() {
+            self.reads().opaque();
+            return answer;
+        }
         let expected = answer.clone();
-        self.reads()
-            .push(Box::new(move |stock| question(stock) == expected));
+        // Native equality also checks the fields a wire representation skips.
+        // Compare exact serialized bits on replay, including the sign of zero.
+        // A plan that is never verified pays no hashing cost for these reads.
+        let bits = OnceLock::new();
+        self.reads().push_local(
+            Box::new(move |stock| {
+                let actual = question(stock);
+                actual == expected
+                    && bits
+                        .get_or_init(|| input_key(&expected))
+                        .is_some_and(|key| input_key(&actual) == Some(key))
+            }),
+            0,
+            describe,
+        );
+        answer
+    }
+
+    /// Bulk answers keep their exact fingerprint. The verifier owns only
+    /// the arguments (whose heap storage is charged) and the digest.
+    fn ask_keyed<T>(
+        &self,
+        question: impl Fn(&dyn StockView) -> T + Send + Sync + 'static,
+        key: impl Fn(&T) -> Option<[u8; 32]> + Send + Sync + 'static,
+        heap_bytes: usize,
+        describe: impl FnOnce(&mut StockReadTiles) -> bool,
+    ) -> T {
+        let answer = question(self.inner());
+        if !self.reads().recording() {
+            return answer;
+        }
+        if let Some(expected) = key(&answer) {
+            self.reads().push_local(
+                Box::new(move |stock| key(&question(stock)) == Some(expected)),
+                heap_bytes,
+                describe,
+            );
+        } else {
+            self.reads().opaque();
+        }
         answer
     }
 
@@ -174,45 +402,83 @@ impl Recorder<'_> {
         self.reads().opaque();
         self.inner()
     }
+}
 
-    /// A log for a live view, kept as one question: whether another
-    /// snapshot's distance source answers everything the view was asked.
-    fn source_log(&self) -> SourceLog {
-        let log = SourceLog::default();
-        let replay = log.clone();
-        self.reads().push(Box::new(move |stock| {
-            stock
-                .distance_source()
-                .is_ok_and(|source| replay.holds(&source))
-        }));
-        log
+// Successful scalar questions contain no indirect storage. Unknown error
+// payloads make the trace opaque instead of cloning an unbounded error.
+trait InlineAnswer {
+    fn is_inline(&self) -> bool;
+}
+macro_rules! inline_answers {
+    ($($ty:ty),*) => { $(impl InlineAnswer for $ty { fn is_inline(&self) -> bool { true } })* };
+}
+inline_answers!(bool, f64, Option<f64>, Option<Aabb3>, Presence);
+impl<T: Copy> InlineAnswer for Answer<T> {
+    fn is_inline(&self) -> bool {
+        self.is_ok()
     }
 }
 
 impl StockView for Recorder<'_> {
     fn occupied(&self, point: Point3) -> Answer<Occupancy> {
-        self.ask(move |stock| stock.occupied(point))
+        self.ask_local(
+            move |stock| stock.occupied(point),
+            |tiles| tiles.occupied(&[point]),
+        )
     }
 
     fn occupied_batch(&self, points: &[Point3]) -> Vec<Answer<Occupancy>> {
-        let points = points.to_vec();
-        self.ask(move |stock| stock.occupied_batch(&points))
+        let bytes = size_of_val(points);
+        if bytes > MAX_EVIDENCE_BYTES || !self.reads().recording() {
+            return self.opaque().occupied_batch(points);
+        }
+        let owned: Box<[_]> = points.into();
+        self.ask_keyed(
+            move |stock| stock.occupied_batch(&owned),
+            input_key,
+            bytes,
+            |tiles| tiles.occupied(points),
+        )
     }
 
     fn heightfield(&self, frame: &PlaneFrame, grid: Grid2) -> Answer<Arc<HeightField>> {
         let frame = *frame;
-        self.ask(move |stock| stock.heightfield(&frame, grid))
+        self.ask_keyed(
+            move |stock| stock.heightfield(&frame, grid),
+            |answer| {
+                input_key(&(
+                    answer,
+                    answer
+                        .as_ref()
+                        .ok()
+                        .map(|field| field.grid.sampling_bits().collect::<Vec<_>>()),
+                ))
+            },
+            0,
+            |tiles| tiles.heightfield(&frame, grid),
+        )
     }
 
-    fn drop_field(
+    fn top_height(&self, frame: &PlaneFrame, grid: Grid2) -> Answer<Option<f64>> {
+        let frame = *frame;
+        self.ask_local(
+            move |stock| stock.top_height(&frame, grid),
+            |tiles| tiles.heightfield(&frame, grid),
+        )
+    }
+
+    fn top_within(
         &self,
         frame: &PlaneFrame,
         grid: Grid2,
-        cutter: &Profile,
-        allowance: f64,
-    ) -> Answer<Arc<DropField>> {
-        let (frame, cutter) = (*frame, cutter.clone());
-        self.ask(move |stock| stock.drop_field(&frame, grid, &cutter, allowance))
+        center: Point2,
+        reach: f64,
+    ) -> Answer<Option<f64>> {
+        let frame = *frame;
+        self.ask_local(
+            move |stock| stock.top_within(&frame, grid, center, reach),
+            |tiles| tiles.heightfield(&frame, grid),
+        )
     }
 
     fn section(
@@ -222,51 +488,35 @@ impl StockView for Recorder<'_> {
         pitch: f64,
     ) -> Answer<Arc<PlaneSection>> {
         let frame = *frame;
-        self.ask(move |stock| stock.section(&frame, clip, pitch))
+        self.ask_keyed(
+            move |stock| stock.section(&frame, clip, pitch),
+            input_key,
+            0,
+            |tiles| clip.is_some_and(|domain| tiles.plane(&frame, domain, false)),
+        )
     }
 
-    fn section_above(&self, frame: &PlaneFrame, pitch: f64) -> Answer<Arc<PlaneSection>> {
-        let frame = *frame;
-        self.ask(move |stock| stock.section_above(&frame, pitch))
-    }
-
-    fn section_above_in(
+    fn section_above(
         &self,
         frame: &PlaneFrame,
-        clip: Aabb2,
+        clip: Option<Aabb2>,
         pitch: f64,
     ) -> Answer<Arc<PlaneSection>> {
         let frame = *frame;
-        self.ask(move |stock| stock.section_above_in(&frame, clip, pitch))
+        self.ask_keyed(
+            move |stock| stock.section_above(&frame, clip, pitch),
+            input_key,
+            0,
+            |tiles| clip.is_some_and(|domain| tiles.plane(&frame, domain, true)),
+        )
     }
 
     fn sampling_error(&self) -> f64 {
-        self.ask(|stock| stock.sampling_error())
+        self.ask_local(|stock| stock.sampling_error(), |_| true)
     }
 
-    fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Answer<Arc<Bitmap>> {
-        let frame = *frame;
-        self.ask(move |stock| stock.section_raster(&frame, domain, pitch))
-    }
-
-    fn cylinder_section(
-        &self,
-        chart: &CylinderChart,
-        axial_clip: Option<[f64; 2]>,
-        pitch: f64,
-    ) -> Answer<Arc<CylinderSection>> {
-        let chart = *chart;
-        self.ask(move |stock| stock.cylinder_section(&chart, axial_clip, pitch))
-    }
-
-    fn cylinder_section_raster(
-        &self,
-        chart: &CylinderChart,
-        axial_domain: [f64; 2],
-        pitch: f64,
-    ) -> Answer<Arc<Bitmap>> {
-        let chart = *chart;
-        self.ask(move |stock| stock.cylinder_section_raster(&chart, axial_domain, pitch))
+    fn sampling_pitch(&self) -> Option<f64> {
+        self.ask_local(|stock| stock.sampling_pitch(), |_| true)
     }
 
     fn section_on(
@@ -291,10 +541,6 @@ impl StockView for Recorder<'_> {
             .material_intervals_on(chart, depth, fixed, limits, pitch)
     }
 
-    fn rest_regions(&self, part: &TriMesh, tolerance: f64) -> Answer<Vec<RestRegion>> {
-        self.opaque().rest_regions(part, tolerance)
-    }
-
     fn rest_regions_in(
         &self,
         part: &TriMesh,
@@ -304,25 +550,23 @@ impl StockView for Recorder<'_> {
         self.opaque().rest_regions_in(part, tolerance, bounds)
     }
 
-    fn engagement(
-        &self,
-        cutter: &Profile,
-        pose: Pose,
-        heading: Unit3,
-        density: EngagementDensity,
-    ) -> Answer<Engagement> {
-        let cutter = cutter.clone();
-        self.ask(move |stock| stock.engagement(&cutter, pose, heading, density))
-    }
-
     fn engagement_batch(
         &self,
         cutter: &Profile,
         queries: &[(Pose, Unit3)],
         density: EngagementDensity,
     ) -> Vec<Answer<Engagement>> {
-        let (cutter, queries) = (cutter.clone(), queries.to_vec());
-        self.ask(move |stock| stock.engagement_batch(&cutter, &queries, density))
+        let bytes = cutter.retained_bytes().saturating_add(size_of_val(queries));
+        if bytes > MAX_EVIDENCE_BYTES || !self.reads().recording() {
+            return self.opaque().engagement_batch(cutter, queries, density);
+        }
+        let (cutter, queries) = (cutter.clone(), Box::<[_]>::from(queries));
+        self.ask_keyed(
+            move |stock| stock.engagement_batch(&cutter, &queries, density),
+            input_key,
+            bytes,
+            |_| false,
+        )
     }
 
     fn engaged_flanks_above(
@@ -332,59 +576,108 @@ impl StockView for Recorder<'_> {
         density: EngagementDensity,
         height: f64,
     ) -> Vec<Answer<Vec<EngagementBand>>> {
-        let (cutter, queries) = (cutter.clone(), queries.to_vec());
-        self.ask(move |stock| stock.engaged_flanks_above(&cutter, &queries, density, height))
+        let bytes = cutter.retained_bytes().saturating_add(size_of_val(queries));
+        if bytes > MAX_EVIDENCE_BYTES || !self.reads().recording() {
+            return self
+                .opaque()
+                .engaged_flanks_above(cutter, queries, density, height);
+        }
+        let (cutter, queries) = (cutter.clone(), Box::<[_]>::from(queries));
+        self.ask_keyed(
+            move |stock| stock.engaged_flanks_above(&cutter, &queries, density, height),
+            input_key,
+            bytes,
+            |_| false,
+        )
     }
 
-    fn conservative_bounds(&self) -> Answer<Option<Aabb3>> {
-        self.ask(|stock| stock.conservative_bounds())
+    fn material_bounds(&self) -> Option<Aabb3> {
+        self.ask(|stock| stock.material_bounds())
     }
 
-    fn engagement_summary_batch(
-        &self,
-        cutter: &Profile,
-        queries: &[(Pose, Unit3)],
-        density: EngagementDensity,
-    ) -> Vec<Answer<EngagementSummary>> {
-        let (cutter, queries) = (cutter.clone(), queries.to_vec());
-        self.ask(move |stock| stock.engagement_summary_batch(&cutter, &queries, density))
+    fn material_extent(&self, direction: Unit3) -> Answer<Option<[f64; 2]>> {
+        self.ask(move |stock| stock.material_extent(direction))
     }
 
     fn distance_source(&self) -> Answer<StockDistance<'_>> {
-        self.inner().logged_distance_source(self.source_log())
+        // A registered planner can replace the recording decorator.
+        if self.reads().full_record || !self.reads().recording() {
+            return self.opaque().distance_source();
+        }
+        let log = SourceLog::bounded(MAX_EVIDENCE_BYTES);
+        let source = self.inner().logged_distance_source(log.clone());
+        if source.is_err() {
+            self.reads().opaque();
+        } else {
+            self.reads().defer(0, move || {
+                let log = log.freeze()?;
+                let bytes = log.retained_bytes();
+                Some(SizedCheck::new(
+                    Box::new(move |stock| {
+                        stock
+                            .logged_distance_source(SourceLog::default())
+                            .is_ok_and(|source| log.holds(&source))
+                    }),
+                    bytes,
+                ))
+            });
+        }
+        source
     }
 
     fn clearance_scenes(&self, backend: ContactBackend) -> Answer<Arc<StockScenes<'_>>> {
-        self.inner()
-            .logged_clearance_scenes(backend, self.source_log())
+        if self.reads().full_record || !self.reads().recording() {
+            return self.opaque().clearance_scenes(backend);
+        }
+        let log = SourceLog::bounded(MAX_EVIDENCE_BYTES);
+        let scenes = self.inner().logged_clearance_scenes(backend, log.clone());
+        if scenes.is_err() {
+            self.reads().opaque();
+        } else {
+            self.reads().defer(0, move || {
+                let log = log.freeze()?;
+                let bytes = log.retained_bytes();
+                Some(SizedCheck::new(
+                    Box::new(move |stock| {
+                        stock
+                            .logged_clearance_scenes(backend, SourceLog::default())
+                            .is_ok_and(|scenes| log.holds(&scenes.source))
+                    }),
+                    bytes,
+                ))
+            });
+        }
+        scenes
     }
 
-    fn clearance_bounds(&self) -> Answer<Option<Aabb3>> {
-        self.ask(|stock| stock.clearance_bounds())
+    // Installing a caller-owned log replaces the decorator we use for
+    // verification. The outer trace can only reuse by its complete key.
+    fn logged_distance_source(&self, log: SourceLog) -> Answer<StockDistance<'_>> {
+        self.opaque().logged_distance_source(log)
     }
 
-    fn excludes_box(&self, bounds: Aabb3) -> bool {
-        self.ask(move |stock| stock.excludes_box(bounds))
+    fn logged_clearance_scenes(
+        &self,
+        backend: ContactBackend,
+        log: SourceLog,
+    ) -> Answer<Arc<StockScenes<'_>>> {
+        self.opaque().logged_clearance_scenes(backend, log)
     }
 
-    fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
-        self.ask(move |stock| stock.excludes_axial_cylinder(start, end, radius))
+    fn probe(&self, region: &Region, tolerance: f64) -> Presence {
+        let region = *region;
+        self.ask_local(
+            move |stock| stock.probe(&region, tolerance),
+            |tiles| tiles.probe(&region),
+        )
     }
 
-    fn local_clearance_bounds(&self) -> Option<Aabb3> {
-        self.ask(|stock| stock.local_clearance_bounds())
-    }
-
-    fn entry_probe_bounds(&self) -> Option<Aabb3> {
-        self.ask(|stock| stock.entry_probe_bounds())
+    fn boundary_within_bounds(&self) -> bool {
+        self.ask(|stock| stock.boundary_within_bounds())
     }
 
     fn entry_support_height(&self, axis: Unit3) -> Option<f64> {
         self.ask(move |stock| stock.entry_support_height(axis))
-    }
-
-    fn excludes_clearance_box(&self, bounds: Aabb3) -> bool {
-        self.ask(move |stock| stock.excludes_clearance_box(bounds))
     }
 
     fn cutting_history_covers_box(&self, bounds: Aabb3) -> bool {
@@ -397,8 +690,7 @@ impl StockView for Recorder<'_> {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Answer<Arc<dyn StockView>> {
-        let (toolpath, tools) = (toolpath.clone(), tools.clone());
-        self.record_commit(move |stock| stock.commit(&toolpath, &tools, options))
+        self.record_commit(toolpath, tools, options, false)
     }
 
     fn commit_prepared(
@@ -407,26 +699,29 @@ impl StockView for Recorder<'_> {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Answer<Arc<dyn StockView>> {
-        let (toolpath, tools) = (toolpath.clone(), tools.clone());
-        self.record_commit(move |stock| stock.commit_prepared(&toolpath, &tools, options))
+        self.record_commit(toolpath, tools, options, true)
     }
 
     fn last_commit(&self) -> Option<&CommitRecord> {
         let record = self.inner().last_commit();
-        let expected = record.map(commit_answer);
+        let full = self.reads().full_record;
+        let expected = record.map(|value| commit_answer(value, full));
         self.reads().push(Box::new(move |stock| {
-            stock.last_commit().map(commit_answer) == expected
+            expected != Some(None)
+                && stock.last_commit().map(|value| commit_answer(value, full)) == expected
         }));
         record
     }
 
     fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
-        // The audit has no equality; its Debug text keeps every field exactly.
         let audit = self.inner().audit_flat_cutter(motion);
-        let expected = format!("{audit:?}");
+        let expected = input_key(&audit);
         self.reads().push(Box::new(move |stock| {
-            format!("{:?}", stock.audit_flat_cutter(motion)) == expected
+            expected.is_some() && input_key(&stock.audit_flat_cutter(motion)) == expected
         }));
         audit
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,5 +1,6 @@
 //! Resolve an operation's planning coordinates independently of the physical mount.
 
+use crate::spec::OpKind;
 use chipwise_geom::{Point3, PointIn, Unit3};
 use chipwise_kinematics::{Joints, MachineModel, Setup};
 use chipwise_ops_rotary::indexed::{self, Index};
@@ -30,7 +31,7 @@ impl Planned {
         operation: &Operation,
         orientation: Option<Orientation>,
     ) -> Result<Value, String> {
-        let machine = crate::catalogs::rotary_machine_model(&self.job.machine)?;
+        let machine = crate::catalogs::job_rotary_model(&self.job)?;
         let setup = self.plan["setups"]
             .as_array()
             .and_then(|setups| setups.iter().find(|setup| setup["id"] == operation.setup))
@@ -118,7 +119,7 @@ pub(crate) fn prepare(
     }
     if operation
         .overrides
-        .get("compensation")
+        .get(crate::spec::params::COMPENSATION.key())
         .is_some_and(|value| value == "wear")
     {
         return Err(invalid(
@@ -163,32 +164,27 @@ pub(crate) fn prepare(
                 .as_ref()
                 .is_some_and(|geometry| geometry.get("template").is_none());
     if matches!(
-        operation.kind.as_str(),
-        "spot_drill"
-            | "drilling"
-            | "reaming"
-            | "tapping"
-            | "counterbore"
-            | "bore"
-            | "spot"
-            | "holes"
-            | "tap"
-    ) && (!direct
-        || operation
-            .overrides
-            .contains_key(crate::operation_targets::WORKBENCH_TARGETS))
+        operation.kind,
+        OpKind::Drilling
+            | OpKind::Reaming
+            | OpKind::Counterbore
+            | OpKind::Bore
+            | OpKind::Spot
+            | OpKind::Holes
+            | OpKind::Tap
+    ) && !direct
     {
         return Err(invalid(
             "Supply authored hole geometry in the indexed chart for this selection".into(),
         ));
     }
     if !direct {
-        match operation.kind.as_str() {
-            "facing" => {
+        match operation.kind {
+            OpKind::Facing => {
                 target["floor_z"] = json!(top);
                 target["target_faces"] = json!([]);
             }
-            "outside_profile" => {
+            OpKind::OutsideProfile => {
                 if operation.targets.is_some()
                     || operation.geometry.is_some()
                     || operation
@@ -201,7 +197,7 @@ pub(crate) fn prepare(
                 }
                 let floor = operation
                     .overrides
-                    .get("floor_z_mm")
+                    .get(crate::spec::params::FLOOR_Z.key())
                     .and_then(Value::as_f64)
                     .unwrap_or_else(|| (bottom + 0.5).min(top));
                 let profile = plan::indexed_profile(part, &setup, floor)
@@ -228,7 +224,7 @@ pub(crate) fn prepare(
                     fields.shift_remove("web_mm");
                 }
             }
-            "parallel_finish" | "waterline_finish" | "scallop_finish" => {
+            OpKind::ParallelFinish | OpKind::WaterlineFinish | OpKind::ScallopFinish => {
                 target["top_z"] = setup["stock"]["max"][2].clone();
                 target["floor_z"] = json!(bottom);
             }
@@ -276,7 +272,7 @@ mod tests {
             machine: "pm728vt".into(),
             ..crate::Job::default()
         };
-        job.operations.push(crate::Operation::default());
+        job.operations.push(crate::Operation::new(crate::spec::OpKind::Roughing));
         let plain = crate::catalogs::job_machine_model(&job).unwrap();
         assert!(plain.rotaries().is_empty());
         job.operations[0].orientation = Some(crate::Orientation::Rotary {

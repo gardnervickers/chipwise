@@ -10,10 +10,10 @@ mod stock;
 #[cfg(test)]
 mod tests;
 
-pub use stock::{StockContour, StockCutting, StockReport};
+pub use stock::{DEFAULT_RAMP_ANGLE_DEG, StockContour, StockCutting, StockReport};
 
 use chipwise_camcore::{
-    link::{LeadSide, LeadStyle, LinkOptions},
+    link::{LeadShape, LeadSide, LeadStyle, LinkOptions},
     pattern::{ContourPath, Pass, Pattern, PatternCtx, Tab},
     pipeline::{PlanError, PlanErrorKind, Projection, Stage},
 };
@@ -127,6 +127,10 @@ pub struct Tabs {
     pub height: f64,
     /// Minimum distance from a tab to a non-tangent joint.
     pub corner_clearance: f64,
+    /// Extra distance from a tab to the start of the loop, beyond the cutter
+    /// radius the tab already keeps: the reach of a lead that enters or
+    /// leaves there at full depth.
+    pub seam_clearance: f64,
     /// Also carry tabs on finishing and spring passes.
     pub on_finishing: bool,
 }
@@ -143,6 +147,9 @@ pub enum Lead {
     Arc(f64),
     /// A tangent quarter-circle with a straight segment of the same length on its outer end.
     ArcWithLine(f64),
+    /// An arc, a line and a vertical arc, with a perpendicular line as the
+    /// fallback where the shape does not fit.
+    Shape(LeadShape),
 }
 
 impl Lead {
@@ -163,6 +170,19 @@ impl Lead {
                 LeadStyle::TangentArcWithLine {
                     radius: size,
                     length: size,
+                },
+                LeadStyle::None,
+            ],
+            // Wear compensation changes on the straight part of the lead.
+            Self::Shape(shape)
+                if compensation == Compensation::Wear && shape.line_length == 0.0 =>
+            {
+                vec![LeadStyle::None]
+            }
+            Self::Shape(shape) => vec![
+                LeadStyle::Shape(shape),
+                LeadStyle::PerpendicularLine {
+                    length: shape.radius.max(shape.line_length),
                 },
                 LeadStyle::None,
             ],
@@ -195,6 +215,10 @@ pub struct Contour {
     pub ordering: Ordering,
     /// Requested controller compensation. Both modes calculate the nominal tool path.
     pub compensation: Compensation,
+    /// Distance in mm a closed pass on the final wall cuts past its start,
+    /// so the lead-out leaves from a wall the pass has already finished.
+    /// Passes with holding tabs do not overlap.
+    pub overlap: f64,
 }
 
 /// Offset topology observed on one boundary at a planned level.
@@ -246,6 +270,9 @@ impl Contour {
             // so its cutting edge may touch stock. Its outer end stays in air.
             // Wear leads keep their own fallback to cutting leads.
             cutting_leads: self.compensation != Compensation::Wear,
+            // A ring that runs along the side of the stock starts with the
+            // cutter's rim on it: come down there by a straight fed drop.
+            drop_beside_stock_rim: 1.0,
             ..LinkOptions::default()
         }
     }
@@ -356,7 +383,15 @@ impl Contour {
                         })
                         .transpose()
                         .map_err(|error| boundary.tab_error(ctx, step.depth, frame, error))?;
-                    let (contour, tabs) = part_tabs.unwrap_or((ring, Vec::new()));
+                    let (mut contour, tabs) = part_tabs.unwrap_or((ring, Vec::new()));
+                    if self.overlap > 0.0
+                        && tabs.is_empty()
+                        && contour.is_closed()
+                        && (step.finishing || self.finishing.is_none())
+                    {
+                        contour = overlapped(&contour, self.overlap, tolerance)
+                            .map_err(|error| boundary.geometry_error(ctx, step.depth, error))?;
+                    }
                     let pattern = ContourPath {
                         contour,
                         depth: step.depth,
@@ -445,9 +480,13 @@ impl Contour {
             ));
         }
         let height = self.top - self.floor;
-        if !positive(height) || !positive(self.stepdown) || !nonnegative(self.radial_stock) {
+        if !positive(height)
+            || !positive(self.stepdown)
+            || !nonnegative(self.radial_stock)
+            || !nonnegative(self.overlap)
+        {
             return Err(invalid(
-                "Supply a top above the final depth, positive stepdown, and nonnegative radial stock.",
+                "Supply a top above the final depth, positive stepdown, and nonnegative radial stock and overlap.",
             ));
         }
 
@@ -489,6 +528,7 @@ impl Contour {
             if !positive(tabs.width)
                 || !(self.floor < tab_top && tab_top <= self.top)
                 || !nonnegative(tabs.corner_clearance)
+                || !nonnegative(tabs.seam_clearance)
                 || matches!(&tabs.placement, TabPlacement::Count(0))
                 || matches!(&tabs.placement, TabPlacement::Spacing(value) if !positive(*value))
                 || matches!(&tabs.shape, TabShape::Trapezoid { rise_per_mm } if !positive(*rise_per_mm))
@@ -600,6 +640,64 @@ impl Boundary {
             ));
         }
         self.contour = rotate_to_nearest(&self.contour, point, tolerance)?;
+        Ok(self)
+    }
+
+    /// Start a closed boundary on its longest straight edge, where a lead has
+    /// the most room, `fraction` of the way along it: 0.5 is the middle. A
+    /// boundary with no straight edge, or an open one, keeps its start.
+    pub fn with_start_on_longest_edge(
+        self,
+        fraction: f64,
+        tolerance: f64,
+    ) -> Result<Self, Plane2dError> {
+        let seam = self
+            .contour
+            .segments()
+            .iter()
+            .filter(|segment| matches!(segment, Seg2::Line { .. }))
+            .max_by(|a, b| a.length().total_cmp(&b.length()))
+            .map(|segment| segment.point_at(fraction));
+        match seam {
+            Some(seam) if self.contour.is_closed() => self.with_start_near(seam, tolerance),
+            _ => Ok(self),
+        }
+    }
+
+    /// Run an open boundary on past its ends in a straight line along the
+    /// tangent there: `start` mm before its first point and `end` mm past
+    /// its last. A closed boundary has no ends and is returned as it is.
+    pub fn extended(mut self, start: f64, end: f64, tolerance: f64) -> Result<Self, Plane2dError> {
+        if !nonnegative(start) || !nonnegative(end) || !nonnegative(tolerance) {
+            return Err(Plane2dError::Topology(
+                "a tangential extension requires finite, nonnegative distances",
+            ));
+        }
+        let mut segments = self.contour.segments().to_vec();
+        let (Some(&first), Some(&last)) = (segments.first(), segments.last()) else {
+            return Ok(self);
+        };
+        if self.contour.is_closed() || (start == 0.0 && end == 0.0) {
+            return Ok(self);
+        }
+        if start > 0.0 {
+            let from = first.from() - first.tangent_at(0.0)?.get() * start;
+            segments.insert(
+                0,
+                Seg2::Line {
+                    from,
+                    to: first.from(),
+                },
+            );
+        }
+        if end > 0.0 {
+            let to = last.to() + last.tangent_at(1.0)?.get() * end;
+            segments.push(Seg2::Line {
+                from: last.to(),
+                to,
+            });
+        }
+        self.contour = Contour2::new(segments, false, tolerance)?;
         Ok(self)
     }
 
@@ -748,7 +846,7 @@ impl Tabs {
                 height_mm: self.height,
                 tool_radius_mm: radius,
                 corner_clearance_mm: self.corner_clearance,
-                seam_clearance_mm: tolerance,
+                seam_clearance_mm: tolerance + self.seam_clearance,
                 placement,
                 shape: self.effective_shape(tolerance),
             },
@@ -782,6 +880,38 @@ impl Tabs {
             .collect();
         Ok((plan.contour().clone(), tabs))
     }
+}
+
+/// A closed ring followed by its first `overlap` mm, as an open path. The
+/// overlap stops short of a second full turn.
+fn overlapped(ring: &Contour2, overlap: f64, tolerance: f64) -> Result<Contour2, Plane2dError> {
+    let mut segments = ring.segments().to_vec();
+    let mut left = overlap.min(ring.length() / 2.0);
+    for &segment in ring.segments() {
+        let length = segment.length();
+        if left <= tolerance {
+            break;
+        }
+        if length <= left + tolerance {
+            segments.push(segment);
+            left -= length;
+            continue;
+        }
+        let to = segment.point_at(left / length);
+        segments.push(match segment {
+            Seg2::Line { from, .. } => Seg2::Line { from, to },
+            Seg2::Arc {
+                from, center, ccw, ..
+            } => Seg2::Arc {
+                from,
+                to,
+                center,
+                ccw,
+            },
+        });
+        break;
+    }
+    Contour2::new(segments, false, tolerance)
 }
 
 fn rotate_to_nearest(

@@ -13,7 +13,7 @@ import { accepts } from './proposals.js';
 // Neighbouring faces meet tangent when their normals differ by less than this.
 const TANGENT_DEG = 1;
 // Edges continue a chain when their directions differ by less than this.
-const CHAIN_DEG = 3;
+const CHAIN_DEG = 8;
 
 export const RUNG_WORDS = {feature:'feature', parent:'whole feature', group:'tangent faces', oneFace:'single face', chain:'tangent chain', oneEdge:'single edge'};
 
@@ -70,12 +70,20 @@ export class Ladder {
     const spec = kind && this.manifest.kind(kind)?.schema?.targets;
     // Tangent faces bend, so only a kind that takes curved surfaces takes them.
     const bends = !spec || (spec.faces ?? []).some((f) => /surface/i.test(f));
-    const taken = kind ? rungs.filter((r) => accepts(this.manifest, kind, r.feature) && (r.rung !== 'group' || bends)) : rungs;
+    // A feature of one face stands for that face on the ladder. A kind that
+    // takes faces but not the feature takes the face itself.
+    const asFace = (r) => {
+      const single = r.feature.faces?.length === 1 && this.faceOf.get(r.feature.faces[0]);
+      return kind && single && !accepts(this.manifest, kind, r.feature) ? {rung:'oneFace', feature:single} : r;
+    };
+    const taken = kind ? rungs.map(asFace).filter((r) => accepts(this.manifest, kind, r.feature) && (r.rung !== 'group' || bends)) : rungs;
     if (!taken.length) return {rungs:taken, start:-1};
+    // Surface toolpaths take the face clicked, as Fusion does; Tab reaches
+    // the tangent faces round it.
     const surfaces = spec && !(spec.featureKinds ?? []).some((k) => k !== 'any') && spec.faces?.length;
     const singles = targets?.faces?.length && !targets.features?.length &&
       targets.faces.every((id) => !this.group(id) || !this.group(id).faces.every((f) => targets.faces.includes(f)));
-    const prefer = singles ? 'oneFace' : surfaces ? 'group' : null;
+    const prefer = singles || surfaces ? 'oneFace' : null;
     const at = prefer ? taken.findIndex((r) => r.rung === prefer) : -1;
     return {rungs:taken, start:at >= 0 ? at : 0};
   }
@@ -103,10 +111,20 @@ export class Ladder {
   chain(edge) {
     if (this.chains.has(edge.id)) return this.chains.get(edge.id);
     const ends = (e) => [e.points[0], e.points.at(-1)];
+    // Outward direction at an end. A curve comes as chords, and its end
+    // chord leans in by half a chord's turn, so with three points the
+    // tangent is read off the parabola through them, unless the chords are
+    // too uneven for that to beat the end chord. Points a hair from the end
+    // (closing chords of a few microns) say nothing about direction.
     const dir = (e, end) => {
-      const p = e.points;
-      const [a, b] = end ? [p.at(-2), p.at(-1)] : [p[1], p[0]];
-      return unit(sub(b, a));
+      const all = end ? e.points : e.points.slice().reverse();
+      const tip = all.at(-1), near = Math.max(.05, (e.size ?? 0)*.02);
+      const p = [...all.slice(0, -1).filter((q) => Math.hypot(...sub(tip, q)) > near), tip];
+      const [c, a, b] = [p.at(-3), p.at(-2), p.at(-1)];
+      const chord = unit(sub(b, a));
+      if (!c) return chord;
+      const curve = unit(b.map((v, i) => 3*v - 4*a[i] + c[i]));
+      return angle(chord, curve) < 20 ? curve : chord;
     };
     const key = (p) => p.map((v) => Math.round(v*1e3)).join();
     const at = new Map();
@@ -143,21 +161,34 @@ export class Ladder {
     return chain;
   }
 
-  // The edge nearest a screen point, within `radius` pixels. Only edges of
-  // the face under the cursor count, which keeps hidden edges out; with no
-  // face under the cursor any edge can be the silhouette.
-  nearestEdge(project, x, y, face, radius) {
-    let best = null;
+  // The edge nearest a screen point, within `radius` pixels. With `seen`
+  // (whether a setup-frame point is in sight), the nearest edge in sight
+  // wins, whatever face the cursor is over: a rim seen edge-on belongs to
+  // the face beside it as much as the one under the cursor. Without it,
+  // only edges of the face under the cursor count, which keeps hidden edges
+  // out; with no face under the cursor any edge can be the silhouette.
+  nearestEdge(project, x, y, face, radius, seen = null) {
+    const near = [];
     for (const e of this.edges) {
-      if (face && !e.faces?.includes(face)) continue;
+      if (!seen && face && !e.faces?.includes(face)) continue;
       const pts = e.points.map(project);
+      let best = null;
       for (let i = 1; i < pts.length; i++) {
         if (pts[i].behind || pts[i-1].behind) continue;
         const d = segmentDistance(x, y, pts[i-1], pts[i]);
-        if (d <= radius && (!best || d < best.d)) best = {edge:e, d};
+        if (d <= radius && (!best || d < best.d)) best = {edge:e, d, i};
       }
+      if (best) near.push(best);
     }
-    return best?.edge ?? null;
+    near.sort((a, b) => a.d - b.d);
+    if (!seen) return near[0]?.edge ?? null;
+    for (const {edge, i} of near) {
+      const a = edge.points[i-1], b = edge.points[i];
+      const pa = project(a), pb = project(b);
+      const t = segmentParam(x, y, pa, pb);
+      if (seen(a.map((v, k) => v + (b[k] - v)*t))) return edge;
+    }
+    return null;
   }
 
   // The edges round a pick's outside: for a closed edge chain, its own
@@ -191,6 +222,12 @@ export class Ladder {
   // A name for a picked loop: the feature or tangent faces it runs round.
   loopName(ids) {
     const key = [...ids].sort().join();
+    this.names ??= new Map();
+    if (!this.names.has(key)) this.names.set(key, this.findLoop(key));
+    return this.names.get(key);
+  }
+
+  findLoop(key) {
     for (const f of this.features) {
       const kind = this.manifest.feature(f.kind);
       if (kind.address === 'edges') continue;
@@ -267,11 +304,40 @@ function sub(a, b) { return a.map((v, i) => v - b[i]); }
 function unit(v) { const n = Math.hypot(...v) || 1; return v.map((x) => x / n); }
 function angle(a, b) { return Math.acos(Math.max(-1, Math.min(1, a.reduce((s, v, i) => s + v*b[i], 0)))) * 180 / Math.PI; }
 
-function segmentDistance(x, y, a, b) {
+// The point of an edge nearest a screen position, and how far along the
+// edge it is (0 at its first end, 1 at its last). `points` are the edge's
+// points and `seen` their screen positions, as {x, y, behind}.
+export function nearestOnEdge(points, seen, x, y) {
+  const lengths = points.slice(1).map((p, i) => Math.hypot(...p.map((v, k) => v - points[i][k])));
+  const total = lengths.reduce((sum, length) => sum + length, 0);
+  let best = null;
+  let before = 0;
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = [seen[i-1], seen[i]];
+    const length = lengths[i-1];
+    if (!a.behind && !b.behind) {
+      const [dx, dy] = [b.x - a.x, b.y - a.y];
+      const along = dx * dx + dy * dy;
+      const t = along ? Math.min(1, Math.max(0, ((x - a.x) * dx + (y - a.y) * dy) / along)) : 0;
+      const d = Math.hypot(a.x + t * dx - x, a.y + t * dy - y);
+      if (!best || d < best.d) {
+        best = {d, point:points[i-1].map((v, k) => v + t * (points[i][k] - v)), at:total ? (before + t * length) / total : 0};
+      }
+    }
+    before += length;
+  }
+  return best && {point:best.point, at:best.at};
+}
+
+function segmentParam(x, y, a, b) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const len = dx*dx + dy*dy;
-  const t = len ? Math.max(0, Math.min(1, ((x - a.x)*dx + (y - a.y)*dy) / len)) : 0;
-  return Math.hypot(x - (a.x + t*dx), y - (a.y + t*dy));
+  return len ? Math.max(0, Math.min(1, ((x - a.x)*dx + (y - a.y)*dy) / len)) : 0;
+}
+
+function segmentDistance(x, y, a, b) {
+  const t = segmentParam(x, y, a, b);
+  return Math.hypot(x - (a.x + t*(b.x - a.x)), y - (a.y + t*(b.y - a.y)));
 }
 
 // An edge's direction across the setup's XY plane, in degrees between -90
@@ -292,6 +358,16 @@ export function edgeAngle(points = []) {
 
 // A face's slope from a normal in the setup frame: 0° lies flat, 90° stands
 // upright.
+// A chamfer's width across its edge, as Fusion's chamfer width: how far
+// the sloped face reaches sideways, along the level part of its normal.
+// A face that is level or upright is no chamfer.
+export function chamferWidth([x, y, z], vertices) {
+  const level = Math.hypot(x, y);
+  if (level < 1e-3 || Math.abs(z) < 1e-3 || !vertices.length) return null;
+  const along = vertices.map(([px, py]) => (px * x + py * y) / level);
+  return Math.round((Math.max(...along) - Math.min(...along)) * 1000) / 1000;
+}
+
 export function faceSlope([x, y, z]) {
   const length = Math.hypot(x, y, z);
   if (!length) return null;

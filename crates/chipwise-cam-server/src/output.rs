@@ -4,42 +4,37 @@
 //! Multi-setup single-file output and mapping display chords to physical NC
 //! lines are deferred until production strategies can exercise them.
 
-use chipwise_cam::{
-    NO_TOOLPATHS, Part, Planned, SetupProgram,
-    chain::{self, ChainError},
-};
-use chipwise_post::{WorkOffset, tcp};
+use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
+use chipwise_post::tcp;
 use chipwise_report::program_facts::{ProgramFacts, extract_program_facts};
 use chipwise_toolpath::MAX_WEAR_RADIUS_MM;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
-use crate::{
-    presentation::{self, DiagnosticLabels},
-    program::LoweredSetup,
-    setup_context::SetupContext,
+use crate::presentation::{self, DiagnosticLabels};
+use chipwise::release::Hold;
+
+/// What holds every setup while the current revision's verification has
+/// not finished. It is a wait, not a finding: the export reads "checking"
+/// while it is the only hold.
+const VERIFICATION_PENDING: &str = "Run verification for the current job revision";
+
+use chipwise::post::post_setup_reusing;
+pub(crate) use chipwise::post::{
+    Lowering, PostHeader, clean_stem, lookup, post_setup_with_lowering, post_work_offset,
+    program_file_name, program_identity, program_number, setup_index, tcp_options,
 };
 
-pub fn posts() -> Value {
-    json!(tcp::registry()
+/// The workbench's name for each of a setup's operations.
+pub(crate) fn operation_names(
+    labels: &DiagnosticLabels,
+    program: &SetupProgram,
+) -> BTreeMap<String, String> {
+    program
+        .toolpaths
         .iter()
-        .map(|post| {
-            let id = match post.id() {
-                "linuxcnc-tcp" => "linuxcnc",
-                id => id,
-            };
-            json!({
-                "id":id, "name":post.display_name(), "source":"built-in",
-                "version":env!("CARGO_PKG_VERSION"), "ext":format!(".{}", post.file_extension()),
-                "optionsSchema":post.options_schema(),
-            })
-        })
-        .collect::<Vec<_>>())
-}
-
-pub(crate) fn lookup(id: &str) -> Result<Box<dyn tcp::Dialect>, String> {
-    tcp::lookup(id).ok_or_else(|| format!("Unknown postprocessor {id}"))
+        .filter_map(|path| Some((path.op.0.clone(), labels.operation(&path.op.0)?.to_owned())))
+        .collect()
 }
 
 #[path = "output/verification.rs"]
@@ -54,21 +49,6 @@ pub struct Posted {
     pub files: Vec<(String, String)>,
 }
 
-pub const POST_CONFIRMATION: &str = "POST ANYWAY";
-
-pub(crate) fn post_override_allowed(problem: &Value) -> bool {
-    // A toolpath that could not be lowered or posted has no program to
-    // release, whatever the operator confirms.
-    let no_program = problem["code"]
-        .as_str()
-        .is_some_and(|code| code.starts_with("lower.") || code.starts_with("post."));
-    !no_program
-        && matches!(
-            problem["kind"].as_str(),
-            Some("left" | "gouge" | "collision" | "rapid_into_stock")
-        )
-}
-
 pub fn post(
     part: &Part,
     planned: &Planned,
@@ -77,7 +57,6 @@ pub fn post(
     rev: u64,
     file_base: &str,
     verification: Option<&Value>,
-    confirmation_key: Option<&str>,
     replayed: &dyn Fn(&str) -> Option<Lowering>,
 ) -> Result<Posted, String> {
     if !planned.has_toolpaths() {
@@ -110,50 +89,43 @@ pub fn post(
         _ => return Err("split must be perSetup or single".into()),
     };
     let options = tcp_options(planned, request.get("options"))?;
+    // A line for each program's header, such as a part number.
+    let comment = match &request["comment"] {
+        Value::Null => None,
+        Value::String(text) => Some(text.as_str()),
+        _ => return Err("comment must be text".into()),
+    };
     let base_number = match request.get("programNumber") {
         None => planned.effective_post_options.program_number,
         Some(value) if value == "" => None,
         Some(value) => Some(parse_program_number(value)?),
     };
     let labels = DiagnosticLabels::from_snapshot(snapshot, planned);
-    let mut blockers: BTreeSet<_> = planned
-        .export
-        .blocking_reasons
-        .iter()
-        .map(|reason| labels.text(reason))
+    // What holds a program (chipwise::release): the plan's own holds and the
+    // snapshot's blockers, each held to the setup it is about. A setup with
+    // nothing holding it is posted. Everything else is a warning it is
+    // posted past; the response lists those.
+    let mut holds: Vec<Hold> = chipwise::release::plan_holds(planned)
+        .into_iter()
+        .map(|hold| Hold::new(hold.setup, labels.text(&hold.text)))
         .collect();
     let verified =
         verification.is_some_and(|report| report["current"] == true && report["rev"] == rev);
-    let mut review = BTreeMap::new();
-    for blocker in snapshot["readiness"]["blockers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let reason = blocker["text"]
-            .as_str()
-            .unwrap_or("Unresolved job blocker")
-            .to_owned();
-        if blocker["postDisposition"] == "confirm" {
-            review.insert(reason, blocker["safetyCritical"] == true);
-        } else {
-            blockers.insert(reason);
-        }
+    holds.extend(
+        snapshot["readiness"]["blockers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|blocker| {
+                Hold::new(
+                    blocker_setup(snapshot, &blocker["target"]),
+                    blocker["text"].as_str().unwrap_or("Unresolved job blocker"),
+                )
+            }),
+    );
+    if !verified {
+        holds.push(Hold::new(None, VERIFICATION_PENDING));
     }
-    let critical_reasons: Vec<_> = review
-        .iter()
-        .filter_map(|(reason, critical)| critical.then_some(reason))
-        .collect();
-    let override_comments = confirmation_key.map_or_else(Vec::new, |key| {
-        vec![
-            format!(
-                "Operator override: {POST_CONFIRMATION} - {} reviewed reasons, {} safety-critical",
-                review.len(),
-                critical_reasons.len()
-            ),
-            format!("Override review SHA-256: {key}"),
-        ]
-    });
     let tools = chipwise_cam::effective_tool_library(&planned.job)?;
     let mut files = Vec::new();
     let mut skipped_setups = skipped_setup_reasons(snapshot, true);
@@ -163,23 +135,36 @@ pub fn post(
     let mut numbers = BTreeSet::new();
     let mut wear_registers = BTreeSet::new();
     let mut limitations = BTreeSet::new();
-    // This request posts the whole job. Later setups may depend on the
-    // colliding operation's stock. Generate no downloadable or cached NC.
-    let collision = planned
-        .operation_outcomes
-        .iter()
-        .any(|outcome| outcome.collision_errors().next().is_some());
+    let held_by = listed(snapshot, verification, "blocks-post");
+    let mut held_files = Vec::new();
     for setup in setups {
-        if collision {
-            skipped_setups.insert(
-                setup.setup.clone(),
-                "Resolve the toolpath collision before posting.".into(),
-            );
-            continue;
-        }
+        // A toolpath that keeps a collision generates no NC for its setup.
+        let collision = setup.toolpaths.iter().any(|path| {
+            planned.operation_outcomes.iter().any(|outcome| {
+                outcome["id"] == path.op.0.as_str() && outcome.collision_errors().next().is_some()
+            })
+        });
         let index = setup_index(planned, setup);
         let number = program_number(base_number, index)?;
         let name = program_file_name(&stem, extension, (!single).then_some(index));
+        let held_entry = |text: &str| {
+            let by = held_by
+                .iter()
+                .find(|entry| {
+                    entry["setup"]["id"]
+                        .as_str()
+                        .is_none_or(|id| id == setup.setup)
+                })
+                .cloned()
+                .unwrap_or_else(|| json!({"text":text, "target":{"setup":setup.setup}}));
+            json!({"name":name, "setup":setup.setup, "heldBy":by})
+        };
+        if collision {
+            let reason = "Resolve the toolpath collision before posting.";
+            skipped_setups.insert(setup.setup.clone(), reason.into());
+            held_files.push(held_entry(reason));
+            continue;
+        }
         let reuse = replayed(&setup.setup);
         match post_setup_reusing(
             part,
@@ -189,8 +174,8 @@ pub fn post(
             &options,
             PostHeader {
                 number,
-                labels: &labels,
-                override_comments: &override_comments,
+                comment,
+                operation_names: &operation_names(&labels, setup),
             },
             reuse.as_ref(),
         ) {
@@ -201,31 +186,60 @@ pub fn post(
                     && verification.and_then(|report| report["programs"][&setup.setup].as_str())
                         != Some(identity.as_str())
                 {
-                    blockers.insert(format!(
-                        "Setup {}: this program differs from the one verification replayed. Verify again.",
-                        setup.setup
+                    holds.push(Hold::new(
+                        Some(setup.setup.clone()),
+                        format!(
+                            "Setup {}: this program differs from the one verification replayed. Verify again.",
+                            setup.setup
+                        ),
                     ));
                 }
                 let facts = extract_program_facts(&posted.text, &posted.readback);
+                limitations.extend(posted.warnings.iter().cloned());
+                let held = holds.iter().find(|hold| hold.holds(&setup.setup));
+                // What the post wrote, held or not: its sections and facts.
                 sections.extend(post_sections(setup, &posted, &tools, &name, &facts));
-                skipped_setups.remove(&setup.setup);
-                limitations.extend(posted.warnings);
-                numbers.extend(facts.tool_numbers.iter().copied());
-                wear_registers.extend(posted.wear_registers.iter().copied());
-                file_infos.push(json!({
+                let mut info = json!({
                     "name":name, "lines":posted.text.lines().count(), "bytes":posted.text.len(),
                     "setup":setup.setup, "program":format!("O{number}"),
-                    "url":format!("{}/{name}", file_base.trim_end_matches('/')),
                     "cycleTimeJerkS":posted.cycle_time_jerk_s,
                     "approachZMm":facts.approach_z_mm, "toolNumbers":facts.tool_numbers,
                     "programIdentity":identity,
-                }));
+                });
+                if let Some(hold) = held {
+                    // A held program is not handed over: it is listed with
+                    // the Issues line that holds it, never as a file.
+                    skipped_setups.insert(setup.setup.clone(), hold.text.clone());
+                    info["heldBy"] = held_entry(&hold.text)["heldBy"].take();
+                    held_files.push(info);
+                } else {
+                    skipped_setups.remove(&setup.setup);
+                    numbers.extend(facts.tool_numbers.iter().copied());
+                    wear_registers.extend(posted.wear_registers.iter().copied());
+                    info["url"] = json!(format!("{}/{name}", file_base.trim_end_matches('/')));
+                    file_infos.push(info);
+                    files.push((name.clone(), posted.text));
+                }
+                // The replay holds such a program with its own finding; the
+                // sheet must not call its readback a pass either.
+                let (status, text) = match posted.checks.axis_departure {
+                    Some(departure) if !posted.checks.holds_planned_axis() => (
+                        "fail",
+                        format!(
+                            "TCP post readback: the program holds the tool {:.1}° from the planned axis (line {})",
+                            departure.degrees, departure.line
+                        ),
+                    ),
+                    _ => (
+                        "pass",
+                        "TCP post readback matches lowered motion".to_owned(),
+                    ),
+                };
                 checks.push(json!({
-                    "id":format!("{}-readback", setup.setup), "status":"pass", "setup":setup.setup,
-                    "file":name, "text":"TCP post readback matches lowered motion",
+                    "id":format!("{}-readback", setup.setup), "status":status, "setup":setup.setup,
+                    "file":name, "text":text,
                     "source":"chipwise-post", "evidence":posted.checks,
                 }));
-                files.push((name, posted.text));
             }
             Err(error) => {
                 let reason = labels.text(&error.line());
@@ -235,11 +249,14 @@ pub fn post(
                     "id":format!("{}-post", setup.setup), "status":"fail", "setup":setup.setup,
                     "text":reason,
                 }));
-                blockers.insert(reason);
+                holds.push(Hold::new(Some(setup.setup.clone()), reason));
             }
         }
     }
-    let state = if !blockers.is_empty() || !review.is_empty() {
+    let blockers: BTreeSet<_> = holds.into_iter().map(|hold| hold.text).collect();
+    // Only something found holds the export as blocked; a verification
+    // still to run holds the files but reads as checking.
+    let state = if blockers.iter().any(|text| text != VERIFICATION_PENDING) {
         "blocked"
     } else if !verified {
         "checking"
@@ -248,13 +265,6 @@ pub fn post(
             .as_str()
             .expect("snapshot readiness state")
     };
-    if !verified {
-        blockers.insert("Run verification for the current job revision".into());
-    }
-    let blocked_reasons = blockers
-        .iter()
-        .chain(review.keys())
-        .collect::<BTreeSet<_>>();
     let program_tools: Vec<_> = numbers
         .iter()
         .map(|number| {
@@ -266,11 +276,16 @@ pub fn post(
         "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
         "skippedSetups":skipped_setups,
         "toolNumbers":numbers, "programTools":program_tools,
-        "export":{"state":state, "eligible":blocked_reasons.is_empty() && !files.is_empty(),
-            "canPostAnyway":blockers.is_empty() && !review.is_empty() && !files.is_empty(),
-            "blockedReasons":blocked_reasons, "mustResolveReasons": blockers,
-            "criticalReviewReasons":critical_reasons, "limitations":limitations},
+        "export":{"state":state, "eligible":!files.is_empty(),
+            "blockedReasons":blockers, "limitations":limitations,
+            "warnings":listed(snapshot, verification, "warn")},
     });
+    if !blockers.is_empty() {
+        response["export"]["heldBy"] = json!(held_by);
+    }
+    if !held_files.is_empty() {
+        response["export"]["held"] = json!(held_files);
+    }
     if !wear_registers.is_empty() {
         response["cutterWear"] = json!({
             "registers":wear_registers,
@@ -278,6 +293,53 @@ pub fn post(
         });
     }
     Ok(Posted { response, files })
+}
+
+/// The open issues of one severity as the Issues list words them: what
+/// holds a post (`blocks-post`), or the warnings it was posted past
+/// (`warn`). Each is one line, first the toolpath or setup it is about,
+/// then why, and keeps the issue's target and place so the workbench can go
+/// there. An issue that follows from another is not named.
+fn listed(snapshot: &Value, verification: Option<&Value>, severity: &str) -> Vec<Value> {
+    let verification = verification.map(verification_response);
+    crate::api::collect_issues(snapshot, verification.as_ref())
+        .into_iter()
+        .filter(|issue| {
+            issue["severity"] == severity
+                && issue["accepted"] != true
+                && issue["causedBy"].is_null()
+        })
+        .map(|issue| {
+            let title = issue["title"].as_str().unwrap_or_default();
+            let line = match issue["op"]["name"]
+                .as_str()
+                .or_else(|| issue["setup"]["name"].as_str())
+            {
+                Some(name) if !title.starts_with(name) => format!("{name}: {title}"),
+                _ => title.to_owned(),
+            };
+            json!({"text":line, "title":issue["title"], "target":issue["target"],
+                "op":issue["op"], "setup":issue["setup"], "at":issue["at"]})
+        })
+        .collect()
+}
+
+/// The setup a readiness blocker is about: its own, or its toolpath's.
+/// `None` for one about the whole job.
+fn blocker_setup(snapshot: &Value, target: &Value) -> Option<String> {
+    if let Some(setup) = target["setup"].as_str() {
+        return Some(setup.to_owned());
+    }
+    let op = target["op"].as_str()?;
+    snapshot["setups"].as_array()?.iter().find(|setup| {
+        setup["ops"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|candidate| candidate["id"] == op)
+    })?["id"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn tool_record(tools: &Value, number: u32) -> Option<&Value> {
@@ -327,51 +389,6 @@ fn post_sections(
         .collect()
 }
 
-pub(crate) fn tcp_options(
-    planned: &Planned,
-    options: Option<&Value>,
-) -> Result<tcp::Options, String> {
-    let saved = &planned.effective_post_options;
-    if saved.units != "mm" {
-        return Err("TCP posting requires millimetres".into());
-    }
-    if saved.tool_change_policy == chipwise_post::ToolChangePolicy::Preloaded {
-        return Err("TCP posting requires controller-managed tool changes".into());
-    }
-    let mut options: tcp::Options = match options {
-        Some(options) => {
-            serde_json::from_value(options.clone()).map_err(|error| error.to_string())?
-        }
-        None => tcp::Options::default(),
-    };
-    options.air_via_m7 = saved.air_via_m7;
-    options.path_mode.get_or_insert(saved.path_mode);
-    options
-        .blend_tolerance_mm
-        .get_or_insert(saved.blend_tolerance);
-    Ok(options)
-}
-
-/// Options as `dialect` applies them: only LinuxCNC TCP blends.
-pub(crate) fn for_dialect(dialect: &dyn tcp::Dialect, options: &tcp::Options) -> tcp::Options {
-    let mut options = options.clone();
-    if dialect.id() != "linuxcnc-tcp" && options.path_mode == Some(chipwise_post::PathMode::Blend) {
-        options.path_mode = Some(chipwise_post::PathMode::Off);
-    }
-    options
-}
-
-pub(crate) fn post_work_offset(
-    planned: &Planned,
-    program: &SetupProgram,
-) -> Result<WorkOffset, String> {
-    planned
-        .effective_post_options
-        .work_offset
-        .or_else(|| serde_json::from_value::<WorkOffset>(json!(program.work_offset)).ok())
-        .ok_or_else(|| format!("Unknown work offset {}", program.work_offset))
-}
-
 #[cfg(test)]
 pub(crate) fn post_setup(
     part: &Part,
@@ -381,7 +398,6 @@ pub(crate) fn post_setup(
     options: &tcp::Options,
     number: u32,
     labels: &DiagnosticLabels,
-    override_comments: &[String],
 ) -> Result<tcp::Posted, String> {
     Ok(post_setup_reusing(
         part,
@@ -391,216 +407,11 @@ pub(crate) fn post_setup(
         options,
         PostHeader {
             number,
-            labels,
-            override_comments,
+            comment: None,
+            operation_names: &operation_names(labels, program),
         },
         None,
     )?)
-}
-
-/// [post_setup] that reuses the replay's lowering when its options match.
-fn post_setup_reusing(
-    part: &Part,
-    planned: &Planned,
-    program: &SetupProgram,
-    dialect: &dyn tcp::Dialect,
-    options: &tcp::Options,
-    header: PostHeader<'_>,
-    replayed: Option<&Lowering>,
-) -> Result<tcp::Posted, ChainError> {
-    post_lowered_setup(
-        part, planned, program, dialect, options, header, None, replayed,
-    )
-    .map(|(posted, _)| posted)
-}
-
-/// A setup lowered and certified for one post and its requested options.
-/// Lowering certifies blends against the stock, the slowest part of posting,
-/// so an export with the replay's options reuses the replay's lowering.
-#[derive(Clone)]
-pub(crate) struct Lowering {
-    pub(crate) setup: Arc<LoweredSetup>,
-    dialect: &'static str,
-    requested: Value,
-    certified: tcp::Options,
-}
-
-impl Lowering {
-    /// Post options with the per-operation blend caps this lowering certified.
-    pub(crate) fn certified(&self) -> &tcp::Options {
-        &self.certified
-    }
-
-    /// The post this lowering was certified for.
-    pub(crate) fn dialect(&self) -> Result<Box<dyn tcp::Dialect>, String> {
-        lookup(self.dialect)
-    }
-}
-
-pub(crate) struct PostHeader<'a> {
-    pub(crate) number: u32,
-    pub(crate) labels: &'a DiagnosticLabels,
-    pub(crate) override_comments: &'a [String],
-}
-
-pub(crate) fn post_setup_with_lowering(
-    part: &Part,
-    planned: &Planned,
-    program: &SetupProgram,
-    dialect: &dyn tcp::Dialect,
-    options: &tcp::Options,
-    header: PostHeader<'_>,
-) -> Result<(tcp::Posted, Arc<LoweredSetup>), ChainError> {
-    post_lowered_setup(part, planned, program, dialect, options, header, None, None)
-        .map(|(posted, lowering)| (posted, lowering.setup))
-}
-
-/// Post a setup program for replay with the default export options. Preview
-/// strategies post here too: replay shows them, only their export is blocked.
-pub(crate) fn post_setup_for_replay(
-    part: &Part,
-    planned: &Planned,
-    program: &SetupProgram,
-    canceled: &std::sync::atomic::AtomicBool,
-) -> Result<(tcp::Posted, Lowering), ChainError> {
-    let dialect = lookup(&planned.job.postprocessor)?;
-    let options = tcp_options(planned, None)?;
-    let number = program_number(
-        planned.effective_post_options.program_number,
-        setup_index(planned, program),
-    )?;
-    let labels = DiagnosticLabels::new(None, Some(planned));
-    post_lowered_setup(
-        part,
-        planned,
-        program,
-        dialect.as_ref(),
-        &options,
-        PostHeader {
-            number,
-            labels: &labels,
-            override_comments: &[],
-        },
-        Some(canceled),
-        None,
-    )
-}
-
-/// Identity of a posted program's machine instructions: its NC text without
-/// comments, which carry only names, notes and review records.
-pub(crate) fn program_identity(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    for line in text.lines() {
-        let mut code = String::with_capacity(line.len());
-        let mut depth = 0usize;
-        for character in line.chars() {
-            match character {
-                ';' if depth == 0 => break,
-                '(' => depth += 1,
-                ')' if depth > 0 => depth -= 1,
-                _ if depth == 0 => code.push(character),
-                _ => {}
-            }
-        }
-        let code = code.trim();
-        if !code.is_empty() {
-            hash.update(code.as_bytes());
-            hash.update(b"\n");
-        }
-    }
-    format!("{:x}", hash.finalize())
-}
-
-fn post_lowered_setup(
-    part: &Part,
-    planned: &Planned,
-    program: &SetupProgram,
-    dialect: &dyn tcp::Dialect,
-    options: &tcp::Options,
-    PostHeader {
-        number,
-        labels,
-        override_comments,
-    }: PostHeader<'_>,
-    canceled: Option<&std::sync::atomic::AtomicBool>,
-    replayed: Option<&Lowering>,
-) -> Result<(tcp::Posted, Lowering), ChainError> {
-    if crate::program::has_collision(planned, &program.setup) {
-        return Err("Resolve the toolpath collision before posting.".into());
-    }
-    let mut options = for_dialect(dialect, options);
-    let requested = serde_json::to_value(&options).map_err(|error| error.to_string())?;
-    let lowering = match replayed
-        .filter(|lowering| lowering.dialect == dialect.id() && lowering.requested == requested)
-    {
-        Some(lowering) => {
-            if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
-                eprintln!(
-                    "chipwise-cam server timing: {} reuses its replay lowering",
-                    program.setup
-                );
-            }
-            lowering.clone()
-        }
-        None => {
-            let setup = match canceled {
-                Some(canceled) => LoweredSetup::build_for_post_until(
-                    part,
-                    planned,
-                    program,
-                    &mut options,
-                    canceled,
-                )?,
-                None => LoweredSetup::build_for_post(part, planned, program, &mut options)?,
-            };
-            Lowering {
-                setup: Arc::new(setup),
-                dialect: dialect.id(),
-                requested,
-                certified: options,
-            }
-        }
-    };
-    let options = lowering.certified.clone();
-    let lowered = &*lowering.setup;
-    let work_offset = post_work_offset(planned, program)?;
-    let names = program
-        .toolpaths
-        .iter()
-        .map(|path| {
-            let id = &path.op.0;
-            (id.clone(), labels.operation(id).unwrap_or(id).to_owned())
-        })
-        .collect();
-    let mut comments = vec![
-        format!("Program O{number}"),
-        format!("Work offset = {}", work_offset.code()),
-    ];
-    if let Some(context) = SetupContext::find(planned, &program.setup) {
-        comments.extend(context.operator_note(work_offset.code()));
-        comments.push(context.touch_off());
-        if let Some([x, y, z]) = context.stock_size() {
-            comments.push(format!("Stock = {x:.2} x {y:.2} x {z:.2} mm"));
-        }
-        if let Some(z) = context.entry_jaw_top() {
-            let direction = if z > 0.0 { "below" } else { "above" };
-            comments.push(format!("Z0 is {:.1} mm {direction} the jaw tops", z.abs()));
-        }
-    }
-    comments.extend(override_comments.iter().cloned());
-    let posted = chain::post(
-        &lowered.lowering,
-        chain::PostInput {
-            dialect,
-            options: &options,
-            assignments: &lowered.assignments,
-            operation_names: &names,
-            work_offset,
-            header_comments: &comments,
-        },
-    )?;
-    Ok((posted, lowering))
 }
 
 fn parse_program_number(value: &Value) -> Result<u32, String> {
@@ -610,31 +421,6 @@ fn parse_program_number(value: &Value) -> Result<u32, String> {
         .or_else(|| u32::try_from(value.as_u64()?).ok())
         .filter(|number| *number > 0)
         .ok_or_else(|| "programNumber must be a positive number, optionally introduced by O".into())
-}
-
-pub(crate) fn setup_index(planned: &Planned, setup: &SetupProgram) -> usize {
-    planned
-        .job
-        .setups
-        .iter()
-        .position(|item| item.id == setup.setup)
-        .expect("planned setup")
-}
-
-pub(crate) fn program_number(base: Option<u32>, setup_index: usize) -> Result<u32, String> {
-    u32::try_from(setup_index)
-        .ok()
-        .and_then(|index| base.unwrap_or(DEFAULT_PROGRAM_NUMBER).checked_add(index))
-        .ok_or_else(|| "Program number is too high for multiple setups".into())
-}
-
-const DEFAULT_PROGRAM_NUMBER: u32 = 1001;
-
-pub(crate) fn program_file_name(stem: &str, extension: &str, setup_index: Option<usize>) -> String {
-    match setup_index {
-        Some(index) => format!("{stem}-setup{}.{extension}", index + 1),
-        None => format!("{stem}.{extension}"),
-    }
 }
 
 fn file_stem(value: &str, extension: &str) -> Result<String, String> {
@@ -656,18 +442,6 @@ fn file_stem(value: &str, extension: &str) -> Result<String, String> {
         return Err("Use a file name without a path (up to 160 characters)".into());
     }
     Ok(clean_stem(name))
-}
-
-pub(crate) fn clean_stem(name: &str) -> String {
-    name.chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect()
 }
 
 pub fn setup_sheet(
@@ -712,9 +486,6 @@ pub fn setup_sheet(
                 }
             }
         }
-    }
-    if let Some(vise) = job.pointer_mut("/fixtures/vise") {
-        omit_null(vise, "axis");
     }
     for setup in job
         .get_mut("setups")
@@ -820,14 +591,41 @@ fn omit_null(value: &mut Value, key: &str) {
 mod tests {
     use super::*;
 
+    /// A held post names each toolpath or setup that holds it and why, with
+    /// the target the Issues list gives it. What only follows from another
+    /// is not named.
     #[test]
-    fn a_failure_to_lower_or_post_cannot_be_confirmed_past() {
-        let replayed = json!({"kind":"collision","code":"replay.tool_contact"});
-        assert!(post_override_allowed(&replayed));
-        for code in ["lower.machine_collision", "post.travel_exceeded"] {
-            let failed = json!({"kind":"collision","code":code});
-            assert!(!post_override_allowed(&failed), "{code}");
-        }
+    fn a_held_post_names_what_holds_it() {
+        let snapshot = json!({
+            "readiness": {"blockers": [
+                {"kind":"operation","text":"Chamfer: The edge could not be cut","target":{"op":"op-4"}},
+                {"kind":"limit","text":"The toolpath cannot run","target":{"problem":1,"setup":"top","op":"op-1"}},
+            ]},
+            "setups": [{"id":"top","name":"Top","ops":[{"id":"op-1","name":"Face"},{"id":"op-4","name":"Chamfer"}]}],
+        });
+        let verification = json!({"problems": [
+            {"id":1,"severity":"error","kind":"limit","code":"lower.invalid_toolpath",
+             "text":"The toolpath cannot run","setup":"top","op":"op-1","finding":"why-1"},
+            {"id":2,"severity":"error","kind":"rapid_into_stock","code":"replay.rapid_into_stock",
+             "text":"Cutter contacts stock during a rapid","setup":"top","op":"op-4",
+             "xyz":[1.0,2.0,3.0],"finding":"rapid-4","causedByFinding":"why-1"},
+        ]});
+        let held = listed(&snapshot, Some(&verification), "blocks-post");
+        let lines: Vec<_> = held
+            .iter()
+            .map(|entry| entry["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Face: The toolpath cannot run",
+                "Chamfer: The edge could not be cut"
+            ],
+            "{held:#?}"
+        );
+        assert_eq!(held[1]["target"]["op"], "op-4");
+        assert_eq!(held[1]["op"]["id"], "op-4");
+        assert_eq!(held[0]["setup"]["id"], "top");
     }
 
     #[test]

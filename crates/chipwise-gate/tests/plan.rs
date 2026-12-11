@@ -8,14 +8,16 @@ mod blade;
 mod cylinder;
 #[path = "plan/lobe.rs"]
 mod lobe;
+#[path = "plan/machine_links.rs"]
+mod machine_links;
 #[path = "plan/plane.rs"]
 mod plane;
 #[path = "plan/rotary_finish.rs"]
 mod rotary_finish;
+#[path = "plan/rotary_rough.rs"]
+mod rotary_rough;
 #[path = "plan/ruled.rs"]
 mod ruled;
-#[path = "plan/sphere.rs"]
-mod sphere;
 #[path = "plan/spline.rs"]
 mod spline;
 #[path = "plan/swarf.rs"]

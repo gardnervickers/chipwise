@@ -4,10 +4,11 @@ use chipwise_gcode::contract::MachineConfig;
 use chipwise_kinematics::{IDENTITY, Xyz};
 
 use super::*;
+use chipwise_dexel::tool::{Component, HolderSegment, ToolKind};
+
 use crate::{
     motion::{MoveKind, MoveSemantic, MoveSource, decode},
-    stock::RegionKind,
-    tool::{Component, HolderSegment, ToolKind},
+    verdict::RegionKind,
 };
 
 /// The playback volume's class code for stock a non-cutting move reached.
@@ -149,6 +150,128 @@ fn analytic_slot_is_continuous_and_inherits_across_a_flip() {
     assert!((first.summary.remaining_mm3 - second.summary.remaining_mm3).abs() < 1e-9);
     assert!(!second.contains([4.0, 4.0, 0.5], 0.0));
     assert!(second.contains([4.0, 4.0, 3.5], 0.0));
+}
+
+/// A view plays a stock that was swept and not judged. Its volume is the
+/// judged simulation's: the same bytes where both class voxels at their own
+/// centres, and the same classes where the judged one reads its cells.
+#[test]
+fn a_stock_swept_for_a_view_shows_the_judged_volume() {
+    use chipwise_dexel::stock::{AIR, LEFTOVER, STOCK};
+
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let config = MachineConfig {
+        initial_machine_xyz: [1.0, 4.0, 4.0],
+        initial_tool: Some(1),
+        ..MachineConfig::default()
+    };
+    // A slot 2 wide and 1 deep along X, through a blank 8 by 8 by 4.
+    let motion = decode(
+        "G90 G94\nG1 Z3 F120\nG1 X7\nM2\n",
+        &config,
+        &machine,
+        &[],
+        None,
+    );
+    let tools = [Tool {
+        diameter: 2.0,
+        flute_length: 3.0,
+        stickout: 4.0,
+        shank_diameter: 2.0,
+        ..tools().remove(&1).unwrap()
+    }];
+    let shape = StockShape::Box {
+        min: [0.0; 3],
+        max: [8.0, 8.0, 4.0],
+    };
+    // The part is the blank's lower 2.5: the top 1.5 is to come off.
+    let corners = (0..8)
+        .map(|bits| {
+            [
+                (bits & 1) as f64 * 8.0,
+                ((bits >> 1) & 1) as f64 * 8.0,
+                ((bits >> 2) & 1) as f64 * 2.5,
+            ]
+        })
+        .collect();
+    let triangles = vec![
+        [0, 2, 1],
+        [1, 2, 3],
+        [4, 5, 7],
+        [4, 7, 6],
+        [0, 4, 6],
+        [0, 6, 2],
+        [1, 3, 7],
+        [1, 7, 5],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 6, 7],
+        [2, 7, 3],
+    ];
+    let part = PartMesh::new(corners, triangles).unwrap();
+    let settings = Settings {
+        spacing: Some(0.1),
+        finish_tolerance: 0.01,
+    };
+    let judged = simulate(
+        &machine,
+        &motion.moves,
+        shape,
+        &tools,
+        Some(&part),
+        settings,
+    )
+    .unwrap();
+    let swept = sweep_with_transfer_and_removal_until(
+        &machine,
+        &motion.moves,
+        shape,
+        &tools,
+        Some(&part),
+        settings,
+        None,
+        None,
+        &NEVER_CANCELED,
+    )
+    .unwrap();
+    let analytical = (8.0 * 8.0 * 4.0) - 12.0 - std::f64::consts::PI;
+    assert!((swept.remaining_mm3() - analytical).abs() < 0.04);
+    assert_eq!(swept.remaining_mm3(), judged.summary.remaining_mm3);
+    assert!(
+        judged.summary.leftover_max_mm > 1.0,
+        "the judged one measured it"
+    );
+
+    // Coarser than the stock's own grid, both class each voxel at its centre.
+    let coarse = swept
+        .volume_until(40, motion.total, &NEVER_CANCELED)
+        .unwrap();
+    assert_ne!(coarse.spec.dims, swept.grid().dims);
+    assert!(coarse.bytes == judged.volume(40, motion.total).bytes);
+
+    // On the stock's own grid the judged one reads its cells; the swept one
+    // has none and still classes every voxel against the part.
+    let native = swept
+        .volume_until(80, motion.total, &NEVER_CANCELED)
+        .unwrap();
+    let [nx, ny, nz] = native.spec.dims;
+    assert_eq!([nx, ny, nz], swept.grid().dims);
+    let count = nx * ny * nz;
+    let judged_native = judged.volume(80, motion.total);
+    assert!(native.bytes[3 * count..] == judged_native.bytes[3 * count..]);
+    let voxel = |[x, y, z]: [f64; 3]| {
+        let index = (x * 10.0) as usize + nx * ((y * 10.0) as usize + ny * (z * 10.0) as usize);
+        let time = u16::from_le_bytes([native.bytes[2 * index], native.bytes[2 * index + 1]]);
+        (time, native.bytes[3 * count + index])
+    };
+    // In the slot: cut, during the program.
+    let (cut_at, class) = voxel([4.05, 4.05, 3.55]);
+    assert!((1..65535).contains(&cut_at));
+    assert_eq!(class, AIR);
+    // Beside the slot, above the part: stock that should not be there.
+    assert_eq!(voxel([4.05, 1.05, 3.55]), (65535, LEFTOVER));
+    // Inside the part.
+    assert_eq!(voxel([4.05, 4.05, 1.05]), (65535, STOCK));
 }
 
 #[test]
@@ -304,3 +427,5 @@ fn stale_joint_replay_observes_cancellation() {
     );
     assert!(matches!(canceled, Err(message) if message.contains("canceled")));
 }
+
+mod checkpoints;

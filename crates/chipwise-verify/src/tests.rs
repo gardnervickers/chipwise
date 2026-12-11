@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 
+use chipwise_dexel::{
+    part::PartMesh,
+    stock::{PoseMove, Settings, StockShape},
+    tool::{Tool, ToolKind},
+};
 use chipwise_finding::{Body, Class, Frame, Severity, ToolPart, code};
 use chipwise_gcode::contract::Severity as DecoderSeverity;
 use chipwise_kinematics::Pose;
 use chipwise_sim::{
     motion::{MotionFinding, MotionProgram, MoveSource, Timing},
-    part::PartMesh,
-    stock::{PoseMove, Settings, Simulation, StockShape, simulate_poses},
-    tool::{Tool, ToolKind},
+    verdict::{Simulation, simulate_poses},
 };
 
 use super::*;
@@ -183,6 +186,69 @@ fn a_rapid_through_stock_is_a_collision_at_its_line() {
     assert_eq!(rapid.text(), "Cutter contacts stock during a rapid");
 }
 
+/// From #152. "face" cuts a channel and "slot" rapids along it. Replayed
+/// without "face", the rapid meets the stock that pass would have removed:
+/// true of what was replayed, and a consequence of the pass left out.
+#[test]
+fn a_rapid_into_stock_a_left_out_toolpath_would_have_removed_names_its_cause() {
+    let channel = pass([-1.0, 2.0, 3.0], [7.0, 2.0, 3.0], 0, false);
+    let along_it = pass([-1.0, 2.0, 3.0], [7.0, 2.0, 3.0], 1, true);
+    let ops = ops();
+    let order: Vec<&str> = ops.iter().map(String::as_str).collect();
+    let whole = stock_findings(&sweep(&[channel, along_it]), &context(&ops));
+    assert!(whole.is_empty(), "the whole program is clean: {whole:#?}");
+
+    let mut findings = stock_findings(&sweep(&[along_it]), &context(&ops));
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].code, code::RAPID_INTO_STOCK);
+    assert_eq!(findings[0].op.as_deref(), Some("slot"));
+    let id = findings[0].id();
+    let left_out = [("face".to_owned(), "why-face-is-missing".to_owned())];
+    mark_consequences(&order, &left_out, &mut findings);
+    assert_eq!(
+        findings[0].caused_by.as_deref(),
+        Some("why-face-is-missing")
+    );
+    // It is the same finding, still an error where it was.
+    assert_eq!(findings[0].id(), id);
+    assert!(findings[0].blocks_post());
+
+    // Nothing left out before it, nothing to blame: the last toolpath left
+    // out, or none.
+    for left_out in [vec![("slot".to_owned(), "why".to_owned())], vec![]] {
+        let mut findings = stock_findings(&sweep(&[along_it]), &context(&ops));
+        mark_consequences(&order, &left_out, &mut findings);
+        assert_eq!(findings[0].caused_by, None);
+    }
+}
+
+/// What a toolpath does to the part is its own doing whatever was left out
+/// before it; stock left at the end follows from any toolpath left out.
+#[test]
+fn a_gouge_is_never_a_consequence_and_stock_left_always_is() {
+    let ops = ops();
+    let order: Vec<&str> = ops.iter().map(String::as_str).collect();
+    let left_out = [("face".to_owned(), "why".to_owned())];
+    let with_excess = Context {
+        excess: true,
+        ..context(&ops)
+    };
+    // "slot" cuts 1 mm into the part.
+    let stock = sweep(&[pass([-1.0, 2.0, 1.0], [7.0, 2.0, 1.0], 1, false)]);
+    let mut findings = stock_findings(&stock, &with_excess);
+    mark_consequences(&order, &left_out, &mut findings);
+    let caused = |class| {
+        let mut of_class = findings
+            .iter()
+            .filter(move |finding| finding.class == class);
+        let first = of_class.next().expect("a finding of each class");
+        assert!(of_class.all(|other| other.caused_by == first.caused_by));
+        first.caused_by.clone()
+    };
+    assert_eq!(caused(Class::Gouge), None);
+    assert_eq!(caused(Class::Excess).as_deref(), Some("why"));
+}
+
 #[test]
 fn stock_left_is_reported_only_when_asked_and_never_blocks() {
     // Face the top down to the part over half of its width only.
@@ -266,7 +332,7 @@ fn decoder_findings_keep_their_code_line_and_words_under_the_controller_scope() 
             (
                 "controller.unbounded_blend",
                 Class::Inconclusive,
-                Severity::Error
+                Severity::Warning
             ),
             (
                 "controller.feed_per_rev_missing_spindle",
@@ -282,8 +348,16 @@ fn decoder_findings_keep_their_code_line_and_words_under_the_controller_scope() 
     assert_eq!(limit.source, Some(Span { span: 3, index: 9 }));
     assert_eq!(limit.t, Some(12.5));
     assert_eq!(limit.at.unwrap().xyz, [1.0, 2.0, 3.0]);
+    // A joint limit is something wrong and holds the program. A blend the
+    // replay cannot bound is a doubt: it is a warning, and it says the rest
+    // of the setup went unchecked.
     assert!(limit.blocks_post() && !limit.dangerous());
-    assert!(findings[1].blocks_post());
+    assert!(!findings[1].blocks_post());
+    assert!(crate::stops_decoding(&findings[1]) && !crate::stops_decoding(limit));
+    assert_eq!(
+        findings[1].text(),
+        "unbounded_blend happened. The rest of this setup's program was not checked."
+    );
     assert!(!findings[2].blocks_post());
 }
 
@@ -304,7 +378,7 @@ fn a_rapid_back_up_a_drilled_hole_is_not_contact() {
     use chipwise_kinematics::{IDENTITY, Xyz};
     use chipwise_sim::{
         motion::{JointMove, MoveKind},
-        stock::simulate,
+        verdict::simulate,
     };
 
     let machine = Xyz::new(IDENTITY).unwrap();

@@ -1,6 +1,6 @@
 //! Whole-level properties on small synthetic sections.
 
-use chipwise_adaptive::{Input, Kind, Output, P, plan};
+use chipwise_adaptive::{Input, Kind, Output, P, min_helix_room, plan};
 
 const R: f64 = 6.0;
 const W: f64 = 1.5;
@@ -18,6 +18,7 @@ fn level(domain: Vec<Vec<P>>, material: Vec<Vec<P>>) -> Output {
         cell: None,
         min_clearing_width: None,
         link_clearance: None,
+        trochoid_width: None,
     })
 }
 
@@ -147,6 +148,7 @@ fn narrow_closed_slot_enters_by_racetrack() {
         cell: None,
         min_clearing_width: Some(2.0),
         link_clearance: None,
+        trochoid_width: None,
     });
     let entry = &out.motions[0];
     assert_eq!(entry.kind, Kind::Helix);
@@ -194,6 +196,51 @@ fn bore_spiral_closes_its_last_lap() {
     );
 }
 
+/// A round bore whose centre region is just wider than the helix room is
+/// entered by a round orbit; one just narrower has no entry at all.
+#[test]
+fn round_bore_is_entered_only_with_helix_room() {
+    let circle = |radius: f64| -> Vec<P> {
+        (0..180)
+            .map(|k| {
+                let a = k as f64 / 180.0 * std::f64::consts::TAU;
+                [20.0 + radius * a.cos(), 20.0 + radius * a.sin()]
+            })
+            .collect()
+    };
+    let clearance = 0.05 + 2.5 * R / 24.0;
+    let room = min_helix_room(R, clearance);
+    let bore = |centre_radius: f64| {
+        plan(&Input {
+            radius: R,
+            width_of_cut: W,
+            domain: vec![circle(centre_radius)],
+            material: vec![circle(centre_radius + R)],
+            cell: None,
+            min_clearing_width: None,
+            link_clearance: Some(clearance),
+            trochoid_width: None,
+        })
+    };
+    let wide = bore(room + 0.05);
+    let entry = wide.motions.iter().find(|m| m.kind == Kind::Helix);
+    let entry = entry.expect("no helix entry");
+    let reach = entry
+        .points
+        .iter()
+        .map(|p| (p[0] - 20.0).hypot(p[1] - 20.0))
+        .fold(0.0, f64::max);
+    assert!(reach >= 0.25 * R - 0.01, "orbit {reach}");
+    assert!(reach <= room + 0.05 - clearance, "orbit {reach}");
+    let narrow = bore(room - 0.3);
+    assert!(
+        narrow.motions.iter().all(|m| m.kind != Kind::Helix),
+        "{:?}",
+        narrow.motions.iter().map(|m| m.kind).collect::<Vec<_>>()
+    );
+    assert!(narrow.left_area > 0.9 * narrow.target_area);
+}
+
 /// A small pocket in a large part is planned in a window round its stock,
 /// and the far boundary of the part does not disturb it.
 #[test]
@@ -228,5 +275,157 @@ fn wall_pass_reaches_the_corners_of_a_square_pocket() {
             .map(|p| ((p[0] - corner[0]).powi(2) + (p[1] - corner[1]).powi(2)).sqrt())
             .fold(f64::INFINITY, f64::min);
         assert!(nearest < 0.05, "{corner:?}: {nearest}");
+    }
+}
+
+/// A closed slot barely wider than the tool is cut with trochoidal loops:
+/// one helix, one pass, no links, and the slot is cleared to its corners.
+#[test]
+fn narrow_slot_is_cut_with_trochoids() {
+    // Tool radius 3; the centre has a 17 x 3.2 mm strip.
+    let strip = rect(10.0, 10.0, 27.0, 13.2);
+    let stock = rect(7.0, 7.0, 30.0, 16.2);
+    let slot = |trochoid_width| {
+        plan(&Input {
+            radius: 3.0,
+            width_of_cut: 0.9,
+            domain: vec![strip.clone()],
+            material: vec![stock.clone()],
+            cell: None,
+            min_clearing_width: Some(3.0),
+            link_clearance: None,
+            trochoid_width,
+        })
+    };
+    let out = slot(Some(3.75));
+    let kinds: Vec<Kind> = out.motions.iter().map(|m| m.kind).collect();
+    let shape: Vec<String> = out
+        .motions
+        .iter()
+        .map(|m| {
+            let (lo, hi) = m.points.iter().fold(
+                ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+                |(lo, hi), p| {
+                    (
+                        [lo[0].min(p[0]), lo[1].min(p[1])],
+                        [hi[0].max(p[0]), hi[1].max(p[1])],
+                    )
+                },
+            );
+            format!(
+                "{:?} {} points x {:.2}..{:.2} y {:.2}..{:.2}",
+                m.kind,
+                m.points.len(),
+                lo[0],
+                hi[0],
+                lo[1],
+                hi[1]
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [Kind::Helix, Kind::Cut],
+        "{shape:#?} left {}",
+        out.left_area
+    );
+    // What stays is the stock outside the strip's reach: the four corners
+    // of the 23 x 9.2 mm pocket beyond a 3 mm tool, and the wall margin.
+    let corners = 4.0 * (1.0 - std::f64::consts::FRAC_PI_4) * 9.0;
+    assert!(
+        out.left_area < corners + 2.5,
+        "left {} {shape:#?}",
+        out.left_area
+    );
+    for p in cuts(&out) {
+        assert!(
+            (10.0..=27.0).contains(&p[0]) && (10.0..=13.2).contains(&p[1]),
+            "{p:?}"
+        );
+    }
+    // The ordinary passes need many more moves for the same slot.
+    let ordinary = slot(None);
+    assert!(ordinary.motions.len() > 10 * out.motions.len());
+}
+
+/// Reads a level in the form `adaptive-drv` takes: `RADIUS WIDTH_OF_CUT`,
+/// then `D n x y ...` domain rings and `M n x y ...` material rings.
+fn level_file(text: &str) -> (f64, f64, Vec<Vec<P>>, Vec<Vec<P>>) {
+    let mut lines = text.lines();
+    let head: Vec<f64> = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let (mut domain, mut material) = (Vec::new(), Vec::new());
+    for line in lines {
+        let mut words = line.split_whitespace();
+        let Some(tag) = words.next() else { continue };
+        let values: Vec<f64> = words.skip(1).map(|v| v.parse().unwrap()).collect();
+        let ring: Vec<P> = values.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+        match tag {
+            "D" => domain.push(ring),
+            _ => material.push(ring),
+        }
+    }
+    (head[0], head[1], domain, material)
+}
+
+/// A 10 mm tool in the deep pocket either side of an 8 mm boss: two
+/// banana-shaped lobes with no room anywhere for a round helix. The widest
+/// point of a lobe had no room for a racetrack either, and the level left
+/// that lobe standing while the levels above and below cleared it (#204).
+/// A racetrack where the lobe has room for one enters it at every level.
+#[test]
+fn a_lobe_with_no_helix_room_is_entered_by_a_racetrack() {
+    let (radius, width_of_cut, domain, material) =
+        level_file(include_str!("fixtures/boss-lobes.level.txt"));
+    let out = plan(&Input {
+        radius,
+        width_of_cut,
+        domain,
+        material,
+        cell: None,
+        min_clearing_width: Some(3.0),
+        link_clearance: Some(0.05 + 2.5 * radius / 24.0),
+        trochoid_width: Some((1.25 * radius).max(3.0)),
+    });
+    // The levels above and below leave about 107 mm²: the corners and the
+    // strips beside the boss the tool does not fit.
+    assert!(out.left_area < 120.0, "{} mm² left", out.left_area);
+}
+
+/// A flat across a round bar, centred on the bar's axis, at the level just
+/// above the flat: a closed pocket whose entry orbit is centred within a
+/// hair of Y zero. Worked out from the angle, the orbit's last point
+/// missed its first by a rounding error there, and the application refused
+/// the whole operation for an entry orbit that was not a closed loop
+/// (#232). Every entry orbit ends exactly where it starts.
+#[test]
+fn an_entry_orbit_near_an_axis_ends_where_it_starts() {
+    let (radius, width_of_cut, domain, material) =
+        level_file(include_str!("fixtures/bar-flat-on-axis.level.txt"));
+    let out = plan(&Input {
+        radius,
+        width_of_cut,
+        domain,
+        material,
+        cell: None,
+        min_clearing_width: Some(3.0),
+        link_clearance: Some(0.05 + 2.5 * radius / 24.0),
+        trochoid_width: Some((1.25 * radius).max(3.0)),
+    });
+    let orbits: Vec<_> = out
+        .motions
+        .iter()
+        .filter(|motion| motion.kind == Kind::Helix)
+        .collect();
+    assert!(!orbits.is_empty());
+    for orbit in orbits {
+        assert_eq!(orbit.points.first(), orbit.points.last());
+        // The orbit of this pocket sits on the bar's axis.
+        let centre = orbit.points.iter().map(|p| p[1]).sum::<f64>() / orbit.points.len() as f64;
+        assert!(centre.abs() < 0.1, "{centre}");
     }
 }

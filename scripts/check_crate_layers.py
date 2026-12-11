@@ -40,7 +40,7 @@ def layer_errors(root):
 
     workspace = load_toml(root / "Cargo.toml").get("workspace", {})
     shared = workspace.get("dependencies", {})
-    for path in sorted((root / "crates").glob("chipwise-*/Cargo.toml")):
+    for path in sorted((root / "crates").glob("chipwise*/Cargo.toml")):
         manifest = load_toml(path)
         crate = manifest["package"]["name"]
         if crate not in entries:
@@ -52,7 +52,7 @@ def layer_errors(root):
                     continue
                 spec = shared[alias]
             dependency = spec.get("package", alias) if isinstance(spec, dict) else alias
-            if not dependency.startswith("chipwise-"):
+            if dependency != "chipwise" and not dependency.startswith("chipwise-"):
                 continue
 
             edge = f"{crate} [{section}] -> {dependency}"

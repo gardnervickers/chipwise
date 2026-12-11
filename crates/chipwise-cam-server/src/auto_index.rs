@@ -22,7 +22,8 @@ use crate::{ApiError, JsonInput, geometry, sessions::App};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Request {
     setup: Option<String>,
-    tool: String,
+    /// The toolpath's tool; a toolpath without one yet sends null.
+    tool: Option<String>,
     faces: Option<Vec<FaceId>>,
     max_indexes: Option<usize>,
     min_gain_fraction: Option<f64>,
@@ -56,7 +57,12 @@ pub(super) async fn suggest(
     JsonInput(request): JsonInput<Request>,
 ) -> Result<Json<Response>, ApiError> {
     let requested_rev = expected(&headers, &mut Value::Null)?;
-    let job = app.find(&id)?;
+    let tool = request.tool.clone().ok_or_else(|| {
+        ApiError::invalid(
+            "Pick a tool for this toolpath first: the rotary positions are the ones its tool can reach",
+        )
+    })?;
+    let job = app.find_job(&id).await?;
     let (rev, part, planned, run) = {
         let state = job.lock()?;
         check_rev(&state, requested_rev)?;
@@ -95,7 +101,7 @@ pub(super) async fn suggest(
                     &part,
                     &planned,
                     &setup,
-                    &request.tool,
+                    &tool,
                     request.faces,
                     &options,
                     &PartitionOptions::default(),
@@ -104,7 +110,7 @@ pub(super) async fn suggest(
                 return Ok::<_, ApiError>(Response {
                     rev,
                     setup,
-                    tool: request.tool,
+                    tool: tool.clone(),
                     report: plan.report,
                     visits: Some(plan.visits),
                     rotary_travel_deg: Some(plan.rotary_travel_deg),
@@ -114,7 +120,7 @@ pub(super) async fn suggest(
                 &part,
                 &planned,
                 &setup,
-                &request.tool,
+                &tool,
                 request.faces,
                 &options,
             )
@@ -122,7 +128,7 @@ pub(super) async fn suggest(
             Ok::<_, ApiError>(Response {
                 rev,
                 setup,
-                tool: request.tool,
+                tool,
                 report,
                 visits: None,
                 rotary_travel_deg: None,

@@ -45,7 +45,9 @@ pub enum FloorPattern {
     /// Parallel passes clipped to the tool-centre region.
     Parallel {
         /// Row direction in the setup plane, measured from positive X.
-        angle_rad: f64,
+        /// `None` picks, per floor, the direction that needs the fewest
+        /// rows, so passes run along the floor's length.
+        angle_rad: Option<f64>,
         /// Alternate travel on successive rows.
         zigzag: bool,
     },
@@ -104,7 +106,18 @@ impl FloorFinish {
                 max_width_mm: self.options.stepover_mm,
             }),
             local_stock_clearance: true,
+            // A loop along a wall that still carries its allowance starts
+            // with a straight drop to the floor, not a spiral down the wall.
+            drop_beside_stock_rim: 1.0,
             min_lift_height: 0.25,
+            // Stay on the floor from one row or loop to the next where the
+            // way across is within the finish limits, up to ten row
+            // spacings away.
+            cutting_step_max_length: if one_way {
+                0.0
+            } else {
+                10.0 * self.options.stepover_mm
+            },
             full_retract_between_pieces: one_way,
             disable_fixture_ramps: one_way,
             entry: if one_way {
@@ -113,7 +126,10 @@ impl FloorFinish {
                     EntryStyle::RampBeforePass { ramp_angle },
                 ]
             } else {
+                // Come in from the side where a pass starts at an open
+                // edge. Ramp in place only where no open side reaches it.
                 vec![
+                    EntryStyle::FromOutsideStock { max_distance: 20.0 },
                     EntryStyle::RampAlongPass { ramp_angle },
                     EntryStyle::RampFollowingPass { ramp_angle },
                 ]
@@ -311,8 +327,12 @@ impl FloorFinish {
         let stepover = self.options.stepover_mm;
         match self.options.pattern {
             FloorPattern::Parallel { angle_rad, zigzag } => {
+                let angle = match angle_rad {
+                    Some(angle) => angle,
+                    None => longest_row_angle(ctx, region, stepover)?,
+                };
                 let rows = ParallelLines {
-                    angle: angle_rad,
+                    angle,
                     stepover,
                     direction: if zigzag {
                         LineDirection::Zigzag
@@ -389,6 +409,12 @@ impl FloorFinish {
             let Pass::Chart { info, path, .. } = pass else {
                 unreachable!("floor passes are chart paths");
             };
+            if let Some((_, from)) = previous {
+                // Start each loop next to the previous pass so the cutter
+                // stays down instead of lifting and plunging onto the floor.
+                path.segments = start_near(std::mem::take(&mut path.segments), from, options)
+                    .map_err(|error| planar(ctx, error))?;
+            }
             let to = path.segments[0].from();
             if let Some((id, from)) = previous
                 && can_link(region, from, to, stepover)
@@ -399,6 +425,106 @@ impl FloorFinish {
         }
         Ok(())
     }
+}
+
+/// Row direction that covers `region` with the fewest row pieces: across a
+/// strip rather than along it. Tries the setup axes and the direction of
+/// each component's longest straight boundary edge; ties keep the earlier
+/// candidate, so X wins over Y.
+fn longest_row_angle(
+    ctx: &PatternCtx<'_>,
+    region: &Region2,
+    stepover: f64,
+) -> Result<f64, PlanError> {
+    let mut candidates = vec![0.0, std::f64::consts::FRAC_PI_2];
+    for component in region.components() {
+        let longest = component
+            .outer
+            .segments()
+            .iter()
+            .filter(|segment| matches!(segment, Seg2::Line { .. }))
+            .max_by(|a, b| a.length().total_cmp(&b.length()));
+        if let Some(edge) = longest {
+            let d = edge.to() - edge.from();
+            let angle = chipwise_trig::atan2(d.y, d.x).rem_euclid(std::f64::consts::PI);
+            if candidates
+                .iter()
+                .all(|&known: &f64| (known - angle).abs() > 1.0e-6)
+            {
+                candidates.push(angle);
+            }
+        }
+    }
+    let mut best = (usize::MAX, 0.0);
+    for angle in candidates {
+        let rows = ParallelLines {
+            angle,
+            stepover,
+            direction: LineDirection::OneWay,
+            extend: 0.0,
+        };
+        let count = match rows.generate(ctx) {
+            Ok(rows) => rows.len(),
+            Err(error) if error.kind == PlanErrorKind::RegionEmpty => continue,
+            Err(error) => return Err(error),
+        };
+        if count < best.0 {
+            best = (count, angle);
+        }
+    }
+    Ok(best.1)
+}
+
+/// Rotate a closed loop so it starts at its point closest to `near`,
+/// splitting a straight segment there. Open paths are returned unchanged.
+fn start_near(
+    segments: Vec<Seg2>,
+    near: Point2,
+    options: OffsetOptions,
+) -> Result<Vec<Seg2>, Plane2dError> {
+    let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+        return Ok(segments);
+    };
+    if first.from().distance(last.to()) > options.tolerance_mm {
+        return Ok(segments);
+    }
+    let Some((index, point)) = segments
+        .iter()
+        .map(|segment| match segment {
+            Seg2::Line { .. } => segment.closest_point(near),
+            Seg2::Arc { from, to, .. } => {
+                if from.distance(near) <= to.distance(near) {
+                    *from
+                } else {
+                    *to
+                }
+            }
+        })
+        .enumerate()
+        .min_by(|a, b| a.1.distance(near).total_cmp(&b.1.distance(near)))
+    else {
+        return Ok(segments);
+    };
+    let segment = segments[index];
+    let length = segment.length();
+    let t = if length > 0.0 {
+        segment.from().distance(point) / length
+    } else {
+        0.0
+    };
+    let split = length * t.min(1.0 - t) > options.tolerance_mm;
+    let rotate = if !split && t > 0.5 { index + 1 } else { index };
+    let mut rotated = Vec::with_capacity(segments.len() + 1);
+    if split {
+        rotated.push(segment.subsegment(t, 1.0, options.tolerance_mm)?);
+        rotated.extend_from_slice(&segments[index + 1..]);
+        rotated.extend_from_slice(&segments[..index]);
+        rotated.push(segment.subsegment(0.0, t, options.tolerance_mm)?);
+    } else {
+        rotated.extend_from_slice(&segments[rotate % segments.len()..]);
+        rotated.extend_from_slice(&segments[..rotate % segments.len()]);
+    }
+    Ok(rotated)
 }
 
 fn can_link(region: &Region2, from: Point2, to: Point2, stepover: f64) -> bool {
@@ -484,7 +610,10 @@ impl Pattern for FloorFinish {
             }
             FloorPattern::Parallel { angle_rad, zigzag } => {
                 h.write_str("parallel");
-                h.write_f64(angle_rad);
+                match angle_rad {
+                    Some(angle) => h.write_f64(angle),
+                    None => h.write_str("longest-rows"),
+                }
                 h.write_value(&zigzag);
             }
         }
@@ -646,6 +775,41 @@ mod tests {
 
     use super::*;
 
+    /// A floor's wall loop runs beside a wall that still carries its
+    /// allowance, where no start is open air below the top of the stock.
+    /// Without the linker's fed drop it is entered by a ramp along itself
+    /// from the top: four turns round a 23 mm deep pocket of the Manifold
+    /// sample. The drop itself is covered by the linker's coupon
+    /// `a_start_beside_a_wall_is_entered_by_a_fed_drop`.
+    #[test]
+    fn every_floor_pattern_allows_the_drop_beside_a_wall() {
+        for pattern in [
+            FloorPattern::Offset { inside_out: true },
+            FloorPattern::Offset { inside_out: false },
+            FloorPattern::Parallel {
+                angle_rad: None,
+                zigzag: true,
+            },
+            FloorPattern::Parallel {
+                angle_rad: None,
+                zigzag: false,
+            },
+        ] {
+            let links = FloorFinish::new(FloorOptions {
+                stepover_mm: 2.0,
+                wall_allowance_mm: 0.0,
+                floor_allowance_mm: 0.0,
+                pattern,
+                boundary_cleanup: false,
+                direction: FloorDirection::Climb,
+                detect_z: None,
+                cut_over_holes_mm: 0.0,
+            })
+            .link_options(0.3, 0.3);
+            assert!(links.drop_beside_stock_rim > 0.0, "{pattern:?}");
+        }
+    }
+
     #[test]
     fn floor_fill_preserves_cut_direction_and_finishes_with_wall_loop() {
         let chart = PlaneChart::new(
@@ -710,7 +874,7 @@ mod tests {
         for zigzag in [false, true] {
             let mut passes = fill(
                 FloorPattern::Parallel {
-                    angle_rad: 0.0,
+                    angle_rad: Some(0.0),
                     zigzag,
                 },
                 FloorDirection::Conventional,

@@ -421,7 +421,11 @@ impl<'m> LevelContact<'m> {
         let margin = reach.min(free);
         let a = center - (margin + pad) * u;
         let b = pose.tip + (self.z[1] + margin + pad) * u;
-        let radial = Vec3::new(u.y.hypot(u.z), u.x.hypot(u.z), u.x.hypot(u.y));
+        let radial = Vec3::new(
+            chipwise_trig::hypot(u.y, u.z),
+            chipwise_trig::hypot(u.x, u.z),
+            chipwise_trig::hypot(u.x, u.y),
+        );
         let extents = radial * (self.radius + margin + pad) + pad;
         let component_bounds = self.bvh.mesh().bounds();
         let furthest = Vec3::new(

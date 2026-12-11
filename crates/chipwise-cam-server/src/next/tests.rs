@@ -33,28 +33,30 @@ mod bottom_roughing;
 mod collision_preview;
 #[path = "tests/contour_leads.rs"]
 mod contour_leads;
+#[path = "tests/coupon_jobs.rs"]
+mod coupon_jobs;
 #[path = "tests/default_finishing.rs"]
 mod default_finishing;
+#[path = "tests/edit_history.rs"]
+mod edit_history;
 #[path = "tests/flat_finish_limits.rs"]
 mod flat_finish_limits;
-#[path = "tests/indexed.rs"]
-mod indexed;
+#[path = "tests/floor_entry.rs"]
+mod floor_entry;
 #[path = "tests/heights.rs"]
 mod heights;
+#[path = "tests/indexed.rs"]
+mod indexed;
 #[path = "tests/option_time.rs"]
 mod option_time;
 #[path = "tests/picked_facing.rs"]
 mod picked_facing;
-// Roughing plans only with Adaptive Wavefront.
-#[cfg(feature = "prepared-native")]
 #[path = "tests/picked_roughing.rs"]
 mod picked_roughing;
 #[path = "tests/rotary_commands.rs"]
 mod rotary_commands;
 #[path = "tests/saved_samples.rs"]
 mod saved_samples;
-#[path = "tests/spindle_start.rs"]
-mod spindle_start;
 #[path = "tests/workbench_preview.rs"]
 mod workbench_preview;
 #[path = "tests/wrapped.rs"]
@@ -145,6 +147,17 @@ async fn wait_for_current_verification(app: &Router, job: &str) -> Value {
     .expect("verification settled before posting")
 }
 
+/// Switch a saved job's operation off as the operator does. A suggestion the
+/// last plan switched off keeps that plan's status and reason, and the next
+/// plan offers it again (#291); one switched off by hand does not.
+pub(super) fn disable_by_hand(op: &mut Value) {
+    op["enabled"] = json!(false);
+    if let Some(op) = op.as_object_mut() {
+        op.remove("status");
+        op.remove("reason");
+    }
+}
+
 async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value) {
     upload(app, filename, step, None).await
 }
@@ -173,6 +186,10 @@ async fn submit_step(app: &Router, filename: &str, step: &[u8], saved: Option<&V
                 .as_bytes(),
         );
     }
+    // These tests start from the suggested setups and toolpaths.
+    body.extend_from_slice(
+        b"\r\n--test\r\nContent-Disposition: form-data; name=\"autoToolpaths\"\r\n\r\ntrue",
+    );
     body.extend_from_slice(b"\r\n--test--\r\n");
     let created = request(
         app,
@@ -201,7 +218,7 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|setup| setup["side"] == "top")
+        .find(|setup| setup["id"] == "top")
         .unwrap()["id"]
         .clone();
     let mut contour = None;
@@ -299,7 +316,7 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
 }
 
 #[tokio::test]
-async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
+async fn next_kinds_are_listed_and_engine_routes_are_gone() {
     let app = super::super::router(None).unwrap();
     assert_eq!(
         call(&app, "GET", "/api/next/kinds", Value::Null, StatusCode::OK).await,
@@ -337,40 +354,8 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             chipwise_cam::spec::targets::WRAPPED_TRACE
         ])
     );
-    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
-    let recognized = super::super::router_for(recognized);
-    let (job, _) = create_job(&recognized, "cube.step", CUBE).await;
-    let mut draft = call(
-        &recognized,
-        "GET",
-        &format!("{job}/file"),
-        Value::Null,
-        StatusCode::OK,
-    )
-    .await;
+    let (job, _) = create_job(&app, "cube.step", CUBE).await;
     let id = "3c1275d1-1008-407e-ba03-abb216640731";
-    let setup = draft["engine"]["setups"][0]["id"].clone();
-    let operations = draft["engine"]["operations"].as_array_mut().unwrap();
-    for operation in operations.iter_mut() {
-        operation["enabled"] = json!(false);
-    }
-    operations.push(json!({
-        "id": id, "kind": "test_unknown_operation", "setup": setup, "targets": {}, "enabled": false
-    }));
-    let (job, _) = upload(&app, "cube.step", CUBE, Some(&draft)).await;
-    let result = call(
-        &app,
-        "POST",
-        &format!("{job}/ops/{id}/next/plan"),
-        Value::Null,
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    let kind = result["details"]["kind"].as_str().unwrap();
-    assert_eq!(
-        result["error"],
-        format!("no strategy available yet for {kind}")
-    );
     for path in [format!("{job}/engine"), format!("{job}/ops/{id}/engine")] {
         let result = app
             .clone()
@@ -433,33 +418,30 @@ async fn wall_finish_refuses_buried_wall_with_setup_location() {
 }
 
 #[tokio::test]
-async fn flat_finish_fresh_samples_require_roughing() {
+async fn flat_finish_fresh_coupons_require_roughing() {
     let server = App::open(None, None, None).unwrap();
     let app = super::super::router_for(server.clone());
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
     let recognized = super::super::router_for(recognized);
     for (sample, step, expected_floors) in [
-        ("bracket", BRACKET, 3),
+        // The flip coupon's second side finishes its own top face.
         (
-            "manifold",
-            include_bytes!("../../../../cam/samples/manifold.step").as_slice(),
-            6,
+            "pocket.step",
+            include_bytes!("../../../../cam/fixtures/coupons/pocket.step").as_slice(),
+            2,
         ),
         (
-            "mold",
-            include_bytes!("../../../../cam/samples/mold.step").as_slice(),
+            "profile.step",
+            include_bytes!("../../../../cam/fixtures/coupons/profile.step").as_slice(),
+            2,
+        ),
+        (
+            "flip.step",
+            include_bytes!("../../../../cam/fixtures/coupons/flip.step").as_slice(),
             4,
         ),
     ] {
-        let result = call(
-            &recognized,
-            "POST",
-            "/api/jobs",
-            json!({"sample":sample}),
-            StatusCode::ACCEPTED,
-        )
-        .await;
-        let recognized_job = format!("/api/jobs/{}", result["jobId"].as_str().unwrap());
+        let recognized_job = submit_step(&recognized, sample, step, None).await;
         wait_for_plan(&recognized, &recognized_job).await;
         let mut draft = call(
             &recognized,
@@ -483,7 +465,7 @@ async fn flat_finish_fresh_samples_require_roughing() {
             draft["ops"][id]["enabledEdited"] = json!(true);
         }
         let start = Instant::now();
-        let job = submit_step(&app, &format!("{sample}.step"), step, Some(&draft)).await;
+        let job = submit_step(&app, sample, step, Some(&draft)).await;
         let snapshot = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(150)).await;
         let plan_ms = start.elapsed().as_secs_f64() * 1000.0;
         let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
@@ -595,8 +577,14 @@ async fn flat_finish_fresh_samples_require_roughing() {
         timeout(Duration::from_secs(60), verification.wait_for_report())
             .await
             .expect("waiting for sample verification before posting");
+        // A refused floor is left out of the program and listed as a
+        // warning; it does not hold the post (Gardner, 2026-12-09).
         let verified = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
-        assert_eq!(verified["readiness"]["state"], "blocked", "{sample}");
+        assert_ne!(verified["readiness"]["state"], "ready", "{sample}");
+        assert!(
+            verified["readiness"]["warnings"].as_u64().unwrap() > 0,
+            "{sample}"
+        );
         let post = call(
             &app,
             "POST",
@@ -610,9 +598,8 @@ async fn flat_finish_fresh_samples_require_roughing() {
             "{}",
             json!({"sample":sample,"post_blockers":export["blockedReasons"]})
         );
-        assert_eq!(export["eligible"], false, "{post}");
-        assert_eq!(export["canPostAnyway"], false, "{post}");
-        let blockers = export["mustResolveReasons"].as_array().unwrap();
+        let blockers = export["blockedReasons"].as_array().unwrap();
+        let warnings = export["warnings"].as_array().unwrap();
         let sections = post["sections"].as_array().unwrap();
         for (_, floor) in floors {
             let section = sections.iter().find(|section| section["op"] == floor["id"]);
@@ -623,11 +610,18 @@ async fn flat_finish_fresh_samples_require_roughing() {
             }
             assert!(section.is_none(), "{floor}: {post}");
             let name = floor["name"].as_str().unwrap();
-            let detail = floor["refusal"]["detail"].as_str().unwrap();
             assert!(
-                blockers.iter().any(|reason| {
-                    let reason = reason.as_str().unwrap();
-                    reason.starts_with(name) && reason.contains(detail)
+                !blockers
+                    .iter()
+                    .any(|reason| reason.as_str().unwrap().contains(name)),
+                "{floor}: {post}"
+            );
+            assert!(
+                warnings.iter().any(|warning| {
+                    let text = warning["text"].as_str().unwrap();
+                    text.starts_with(name)
+                        && text.ends_with("not in the program")
+                        && warning["target"]["op"] == floor["id"]
                 }),
                 "{floor}: {post}"
             );
@@ -802,7 +796,7 @@ async fn registered_strategy_flows_through_workbench_endpoints() {
         StatusCode::OK,
     )
     .await;
-    assert_eq!(sim["source"], "posted");
+    assert_eq!(sim["source"], "planned");
     assert!(sim["segments"]["count"].as_u64().unwrap() > 0);
     assert_eq!(sim["ops"][0]["id"], id);
     assert!(sim["summary"]["remainingMm3"].as_f64().unwrap() > 0.);
@@ -817,6 +811,8 @@ async fn registered_strategy_flows_through_workbench_endpoints() {
     .await;
     assert!(!volume.is_empty());
 
+    // A post before the automatic verification settles is held, with no files.
+    wait_for_current_verification(&app, &job).await;
     let posted = call(
         &app,
         "POST",

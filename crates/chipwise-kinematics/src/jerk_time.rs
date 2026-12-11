@@ -378,7 +378,7 @@ impl Geometry {
         let radius = start.length();
         let rise = (to - from).dot(normal);
         let pitch = rise / sweep;
-        let scale = radius.hypot(pitch);
+        let scale = chipwise_trig::hypot(radius, pitch);
         let tangent = |r: Vec3| (normal.cross(r) + normal * pitch).normalize();
         Self {
             length: scale * sweep,

@@ -9,8 +9,8 @@ use chipwise_cam::{
 use chipwise_camcheck::{
     Case, Fixture, Operation as OracleOperation, RunOptions, ToolDefinition, gate::Gate, run_case,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{FaceId, TriMesh};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Span, Toolpath};
 
 use crate::geometry;
@@ -173,7 +173,7 @@ fn tool(
 fn has_prior_cut(planned: &Planned, operation: &Operation) -> bool {
     for setup in &planned.programs {
         for path in &setup.toolpaths {
-            if path.op.0 == operation.id {
+            if planned.operation_of(&path.op.0) == operation.id {
                 return false;
             }
             if path.cutting_length() > 0. {

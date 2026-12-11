@@ -24,15 +24,18 @@ struct AvoidMesh<'a> {
 pub(crate) struct AvoidMeshes<'a>(Vec<AvoidMesh<'a>>);
 
 impl<'a> AvoidMeshes<'a> {
+    /// `tolerance_mm` is the operation's error budget: a protected face's
+    /// border gives way by that much (see [`inset_border`]).
     pub(crate) fn for_job(
         job: &'a OpInput<'_>,
         part: &TriMesh,
         stage: Stage,
+        tolerance_mm: f64,
     ) -> Result<Option<Self>, PlanError> {
         if job.selection().avoid.is_empty() {
             return Ok(None);
         }
-        let meshes = Self::new(job, part, stage)?;
+        let meshes = Self::new(job, part, stage, tolerance_mm)?;
         Ok((!meshes.0.is_empty()).then_some(meshes))
     }
 
@@ -40,6 +43,7 @@ impl<'a> AvoidMeshes<'a> {
         job: &'a OpInput<'_>,
         part: &TriMesh,
         stage: Stage,
+        tolerance_mm: f64,
     ) -> Result<Self, PlanError> {
         let mut meshes = Vec::new();
         for avoid in &job.selection().avoid {
@@ -61,9 +65,13 @@ impl<'a> AvoidMeshes<'a> {
                     {
                         return Err(error("select one or more existing part faces."));
                     }
-                    let mesh = restrict_faces(part, faces)
+                    let mut mesh = restrict_faces(part, faces)
                         .materialize(part)
                         .map_err(|_| error("could not build the selected face mesh."))?;
+                    if matches!(avoid.geometry, AvoidGeometry::ProtectedFaces(_)) {
+                        mesh = inset_border(&mesh, tolerance_mm)
+                            .map_err(|_| error("could not build the selected face mesh."))?;
+                    }
                     (Cow::Owned(mesh), false)
                 }
                 AvoidGeometry::Volume(mesh) => {
@@ -171,6 +179,52 @@ impl<'a> AvoidMeshes<'a> {
     }
 }
 
+/// A protected face meets the faces being finished along its border, where
+/// the part mesh gives both the same vertices: a cutter finishing up to that
+/// edge touches the face there without cutting it. Pull the border in by
+/// `inset_mm` along the face, so only a cut into the face, not contact at
+/// its edge, reaches it. Each border vertex moves toward the middle of its
+/// triangles, at most halfway.
+fn inset_border(mesh: &TriMesh, inset_mm: f64) -> Result<TriMesh, chipwise_geom::GeomError> {
+    let mut vertices = mesh.vertices().to_vec();
+    let mut border = vec![false; vertices.len()];
+    for [a, b] in mesh.boundary_edges() {
+        border[a as usize] = true;
+        border[b as usize] = true;
+    }
+    let mut toward = vec![(Point3::ZERO, 0usize); vertices.len()];
+    for triangle in mesh.triangles() {
+        let centroid = triangle
+            .iter()
+            .map(|&v| mesh.vertices()[v as usize])
+            .fold(Point3::ZERO, |sum, p| sum + p)
+            / 3.0;
+        for &v in triangle {
+            let entry = &mut toward[v as usize];
+            entry.0 += centroid;
+            entry.1 += 1;
+        }
+    }
+    for (v, point) in vertices.iter_mut().enumerate() {
+        let (sum, count) = toward[v];
+        if !border[v] || count == 0 {
+            continue;
+        }
+        let middle = sum / count as f64;
+        let distance = point.distance(middle);
+        if distance > 0.0 {
+            *point += (middle - *point) * (inset_mm.min(distance / 2.0) / distance);
+        }
+    }
+    TriMesh::new(
+        vertices,
+        mesh.triangles().to_vec(),
+        mesh.face_of().to_vec(),
+        mesh.faces().to_vec(),
+        chipwise_geom::MeshBuildOptions::default(),
+    )
+}
+
 struct AvoidSource<'a> {
     mesh: MeshSource<'a>,
     volume: bool,
@@ -245,7 +299,8 @@ impl AvoidHit<'_> {
             PlanErrorKind::CollisionUnresolved,
             format!(
                 "{motion} cannot clear avoid zone '{}' at {} mm.",
-                self.name, self.at
+                self.name,
+                crate::pipeline::point_text(self.at.to_array())
             ),
         )
     }
@@ -377,5 +432,42 @@ fn blocked<R>(status: SweepStatus<R>) -> Option<f64> {
         SweepStatus::Clear => None,
         SweepStatus::Violation { s, .. } => Some(s),
         SweepStatus::Unknown { s_range: [lo, hi] } => Some(lo.midpoint(hi)),
+    }
+}
+
+#[cfg(test)]
+mod inset_tests {
+    use super::*;
+    use chipwise_geom::{FaceInfo, MeshBuildOptions, SurfaceHint};
+
+    /// A protected square's border gives way by the inset, so a cutter at
+    /// its edge no longer touches it, while its middle stays where it was.
+    #[test]
+    fn a_protected_face_border_gives_way_by_the_inset() {
+        let square = TriMesh::new(
+            [
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [10.0, 10.0, 0.0],
+                [0.0, 10.0, 0.0],
+                [5.0, 5.0, 0.0],
+            ]
+            .map(Point3::from_array)
+            .to_vec(),
+            vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]],
+            vec![FaceId(3); 4],
+            vec![FaceInfo {
+                id: FaceId(3),
+                hint: SurfaceHint::Freeform,
+            }],
+            MeshBuildOptions::default(),
+        )
+        .unwrap();
+        let inset = inset_border(&square, 0.01).unwrap();
+        let corner = inset.vertices()[0];
+        assert!((corner.x - corner.y).abs() < 1e-12);
+        assert!((corner.length() - 0.01).abs() < 1e-12);
+        assert_eq!(inset.vertices()[4], Point3::new(5.0, 5.0, 0.0));
+        assert_eq!(inset.triangles(), square.triangles());
     }
 }

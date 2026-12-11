@@ -7,12 +7,12 @@ use chipwise_camcore::{
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::PlanError,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{
     FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, Polyline2, SurfaceHint, TriMesh, Unit3,
     Vec3,
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::Span;
 use chipwise_tools::ToolKind;
 
@@ -117,7 +117,7 @@ fn lobe_rings_follow_projected_normals() {
     let case = part();
     let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, RADIUS, Unit3::Y).unwrap();
     let op = operation(&case, "lobe-rings", &chart, &Rings, &ProjectedNormal);
-    let report = GateRun::verify(&Slice {
+    let report = GateRun::verify_twice(&Slice {
         preparation: &[],
         case: &case,
         operation: &op,

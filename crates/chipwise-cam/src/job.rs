@@ -1,5 +1,7 @@
 //! Validation and selection from the effective tool library.
 
+use crate::engine::spec::settings as setting;
+use crate::spec::OpKind;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
@@ -18,15 +20,31 @@ pub(crate) fn num(v: &Value, key: &str) -> Result<f64, String> {
         .and_then(Value::as_f64)
         .ok_or_else(|| format!("missing number {key}"))
 }
+
+/// Largest cutter an automatic trace takes when its target gives no groove
+/// width: an engraving-size end mill.
+const TRACE_DEFAULT_MAX_DIAMETER_MM: f64 = 3.0;
+
 fn id(t: &Value) -> &str {
     t["id"].as_str().unwrap_or("")
 }
 
 /// The tool library: which tool cuts what.
+/// The tap mode that thread-mills instead of tapping.
+const TAP_THREAD_MILL: &str = "threadMill";
+
 pub struct Library<'a> {
     tools: Vec<&'a Value>,
     drill_tolerance: f64,
     breakthrough: f64,
+    /// Every tool the automatic choice found fitting since `take_fits`, best first.
+    fits: std::cell::RefCell<Vec<String>>,
+    /// Whether `preferred` is running for a toolpath's own choice; other
+    /// questions about the library (the bulk rougher's size) list nothing.
+    choosing: std::cell::Cell<bool>,
+    /// The widest shank the machine's spindle holds, in mm. An automatic
+    /// choice never takes a wider one, and a picked one is refused.
+    max_shank: Option<f64>,
 }
 
 impl<'a> Library<'a> {
@@ -120,8 +138,30 @@ impl<'a> Library<'a> {
                 .and_then(Value::as_f64)
                 .unwrap_or(0.05),
             breakthrough: data["breakthrough_mm"].as_f64().unwrap_or(1.),
+            fits: Default::default(),
+            choosing: Default::default(),
+            max_shank: None,
         })
     }
+
+    /// The library on a machine whose spindle holds shanks up to `limit` mm.
+    pub(crate) fn with_max_shank(mut self, limit: Option<f64>) -> Self {
+        self.max_shank = limit;
+        self
+    }
+
+    /// Whether the machine's spindle can hold the tool's shank.
+    fn holdable(&self, tool: &Value) -> bool {
+        self.max_shank
+            .is_none_or(|limit| shank(tool) <= limit + 1e-9)
+    }
+}
+
+/// A tool's shank diameter: its cutting diameter when none is given.
+fn shank(tool: &Value) -> f64 {
+    tool["shank_diameter"]
+        .as_f64()
+        .unwrap_or_else(|| diameter(tool))
 }
 
 use crate::{
@@ -146,15 +186,15 @@ impl<'a> Library<'a> {
         breakthrough: f64,
         wanted: &Value,
     ) -> Result<(f64, &'static str), String> {
-        let axial_stock = wanted["bottom_allowance_mm"]
+        let axial_stock = wanted[setting::LEAVE_FLOORS.native]
             .as_f64()
-            .or_else(|| wanted["stock_to_leave_mm"].as_f64())
+            .or_else(|| wanted[setting::STOCK_TO_LEAVE.native].as_f64())
             .unwrap_or_default();
-        if let Some(tip) = wanted["depth_z_mm"].as_f64() {
+        if let Some(tip) = wanted[setting::DEPTH_Z.native].as_f64() {
             return Ok((tip + axial_stock, "tip"));
         }
         let feature_bottom = num(target, "bottom_z")?;
-        let requested_floor = wanted["floor_z_mm"].as_f64();
+        let requested_floor = wanted[setting::FLOOR_Z.native].as_f64();
         let bottom = requested_floor.unwrap_or(feature_bottom);
         let tip = cutting::drill_tip_length(tool)?;
         let through = (target["bottom"] == "through" || target["through"] == true)
@@ -191,21 +231,59 @@ impl<'a> Library<'a> {
     }
 
     fn preferred(&self, kinds: &[&str], fits: impl Fn(&Value) -> bool) -> Option<&'a Value> {
-        kinds.iter().find_map(|kind| {
+        let order = |a: &&Value, b: &&Value| {
+            diameter(a)
+                .total_cmp(&diameter(b))
+                .then_with(|| b["number"].as_u64().cmp(&a["number"].as_u64()))
+        };
+        // A toolpath's automatic tool depends only on its own cut, never on
+        // the tools of other toolpaths: changing one never swaps another's.
+        let chosen = kinds.iter().find_map(|kind| {
             self.tools
                 .iter()
                 .copied()
-                .filter(|tool| tool["type"] == *kind && fits(tool))
-                .max_by(|a, b| {
-                    diameter(a)
-                        .total_cmp(&diameter(b))
-                        .then_with(|| b["number"].as_u64().cmp(&a["number"].as_u64()))
-                })
-        })
+                .filter(|tool| tool["type"] == *kind && self.holdable(tool) && fits(tool))
+                .max_by(order)
+        });
+        // The rule that chose also names the others it would take: the
+        // short list a person picks a different tool from.
+        if chosen.is_some() && self.choosing.get() {
+            let mut listed = self.fits.borrow_mut();
+            for kind in kinds {
+                let mut same: Vec<_> = self
+                    .tools
+                    .iter()
+                    .copied()
+                    .filter(|tool| tool["type"] == *kind && self.holdable(tool) && fits(tool))
+                    .collect();
+                same.sort_by(|a, b| order(b, a));
+                for tool in same {
+                    if !listed.iter().any(|other| other == id(tool)) {
+                        listed.push(id(tool).to_string());
+                    }
+                }
+            }
+        }
+        chosen
+    }
+
+    /// The widest chamfer any conical cutter in the library spans: half its
+    /// diameter less its tip.
+    fn chamfer_reach(&self) -> f64 {
+        self.tools
+            .iter()
+            .filter(|tool| cutting::chamfer_slope(tool).is_ok())
+            .map(|tool| (diameter(tool) - tool["tip_diameter"].as_f64().unwrap_or(0.)) / 2.)
+            .fold(0., f64::max)
+    }
+
+    /// The tools the automatic choices since the last call found fitting.
+    pub(crate) fn take_fits(&self) -> Vec<String> {
+        std::mem::take(&mut self.fits.borrow_mut())
     }
 
     pub(crate) fn bulk_rougher_diameter(&self, operation: &Operation) -> Option<f64> {
-        if let Some(tool) = operation.overrides.get("tool") {
+        if let Some(tool) = operation.overrides.get(setting::TOOL.native) {
             return self
                 .tools
                 .iter()
@@ -227,7 +305,11 @@ impl<'a> Library<'a> {
                 self.tools
                     .iter()
                     .copied()
-                    .filter(|tool| shapes.iter().any(|shape| tool["type"] == *shape) && fits(tool))
+                    .filter(|tool| {
+                        shapes.iter().any(|shape| tool["type"] == *shape)
+                            && self.holdable(tool)
+                            && fits(tool)
+                    })
                     .min_by(|a, b| diameter(a).total_cmp(&diameter(b)))
             })
     }
@@ -237,14 +319,14 @@ impl<'a> Library<'a> {
         operation: &Operation,
         target: &Value,
     ) -> Option<f64> {
-        if let Some(tool) = operation.overrides.get("tool") {
+        if let Some(tool) = operation.overrides.get(setting::TOOL.native) {
             return self
                 .tools
                 .iter()
                 .find(|candidate| candidate["id"] == *tool)
                 .map(|tool| diameter(tool));
         }
-        let shapes = CuttingSpec::for_operation(&operation.kind).tool_preferences;
+        let shapes = CuttingSpec::for_operation(operation.kind).tool_preferences;
         self.floor_finisher(target, shapes).map(diameter)
     }
 
@@ -260,7 +342,7 @@ impl<'a> Library<'a> {
         roughing_allowance: f64,
         roughing_engagement: f64,
     ) -> Result<(&'a Value, CutKind, CutModel), String> {
-        let kind = operation.kind.as_str();
+        let kind = operation.kind;
         let CuttingSpec {
             model,
             tool_preferences: shapes,
@@ -275,7 +357,7 @@ impl<'a> Library<'a> {
                 || thread_pilot && gap.abs() <= self.drill_tolerance.min(0.035)
                 || model == CutModel::Drilling
                     && gap > 0.0
-                    && wanted["pilot_diameter_mm"]
+                    && wanted[setting::PILOT_DIAMETER.native]
                         .as_f64()
                         .is_some_and(|pilot| (pilot - diameter(tool)).abs() <= 1e-6)
         };
@@ -286,7 +368,7 @@ impl<'a> Library<'a> {
             .as_f64()
             .or_else(|| target["top_z"].as_f64())
             .zip(
-                wanted["floor_z_mm"]
+                wanted[setting::FLOOR_Z.native]
                     .as_f64()
                     .or_else(|| target["bottom_z"].as_f64())
                     .or_else(|| target["floor_z"].as_f64()),
@@ -314,7 +396,7 @@ impl<'a> Library<'a> {
             .or_else(|| self.preferred(shapes, |tool| tool["type"] == "end_mill" && fallback(tool)))
         };
         let slot = |tool: &Value| {
-            let leave = wanted["radial_allowance_mm"].as_f64().unwrap_or(0.0);
+            let leave = wanted[setting::LEAVE_WALLS.native].as_f64().unwrap_or(0.0);
             target["width"]
                 .as_f64()
                 .is_none_or(|width| diameter(tool) <= width - 2.0 * leave + 1e-7)
@@ -374,7 +456,7 @@ impl<'a> Library<'a> {
                             <= max * effect.speed_scale
                     })
         };
-        let finish_kind = |default| match wanted["finish_strategy"]
+        let finish_kind = |default| match wanted[setting::FINISH_STRATEGY.native]
             .as_str()
             .and_then(CutKind::from_wire)
         {
@@ -417,16 +499,22 @@ impl<'a> Library<'a> {
                     Some(CutKind::BoringCycle)
                 }
                 CutModel::Chamfer if cutting::chamfer_slope(tool).is_ok() => Some(CutKind::Chamfer),
+                CutModel::Trace
+                    if shape == "chamfer_mill" && cutting::chamfer_slope(tool).is_ok() =>
+                {
+                    Some(CutKind::Chamfer)
+                }
+                CutModel::Trace if preferred_shape => Some(CutKind::Contour),
                 CutModel::Tapping
                     if shape == "tap"
                         && tap_diameter(tool)
-                        && wanted["tap_mode"] != "threadMill" =>
+                        && wanted[setting::TAP_MODE.native] != TAP_THREAD_MILL =>
                 {
                     Some(CutKind::Tapping)
                 }
                 CutModel::Tapping
                     if shape == "thread_mill"
-                        && wanted["tap_mode"] == "threadMill"
+                        && wanted[setting::TAP_MODE.native] == TAP_THREAD_MILL
                         && thread_diameter(tool) =>
                 {
                     Some(CutKind::ThreadMill)
@@ -438,20 +526,18 @@ impl<'a> Library<'a> {
             }
         };
         let bore_diameter = crate::operation_targets::roughing::min_bore_diameter(target);
+        // The tool must also have room to helix into the bore.
         let fits_bore = |tool: &Value| {
-            bore_diameter.is_none_or(|bore| diameter(tool) + 2.0 * roughing_allowance < bore)
+            bore_diameter.is_none_or(|bore| {
+                diameter(tool)
+                    <= crate::spec::adaptive::largest_tool_for_bore(bore, roughing_allowance)
+            })
         };
-        let selected = if let Some(wanted) = wanted.get("tool") {
-            let id = wanted.as_str().ok_or("tool must be a library ID")?;
-            Some(
-                self.tools
-                    .iter()
-                    .copied()
-                    .find(|tool| tool["id"] == id)
-                    .ok_or_else(|| format!("Tool {id} is outside the effective catalog"))?,
-            )
-        } else {
-            match model {
+        // The automatic choice runs even when a tool was picked, so the list
+        // of tools that fit is there to pick a different one from.
+        self.choosing.set(true);
+        let auto = (|| -> Result<Option<&'a Value>, String> {
+            Ok(match model {
                 CutModel::Facing => self.preferred(shapes, |tool| {
                     tool["type"] != "face_mill" || face_mill(tool)
                 }),
@@ -521,12 +607,13 @@ impl<'a> Library<'a> {
                         .or_else(|| self.preferred(shapes, |_| true))
                 }
                 CutModel::Smallest(_) | CutModel::RestFinish => {
-                    let reference = wanted["reference_diameter_mm"].as_f64();
+                    let reference = wanted[setting::REFERENCE_DIAMETER.native].as_f64();
                     self.tools
                         .iter()
                         .copied()
                         .filter(|tool| {
                             shapes.iter().any(|shape| tool["type"] == *shape)
+                                && self.holdable(tool)
                                 && reference.is_none_or(|d| diameter(tool) < d)
                         })
                         .min_by(|a, b| {
@@ -534,6 +621,16 @@ impl<'a> Library<'a> {
                                 .total_cmp(&diameter(b))
                                 .then(a["number"].as_u64().cmp(&b["number"].as_u64()))
                         })
+                }
+                CutModel::Trace => {
+                    // A trace engraves or follows an edge; with no groove
+                    // width on its target it takes an engraving-size cutter,
+                    // not the largest mill.
+                    let limit = target["max_tool_diameter"]
+                        .as_f64()
+                        .unwrap_or(TRACE_DEFAULT_MAX_DIAMETER_MM);
+                    self.preferred(shapes, |tool| diameter(tool) <= limit + 1e-8)
+                        .or_else(|| self.preferred(shapes, |_| true))
                 }
                 CutModel::Fixed(_) => {
                     let limit = target["max_tool_diameter"].as_f64();
@@ -546,7 +643,7 @@ impl<'a> Library<'a> {
                         .as_f64()
                         .or_else(|| target["top_z"].as_f64())
                         .zip(
-                            wanted["floor_z_mm"]
+                            wanted[setting::FLOOR_Z.native]
                                 .as_f64()
                                 .or_else(|| target["floor_z"].as_f64()),
                         )
@@ -561,7 +658,7 @@ impl<'a> Library<'a> {
                         .as_array()
                         .is_some_and(|ends| ends.iter().any(|end| end == "square"));
                     let width = target["width"].as_f64().unwrap_or(f64::INFINITY);
-                    let leave = wanted["radial_allowance_mm"].as_f64().unwrap_or(0.0);
+                    let leave = wanted[setting::LEAVE_WALLS.native].as_f64().unwrap_or(0.0);
                     let corner = target["ends"]
                         .as_array()
                         .into_iter()
@@ -578,7 +675,7 @@ impl<'a> Library<'a> {
                 }
                 CutModel::FlatFinish => self.floor_finisher(target, shapes),
                 CutModel::WallFinish => {
-                    let floor = wanted["floor_z_mm"]
+                    let floor = wanted[setting::FLOOR_Z.native]
                         .as_f64()
                         .or_else(|| target["floor_z"].as_f64());
                     let height = target["top_z"]
@@ -604,14 +701,21 @@ impl<'a> Library<'a> {
                     .flatten()
                     .or_else(|| self.preferred(shapes, |_| true)),
                 CutModel::Holes => {
-                    let preferred_drill =
-                        || self.preferred(shapes, |tool| tool["type"] == "drill" && drill(tool));
+                    // Asked first so a matching drill is always on the list
+                    // of tools that fit, even where a mill is chosen.
+                    let drill_pick =
+                        self.preferred(shapes, |tool| tool["type"] == "drill" && drill(tool));
+                    let preferred_drill = || drill_pick;
                     let mill = if flat_floor {
                         bore_mill(&flat_bore)
                     } else {
                         bore_mill(&bore)
                     };
-                    if thread_pilot && wanted["hole_method"] != "bore" {
+                    // A chosen drill cycle takes a drill or nothing: a mill
+                    // would make it a bore.
+                    if wanted["hole_method"] == crate::spec::targets::DRILL_METHOD
+                        || thread_pilot && wanted["hole_method"] != "bore"
+                    {
                         preferred_drill()
                     } else if flat_floor || wanted["hole_method"] == "bore" {
                         mill.or_else(|| {
@@ -637,8 +741,8 @@ impl<'a> Library<'a> {
                 CutModel::Chamfer => {
                     self.preferred(shapes, |tool| cutting::chamfer_slope(tool).is_ok())
                 }
-                CutModel::Tapping if wanted["tap_mode"] != "threadMill" => {
-                    let tap = |tool: &Value| tool["type"] == "tap" && tap(tool);
+                CutModel::Tapping if wanted[setting::TAP_MODE.native] != TAP_THREAD_MILL => {
+                    let tap = |tool: &Value| is_tap(tool) && tap(tool);
                     self.preferred(shapes, |tool| {
                         let floor = target["bottom_z"].as_f64().unwrap_or(stock_top);
                         tap(tool)
@@ -657,7 +761,32 @@ impl<'a> Library<'a> {
                     .or_else(|| self.preferred(shapes, thread))
                 }
                 CutModel::Unsupported => None,
-            }
+            })
+        })();
+        self.choosing.set(false);
+        let auto = auto?;
+        let selected = if let Some(wanted) = wanted.get(setting::TOOL.native) {
+            let id = wanted.as_str().ok_or("tool must be a library ID")?;
+            Some(
+                self.tools
+                    .iter()
+                    .copied()
+                    .find(|tool| tool["id"] == id)
+                    .ok_or_else(|| format!("Tool {id} is outside the effective catalog"))
+                    .and_then(|tool| {
+                        if self.holdable(tool) {
+                            Ok(tool)
+                        } else {
+                            Err(format!(
+                                "Tool {id} has a {} mm shank and this machine's spindle holds up to {} mm: pick a tool with a narrower shank",
+                                crate::plan::r(shank(tool)),
+                                crate::plan::r(self.max_shank.unwrap_or_default())
+                            ))
+                        }
+                    })?,
+            )
+        } else {
+            auto
         };
         let tool = selected
             .ok_or_else(|| format!("No compatible tool in the effective catalog for {kind}"))?;
@@ -667,14 +796,18 @@ impl<'a> Library<'a> {
     }
 }
 
+fn is_tap(tool: &Value) -> bool {
+    tool["type"] == "tap"
+}
+
 fn diameter(tool: &Value) -> f64 {
     tool["diameter"].as_f64().unwrap_or(0.)
 }
 
 fn bore_wall_stock(wanted: &Value) -> f64 {
-    wanted["radial_allowance_mm"]
+    wanted[setting::LEAVE_WALLS.native]
         .as_f64()
-        .or_else(|| wanted["stock_to_leave_mm"].as_f64())
+        .or_else(|| wanted[setting::STOCK_TO_LEAVE.native].as_f64())
         .unwrap_or(0.0)
 }
 
@@ -682,7 +815,7 @@ fn chamfer_width(target: &Value, wanted: &Value) -> f64 {
     if target["modeled"] == true {
         target["width"].as_f64().unwrap_or(0.25)
     } else {
-        wanted["width_mm"].as_f64().unwrap_or(0.25)
+        wanted[setting::CHAMFER_WIDTH.native].as_f64().unwrap_or(0.25)
     }
 }
 
@@ -810,11 +943,11 @@ pub(crate) fn facing_handoffs<'a>(
     let mut handoffs = vec![FacingHandoff::default(); targets.len()];
     let eligible = |at: usize| {
         operations[at].enabled
-            && supported(&operations[at].kind)
+            && supported(operations[at].kind.as_str())
             && !targets[at]["refusal"].is_string()
     };
     for (at, facing) in operations.iter().enumerate() {
-        if facing.kind != "facing" || !eligible(at) {
+        if facing.kind != OpKind::Facing || !eligible(at) {
             continue;
         }
         let Some(face_z) = targets[at]["floor_z"].as_f64() else {
@@ -829,8 +962,8 @@ pub(crate) fn facing_handoffs<'a>(
             if !eligible(next) || facing.orientation != finish.orientation {
                 continue;
             }
-            let flat = finish.kind == "flat_finish";
-            let ra_facing = finish.kind == "facing"
+            let flat = finish.kind == OpKind::FlatFinish;
+            let ra_facing = finish.kind == OpKind::Facing
                 && finish
                     .overrides
                     .get("surface_finish_ra")
@@ -901,11 +1034,21 @@ fn finish_faces(target: &Value, face_z: f64) -> BTreeSet<u64> {
         .collect()
 }
 
-fn chamfer_calculation_target(regions: &[Value], wanted: &Value) -> Option<Value> {
+/// The widest chamfer some cone in the library spans, or the widest of all
+/// when none does: one chamfer too wide for every cutter leaves the others
+/// their tool and cutting data.
+fn chamfer_calculation_target(regions: &[Value], wanted: &Value, reach: f64) -> Option<Value> {
     let eligible = regions
         .iter()
         .filter(|region| !region["refusal"].is_string());
-    let widest = crate::ties::last_max(eligible.clone(), |region| chamfer_width(region, wanted))?;
+    let width = |region: &&Value| chamfer_width(region, wanted);
+    let widest = crate::ties::last_max(
+        eligible
+            .clone()
+            .filter(|region| width(region) <= reach + 1e-9),
+        width,
+    )
+    .or_else(|| crate::ties::last_max(eligible.clone(), width))?;
     let mut combined = widest.clone();
     if let Some(lowest) = eligible
         .filter_map(|region| region["top_z"].as_f64())
@@ -921,6 +1064,8 @@ pub(crate) struct CutContext<'a> {
     pub tools: &'a Library<'a>,
     pub job_material: &'a str,
     pub machine: &'a MachineProfile,
+    /// The machine taps rigidly. Without it a tap thread-mills by default.
+    pub rigid_tap: bool,
     pub coolant: PostCoolant,
     pub coolant_details: &'a Value,
     pub setup: &'a Value,
@@ -935,6 +1080,8 @@ pub(crate) struct CutContext<'a> {
 
 impl CutContext<'_> {
     pub fn update_operation(&self, operation: &mut Operation, target: &Value) {
+        // Fits other planning noted belong to no toolpath here.
+        self.tools.take_fits();
         let wanted = Value::Object(operation.overrides.clone());
         let mut notes = Vec::new();
         let mut calculate = |target: &Value| {
@@ -967,8 +1114,10 @@ impl CutContext<'_> {
         };
         let values = if let Some(regions) = target["regions"].as_array() {
             // These strategies post one tool and feed set across every target.
-            let combined = match CuttingSpec::for_operation(&operation.kind).model {
-                CutModel::Chamfer => chamfer_calculation_target(regions, &wanted),
+            let combined = match CuttingSpec::for_operation(operation.kind).model {
+                CutModel::Chamfer => {
+                    chamfer_calculation_target(regions, &wanted, self.tools.chamfer_reach())
+                }
                 CutModel::FlatFinish => floor_calculation_target(regions),
                 CutModel::WallFinish => wall_calculation_target(regions),
                 _ => None,
@@ -1007,7 +1156,7 @@ impl CutContext<'_> {
                 .map(|(index, (region, values))| {
                     operation_metadata::region(
                         format!("{}-{index}", operation.id),
-                        &operation.kind,
+                        operation.kind.as_str(),
                         region,
                         values,
                         "",
@@ -1030,10 +1179,26 @@ impl CutContext<'_> {
                 .extend(tags.clone());
         }
         operation.readouts = values["readouts"].clone();
+        let fits = self.tools.take_fits();
+        if !fits.is_empty() && operation.readouts.is_object() {
+            operation.readouts["toolFits"] = json!(fits);
+        }
         if !notes.is_empty() {
             operation.readouts["calculationNote"] = json!(notes.join(". "));
         }
         operation.calculated = (!values.is_null()).then_some(values);
+    }
+
+    /// A Tap always taps rigidly: on a machine that can't, it is refused,
+    /// never turned into a thread mill, which is its own toolpath.
+    fn tap_mode(&self, operation: &Operation) -> Result<Option<Value>, String> {
+        if CuttingSpec::for_operation(operation.kind).model != CutModel::Tapping {
+            return Ok(None);
+        }
+        if !self.rigid_tap {
+            return Err("This machine doesn't tap rigidly.".into());
+        }
+        Ok(Some(json!("rigid")))
     }
 
     fn calculate(
@@ -1053,26 +1218,32 @@ impl CutContext<'_> {
         let stock_top = self.setup["stock"]["max"][2]
             .as_f64()
             .ok_or("missing setup stock top")?;
+        let machine_tap_mode = self.tap_mode(operation)?;
+        let tap_wanted = machine_tap_mode.as_ref().map(|mode| {
+            let mut wanted = wanted.clone();
+            wanted[setting::TAP_MODE.native] = mode.clone();
+            wanted
+        });
         let (tool, kind, model) = self.tools.select(
             operation,
             target,
-            wanted,
+            tap_wanted.as_ref().unwrap_or(wanted),
             stock_top,
             self.job_material,
             self.machine,
             coolant,
-            wanted["radial_allowance_mm"]
+            wanted[setting::LEAVE_WALLS.native]
                 .as_f64()
                 .unwrap_or_else(|| self.preferences.finish_allowance.values().0)
                 .max(0.0),
-            wanted["max_engagement_pct"]
+            wanted[setting::ENGAGEMENT.native]
                 .as_f64()
                 .or(self.preferences.max_engagement_pct)
                 .unwrap_or(15.0)
                 / 100.0,
         )?;
         let fractional_stepover = if kind == Facing
-            && wanted.get("stepover_mm").is_none()
+            && wanted.get(setting::STEPOVER.native).is_none()
             && let Some(fraction) = wanted.get("stepover_fraction")
         {
             let fraction = fraction
@@ -1089,7 +1260,7 @@ impl CutContext<'_> {
         let stock_bottom = self.setup["stock"]["min"][2]
             .as_f64()
             .ok_or("missing setup stock bottom")?;
-        let breakthrough = wanted["breakthrough_mm"]
+        let breakthrough = wanted[setting::BREAKTHROUGH.native]
             .as_f64()
             .unwrap_or(self.tools.breakthrough);
         let top = target["top_z"].as_f64().unwrap_or(stock_top);
@@ -1117,7 +1288,7 @@ impl CutContext<'_> {
         let width = if kind == Chamfer {
             chamfer_width(target, wanted)
         } else {
-            wanted["width_mm"]
+            wanted[setting::CHAMFER_WIDTH.native]
                 .as_f64()
                 .or_else(|| target["width"].as_f64())
                 .unwrap_or(0.25)
@@ -1154,14 +1325,14 @@ impl CutContext<'_> {
         let plastic_finish = self.preferences.full_depth_finish(self.job_material);
         let wall_stock_preparation = target["wall_stock_preparation"] == true;
         let full_depth_finish =
-            plastic_finish && wanted.get("stepdown_mm").is_none() && !wall_stock_preparation;
+            plastic_finish && wanted.get(setting::STEPDOWN.native).is_none() && !wall_stock_preparation;
         let outside_profile = model == CutModel::OutsideProfile;
         // A generated exterior profile normally stops at its part target.
         // Tabs replace that continuous web with local bridges at stock bottom.
         let tabbed_stock_profile = outside_profile
             && target["target_key"] == "outside"
-            && matches!(wanted["side"].as_str(), None | Some("outside"))
-            && wanted["tabs"].is_object();
+            && matches!(wanted[setting::SIDE.native].as_str(), None | Some("outside"))
+            && wanted[setting::TABS.native].is_object();
         let floor = if tabbed_stock_profile {
             Some(stock_bottom)
         } else {
@@ -1180,10 +1351,10 @@ impl CutContext<'_> {
             "pitch_mm":target["pitch"].as_f64().or_else(|| tool["pitch_mm"].as_f64()),
             "tap_drill_mm":target["start_diameter"],
             "selected_finish_flat":target["selected_finish_flat"],
-            "authored_stepdown_mm":wanted["stepdown_mm"],
+            "authored_stepdown_mm":wanted[setting::STEPDOWN.native],
             // Slotting feeds model the full-width rest entry. The rest ring
             // stepover is applied by its strategy and displayed separately.
-            "authored_stepover_mm":if model == CutModel::Smallest(Roughing) { &Value::Null } else { &wanted["stepover_mm"] },
+            "authored_stepover_mm":if model == CutModel::Smallest(Roughing) { &Value::Null } else { &wanted[setting::STEPOVER.native] },
             "full_depth_finish":full_depth_finish,
         });
         let floor_key = if kind == Waterline {
@@ -1200,10 +1371,10 @@ impl CutContext<'_> {
             // A full-depth preference can fall back to stepped finishing when
             // the total depth exceeds the exposed cutting length.
             let reach = num(tool, "flute_length")?.min(num(tool, "stickout")?);
-            let floor = wanted["floor_z_mm"].as_f64().or(floor);
+            let floor = wanted[setting::FLOOR_Z.native].as_f64().or(floor);
             cut["full_depth_finish"] = json!(
                 cut["full_depth_finish"] == true
-                    && wanted["stepdown_mm"].is_null()
+                    && wanted[setting::STEPDOWN.native].is_null()
                     && floor.is_some_and(|floor| top - floor <= reach)
             );
             settings.resolve("radial_allowance_mm", wanted, &json!(walls), Value::Null);
@@ -1223,7 +1394,7 @@ impl CutContext<'_> {
                 json!(self.tools.breakthrough),
             );
         }
-        if let Some(requested) = wanted["floor_z_mm"].as_f64() {
+        if let Some(requested) = wanted[setting::FLOOR_Z.native].as_f64() {
             cut["floor_z_mm"] = json!(requested);
             cut["bottom_z_mm"] = json!(requested);
             vise_limited = fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
@@ -1231,7 +1402,7 @@ impl CutContext<'_> {
         if cut[floor_key].is_number() {
             if vise_limited {
                 settings.set("floor_z_mm", cut[floor_key].clone(), "auto");
-            } else if wanted["floor_z_mm"].is_number() {
+            } else if wanted[setting::FLOOR_Z.native].is_number() {
                 settings.resolve("floor_z_mm", wanted, &Value::Null, default_floor);
             } else {
                 settings.set("floor_z_mm", default_floor, "calc");
@@ -1260,8 +1431,8 @@ impl CutContext<'_> {
             let finish_floor = job_policy::contour_floor(
                 floor,
                 stock_bottom,
-                wanted["breakthrough_mm"].as_f64().unwrap_or(0.0),
-                wanted["bottom_allowance_mm"].as_f64().unwrap_or(0.0),
+                wanted[setting::BREAKTHROUGH.native].as_f64().unwrap_or(0.0),
+                wanted[setting::LEAVE_FLOORS.native].as_f64().unwrap_or(0.0),
             );
             // Feeds model the wall material below the part top. The contour's
             // geometric level spans the stock top through the finish floor.
@@ -1272,7 +1443,7 @@ impl CutContext<'_> {
             let face_z = floor.ok_or("Facing requires a target face level.")?;
             let requested_floor = cut["floor_z_mm"].as_f64().unwrap_or(face_z);
             let default_allowance = self.facing_handoff.facing_allowance_mm;
-            let allowance = match wanted.get("bottom_allowance_mm") {
+            let allowance = match wanted.get(setting::LEAVE_FLOORS.native) {
                 Some(value) => value
                     .as_f64()
                     .filter(|value| value.is_finite() && *value >= 0.0)
@@ -1292,7 +1463,7 @@ impl CutContext<'_> {
                 requested_floor
             };
             let automatic_depth = json!((stock_top - allowable_floor).max(0.0));
-            let effective_floor = match wanted.get("total_depth_mm") {
+            let effective_floor = match wanted.get(setting::TOTAL_DEPTH.native) {
                 Some(value) => {
                     let depth = value
                         .as_f64()
@@ -1313,23 +1484,27 @@ impl CutContext<'_> {
                 settings.set("floor_z_mm", effective, "calc");
             }
         }
-        if crate::operation_targets::rest_kind(&operation.kind) {
-            operation_settings::resolve_rest(&mut settings, wanted, &operation.kind);
+        if crate::operation_targets::rest_kind(operation.kind.as_str()) {
+            operation_settings::resolve_rest(&mut settings, wanted, operation.kind);
         }
         if matches!(kind, Facing | Flat) {
             // Recessed floors can need an in-floor ramp through the skin
             // left by roughing. Top lands default to one-way cutting.
             let automatic_zigzag = kind == Flat
                 && target["top_face"] == false
-                && wanted["pattern"].is_null()
-                && wanted["linking"].is_null();
+                && wanted[setting::PATTERN.native].is_null()
+                && wanted[setting::LINKING.native].is_null();
             let pattern = if kind == Facing || automatic_zigzag {
                 "zigzag"
             } else {
                 "parallel"
             };
             settings.resolve("pattern", wanted, &Value::Null, json!(pattern));
-            settings.resolve("pass_angle_deg", wanted, &Value::Null, json!(0.));
+            // Floors without a requested angle run along their length; the
+            // floor engine picks the direction per floor.
+            if kind == Facing || !wanted[setting::PASS_ANGLE.native].is_null() {
+                settings.resolve("pass_angle_deg", wanted, &Value::Null, json!(0.));
+            }
             let link = if settings.values["pattern"] == "zigzag" {
                 "zigzag"
             } else {
@@ -1348,7 +1523,7 @@ impl CutContext<'_> {
         if kind == Flat {
             if let Some(skin) = self.facing_handoff.finish_skin_mm {
                 // Use the programmed skin for feeds, up to the finish's own DOC limit.
-                let max_depth = wanted["stepdown_mm"]
+                let max_depth = wanted[setting::STEPDOWN.native]
                     .as_f64()
                     .unwrap_or(cutting::DEFAULT_FLOOR_SKIN_MM);
                 cut["engagement_doc_mm"] = json!(skin.min(max_depth));
@@ -1370,27 +1545,7 @@ impl CutContext<'_> {
             );
         }
         if model == CutModel::Tapping {
-            settings.resolve("tap_mode", wanted, &Value::Null, json!("rigid"));
-            let mut alternative = wanted.as_object().cloned().unwrap_or_default();
-            alternative.remove("tool");
-            alternative.insert("tap_mode".into(), json!("threadMill"));
-            if self
-                .tools
-                .select(
-                    operation,
-                    target,
-                    &Value::Object(alternative),
-                    stock_top,
-                    self.job_material,
-                    self.machine,
-                    coolant,
-                    0.0,
-                    0.0,
-                )
-                .is_ok()
-            {
-                settings.set("thread_mill_alternative", json!(true), "auto");
-            }
+            settings.set("tap_mode", json!("rigid"), "auto");
         }
         if kind == ThreadMill {
             let hand = if target["left_hand"] == true {
@@ -1502,7 +1657,25 @@ impl CutContext<'_> {
         };
         cut["kind"] = json!(calculated_kind.as_str());
         let requested = job_policy::stickout_override(wanted, tool, self.stickout_cap)?;
-        let reach = job_policy::required_reach(&cut, tool, stock_top);
+        let reach = job_policy::required_reach(&cut, tool, stock_top).max(
+            target["reach_floor_z"].as_f64().map_or(0.0, |floor| {
+                // A trace cuts its depth below the edge it follows.
+                let below = match model {
+                    CutModel::Trace => wanted[setting::TRACE_DEPTH.native].as_f64().unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                stock_top - floor + below
+            }),
+        );
+        // Points picked on the part that the tool must reach (#83): the
+        // stickout's own, and a trace's depth picked as a point.
+        let mut reach = reach;
+        for key in ["reach_point", "trace_depth_to"] {
+            if let Some(point) = crate::engine::spec::part_point(&wanted[key]) {
+                let to_setup = crate::plan::setup_transform(self.setup)?;
+                reach = reach.max(stock_top - to_setup(point)[2]);
+            }
+        }
         let resolve_stickout = |requested| {
             let mut selection = job_policy::ReachSelection::default();
             selection.record(tool, reach, requested);
@@ -1630,8 +1803,15 @@ impl CutContext<'_> {
             values["readouts"]["calculationNote"] =
                 json!("The selected engagement or feed exceeds the modeled cutting limits.");
         }
-        if vise_limited {
-            values["readouts"]["fixtureNote"] = json!("depth limited by vise, finish in setup 2");
+        // Roughing goes on below the jaws only inside the part.
+        let sides_limited = kind == Roughing
+            && target.get("roughing_bores").is_none()
+            && fixtures::lowest_side_depth(self.setup)
+                .zip(cut["floor_z_mm"].as_f64())
+                .is_some_and(|(limit, floor)| floor < limit);
+        if vise_limited || sides_limited {
+            values["readouts"]["fixtureNote"] =
+                json!("depth limited by vise; finish the rest from a second setup");
         }
         let effective = operation_metadata::effective_cut(&cut);
         values["effective"] = effective;
@@ -1670,8 +1850,27 @@ mod calculation_target_ties {
             json!({"id":"c","modeled":true,"width":0.2}),
         ];
         assert_eq!(
-            chamfer_calculation_target(&chamfers, &json!({})).unwrap()["id"],
+            chamfer_calculation_target(&chamfers, &json!({}), 5.0).unwrap()["id"],
             "b"
+        );
+    }
+
+    /// An 8 mm modeled chamfer wider than every cone leaves the 0.5 mm
+    /// deburr its tool; with nothing in reach the widest still sizes it.
+    #[test]
+    fn a_chamfer_wider_than_every_cone_does_not_size_the_tool() {
+        let chamfers = [
+            json!({"id":"wide","modeled":true,"width":8.0}),
+            json!({"id":"narrow","modeled":false}),
+        ];
+        let wanted = json!({"width_mm":0.5});
+        assert_eq!(
+            chamfer_calculation_target(&chamfers, &wanted, 5.0).unwrap()["id"],
+            "narrow"
+        );
+        assert_eq!(
+            chamfer_calculation_target(&chamfers, &wanted, 0.1).unwrap()["id"],
+            "wide"
         );
     }
 }
@@ -1686,10 +1885,7 @@ mod bore_tools {
         let library = Library::new(&library).unwrap();
         let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
         let tool = |operation_kind: &str, diameter: f64, depth: f64, wanted: Value| {
-            let operation = Operation {
-                kind: operation_kind.into(),
-                ..Default::default()
-            };
+            let operation = Operation::new(operation_kind.parse().unwrap());
             let geometry = json!({
                 "diameter": diameter,
                 "top_z": 0.0,
@@ -1724,9 +1920,167 @@ mod bore_tools {
 }
 
 #[cfg(test)]
+mod trace_tools {
+    use super::*;
+    use crate::spec::OpKind;
+
+    fn trace_tool(geometry: Value) -> String {
+        let library = cutting::default_library();
+        let library = Library::new(&library).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let operation = Operation::new(OpKind::Trace);
+        let (selected, _, _) = library
+            .select(
+                &operation,
+                &geometry,
+                &json!({}),
+                0.0,
+                cutting::DEFAULT_MATERIAL,
+                &machine,
+                CoolantMode::Flood,
+                0.0,
+                0.0,
+            )
+            .unwrap();
+        id(selected).to_string()
+    }
+
+    #[test]
+    fn an_automatic_trace_takes_an_engraving_size_cutter() {
+        let library = cutting::default_library();
+        let width = |tool_id: &str| {
+            library["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["id"] == tool_id)
+                .map(diameter)
+                .unwrap()
+        };
+        let default = trace_tool(json!({}));
+        assert!(
+            width(&default) <= TRACE_DEFAULT_MAX_DIAMETER_MM,
+            "{default}"
+        );
+        let groove = trace_tool(json!({"max_tool_diameter": 6.0}));
+        assert!(width(&groove) <= 6.0, "{groove}");
+        assert!(width(&groove) >= width(&default), "{groove} {default}");
+    }
+}
+
+#[cfg(test)]
 #[path = "../tests/support/cutting_capture.rs"]
 mod cutting_capture;
 
 #[cfg(test)]
 #[path = "../tests/support/plastic_finish.rs"]
 mod plastic_finish;
+
+#[cfg(test)]
+#[path = "../tests/support/slow_spindle.rs"]
+mod slow_spindle;
+
+#[cfg(test)]
+mod shank_tests {
+    use crate::{Job, Planner, analyse_step, engine::NextRegistry};
+
+    /// On the ER11 router, whose collet holds shanks up to 7 mm, the cube's
+    /// automatic tools all have shanks it holds, and a picked 12 mm end mill
+    /// is refused with the limit (#216).
+    #[test]
+    fn tools_are_chosen_and_refused_by_the_spindle_shank_limit() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let job = Job {
+            machine: "compact-er11-router".into(),
+            setups: vec![crate::Setup::default()],
+            plan_every_face: true,
+            ..Job::default()
+        };
+        let library = crate::effective_tool_library(&job).unwrap();
+        let shank = |id: &str| {
+            let tool = library["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["id"] == id)
+                .unwrap();
+            tool["shank_diameter"]
+                .as_f64()
+                .unwrap_or_else(|| tool["diameter"].as_f64().unwrap())
+        };
+        let outline = Planner::default()
+            .outline(&part, job, &NextRegistry::default())
+            .unwrap();
+        let tools: Vec<String> = outline
+            .job
+            .operations
+            .iter()
+            .filter_map(|op| op.calculated.as_ref()?["tool"].as_str().map(str::to_owned))
+            .collect();
+        assert!(!tools.is_empty());
+        assert!(tools.iter().all(|id| shank(id) <= 7.), "{tools:?}");
+        // A wide shank picked on purpose is refused, naming the limit.
+        let wide = library["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["type"] == "end_mill" && tool["diameter"].as_f64() == Some(12.))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut job = outline.job.clone();
+        let op = &mut job.operations[0];
+        op.overrides.insert("tool".into(), serde_json::json!(wide));
+        let id = op.id.clone();
+        let picked = Planner::default()
+            .outline(&part, job, NextRegistry::production())
+            .unwrap();
+        // Its cutting data says why, for the toolpath's refusal.
+        let reason = picked
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .and_then(|op| op.calculated.as_ref())
+            .map(|calculated| calculated["notes"].to_string())
+            .unwrap_or_default();
+        assert!(reason.contains("holds up to 7 mm"), "{reason}");
+        // The toolpath is refused with that reason, not with the first
+        // value its planner would find missing (#231).
+        let outcome = picked
+            .operation_outcomes
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        let said = format!("{} {}", outcome["status"], outcome["reason"]);
+        assert_eq!(outcome["status"], "refused", "{said}");
+        assert!(said.contains("holds up to 7 mm"), "{said}");
+        assert_eq!(outcome["diagnostic"]["code"], "cutting_data", "{said}");
+
+        // So is any other declined calculation, such as a stickout the tool
+        // does not have. A Trace used to answer this one with "Trace
+        // requires a finite feed_mm_min".
+        let mut job = outline.job.clone();
+        job.operations[0]
+            .overrides
+            .insert("stickout_mm".into(), serde_json::json!(500.0));
+        let long = Planner::default()
+            .outline(&part, job, NextRegistry::production())
+            .unwrap();
+        let outcome = long
+            .operation_outcomes
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        let said = format!("{} {}", outcome["status"], outcome["reason"]);
+        assert_eq!(outcome["status"], "refused", "{said}");
+        assert!(
+            said.contains("stickout must be positive and at most"),
+            "{said}"
+        );
+    }
+}

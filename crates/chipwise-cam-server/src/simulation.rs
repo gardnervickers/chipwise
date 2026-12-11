@@ -1,9 +1,15 @@
-//! Replay of the posted setup programs and their playback artifacts.
+//! Playback of each setup's toolpaths, and replay of its posted program.
 //!
-//! Each setup is posted with the default export options and its NC decoded
-//! as the controller reads it, in the zero-angle setup work frame. Export
-//! releases only a program whose identity matches the replayed one. A setup
-//! the post refuses replays its lowered motion and reports the refusal.
+//! [SetupPlayback] is what the simulation view plays: the toolpaths as they
+//! were emitted, through their stock. It needs no posting and no checks, so
+//! it is served as soon as the toolpaths exist.
+//!
+//! [SetupSimulation] is the verification replay. Each setup is posted with
+//! the default export options and its NC decoded as the controller reads
+//! it, in the zero-angle setup work frame. Export releases only a program
+//! whose identity matches the replayed one. A setup the post refuses
+//! replays its lowered motion and reports the refusal. Its findings are
+//! shown on the playback once they exist.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -15,46 +21,33 @@ use std::{
 };
 
 use axum::body::Bytes;
-use chipwise_cam::{
-    Bounds, NO_TOOLPATHS, Part, Planned, SetupProgram,
-    chain::{self, ChainError},
-    engine::environment::ProgramGeometry,
-};
-use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind, SweepOptions};
-use chipwise_finding::{At, Body, Class, Code, Finding, Frame, Severity, code};
-use chipwise_kinematics::{Kinematics, LoweringError, MachineBodyChecker, Pose, Setup};
-use chipwise_post::tcp;
+pub(crate) use chipwise::replay::simulation_tools;
+use chipwise::replay::{Playback, PlaybackInput, Replay, ReplayError, ReplayInput, ReplayMemo};
+use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
+use chipwise_dexel::{stock::StockTransfer, tool::Tool};
+use chipwise_finding::{Body, Class, Finding, Frame, code};
+use chipwise_kinematics::Kinematics;
 use chipwise_sim::{
-    lowered,
-    motion::{MotionProgram, MoveKind, MoveSource, OperationLines, Timing, decode_with_tools},
+    motion::MotionProgram,
     playback,
-    stock::{
-        RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
-        simulate_with_transfer_and_removal_until,
-    },
-    tool::Tool,
+    verdict::{Simulation, Unjudged},
 };
-use chipwise_verify::{Context, clearance, motion_findings, stock_findings};
 use serde_json::{Value, json};
 
-use crate::{
-    geometry, output, presentation::DiagnosticLabels, program::LoweredSetup, sessions::log_timing,
-};
+use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timing};
 
-mod finished_faces;
-pub(crate) mod flip_stock;
+mod threads;
 
 pub(crate) const DEFAULT_RESOLUTION: usize = 192;
 
 type SetupResult = Result<Arc<SetupSimulation>, SimulationError>;
 type SetupCell = Arc<OnceLock<SetupResult>>;
+type PlaybackResult = Result<Arc<SetupPlayback>, SimulationError>;
+type PlaybackCell = Arc<OnceLock<PlaybackResult>>;
 
 #[derive(Clone, Debug)]
 pub(crate) enum SimulationError {
     Unavailable(String),
-    MissingPredecessorStock {
-        predecessor: String,
-    },
     /// None of the setup's toolpaths could be lowered. Each has its own
     /// located problem row.
     NothingToReplay {
@@ -74,14 +67,21 @@ impl From<&str> for SimulationError {
     }
 }
 
+impl From<ReplayError> for SimulationError {
+    fn from(error: ReplayError) -> Self {
+        match error {
+            ReplayError::Unavailable(message) => Self::Unavailable(message),
+            ReplayError::NothingToReplay { findings } => Self::NothingToReplay {
+                issues: findings.iter().map(issue).collect(),
+            },
+        }
+    }
+}
+
 impl std::fmt::Display for SimulationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unavailable(message) => formatter.write_str(message),
-            Self::MissingPredecessorStock { predecessor } => write!(
-                formatter,
-                "The flip requires checked stock from setup {predecessor}. Resolve that setup and verify again."
-            ),
             Self::NothingToReplay { .. } => {
                 formatter.write_str("none of this setup's toolpaths can run on the machine")
             }
@@ -92,14 +92,19 @@ impl std::fmt::Display for SimulationError {
 #[derive(Default)]
 pub(crate) struct Simulations {
     setups: Mutex<HashMap<String, SetupCell>>,
+    playbacks: Mutex<HashMap<String, PlaybackCell>>,
     canceled: Arc<AtomicBool>,
+    /// What replays have worked out before, in any job or revision.
+    memo: Arc<ReplayMemo>,
 }
 
 impl Simulations {
-    pub(crate) fn new(canceled: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(canceled: Arc<AtomicBool>, memo: Arc<ReplayMemo>) -> Self {
         Self {
             setups: Mutex::default(),
+            playbacks: Mutex::default(),
             canceled,
+            memo,
         }
     }
 
@@ -115,8 +120,24 @@ impl Simulations {
     /// Stop at the first missing result or error so a later result built with
     /// fallback stock cannot outlive an earlier setup that needs to retry.
     pub(crate) fn reuse_completed(&mut self, previous: &Self, planned: &Planned) {
-        let previous = previous.setups.lock().expect("previous simulations");
+        let replays = previous.setups.lock().expect("previous simulations");
         let setups = self.setups.get_mut().expect("new simulations");
+        for setup in planned.plan["setups"].as_array().into_iter().flatten() {
+            let Some(id) = setup["id"].as_str() else {
+                break;
+            };
+            let Some(cell) = replays
+                .get(id)
+                .filter(|cell| matches!(cell.get(), Some(Ok(_))))
+            else {
+                break;
+            };
+            setups.insert(id.into(), Arc::clone(cell));
+        }
+        // Playbacks chain the same way and are reused on their own: one may
+        // be ready long before the replay of its setup.
+        let previous = previous.playbacks.lock().expect("previous playbacks");
+        let playbacks = self.playbacks.get_mut().expect("new playbacks");
         for setup in planned.plan["setups"].as_array().into_iter().flatten() {
             let Some(id) = setup["id"].as_str() else {
                 break;
@@ -127,8 +148,73 @@ impl Simulations {
             else {
                 break;
             };
-            setups.insert(id.into(), Arc::clone(cell));
+            playbacks.insert(id.into(), Arc::clone(cell));
         }
+    }
+
+    /// The playback of a setup's toolpaths: made once, from the blank or
+    /// from the stock the playback of the setup before it left.
+    pub(crate) fn playback(
+        &self,
+        rev: u64,
+        setup_id: &str,
+        part: &Part,
+        planned: &Planned,
+    ) -> PlaybackResult {
+        if !self.is_current() {
+            return Err(SimulationError::Unavailable(
+                "Simulation revision was superseded".into(),
+            ));
+        }
+        let entry = self
+            .playbacks
+            .lock()
+            .map_err(|err| err.to_string())?
+            .entry(setup_id.into())
+            .or_default()
+            .clone();
+        entry
+            .get_or_init(|| {
+                let started = Instant::now();
+                let previous_id = planned.plan["setups"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take_while(|setup| setup["id"] != setup_id)
+                    .last()
+                    .and_then(|setup| setup["id"].as_str());
+                let previous = previous_id.and_then(|id| {
+                    // Stock removed during a collision preview cannot establish
+                    // the incoming material for a subsequent setup.
+                    if crate::program::has_collision(planned, id) {
+                        return None;
+                    }
+                    let result = self.playback(rev, id, part, planned).ok()?;
+                    let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
+                    let other = geometry::display_frame(planned, Some(id)).ok()?;
+                    Some((result, this.transform_into(other)))
+                });
+                let transfer = previous
+                    .as_ref()
+                    .and_then(|(result, transform)| StockTransfer::new(&result.stock, *transform));
+                if !self.is_current() {
+                    return Err(SimulationError::Unavailable(
+                        "Simulation revision was superseded".into(),
+                    ));
+                }
+                let result = SetupPlayback::build(
+                    setup_id,
+                    part,
+                    planned,
+                    transfer,
+                    rev,
+                    self.canceled(),
+                    &self.memo,
+                );
+                log_timing(rev, &format!("{setup_id} playback"), started);
+                Ok(Arc::new(result?))
+            })
+            .clone()
     }
 
     /// The replay of a setup, if it has finished without error.
@@ -162,8 +248,6 @@ impl Simulations {
         entry
             .get_or_init(|| {
                 let started = Instant::now();
-                let setup = geometry::display_setup(planned, Some(setup_id))?;
-                let required_predecessor = setup["automatic_flip"]["predecessor"].as_str();
                 let previous_id = planned.plan["setups"]
                     .as_array()
                     .into_iter()
@@ -177,31 +261,16 @@ impl Simulations {
                     if crate::program::has_collision(planned, id) {
                         return None;
                     }
-                    if let Some(required) = required_predecessor {
-                        if id != required
-                            || planned.operation_outcomes.iter().any(|outcome| {
-                                outcome["setup"] == id
-                                    && matches!(
-                                        outcome["status"].as_str(),
-                                        Some(
-                                            "refused"
-                                                | "unavailable"
-                                                | "uncertain"
-                                                | "pending"
-                                                | "noTool"
-                                        )
-                                    )
-                            })
-                        {
-                            return None;
-                        }
-                    }
                     let result = self.get(rev, id, part, planned).ok()?;
                     let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
                     let other = geometry::display_frame(planned, Some(id)).ok()?;
+                    // Nor can a replay that could not run a toolpath, or
+                    // stopped short of the program's end.
                     (!result.issues.iter().any(|issue| {
-                        issue["severity"] == "error"
-                            && (required_predecessor.is_some() || issue["kind"] == "limit")
+                        (issue["severity"] == "error" && issue["kind"] == "limit")
+                            || issue["code"]
+                                .as_str()
+                                .is_some_and(|code| chipwise_verify::STOPS_DECODING.contains(&code))
                     }))
                     .then(|| (result, this.transform_into(other)))
                 });
@@ -213,15 +282,28 @@ impl Simulations {
                         "Simulation revision was superseded".into(),
                     ));
                 }
-                if let Some(predecessor) = required_predecessor
-                    && transfer.is_none()
-                {
-                    return Err(SimulationError::MissingPredecessorStock {
-                        predecessor: predecessor.to_owned(),
-                    });
+                let before = (self.memo.blends.counts(), self.memo.gouges.counts());
+                let result = SetupSimulation::build(
+                    setup_id,
+                    part,
+                    planned,
+                    transfer,
+                    rev,
+                    &self.memo,
+                    self.canceled(),
+                );
+                if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+                    let (blends, gouges) = (self.memo.blends.counts(), self.memo.gouges.counts());
+                    let taken = |now: (usize, usize), then: (usize, usize)| {
+                        let reused = now.0 - then.0;
+                        (reused, reused + now.1 - then.1)
+                    };
+                    let (blends, operations) = taken(blends, before.0);
+                    let (gouges, chords) = taken(gouges, before.1);
+                    eprintln!(
+                        "chipwise-cam server timing: revision {rev} {setup_id} took from earlier replays the blending of {blends} of {operations} operations and the part sweep of {gouges} of {chords} chords"
+                    );
                 }
-                let result =
-                    SetupSimulation::build(setup_id, part, planned, transfer, rev, self.canceled());
                 log_timing(rev, &format!("{setup_id} canonical simulation"), started);
                 Ok(Arc::new(result?))
             })
@@ -233,7 +315,6 @@ pub(crate) struct SetupSimulation {
     pub(crate) stock: Simulation,
     pub(crate) tolerance: f64,
     pub(crate) issues: Vec<Value>,
-    pub(crate) flip_stock: Option<flip_stock::Coverage>,
     /// [output::program_identity] of the replayed NC; `None` when the setup
     /// could not be posted and its planned motion was replayed instead.
     pub(crate) program: Option<String>,
@@ -246,19 +327,38 @@ pub(crate) struct SetupSimulation {
     /// operation's motion. Only a posted replay has the certified blends.
     machine_total: Option<f64>,
     machine_ops: BTreeMap<String, f64>,
+    /// The machine the program was replayed on, which tests sweep again.
+    #[cfg(test)]
+    pub(crate) machine: Box<dyn Kinematics>,
+    /// When each toolpath runs on the replay's own clock.
+    ops: Vec<Operation>,
+}
+
+pub(crate) struct Operation {
+    pub(crate) id: String,
+    color_index: usize,
+    pub(crate) t0: f64,
+    pub(crate) t1: f64,
+    tool: Option<String>,
+}
+
+/// What the verification replay adds to a playback once it has finished:
+/// this setup's problems, timed on the playback's clock, and the machine's
+/// own estimate of how long each toolpath takes.
+pub(crate) struct Checked<'a> {
+    pub(crate) problems: &'a [Value],
+    pub(crate) replay: Option<&'a SetupSimulation>,
+}
+
+/// One setup's toolpaths as the simulation view plays them.
+pub(crate) struct SetupPlayback {
+    pub(crate) stock: Unjudged,
+    transferred: bool,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
     tools: Vec<Tool>,
     ops: Vec<Operation>,
     volume: Mutex<VecDeque<(usize, Bytes)>>,
-}
-
-struct Operation {
-    id: String,
-    color_index: usize,
-    t0: f64,
-    t1: f64,
-    tool: Option<String>,
 }
 
 impl SetupSimulation {
@@ -268,245 +368,139 @@ impl SetupSimulation {
         planned: &Planned,
         transfer: Option<StockTransfer<'_>>,
         rev: u64,
+        memo: &ReplayMemo,
         canceled: &AtomicBool,
     ) -> Result<Self, SimulationError> {
-        // /mesh with this setup already expresses the part in its A=0 work frame.
-        let setup = geometry::display_setup(planned, Some(setup_id))?;
-        let Bounds { min, max } = serde_json::from_value(setup["stock"].clone())
-            .map_err(|err| format!("Stock bounds for {setup_id}: {err}"))?;
-        let mesh_deflection = part.mesh["deflection_mm"].as_f64().unwrap_or(0.);
-        if canceled.load(Ordering::Relaxed) {
-            return Err("Simulation revision was superseded".into());
-        }
-        let tolerance = planned.job.finish_tolerance_mm;
         let program = planned
             .programs
             .iter()
             .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
             .ok_or(NO_TOOLPATHS)?;
-        let started = Instant::now();
-        let mut issues = Vec::new();
-        // Replay the program the post writes, decoded the way the controller
-        // reads it. A setup that cannot be lowered or posted still replays
-        // what planned motion can be lowered, so it stays viewable; each
-        // failure is an error on its own toolpath and blocks export.
-        let replay = match output::post_setup_for_replay(part, planned, program, canceled) {
-            Ok((posted, lowered)) => Ok((posted, lowered)),
-            Err(_) if canceled.load(Ordering::Relaxed) => {
-                return Err("Simulation revision was superseded".into());
-            }
-            Err(failure) => Err(failure),
-        };
-        log_timing(rev, "simulation posting", started);
-        let simulation_mesh = geometry::simulation_mesh(part, planned, setup_id)?;
-        // Lowered moves carry part-frame tips, while setup meshes and stock
-        // volumes are in the setup work frame. Transform all geometry once.
-        let frame = geometry::display_frame(planned, Some(setup_id))?;
-        let mut failures = Vec::new();
-        let (lowered, mut motion, program_identity, lowering) = match replay {
-            Ok((posted, lowering)) => {
-                let lowered = Arc::clone(&lowering.setup);
-                let machine = lowered
-                    .lowering
-                    .machine
-                    .kinematics(&Setup::default())
-                    .map_err(|error| error.to_string())?;
-                let lines: Vec<_> = posted
-                    .move_lines
-                    .iter()
-                    .filter_map(|entry| {
-                        let lines = entry.lines?;
-                        Some(OperationLines {
-                            first: lines.first,
-                            last: lines.last,
-                            op: entry.operation,
-                            planned_feed: None,
-                        })
-                    })
-                    .collect();
-                let motion = decode_with_tools(
-                    &posted.text,
-                    &posted.machine_config,
-                    machine.as_ref(),
-                    &lines,
-                    None,
-                    &posted.gauge_lengths,
-                );
-                (
-                    lowered,
-                    motion,
-                    Some(output::program_identity(&posted.text)),
-                    Some(lowering),
-                )
-            }
-            Err(failure) => {
-                let (lowered, findings) =
-                    lower_for_view(part, planned, program, failure, canceled)?;
-                failures = findings;
-                let lowered = Arc::new(lowered);
-                let motion = lowered_motion(&lowered, &frame);
-                (lowered, motion, None, None)
-            }
-        };
-        // The replay numbers operations as lowering received them, which
-        // leaves out a toolpath that could not be lowered.
-        let op_ids: Vec<_> = lowered
-            .lowering
-            .lowered
-            .ops
-            .iter()
-            .map(|op| op.0.clone())
-            .collect();
-        let context = Context {
-            setup: Some(setup_id),
-            ops: &op_ids,
+        let labels = DiagnosticLabels::new(None, Some(planned));
+        let Replay {
+            stock,
             tolerance,
-            mesh_deflection,
-            excess: false,
-        };
-        for mut failure in failures {
-            failure.t = time_of(&motion, &op_ids, &failure);
-            issues.push(issue(&failure));
-        }
-        if let Some(lowering) = &lowering {
-            for mut finding in blend_findings(setup_id, &lowering.certified().unchecked_blends) {
-                finding.t = time_of(&motion, &op_ids, &finding);
-                issues.push(issue(&finding));
-            }
-        }
-        // The problem list carries what blocks the program; the decoder's
-        // warnings stay in the replay's own report.
-        issues.extend(
-            motion_findings(&motion, &context)
-                .iter()
-                .filter(|finding| finding.severity == Severity::Error)
-                .map(issue),
-        );
-        // The stock sweep sees stock and the part. Check the posted program
-        // against the setup's fixtures and the machine's own bodies too.
-        let machine = lowered
-            .lowering
-            .machine
-            .kinematics(&Setup::default())
-            .map_err(|error| error.to_string())?;
-        if program_identity.is_some() {
-            let started = Instant::now();
-            let clearance = clearance_findings(
-                part,
-                planned,
-                &lowered,
-                machine.as_ref(),
-                &motion,
-                &frame,
-                &context,
-                canceled,
-            )?;
-            issues.extend(clearance.iter().map(issue));
-            log_timing(rev, "simulation fixture and machine clearance", started);
-        }
-        let tools = playback::bind_tools(&mut motion, simulation_tools(&lowered)?)?;
-        let ops = operations(program, &op_ids, &motion);
-        let transferred = transfer.is_some();
-        let removal: Option<RemovalAuthorization> = if program.authorized_removal.is_empty() {
-            None
-        } else {
-            let volumes: Vec<_> = lowered
-                .lowering
-                .lowered
-                .ops
-                .iter()
-                .map(|op| program.authorized_removal.get(&op.0).cloned())
-                .collect();
-            Some(RemovalAuthorization::distance(move |op, point| {
-                volumes
-                    .get(op)
-                    .and_then(Option::as_ref)
-                    .map_or(f64::INFINITY, |volumes| {
-                        volumes.deviation_distance(frame.model(point).into())
-                    })
-            }))
-        };
-        // A bar is round in the part frame, so express its axis in the work
-        // frame rather than taking the work-frame box around it.
-        let stock_shape = match planned.job.stock.bar(part.bbox)? {
-            Some(bar) => StockShape::Cylinder {
-                start: frame.work(bar.start),
-                end: frame.work(bar.end),
-                radius: bar.radius,
-            },
-            None => StockShape::Box { min, max },
-        };
-        let started = Instant::now();
-        let stock = simulate_with_transfer_and_removal_until(
-            machine.as_ref(),
-            &motion.moves,
-            stock_shape,
-            &tools,
-            Some(&simulation_mesh),
-            Settings {
-                finish_tolerance: tolerance,
-                ..Settings::default()
-            },
+            program_findings,
+            stock_findings,
+            blank_note,
+            program: program_identity,
+            lowering,
+            transferred,
+            machine_total,
+            machine_ops,
+            motion,
+            #[cfg(test)]
+            machine,
+            ops: op_ids,
+            ..
+        } = Replay::build(ReplayInput {
+            setup: setup_id,
+            part,
+            planned,
+            operation_names: &output::operation_names(&labels, program),
             transfer,
-            removal,
+            memo: Some(memo),
             canceled,
-        )?;
-        log_timing(rev, "simulation stock replay", started);
-        let flip_stock = if setup["automatic_flip"].is_object() {
-            Some(flip_stock::review(
-                &stock,
-                setup,
-                part,
-                planned,
-                canceled,
-                &mut issues,
-            )?)
-        } else {
-            None
-        };
-        finished_faces::review(&stock, setup_id, planned, canceled, &mut issues)?;
-        issues.extend(stock_findings(&stock, &context).iter().map(issue));
-        if !transferred
-            && planned.plan["setups"]
-                .get(0)
-                .and_then(|first| first["id"].as_str())
-                != Some(setup_id)
-        {
-            issues.push(issue(&Finding {
-                setup: Some(setup_id.to_owned()),
-                t: Some(0.),
-                ..Finding::new(code::STOCK_FROM_BLANK, Class::Inconclusive, Severity::Note)
-            }));
-        }
-        let controller = lowering.as_ref().and_then(|lowering| {
-            let dialect = lowering.dialect().ok()?;
-            chipwise_cam::chain::controller_times(
-                &lowering.setup.lowering,
-                dialect.as_ref(),
-                lowering.certified(),
-            )
-            .ok()
-            .flatten()
-        });
-        let mut machine_ops = BTreeMap::new();
-        if let Some(times) = &controller {
-            let lowered = &lowered.lowering.lowered;
-            for (movement, seconds) in lowered.moves().zip(&times.moves) {
-                *machine_ops
-                    .entry(lowered.ops[movement.op].0.clone())
-                    .or_default() += seconds;
-            }
-        }
-        let machine_total = controller.map(|times| times.total_s);
+            timing: &|stage, started| log_timing(rev, stage, started),
+        })?;
+        // Rows keep the order the replay finds them in: the program's own
+        // findings, the faces left with stock, then the stock's other findings.
+        let mut issues: Vec<_> = program_findings.iter().map(issue).collect();
+        let ops = operations(planned, program, &op_ids, &motion);
+        // Stock left on the part's faces is not reported (Gardner,
+        // 2026-12-10): the stock view shows it, and it may be meant. A
+        // thread that was not cut cannot be seen there, so it is one note.
+        let (threads, others): (Vec<_>, Vec<_>) = stock_findings
+            .iter()
+            .partition(|finding| finding.code == code::THREAD_NOT_CUT);
+        issues.extend(threads::rows(part, &threads));
+        issues.extend(others.into_iter().map(issue));
+        issues.extend(blank_note.as_ref().map(issue));
         Ok(Self {
             stock,
             tolerance,
             issues,
-            flip_stock,
             program: program_identity,
             lowering,
             machine_total,
             machine_ops,
+            transferred,
+            #[cfg(test)]
+            machine,
+            ops,
+        })
+    }
+
+    /// When each toolpath runs on the replay's own clock, in program order.
+    pub(crate) fn operations(&self) -> &[Operation] {
+        &self.ops
+    }
+}
+
+/// Move each problem's time from the replay's clock to the playback's: the
+/// same fraction of the way through its toolpath. The two clocks time the
+/// same toolpaths differently (the replay decodes the posted program; the
+/// playback runs the planned feeds), so a time is carried over by where it
+/// falls in its toolpath. A problem whose toolpath one of them lacks keeps
+/// no time, except the setup-wide ones at the very start.
+pub(crate) fn retime(problems: &mut [Value], replayed: &[Operation], played: &[Operation]) {
+    let span = |ops: &[Operation], id: &str| {
+        ops.iter()
+            .find(|op| op.id == id && op.t1 > op.t0)
+            .map(|op| (op.t0, op.t1))
+    };
+    for problem in problems {
+        let Some(t) = problem["t"].as_f64() else {
+            continue;
+        };
+        let spans = problem["op"]
+            .as_str()
+            .and_then(|id| Some((span(replayed, id)?, span(played, id)?)));
+        problem["t"] = match spans {
+            Some(((r0, r1), (p0, p1))) => {
+                let fraction = ((t - r0) / (r1 - r0)).clamp(0., 1.);
+                json!(p0 + fraction * (p1 - p0))
+            }
+            None if t == 0. => json!(0.),
+            None => Value::Null,
+        };
+    }
+}
+
+impl SetupPlayback {
+    fn build(
+        setup_id: &str,
+        part: &Part,
+        planned: &Planned,
+        transfer: Option<StockTransfer<'_>>,
+        rev: u64,
+        canceled: &AtomicBool,
+        memo: &ReplayMemo,
+    ) -> Result<Self, SimulationError> {
+        let program = planned
+            .programs
+            .iter()
+            .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
+            .ok_or(NO_TOOLPATHS)?;
+        let Playback {
+            stock,
+            motion,
+            machine,
+            tools,
+            ops: op_ids,
+            transferred,
+        } = Playback::build(PlaybackInput {
+            setup: setup_id,
+            part,
+            planned,
+            transfer,
+            memo: Some(memo),
+            canceled,
+            timing: &|stage, started| log_timing(rev, stage, started),
+        })?;
+        let ops = operations(planned, program, &op_ids, &motion);
+        Ok(Self {
+            stock,
             transferred,
             motion,
             machine,
@@ -516,17 +510,30 @@ impl SetupSimulation {
         })
     }
 
+    /// When each toolpath plays, in program order.
+    pub(crate) fn operations(&self) -> &[Operation] {
+        &self.ops
+    }
+
+    /// What the view loads to play this setup. `checked` is what the
+    /// verification replay has to add, once it has finished; until then the
+    /// manifest says it is unverified and lists no problems.
     pub(crate) fn manifest(
         &self,
         rev: u64,
         setup: &str,
         url: String,
         resolution: usize,
-        problems: &[Value],
+        checked: Option<&Checked<'_>>,
         labels: &DiagnosticLabels,
     ) -> Value {
+        let replay = checked.and_then(|checked| checked.replay);
+        let problems = checked.map_or(&[][..], |checked| checked.problems);
         let volume = self.stock.volume_spec(resolution, self.motion.total);
-        let spec = &self.stock.summary;
+        // How much is left is the stock on screen. Whether it should be
+        // there, and whether the part was cut into or hit, is the
+        // verification replay's to say, and only its.
+        let verdict = replay.map(|replay| &replay.stock.summary);
         let joints = playback::joint_names(self.machine.as_ref());
         let ops: Vec<_> = self
             .ops
@@ -535,22 +542,22 @@ impl SetupSimulation {
                 json!({
                     "id":op.id, "name":labels.operation(&op.id).unwrap_or("Machining pass"),
                     "colorIndex":op.color_index, "t0":op.t0, "t1":op.t1, "tool":op.tool,
-                    "machineTime":self.machine_ops.get(&op.id),
+                    "machineTime":replay.and_then(|replay| replay.machine_ops.get(&op.id)),
                 })
             })
             .collect();
         json!({
-            "rev":rev,"setup":setup,"source":if self.program.is_some() { "posted" } else { "lowered" },"joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
+            "rev":rev,"setup":setup,"source":"planned","verified":checked.is_some(),"joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
             "kinematics":playback::kinematics(self.machine.as_ref()),
             "tools":self.tools, "ops":ops,
-            "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "machineTotal":self.machine_total, "timing":self.motion.timing,
+            "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "machineTotal":replay.and_then(|replay| replay.machine_total), "timing":self.motion.timing,
             "volume":{"url":url,"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
-                "remainingMm3":spec.remaining_mm3, "leftoverMaxMm":spec.leftover_max_mm,
-                "gougeMaxMm":spec.gouge_max_mm, "collisions":spec.collisions,
+                "remainingMm3":self.stock.remaining_mm3(),
+                "leftoverMaxMm":verdict.map(|stock| stock.leftover_max_mm),
+                "gougeMaxMm":verdict.map(|stock| stock.gouge_max_mm),
+                "collisions":verdict.map(|stock| stock.collisions),
                 "stockTransferred":self.transferred,
-                "maxTipFeedRatio":self.motion.max_tip_feed_ratio, "windingTurns":self.motion.winding_turns,
-                "windingTurnsByAxis":self.motion.winding_turns_by_axis,
             },
             "problems":problems,
         })
@@ -592,315 +599,6 @@ impl SetupSimulation {
     }
 }
 
-/// The planned motion in the setup work frame, for a setup the post refused.
-/// Warnings where the post leaves corner rounding to the controller and it
-/// could not be shown clear: each located operation on its own line, and one
-/// line for a cause no operation locates.
-fn blend_findings(setup: &str, unchecked: &[tcp::UncheckedBlend]) -> Vec<Finding> {
-    let finding = |op: Option<&str>, at: Option<[f64; 3]>, reason: &str| Finding {
-        setup: Some(setup.to_owned()),
-        op: op.map(str::to_owned),
-        at: at.map(|xyz| At {
-            frame: Frame::Part,
-            xyz,
-        }),
-        detail: Some(format!("Controller corner blending is unchecked: {reason}")),
-        ..Finding::new(
-            Code::scoped(code::POST, "blend_unchecked"),
-            Class::Unsupported,
-            Severity::Warning,
-        )
-    };
-    let mut findings: Vec<_> = unchecked
-        .iter()
-        .filter(|blend| blend.at.is_some())
-        .map(|blend| finding(Some(&blend.operation), blend.at, &blend.reason))
-        .collect();
-    let mut reasons: Vec<&str> = unchecked
-        .iter()
-        .filter(|blend| blend.at.is_none())
-        .map(|blend| blend.reason.as_str())
-        .collect();
-    reasons.dedup();
-    findings.extend(
-        reasons
-            .into_iter()
-            .map(|reason| finding(None, None, reason)),
-    );
-    findings
-}
-
-fn lowered_motion(lowered: &LoweredSetup, frame: &geometry::Frame) -> MotionProgram {
-    let moves = lowered::joint_moves(&lowered.lowering.lowered)
-        .into_iter()
-        .map(|mut movement| {
-            let work = |joints: &mut chipwise_kinematics::Joints| {
-                let [x, y, z, ..] = *joints;
-                joints[..3].copy_from_slice(&frame.work([x, y, z]));
-            };
-            work(&mut movement.from);
-            work(&mut movement.to);
-            movement.kind = match movement.kind {
-                MoveKind::Arc {
-                    center,
-                    normal,
-                    sweep,
-                } => MoveKind::Arc {
-                    center: frame.work(center),
-                    normal: frame.direction(normal),
-                    sweep,
-                },
-                MoveKind::Spline(mut curve) => {
-                    curve.controls_work = curve.controls_work.map(|point| frame.work(point));
-                    MoveKind::Spline(curve)
-                }
-                kind => kind,
-            };
-            movement
-        })
-        .collect();
-    MotionProgram {
-        moves,
-        tools: lowered
-            .lowering
-            .lowered
-            .tools
-            .iter()
-            .map(|tool| lowered.assignments[&tool.id.0].number)
-            .collect(),
-        findings: Vec::new(),
-        total: lowered.lowering.lowered.total_time_s,
-        timing: Timing::Feed,
-        max_tip_feed_ratio: 1.0,
-        winding_turns: 0.0,
-        winding_turns_by_axis: BTreeMap::new(),
-    }
-}
-
-/// Lower a setup the post refused, so that it can still be viewed.
-///
-/// `failure` is why posting it failed. Each failure becomes a finding on its
-/// own toolpath. A move that hits a machine body or cannot reposition keeps
-/// its nominal motion; a toolpath that cannot be lowered at all is left out
-/// and the rest of the setup is lowered without it.
-fn lower_for_view(
-    part: &Part,
-    planned: &Planned,
-    program: &SetupProgram,
-    failure: ChainError,
-    canceled: &AtomicBool,
-) -> Result<(LoweredSetup, Vec<Finding>), SimulationError> {
-    let mut findings = Vec::<Finding>::new();
-    let mut program = std::borrow::Cow::Borrowed(program);
-    let mut preview = false;
-    let mut posting = true;
-    let mut failure = Some(failure);
-    loop {
-        if let Some(error) = failure.take() {
-            if canceled.load(Ordering::Relaxed) {
-                return Err("Simulation revision was superseded".into());
-            }
-            let failed = match &error {
-                ChainError::Lowering(lowering) => lowering.operation(),
-                _ => None,
-            };
-            // The planner already lists a retained collision where it is;
-            // the post's refusal of that setup adds nothing.
-            let planned_collision = posting
-                && matches!(error, ChainError::Input(_))
-                && crate::program::has_collision(planned, &program.setup);
-            let mut finding = error.finding();
-            finding.setup = Some(program.setup.clone());
-            if finding.op.is_none() {
-                finding.op = failed
-                    .and_then(|index| program.toolpaths.get(index))
-                    .map(|path| path.op.0.clone());
-            }
-            if !planned_collision && !findings.iter().any(|known| known.id() == finding.id()) {
-                findings.push(finding);
-            }
-            match (&error, failed) {
-                // Posting failed; lowering on its own may still succeed.
-                (ChainError::Post(_) | ChainError::Input(_), _) if posting => {}
-                (
-                    ChainError::Lowering(
-                        LoweringError::MachineCollision { .. }
-                        | LoweringError::RepositionBlocked { .. },
-                    ),
-                    _,
-                ) if !preview => preview = true,
-                (ChainError::Lowering(_), Some(index)) if index < program.toolpaths.len() => {
-                    program.to_mut().toolpaths.remove(index);
-                    if program.toolpaths.is_empty() {
-                        return Err(SimulationError::NothingToReplay {
-                            issues: findings.iter().map(issue).collect(),
-                        });
-                    }
-                }
-                _ => return Err(SimulationError::Unavailable(error.to_string())),
-            }
-        }
-        posting = false;
-        let lowered = if preview {
-            LoweredSetup::build_preview(part, planned, &program, Some(canceled))
-        } else {
-            LoweredSetup::build(part, planned, &program, Some(canceled))
-        };
-        match lowered {
-            Ok(lowered) => return Ok((lowered, findings)),
-            Err(error) => failure = Some(error),
-        }
-    }
-}
-
-/// Accuracy of the fixture sweep, in millimetres. A program is planned
-/// millimetres clear of its fixtures, so this resolves any real contact.
-const CLEARANCE_TOLERANCE_MM: f64 = 0.01;
-/// Longest chord a curved or turning move is cut into for the fixture sweep.
-const CLEARANCE_CHORD_MM: f64 = 2.0;
-
-/// Check the decoded program against the bodies the stock sweep does not
-/// model: the setup's fixtures, with every tool assembly, and the machine's
-/// own bodies against the part, the fixtures and the blank. One machine
-/// finding is reported per operation.
-#[allow(clippy::too_many_arguments)]
-fn clearance_findings(
-    part: &Part,
-    planned: &Planned,
-    lowered: &LoweredSetup,
-    machine: &dyn Kinematics,
-    motion: &MotionProgram,
-    frame: &geometry::Frame,
-    context: &Context<'_>,
-    canceled: &AtomicBool,
-) -> Result<Vec<Finding>, String> {
-    let superseded = || "Simulation revision was superseded".to_owned();
-    // The replay runs in the setup's work frame; the bodies are modelled in
-    // the part's.
-    let to_part = |pose: Pose| Pose {
-        tip: frame.model(pose.tip),
-        axis: frame.model_direction(pose.axis),
-    };
-    let tip_to_part = |tip: [f64; 3]| frame.model(tip);
-    // The assembly behind each replay tool index.
-    let assemblies: Vec<_> = motion
-        .tools
-        .iter()
-        .map(|number| {
-            lowered
-                .assignments
-                .iter()
-                .find(|(_, assignment)| assignment.number == *number)
-                .and_then(|(id, _)| lowered.assemblies.get(id))
-        })
-        .collect();
-    let mut findings = Vec::new();
-    if !lowered.fixtures.is_empty() {
-        let mut scene = ClearanceScene::new();
-        for fixture in &lowered.fixtures {
-            scene
-                .add_mesh(&fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
-                .map_err(|error| error.to_string())?;
-        }
-        let bounds: Vec<_> = lowered
-            .fixtures
-            .iter()
-            .map(|fixture| fixture.mesh.bounds())
-            .collect();
-        let options = SweepOptions {
-            tolerance: CLEARANCE_TOLERANCE_MM,
-            ..SweepOptions::default()
-        };
-        for (tool, assembly) in assemblies.iter().enumerate() {
-            let Some(assembly) = assembly else {
-                continue;
-            };
-            if canceled.load(Ordering::Relaxed) {
-                return Err(superseded());
-            }
-            let chords =
-                clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
-            let bands = assembly.bounding_cylinders();
-            let contacts =
-                clearance::sweep_scene(&scene, assembly, &chords, options, Some((&bounds, &bands)))
-                    .map_err(|error| error.to_string())?;
-            findings.extend(clearance::fixture_findings(&chords, &contacts, context));
-        }
-    }
-    let model = &lowered.lowering.machine;
-    if !model.bodies().is_empty() {
-        let geometry = ProgramGeometry::new(part, &planned.job)?;
-        let meshes: Vec<_> = lowered
-            .fixtures
-            .iter()
-            .map(|fixture| fixture.as_mesh())
-            .collect();
-        let scene = chain::machine_scene(&geometry.part, &meshes, &geometry.stock)?;
-        let backend = scene.backend();
-        let checker = MachineBodyChecker::with_backend(model, lowered.lowering.setup(), backend)
-            .map_err(|error| error.to_string())?;
-        let obstacles: Vec<_> = scene.obstacles().collect();
-        let bodies: Vec<_> = assemblies
-            .iter()
-            .map(|assembly| {
-                assembly
-                    .map(|assembly| BodyAssembly::with_backend(assembly, backend))
-                    .transpose()
-                    .map_err(|error| error.to_string())
-            })
-            .collect::<Result<_, _>>()?;
-        let mut hit = None;
-        for movement in &motion.moves {
-            // One finding says the operation collides; the first is where.
-            if movement.op.is_some() && movement.op == hit {
-                continue;
-            }
-            if canceled.load(Ordering::Relaxed) {
-                return Err(superseded());
-            }
-            let assembly = movement
-                .tool
-                .and_then(|tool| bodies.get(tool))
-                .and_then(Option::as_ref);
-            if let Some(collision) = clearance::machine_collision(
-                &checker,
-                &obstacles,
-                assembly,
-                machine,
-                movement,
-                &tip_to_part,
-            ) {
-                findings.push(clearance::machine_finding(&collision, movement, context));
-                hit = movement.op;
-            }
-        }
-    }
-    findings.sort_by(|a, b| a.t.unwrap_or(0.).total_cmp(&b.t.unwrap_or(0.)));
-    Ok(findings)
-}
-
-/// When the replay reaches the place a finding names in an operation's
-/// canonical motion: that move's start, else the start of the operation.
-fn time_of(motion: &MotionProgram, replayed: &[String], finding: &Finding) -> Option<f64> {
-    let op = replayed
-        .iter()
-        .position(|id| Some(id) == finding.op.as_ref())?;
-    let source = finding.source.map(|span| MoveSource {
-        span: span.span,
-        index: span.index,
-    });
-    let mut moves = motion
-        .moves
-        .iter()
-        .filter(|movement| movement.op == Some(op));
-    let witness = source.and_then(|source| {
-        moves
-            .clone()
-            .find(|movement| movement.source == Some(source))
-    });
-    witness.or_else(|| moves.next()).map(|movement| movement.t0)
-}
-
 /// A finding as a row of the setup's problem list. Its text and its place
 /// in the list derive from the finding's typed fields.
 pub(crate) fn issue(finding: &Finding) -> Value {
@@ -908,6 +606,9 @@ pub(crate) fn issue(finding: &Finding) -> Value {
         "kind":chipwise_verify::kind(finding), "severity":finding.severity,
         "code":finding.code, "class":finding.class, "message":finding.text(),
         "line":finding.line, "t":finding.t, "op":finding.op,
+        // What an acceptance is recorded under: the finding's code and
+        // place, whatever its wording, line or time.
+        "finding":finding.id(),
     });
     // A place in the part's own frame is shown through the model frame.
     if let Some(at) = finding.at {
@@ -939,11 +640,17 @@ pub(crate) fn issue(finding: &Finding) -> Value {
     if let Some(source) = finding.source {
         issue["source"] = json!(source);
     }
+    // The `finding` of the row this one follows from.
+    if let Some(cause) = &finding.caused_by {
+        issue["causedByFinding"] = json!(cause);
+    }
+    if let Some(depth) = finding.observed {
+        issue["depth"] = json!(depth);
+    }
     if let Some(bounds) = finding.bounds {
         let size: [f64; 3] = std::array::from_fn(|i| bounds.max[i] - bounds.min[i]);
         issue["bounds"] = json!(bounds);
         issue["regionSize"] = json!(size);
-        issue["depth"] = json!(finding.observed);
         issue["regionFingerprint"] = json!(finding.fingerprint);
     }
     if finding.class == Class::Inconclusive && finding.code == code::GOUGE_WITHIN_MESH {
@@ -955,7 +662,10 @@ pub(crate) fn issue(finding: &Finding) -> Value {
 /// The setup's toolpaths with the time each spans in the replay. `replayed`
 /// names the operation behind each replay index; a toolpath the replay left
 /// out spans no time.
+/// The visits of a multi-orientation operation show as that one operation,
+/// spanning them all.
 fn operations(
+    planned: &Planned,
     program: &SetupProgram,
     replayed: &[String],
     motion: &MotionProgram,
@@ -982,81 +692,88 @@ fn operations(
                 .copied()
                 .unwrap_or_default();
             Operation {
-                id: operation.op.0.clone(),
+                id: planned.operation_of(&operation.op.0).to_owned(),
                 color_index,
                 t0,
                 t1,
                 tool: tool.map(|index| format!("T{}", motion.tools[index])),
             }
         })
-        .collect()
-}
-
-pub(crate) fn simulation_tools(lowered: &LoweredSetup) -> Result<BTreeMap<u32, Tool>, String> {
-    lowered
-        .definitions
-        .iter()
-        .map(|(id, definition)| {
-            let number = lowered.assignments[id].number;
-            let tool =
-                Tool::from_definition(number, definition, lowered.library.holder_for(definition))
-                    .ok_or_else(|| format!("Incomplete simulation geometry for T{number}"))?;
-            Ok((number, tool))
+        .fold(Vec::new(), |mut operations: Vec<Operation>, operation| {
+            match operations.last_mut() {
+                Some(visits) if visits.id == operation.id => visits.t1 = operation.t1,
+                _ => operations.push(operation),
+            }
+            operations
         })
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use chipwise_finding::{At, Body, Bounds, Frame, ToolPart};
+    use chipwise::replay::clearance_findings;
+    use chipwise_finding::{At, Body, Bounds, Frame, Severity, ToolPart};
+    use chipwise_sim::motion::{MoveKind, Timing};
+    use chipwise_verify::{Context, clearance};
 
     use super::*;
 
+    /// From #209: the view plays the planned feeds while the replay times
+    /// the posted program, so a finding moves to the same way through its
+    /// toolpath on the view's clock.
     #[test]
-    fn unchecked_blends_are_one_line_per_located_operation_and_per_cause() {
-        let unchecked = |operation: &str, at, reason: &str| tcp::UncheckedBlend {
-            operation: operation.into(),
-            at,
-            reason: reason.into(),
+    fn a_finding_keeps_its_place_in_its_toolpath_on_the_playback_clock() {
+        let operation = |id: &str, t0, t1| Operation {
+            id: id.into(),
+            color_index: 0,
+            t0,
+            t1,
+            tool: None,
         };
-        let findings = blend_findings(
-            "top",
-            &[
-                unchecked(
-                    "op-a",
-                    Some([1.0, 2.0, 3.0]),
-                    "corners could reach the part",
-                ),
-                unchecked(
-                    "op-b",
-                    None,
-                    "the controller blends without a path tolerance",
-                ),
-                unchecked(
-                    "op-c",
-                    None,
-                    "the controller blends without a path tolerance",
-                ),
-            ],
-        );
-        assert_eq!(findings.len(), 2);
-        assert_eq!(findings[0].op.as_deref(), Some("op-a"));
-        assert_eq!(findings[0].at.unwrap().xyz, [1.0, 2.0, 3.0]);
-        assert_eq!(findings[0].severity, Severity::Warning);
-        assert_eq!(findings[0].code.as_str(), "post.blend_unchecked");
-        assert_eq!((findings[1].op.as_deref(), findings[1].at), (None, None));
-        assert!(
-            findings[1]
-                .detail
-                .as_deref()
-                .unwrap()
-                .ends_with("without a path tolerance")
+        // The replay runs the first toolpath slower and so starts the
+        // second later. It left the third out; the playback has no fourth.
+        let replayed = [
+            operation("op-1", 0., 20.),
+            operation("op-2", 20., 30.),
+            operation("op-3", 30., 30.),
+            operation("op-4", 30., 40.),
+        ];
+        let played = [
+            operation("op-1", 0., 10.),
+            operation("op-2", 10., 20.),
+            operation("op-3", 20., 25.),
+        ];
+        let mut problems = vec![
+            json!({"op":"op-1", "t":5.}),
+            json!({"op":"op-2", "t":27.5}),
+            // On the clock, with a toolpath only one of them timed.
+            json!({"op":"op-3", "t":30.}),
+            json!({"op":"op-4", "t":35.}),
+            // About the whole setup, at its start.
+            json!({"t":0.}),
+            // Not on the clock at all.
+            json!({"op":"op-1"}),
+        ];
+        retime(&mut problems, &replayed, &played);
+        let times: Vec<_> = problems
+            .iter()
+            .map(|problem| problem["t"].clone())
+            .collect();
+        assert_eq!(
+            times,
+            [
+                json!(2.5),
+                json!(17.5),
+                Value::Null,
+                Value::Null,
+                json!(0.),
+                Value::Null
+            ]
         );
     }
 
     /// From #116: the product replay checks the posted program against the
-    /// setup's fixtures. The Bracket's own program stays clear of its vise,
-    /// and a move driven into the vise is found, located and attributed.
+    /// setup's fixtures. The drilled plate's own program stays clear of its
+    /// vise, and a move driven into the vise is found, located and attributed.
     #[test]
     fn the_replay_checks_the_decoded_program_against_the_fixtures() {
         use chipwise_cam::{Planner, analyse_step};
@@ -1064,9 +781,9 @@ mod tests {
 
         use crate::draft::Draft;
 
-        let bracket = include_bytes!("../../../cam/samples/bracket.step");
-        let part = analyse_step(bracket).unwrap();
-        let draft = Draft::new("bracket.step", "");
+        let plate = include_bytes!("../../../cam/fixtures/coupons/drilled-plate.step");
+        let part = analyse_step(plate).unwrap();
+        let draft = Draft::new("drilled-plate.step", "");
         let planned = Planner::default()
             .plan_preview(&part, draft.prepare(&part).unwrap())
             .unwrap();
@@ -1090,7 +807,7 @@ mod tests {
         let fixture = lowered
             .fixtures
             .first()
-            .expect("the Bracket sits in a vise");
+            .expect("the plate sits in a vise");
         let frame = geometry::display_frame(&planned, Some(setup)).unwrap();
         let bounds = fixture.mesh.bounds();
         let inside = frame.work(((bounds.min + bounds.max) * 0.5).to_array());
@@ -1128,6 +845,7 @@ mod tests {
             &motion,
             &frame,
             &context,
+            None,
             &AtomicBool::new(false),
         )
         .unwrap();
@@ -1153,6 +871,185 @@ mod tests {
         assert_eq!(row["contact_body"], "fixture");
         assert_eq!(row["with"], fixture.name.as_str());
         assert!(row["xyzPart"].is_array());
+    }
+
+    /// From #154: each toolpath answers only to the fixtures in place while
+    /// it runs, and a setup's stated clearance from its fixtures is part of
+    /// the check, not only touching.
+    #[test]
+    fn a_fixture_answers_to_its_own_toolpaths_and_the_setup_clearance() {
+        use chipwise_cam::{Planner, analyse_step};
+        use chipwise_sim::motion::JointMove;
+
+        use crate::{draft::Draft, program::LoweredSetup};
+
+        let plate = include_bytes!("../../../cam/fixtures/coupons/drilled-plate.step");
+        let part = analyse_step(plate).unwrap();
+        let draft = Draft::new("drilled-plate.step", "");
+        let planned = Planner::default()
+            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .unwrap();
+        let program = &planned.programs[0];
+        let setup = program.setup.as_str();
+        let simulation = Simulations::default()
+            .get(1, setup, &part, &planned)
+            .unwrap();
+        let frame = geometry::display_frame(&planned, Some(setup)).unwrap();
+        let first = &program.toolpaths[0];
+        let ops = vec![first.op.0.clone()];
+        let context = Context {
+            setup: Some(setup),
+            ops: &ops,
+            tolerance: simulation.tolerance,
+            mesh_deflection: 0.,
+            excess: false,
+        };
+        let joints = |[x, y, z]: [f64; 3]| [x, y, z, 0., 0., 0.];
+        let fixture_hits = |lowered: &LoweredSetup, to: [f64; 3]| {
+            let above = [to[0], to[1], to[2] + 200.];
+            let mut plunge = JointMove::new(MoveKind::Linear, joints(above), joints(to), 5., 9.);
+            plunge.tool = Some(0);
+            plunge.op = Some(0);
+            let motion = MotionProgram {
+                moves: vec![plunge],
+                tools: vec![lowered.assignments[&first.tool.0].number],
+                findings: Vec::new(),
+                total: 9.,
+                timing: Timing::Feed,
+                max_tip_feed_ratio: 1.,
+                winding_turns: 0.,
+                winding_turns_by_axis: BTreeMap::new(),
+            };
+            clearance_findings(
+                &part,
+                &planned,
+                lowered,
+                simulation.machine.as_ref(),
+                &motion,
+                &frame,
+                &context,
+                None,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .into_iter()
+            .filter(|finding| finding.code == clearance::FIXTURE_CONTACT)
+            .count()
+        };
+        let mut lowered = LoweredSetup::build(&part, &planned, program, None).unwrap();
+        let bounds = lowered.fixtures[0].mesh.bounds();
+        let middle = (bounds.min + bounds.max) * 0.5;
+        let inside = frame.work(middle.to_array());
+        assert!(
+            fixture_hits(&lowered, inside) > 0,
+            "the plunge meets the fixture"
+        );
+        // A fixture in place only for another toolpath is not in this one's way.
+        lowered.fixtures[0].operations = Some(vec!["another-toolpath".into()]);
+        lowered.fixtures.truncate(1);
+        assert_eq!(fixture_hits(&lowered, inside), 0);
+        lowered.fixtures[0].operations = None;
+        // A tip 1 mm above the fixture touches nothing, but breaks a 2 mm
+        // clearance the setup asks for.
+        let over = frame.work([
+            middle.to_array()[0],
+            middle.to_array()[1],
+            bounds.max.to_array()[2] + 1.,
+        ]);
+        assert_eq!(fixture_hits(&lowered, over), 0);
+        lowered.fixture_clearance_mm = 2.0;
+        assert!(
+            fixture_hits(&lowered, over) > 0,
+            "the plunge breaks the clearance"
+        );
+    }
+
+    /// From #138: the replay checks the posted motion against the finished
+    /// part with the exact contact sweep, so a gouge does not depend on the
+    /// stock's ray spacing. The cube's own program has none; a plunge 0.5 mm
+    /// into its top face is one.
+    #[test]
+    fn the_replay_finds_a_gouge_without_the_stock_grid() {
+        use chipwise_cam::{Planner, analyse_step};
+        use chipwise_sim::motion::JointMove;
+
+        use crate::{draft::Draft, program::LoweredSetup};
+
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let part = analyse_step(cube).unwrap();
+        let draft = Draft::new("cube.step", "");
+        let planned = Planner::default()
+            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .unwrap();
+        let program = &planned.programs[0];
+        let setup = program.setup.as_str();
+        let simulation = Simulations::default()
+            .get(1, setup, &part, &planned)
+            .unwrap();
+        let gouges: Vec<_> = simulation
+            .issues
+            .iter()
+            .filter(|issue| {
+                issue["code"] == "replay.gouge" || issue["code"] == "replay.gouge_unresolved"
+            })
+            .collect();
+        assert!(gouges.is_empty(), "{gouges:#?}");
+
+        let frame = geometry::display_frame(&planned, Some(setup)).unwrap();
+        let lowered = LoweredSetup::build(&part, &planned, program, None).unwrap();
+        let first = &program.toolpaths[0];
+        let ops = vec![first.op.0.clone()];
+        let context = Context {
+            setup: Some(setup),
+            ops: &ops,
+            tolerance: simulation.tolerance,
+            mesh_deflection: 0.,
+            excess: false,
+        };
+        let (min, max) = (part.bbox.min, part.bbox.max);
+        let top = frame.work([(min[0] + max[0]) / 2., (min[1] + max[1]) / 2., max[2]]);
+        let into = [top[0], top[1], top[2] - 0.5];
+        let joints = |[x, y, z]: [f64; 3]| [x, y, z, 0., 0., 0.];
+        let mut plunge = JointMove::new(
+            MoveKind::Linear,
+            joints([into[0], into[1], into[2] + 50.]),
+            joints(into),
+            5.,
+            9.,
+        );
+        plunge.tool = Some(0);
+        plunge.op = Some(0);
+        let motion = MotionProgram {
+            moves: vec![plunge],
+            tools: vec![lowered.assignments[&first.tool.0].number],
+            findings: Vec::new(),
+            total: 9.,
+            timing: Timing::Feed,
+            max_tip_feed_ratio: 1.,
+            winding_turns: 0.,
+            winding_turns_by_axis: BTreeMap::new(),
+        };
+        let findings = clearance_findings(
+            &part,
+            &planned,
+            &lowered,
+            simulation.machine.as_ref(),
+            &motion,
+            &frame,
+            &context,
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let gouge = findings
+            .iter()
+            .find(|finding| finding.code == chipwise_finding::code::GOUGE)
+            .unwrap_or_else(|| panic!("the plunge gouges the top face: {findings:#?}"));
+        assert!(
+            gouge.observed.is_some_and(|depth| depth > 0.4),
+            "{gouge:#?}"
+        );
+        assert_eq!(gouge.op.as_deref(), Some(first.op.0.as_str()));
     }
 
     /// From #146: a drill's rapid retract runs up the hole it has just
@@ -1227,6 +1124,7 @@ mod tests {
                 "contact_body":"part", "tool_part":"cutter",
                 "bounds":{"min":[0., 1., 2.], "max":[2., 4., 3.]},
                 "regionSize":[2., 3., 1.], "depth":0.2, "regionFingerprint":"cells",
+                "finding":gouge.id(),
             })
         );
 

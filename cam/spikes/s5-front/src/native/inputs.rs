@@ -3,7 +3,8 @@ use chipwise_cam::{
     engine::{
         NextPlanInput, OperationFrame,
         roughing_picks::{
-            extend_open_mouth, has_keep_outs, min_bore_diameter, picked_levels, picked_scope,
+            contained_geometry, extend_open_mouth, keep_out_triangles, min_bore_diameter,
+            picked_levels, picked_scope, vise_triangles,
         },
     },
     fixtures::lowest_side_depth,
@@ -21,15 +22,19 @@ use chipwise_ops_prismatic::{
 use rayon::prelude::*;
 use serde_json::Value;
 
-use super::region::RegionBound;
+use super::region::{BelowJaws, KeepOutShape, KeepOuts, RegionBound};
 use crate::{
-    clearance::PostedModel,
-    polygon_flow::standing,
-    section::{Level, Polylines, Section},
+    polygon_flow::{approached, beside, joined, standing, standing_removable},
+    section::{Level, Polylines, PostedModel, Section},
 };
 
 // Match the source section dump's declared curve discretization.
 const SECTION_CHORD_MM: f64 = 0.01;
+const KEEP_OUTS_COVER: &str = "The setup's keep-outs cover all the stock this toolpath would rough. \
+     Move a keep-out or exclude this toolpath from it.";
+/// Room kept between the widest part of the tool and a setup keep-out's
+/// footprint, mm.
+const KEEP_OUT_CLEARANCE_MM: f64 = 1.0;
 /// Least stock a roughing level leaves on a floor, mm.
 const MIN_FLOOR_SKIN_MM: f64 = 0.005;
 
@@ -43,13 +48,27 @@ pub(super) struct Recipe<'a> {
     part: &'a chipwise_geom::TriMesh,
     floors: Vec<PlanarFloor>,
     bores: Vec<PlanarBore>,
-    geometry: &'a Value,
+    geometry: std::borrow::Cow<'a, Value>,
     side_floor: Option<f64>,
     /// Picked floor footprint, in chart coordinates.
     region: Option<Region2>,
     /// The picked footprint joined to air through its open ends.
     approach: Option<Region2>,
     centre_limit: Option<Region2>,
+    /// The parts of the tool that do not cut: the height above the tip
+    /// each starts at, and its radius.
+    collars: Vec<(f64, f64)>,
+    /// A generated rest roughing: it cuts only within its region.
+    rest: bool,
+    /// Cut narrow straight strips with trochoidal loops.
+    trochoid: bool,
+    /// The part's outline along the tool axis, holes filled, and the vise
+    /// jaws grown by their clearance, where a vise limits the depth beside
+    /// the part.
+    silhouette: Option<(Region2, Region2)>,
+    /// Setup keep-outs in the chart: where tool centres may not go, and the
+    /// stock the operation leaves standing under them.
+    keep_outs: Option<KeepOutShape>,
 }
 
 pub(super) struct Scheduled {
@@ -58,19 +77,32 @@ pub(super) struct Scheduled {
     pub source: &'static str,
 }
 
+/// How far above a level's top the stock may stand and still be the
+/// level's own, mm: the surface an earlier level's floor leaves is a hair
+/// proud of the plane it cut.
+const SLAB_TOP_SLACK_MM: f64 = 0.1;
+
+/// The coarsest pitch, mm, at which a level looks for stock in its slab
+/// before reading it finely: a layer narrower than about one and a half
+/// of these is not found.
+const SLAB_SEARCH_PITCH_MM: f64 = 0.4;
+
 impl<'a> Recipe<'a> {
     pub(super) fn resolve(input: &'a NextPlanInput<'a>) -> Result<Self, String> {
-        // Keep-outs are not part of its stock model yet, so it would cut
-        // through one rather than around it.
-        if has_keep_outs(input) {
-            return Err(
-                "Adaptive Wavefront does not rough around setup keep-outs yet. \
-                 Remove the setup's keep-outs or exclude this toolpath from them."
-                    .into(),
-            );
-        }
-        let region: Option<Region2> = input
-            .geometry
+        // A picked machining boundary is moved for the tool before anything
+        // reads the footprint it limits.
+        let diameter = input
+            .tool
+            .and_then(|tool| tool["diameter"].as_f64())
+            .unwrap_or(0.0);
+        let wall_allowance = super::resolved(input.operation, "radial_allowance_mm")
+            .as_f64()
+            .unwrap_or(0.0);
+        let geometry = match contained_geometry(input, diameter, wall_allowance)? {
+            Some(moved) => std::borrow::Cow::Owned(moved),
+            None => std::borrow::Cow::Borrowed(input.geometry),
+        };
+        let region: Option<Region2> = geometry
             .get("roughing_region")
             .filter(|region| !region.is_null())
             .map(|region| serde_json::from_value(region.clone()))
@@ -93,21 +125,6 @@ impl<'a> Recipe<'a> {
             })
             .transpose()?;
         let frame = input.frame.clone()?;
-        // The stock audit that decides its links needs the tool along a
-        // part axis, which a rotary index gives and a free tilt does not.
-        if !frame
-            .axis
-            .get()
-            .to_array()
-            .iter()
-            .any(|component| (component.abs() - 1.0).abs() < 1e-9)
-        {
-            return Err(
-                "Adaptive Wavefront roughs along the part's X, Y or Z only for now. \
-                 Set the operation's tool axis to one of them."
-                    .into(),
-            );
-        }
         let part = input.part_mesh()?;
         let parameter = |key| super::resolved(input.operation, key);
         let number = |key| {
@@ -125,7 +142,7 @@ impl<'a> Recipe<'a> {
         if !(engagement > 0.0 && engagement <= 100.0) {
             return Err("Engagement must be in (0, 100] percent of diameter".into());
         }
-        let params = RoughingParams {
+        let mut params = RoughingParams {
             floor: number("floor_z_mm")?,
             stepdown: number("stepdown_mm")?,
             stepover: number("stepover_mm")?,
@@ -139,23 +156,40 @@ impl<'a> Recipe<'a> {
         };
         if let Some(bore) = min_bore_diameter(input.geometry)
             && let Some(diameter) = input.tool.and_then(|tool| tool["diameter"].as_f64())
-            && diameter + 2.0 * params.radial_allowance >= bore
         {
-            return Err(format!(
-                "The selected tool cannot fit the picked Ø{bore} mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance."
-            ));
+            let largest =
+                chipwise_cam::spec::adaptive::largest_tool_for_bore(bore, params.radial_allowance);
+            if diameter + 2.0 * params.radial_allowance >= bore {
+                return Err(format!(
+                    "The selected tool cannot fit the picked Ø{bore} mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance."
+                ));
+            }
+            if diameter > largest + 1e-9 {
+                return Err(format!(
+                    "The selected Ø{diameter} mm tool has no room to helix into and clear the picked Ø{bore} mm bore with the programmed radial allowance. Select a tool of Ø{largest:.1} mm or smaller."
+                ));
+            }
         }
         let cut_feed = number("feed_mm_min")?;
         let entry_feed = number("plunge_mm_min")?;
         if cut_feed <= 0.0 || entry_feed <= 0.0 {
             return Err("Cut and entry feed must be positive".into());
         }
-        // A ramp feed set on the toolpath; without one it ramps at the
-        // plunge feed, as before.
+        // A ramp feed set on the toolpath; without one, the entry ramp
+        // feed every strategy takes from the cutting data's slot feed.
         let ramp_feed = parameter("ramp_mm_min")
             .as_f64()
             .filter(|feed| feed.is_finite() && *feed > 0.0)
-            .unwrap_or(entry_feed);
+            .unwrap_or_else(|| {
+                chipwise_cam::engine::ramp_feed::entry_ramp_feed(
+                    input.operation.calculated.as_ref().unwrap_or(&Value::Null),
+                    None,
+                    entry_feed,
+                    cut_feed,
+                    input.machine.max_feed_mm_min,
+                    chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE.to_degrees(),
+                )
+            });
         // A picked floor bounds the levels itself, so feature floors and
         // reserved bores apply to whole-blank roughing only. The floors are
         // resolved along the setup's axis, so an indexed operation, which
@@ -171,18 +205,102 @@ impl<'a> Recipe<'a> {
                 .map_err(|error| format!("Resolving roughing floors: {error}"))?
                 .unwrap_or_default()
         };
-        let bores = if region.is_some() {
+        // An operation along its own orientation, as each angle of a 3+2
+        // roughing is, roughs every bore its tool fits, as other CAM
+        // systems' adaptive clearing does; a boundary leaves one out, and
+        // the hole operation finishes it.
+        let bores = if region.is_some() || input.operation.orientation.is_some() {
             Vec::new()
         } else {
             reserved_bores(input.part, frame)
         };
-        // With prior cuts, a picked floor is approached through its open
-        // ends, like any cleared area. On the blank, and for picked bores,
-        // the footprint itself is the clearing region.
+        // Below the vise jaws only what the part encloses is roughed, so
+        // whole-blank roughing steps on below them only as far as the
+        // part's lowest floor. A picked floor is its own depth.
+        let side_floor = lowest_side_depth(input.operation_setup);
+        if let Some(limit) = side_floor
+            && region.is_none()
+            && params.floor < limit
+        {
+            let lowest = floors
+                .iter()
+                .map(|floor: &PlanarFloor| floor.z)
+                .fold(limit, f64::min);
+            params.floor = params.floor.max(lowest);
+        }
+        let silhouette = match side_floor {
+            Some(_) => {
+                let invalid = |error: chipwise_geom::Plane2dError| {
+                    format!("Outlining the part below the vise jaws: {error}")
+                };
+                let (jaws, clearance) = vise_triangles(input)?;
+                let footprint = project(&jaws, frame);
+                let options = chipwise_geom::OffsetOptions {
+                    tolerance_mm: 0.005,
+                };
+                let jaws = if footprint.is_empty() {
+                    Region2::default()
+                } else {
+                    Region2::union_triangles(&footprint, options)
+                        .and_then(|jaws| jaws.offset(clearance, options))
+                        .map(|grown| grown.region)
+                        .map_err(invalid)?
+                };
+                Some((silhouette(&part, frame).map_err(invalid)?, jaws))
+            }
+            None => None,
+        };
+        // The tool, shank and holder stay off every setup keep-out, at every
+        // level: its footprint grown by the widest of them and a clearance
+        // is closed to tool centres. The judge still checks every move
+        // against the keep-out's real shape.
+        // Each keep-out triangle in the chart, with its highest point along
+        // the tool axis: a tip above that cannot bring the tool down on it.
+        let triangles: Vec<([Point2; 3], f64)> = keep_out_triangles(input)?
+            .iter()
+            .map(|triangle| {
+                let chart = triangle.map(|point| {
+                    frame
+                        .frame
+                        .inverse()
+                        .apply_point(PointIn::new(point))
+                        .into_inner()
+                });
+                (
+                    chart.map(|point| point.truncate()),
+                    chart
+                        .iter()
+                        .map(|point| point.z)
+                        .fold(f64::NEG_INFINITY, f64::max),
+                )
+            })
+            .collect();
+        let keep_outs = if triangles.is_empty() {
+            None
+        } else {
+            let tool = input.tool.ok_or("Adaptive Wavefront needs a tool")?;
+            let width = |key: &str| tool[key].as_f64().unwrap_or(0.0);
+            let radius = 0.5 * width("diameter");
+            let reach = 0.5
+                * width("diameter")
+                    .max(width("shank_diameter"))
+                    .max(width("holder_diameter"))
+                + KEEP_OUT_CLEARANCE_MM;
+            Some(KeepOutShape {
+                triangles,
+                centres: reach,
+                material: (reach - radius).max(0.0),
+                clearance: KEEP_OUT_CLEARANCE_MM,
+            })
+        };
+        // A picked floor is approached through its open ends, like any
+        // cleared area, and the stock in front of them goes with it: a
+        // finish of the floor runs out through them. For picked bores the
+        // footprint itself is the clearing region, and a picked boundary
+        // keeps the tool inside it.
         let approach = match &region {
             Some(region)
-                if input.has_prior_cuts()
-                    && input.geometry["chain_bounded_roughing"] != true
+                if input.geometry["chain_bounded_roughing"] != true
                     && input.geometry["generated_rest"] != true
                     && input.geometry["roughing_bores"].is_null() =>
             {
@@ -202,12 +320,27 @@ impl<'a> Recipe<'a> {
             part,
             floors,
             bores,
-            geometry: input.geometry,
-            side_floor: lowest_side_depth(input.operation_setup),
+            geometry,
+            side_floor,
+            silhouette,
+            trochoid: input
+                .operation
+                .overrides
+                .get(chipwise_cam::spec::adaptive::TROCHOIDAL_SLOTS)
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            keep_outs,
             region,
             approach,
             centre_limit,
+            collars: input.tool.map(collars).unwrap_or_default(),
+            rest: input.geometry["generated_rest"] == true,
         })
+    }
+
+    /// Whether this is a generated rest roughing.
+    pub(super) fn rest(&self) -> bool {
+        self.rest
     }
 
     /// The region every level's section is clipped to, if any.
@@ -223,12 +356,25 @@ impl<'a> Recipe<'a> {
             return Err("Native adapter requires a planar chart and a flat end mill".into());
         }
         let planar = PlanarLevels { part: self.part };
-        let picked = picked_levels(&planar, self.geometry, &self.params, self.side_floor)?;
+        let picked = picked_levels(&planar, &self.geometry, &self.params)?;
         let picked_floor = self.approach.as_ref().and(self.region.as_ref());
         let reserved = planar.with_features(&self.bores, &self.floors, picked_floor);
         let unbounded: &dyn LevelFamily = match &picked {
             Some(picked) => picked,
             None => &reserved,
+        };
+        let below_jaws =
+            self.side_floor
+                .zip(self.silhouette.as_ref())
+                .map(|(limit, (silhouette, jaws))| BelowJaws {
+                    inner: unbounded,
+                    limit,
+                    silhouette,
+                    jaws,
+                });
+        let unbounded: &dyn LevelFamily = match &below_jaws {
+            Some(below_jaws) => below_jaws,
+            None => unbounded,
         };
         // Prepared motion is never clipped afterwards, so a picked region
         // bounds the level sections instead of the operation input.
@@ -236,10 +382,19 @@ impl<'a> Recipe<'a> {
             inner: unbounded,
             region,
             centre_limit: self.centre_limit.as_ref(),
+            rest: self.rest,
         });
         let family: &dyn LevelFamily = match &bounded {
             Some(bounded) => bounded,
             None => unbounded,
+        };
+        let kept_off = self.keep_outs.as_ref().map(|shape| KeepOuts {
+            inner: family,
+            shape,
+        });
+        let family: &dyn LevelFamily = match &kept_off {
+            Some(kept_off) => kept_off,
+            None => family,
         };
         let stepped = family.levels(ctx, &self.params).map_err(|error| {
             // Nothing above the floor is nothing left to rough, not a fault.
@@ -250,7 +405,7 @@ impl<'a> Recipe<'a> {
             }
         })?;
         // Every floor the part or a pick ends on is a level of its own.
-        let stops: Vec<f64> = match &picked {
+        let mut stops: Vec<f64> = match &picked {
             Some(picked) => picked.floors().collect(),
             None => self
                 .floors
@@ -258,6 +413,11 @@ impl<'a> Recipe<'a> {
                 .map(|floor| floor.z + self.params.bottom_allowance)
                 .collect(),
         };
+        // The last level beside the part is one too.
+        stops.extend(
+            self.side_floor
+                .map(|limit| limit + self.params.bottom_allowance),
+        );
         let base = self.levels_through_floors(ctx, &stepped, &stops);
         // Each level's section is independent of the others.
         let mut schedule = base
@@ -273,6 +433,23 @@ impl<'a> Recipe<'a> {
                     .map_err(|e| e.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
+        // Keep-outs that cover everything the toolpath would cut are the
+        // reason it cuts nothing, and are named as that.
+        if let Some(kept_off) = &kept_off
+            && schedule
+                .iter()
+                .all(|scheduled| scheduled.section.removable.components().is_empty())
+        {
+            for &level in &base {
+                let open = kept_off
+                    .inner
+                    .section(ctx, level, &self.params)
+                    .map_err(|e| e.to_string())?;
+                if !open.removable.components().is_empty() {
+                    return Err(KEEP_OUTS_COVER.into());
+                }
+            }
+        }
         let sections: Vec<_> = schedule
             .iter()
             .map(|scheduled| &scheduled.section)
@@ -350,8 +527,7 @@ impl<'a> Recipe<'a> {
             .stock
             .ok_or("Native roughing requires incoming StockView")?;
         let bounds = stock
-            .clearance_bounds()
-            .map_err(|error| error.to_string())?
+            .material_bounds()
             .ok_or("Incoming StockView has no conservative enclosure")?;
         let inverse = self.frame.frame.inverse();
         let mut blank_min = [f64::INFINITY; 3];
@@ -383,78 +559,269 @@ impl<'a> Recipe<'a> {
             blank_max,
             cut_feed_mm_min: self.cut_feed,
             entry_feed_mm_min: self.entry_feed,
+            ramp_feed_mm_min: self.ramp_feed,
             flute_length_mm: ctx.cutter.flute_length(),
         })
     }
 
-    /// Everything the incoming stock holds above the plane at `depth`,
-    /// projected onto it, with the outline's sampling error.
-    pub(super) fn stock_above(
-        &self,
-        ctx: &PatternCtx<'_>,
-        depth: f64,
-    ) -> Result<(Polylines, f64), String> {
-        let stock = ctx
-            .stock
-            .ok_or("Native roughing requires incoming StockView")?;
-        let lift = |at| ctx.chart.lift(at, depth).map_err(|err| err.to_string());
-        let centre = lift(Point2::ZERO)?;
-        let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
-        let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
-        let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
-        let pitch = ctx.tolerance.total().min(0.1);
-        let above = stock
-            .section_above(&frame, pitch)
-            .map_err(|err| err.to_string())?;
-        Ok((polylines(&above.region)?, pitch))
-    }
-
-    /// Where the stock as it stands now holds material for a tip at
-    /// `depth`. Before any cut at that depth this is its planar section
-    /// there. After one, the stock's surface lies in the plane itself and
-    /// its sampling still reads a skin there, so the footprint of what
-    /// stands above a plane one tolerance higher is taken instead.
+    /// Where the stock as it stands now holds material for `level`. Before
+    /// any cut at its depth this is the section the level was scheduled
+    /// with, read again. After one, the stock's surface lies in the plane
+    /// itself, so the footprint of what stands strictly above the plane is
+    /// taken, inside the level's own stock outline; that read is exact
+    /// along the tool axis.
     pub(super) fn standing(
         &self,
         ctx: &PatternCtx<'_>,
         judge: &dyn PreparedJudge,
-        depth: f64,
+        level: &Level,
         cut_here: bool,
     ) -> Result<Polylines, String> {
+        let stock = judge.stock();
         if !cut_here {
-            let now =
-                stock_section(ctx, judge.stock(), depth).map_err(|error| error.to_string())?;
+            let now = stock_section(ctx, stock, level.depth).map_err(|error| error.to_string())?;
             return polylines(&now);
         }
-        let depth = depth + ctx.tolerance.total();
+        let mut outline = level.section.stock_polylines.iter().flatten();
+        let Some(&first) = outline.next() else {
+            return Ok(Vec::new());
+        };
+        let (low, high) = outline.fold((first, first), |(low, high), p| {
+            (
+                [low[0].min(p[0]), low[1].min(p[1])],
+                [high[0].max(p[0]), high[1].max(p[1])],
+            )
+        });
+        let pitch = standing_pitch(ctx, stock.sampling_error());
+        let clip = chipwise_geom::Aabb2 {
+            min: Point2::new(low[0], low[1]),
+            max: Point2::new(high[0], high[1]),
+        }
+        .expanded(pitch);
+        let depth = level.depth;
         let lift = |at| ctx.chart.lift(at, depth).map_err(|err| err.to_string());
         let centre = lift(Point2::ZERO)?;
         let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
         let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
         let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
-        let pitch = ctx.tolerance.total().min(0.1);
-        let above = judge
-            .stock()
-            .section_above(&frame, pitch)
+        let above = stock
+            .section_above(&frame, Some(clip), pitch)
             .map_err(|err| err.to_string())?;
         polylines(&above.region)
+    }
+
+    /// Stock whose top lies within `level`'s slab, from its floor up to its
+    /// top: what this level is to remove even where the stock at its floor
+    /// was already cut away, such as a layer one direction left beside a
+    /// round bar that another direction's floor passes under, or a skin the
+    /// level above left across a bore that opens into a cavity. Only stock
+    /// beside `protected` and beyond `floor`, the stock standing at the
+    /// floor, is returned. Stock that also stands above the slab is an
+    /// earlier level's. `cut_above` is the stock outline of the last level
+    /// this operation cut.
+    fn slab_stock(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &dyn PreparedJudge,
+        level: &Level,
+        floor: &Polylines,
+        protected: &Polylines,
+        cut_above: &Polylines,
+    ) -> Result<Polylines, String> {
+        let stock = judge.stock();
+        // Read wherever the tool centre may go, not only within the stock
+        // outline at the floor: the slab's stock can stand beyond it. Read
+        // too under what the level above cut: its floor is this slab's top,
+        // and where no stock stands at this floor below it, what it left
+        // lies wholly inside the slab.
+        let mut outline = level
+            .section
+            .stock_polylines
+            .iter()
+            .chain(&level.section.centre_domain_polylines)
+            .chain(cut_above)
+            .flatten();
+        let Some(&first) = outline.next() else {
+            return Ok(Vec::new());
+        };
+        let (low, high) = outline.fold((first, first), |(low, high), p| {
+            (
+                [low[0].min(p[0]), low[1].min(p[1])],
+                [high[0].max(p[0]), high[1].max(p[1])],
+            )
+        });
+        let pitch = standing_pitch(ctx, stock.sampling_error());
+        let bounds = |low: [f64; 2], high: [f64; 2], margin: f64| {
+            chipwise_geom::Aabb2 {
+                min: Point2::new(low[0], low[1]),
+                max: Point2::new(high[0], high[1]),
+            }
+            .expanded(margin)
+        };
+        let above = |height, clip, pitch| stock_above(ctx, judge, height, clip, pitch);
+        // Only stock beside the part that the floor does not already hold
+        // can be new. Most levels have none: a coarse read finds where to
+        // look, and only there are the two fine reads taken.
+        let coarse = (4.0 * pitch).max(SLAB_SEARCH_PITCH_MM);
+        let over = |above: &Polylines, rim: f64| {
+            let over = beside(&beside(above, protected), floor);
+            standing_removable(&over, &over, rim)
+        };
+        let near = over(
+            &above(level.depth, bounds(low, high, coarse), coarse)?,
+            0.75 * coarse,
+        );
+        let mut near = near.iter().flatten();
+        let Some(&first) = near.next() else {
+            return Ok(Vec::new());
+        };
+        let (low, high) = near.fold((first, first), |(low, high), p| {
+            (
+                [low[0].min(p[0]), low[1].min(p[1])],
+                [high[0].max(p[0]), high[1].max(p[1])],
+            )
+        });
+        let clip = bounds(low, high, 2.0 * coarse);
+        let over = over(&above(level.depth, clip, pitch)?, 1.5 * pitch);
+        if over.is_empty() {
+            return Ok(over);
+        }
+        // A level's floor leaves the stock's surface a hair proud of the
+        // plane it cut; that is still this level's top.
+        Ok(beside(
+            &over,
+            &above(level.top + SLAB_TOP_SLACK_MM, clip, pitch)?,
+        ))
     }
 
     /// Limits `level`, sectioned when the operation was scheduled, to the
     /// stock as it stands now: what the levels and passes before it have
     /// cut is neither stock nor material to remove. `cut_here` says a level
-    /// at the same depth has already been cut.
+    /// at the same depth has already been cut; `cut_below` that one deeper
+    /// has. Without either, every cut so far was made above this level's
+    /// floor, where a flat end mill leaves the stock in its plane as it was
+    /// scheduled, so that section is not read again. `cut_above` is the
+    /// stock outline of the last level this operation cut.
     pub(super) fn roll(
         &self,
         ctx: &PatternCtx<'_>,
         judge: &dyn PreparedJudge,
         level: &mut Level,
         cut_here: bool,
+        cut_below: bool,
+        cut_above: &Polylines,
     ) -> Result<(), String> {
-        let now = self.standing(ctx, judge, level.depth, cut_here)?;
+        let now = if cut_here || cut_below {
+            self.standing(ctx, judge, level, cut_here)?
+        } else {
+            level.section.stock_polylines.clone()
+        };
+        // Read before the section is limited, over the scheduled stock. A
+        // limit on the tool centres is the slab's limit too; it is left out.
+        let slab = if cut_here || self.centre_limit.is_some() {
+            Vec::new()
+        } else {
+            self.slab_stock(
+                ctx,
+                judge,
+                level,
+                &now,
+                &level.section.protected_polylines,
+                cut_above,
+            )?
+        };
         let section = &mut level.section;
         section.stock_polylines = standing(&section.stock_polylines, &now);
-        section.removable_polylines = standing(&section.removable_polylines, &now);
+        // The stock is sampled at this pitch; see `stock_section`.
+        let pitch = if cut_here {
+            standing_pitch(ctx, judge.stock().sampling_error())
+        } else {
+            ctx.tolerance.total().min(0.1)
+        };
+        let (removable, now) = if slab.is_empty() {
+            (section.removable_polylines.clone(), now)
+        } else {
+            section.stock_polylines = joined(&section.stock_polylines, &slab);
+            // The centres that reach it, as the section's own air margin.
+            let radius = level.tool_radius;
+            let margin = radius + (0.5 * radius).max(4.0 * pitch);
+            section.centre_domain_polylines = joined(
+                &section.centre_domain_polylines,
+                &approached(&slab, margin, &section.wall_offset_polylines),
+            );
+            (
+                joined(&section.removable_polylines, &slab),
+                joined(&now, &slab),
+            )
+        };
+        section.removable_polylines = standing_removable(&removable, &now, 1.5 * pitch);
+        self.keep_collars_clear(ctx, judge, level)
+    }
+
+    /// Keeps the tool centres of `level` away from stock that a part of
+    /// the tool that does not cut, its shank or holder, would run into at
+    /// this depth: stock standing above where that part starts, within
+    /// its radius and a cell of the sampled footprint. That takes in a
+    /// shank flush against a wall its own flutes cut higher up, which the
+    /// judge cannot tell from contact in sampled stock either. The judge
+    /// refuses such passes one by one, each against a boundary built for
+    /// the stock as it then stands; a level deep below standing stock
+    /// would offer it many.
+    fn keep_collars_clear(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &dyn PreparedJudge,
+        level: &mut Level,
+    ) -> Result<(), String> {
+        if level.section.removable_polylines.is_empty() {
+            return Ok(());
+        }
+        let top = self.stock_model(ctx)?.blank_max[2];
+        let pitch = standing_pitch(ctx, judge.stock().sampling_error());
+        let coarse = (4.0 * pitch).max(SLAB_SEARCH_PITCH_MM);
+        let bounds = |outline: &Polylines, margin: f64| {
+            let mut points = outline.iter().flatten();
+            let &first = points.next()?;
+            let (low, high) = points.fold((first, first), |(low, high), p| {
+                (
+                    [low[0].min(p[0]), low[1].min(p[1])],
+                    [high[0].max(p[0]), high[1].max(p[1])],
+                )
+            });
+            Some(
+                chipwise_geom::Aabb2 {
+                    min: Point2::new(low[0], low[1]),
+                    max: Point2::new(high[0], high[1]),
+                }
+                .expanded(margin),
+            )
+        };
+        for &(height, radius) in &self.collars {
+            let under = level.depth + height;
+            if under >= top {
+                continue;
+            }
+            // Most levels have nothing standing that high: a coarse read
+            // finds where to look, and only there is the fine one taken.
+            let Some(clip) = bounds(
+                &level.section.centre_domain_polylines,
+                radius + 2.0 * coarse,
+            ) else {
+                return Ok(());
+            };
+            let near = stock_above(ctx, judge, under, clip, coarse)?;
+            let Some(clip) = bounds(&near, 2.0 * coarse) else {
+                continue;
+            };
+            let standing = stock_above(ctx, judge, under, clip, pitch)?;
+            if standing.is_empty() {
+                continue;
+            }
+            let reach = approached(&standing, radius + pitch, &Vec::new());
+            let section = &mut level.section;
+            section.centre_domain_polylines = beside(&section.centre_domain_polylines, &reach);
+            section.wall_offset_polylines = joined(&section.wall_offset_polylines, &reach);
+        }
         Ok(())
     }
 
@@ -484,11 +851,101 @@ impl<'a> Recipe<'a> {
             tool_radius: ctx.cutter.profile().max_radius(),
             stepover: self.params.stepover,
             max_engagement_rad: self.params.max_engagement,
+            trochoid: self.trochoid,
             section,
         };
         level.validate(&[]).map_err(str::to_owned)?;
         Ok(level)
     }
+}
+
+/// The part's outline seen along `frame`'s tool axis, in its chart, with
+/// every hole filled in.
+/// Part-frame triangles seen along `frame`'s tool axis, in its chart.
+fn project(triangles: &[[Point3; 3]], frame: OperationFrame) -> Vec<[Point2; 3]> {
+    let inverse = frame.frame.inverse();
+    triangles
+        .iter()
+        .map(|triangle| {
+            triangle.map(|point| {
+                inverse
+                    .apply_point(PointIn::new(point))
+                    .into_inner()
+                    .truncate()
+            })
+        })
+        .collect()
+}
+
+fn silhouette(
+    part: &chipwise_geom::TriMesh,
+    frame: OperationFrame,
+) -> Result<Region2, chipwise_geom::Plane2dError> {
+    let options = chipwise_geom::OffsetOptions {
+        tolerance_mm: 0.005,
+    };
+    let triangles: Vec<_> = (0..part.triangles().len() as u32)
+        .filter_map(|index| part.triangle(index))
+        .collect();
+    let shadow = Region2::union_triangles(&project(&triangles, frame), options)?;
+    let mut filled = Region2::default();
+    for component in shadow.components() {
+        let outer = Region2::from_contours(vec![component.outer.clone()], options.tolerance_mm)?;
+        filled = filled
+            .boolean(&outer, chipwise_geom::BooleanOp::Union, options)?
+            .region;
+    }
+    Ok(filled)
+}
+
+/// The pitch the footprint of stock standing above a level is read at,
+/// for a stock model with this sampling error (half the diagonal of its
+/// cell). Sideways the model resolves nothing finer than its pitch, so
+/// a finer read samples the same cells over and over: at a finishing
+/// tolerance that is millions of reads a level for no added detail.
+/// The parts of a tool that do not cut, as the height above the tip each
+/// starts at and its radius: the shank above the flutes and the holder at
+/// the stickout.
+fn collars(tool: &Value) -> Vec<(f64, f64)> {
+    let value = |key: &str| tool[key].as_f64().filter(|value| value.is_finite());
+    [
+        ("flute_length", "shank_diameter"),
+        ("stickout", "holder_diameter"),
+    ]
+    .into_iter()
+    .filter_map(|(height, diameter)| Some((value(height)?, 0.5 * value(diameter)?)))
+    .filter(|&(height, radius)| height > 0.0 && radius > 0.0)
+    .collect()
+}
+
+/// The footprint of the stock standing above `height` on the tool axis,
+/// within `clip`, sampled at `pitch`.
+fn stock_above(
+    ctx: &PatternCtx<'_>,
+    judge: &dyn PreparedJudge,
+    height: f64,
+    clip: chipwise_geom::Aabb2,
+    pitch: f64,
+) -> Result<Polylines, String> {
+    let lift = |at| ctx.chart.lift(at, height).map_err(|err| err.to_string());
+    let centre = lift(Point2::ZERO)?;
+    let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
+    let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
+    let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
+    polylines(
+        &judge
+            .stock()
+            .section_above(&frame, Some(clip), pitch)
+            .map_err(|err| err.to_string())?
+            .region,
+    )
+}
+
+fn standing_pitch(ctx: &PatternCtx<'_>, sampling_error: f64) -> f64 {
+    ctx.tolerance
+        .total()
+        .min(0.1)
+        .max(sampling_error * std::f64::consts::SQRT_2)
 }
 
 fn polylines(region: &Region2) -> Result<Polylines, String> {

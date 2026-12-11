@@ -11,6 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 chipwise-cam = { path = "../chipwise-cam" }
+chipwise-contact = { path = "../chipwise-contact" }
+chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-dexel = { path = "../chipwise-dexel" }
 chipwise-finding = { path = "../chipwise-finding" }
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-geom = { path = "../chipwise-geom" }

@@ -1,9 +1,10 @@
+use crate::spec::OpKind;
 use std::{collections::BTreeMap, fs, path::Path, time::Instant};
 
 use chipwise_camcheck::{Case, Fixture, ToolDefinition, gate::standard_gates, posted::PostedCase};
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Point2, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_post::tcp;
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{MoveKind, Span, Toolpath, ValidateOptions};
 use serde_json::json;
 
@@ -24,7 +25,7 @@ fn production_facing_uses_the_bottom_mount() {
     let job = Job {
         setups: vec![JobSetup {
             id: "bottom".into(),
-            side: "bottom".into(),
+            axes: crate::SetupAxes::facing("bottom").unwrap(),
             ..JobSetup::default()
         }],
         ..Job::default()
@@ -58,7 +59,7 @@ fn production_facing_uses_the_bottom_mount() {
         .job
         .operations
         .iter()
-        .find(|op| op.setup == "bottom" && op.kind == "facing")
+        .find(|op| op.setup == "bottom" && op.kind == OpKind::Facing)
         .unwrap();
     assert_eq!(facing.params["bottom_allowance_mm"]["value"], 0.2);
 }
@@ -68,13 +69,19 @@ fn fractional_stepover_uses_the_same_cutting_calculation_as_millimetres() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let index = job
         .operations
         .iter()
-        .position(|op| op.kind == "facing")
+        .position(|op| op.kind == OpKind::Facing)
         .unwrap();
     let id = job.operations[index].id.clone();
     job.operations[index]
@@ -149,7 +156,7 @@ fn production_facing_samples() {
             .unwrap();
         let mut job = initial.job;
         for op in &mut job.operations {
-            op.enabled = op.kind == "facing";
+            op.enabled = op.kind == OpKind::Facing;
         }
         let start = Instant::now();
         let planned = planner.plan_preview(&part, job.clone()).unwrap();
@@ -368,6 +375,7 @@ fn post_facing(
             tolerance: env.tolerance,
             scene: &scene,
             stock: &env.stock,
+            remember: None,
             tools: &BTreeMap::from([(
                 path.tool.0.clone(),
                 chain::LowerTool {
@@ -490,33 +498,6 @@ fn save_workbench_job(output: &Path, sample: &str, part: &StepPart, job: &Job) {
 }
 
 #[test]
-fn manifold_bottom_facing_plans_after_the_top_contour() {
-    // The top setup's contour leaves non-box stock that is too fine to
-    // contour natively; clearance must use the coarse outer bound.
-    let part = analyse_step(include_bytes!("../../../../../cam/samples/manifold.step")).unwrap();
-    let planned = Planner::default()
-        .plan_preview(&part, Job::default())
-        .unwrap();
-    let facings: Vec<_> = planned
-        .job
-        .operations
-        .iter()
-        .filter(|op| op.kind == "facing" && op.enabled)
-        .collect();
-    assert!(facings.len() >= 2, "expected top and bottom facing");
-    for op in facings {
-        assert_eq!(
-            op.status.as_deref(),
-            Some("planned"),
-            "{} ({}): {:?}",
-            op.name,
-            op.setup,
-            op.reason
-        );
-    }
-}
-
-#[test]
 fn facing_parameter_errors() {
     super::super::trace::params_tests::assert_param_errors(
         &super::Planner,
@@ -610,7 +591,13 @@ fn facing_cuts(overrides: &[(&str, Value)]) -> (Vec<chipwise_toolpath::Move>, f6
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let op = job
@@ -726,7 +713,13 @@ fn a_skim_deeper_than_the_stepdown_is_refused() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let op = job

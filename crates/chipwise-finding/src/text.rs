@@ -19,6 +19,20 @@ pub(crate) fn line(finding: &Finding) -> String {
             Some(ToolPart::Cutter) | None => "Tool contacts remaining stock",
         },
         known if *known == code::EXCESS => "Excess stock remains",
+        known if *known == code::THREAD_NOT_CUT => {
+            return match detail {
+                Some(thread) => format!("{thread} hole is not threaded"),
+                None => "A threaded hole is not threaded".into(),
+            };
+        }
+        known if *known == code::AXIS_MISMATCH => {
+            return match finding.observed {
+                Some(degrees) => {
+                    format!("The program holds the tool {degrees:.1}° from the planned axis")
+                }
+                None => "The program holds the tool off the planned axis".into(),
+            };
+        }
         known if *known == code::STOCK_FROM_BLANK => {
             "This setup starts from its stock box because previous setup stock transfer is unavailable."
         }
@@ -62,6 +76,21 @@ mod tests {
             refused.text(),
             "The setup program could not be posted: no TCP"
         );
+
+        let axis = Finding {
+            observed: Some(30.0),
+            ..Finding::new(code::AXIS_MISMATCH, Class::Collision, Severity::Error)
+        };
+        assert_eq!(
+            axis.text(),
+            "The program holds the tool 30.0° from the planned axis"
+        );
+
+        let thread = Finding {
+            detail: Some("M5×0.8".into()),
+            ..Finding::new(code::THREAD_NOT_CUT, Class::Skipped, Severity::Note)
+        };
+        assert_eq!(thread.text(), "M5×0.8 hole is not threaded");
 
         let limit = Finding::new(
             Code::scoped(code::CONTROLLER, "joint_limit"),

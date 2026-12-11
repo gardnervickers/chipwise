@@ -2,12 +2,12 @@ use std::f64::consts::{PI, TAU};
 
 use chipwise_camcheck::{Case, ToolDefinition};
 use chipwise_camcore::chart::CylinderChart;
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     Contour2, FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, Polyline2, Seg2, SurfaceHint,
     TriMesh, Unit3, Vec3,
 };
 use chipwise_ops_prismatic::trace::{Trace, TracePath};
-use chipwise_sim::stock::StockShape;
 use chipwise_tools::{Geometry, Tool, ToolKind};
 
 pub const DATUM: f64 = 0.60;

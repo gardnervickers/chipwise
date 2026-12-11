@@ -10,8 +10,12 @@
 //!   unsupported blocks, motion the replay cannot bound.
 //! - [stock_findings] reports what the stock sweep found: rapids and
 //!   non-cutting contact with stock, and gouges into the part.
+//! - [axis_findings] reports cutting moves the program holds off their
+//!   planned tool axis.
 //! - [clearance] checks the same motion against the bodies the stock sweep
 //!   does not model: fixtures and the machine.
+//! - [mark_consequences] names what follows from a toolpath the replay had
+//!   to leave out.
 //!
 //! Locations are in the replay's own frame, the setup work frame with every
 //! rotary at zero.
@@ -19,22 +23,27 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use chipwise_dexel::{stock::Collision, tool::Component};
 use chipwise_finding::{
     At, Body, Bounds, Class, Code, Finding, Frame, Severity, Span, ToolPart, code,
 };
 use chipwise_gcode::contract::Severity as DecoderSeverity;
 use chipwise_sim::{
-    motion::{MotionFinding, MotionProgram, MoveSource},
-    stock::{Collision, Region, RegionKind, Simulation},
-    tool::Component,
+    motion::{MotionFinding, MotionProgram, MoveSource, OperationLines},
+    verdict::{Region, RegionKind, Simulation},
 };
 
+mod axis;
 pub mod clearance;
+pub mod threads;
+
+pub use axis::{PlannedAxis, axis_findings};
+pub use threads::{ThreadedHole, threads_not_cut};
 
 pub use chipwise_finding as finding;
 
 /// What a replay's findings are attributed to and judged against.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Context<'a> {
     /// Setup the replayed program belongs to.
     pub setup: Option<&'a str>,
@@ -59,6 +68,46 @@ impl Context<'_> {
 
     fn op(&self, index: Option<usize>) -> Option<String> {
         self.ops.get(index?).cloned()
+    }
+}
+
+/// Whether a finding depends on the stock earlier toolpaths leave: contact
+/// with stock still standing, and stock left at the end. A gouge into the
+/// part, or contact with a fixture or the machine, is the motion's own doing
+/// whatever was cut before it.
+pub fn reads_stock(finding: &Finding) -> bool {
+    finding.body == Some(Body::Stock) && matches!(finding.class, Class::Collision | Class::Excess)
+}
+
+/// Mark the findings that follow from toolpaths a replay went on without.
+///
+/// A replay that cannot run one toolpath of a setup leaves it out and
+/// replays the rest, so the setup can still be looked at. The stock that
+/// toolpath would have removed is then still standing: a later toolpath can
+/// meet it, and it counts as left at the end. Those findings are true of
+/// the motion replayed and may not be of the whole program.
+///
+/// `order` is the setup's operations in program order. `left_out` holds
+/// each operation left out with the id of the finding that says why. Every
+/// finding that [reads the stock](reads_stock) gets, as its cause, the first
+/// left-out operation before its own; stock left at the end, the first one
+/// of all. A finding on an operation `order` does not name is left alone.
+pub fn mark_consequences(order: &[&str], left_out: &[(String, String)], findings: &mut [Finding]) {
+    let position = |op: &str| order.iter().position(|known| *known == op);
+    let mut causes: Vec<(usize, &str)> = left_out
+        .iter()
+        .filter_map(|(op, cause)| Some((position(op)?, cause.as_str())))
+        .collect();
+    causes.sort_unstable();
+    for finding in findings.iter_mut().filter(|finding| reads_stock(finding)) {
+        let before = match finding.class {
+            Class::Excess => Some(usize::MAX),
+            _ => finding.op.as_deref().and_then(position),
+        };
+        let cause = before.and_then(|own| causes.iter().find(|(index, _)| *index < own));
+        if let Some((_, cause)) = cause {
+            finding.caused_by = Some((*cause).to_owned());
+        }
     }
 }
 
@@ -90,6 +139,19 @@ pub fn motion_findings(motion: &MotionProgram, context: &Context<'_>) -> Vec<Fin
         .collect()
 }
 
+/// Decoder conditions the replay stops at: what the controller does from
+/// there on is not bounded, so the rest of the setup's program is neither
+/// timed nor swept. They are doubts, not faults, so they do not block
+/// (Gardner, 2026-12-09); a host must not carry the stock such a replay
+/// leaves into the next setup.
+pub const STOPS_DECODING: [&str; 2] = ["controller.unbounded_blend", "controller.tcp_ik_budget"];
+
+/// Whether the replay stopped at this finding, so the stock it leaves is not
+/// the program's ([STOPS_DECODING]).
+pub fn stops_decoding(finding: &Finding) -> bool {
+    STOPS_DECODING.contains(&finding.code.as_str())
+}
+
 fn controller_finding(finding: &MotionFinding, context: &Context<'_>) -> Finding {
     let class = match finding.code.as_str() {
         "joint_limit" | "tcp_axis_unreachable" | "tcp_singularity" => Class::Unreachable,
@@ -97,22 +159,27 @@ fn controller_finding(finding: &MotionFinding, context: &Context<'_>) -> Finding
         "unbounded_blend" | "tcp_ik_budget" => Class::Inconclusive,
         _ => Class::Unsupported,
     };
+    // Something the replay could not settle is a doubt, not a fault: it is
+    // listed and does not block. Anything the decoder found wrong keeps its
+    // weight.
     let severity = match finding.severity {
+        _ if class == Class::Inconclusive => Severity::Warning,
         DecoderSeverity::Error => Severity::Error,
         DecoderSeverity::Warning => Severity::Warning,
     };
+    let code = Code::scoped(code::CONTROLLER, &finding.code);
+    let mut detail = finding.message.clone();
+    if STOPS_DECODING.contains(&code.as_str()) {
+        detail.push_str(" The rest of this setup's program was not checked.");
+    }
     Finding {
         op: context.op(finding.op),
         at: finding.location.and_then(at),
         line: finding.line,
         source: span(finding.source),
         t: Some(finding.t),
-        detail: Some(finding.message.clone()),
-        ..context.finding(
-            Code::scoped(code::CONTROLLER, &finding.code),
-            class,
-            severity,
-        )
+        detail: Some(detail),
+        ..context.finding(code, class, severity)
     }
 }
 
@@ -226,6 +293,8 @@ pub fn kind(finding: &Finding) -> &'static str {
         Class::Collision if rapid => "rapid_into_stock",
         Class::Collision => "collision",
         Class::Excess => "left",
+        // A thread that was not cut is material left in the hole.
+        _ if finding.code == code::THREAD_NOT_CUT => "left",
         _ => "limit",
     }
 }
@@ -238,5 +307,33 @@ fn tool_part(component: Component) -> ToolPart {
     }
 }
 
+/// The operation each rotary positioning line belongs to, as decoder line
+/// ranges to add to `lines`: the operation of the first range after it.
+///
+/// A post turns the rotaries to a tool's first move after its tool change
+/// (`Posted::rotary_position_lines`). That line is in no planned move's
+/// range, so without this the decoded turn has no operation and a finding
+/// on it is listed against the setup instead of on the toolpath it turns
+/// the part for. A line after every range belongs to none.
+pub fn positioning_lines(lines: &[OperationLines], positioning: &[usize]) -> Vec<OperationLines> {
+    positioning
+        .iter()
+        .filter_map(|&line| {
+            let next = lines
+                .iter()
+                .filter(|range| range.first > line)
+                .min_by_key(|range| range.first)?;
+            Some(OperationLines {
+                first: line,
+                last: line,
+                op: next.op,
+                planned_feed: None,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod positioning;
 #[cfg(test)]
 mod tests;

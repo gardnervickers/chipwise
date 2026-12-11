@@ -2,8 +2,8 @@
 //!
 //! Planning leftovers explain intentional residual stock alongside replay findings.
 
+use chipwise_cam::verification::leftover_count;
 pub(crate) use chipwise_cam::verification::stock_review;
-use chipwise_cam::verification::{fixture_leftover_message, leftover_count};
 use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned};
 use chipwise_finding::{Class, Finding, Severity, code};
 use serde::Deserialize;
@@ -18,23 +18,29 @@ use crate::{
     simulation::{SimulationError, Simulations},
 };
 
-const ADAPTIVE_STOCK_LEFT: &str = "adaptiveStockLeft";
+use chipwise::release;
+
+
+/// A problem row as the library's release rule reads it.
+pub(crate) fn release_problem(problem: &Value) -> release::Problem<'_> {
+    let mut read = release::Problem::default();
+    read.severity = serde_json::from_value(problem["severity"].clone()).ok();
+    read.kind = problem["kind"].as_str();
+    read.accepted = problem["accepted"] == true;
+    read.region_fingerprint = problem["regionFingerprint"].as_str();
+    read
+}
 
 pub(crate) fn blocks_post(problem: &Value) -> bool {
-    problem["accepted"] != true && (problem["severity"] == "error" || problem["blocksPost"] == true)
+    release::blocks_post(&release_problem(problem))
 }
 
 pub(crate) fn can_accept(problem: &Value) -> bool {
-    problem["severity"] == "note"
-        || (problem["kind"] == "left"
-            && problem["severity"] == "warning"
-            && problem["regionFingerprint"].is_string())
+    release::can_accept(&release_problem(problem))
 }
 
 pub(crate) fn region_review_key(problem: &Value) -> Option<String> {
-    problem["regionFingerprint"]
-        .as_str()
-        .map(|fingerprint| format!("region:{fingerprint}"))
+    release::region_review_key(&release_problem(problem))
 }
 
 pub(crate) fn simulation_evidence(
@@ -67,27 +73,29 @@ pub(crate) fn simulation_evidence(
             .filter(|outcome| outcome["setup"] == setup.setup)
             .flat_map(|outcome| {
                 outcome.fixture_leftovers().map(|fixture| {
-                    json!({
-                        "kind":"left", "severity":"note", "source":"fixtureTrim",
-                        "message":fixture_leftover_message(fixture),
-                        "op":outcome["id"], "fixture":fixture, "contact_body":"stock", "what":"",
-                    })
-                }).chain(outcome.wall_leftovers().map(|leftover| {
-                    json!({
-                        "kind":"left", "severity":"note", "source":"wallFinish",
-                        "message":leftover["text"], "wallLeftover":leftover["name"],
-                        "xyz":leftover["xyz"], "depth":leftover["remainingMm"], "radiusMm":leftover["radiusMm"],
-                        "op":outcome["id"], "contact_body":"stock", "what":"",
-                    })
-                })).chain(outcome.adaptive_gaps().iter().map(|gap| {
-                    json!({
-                        "kind":"left", "severity":"note", "source":ADAPTIVE_STOCK_LEFT,
-                        "message":gap.note(), "gapReason":gap.reason, "areaMm2":gap.area_mm2,
-                        "levelDepthMm":gap.level_depth_mm, "xyzPart":gap.location(),
-                        "regionRingsPart":gap.rings,
-                        "op":outcome["id"], "contact_body":"stock", "what":"",
-                    })
-                }))
+                    let mut row = fixture_trim(planned, &setup.setup, outcome, fixture);
+                    row["op"] = outcome["id"].clone();
+                    row
+                }).chain(
+                    // Stock a toolpath leaves is not reported (Gardner,
+                    // 2026-12-10): the stock view shows it. That covers a
+                    // roughing level's gaps, the round a cutter leaves in a
+                    // corner and a corner it could not reach. A leftover the
+                    // planner raises as a warning is a defect it names, such
+                    // as a hole not drilled through, and stays.
+                    outcome
+                        .wall_leftovers()
+                        .filter(|leftover| leftover["severity"] == "warning")
+                        .map(|leftover| {
+                            json!({
+                                "kind":"left", "severity":"warning",
+                                "source":"wallFinish",
+                                "message":leftover["text"], "wallLeftover":leftover["name"],
+                                "xyz":leftover["xyz"], "depth":leftover["remainingMm"], "radiusMm":leftover["radiusMm"],
+                                "op":outcome["id"], "contact_body":"stock", "what":"",
+                            })
+                        }),
+                )
             })
             .collect();
         let evidence = match result {
@@ -108,7 +116,6 @@ pub(crate) fn simulation_evidence(
                     "setup":setup.setup, "problems":problems, "program":simulation.program,
                     "evidenceKey":key,
                     "leftover":{"tolerance_mm":simulation.tolerance},
-                    "finalStock":simulation.flip_stock,
                 })
             }
             Err(error) => {
@@ -122,13 +129,6 @@ pub(crate) fn simulation_evidence(
                     })
                 };
                 match &error {
-                    SimulationError::MissingPredecessorStock { predecessor } => {
-                        problems.push(json!({
-                            "kind":"missing_predecessor_stock", "severity":"error", "t":0.,
-                            "code":"missing_predecessor_stock", "predecessor":predecessor,
-                            "message":error.to_string(),
-                        }));
-                    }
                     SimulationError::Unavailable(message) => {
                         problems.push(unavailable(message.clone()));
                     }
@@ -148,6 +148,73 @@ pub(crate) fn simulation_evidence(
     simulations
         .is_current()
         .then_some(json!({"setups": setups}))
+}
+
+/// A fixture that kept a toolpath off part of its cut, as one warning for
+/// the toolpath and that fixture (ux40 r2 S7): the toolpath cannot finish
+/// with that tool and that fixture where it is. It names the fixture as
+/// the setup labels it, says how much was left and how low when the
+/// planner measured the trimmed stretches, and is placed at the lowest.
+fn fixture_trim(
+    planned: &Planned,
+    setup: &str,
+    outcome: &chipwise_cam::OperationOutcome,
+    fixture: &str,
+) -> Value {
+    let label = planned.plan["setups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["id"] == setup)
+        .flat_map(|item| item["fixtures"].as_array().into_iter().flatten())
+        .find(|item| item["id"] == fixture)
+        .and_then(|item| item["label"].as_str())
+        .filter(|label| !label.is_empty())
+        .unwrap_or("A fixture");
+    let trimmed: Vec<&Value> = outcome
+        .avoidance_leftovers()
+        .filter(|entry| entry["action"] == "trimmed" && entry["obstacle_name"] == fixture)
+        .collect();
+    let length: f64 = trimmed
+        .iter()
+        .filter_map(|entry| entry["length_mm"].as_f64())
+        .sum();
+    let lowest = trimmed
+        .iter()
+        .filter_map(|entry| entry["at"]["xyz"].as_array())
+        .min_by(|a, b| {
+            a[2].as_f64()
+                .unwrap_or(0.)
+                .total_cmp(&b[2].as_f64().unwrap_or(0.))
+        });
+    let subject = match trimmed
+        .first()
+        .and_then(|entry| entry["component"].as_str())
+    {
+        Some("holder") => "the tool holder",
+        Some("shank") => "the tool shank",
+        Some("cutter") => "the cutter",
+        _ => "the tool",
+    };
+    let message = match lowest.and_then(|xyz| xyz[2].as_f64()) {
+        Some(z) if length > 0.0 => format!(
+            "{label} keeps the tool off {length:.1} mm of this cut, down to Z{}. \
+             Where {subject} would hit it the cut is left undone: move the fixture, or use a tool that reaches past it.",
+            rounded(z, 100.)
+        ),
+        _ => format!(
+            "{label} keeps the tool off part of this cut. \
+             Where {subject} would hit it the cut is left undone: move the fixture, or use a tool that reaches past it."
+        ),
+    };
+    let mut row = json!({
+        "kind":"left", "severity":"warning", "source":"fixtureTrim",
+        "message":message, "fixture":fixture, "contact_body":"stock", "what":"",
+    });
+    if let Some(xyz) = lowest {
+        row["xyz"] = json!(xyz);
+    }
+    row
 }
 
 /// Identity of one setup's replay evidence: the part, the resolved setup
@@ -175,122 +242,50 @@ fn evidence_key(
 
 #[cfg(test)]
 #[test]
-fn automatic_flip_requires_its_predecessor_stock() {
-    use chipwise_cam::{Planner, analyse_step};
-
-    let bracket = include_bytes!("../../../../cam/samples/bracket.step");
-    let part = analyse_step(bracket).unwrap();
-    let draft = Draft::new("bracket.step", "");
-    let mut planned = Planner::default()
-        .plan_preview(&part, draft.prepare(&part).unwrap())
-        .unwrap();
-    let primary = planned.programs[0].setup.clone();
-    let flip = planned.programs[1].setup.clone();
-    assert!(!planned.programs[1].toolpaths.is_empty());
-    planned.programs[0].toolpaths.clear();
-
-    let simulations = Simulations::default();
-    let evidence = simulation_evidence(&part, &planned, &simulations, 1, |_| {}).unwrap();
-    let report = format_verification(&part, &planned, &draft, 1, "", &evidence);
-    let problems = report["problems"].as_array().unwrap();
-    let problem = problems
-        .iter()
-        .find(|problem| problem["code"] == "missing_predecessor_stock")
-        .expect("mandatory transfer has a typed finding");
-    assert_eq!(problem["setup"], flip);
-    assert_eq!(problem["predecessor"], primary);
-    assert!(blocks_post(problem));
-}
-
-#[cfg(test)]
-#[test]
-fn a_refused_flip_cleanup_cut_is_not_offered_for_deferral() {
-    use chipwise_cam::{Planner, analyse_step};
-
-    let bracket = include_bytes!("../../../../cam/samples/bracket.step");
-    let part = analyse_step(bracket).unwrap();
-    let draft = Draft::new("bracket.step", "");
-    let planned = Planner::default()
-        .plan_preview(&part, draft.prepare(&part).unwrap())
-        .unwrap();
-    let flip = planned.programs[1].setup.clone();
-    let ops_in = |setup: &str| -> Vec<(String, bool)> {
-        values(&planned.plan["setups"])
-            .iter()
-            .filter(|plan_setup| plan_setup["id"] == setup)
-            .flat_map(|plan_setup| values(&plan_setup["operations"]))
-            .map(|op| {
-                (
-                    op["id"].as_str().unwrap().to_owned(),
-                    op["required_flip_cut"] == true,
-                )
-            })
-            .collect()
-    };
-    let cleanup = ops_in(&flip)
-        .into_iter()
-        .find_map(|(id, required)| required.then_some(id))
-        .expect("the flip has a required cleanup cut");
-    let other = ops_in(&planned.programs[0].setup)
-        .into_iter()
-        .find_map(|(id, required)| (!required).then_some(id))
-        .expect("the first setup has an ordinary toolpath");
-
-    // Refuse both, as a verification that could not finish them would.
-    let mut value = serde_json::to_value(&planned).unwrap();
-    for outcome in value["operation_outcomes"].as_array_mut().unwrap() {
-        if outcome["id"] == cleanup || outcome["id"] == other {
-            outcome["status"] = json!("refused");
-            outcome["reason"] = json!("Test refusal");
-        }
-    }
-    let planned: Planned = serde_json::from_value(value).unwrap();
-    let simulations = Simulations::default();
-    let evidence = simulation_evidence(&part, &planned, &simulations, 1, |_| {}).unwrap();
-    let report = format_verification(&part, &planned, &draft, 1, "", &evidence);
-    let problem = |op: &str| {
-        values(&report["problems"])
-            .iter()
-            .find(|problem| problem["op"] == op && problem["source"] == "operationOutcome")
-            .cloned()
-            .unwrap_or_else(|| panic!("{op} has an outcome problem: {report:#}"))
-    };
-    assert!(problem(&cleanup)["fix"].is_null());
-    assert_eq!(problem(&other)["fix"]["label"], "Defer this operation");
-}
-
-#[cfg(test)]
-#[test]
-fn shallow_mold_parallel_has_clear_withdrawals() {
+fn shallow_dome_parallel_has_clear_withdrawals() {
     use std::time::Instant;
 
     use chipwise_cam::{Planner, analyse_step, engine::NextRegistry};
 
-    let mold = include_bytes!("../../../../cam/samples/mold.step");
-    let part = analyse_step(mold).unwrap();
-    let mut draft = Draft::new("mold.step", "");
+    let dome = include_bytes!("../../../../cam/fixtures/coupons/dome.step");
+    let part = analyse_step(dome).unwrap();
+    let mut draft = Draft::new("dome.step", "");
     let mut planner = Planner::default();
     let job = draft.prepare(&part).unwrap();
     draft.engine = planner
         .plan_preview_with_registry(&part, job, &NextRegistry::default())
         .unwrap()
         .job;
-    let finish = draft
-        .engine
-        .operations
-        .iter_mut()
-        .find(|op| op.kind == "parallel_finish")
-        .unwrap();
-    finish.overrides.insert("floor_z_mm".into(), json!(-1.25));
-    let id = finish.id.clone();
+    // An authored Parallel finish over every face of the dome coupon with
+    // T10, the corner-radius cutter, limited to the shallow band below the
+    // part top.
     for operation in &mut draft.engine.operations {
-        operation.enabled = operation.id == id;
+        operation.enabled = false;
     }
+    let faces = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|face| face["id"].as_u64())
+        .collect();
+    let id = draft
+        .engine
+        .add_operation(
+            chipwise_cam::spec::targets::PARALLEL_FINISH.as_str(),
+            "top",
+            chipwise_cam::OperationTargets {
+                faces,
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({"floor_z_mm": -1.25, "tool": "bull6r1"})).unwrap(),
+        )
+        .unwrap();
     let job = draft.prepare(&part).unwrap();
     let started = Instant::now();
     let planned = planner.plan_preview(&part, job).unwrap();
     eprintln!(
-        "Mold parallel preview {:.3} s",
+        "Dome parallel preview {:.3} s",
         started.elapsed().as_secs_f64()
     );
     assert!(planned.has_toolpaths(), "{:?}", planned.operation_outcomes);
@@ -301,7 +296,6 @@ fn shallow_mold_parallel_has_clear_withdrawals() {
         .find(|op| op.id == id)
         .unwrap();
     let calculated = finish.calculated.as_ref().unwrap();
-    assert_eq!(calculated["tool"], "bull6r1"); // T10 in the default library
     // The radial chip-thinning solve returns the stepover to floating precision.
     assert!((calculated["stepover_mm"].as_f64().unwrap() - 0.72).abs() < 1e-5);
     assert_eq!(calculated["params"]["floor_z_mm"]["value"], -1.25);
@@ -474,6 +468,8 @@ pub(crate) fn format_verification(
                 "volumeMm3",
                 "code",
                 "class",
+                "finding",
+                "causedByFinding",
                 "machinePart",
                 "predecessor",
                 "source",
@@ -483,6 +479,9 @@ pub(crate) fn format_verification(
                 "gapReason",
                 "areaMm2",
                 "levelDepthMm",
+                "faces",
+                "features",
+                "count",
             ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();
@@ -533,31 +532,9 @@ pub(crate) fn format_verification(
             problems.push(problem);
         }
     }
-    for outcome in &planned.operation_outcomes {
-        if !matches!(
-            outcome["status"].as_str(),
-            Some("refused" | "uncertain" | "pending" | "noTool")
-        ) || problems
-            .iter()
-            .any(|issue| issue["op"] == outcome["id"] && issue["source"] != ADAPTIVE_STOCK_LEFT)
-        {
-            continue;
-        }
-        let text = outcome["reason"]
-            .as_str()
-            .unwrap_or("Operation verification was incomplete");
-        let mut problem = json!({
-            "id":problems.len() + 1, "kind":"limit", "severity":"error", "source":"operationOutcome",
-            "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text), "t":null, "line":null,
-            "accepted":false,
-        });
-        // Switching off a flip's required cleanup cut only trades this
-        // problem for a blocked flip, so it is not offered as a fix.
-        if !required_flip_cut(planned, &outcome["id"]) {
-            problem["fix"] = json!({"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}});
-        }
-        problems.push(problem);
-    }
+    // A switched-on toolpath the planner refused or could not finish is not
+    // in the program. The job's readiness lists it as a warning with its
+    // reason; the replay has nothing of it to report.
     for finding in values(&planned.readiness["blockers"])
         .iter()
         .filter(|finding| finding["kind"] == "unsupported_coolant")
@@ -597,14 +574,6 @@ fn region_fingerprint(setup: &str, issue: &Value) -> Option<String> {
     let native = issue["regionFingerprint"].as_str()?;
     let evidence = json!(["cells-v1", setup, native, blocks_post]);
     Some(format!("{:x}", Sha256::digest(evidence.to_string())))
-}
-
-/// Whether the plan made this operation as a cut an automatic flip needs.
-fn required_flip_cut(planned: &Planned, op: &Value) -> bool {
-    values(&planned.plan["setups"])
-        .iter()
-        .flat_map(|setup| values(&setup["operations"]))
-        .any(|target| target["id"] == *op && target["required_flip_cut"] == true)
 }
 
 fn values(value: &Value) -> &[Value] {

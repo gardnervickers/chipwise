@@ -1,0 +1,195 @@
+//! What an application asks of the stock it keeps for a job, beyond what
+//! planners ask through [StockView]: an identity to key caches on, a size to
+//! bound them by, the stock's extents for setting up the next setup, and a
+//! commit that reports contacts.
+//!
+//! The optional answers degrade a feature, never a result. An operation
+//! that read a snapshot without a fingerprint is planned again where it
+//! would have been reused from a cache; a model without extents leaves a
+//! later setup held on the blank.
+//!
+//! [StockBuilder] is where an application chooses its model: it makes a
+//! job's first snapshot from the blank. See
+//! `docs/research/2026-12-09-app-holds-a-stock-view.md`.
+
+use std::{any::Any, sync::Arc};
+
+use chipwise_finding::Finding;
+use chipwise_geom::{Aabb3, Point3};
+use chipwise_toolpath::Toolpath;
+
+use crate::{CommitOptions, DexelStock, Result, StockBlank, StockContact, StockView, ToolTable};
+
+/// One immutable snapshot of a job's stock, as the application keeps it.
+pub trait StockSnapshot: StockView {
+    /// Identity of the material, for cache keys. Two snapshots of one model
+    /// with equal fingerprints answer every planner question the same.
+    /// `None` when the model cannot promise that; what was planned on such
+    /// a snapshot is never reused from a cache.
+    fn material_fingerprint(&self) -> Option<[u8; 32]> {
+        None
+    }
+
+    /// Identity of the cutting history behind the material, for the checks
+    /// that read it. `None` as for [Self::material_fingerprint].
+    fn cutting_fingerprint(&self) -> Option<[u8; 32]> {
+        None
+    }
+
+    /// Whether an exact replay identifies every observable planner answer.
+    /// Returning true promises both fingerprints are available and that the
+    /// same builder, blank, tolerance and ordered commits (paths, tools and
+    /// options) reproduce the same material, cutting history and commit
+    /// records. A caller with that complete key can skip computing the
+    /// fingerprints. The default requires the relevant fingerprints.
+    fn identified_by_exact_replay(&self) -> bool {
+        false
+    }
+
+    /// Approximate heap bytes this snapshot would hold if it shared nothing.
+    fn estimated_bytes(&self) -> usize;
+
+    /// Visit the allocations behind this snapshot by address and size, so a
+    /// cache holding several snapshots charges a shared allocation once.
+    /// When `visit` returns false, whatever that allocation owns is already
+    /// accounted for and is not visited.
+    ///
+    /// The default visits nothing: a cache then charges
+    /// [Self::estimated_bytes] for each snapshot.
+    fn visit_allocations(&self, _visit: &mut dyn FnMut(usize, usize) -> bool) {}
+
+    /// A box around the material, or around the material inside `clip`.
+    /// Its faces are within [StockView::sampling_error] of the material's.
+    /// `None` when there is no material there, or the model cannot say.
+    fn extents(&self, _clip: Option<Aabb3>) -> Option<Aabb3> {
+        None
+    }
+
+    /// The centre of the material's volume, when the model can measure it.
+    fn center_of_volume(&self) -> Option<Point3> {
+        None
+    }
+
+    /// Commit a toolpath: the snapshot after it, and every contact between
+    /// the stock and a part of the tool that may not cut.
+    fn commit_with_contacts(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)>;
+
+    /// The same material with empty query caches, for a reader that should
+    /// not keep another reader's caches alive. An accelerator; a model
+    /// without caches returns itself.
+    fn fresh_view(&self) -> Arc<dyn StockSnapshot>;
+
+    /// This material with the clearance caches of `previous`, when both are
+    /// views of one snapshot. An accelerator; `None` means start cold.
+    fn with_caches_from(&self, _previous: &dyn StockSnapshot) -> Option<Arc<dyn StockSnapshot>> {
+        None
+    }
+
+    /// The concrete model, for the few callers that hand one model's
+    /// snapshot to that model's own machinery.
+    fn as_any(&self) -> &dyn Any;
+}
+
+/// A job's first snapshot, and what its builder has to say about it.
+pub struct Built {
+    pub stock: Arc<dyn StockSnapshot>,
+    /// Reported with the plan when the model settled on a resolution
+    /// coarser than the tolerance asks for.
+    pub coarse: Option<Finding>,
+}
+
+/// Makes a job's first snapshot from its blank. This is where an
+/// application's stock model is chosen.
+///
+/// An application caches plans on what a builder returns, and its caches
+/// can outlive a job. Two things follow, and both are required for a cached
+/// plan to be correct:
+///
+/// - the same blank and tolerance build the same snapshot, and
+/// - [Self::identity] differs between builders that would not.
+pub trait StockBuilder: Send + Sync {
+    /// Names this builder and every setting that changes what it builds.
+    /// The application folds it into its cache keys, so nothing planned
+    /// under one identity is reused under another.
+    fn identity(&self) -> [u8; 32];
+
+    /// The uncut stock for `blank`, resolving features of about `tolerance`
+    /// millimetres. The error is shown to the user as the reason the job's
+    /// operations cannot be planned.
+    fn build(&self, blank: StockBlank, tolerance: f64) -> std::result::Result<Built, String>;
+}
+
+impl StockSnapshot for DexelStock {
+    fn material_fingerprint(&self) -> Option<[u8; 32]> {
+        Some(DexelStock::material_fingerprint(self))
+    }
+
+    fn cutting_fingerprint(&self) -> Option<[u8; 32]> {
+        Some(DexelStock::cutting_fingerprint(self))
+    }
+
+    fn identified_by_exact_replay(&self) -> bool {
+        true
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        DexelStock::estimated_bytes(self)
+    }
+
+    fn visit_allocations(&self, visit: &mut dyn FnMut(usize, usize) -> bool) {
+        self.visit_replay_allocations(visit);
+    }
+
+    fn extents(&self, clip: Option<Aabb3>) -> Option<Aabb3> {
+        let (min, max) = match clip {
+            Some(clip) => self.material_extents_in(clip.min.to_array(), clip.max.to_array()),
+            None => self.material_extents(),
+        }?;
+        Some(Aabb3 {
+            min: Point3::from_array(min),
+            max: Point3::from_array(max),
+        })
+    }
+
+    fn center_of_volume(&self) -> Option<Point3> {
+        DexelStock::center_of_volume(self).map(Point3::from_array)
+    }
+
+    fn commit_with_contacts(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)> {
+        let (next, contacts) = DexelStock::commit_with_contacts(self, path, tools, options)?;
+        Ok((Arc::new(next), contacts))
+    }
+
+    fn fresh_view(&self) -> Arc<dyn StockSnapshot> {
+        Arc::new(self.fresh_query_view())
+    }
+
+    fn with_caches_from(&self, previous: &dyn StockSnapshot) -> Option<Arc<dyn StockSnapshot>> {
+        let previous = previous.as_any().downcast_ref::<DexelStock>()?;
+        let view = self.with_clearance_cache_from(previous)?;
+        Some(Arc::new(view))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl DexelStock {
+    /// The built-in model behind a snapshot, when that is what it is. For
+    /// the few callers that need what only this model keeps, such as its
+    /// cutting history.
+    pub fn behind(snapshot: &dyn StockSnapshot) -> Option<&DexelStock> {
+        snapshot.as_any().downcast_ref()
+    }
+}

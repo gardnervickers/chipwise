@@ -6,17 +6,27 @@ use std::{
     },
 };
 
-use chipwise_contact::{PoseCurve, ToolPose};
+use chipwise_contact::{
+    ContactError, PoseCurve, SweepOptions, SweepStatus, ToolPose, swept_clearance_status,
+};
 use chipwise_cutter::{Assembly, BoundingCylinder, ProfileSegment, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point2, Point3, Seg2, Unit3, Vec3};
 
-use crate::StockView;
+use crate::{Region, StockScenes, StockView};
 
 const MAX_BOXES: usize = 8_192;
 const MIN_CELL: f64 = 0.0125;
 const MIN_FINISH_CELL: f64 = MIN_CELL / 4.0;
 const MOTION_CELL: f64 = 0.05;
 const MAX_CACHED_BOXES: usize = 16_384;
+
+/// Whether the stock proves a box empty: the one question every swept check
+/// asks of it, cell by cell. The cells are already grown to cover their own
+/// faces; the probe grows a box once more for the same reason, which only
+/// makes a proof harder by a few units in the last place.
+fn box_is_clear(stock: &dyn StockView, bounds: Aabb3) -> bool {
+    stock.probe(&Region::Box(bounds), 0.0).is_clear()
+}
 
 /// Bounded cache of exact clearance queries for one immutable stock snapshot.
 /// The scope affects caching only. Every query outside it still checks stock.
@@ -44,11 +54,12 @@ pub struct LocalClearanceStats {
 }
 
 impl<'a> LocalStockClearance<'a> {
-    /// Prepare local queries when the stock supplies a mesh-free enclosure.
+    /// Prepare local queries on a stock that has material. `None` for a
+    /// stock with none left.
     pub fn new(stock: &'a dyn StockView, scope: Aabb3) -> Option<Self> {
         Some(Self {
             stock,
-            bounds: stock.local_clearance_bounds()?,
+            bounds: stock.material_bounds()?,
             scope,
             boxes: Mutex::default(),
             outside_scope: AtomicUsize::new(0),
@@ -76,7 +87,7 @@ impl<'a> LocalStockClearance<'a> {
     pub fn excludes_box(&self, bounds: Aabb3) -> bool {
         if !self.scope.contains_point(bounds.min) || !self.scope.contains_point(bounds.max) {
             self.outside_scope.fetch_add(1, Ordering::Relaxed);
-            return self.stock.excludes_clearance_box(bounds);
+            return box_is_clear(self.stock, bounds);
         }
         let key = (
             bounds.min.to_array().map(f64::to_bits),
@@ -93,7 +104,7 @@ impl<'a> LocalStockClearance<'a> {
         // The stock is immutable for the lifetime of the cache. Concurrent
         // candidates may compute the same answer, and independent queries
         // can run without holding the cache lock over a native grid walk.
-        let clear = self.stock.excludes_clearance_box(bounds);
+        let clear = box_is_clear(self.stock, bounds);
         let mut boxes = self.boxes.lock().unwrap_or_else(|error| error.into_inner());
         if boxes.exclusions.len() < MAX_CACHED_BOXES {
             boxes.exclusions.insert(key, clear);
@@ -150,11 +161,12 @@ pub fn swept_stock_clear(
     cutting: bool,
     margin: f64,
 ) -> bool {
-    let Some(bounds) = stock.local_clearance_bounds() else {
-        return false;
+    // A stock with no material left has nothing to meet.
+    let Some(bounds) = stock.material_bounds() else {
+        return true;
     };
     swept_clear(stock, bounds, path, assembly, cutting, margin, |bounds| {
-        stock.excludes_clearance_box(bounds)
+        box_is_clear(stock, bounds)
     })
 }
 
@@ -192,6 +204,64 @@ fn swept_clear(
     )
 }
 
+/// Where a swept check reads the stock from. The caller chooses one; the
+/// check does not go on to another when its source cannot prove the sweep.
+#[derive(Clone, Copy)]
+pub enum SweptSource<'a> {
+    /// Box certificates, with this cache of them in front.
+    Scoped(&'a LocalStockClearance<'a>),
+    /// Box certificates asked of the stock itself ([swept_stock_clear]).
+    View(&'a dyn StockView),
+    /// The stock's boundary mesh, swept by the contact checker.
+    Scenes(&'a StockScenes<'a>),
+}
+
+/// The answer of [swept_stock_status].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SweptStatus {
+    /// The swept assembly was proved clear of the stock. False covers both
+    /// a sweep that meets stock and one that could not be proved.
+    pub clear: bool,
+    /// Contact evaluations a mesh sweep spent. `None` for box certificates.
+    pub evaluations: Option<usize>,
+}
+
+/// Whether a swept assembly stays clear of stock, from one source. Every
+/// band is widened by `options.required_margin`, and with `cutting` only the
+/// non-cutting bands have to clear. The other options steer a mesh sweep
+/// only, which is also the only source that can fail.
+pub fn swept_stock_status(
+    source: SweptSource<'_>,
+    path: &dyn PoseCurve,
+    assembly: &Assembly,
+    cutting: bool,
+    options: SweepOptions,
+) -> std::result::Result<SweptStatus, ContactError> {
+    let margin = options.required_margin;
+    let boxes = |clear| SweptStatus {
+        clear,
+        evaluations: None,
+    };
+    Ok(match source {
+        SweptSource::Scoped(stock) => boxes(stock.swept_clear(path, assembly, cutting, margin)),
+        SweptSource::View(stock) => {
+            boxes(swept_stock_clear(stock, path, assembly, cutting, margin))
+        }
+        SweptSource::Scenes(stock) => {
+            let scene = if cutting {
+                &stock.cuttable
+            } else {
+                &stock.solid
+            };
+            let result = swept_clearance_status(scene, assembly, path, options)?;
+            SweptStatus {
+                clear: matches!(result.status, SweepStatus::Clear),
+                evaluations: Some(result.evaluations),
+            }
+        }
+    })
+}
+
 /// A sweep through the stock above a cut, with a witness when stock was found.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StockAbove {
@@ -216,11 +286,12 @@ pub fn swept_stock_above(
     height: f64,
     radius: f64,
 ) -> StockAbove {
-    let Some(bounds) = stock.local_clearance_bounds() else {
+    // With no material left there is no enclosure to measure a top from.
+    let Some(bounds) = stock.material_bounds() else {
         return StockAbove::Unresolved;
     };
     swept_above(stock, bounds, path, height, radius, |bounds| {
-        stock.excludes_clearance_box(bounds)
+        box_is_clear(stock, bounds)
     })
 }
 

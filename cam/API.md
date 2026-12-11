@@ -32,6 +32,13 @@ With no blockers, it is `checking` while planning or verification is pending,
 `incomplete` when both have settled and machining coverage remains unfinished,
 and `ready` when both have settled and the nonempty program has full coverage.
 
+Stock left on the part is not reported: the stock view shows it, and it may
+be meant. It never changes `readiness.state`, and it is in neither `/issues`
+nor the setup sheet. `incomplete` means a toolpath is switched off or not in
+the program. A hole the part means to be threaded (an authored thread, or a
+tap drill's diameter) whose thread the final stock shows was not cut is one
+note in `/issues` (`kind: "left"`, `target.faces`).
+
 ## Revisions and failures
 
 Send the last observed revision in `If-Match: "3"` on a write. JSON writes also accept a top-level `rev` field. A supplied stale revision returns **409** with `details.rev` set to the current revision. Omitting both is an unconditional write. A job publishes derived results for its current revision. An authoring response returns the committed revision's snapshot even if a second write has already advanced the job. The workbench serializes edits and refreshes the plan before retrying a queued write after **425** or a revision conflict.
@@ -312,7 +319,7 @@ and optional `geometry.top_z`. A directly authored `outside_profile` takes
 and a `geometry.floor_z`; set `geometry.boundaries` to `holes` or `all` to
 include holes.
 
-An explicit feed on a planar Ra finish reports `params.ra.overriddenBy:"feed"`. On a curved Ra finish this field identifies an explicit `stepover` or `stepdown` that replaces the calculated spacing. Finish parameters include `ra`, `pattern`, `passAngle`, `linking`, `cutDirection`, and, for 3D finishes, `finishStrategy` and `floorZ`. Set `chamferWidth` and `angle` on chamfer operations. Outside profiles accept `floorZ`, `breakthrough`, `leadInType`, `leadInSize`, `leadOutType`, `leadOutSize`, `profileStart`, and holding-tab options. Use `"auto"` or a setup-XY pair for `profileStart`. `tabPositions` accepts an array of setup-XY pairs. Roughing (Adaptive Wavefront) operations accept `radialEngagementPct` and `floorZ`; a `strategy` from an earlier build is ignored. The operation-kind library lists applicable parameters per kind. Saved jobs may include settings for future strategies.
+An explicit feed on a planar Ra finish reports `params.ra.overriddenBy:"feed"`. On a curved Ra finish this field identifies an explicit `stepover` or `stepdown` that replaces the calculated spacing. Finish parameters include `ra`, `pattern`, `passAngle`, `linking`, `cutDirection`, and, for 3D finishes, `finishStrategy` and `floorZ`. Set `chamferWidth` and `angle` on chamfer operations. Outside profiles accept `floorZ`, `breakthrough`, the lead block (`leadInRadius`, `leadInSweep`, `leadInLine`, `leadInPerpendicular`, `leadInVertical`, `leadOutDifferent` and the matching `leadOut…` fields), `profileStart`, and holding-tab options. Use `"auto"` or a setup-XY pair for `profileStart`. `tabPositions` accepts an array of setup-XY pairs. Roughing (Adaptive Wavefront) operations accept `radialEngagementPct` and `floorZ`; a `strategy` from an earlier build is ignored. The operation-kind library lists applicable parameters per kind. Saved jobs may include settings for future strategies.
 
 An operation can include `calculationNotes` with explanations such as the spindle-power limit.
 

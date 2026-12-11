@@ -28,8 +28,9 @@ use crate::{
 };
 
 use super::{
-    CollisionResponse, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
-    PlanStats, PlanTimings, PlanWork, PoseHit, Projection, SmoothingOptions, Stage,
+    CancellationToken, CollisionResponse, FixedAxisCurve, OpInput, PlanEnv, PlanError,
+    PlanErrorKind, PlanOptions, PlanStats, PlanTimings, PlanWork, PoseHit, Projection,
+    SmoothingOptions, Stage,
     avoidance::{Avoidance, AvoidanceAction, Blame, Ledger, Note},
     collision::{Previous, Recovery, collision, validate_responses},
     linker::KnownMotion,
@@ -182,7 +183,7 @@ pub fn resolve_with_options(
     options: &PlanOptions,
 ) -> Result<ResolvedOperation, PlanError> {
     stats::log_timings(&job.op, "resolve", |stats| {
-        resolve_inner(job, env, options, false, stats)
+        resolve_inner(job, env, options, stats)
     })
 }
 
@@ -193,7 +194,7 @@ pub fn resolve_with_stats(
     options: &PlanOptions,
 ) -> Result<(ResolvedOperation, PlanStats), PlanError> {
     let mut stats = PlanStats::default();
-    let resolved = resolve_inner(job, env, options, false, Some(&mut stats))?;
+    let resolved = resolve_inner(job, env, options, Some(&mut stats))?;
     Ok((resolved, stats))
 }
 
@@ -201,10 +202,9 @@ pub(super) fn resolve_inner(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     options: &PlanOptions,
-    local_stock: bool,
     stats: Option<&mut PlanStats>,
 ) -> Result<ResolvedOperation, PlanError> {
-    resolve_passes(job, env, options, local_stock, false, stats)
+    resolve_passes(job, env, options, false, stats)
 }
 
 /// Only the preview entry point may retain a blocked cut. It independently
@@ -213,7 +213,6 @@ pub(super) fn resolve_passes(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     options: &PlanOptions,
-    local_stock: bool,
     preview_cuts: bool,
     mut stats: Option<&mut PlanStats>,
 ) -> Result<ResolvedOperation, PlanError> {
@@ -275,17 +274,7 @@ pub(super) fn resolve_passes(
             "Supply a positive mesh-normal crease angle at most pi radians.",
         ));
     }
-    let local_bounds = options
-        .local_stock_bounds
-        .then(|| {
-            env.stock
-                .and_then(chipwise_stockview::StockView::local_clearance_bounds)
-        })
-        .flatten();
-    let stock_bounds = match local_bounds {
-        Some(bounds) => Some(bounds),
-        None => env.stock_bounds_with(&job.op, Stage::Clearance, local_stock)?,
-    };
+    let stock_bounds = env.stock_bounds();
     if env.bound_vertices(stock_bounds).any(|p| !p.is_finite()) {
         return Err(error(
             Stage::Clearance,
@@ -397,7 +386,7 @@ pub(super) fn resolve_passes(
         measure_stage(
             &mut stats,
             |times| &mut times.selection_ms,
-            || AvoidMeshes::for_job(job, env.part, Stage::Clearance),
+            || AvoidMeshes::for_job(job, env.part, Stage::Clearance, env.tolerance.total()),
         )?
     };
     let avoids = avoid_meshes
@@ -679,6 +668,12 @@ pub(super) fn resolve_passes(
     );
     let mut passes = Vec::new();
     let min_length = context.selection_min_length();
+    // A piece a fixture trim cut shorter than the relief that trim leaves
+    // uncut removes less than the stock already left beside the fixture, yet
+    // needs its own entry and retract. It is left out with the trimmed cut,
+    // which the fixture's leftover already names, unless nothing else is cut.
+    let sliver_mm = fixtures::relief_mm(context.context);
+    let mut slivers = Vec::new();
     let mut fixture_leftovers = BTreeSet::new();
     let mut trimmed = SelectionTrim::default();
     for item in checked {
@@ -696,7 +691,10 @@ pub(super) fn resolve_passes(
             .max(work.max_projection_rad)
             .max(checked.explicit_projection_rad);
         let mut keep = |piece: ResolvedPass| {
-            if min_length == 0.0 || piece_length(&piece.samples, &piece.curves) >= min_length {
+            let length = piece_length(&piece.samples, &piece.curves);
+            if piece.has_fixture_split() && length < sliver_mm {
+                slivers.push(piece);
+            } else if min_length == 0.0 || length >= min_length {
                 passes.push(piece);
             }
         };
@@ -718,6 +716,9 @@ pub(super) fn resolve_passes(
                 keep(piece);
             }
         }
+    }
+    if passes.is_empty() {
+        passes = slivers;
     }
     if passes.is_empty() {
         if !fixture_leftovers.is_empty() {
@@ -1432,7 +1433,8 @@ impl PassResolver<'_, '_, '_> {
                     budget = ToleranceBudget::new(budget.total(), shares)
                         .map_err(|_| orientation_budget_error(job, first))?;
                 }
-                let path = sample_guide(locator, &guide, &options, &budget).map_err(error)?;
+                let path = sample_guide(locator, &guide, &options, &budget, &env.cancellation)
+                    .map_err(error)?;
                 if seeded.is_some() {
                     for sample in &path.samples {
                         if !valid_contact(job, env, locator, sample.axis, &sample.contact) {
@@ -2533,6 +2535,22 @@ impl PassResolver<'_, '_, '_> {
             })
     }
 
+    /// Whether a boundary point proves that [Self::pose_report] at this sample
+    /// fails [Self::pose_clear], without reading the report. A miss proves
+    /// nothing. Counted as the pose check it stands in for.
+    pub(super) fn proves_blocked(&self, sample: &PoseSample) -> bool {
+        let blocked = self
+            .checker
+            .proves_blocked(pose(sample), self.context.env.tolerance.total());
+        if blocked {
+            stats::record(|work| {
+                work.pose_clearance_checks += 1;
+                work.pose_gouge_checks += 1;
+            });
+        }
+        blocked
+    }
+
     /// The machine's finding at a sample, when the environment models it.
     pub(super) fn machine_pose(&self, sample: &PoseSample) -> Option<PoseHit> {
         let obstacles = self.context.env.pose_obstacles?;
@@ -2722,14 +2740,15 @@ impl PassResolver<'_, '_, '_> {
                 minimum_step: (contact * fraction).min(0.001),
                 ..AdaptiveOptions::default()
             };
-            let adapted = match sample_guide(locator, &guide_query, &options, &budget) {
-                Ok(path) => path,
-                Err(
-                    chipwise_contact::ContactError::Precision { .. }
-                    | chipwise_contact::ContactError::StartInCollision { .. },
-                ) => return Ok(None),
-                Err(error) => return Err(PlanError::contact(&job.op, stage, Some(a), error)),
-            };
+            let adapted =
+                match sample_guide(locator, &guide_query, &options, &budget, &env.cancellation) {
+                    Ok(path) => path,
+                    Err(
+                        chipwise_contact::ContactError::Precision { .. }
+                        | chipwise_contact::ContactError::StartInCollision { .. },
+                    ) => return Ok(None),
+                    Err(error) => return Err(PlanError::contact(&job.op, stage, Some(a), error)),
+                };
             if controls_contact
                 && adapted
                     .samples
@@ -3351,17 +3370,21 @@ fn record(
     })
 }
 
+/// Sample a guide, stopping soon after the plan is cancelled: one guide can
+/// refine for many seconds.
 fn sample_guide(
     locator: &Locator<'_>,
     guide: &Guide<'_>,
     options: &AdaptiveOptions,
     budget: &ToleranceBudget,
+    cancellation: &CancellationToken,
 ) -> Result<AdaptivePath, chipwise_contact::ContactError> {
+    let stop = cancellation.flag();
     if !stats::enabled() {
-        return locator.sample_guide(guide, options, budget);
+        return locator.sample_guide_until(guide, options, budget, stop, None);
     }
     let mut queries = 0;
-    let path = locator.sample_guide_with_query_count(guide, options, budget, &mut queries);
+    let path = locator.sample_guide_until(guide, options, budget, stop, Some(&mut queries));
     stats::record(|work| work.locate_calls += queries);
     path
 }

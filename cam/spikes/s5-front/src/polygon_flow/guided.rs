@@ -5,15 +5,6 @@ use super::*;
 /// Held stock thinner than twice this (mm) is boundary noise.
 const HELD_SKIN: f64 = 0.05;
 
-pub(super) struct GuidedPlanner;
-
-impl LevelPlanner for GuidedPlanner {
-    fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
-        let (plan, links) = plan(level, incoming)?;
-        Ok(submit(plan, level, incoming, true)?.with_proposed_links(links))
-    }
-}
-
 fn polylines(paths: &Paths64) -> Vec<Vec<Point>> {
     paths
         .iter()
@@ -21,11 +12,9 @@ fn polylines(paths: &Paths64) -> Vec<Vec<Point>> {
         .collect()
 }
 
-fn plan(
-    level: &Level,
-    // The level's section already holds only the stock that still stands.
-    _incoming: &ClearedColumns,
-) -> Result<(Plan, Vec<Option<Vec<Point>>>), String> {
+/// Plans one level. Its section already holds only the stock that still
+/// stands.
+pub(super) fn plan(level: &Level) -> Result<LevelPlan, String> {
     let started = std::time::Instant::now();
     let radius = level.tool_radius;
     let step = level
@@ -67,11 +56,27 @@ fn plan(
         material: polylines(&union_subjects_64(&live, FillRule::NonZero)),
         cell: None,
         min_clearing_width: Some(min_clearing_width(radius)),
-        // The certificate tests links on a grid of pitch radius / 24 with
-        // the tool grown by a margin and half a cell diagonal, against stock
-        // it stamped with the tool shrunk likewise.
-        link_clearance: Some(LINK_MARGIN + 2.5 * radius / 24.0),
+        // Room the kernel keeps between a proposed link and the stock.
+        link_clearance: Some(chipwise_cam::spec::adaptive::link_clearance(radius)),
+        trochoid_width: level
+            .trochoid
+            .then(|| chipwise_cam::spec::adaptive::trochoid_width(radius)),
     };
+    // Diagnostic: the kernel's input, in the form `adaptive-drv` reads.
+    if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
+        let mut text = format!("{} {}\n", input.radius, input.width_of_cut);
+        for (tag, rings) in [("D", &input.domain), ("M", &input.material)] {
+            for ring in rings {
+                text += &format!("{tag} {}", ring.len());
+                for point in ring {
+                    text += &format!(" {} {}", point[0], point[1]);
+                }
+                text += "\n";
+            }
+        }
+        let name = format!("kernel.{}.{:.3}.txt", level.level, level.depth);
+        let _ = std::fs::write(std::path::Path::new(&dir).join(name), text);
+    }
     let out = planned(input);
     let mut passes = Vec::new();
     let mut links = Vec::new();
@@ -84,14 +89,7 @@ fn plan(
                 let path: Path64 = motion.points.iter().copied().map(scaled).collect();
                 cleared.extend(sweep(&path, radius));
                 links.push(pending.take());
-                passes.push(Pass {
-                    points: motion.points.clone(),
-                    wall: false,
-                    cleanup: false,
-                    approach_chords: 0,
-                    departure_chords: 0,
-                    pocket_shortcut: false,
-                });
+                passes.push(motion.points.clone());
             }
             chipwise_adaptive::Kind::Helix => {
                 let orbit: Path64 = motion.points.iter().copied().map(scaled).collect();
@@ -103,8 +101,8 @@ fn plan(
                     orbit: motion.points.clone(),
                 });
             }
-            // Offered to the certificate, which checks it and falls back to
-            // its own travel.
+            // Offered to the judge, which checks it; the driver falls back
+            // to its own travel.
             chipwise_adaptive::Kind::Link => pending = Some(motion.points[1..].to_vec()),
             chipwise_adaptive::Kind::Lift => pending = None,
         }
@@ -137,7 +135,12 @@ fn plan(
     let walled_in = difference_64(
         &intersect_64(
             &uncut,
-            &offset(&open_domain, radius, EndType::Polygon),
+            // Without held stock the open domain is the domain.
+            &if held.is_empty() {
+                reach.clone()
+            } else {
+                offset(&open_domain, radius, EndType::Polygon)
+            },
             FillRule::NonZero,
         ),
         &reach,
@@ -166,34 +169,64 @@ fn plan(
             started.elapsed().as_secs_f64() * 1_000.0,
         );
     }
-    Ok((
-        Plan {
-            passes,
-            entries,
-            gaps,
-        },
-        links,
-    ))
+    let gaps = gaps
+        .into_iter()
+        .map(|gap| LevelGap {
+            reason: gap.reason,
+            area_mm2: gap.area_mm2,
+            rings: gap.polylines,
+            depth: level.depth,
+        })
+        .collect();
+    Ok(LevelPlan {
+        passes,
+        entries,
+        proposed: links,
+        gaps,
+    })
 }
 
 /// Free width of the centre domain below which the kernel does not enter,
-/// in mm: half the tool radius, and never under 3 mm.
+/// in mm (see the shared rule).
 fn min_clearing_width(radius: f64) -> f64 {
     chipwise_cam::spec::adaptive::min_clearing_width(radius)
 }
 
-/// The kernel's plan for `input`, reused when a recent level asked for
-/// exactly the same one. Levels through a pocket with upright walls differ
-/// only in depth, and the kernel is deterministic, so the plan is the same.
+/// Area, in mm², by which a level's domain or material may differ from a
+/// recent level's and still take its plan: what resampling the stock at the
+/// region's edge changes between levels through upright walls.
+const REUSE_SLACK_MM2: f64 = 0.05;
+
+/// The kernel's plan for `input`, reused when a recent level asked for the
+/// same one. Levels through a pocket with upright walls differ only in
+/// depth and in the stock's sampling at their edges, and the kernel is
+/// deterministic, so the plan is the same. The judge still decides every
+/// move of it.
 fn planned(input: chipwise_adaptive::Input) -> std::sync::Arc<chipwise_adaptive::Output> {
     use std::sync::{Arc, Mutex};
     type Entry = (chipwise_adaptive::Input, Arc<chipwise_adaptive::Output>);
     static RECENT: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
     const KEPT: usize = 4;
+    let apart = |a: &[Vec<Point>], b: &[Vec<Point>]| {
+        let (a, b) = (rings(a), rings(b));
+        let one_way =
+            |p: &Paths64, q: &Paths64| area_paths(&difference_64(p, q, FillRule::NonZero)).abs();
+        (one_way(&a, &b) + one_way(&b, &a)) / (GRID * GRID)
+    };
+    let same = |known: &chipwise_adaptive::Input| {
+        let settings = chipwise_adaptive::Input {
+            domain: input.domain.clone(),
+            material: input.material.clone(),
+            ..known.clone()
+        };
+        settings == input
+            && apart(&known.domain, &input.domain) + apart(&known.material, &input.material)
+                < REUSE_SLACK_MM2
+    };
     let cached = RECENT.lock().ok().and_then(|recent| {
         recent
             .iter()
-            .find(|(known, _)| *known == input)
+            .find(|(known, _)| *known == input || same(known))
             .map(|(_, out)| out.clone())
     });
     if let Some(out) = cached {

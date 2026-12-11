@@ -166,20 +166,25 @@ fn surface_parallel_parameter_fallbacks() {
         "floor_z_mm": {"value": "bad"},
         "cut_direction": {"value": "unknown"}
     });
-    operation["overrides"] = json!({"linking": "unknown", "pattern": "unknown"});
-    let planned = plan_with_stub(
-        &FinishingPlanner,
-        &json!({"floor_z": -2.}),
-        Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
-        &operation,
-        &|input, links| {
-            assert_eq!(input.depth, -2.0);
-            assert!(links.full_retract_between_pieces);
-            Ok(Default::default())
-        },
-    )
-    .unwrap();
-    assert_eq!(planned.spindle_rpm, Some(1000.));
+    // Rows cut both ways and step across to the next row unless one-way
+    // rows are asked for. An unknown value is the default.
+    for (linking, one_way) in [("unknown", false), ("zigzag", false), ("oneWay", true)] {
+        operation["overrides"] = json!({"linking": linking, "pattern": "unknown"});
+        let planned = plan_with_stub(
+            &FinishingPlanner,
+            &json!({"floor_z": -2.}),
+            Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+            &operation,
+            &|input, links| {
+                assert_eq!(input.depth, -2.0);
+                assert_eq!(links.full_retract_between_pieces, one_way, "{linking}");
+                assert_eq!(links.cutting_step_max_length == 0.0, one_way, "{linking}");
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+        assert_eq!(planned.spindle_rpm, Some(1000.));
+    }
 }
 
 #[test]
@@ -300,4 +305,106 @@ fn surface_entries_ramp_at_the_finishing_angle_unless_the_toolpath_sets_one() {
             "test-op: Ramp angle must be greater than 0 and less than 90 degrees.",
         )],
     );
+}
+
+#[test]
+fn surface_pieces_stay_on_their_feature_unless_the_toolpath_keeps_its_pattern_order() {
+    use chipwise_camcore::link::OrderingMode;
+
+    for (overrides, parallel, waterline) in [
+        (
+            json!({}),
+            OrderingMode::ShortestLink,
+            OrderingMode::ByRegion,
+        ),
+        (
+            json!({"link_order": "pattern"}),
+            OrderingMode::AsGiven,
+            OrderingMode::ByDepth,
+        ),
+    ] {
+        for (library, ordering) in [("Parallel", parallel), ("Waterline", waterline)] {
+            let mut operation = baseline(library);
+            operation["overrides"] = overrides.clone();
+            plan_with_stub(
+                &FinishingPlanner,
+                &json!({"floor_z": -2.}),
+                Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+                &operation,
+                &|_, links| {
+                    assert_eq!(links.ordering, ordering, "{library}");
+                    Ok(Default::default())
+                },
+            )
+            .unwrap();
+        }
+    }
+}
+
+// A waterline pass has no lead unless one is set. A set lead is offered to
+// the linker ahead of the pass's own entry, with the record that says where
+// it did not fit.
+#[test]
+fn surface_waterline_offers_a_set_lead_before_its_own_entry() {
+    use chipwise_camcore::link::LeadStyle;
+
+    for (overrides, leads) in [
+        (json!({}), false),
+        (json!({"lead_in_radius_mm": 1.5}), true),
+    ] {
+        let mut operation = baseline("Waterline");
+        operation["overrides"] = overrides;
+        plan_with_stub(
+            &FinishingPlanner,
+            &json!({"floor_z": -2.}),
+            Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+            &operation,
+            &|_, links| {
+                for styles in [&links.lead_in, &links.lead_out] {
+                    if leads {
+                        let [
+                            LeadStyle::Shape(lead),
+                            LeadStyle::Shape(raised),
+                            LeadStyle::None,
+                        ] = styles.as_slice()
+                        else {
+                            panic!("{styles:?}");
+                        };
+                        assert_eq!((lead.radius, lead.vertical_radius), (1.5, 0.0));
+                        // The same lead again, starting above the roughing steps.
+                        assert_eq!(raised.radius, 1.5);
+                        assert!(raised.vertical_radius >= 1.5);
+                    } else {
+                        assert_eq!(styles.as_slice(), [LeadStyle::None]);
+                    }
+                }
+                assert_eq!(links.cutting_leads, leads);
+                assert_eq!(links.lead_log.is_some(), leads);
+                // One level it cannot enter does not refuse the others.
+                assert!(links.allow_partial_coverage);
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn every_surface_finish_keeps_the_passes_it_can_enter() {
+    // A scallop over a dome after a deep-stepdown rough meets terraces it
+    // cannot enter at a few rings; like the other finishes it leaves those
+    // out with a note instead of refusing the whole surface.
+    for library in ["Parallel", "Waterline", "Scallop"] {
+        plan_with_stub(
+            &FinishingPlanner,
+            &json!({"floor_z": -2.}),
+            Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+            &baseline(library),
+            &|_, links| {
+                assert!(links.allow_partial_coverage, "{library}");
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+    }
 }

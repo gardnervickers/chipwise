@@ -343,6 +343,32 @@ impl Holes {
         Some((tip, (tip - point).max(0.0)))
     }
 
+    /// Through holes a drilling cycle leaves short: each hole whose drill
+    /// stops with its full diameter more than `tolerance_mm` above the exit,
+    /// with the depth below the mouth that full diameter reaches. A depth
+    /// limited to keep the tip off a fixture leaves this ring of stock.
+    pub fn short_through_holes(&self, job: &OpInput<'_>, tolerance_mm: f64) -> Vec<(Hole, f64)> {
+        if self.kind != HoleKind::Drilling {
+            return Vec::new();
+        }
+        let point = self.point_angle_rad.map_or(0.0, |angle| {
+            if angle >= std::f64::consts::PI {
+                0.0
+            } else {
+                self.tool_diameter_mm / (2.0 * chipwise_trig::tan(angle / 2.0))
+            }
+        });
+        self.holes
+            .iter()
+            .filter(|hole| hole.through)
+            .filter_map(|hole| {
+                let tip = self.tip_depth(job, hole, self.point_angle_rad).ok()?;
+                let full = (tip - point).max(0.0);
+                (full < hole.depth_mm - tolerance_mm).then_some((*hole, full))
+            })
+            .collect()
+    }
+
     /// Plan hole cycles and helical cuts using the caller's shared scene.
     ///
     /// The caller supplies an axis-aligned plane chart. It resolves selection
@@ -525,7 +551,37 @@ impl Holes {
                 ));
             }
             let r_level = match self.r_plane {
-                None => surface + self.retract_mm,
+                None => {
+                    // The linker keeps the tool's station at the R plane
+                    // clear of stock by its margin, shank and all. Stock in
+                    // that wider ring standing above the plane, such as the
+                    // walls a smaller spot left in material above the mouth,
+                    // lifts the plane over it. The holder above the stickout
+                    // is left to the linker.
+                    let level = surface + self.retract_mm;
+                    let shank = (0..=env.assembly.stickout().ceil() as usize)
+                        .filter_map(|z| env.assembly.radius_at(z as f64))
+                        .fold(radius, f64::max);
+                    let ring = match env.stock {
+                        Some(stock) => {
+                            stock::levels(
+                                stock,
+                                &frame,
+                                center,
+                                shank + linker.options().stock_margin,
+                                None,
+                                edge_tolerance,
+                            )
+                            .map_err(|error| stock_error(job, hole.mouth, error))?
+                            .surface
+                        }
+                        None => None,
+                    };
+                    match ring {
+                        Some(ring) if ring >= level => ring + self.retract_mm,
+                        _ => level,
+                    }
+                }
                 Some(RPlane::Level(level)) => level,
                 Some(RPlane::AboveMouth(distance)) => mouth_level + distance,
             };
@@ -697,20 +753,10 @@ impl Holes {
             );
             (point - origin).dot(axis)
         };
-        let stock = env
+        let stock_height = env
             .stock
-            .map(|stock| stock.clearance_bounds())
-            .transpose()
-            .map_err(|error| {
-                PlanError::new(
-                    &job.op,
-                    Stage::Linking,
-                    Some(cuts[0].mouth),
-                    PlanErrorKind::CollisionUnresolved,
-                    format!("Could not bound the stock for initial clearance. {error}"),
-                )
-            })?;
-        let stock_height = stock.flatten().map(upper);
+            .and_then(|stock| stock.material_bounds())
+            .map(upper);
         let part_height = env.part.vertices().iter().map(|p| (*p - origin).dot(axis));
         let obstacle_heights = env.scene.obstacles().filter_map(|obstacle| {
             obstacle

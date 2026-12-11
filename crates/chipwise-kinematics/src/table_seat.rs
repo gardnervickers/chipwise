@@ -8,12 +8,15 @@
 //! turning about Z carries the work on its top. A chuck turning about X holds
 //! it in front of its jaws, on the axis. A profile's `work_standoff_mm` leaves
 //! that gap between the body and the work. Machines without table rotary
-//! bodies keep the work frame as the body datum.
+//! bodies seat the work on top of the bodies their innermost table slide
+//! carries, such as a three-axis mill's worktable, so the work stands clear
+//! of the saddle and bed below that table whatever its height. Machines with
+//! neither keep the work frame as the body datum.
 
 use chipwise_geom::{Aabb3, Point3, Vec3};
 use chipwise_tools::RotarySide;
 
-use crate::{BodyMount, MachineModel};
+use crate::{BodyMount, MachineBody, MachineModel};
 
 /// Overlap below this depth is resting contact, not interference.
 const CONTACT_MM: f64 = 1e-3;
@@ -39,27 +42,47 @@ pub struct TableFitError {
     pub clear_width: [Option<f64>; 2],
 }
 
-/// The bodies carried by the table rotary closest to the work, and their
-/// combined bounds, when the profile models any.
+/// The bodies the work rests on and their combined bounds, with the axis
+/// it rests along: those carried by the table rotary closest to the work,
+/// or without one, those carried by the innermost table slide (resting on
+/// their top). `None` when the profile models neither.
 fn support(model: &MachineModel) -> Option<(&str, Aabb3, usize)> {
-    let inner = model
+    let (mount, along) = match model
         .rotaries()
         .iter()
-        .find(|axis| axis.side == RotarySide::Table)?;
-    let mut bodies = model
-        .bodies()
-        .iter()
-        .filter(|body| body.mount == BodyMount::Rotary(inner.name));
+        .find(|axis| axis.side == RotarySide::Table)
+    {
+        Some(inner) => {
+            // The coordinate axis nearest the rotary's direction.
+            let direction = inner.direction.get().abs().to_array();
+            let along = (0..3)
+                .max_by(|&a, &b| direction[a].total_cmp(&direction[b]))
+                .expect("three axes");
+            (BodyMount::Rotary(inner.name), along)
+        }
+        None => {
+            let slide = model
+                .linear()
+                .iter()
+                .map(|joint| joint.name)
+                .filter(|name| model.table_linear()[name.index()])
+                .max_by_key(|name| name.index())?;
+            (BodyMount::Linear(slide), 2)
+        }
+    };
+    let mut bodies = model.bodies().iter().filter(|body| body.mount == mount);
     let first = bodies.next()?;
     let bounds = bodies.fold(first.mesh.bounds(), |bounds, body| {
         union(bounds, body.mesh.bounds())
     });
-    // The coordinate axis nearest the rotary's direction.
-    let direction = inner.direction.get().abs().to_array();
-    let along = (0..3)
-        .max_by(|&a, &b| direction[a].total_cmp(&direction[b]))
-        .expect("three axes");
     Some((&first.name, bounds, along))
+}
+
+/// Whether a body rides a head-side slide. Where it stands at zero joints
+/// says nothing about where it is while the work is cut: the head moves it
+/// away, and motion and travel are checked per move.
+fn on_head_slide(model: &MachineModel, body: &MachineBody) -> bool {
+    matches!(body.mount, BodyMount::Linear(joint) if !model.table_linear()[joint.index()])
 }
 
 fn union(a: Aabb3, b: Aabb3) -> Aabb3 {
@@ -117,7 +140,7 @@ pub fn check_table_fit(
     let overlapping: Vec<_> = model
         .bodies()
         .iter()
-        .filter(|body| body.name != seat.support)
+        .filter(|body| body.name != seat.support && !on_head_slide(model, body))
         .filter(|body| {
             let bounds = body.mesh.bounds();
             (0..3).all(|i| {
@@ -184,6 +207,19 @@ mod tests {
         }
     }
 
+    // The generic three-axis mill has no rotary: the work stands centred on
+    // its Y worktable, whose top is at Z-56, however tall it is. Its
+    // spindle housing rides Z and does not limit the seat.
+    #[test]
+    fn work_on_a_three_axis_mill_rests_on_the_worktable() {
+        let model = profiles::named("xyz").unwrap();
+        let seat = check_table_fit(&model, work([44.0, 34.0, 120.0]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(seat.support, "Y worktable");
+        assert_eq!(seat.table_from_work, [-22.0, -17.0, -56.0 + 120.0]);
+    }
+
     #[test]
     fn small_work_rests_centred_on_the_platter() {
         let model = profiles::named("xyzac-table-table").unwrap();
@@ -237,14 +273,11 @@ mod tests {
         assert!((gap - 92.0).abs() < 1e-6, "{gap}");
     }
 
+    // A head-head machine's table is fixed with the work: nothing moves
+    // between them, so the work frame stays the body datum.
     #[test]
-    fn machines_without_table_rotaries_keep_the_work_datum() {
-        for name in ["xyz", "xyzbc-head-head"] {
-            let model = profiles::named(name).unwrap();
-            assert!(
-                check_table_fit(&model, work([150.0, 80.0, 30.0])).is_none(),
-                "{name}"
-            );
-        }
+    fn machines_without_table_axes_keep_the_work_datum() {
+        let model = profiles::named("xyzbc-head-head").unwrap();
+        assert!(check_table_fit(&model, work([150.0, 80.0, 30.0])).is_none());
     }
 }

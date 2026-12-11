@@ -54,7 +54,7 @@ fn scallop_lead_lean_on_an_oblique_chart() {
     let selection = selected(case.face_sets[FACE].iter().copied(), None);
     let op = operation(&case, "scallop-lead-lean", &chart, &pattern, &policy, -0.1);
     let op = op.with_selection(&selection);
-    let path = verified(run(
+    let path = verified(run_once(
         &case,
         &op.as_input(),
         "xyzbc-head-head",
@@ -112,14 +112,16 @@ fn production_registry_plans_an_authored_scallop_finish() {
     let mut job = planner
         .plan_preview_with_registry(
             &part,
-            Job {
-                stock: Stock::Offsets {
-                    min: [0.0, 0.0, 0.0],
-                    max: [0.0, 0.0, 0.04],
-                },
-                default_setup_fixture: Some(SetupFixture::None),
-                ..Job::default()
-            },
+            crate::Planner::default()
+                .with_suggested_setups(
+                    &part,
+                    Job {
+                        stock: Stock::grown([0.0, 0.0, 0.0], [0.0, 0.0, 0.04]),
+                        default_setup_fixture: Some(SetupFixture::None),
+                        ..Job::default()
+                    },
+                )
+                .unwrap(),
             &NextRegistry::default(),
         )
         .unwrap()
@@ -168,10 +170,15 @@ fn app_ball_scallop_measures_mold_ridges_without_replanning() {
     let mut job = Planner::default()
         .plan_preview_with_registry(
             &part,
-            Job {
-                default_setup_fixture: Some(SetupFixture::None),
-                ..Job::default()
-            },
+            crate::Planner::default()
+                .with_suggested_setups(
+                    &part,
+                    Job {
+                        default_setup_fixture: Some(SetupFixture::None),
+                        ..Job::default()
+                    },
+                )
+                .unwrap(),
             &NextRegistry::default(),
         )
         .unwrap()
@@ -204,7 +211,13 @@ fn app_ball_scallop_measures_mold_ridges_without_replanning() {
     let mut registry = NextRegistry::default();
     registry.register(SCALLOP_FINISH, MoldFloorRemnant);
     let planned = Planner::default()
-        .plan_preview_with_registry(&part, job, &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            &registry,
+        )
         .unwrap();
     let operation = planned
         .job

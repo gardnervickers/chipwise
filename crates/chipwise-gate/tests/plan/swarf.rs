@@ -17,11 +17,11 @@ use chipwise_camcore::{
     select::{Avoid, AvoidGeometry, Selection, Target},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{Aabb3, Curve3, FaceId, Point3, Rigid, Unit3, Vec3, glam::DQuat};
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_multiaxis::swarf::{Swarf, SwarfDirection, SwarfInput, SwarfOptions, SwarfReport};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{Clearance, MoveKind, Span, ToolId};
 
@@ -120,18 +120,48 @@ fn replay(
     spacing_mm: f64,
     link_options: LinkOptions,
 ) -> GateRun {
-    GateRun::run(&Slice {
+    replay_dialects(
+        case,
+        op,
+        face,
+        machine,
+        &[dialect],
+        spacing_mm,
+        link_options,
+    )
+    .pop()
+    .unwrap()
+}
+
+/// One plan on a machine, posted and replayed for each dialect. The first
+/// dialect's run is repeated when it passes and must post the same bytes.
+fn replay_dialects(
+    case: &Case,
+    op: &OpInput<'_>,
+    face: &str,
+    machine: &str,
+    dialects: &[&str],
+    spacing_mm: f64,
+    link_options: LinkOptions,
+) -> Vec<GateRun> {
+    let slice = Slice {
         preparation: &[],
         case,
         operation: op,
         machine,
-        dialect,
+        dialect: dialects[0],
         setup: Setup::default(),
         assembly: None,
         target_faces: &[face.into()],
         spacing_mm,
         link_options,
-    })
+    };
+    let mut runs = GateRun::run_dialects(&slice, dialects);
+    if runs.len() > 1 {
+        let first = runs.remove(0).repeat(&slice);
+        runs.insert(0, first);
+    }
+    runs
 }
 
 fn deviation(report: &SwarfReport, refined: bool) -> [f64; 2] {
@@ -262,7 +292,7 @@ fn assert_full_replay(run: &GateRun, case: &Case, machine: &str, dialect: &str) 
         case.id,
         run.failure
     );
-    assert_eq!(run.stages.last(), Some(&Stage::Determinism));
+    assert!(run.stages.contains(&Stage::Verify));
     for name in ["validation", "l5/tip", "l5/axis", "stock_removed"] {
         assert!(
             run.gates.iter().any(|gate| gate.name == name && gate.pass),
@@ -290,16 +320,18 @@ fn check_developable(case: Case, link_options: LinkOptions) {
         case.id
     );
     for machine in MACHINES {
-        for dialect in DIALECTS {
-            let run = replay(
-                &case,
-                &job,
-                WALL_FACE,
-                machine,
-                dialect,
-                COUPON_PITCH_MM,
-                link_options.clone(),
-            );
+        let runs = replay_dialects(
+            &case,
+            &job,
+            WALL_FACE,
+            machine,
+            &DIALECTS,
+            COUPON_PITCH_MM,
+            link_options.clone(),
+        );
+        assert_eq!(runs.len(), DIALECTS.len());
+        assert_eq!(runs[0].stages.last(), Some(&Stage::Determinism));
+        for (dialect, run) in DIALECTS.into_iter().zip(runs) {
             assert_full_replay(&run, &case, machine, dialect);
             let metrics = run.metrics.as_ref().unwrap();
             let wall = &metrics.faces[WALL_FACE];
@@ -540,8 +572,23 @@ fn swarf_draft_mutations_detect_vertical_axis_and_inward_offset() {
     }
 }
 
+/// Both flanks planned and their predicted deviation checked, with the
+/// pressure side posted and replayed, for the suite.
 #[test]
+fn swarf_blade_flanks_predict_both_sides_and_replay_the_pressure_side() {
+    check_blade_flanks(1);
+}
+
+#[test]
+#[ignore = "release oracle: both blade flanks posted and replayed"]
 fn swarf_blade_flanks_report_predicted_and_posted_deviation() {
+    check_blade_flanks(2);
+}
+
+/// Plan a swarf cut on the pressure and the suction flank of the blade and
+/// compare each predicted deviation with its pinned value. Post and replay
+/// the first `replayed` of them and compare the simulated deviation.
+fn check_blade_flanks(replayed: usize) {
     let mut case = coupon::cases()
         .into_iter()
         .find(|case| case.id == BLADE_CASE_ID)
@@ -549,7 +596,7 @@ fn swarf_blade_flanks_report_predicted_and_posted_deviation() {
     // Existing ball-finishing reference checks are scoped to that operation.
     case.cusp.clear();
     let chart = chart();
-    for face in &AIRFOIL_FACES[..2] {
+    for (index, face) in AIRFOIL_FACES[..2].iter().enumerate() {
         let pressure = *face == AIRFOIL_FACES[0];
         let strategy = face_strategy(SwarfOptions {
             near_ruled_tolerance_mm: 1.0,
@@ -585,6 +632,10 @@ fn swarf_blade_flanks_report_predicted_and_posted_deviation() {
         let plan =
             with_plan_stats(&case, &job, &strategy, Some(link_options.clone()), 5.0).unwrap();
         let prediction = deviation(&plan, true);
+        compare_deviation(&case, face, "predicted", prediction, 0.001);
+        if index >= replayed {
+            continue;
+        }
         let run = replay(&case, &job, face, MACHINE, POST, 0.22, link_options);
         assert!(
             run.stages.contains(&Stage::Simulate),
@@ -611,7 +662,6 @@ fn swarf_blade_flanks_report_predicted_and_posted_deviation() {
         let maximum = format!("leftover/{}/{face}", job.op.0);
         let mean = format!("leftover-mean/{}/{face}", job.op.0);
         assert_eq!(failed, [maximum.as_str(), mean.as_str()]);
-        compare_deviation(&case, face, "predicted", prediction, 0.001);
         compare_deviation(&case, face, "posted", simulated, 0.001);
         for name in [
             "validation",

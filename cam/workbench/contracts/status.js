@@ -15,14 +15,18 @@ export function issues(job) {
 
 // The server says whether the job is ready (readiness.state); the pill only
 // words that state. Servers without it fall through to the older fields.
-export function pill(job, {planning, offline, error} = {}) {
+// `blocking`, when given, is the loaded issues list's open blockers, which
+// the pill counts in place of the readiness blockers it groups.
+export function pill(job, {planning, offline, error, blocking} = {}) {
   if (offline) return {tone:'bad', text:offline};
   if (error) return {tone:'bad', text:error};
   if (!job) return {tone:'', text:'Open a part'};
   // A plan being made outranks what the last plan said.
   if (planning) return {tone:'busy', text:'Planning toolpaths'};
+  // A job still being set up has nothing wrong with it, only nothing to cut.
+  if (!job.setups?.some((s) => s.ops?.length)) return {tone:'', text:job.setups?.length ? 'No toolpaths yet' : 'No setups yet'};
   const state = job.readiness?.state;
-  if (state) return stated(job, state, planning);
+  if (state) return stated(job, state, planning, blocking);
   if (planning || job.planning || job.planRevision !== job.rev) return {tone:'busy', text:'Planning toolpaths'};
   if (job.programEmpty) return {tone:'warn', text:job.programMessage || 'No toolpaths yet'};
   const blocker = job.readiness?.blockers?.[0];
@@ -34,12 +38,13 @@ export function pill(job, {planning, offline, error} = {}) {
   return {tone:'', text:'Ready to post', post:true};
 }
 
-function stated(job, state, planning) {
+function stated(job, state, planning, blocking) {
   const r = job.readiness;
   if (state === 'blocked') {
     // One blocker reads as itself; several read as the issues list heads them.
-    const blocker = r.blockers?.[0];
-    const count = r.blockers?.length ?? 0;
+    const listed = blocking?.length ? blocking : null;
+    const blocker = listed ? {text:listed[0].title ?? listed[0].text} : r.blockers?.[0];
+    const count = listed?.length ?? r.blockers?.length ?? 0;
     const text = count > 1 ? `${count} to fix before posting` : blocker?.text ?? 'Not ready to post';
     return {tone:'bad', text, target:count > 1 ? undefined : blocker?.target};
   }
@@ -47,6 +52,14 @@ function stated(job, state, planning) {
   if (job.programEmpty) return {tone:'warn', text:job.programMessage || 'No toolpaths yet'};
   if (job.verification?.error) return {tone:'warn', text:'Check failed. Click to retry', retry:true};
   if (state === 'checking' || state === 'working') return {tone:'busy', text:planning || job.planning ? 'Planning toolpaths' : 'Checking toolpaths'};
+  // Warnings never hold the post, but the job never reads plainly ready
+  // while one stands: it says how many there are to look at.
+  const warned = r.warnings ?? 0;
+  // A toolpath the program goes without is said by name of kind, not as
+  // one warning among others.
+  const leftOut = r.coverage?.leftOut ?? 0;
+  if (leftOut > 0) return {tone:'warn', text:`Can post, but ${leftOut === 1 ? '1 toolpath is' : `${leftOut} toolpaths are`} not in the program`, post:true};
+  if (warned > 0) return {tone:'warn', text:`Can post with ${warned} ${warned === 1 ? 'warning' : 'warnings'}`, post:true};
   if (state === 'incomplete') {
     const first = r.unfinished?.[0];
     return {tone:'warn', text:typeof first === 'string' ? first : first?.text ?? 'Some of the part is not cut yet'};

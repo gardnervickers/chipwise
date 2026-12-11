@@ -284,10 +284,7 @@ def simulate_chain(args, binary, output, alignment_dir, ordered):
     try:
         native = read_json(report)
         summary = native["summary"]
-        keys = ["finalLeftoverMaxMm", "gougeMaxMm", "authorizedGougeMaxMm"]
-        if "finalLeftoverInScopeMaxMm" in summary:
-            keys.append("finalLeftoverInScopeMaxMm")
-        metrics = summary_metrics(summary, keys)
+        metrics = summary_metrics(summary, ["finalLeftoverMaxMm", "gougeMaxMm", "authorizedGougeMaxMm"])
         simulation = {}
         for (setup_id, program), row in zip(ordered.items(), native["perSetup"], strict=True):
             if (row["setupId"] != setup_id or row["program"] != str(program)
@@ -296,7 +293,6 @@ def simulate_chain(args, binary, output, alignment_dir, ordered):
             simulation[program.name] = {
                 "status": row["status"], "setup_id": setup_id, "scope": "chained stock and part",
                 "report": report.name, "stockFit": row["stockFit"],
-                **({"flipCleanupStatus": row["flipCleanup"]["status"]} if "flipCleanup" in row else {}),
                 **summary_metrics(row["summary"], (
                     "perSetupLeftoverMaxMm", "gougeMaxMm", "authorizedGougeMaxMm",
                 )),

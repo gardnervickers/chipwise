@@ -3,24 +3,17 @@ name = "chipwise-s5-adapter"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Opt-in S5 level planner and prepared adaptive preview adapter"
-
-[features]
-prepared-native = [
-    "dep:chipwise-cam", "dep:chipwise-camcore", "dep:chipwise-cutter",
-    "dep:chipwise-geom", "dep:chipwise-ops-prismatic", "dep:chipwise-toolpath", "dep:rayon",
-]
+description = "Adaptive Wavefront: the native roughing planner"
 
 [dependencies]
 clipper2-rust = "=1.2.0"
 chipwise-adaptive = { path = "../../../crates/chipwise-adaptive" }
-chipwise-adaptive-classic = { path = "../../../crates/chipwise-adaptive-classic" }
-rayon = { workspace = true, optional = true }
+rayon.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-chipwise-cam = { path = "../../../crates/chipwise-cam", optional = true }
-chipwise-camcore = { path = "../../../crates/chipwise-camcore", optional = true }
-chipwise-cutter = { path = "../../../crates/chipwise-cutter", optional = true }
-chipwise-geom = { path = "../../../crates/chipwise-geom", optional = true }
-chipwise-ops-prismatic = { path = "../../../crates/chipwise-ops-prismatic", optional = true }
-chipwise-toolpath = { path = "../../../crates/chipwise-toolpath", optional = true }
+chipwise-cam = { path = "../../../crates/chipwise-cam" }
+chipwise-camcore = { path = "../../../crates/chipwise-camcore" }
+chipwise-cutter = { path = "../../../crates/chipwise-cutter" }
+chipwise-geom = { path = "../../../crates/chipwise-geom" }
+chipwise-ops-prismatic = { path = "../../../crates/chipwise-ops-prismatic" }
+chipwise-toolpath = { path = "../../../crates/chipwise-toolpath" }

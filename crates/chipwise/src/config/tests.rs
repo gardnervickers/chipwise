@@ -1,0 +1,1364 @@
+use super::*;
+use chipwise_cam::spec::OpKind;
+
+fn plan_for_part(part: &Part, job: Job) -> Result<Planned, String> {
+    chipwise_cam::Planner::default().plan_with_stock_checks(part, job, crate::plan::registry())
+}
+
+fn example_part() -> Part {
+    Part {
+        chamfer_surface: None,
+        sha256: "test-part".into(),
+        bbox: Bounds {
+            min: [-60., -40., 0.],
+            max: [60., 40., 25.],
+        },
+        analysis: json!({}),
+        mesh: json!({}),
+    }
+}
+
+#[test]
+fn rotary_orientation_can_be_authored_restored_and_cleared() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.operations.push(Operation {
+        id: "generated".into(),
+        setup: "top".into(),
+        ..Operation::new(OpKind::Facing)
+    });
+    let rotary = json!({"kind":"rotary","a":90.0});
+    draft
+        .edit(
+            "edit",
+            Some("generated"),
+            &json!({"orientation":rotary}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let mut restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
+    let job = restored.prepare(&part).unwrap();
+    assert_eq!(job.operations.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&job.operations[0].orientation).unwrap(),
+        rotary
+    );
+
+    let axis = json!({"kind":"tool_axis","axis":[0.0,0.6,0.8]});
+    restored
+        .edit_op(None, "generated", &json!({"orientation":axis}))
+        .unwrap();
+    let malformed = json!({"orientation":{"kind":"tool_axis","axis":[0,1]}});
+    assert!(restored.edit_op(None, "generated", &malformed).is_err());
+    assert_eq!(
+        serde_json::to_value(&restored.engine.operations[0].orientation).unwrap(),
+        axis
+    );
+    restored
+        .edit_op(None, "generated", &json!({"orientation":null}))
+        .unwrap();
+    assert!(restored.prepare(&part).unwrap().operations.is_empty());
+
+    restored.engine.setups.push(Setup::default());
+    let added = restored
+        .edit(
+            "add",
+            None,
+            &json!({"kind":"facing","setup":"top","orientation":rotary}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let native = restored.prepare(&part).unwrap();
+    let operation = native
+        .operations
+        .iter()
+        .find(|operation| added["opId"] == operation.id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&operation.orientation).unwrap(),
+        rotary
+    );
+}
+
+#[test]
+fn stock_frame_keepout_stays_in_work_coordinates() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft
+        .edit("settings", None, &json!({"stock":{"top":3.}}), None, &part)
+        .unwrap();
+    draft.add_setup("top", None).unwrap();
+    draft
+        .edit(
+            "setupSettings",
+            Some("top"),
+            &json!({"wcs":"G55"}),
+            None,
+            &part,
+        )
+        .unwrap();
+    draft
+        .edit(
+            "fixtures",
+            None,
+            &json!({"items":[{
+                "id":"K1","kind":"keepout","center":[11.,10.],"size":[18.,16.],"appliesTo":"all"
+            }]}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(native.setups[0].work_offset, "G55");
+    let fixtures = serde_json::to_value(&native.fixtures).unwrap();
+    assert_eq!(fixtures["items"][0]["center"], json!([11., 10.]));
+    assert_eq!(fixtures["items"][0]["size"], json!([18., 16.]));
+}
+
+#[test]
+fn new_workbench_setup_uses_stock_and_preserves_distinct_saved_offsets() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.setups.push(Setup::default());
+    draft
+        .edit("setup", None, &json!({"side":"bottom"}), None, &part)
+        .unwrap();
+    draft
+        .edit("setup", None, &json!({"side":"front"}), None, &part)
+        .unwrap();
+    draft.engine.setups[2].work_offset = "G56".into();
+    let native = draft.prepare(&part).unwrap();
+    let flip = &native.setups[1];
+    assert_eq!(flip.origin.reference, Reference::Stock);
+    let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &native.stock, flip).unwrap();
+    assert_eq!(
+        [frame.stock.min[0], frame.stock.min[1], frame.stock.max[2]],
+        [0.; 3]
+    );
+
+    // Saved workbench files may have a duplicate offset and an explicit part datum.
+    draft.engine.setups[0].work_offset = "G54".into();
+    draft.engine.setups[1].work_offset = "G54".into();
+    draft.engine.setups[1].origin.reference = Reference::Part;
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(native.setups[0].work_offset, "G54");
+    assert!(native.setups[1].work_offset.is_empty());
+    assert_eq!(native.setups[1].origin.reference, Reference::Part);
+    assert_eq!(native.setups[2].work_offset, "G56");
+}
+
+#[test]
+fn workholding_picker_projects_native_modes_and_preserves_setup_overrides() {
+    use chipwise_cam::Workholding;
+
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    let fresh = draft.prepare(&part).unwrap();
+    assert_eq!(fresh.workholding_setting(None), (Workholding::Vise, "auto"));
+
+    draft.engine.setups.push(Setup {
+        fixture: Some(SetupFixture::Vise),
+        ..Setup::default()
+    });
+    draft.setup_fixtures.insert("top".into(), "vise".into());
+    draft
+        .edit(
+            "setup",
+            None,
+            &json!({"side":"bottom","fixture":"clamps"}),
+            None,
+            &part,
+        )
+        .unwrap();
+    draft
+        .edit("setup", None, &json!({"side":"front"}), None, &part)
+        .unwrap();
+    draft
+        .edit(
+            "settings",
+            None,
+            &json!({"workholding":"plate"}),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert_eq!(draft.engine.workholding, Some(Workholding::Plate));
+    let mut restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
+    let native = restored.prepare(&part).unwrap();
+    assert!(native.default_setup_fixture.is_none());
+    assert_eq!(
+        native.workholding_setting(Some(&native.setups[0])),
+        (Workholding::Plate, "job")
+    );
+    assert_eq!(
+        native.workholding_setting(Some(&native.setups[1])),
+        (Workholding::Clamps, "setup")
+    );
+    assert_eq!(
+        native.workholding_setting(Some(&native.setups[2])),
+        (Workholding::Plate, "job")
+    );
+
+    restored.engine.setups[0].fixture = Some(SetupFixture::Vise);
+    let native = restored.prepare(&part).unwrap();
+    assert_eq!(
+        native.workholding_setting(Some(&native.setups[0])),
+        (Workholding::Vise, "setup")
+    );
+}
+
+#[test]
+fn legacy_workholding_stays_migrated_after_planning() {
+    use chipwise_cam::Workholding;
+
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
+    draft.settings["workholding"] = json!("plate");
+    draft.engine.setups.push(Setup {
+        fixture: Some(SetupFixture::Vise),
+        ..Setup::default()
+    });
+    draft.setup_fixtures.insert("top".into(), "vise".into());
+
+    let prepared = draft.prepare(&part).unwrap();
+    let planned = plan_for_part(&part, prepared).unwrap();
+    draft.reconcile(&planned);
+    let restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
+    let prepared = restored.prepare(&part).unwrap();
+    assert_eq!(
+        prepared.workholding_setting(Some(&prepared.setups[0])),
+        (Workholding::Plate, "job")
+    );
+}
+
+#[test]
+fn invalid_overrides_are_preserved_without_reaching_native_cutting() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.operations.push(Operation {
+        id: "facing".into(),
+        ..Operation::new(OpKind::Facing)
+    });
+    draft
+        .edit(
+            "edit",
+            Some("facing"),
+            &json!({"params":{
+                "feed":{"value":2500,"source":"override"},"rpm":-5,"floor_z_mm":-1.
+            }}),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert_eq!(draft.ops["facing"].params["rpm"], -5);
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(native.operations[0].overrides["feed_mm_min"], 2500);
+    assert_eq!(native.operations[0].overrides["floor_z_mm"], -1.);
+    // The invalid speed travels with its operation only so the planner can
+    // refuse that operation by name; it never reaches a cut.
+    assert_eq!(native.operations[0].overrides["spindle_rpm"], -5);
+    assert_eq!(
+        authoring::option_problem(&native.operations[0]).as_deref(),
+        Some("Spindle: Enter a positive number.")
+    );
+    draft
+        .edit(
+            "edit",
+            Some("facing"),
+            &json!({"reset":["feed"]}),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert!(
+        draft
+            .prepare(&part)
+            .unwrap()
+            .operations
+            .iter()
+            .all(|op| !op.overrides.contains_key("feed_mm_min"))
+    );
+}
+
+#[test]
+fn spindle_override_round_trips_and_readiness_reflects_engine_support() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft
+        .edit(
+            "settings",
+            None,
+            &json!({"machine":{"powerKw":0.8}}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let draft = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
+    assert_eq!(draft.settings["machine"]["powerKw"], 0.8);
+    let projected = serde_json::to_value(draft.prepare(&part).unwrap()).unwrap();
+    let blocked = draft
+        .limitations_details()
+        .iter()
+        .any(|issue| issue.field == "machine.powerKw");
+    assert_eq!(blocked, projected["machine_overrides"]["powerKw"] != 0.8);
+}
+
+#[test]
+fn fixture_edits_preserve_scope_labels_and_corner_geometry() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    let fixture_edit = json!({
+        "items":[
+            {"id":"jaw-stop","name":"Jaw stop","kind":"box","min":[3,4,1],"max":[6,7,5],"appliesTo":["operation-1"]},
+            {"id":"datum","kind":"keepout","corner":"-X-Y","size":[8,9],"depth":2}
+        ]
+    });
+    draft
+        .edit("fixtures", None, &fixture_edit, None, &part)
+        .unwrap();
+    let native = serde_json::to_value(draft.prepare(&part).unwrap().fixtures).unwrap();
+    assert_eq!(native["items"][0]["name"], "Jaw stop");
+    assert_eq!(native["items"][0]["appliesTo"], json!(["operation-1"]));
+    assert_eq!(native["items"][1]["corner"], "-X-Y");
+    assert_eq!(native["items"][1]["depth"], 2.);
+
+    let mut invalid = fixture_edit.clone();
+    invalid["items"][0]["max"] = json!([2, 3, 0]);
+    assert!(draft.edit("fixtures", None, &invalid, None, &part).is_err());
+    // A vise belongs to a setup, never to the job (#45).
+    invalid = fixture_edit.clone();
+    invalid["vise"] = json!({"gripDepth":6});
+    let error = draft
+        .edit("fixtures", None, &invalid, None, &part)
+        .unwrap_err();
+    assert!(error.contains("each setup"), "{error}");
+    assert_eq!(draft.fixtures, fixture_edit);
+}
+
+#[test]
+fn settings_patch_projects_e3_job_fields() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    assert_eq!(draft.settings["coolant"], "auto");
+    draft
+        .edit(
+            "settings",
+            None,
+            &json!({
+                "material":"acetal",
+                "machine":{"profileId":"generic-vmc-linuxcnc","powerKw":0.8,"rpmMin":6000.,"rpmMax":24000.,"maxFeed":1200.,"rigidTap":true},
+                "stock":{"mode":"explicit","min":[-65.,-45.,-1.],"max":[65.,45.,28.]},
+                "tools":{"restrict":true,"allowed":["T1"],"shortestStickout":false}
+            }),
+            None,
+            &part,
+        )
+        .unwrap();
+    let prepared = draft.prepare(&part).unwrap();
+    assert_eq!(prepared.machine, "generic-mill");
+    assert_eq!(prepared.machine_overrides.power_kw, Some(0.8));
+    assert_eq!(prepared.machine_overrides.rpm_min, Some(6000.));
+    assert_eq!(prepared.machine_overrides.rpm_max, Some(24000.));
+    assert_eq!(prepared.machine_overrides.max_feed, Some(1200.));
+    assert_eq!(prepared.machine_overrides.rigid_tap, Some(true));
+    // A job has no zero or work offset of its own; its setups do.
+    assert!(
+        draft
+            .edit("settings", None, &json!({"wcs":"G55"}), None, &part)
+            .is_err()
+    );
+    assert!(matches!(
+        prepared.stock,
+        Stock::Bounds {
+            min: [-65., -45., -1.],
+            max: [65., 45., 28.]
+        }
+    ));
+    assert!(prepared.tools.restrict);
+    assert_eq!(prepared.tools.allowed, ["T1"]);
+    assert_eq!(prepared.tools.shortest_stickout, Some(false));
+    assert_eq!(prepared.prefs.plastic_finish, Some(true));
+    assert!(matches!(prepared.coolant, Coolant::Auto));
+}
+
+#[test]
+fn e2_preferences_and_rigid_tapping_project_into_native_job() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.edit("settings", None, &json!({
+        "machine":{"rigidTap":true},
+        "prefs":{"pocketRoughing":"adaptive","maxEngagementPct":10,
+            "finishAllowance":{"floors":0.25},"cutDirection":"conventional","autoChamfer":true}
+    }), None, &part).unwrap();
+    let native = serde_json::to_value(draft.prepare(&part).unwrap()).unwrap();
+    assert_eq!(native["machine_overrides"]["rigidTap"], true);
+    assert_eq!(
+        native["prefs"]["finishAllowance"],
+        json!({"walls":0.3,"floors":0.25})
+    );
+    assert_eq!(native["prefs"]["pocketRoughing"], "adaptive");
+    assert_eq!(native["prefs"]["maxEngagementPct"], 10.);
+    assert_eq!(native["prefs"]["cutDirection"], "conventional");
+    assert_eq!(native["prefs"]["autoChamfer"], true);
+    assert!(draft.limitations_details().is_empty());
+    draft.engine = serde_json::from_value(native).unwrap();
+    draft
+        .edit(
+            "settings",
+            None,
+            &json!({"machine":{"rigidTap":null}}),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert_eq!(
+        draft.prepare(&part).unwrap().machine_overrides.rigid_tap,
+        None
+    );
+}
+
+#[test]
+fn legacy_contour_containment_reaches_the_planner_until_cleared() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    let boundary = json!({"minX":0,"maxX":10,"minY":0,"maxY":10});
+    draft.engine.operations.push(Operation {
+        id: "profile".into(),
+        ..Operation::new(OpKind::OutsideProfile)
+    });
+    draft
+        .ops
+        .entry("profile".into())
+        .or_default()
+        .params
+        .insert("containment".into(), boundary.clone());
+    assert_eq!(
+        draft.prepare(&part).unwrap().operations[0].overrides["containment"],
+        boundary
+    );
+    assert!(
+        draft
+            .edit("duplicate", Some("profile"), &json!({}), None, &part)
+            .unwrap_err()
+            .contains("Contour containment")
+    );
+    draft
+        .edit_op(None, "profile", &json!({"reset":["containment"]}))
+        .unwrap();
+    assert!(draft.prepare(&part).unwrap().operations.is_empty());
+}
+
+#[test]
+fn flat_finish_containment_reaches_the_planner_until_cleared() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.operations.push(Operation {
+        id: "floor".into(),
+        ..Operation::new(OpKind::FlatFinish)
+    });
+    let rectangle = json!({"minX":0,"maxX":10,"minY":0,"maxY":10});
+    draft
+        .edit_op(None, "floor", &json!({"params":{"containment":rectangle}}))
+        .unwrap();
+    assert_eq!(
+        draft.prepare(&part).unwrap().operations[0].overrides["containment"],
+        rectangle
+    );
+    draft
+        .edit_op(None, "floor", &json!({"reset":["containment"]}))
+        .unwrap();
+    assert!(draft.prepare(&part).unwrap().operations.is_empty());
+}
+
+/// 3+2 roughing's angles reach the planner as listed. A list it cannot
+/// read is kept and carried to the planner, which refuses it and says why.
+#[test]
+fn roughing_angles_reach_the_planner_even_when_unreadable() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.operations.push(Operation {
+        id: "rough".into(),
+        ..Operation::new(OpKind::Roughing)
+    });
+    let angles = json!([{"kind":"rotary","a":0.0},{"kind":"rotary","a":90.0}]);
+    draft
+        .edit_op(None, "rough", &json!({"params":{"orientations":angles}}))
+        .unwrap();
+    assert_eq!(
+        draft.prepare(&part).unwrap().operations[0].overrides["orientations"],
+        angles
+    );
+    let unreadable = json!([{"a":90.0}]);
+    draft
+        .edit_op(
+            None,
+            "rough",
+            &json!({"params":{"orientations":unreadable}}),
+        )
+        .unwrap();
+    let overrides = &draft.prepare(&part).unwrap().operations[0].overrides;
+    assert_eq!(overrides["orientations"], unreadable);
+    assert!(
+        chipwise_cam::orientations_problem(&overrides["orientations"])
+            .is_some_and(|reason| reason.starts_with("Orientations cannot be read"))
+    );
+}
+
+#[test]
+fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.operations.push(Operation {
+        id: "profile".into(),
+        ..Operation::new(OpKind::OutsideProfile)
+    });
+    draft
+        .edit(
+            "edit",
+            Some("profile"),
+            &json!({"params":{
+                "holdingTabs":true,"tabPlacement":"positions","tabWidth":3,"tabHeight":1,
+                "tabPositions":[[-20.,-40.],[20.,-40.]]
+            }}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(
+        native.operations[0].overrides["tabs"],
+        json!({
+            "placement":"positions","width":3,"height":1,"shape":"rectangle","positions":[[-20.,-40.],[20.,-40.]]
+        })
+    );
+    assert!(draft.limitations_details().is_empty());
+    draft
+        .edit(
+            "edit",
+            Some("profile"),
+            &json!({"params":{"holdingTabs":false}}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(
+        native.operations[0].overrides.get("tabs"),
+        Some(&Value::Null)
+    );
+}
+
+#[test]
+fn finishing_parameters_require_one_supported_boundary_and_ordered_limits() {
+    let legacy = json!({"minX":1,"maxX":6,"minY":2,"maxY":8});
+    let mut draft = Draft::new("cube.step", "test-part");
+    let finish_kinds = ["parallel_finish", "waterline_finish", "scallop_finish"];
+    let rest_kinds = ["rest_rough", "rest", "pencil"];
+    for kind in finish_kinds.into_iter().chain(rest_kinds).chain(["facing"]) {
+        draft.engine.operations.push(Operation {
+            id: kind.into(),
+            setup: "top".into(),
+            ..Operation::new(kind.parse().unwrap())
+        });
+    }
+    let sources = [
+        json!({"kind":"rectangle","minX":1,"maxX":6,"minY":2,"maxY":8}),
+        json!({"kind":"edgeLoop","edges":["edge-0","edge-2"]}),
+        json!({"kind":"silhouette"}),
+    ];
+    for kind in finish_kinds {
+        for source in &sources {
+            for mode in ["inside", "center", "on", "outside"] {
+                draft
+                    .edit_op(None, kind, &json!({"params":{"containment":legacy}}))
+                    .unwrap();
+                let boundary = json!({"source":source,"mode":mode,"offset":-0.25});
+                let limits =
+                    json!({"boundary":boundary,"avoid":[],"height":{"bottom":-1},"slopeMax":90});
+                draft
+                    .edit_op(None, kind, &json!({"params":limits}))
+                    .unwrap();
+                let edit = &draft.ops[kind];
+                assert!(!edit.params.contains_key("containment"));
+                assert_eq!(edit.params["boundary"], boundary);
+            }
+        }
+        for invalid in [
+            json!({"boundary":[]}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"edgeLoop","edges":[]}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"edgeLoop","edges":["edge-01"]}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"edgeLoop","edges":["edge-0","edge-0"]}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"rectangle","minX":2,"maxX":1,"minY":1,"maxY":2}}}),
+            json!({"boundary":{"mode":"bogus","source":{"kind":"silhouette"}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"silhouette","edges":["edge-0"]}}}),
+            json!({"boundary":{"mode":"center","source":{"kind":"silhouette"},"unknown":true}}),
+            json!({"boundary":{"mode":"center","source":{"kind":"silhouette"}},"containment":legacy}),
+            json!({"height":{"bottom":10,"top":-1}}),
+            json!({"height":{}}),
+            json!({"slopeMax":"steep", "slope_to_deg":75}),
+            json!({"height":{"top":3,"advice":"ignore"}}),
+            json!({"avoid":{"name":"zone"}}),
+            json!({"avoid":[{"name":"zone","faces":[],"unknown":true}]}),
+            json!({"avoid":[{"name":"zone","faces":[]}]}),
+            json!({"avoid":[{"name":"zone","faces":["face-01"]}]}),
+            json!({"avoid":[{"name":"","faces":["face-0"]}]}),
+            json!({"avoid":[{"name":"zone","faces":["face-0"],"clearance":-1}]}),
+            json!({"avoid":[{"name":"native","geometry":{"faces":[]}}]}),
+        ] {
+            let mut candidate = draft.clone();
+            assert!(
+                candidate
+                    .edit_op(None, kind, &json!({"params":invalid}))
+                    .is_err(),
+                "{invalid}"
+            );
+        }
+    }
+    for kind in rest_kinds {
+        let limits = json!({
+            "containment":legacy,
+            "avoid":[{"name":"Keep clear","faces":["face-0"]}],
+            "height":{"bottom":-1,"top":3},
+            "slopeMax":85,
+        });
+        draft
+            .edit_op(None, kind, &json!({"params":limits}))
+            .unwrap();
+        assert_eq!(draft.ops[kind].params, *limits.as_object().unwrap());
+        let mut candidate = draft.clone();
+        assert!(
+            candidate
+                .edit_op(
+                    None,
+                    kind,
+                    &json!({"params":{"boundary":{"mode":"on","source":{"kind":"silhouette"}}}}),
+                )
+                .is_err()
+        );
+    }
+    for key in ["boundary", "containment", "avoid", "height", "slopeMax"] {
+        assert!(
+            draft
+                .edit_op(None, "facing", &json!({"params":{key:0}}))
+                .is_err(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn conflicting_saved_slope_spellings_survive_projection_and_reset_together() {
+    let part = example_part();
+    for native_only in [false, true] {
+        let mut draft = Draft::new("part.step", &part.sha256);
+        let fields = json!({"slopeMax":"steep","slope_to_deg":null});
+        let mut op = Operation {
+            id: "finish".into(),
+            ..Operation::new(OpKind::ParallelFinish)
+        };
+        if native_only {
+            op.overrides = fields.as_object().unwrap().clone();
+        } else {
+            draft.ops.entry(op.id.clone()).or_default().params =
+                fields.as_object().unwrap().clone();
+        }
+        draft.engine.operations.push(op);
+        let native = draft.prepare(&part).unwrap();
+        let projected = &native.operations[0];
+        let issues = selection_issues(projected, None, Some(&part));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].0, "slope_to_deg");
+        assert!(issues[0].1.contains("Conflicting"));
+        assert!(
+            draft
+                .edit("duplicate", Some("finish"), &json!({}), None, &part)
+                .is_err()
+        );
+        draft
+            .edit_op(Some(&part), "finish", &json!({"reset":["slopeMax"]}))
+            .unwrap();
+        assert!(draft.prepare(&part).unwrap().operations.is_empty());
+    }
+}
+
+/// A saved selection the planner must refuse reaches it from either layer of
+/// the job file. The operation can still be renamed and disabled, cannot be
+/// duplicated, and is clean again once the named settings are reset.
+#[test]
+fn invalid_saved_selections_reach_the_planner_and_reset_from_either_layer() {
+    let part = Part {
+        analysis: json!({"faces":[{"id":0}]}),
+        ..example_part()
+    };
+    const ID: &str = "restricted";
+    let finish = spec::targets::PARALLEL_FINISH;
+    let boundary = json!({"source":{"kind":"silhouette"},"mode":"inside"});
+    let rectangle = json!({"minX":1,"maxX":6,"minY":2,"maxY":8});
+    for (kind, fields, refused) in [
+        (finish, json!({"boundary":[]}), vec!["boundary"]),
+        (
+            spec::targets::FACING,
+            json!({"boundary":boundary}),
+            vec!["boundary"],
+        ),
+        (
+            finish,
+            json!({"boundary":boundary,"containment":rectangle}),
+            vec!["boundary", "containment"],
+        ),
+        (
+            finish,
+            json!({"height":{"bottom":10,"top":1}}),
+            vec!["height"],
+        ),
+        (finish, json!({"avoid":{"name":"Side"}}), vec!["avoid"]),
+        (finish, json!({"slopeMax":"steep"}), vec!["slope_to_deg"]),
+        // These deserialize but cannot resolve against this part.
+        (
+            finish,
+            json!({"avoid":[{"name":"Lost face","faces":["face-9999"]}],"slopeMin":-1}),
+            vec!["avoid", "slope_from_deg"],
+        ),
+    ] {
+        for native_only in [false, true] {
+            let mut saved = Draft::new("part.step", &part.sha256);
+            let mut op = Operation {
+                id: ID.into(),
+                setup: "top".into(),
+                ..Operation::new(kind)
+            };
+            let case = format!("{kind} {fields} native_only={native_only}");
+            let fields = fields.as_object().unwrap().clone();
+            if native_only {
+                op.overrides = fields
+                    .into_iter()
+                    .map(|(key, value)| {
+                        let native = if key == "slopeMax" {
+                            "slope_to_deg".into()
+                        } else {
+                            key
+                        };
+                        (native, value)
+                    })
+                    .collect();
+            } else {
+                saved.ops.entry(op.id.clone()).or_default().params = fields;
+            }
+            saved.engine.operations.push(op);
+            let mut draft = read_draft(serde_json::to_value(&saved).unwrap()).unwrap();
+            let issues = |draft: &Draft| -> Vec<&'static str> {
+                draft
+                    .prepare(&part)
+                    .unwrap()
+                    .operations
+                    .iter()
+                    .flat_map(|op| selection_issues(op, None, Some(&part)))
+                    .map(|(key, _)| key)
+                    .collect()
+            };
+            assert_eq!(issues(&draft), refused, "{case}");
+            assert!(
+                draft
+                    .edit("duplicate", Some(ID), &json!({}), None, &part)
+                    .is_err(),
+                "{case}"
+            );
+            // Unrelated edits stay possible while the selection is refused.
+            for body in [
+                json!({"name":"Renamed"}),
+                json!({"enabled":false}),
+                json!({"enabled":true}),
+            ] {
+                draft
+                    .edit_op(Some(&part), ID, &body)
+                    .unwrap_or_else(|error| panic!("{case} {body}: {error}"));
+            }
+            assert_eq!(issues(&draft), refused, "{case}");
+            let reset: Vec<_> = refused.iter().map(|key| client_param(key)).collect();
+            draft
+                .edit_op(Some(&part), ID, &json!({"reset":reset}))
+                .unwrap();
+            assert!(issues(&draft).is_empty(), "{case}");
+            assert!(draft.ops[ID].params.is_empty(), "{case}");
+            assert!(
+                draft
+                    .engine
+                    .operations
+                    .iter()
+                    .all(|op| op.overrides.is_empty()),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn authored_dwell_maps_to_native_dwell_seconds() {
+    let params = Map::new();
+    let (with_dwell, without): (Vec<_>, Vec<_>) = engine_catalog()
+        .iter()
+        .filter(|operation| operation["available"] != false)
+        .filter_map(|operation| operation["id"].as_str())
+        .partition(|&kind| supports_parameter(kind, fields::DWELL.native));
+    assert!(!with_dwell.is_empty() && !without.is_empty());
+    for kind in with_dwell {
+        assert_eq!(
+            native_param(kind, fields::DWELL.client),
+            Some(fields::DWELL.native),
+            "{kind}"
+        );
+        assert!(
+            !awaiting_param(kind, fields::DWELL.client, &json!(0.5), &params),
+            "{kind}"
+        );
+    }
+    for kind in without {
+        assert_eq!(native_param(kind, fields::DWELL.client), None, "{kind}");
+    }
+}
+
+/// A suggestion the planner switched off is left for the next plan to
+/// suggest again (#291). Operations the operator disabled, deleted or
+/// disabled by hand in the file stay switched off.
+#[test]
+fn switched_off_suggestions_are_suggested_again() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    for id in ["switched-off", "operator-off", "deleted", "off-by-hand"] {
+        draft.engine.operations.push(Operation {
+            id: id.into(),
+            setup: "top".into(),
+            enabled: id == "operator-off",
+            status: Some(
+                if id == "off-by-hand" {
+                    "planned"
+                } else {
+                    "disabled"
+                }
+                .into(),
+            ),
+            reason: Some("Incoming stock stands 2.95 mm above the floor.".into()),
+            ..Operation::new(OpKind::FlatFinish)
+        });
+    }
+    draft
+        .edit_op(None, "operator-off", &json!({"enabled":false}))
+        .unwrap();
+    draft
+        .edit("delete", Some("deleted"), &json!({}), None, &part)
+        .unwrap();
+    let restored = read_draft(serde_json::to_value(&draft).unwrap()).unwrap();
+    let statuses: Vec<_> = restored
+        .prepare(&part)
+        .unwrap()
+        .operations
+        .into_iter()
+        .map(|op| (op.id, op.enabled, op.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            ("operator-off".into(), false, None),
+            ("deleted".into(), false, None),
+            ("off-by-hand".into(), false, None),
+        ]
+    );
+}
+
+/// A saved operation that does not plan from its job file stays listed as
+/// refused through later plans and saves, until the operator deletes it.
+#[test]
+fn a_saved_operation_that_does_not_plan_stays_listed_as_refused() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut saved = Draft::new("cube.step", &part.sha256);
+    let missing = "top-roughing-rest-0000000000000000";
+    saved.engine.operations.push(Operation {
+        id: missing.into(),
+        setup: "top".into(),
+        name: "Rough floor rest Z-11".into(),
+        status: Some("planned".into()),
+        ..Operation::new(OpKind::Roughing)
+    });
+    let mut draft = read_draft(serde_json::to_value(&saved).unwrap()).unwrap();
+    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare(&part).unwrap()).unwrap();
+    for _ in 0..2 {
+        let planned = plan(&draft);
+        assert!(planned.job.operations.iter().all(|op| op.id != missing));
+        draft.reconcile(&planned);
+        let op = draft
+            .engine
+            .operations
+            .iter()
+            .find(|op| op.id == missing)
+            .expect("the unloaded operation stays listed");
+        assert!(op.enabled);
+        assert_eq!(op.status.as_deref(), Some("refused"));
+        assert_eq!(op.reason.as_deref(), Some(UNLOADED_REASON));
+        draft = read_draft(serde_json::to_value(&draft).unwrap()).unwrap();
+    }
+    draft
+        .edit("delete", Some(missing), &json!({}), None, &part)
+        .unwrap();
+    let planned = plan(&draft);
+    draft.reconcile(&planned);
+    assert!(draft.unloaded.is_empty());
+    assert!(
+        draft
+            .engine
+            .operations
+            .iter()
+            .all(|op| op.id != missing || !op.enabled)
+    );
+}
+
+/// A plan with floor rests renumbers the setup's order. The next plan gives
+/// suggestions their recognition order again, as it gives the suggestions it
+/// regenerates, unless the operator ordered them (#104).
+#[test]
+fn unordered_suggestions_take_their_recognition_order_again() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    for (index, id) in ["suggested", "ordered", "authored"].into_iter().enumerate() {
+        draft.engine.operations.push(Operation {
+            id: id.into(),
+            setup: "top".into(),
+            enabled: false,
+            order: Some(7 + index as u32),
+            targets: (id == "authored").then(OperationTargets::default),
+            ..Operation::new(OpKind::FlatFinish)
+        });
+    }
+    draft.ops.entry("ordered".into()).or_default().ordered = true;
+    let orders: Vec<_> = draft
+        .prepare(&part)
+        .unwrap()
+        .operations
+        .into_iter()
+        .map(|op| (op.id, op.order))
+        .collect();
+    assert_eq!(
+        orders,
+        [
+            ("suggested".into(), None),
+            ("ordered".into(), Some(8)),
+            ("authored".into(), Some(9)),
+        ]
+    );
+}
+
+/// One bulk cutting edit applies to every operation in its scope that has
+/// the value, names the ones it skipped, and changes nothing when any value
+/// it would write is invalid.
+#[test]
+fn bulk_cutting_edits_apply_by_tool_selection_and_material_or_not_at_all() {
+    let part = example_part();
+    let mut draft = Draft::new("plate.step", &part.sha256);
+    let milled = |id: &str, kind: &str, tool: &str| Operation {
+        id: id.into(),
+        name: id.into(),
+        calculated: Some(json!({"tool": tool})),
+        params: json!({
+            "rpm": {"value": 6000.0}, "feed": {"value": 1200.0}, "plunge": {"value": 300.0},
+        }),
+        readouts: json!({"surfaceSpeed": 240.0, "chipLoad": 0.05}),
+        ..Operation::new(kind.parse().unwrap())
+    };
+    let hole = |id: &str, tool: &str, cycle: &str| {
+        let mut op = milled(id, "holes", tool);
+        op.calculated = Some(json!({"tool": tool, "operation_kind": cycle}));
+        op
+    };
+    draft.engine.operations = vec![
+        milled(
+            "face-1",
+            chipwise_cam::spec::targets::FACING.as_str(),
+            "em12",
+        ),
+        hole("bore-1", "em6", "bore"),
+        milled(
+            "profile-1",
+            chipwise_cam::spec::targets::OUTSIDE_PROFILE.as_str(),
+            "em6",
+        ),
+        hole("drill-1", "dr6", "drill"),
+    ];
+    let material = draft.settings["material"].clone();
+    assert!(material.is_string());
+    let edited = |draft: &Draft, id: &str, key: &str| {
+        draft
+            .ops
+            .get(id)
+            .and_then(|edit| edit.params.get(key))
+            .and_then(Value::as_f64)
+    };
+    let bulk = |draft: &mut Draft, scope: Value, field: &str, value: f64| {
+        draft.edit(
+            "bulk_feeds",
+            None,
+            &json!({"scope": scope, "field": field, "value": value}),
+            None,
+            &part,
+        )
+    };
+
+    // By tool: both operations that cut with it, and no other.
+    let by_tool = bulk(&mut draft, json!({"tool": "em6"}), "feed", 600.).unwrap();
+    assert_eq!(
+        by_tool["bulkEdit"]["applied"],
+        json!(["bore-1", "profile-1"])
+    );
+    assert_eq!(by_tool["bulkEdit"]["skipped"], json!([]));
+    assert_eq!(edited(&draft, "bore-1", "feed"), Some(600.));
+    assert_eq!(edited(&draft, "profile-1", "feed"), Some(600.));
+    assert_eq!(edited(&draft, "face-1", "feed"), None);
+    assert_eq!(edited(&draft, "drill-1", "feed"), None);
+
+    // By selection.
+    let selected = json!({"ops": ["face-1", "drill-1"]});
+    bulk(&mut draft, selected.clone(), "rpm", 4500.).unwrap();
+    assert_eq!(edited(&draft, "face-1", "rpm"), Some(4500.));
+    assert_eq!(edited(&draft, "drill-1", "rpm"), Some(4500.));
+    assert_eq!(edited(&draft, "bore-1", "rpm"), None);
+
+    // Surface speed scales the planned 6000 rpm at 240 m/min to 320 m/min.
+    bulk(&mut draft, json!({"ops": ["face-1"]}), "surfaceSpeed", 320.).unwrap();
+    assert_eq!(edited(&draft, "face-1", "rpm"), Some(8000.));
+
+    // Chip load scales the planned 1200 mm/min at 0.05 mm to 0.06 mm. A
+    // drill feeds per revolution, so it is skipped and named.
+    let chip = bulk(&mut draft, selected.clone(), "chipLoad", 0.06).unwrap();
+    assert_eq!(chip["bulkEdit"]["applied"], json!(["face-1"]));
+    assert_eq!(chip["bulkEdit"]["skipped"][0]["id"], "drill-1");
+    assert_eq!(edited(&draft, "face-1", "feed"), Some(1440.));
+    assert_eq!(edited(&draft, "drill-1", "feed"), None);
+
+    // By material: every operation's speeds and feeds to 90%.
+    let scaled = bulk(
+        &mut draft,
+        json!({"material": material}),
+        "scaleSpeeds",
+        90.,
+    )
+    .unwrap();
+    assert_eq!(
+        scaled["bulkEdit"]["applied"],
+        json!(["face-1", "bore-1", "profile-1", "drill-1"])
+    );
+    for id in ["face-1", "bore-1", "profile-1", "drill-1"] {
+        assert_eq!(edited(&draft, id, "rpm"), Some(5400.), "{id}");
+        assert_eq!(edited(&draft, id, "feed"), Some(1080.), "{id}");
+        assert_eq!(edited(&draft, id, "plunge"), Some(270.), "{id}");
+    }
+    let other = bulk(
+        &mut draft,
+        json!({"material": "unobtainium"}),
+        "scaleSpeeds",
+        90.,
+    );
+    assert_eq!(other.unwrap_err(), "Choose the job's current material.");
+
+    // One invalid value stops the whole edit.
+    let before = serde_json::to_value(&draft).unwrap();
+    let invalid = bulk(&mut draft, selected, "feed", 1_000_000.).unwrap_err();
+    assert!(invalid.contains("No operations were edited."), "{invalid}");
+    assert_eq!(serde_json::to_value(&draft).unwrap(), before);
+    let unknown = bulk(
+        &mut draft,
+        json!({"ops": ["face-1", "missing"]}),
+        "rpm",
+        5000.,
+    );
+    assert!(unknown.is_err());
+    assert_eq!(serde_json::to_value(&draft).unwrap(), before);
+}
+
+#[test]
+fn each_setup_keeps_its_own_vise() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    draft.add_setup("bottom", None).unwrap();
+    let ids: Vec<String> = draft.engine.setups.iter().map(|s| s.id.clone()).collect();
+    let set = |draft: &mut Draft, id: &str, vise: Value| {
+        draft
+            .edit(
+                "setupSettings",
+                Some(id),
+                &json!({"vise":vise}),
+                None,
+                &part,
+            )
+            .unwrap();
+    };
+    set(&mut draft, &ids[1], json!({"jawWidth":100.0}));
+    // A second value keeps the first; null clears one.
+    set(&mut draft, &ids[1], json!({"gripDepth":8.0}));
+    set(
+        &mut draft,
+        &ids[0],
+        json!({"jawWidth":200.0, "clearance":2.0}),
+    );
+    set(&mut draft, &ids[0], json!({"clearance":null}));
+    let native = draft.prepare(&part).unwrap();
+    let vise = |index: usize| native.setups[index].vise.clone().unwrap();
+    assert_eq!((vise(0).jaw_width, vise(0).grip_depth), (200.0, None));
+    assert_eq!(vise(0).clearance, 1.0, "default clearance once cleared");
+    assert_eq!((vise(1).jaw_width, vise(1).grip_depth), (100.0, Some(8.0)));
+    let error = draft
+        .edit(
+            "setupSettings",
+            Some(&ids[1]),
+            &json!({"vise":{"jawWidth":-1}}),
+            None,
+            &part,
+        )
+        .unwrap_err();
+    assert!(error.contains("vise.jawWidth"), "{error}");
+}
+
+#[test]
+fn each_setup_states_its_own_fixture_clearance() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    draft.add_setup("bottom", None).unwrap();
+    let ids: Vec<String> = draft.engine.setups.iter().map(|s| s.id.clone()).collect();
+    draft
+        .edit(
+            "setupSettings",
+            Some(&ids[1]),
+            &json!({"fixtureClearance":2.5}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(native.setups[0].fixture_clearance, None);
+    assert_eq!(native.setups[1].fixture_clearance, Some(2.5));
+    let error = draft
+        .edit(
+            "setupSettings",
+            Some(&ids[1]),
+            &json!({"fixtureClearance":-1}),
+            None,
+            &part,
+        )
+        .unwrap_err();
+    assert!(error.contains("fixture clearance"), "{error}");
+}
+
+/// A cylinder stock setting is a fixed diameter or a radial grow round the
+/// part, never both.
+#[test]
+fn cylinder_stock_is_a_diameter_or_a_radial_grow() {
+    let part = chipwise_cam::Bounds {
+        min: [0., -3., -4.],
+        max: [20., 3., 4.],
+    };
+    let grown = super::native_stock(
+        &json!({"mode":"cylinder","axis":"x","grow":1.,"ends":2.}),
+        part,
+    )
+    .unwrap();
+    assert_eq!(
+        grown,
+        Stock::Round {
+            axis: chipwise_cam::BarAxis::X,
+            diameter: chipwise_cam::Size::Grow(1.),
+            length: chipwise_cam::Size::Grow(2.),
+            stick_out: [0.; 2],
+        }
+    );
+    assert!((grown.bar(part).unwrap().unwrap().radius - 6.).abs() < 1e-12);
+    for refused in [
+        json!({"mode":"cylinder","axis":"x","grow":1.,"diameter":10.}),
+        json!({"mode":"cylinder","axis":"x"}),
+    ] {
+        assert!(super::native_stock(&refused, part).is_err(), "{refused}");
+    }
+}
+
+/// A fixed bar too short for the part and its stick-out from the chuck is
+/// refused when the job is prepared, not left for every plan to fail on.
+#[test]
+fn a_bar_too_short_for_its_chuck_is_refused() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
+    draft.engine.setups.push(Setup {
+        chuck: Some(serde_json::from_value(json!({})).unwrap()),
+        ..Setup::default()
+    });
+    // The 25.4 mm cube and the chuck's 10 mm grip and 10 mm stick-out.
+    let bar = |length: f64| json!({"mode":"cylinder","axis":"x","diameter":40.,"height":length});
+    draft.settings["stock"] = bar(40.);
+    let error = draft.prepare(&part).unwrap_err();
+    assert!(error.contains("stick-out"), "{error}");
+    draft.settings["stock"] = bar(50.);
+    draft.prepare(&part).unwrap();
+}
+
+/// A vise grip the stock cannot take is refused with the range it can: the
+/// 25.4 mm cube keeps 1 mm clear above the jaws.
+#[test]
+fn a_vise_grip_deeper_than_the_stock_allows_is_refused() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
+    draft.engine.setups.push(Setup::default());
+    let height = {
+        let job = draft.prepare(&part).unwrap();
+        let frame =
+            chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0]).unwrap();
+        frame.stock.max[2] - frame.stock.min[2]
+    };
+    let grip = |depth: f64| {
+        let mut draft = draft.clone();
+        draft
+            .edit(
+                "setupSettings",
+                Some(&draft.engine.setups[0].id.clone()),
+                &json!({"vise":{"gripDepth":depth}}),
+                None,
+                &part,
+            )
+            .map(drop)
+    };
+    grip(height - 2.).unwrap();
+    let error = grip(height).unwrap_err();
+    assert!(
+        error.contains(&format!("under {:.2} mm", height - 1.)),
+        "{error}"
+    );
+}
+
+/// With only shop tools on, the job's library holds the shop's tools and
+/// its automatic choice takes from them alone; with an empty shop it says
+/// so instead of choosing from nothing.
+#[test]
+fn only_shop_tools_limits_the_library_to_the_shop() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
+    draft.settings["tools"]["shopOnly"] = json!(true);
+    let error = draft.prepare(&part).unwrap_err();
+    assert!(error.contains("shop keeps no tools"), "{error}");
+    draft.shop_tools = vec![json!({
+        "id":"my-em5", "name":"My 5 mm end mill", "type":"end_mill", "diameter":5.0,
+        "flutes":3, "flute_length":15.0, "overall_length":50.0, "shank_diameter":6.0,
+        "stickout":20.0, "holder_diameter":20.0, "holder_length":30.0, "mine":true,
+    })];
+    let job = draft.prepare(&part).unwrap();
+    assert!(job.tools.restrict);
+    assert_eq!(job.tools.allowed, ["my-em5"]);
+    let library = chipwise_cam::effective_tool_library(&job).unwrap();
+    let ids: Vec<_> = library["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["my-em5"]);
+    // Off, the catalog is back.
+    draft.settings["tools"]["shopOnly"] = json!(false);
+    let job = draft.prepare(&part).unwrap();
+    assert!(
+        chipwise_cam::effective_tool_library(&job).unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .len()
+            > 1
+    );
+}
+
+/// A stickout or trace depth picked on the part is kept as the pick in its
+/// own setting, read again from the part on every plan; a typed number
+/// replaces it (#83).
+#[test]
+fn a_picked_stickout_stays_linked_until_a_number_is_typed() {
+    let mut part = example_part();
+    // One face of two triangles: a square at Z5 and Z2.
+    part.mesh = json!({
+        "positions": [0., 0., 5., 1., 0., 5., 1., 1., 2., 0., 1., 2.],
+        "indices": [0, 1, 2, 0, 2, 3],
+        "faces": [[0, 2]],
+        "edges": [[0., 0., 5., 10., 0., 5.]],
+    });
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.setups.push(Setup::default());
+    draft.engine.operations.push(Operation {
+        id: "generated".into(),
+        setup: "top".into(),
+        ..Operation::new(OpKind::Facing)
+    });
+    let pick = |draft: &mut Draft, value: Value| {
+        draft
+            .edit_op(
+                Some(&part),
+                "generated",
+                &json!({"params":{"stickout":value}}),
+            )
+            .unwrap();
+        draft.prepare(&part).unwrap().operations[0]
+            .overrides
+            .clone()
+    };
+    let overrides = pick(&mut draft, chipwise_cam::spec::face_pick("face-0"));
+    // The face's deepest point.
+    assert_eq!(overrides["reach_point"][2], json!(2.), "{overrides:?}");
+    assert!(!overrides.contains_key("stickout_mm"), "{overrides:?}");
+    let overrides = pick(&mut draft, json!({"edge":"edge-0","at":0.25}));
+    assert_eq!(
+        overrides["reach_point"],
+        json!([2.5, 0., 5.]),
+        "{overrides:?}"
+    );
+    let overrides = pick(&mut draft, json!(30.0));
+    assert_eq!(overrides["stickout_mm"], json!(30.0), "{overrides:?}");
+    assert!(!overrides.contains_key("reach_point"), "{overrides:?}");
+}
+
+/// Switching off the work a suggestion waited on switches the suggestion off
+/// with it. Once that work is back, the next plan offers the suggestion again
+/// and plans it (#291).
+#[test]
+fn a_switched_off_suggestion_comes_back_when_it_can_plan() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/coupons/pocket.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("pocket.step", &part.sha256);
+    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare(&part).unwrap()).unwrap();
+    let planned = plan(&draft);
+    draft.reconcile(&planned);
+    let wall = draft
+        .engine
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == OpKind::WallFinish)
+        .expect("pocket wall finish");
+    let id = wall.id.clone();
+    // As the plan saves a suggestion it could not make.
+    wall.enabled = false;
+    wall.status = Some("disabled".into());
+    wall.reason = Some("Incoming stock stands 16 mm above the floor.".into());
+    let planned = plan(&draft);
+    draft.reconcile(&planned);
+    let wall = draft.engine.operations.iter().find(|op| op.id == id).unwrap();
+    assert!(wall.enabled, "{:?}", wall.reason);
+    assert_eq!(wall.status.as_deref(), Some("planned"), "{:?}", wall.reason);
+}

@@ -1,31 +1,71 @@
 //! Contour the final stock without exceeding the planning memory budget.
 
-use std::ops::{Range, RangeInclusive};
+use std::{
+    ops::{Range, RangeInclusive},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use rayon::prelude::*;
 
 use super::{
-    AIR, Grid, MAX_VOXELS, NEVER_CANCELED, Ray, STOCK, Simulation, StockMesh, UNCUT, axes,
+    AIR, Grid, MAX_VOXELS, NEVER_CANCELED, Ray, STOCK, StockMesh, SweptStock, UNCUT, axes,
     mesh as contour,
 };
 
+mod patches;
+pub(super) use patches::{NativePatches, PatchBudget, mark_mesh_layers};
+
 const MAX_TRIANGLES: usize = 2_000_000;
 
-pub(super) fn mesh(sim: &Simulation, box_blank: bool) -> Result<StockMesh, String> {
+/// `uncompressible` is set once this stock, or a snapshot it was cut from,
+/// had too many changed slices to compress within the lattice budget.
+/// Removed stock never becomes uncut again, so a later snapshot's changed
+/// slices include an earlier one's, and it has too many as well.
+pub(super) fn mesh(stock: &super::PlanningStock) -> Result<StockMesh, String> {
+    mesh_within(
+        &stock.stock,
+        stock.box_blank,
+        &stock.uncompressible,
+        MAX_VOXELS,
+        Some((&stock.native_patches, &stock.native_patch_budget)),
+    )
+}
+
+fn mesh_within(
+    sim: &SweptStock,
+    box_blank: bool,
+    uncompressible: &AtomicBool,
+    budget: usize,
+    native: Option<(
+        &std::sync::OnceLock<NativePatches>,
+        &std::sync::Arc<PatchBudget>,
+    )>,
+) -> Result<StockMesh, String> {
     if let Some(rectangle) = retained_box(sim) {
         return Ok(contour_box(sim.grid, rectangle));
     }
 
-    sampled_contour(sim, sim.grid, None)
+    let native_mesh = if let Some((native, retention)) =
+        native.filter(|_| fits_lattice_budget(sim.grid.dims, budget))
+    {
+        native.get_or_init(|| NativePatches::new(sim.grid)).mesh(sim, retention).ok_or_else(|| {
+            format!("Incoming stock at the job tolerance exceeds the planning boundary budget of {MAX_TRIANGLES} triangles")
+        })
+    } else {
+        sampled_contour(sim, sim.grid, None, budget)
+    };
+    native_mesh
         .or_else(|error| {
-            if !box_blank {
+            if !box_blank || uncompressible.load(Ordering::Relaxed) {
                 return Err(error);
             }
             let retained = retained_samples(sim);
-            if (0..3).all(|axis| retained[axis].len() == sim.grid.dims[axis]) {
+            let dims = retained.each_ref().map(Vec::len);
+            if dims == sim.grid.dims || !fits_lattice_budget(dims, budget) {
+                uncompressible.store(true, Ordering::Relaxed);
                 return Err(error);
             }
-            compressed_contour(sim, &retained)
+            compressed_contour(sim, &retained, budget)
         })
         // A lattice that fits in memory can still generate too many triangles.
         // Retry either budget failure with the same conservative boundary. The
@@ -33,15 +73,15 @@ pub(super) fn mesh(sim: &Simulation, box_blank: bool) -> Result<StockMesh, Strin
         .or_else(|_| coarse_bound(sim))
 }
 
-fn fits_lattice_budget(dims: [usize; 3]) -> bool {
+fn fits_lattice_budget(dims: [usize; 3], budget: usize) -> bool {
     dims.into_iter()
         .try_fold(1usize, usize::checked_mul)
-        .is_some_and(|count| count <= MAX_VOXELS)
+        .is_some_and(|count| count <= budget)
 }
 
 // Match the outer midpoint arithmetic used by marching tetrahedra. The
 // f32 export can move a boundary outside the original sampling grid.
-pub(super) fn boundary_within_grid(sim: &Simulation, box_blank: bool) -> bool {
+pub(super) fn boundary_within_grid(sim: &SweptStock, box_blank: bool) -> bool {
     let grid = sim.grid;
     let within = |axis: usize, low: f64, high: f64| {
         f64::from(low as f32) >= grid.min[axis] && f64::from(high as f32) <= grid.max[axis]
@@ -68,7 +108,7 @@ pub(super) fn boundary_within_grid(sim: &Simulation, box_blank: bool) -> bool {
             )
         })
     };
-    let fits = fits_lattice_budget(grid.dims);
+    let fits = fits_lattice_budget(grid.dims, MAX_VOXELS);
     if fits && !direct(grid) {
         return false;
     }
@@ -90,15 +130,16 @@ pub(super) fn boundary_within_grid(sim: &Simulation, box_blank: bool) -> bool {
 }
 
 fn sampled_contour(
-    sim: &Simulation,
+    sim: &SweptStock,
     grid: Grid,
     retained: Option<&[Vec<usize>; 3]>,
+    budget: usize,
 ) -> Result<StockMesh, String> {
     // The general contour needs one dense byte per retained lattice point.
     // Cutting sweeps themselves only use the three ray grids.
-    if !fits_lattice_budget(grid.dims) {
+    if !fits_lattice_budget(grid.dims, budget) {
         return Err(format!(
-            "Incoming stock at the job tolerance exceeds the planning boundary budget of {MAX_VOXELS} lattice points"
+            "Incoming stock at the job tolerance exceeds the planning boundary budget of {budget} lattice points"
         ));
     }
     let classes = sampled_classes(sim, grid.dims, retained);
@@ -115,7 +156,7 @@ fn sampled_contour(
 const VOTES_PER_WORD: usize = u64::BITS as usize / 2;
 
 fn sampled_classes(
-    sim: &Simulation,
+    sim: &SweptStock,
     dims: [usize; 3],
     retained: Option<&[Vec<usize>; 3]>,
 ) -> Vec<u8> {
@@ -200,17 +241,33 @@ fn fill_votes(ray: &Ray, centres: &[f64], words: &mut [u64]) {
 /// anywhere on that slab. Retain every potentially changed slice, and the
 /// two endpoints of each run of unchanged slices. The longitudinal interval
 /// bounds are inclusive here so a tie between adjacent archives is harmless.
-fn retained_samples(sim: &Simulation) -> [Vec<usize>; 3] {
+fn retained_samples(sim: &SweptStock) -> [Vec<usize>; 3] {
     let grid = sim.grid;
     let centres: [Vec<_>; 3] = std::array::from_fn(|axis| {
         (0..grid.dims[axis])
             .map(|index| grid.coordinate(axis, index))
             .collect()
     });
-    let mut changes: [Vec<i64>; 3] = std::array::from_fn(|axis| vec![0; grid.dims[axis] + 1]);
-    for (axis, rays) in sim.rays.iter().enumerate() {
-        let (u, v) = axes(axis);
-        for (index, ray) in rays.iter().enumerate() {
+    // Counts add in any order, so the rays are scanned in parallel.
+    let none = || -> [Vec<i64>; 3] { std::array::from_fn(|axis| vec![0; grid.dims[axis] + 1]) };
+    let add = |mut sum: [Vec<i64>; 3], other: [Vec<i64>; 3]| {
+        for (sum, other) in sum.iter_mut().zip(other) {
+            for (sum, other) in sum.iter_mut().zip(other) {
+                *sum += other;
+            }
+        }
+        sum
+    };
+    let changes = (0..3)
+        .into_par_iter()
+        .flat_map(|axis| {
+            (0..sim.rays[axis].len())
+                .into_par_iter()
+                .map(move |index| (axis, index))
+        })
+        .fold(none, |mut changes, (axis, index)| {
+            let (u, v) = axes(axis);
+            let ray = &sim.rays[axis][index];
             let mut changed = false;
             for removed in ray.intervals.iter().filter(|run| run.source != UNCUT) {
                 let first = centres[axis].partition_point(|&p| p < removed.range.low);
@@ -227,8 +284,9 @@ fn retained_samples(sim: &Simulation) -> [Vec<usize>; 3] {
                     changes[transverse][sample + 1] -= 1;
                 }
             }
-        }
-    }
+            changes
+        })
+        .reduce(none, add);
     std::array::from_fn(|axis| {
         let active: Vec<_> = (0..grid.dims[axis])
             .scan(0, |count, i| {
@@ -244,7 +302,11 @@ fn retained_samples(sim: &Simulation) -> [Vec<usize>; 3] {
     })
 }
 
-fn compressed_contour(sim: &Simulation, retained: &[Vec<usize>; 3]) -> Result<StockMesh, String> {
+fn compressed_contour(
+    sim: &SweptStock,
+    retained: &[Vec<usize>; 3],
+    budget: usize,
+) -> Result<StockMesh, String> {
     let dims = std::array::from_fn(|axis| retained[axis].len());
     let compact = Grid {
         min: [0.0; 3],
@@ -252,7 +314,7 @@ fn compressed_contour(sim: &Simulation, retained: &[Vec<usize>; 3]) -> Result<St
         dims,
         pitch: [1.0; 3],
     };
-    let (mut vertices, triangles, colors) = sampled_contour(sim, compact, Some(retained))?;
+    let (mut vertices, triangles, colors) = sampled_contour(sim, compact, Some(retained), budget)?;
 
     // A stretched cell spans identical stock slices along its changed axis.
     // Projecting its tetrahedra onto either end gives the same triangulation
@@ -287,7 +349,7 @@ fn compressed_contour(sim: &Simulation, retained: &[Vec<usize>; 3]) -> Result<St
 /// them. Every corner of a coarse cell that holds native stock, or the half
 /// native cell around it, is then stock, so the mesh encloses the native
 /// contour. Coarsen further if the triangle budget is exceeded.
-fn coarse_bound(sim: &Simulation) -> Result<StockMesh, String> {
+fn coarse_bound(sim: &SweptStock) -> Result<StockMesh, String> {
     for coarse in coarse_grids(sim.grid) {
         let classes = coarse_classes(sim, coarse);
         if let Some(mesh) =
@@ -304,7 +366,7 @@ fn coarse_bound(sim: &Simulation) -> Result<StockMesh, String> {
 fn coarse_grids(native: Grid) -> impl Iterator<Item = Grid> {
     let coarse_dims = move |factor: usize| native.dims.map(|n| n.div_ceil(factor));
     let mut factor = 2;
-    while !fits_lattice_budget(coarse_dims(factor)) {
+    while !fits_lattice_budget(coarse_dims(factor), MAX_VOXELS) {
         factor += 1;
     }
     (factor..factor + 8).map(move |factor| {
@@ -319,7 +381,7 @@ fn coarse_grids(native: Grid) -> impl Iterator<Item = Grid> {
     })
 }
 
-fn coarse_classes(sim: &Simulation, coarse: Grid) -> Vec<u8> {
+fn coarse_classes(sim: &SweptStock, coarse: Grid) -> Vec<u8> {
     let native = sim.grid;
     let reach: [f64; 3] = std::array::from_fn(|i| coarse.pitch[i] + native.pitch[i]);
     let strides = coarse.dims.map(|n| n.div_ceil(64));
@@ -418,12 +480,12 @@ fn set_span(bits: &mut [u64], first: usize, last: usize) {
 
 /// If all three ray grids agree on one cuboid of uncut sample centres, the
 /// majority classifier is exactly that cuboid. Check the rays directly.
-fn retained_box(sim: &Simulation) -> Option<[Range<usize>; 3]> {
+fn retained_box(sim: &SweptStock) -> Option<[Range<usize>; 3]> {
     let x = box_along(sim, 0)?;
     (box_along(sim, 1)? == x && box_along(sim, 2)? == x).then_some(x)
 }
 
-fn box_along(sim: &Simulation, axis: usize) -> Option<[Range<usize>; 3]> {
+fn box_along(sim: &SweptStock, axis: usize) -> Option<[Range<usize>; 3]> {
     let grid = sim.grid;
     let (u, v) = axes(axis);
     let centres: Vec<_> = (0..grid.dims[axis])
@@ -670,6 +732,151 @@ mod tests {
         assert_eq!(compact.0.iter().map(|p| p[2]).fold(0.0, f32::max), 1.5);
     }
 
+    /// The slices a single pass over the rays retains, for comparison.
+    fn retained_in_one_pass(sim: &SweptStock) -> [Vec<usize>; 3] {
+        let grid = sim.grid;
+        let centres: [Vec<_>; 3] = std::array::from_fn(|axis| {
+            (0..grid.dims[axis])
+                .map(|index| grid.coordinate(axis, index))
+                .collect()
+        });
+        let mut changes: [Vec<i64>; 3] = std::array::from_fn(|axis| vec![0; grid.dims[axis] + 1]);
+        for (axis, rays) in sim.rays.iter().enumerate() {
+            let (u, v) = axes(axis);
+            for (index, ray) in rays.iter().enumerate() {
+                let mut changed = false;
+                for removed in ray.intervals.iter().filter(|run| run.source != UNCUT) {
+                    let first = centres[axis].partition_point(|&p| p < removed.range.low);
+                    let end = centres[axis].partition_point(|&p| p <= removed.range.high);
+                    if first < end {
+                        changes[axis][first] += 1;
+                        changes[axis][end] -= 1;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    for (transverse, sample) in
+                        [(u, index % grid.dims[u]), (v, index / grid.dims[u])]
+                    {
+                        changes[transverse][sample] += 1;
+                        changes[transverse][sample + 1] -= 1;
+                    }
+                }
+            }
+        }
+        std::array::from_fn(|axis| {
+            let active: Vec<_> = (0..grid.dims[axis])
+                .scan(0, |count, i| {
+                    *count += changes[axis][i];
+                    Some(*count > 0)
+                })
+                .collect();
+            (0..active.len())
+                .filter(|&i| {
+                    i == 0 || i + 1 == active.len() || active[i - 1] || active[i] || active[i + 1]
+                })
+                .collect()
+        })
+    }
+
+    /// [sparse_box] with a slot cut along X at a third of its height.
+    fn slotted(stock: &PlanningStock, size: f64) -> PlanningStock {
+        let pose = |x: f64| Pose {
+            tip: [x, size / 2.0, size / 3.0],
+            axis: [0.0, 0.0, 1.0],
+        };
+        let moves = [PoseMove {
+            from: pose(-1.0),
+            to: pose(size + 1.0),
+            rapid: false,
+            tool: Some(1),
+            op: Some(1),
+            line: 3,
+            t0: 2.0,
+            t1: 3.0,
+        }];
+        sweep(
+            &moves,
+            StockShape::Box {
+                min: [0.; 3],
+                max: [size; 3],
+            },
+            &BTreeMap::from([(
+                1,
+                vec![ProfileSlab {
+                    z: [0.0, 2.0],
+                    radius: SlabRadius::Linear {
+                        low: 0.5,
+                        high: 1.25,
+                    },
+                    component: Component::Cutter,
+                }],
+            )]),
+            Settings {
+                spacing: Some(1.0),
+                ..Settings::default()
+            },
+            Some(stock),
+        )
+        .unwrap()
+        .stock
+    }
+
+    #[test]
+    fn a_stock_cut_from_one_too_changed_to_compress_is_meshed_without_trying() {
+        let size = 16.0;
+        let first = sparse_box(size);
+        let second = slotted(&first, size);
+        let count =
+            |sim: &SweptStock| -> usize { retained_samples(sim).iter().map(Vec::len).product() };
+        // Later cuts only add changed slices.
+        let (before, after) = (count(&first.stock), count(&second.stock));
+        assert!(before > 0 && after >= before, "{before} then {after}");
+        let mut previous = retained_samples(&first.stock).into_iter();
+        for (axis, later) in retained_samples(&second.stock).into_iter().enumerate() {
+            let earlier = previous.next().unwrap();
+            assert!(
+                earlier.iter().all(|slice| later.contains(slice)),
+                "axis {axis}: {earlier:?} then {later:?}"
+            );
+        }
+
+        // A budget below the native lattice and the first stock's slices.
+        let budget = before - 1;
+        let fresh = || AtomicBool::new(false);
+        let flag = fresh();
+        let first_mesh = mesh_within(&first.stock, true, &flag, budget, None).unwrap();
+        assert!(flag.load(Ordering::Relaxed), "too many slices to compress");
+        assert_eq!(first_mesh, coarse_bound(&first.stock).unwrap());
+        // The flag skips the attempt and gives the mesh trying would give.
+        let tried = mesh_within(&second.stock, true, &fresh(), budget, None).unwrap();
+        let skipped = mesh_within(&second.stock, true, &flag, budget, None).unwrap();
+        assert_eq!(skipped, tried);
+        // A snapshot cut from a flagged one starts flagged.
+        assert!(!first.uncompressible.load(Ordering::Relaxed));
+        first.uncompressible.store(true, Ordering::Relaxed);
+        assert!(slotted(&first, size).uncompressible.load(Ordering::Relaxed));
+        // Within budget the compressed mesh is still made.
+        let roomy = fresh();
+        let compressed = mesh_within(&second.stock, true, &roomy, after, None).unwrap();
+        assert!(!roomy.load(Ordering::Relaxed));
+        assert_ne!(compressed, tried);
+    }
+
+    #[test]
+    fn retained_slices_do_not_depend_on_the_order_rays_are_scanned() {
+        for size in [9.0, 16.0, 23.0] {
+            let sim = &sparse_box(size).stock;
+            let retained = retained_samples(sim);
+            assert_eq!(retained, retained_in_one_pass(sim));
+            assert!(
+                retained
+                    .iter()
+                    .any(|indices| indices.len() < sim.grid.dims[0])
+            );
+        }
+    }
+
     #[test]
     fn sparse_box_compression_preserves_native_hole_and_box_boundaries() {
         let stock = sparse_box(16.0);
@@ -689,7 +896,7 @@ mod tests {
         assert_eq!(sampled_classes(sim, sim.grid.dims, None), reference);
         let full = contour::contour(sim.grid, &reference, &NEVER_CANCELED).unwrap();
         assert_eq!(stock.mesh().unwrap(), full);
-        let compact = compressed_contour(sim, &retained).unwrap();
+        let compact = compressed_contour(sim, &retained, MAX_VOXELS).unwrap();
         assert!(compact.1.len() < full.1.len() / 2);
         let full = part(full);
         let compact = part(compact);
@@ -718,7 +925,7 @@ mod tests {
         assert!(contour.signed_distance([200.5, 200.5, 401.5]) > 0.0);
     }
 
-    fn sparse_box(size: f64) -> PlanningStock {
+    pub(super) fn sparse_box(size: f64) -> PlanningStock {
         let moves = [[2.5, 3.5], [size - 2.5, size - 3.5]]
             .into_iter()
             .enumerate()
@@ -764,6 +971,114 @@ mod tests {
         )
         .unwrap()
         .stock
+    }
+
+    #[test]
+    fn native_patches_match_rebuilt_mesh_after_dense_and_sparse_cuts() {
+        let size = 16.0;
+        let shape = StockShape::Box {
+            min: [0.; 3],
+            max: [size; 3],
+        };
+        let settings = Settings {
+            spacing: Some(1.0),
+            ..Default::default()
+        };
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0.0, 1.0],
+                radius: SlabRadius::Linear {
+                    low: 0.7,
+                    high: 0.7,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let check = |stock: &PlanningStock| {
+            let fresh = mesh_within(
+                &stock.stock,
+                true,
+                &AtomicBool::new(false),
+                MAX_VOXELS,
+                None,
+            )
+            .unwrap();
+            let cached = stock.mesh().unwrap();
+            assert!(
+                cached
+                    .0
+                    .iter()
+                    .map(|p| p.map(f32::to_bits))
+                    .eq(fresh.0.iter().map(|p| p.map(f32::to_bits)))
+            );
+            assert_eq!(cached.1, fresh.1);
+            assert_eq!(cached.2, fresh.2);
+        };
+        let root = sparse_box(size);
+        check(&root);
+        let mut state = 0x8ecb_1e37_u32;
+        let mut successors = Vec::new();
+        let mut shared_some = false;
+        let mut replaced_some = false;
+        for i in 0usize..12 {
+            // Fork twice from the initial snapshot, then continue each branch.
+            let parent = i.checked_sub(2).map_or(&root, |p| &successors[p]);
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let y = f64::from((state >> 8) % 14) + 0.5;
+            let z = f64::from((state >> 16) % 12) + 0.5;
+            let axis = if i % 3 == 0 {
+                [0., 0.6, 0.8]
+            } else {
+                [0., 0., 1.]
+            };
+            let pose = |x| Pose {
+                tip: [x, y, z],
+                axis,
+            };
+            let motion = [PoseMove {
+                from: pose(-1.0),
+                to: pose(17.0),
+                rapid: false,
+                tool: Some(1),
+                op: Some(i),
+                line: i,
+                t0: (2 + i) as f64,
+                t1: (3 + i) as f64,
+            }];
+            let cut = if i % 3 == 0 {
+                sweep(&motion, shape, &slabs, settings, Some(parent))
+            } else {
+                super::super::sweep_prepared_with_cutting_inset(
+                    &motion,
+                    shape,
+                    &slabs,
+                    settings,
+                    parent,
+                    Some(0.0),
+                )
+            }
+            .unwrap()
+            .stock;
+            check(&cut);
+            let shared = cut
+                .native_patches
+                .get()
+                .unwrap()
+                .shared_patches(parent.native_patches.get().unwrap(), cut.stock.grid);
+            shared_some |= shared > 0;
+            replaced_some |= cut
+                .native_patches
+                .get()
+                .unwrap()
+                .shared_patches(cut.native_patches.get().unwrap(), cut.stock.grid)
+                > shared;
+            successors.push(cut);
+        }
+        // The original and earlier branches are still queryable after descendants ran.
+        check(&root);
+        check(&successors[0]);
+        assert!(shared_some && replaced_some);
     }
 
     fn part((positions, triangles, _): StockMesh) -> PartMesh {

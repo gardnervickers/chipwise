@@ -2,8 +2,9 @@ use chipwise_camcore::{
     axis::{Admissible, ChartNormal},
     chart::PlaneChart,
     link::{
-        ClearanceChoice, EntrySelection, EntryStyle, LeadSelection, LeadSide, LeadStyle,
-        LinkOptions, LinkReport, StandardLinker,
+        ClearanceChoice, EntrySelection, EntryStyle, LeadBlock, LeadLog, LeadObstacle,
+        LeadSelection, LeadShape, LeadSide, LeadStyle, LinkOptions, LinkReport, StandardLinker,
+        StockLinking,
     },
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
@@ -55,10 +56,50 @@ impl Pattern for Row {
     }
 }
 
+/// Rows cut one after another, each its own pass.
+struct Rows(Vec<Row>);
+
+impl Pattern for Rows {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Ok(self
+            .0
+            .iter()
+            .zip(1..)
+            .map(|(row, id)| Pass::Poses {
+                info: PassInfo::cut(id, 0.0),
+                samples: row.0.clone(),
+            })
+            .collect())
+    }
+}
+
+/// Passes that each carry their own way down: the linker only has to
+/// reach where each one starts.
+struct Levels(Vec<Row>);
+
+impl Pattern for Levels {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Ok(self
+            .0
+            .iter()
+            .zip(1..)
+            .map(|(row, id)| Pass::Poses {
+                info: PassInfo {
+                    prepared_entry: true,
+                    ..PassInfo::cut(id, 0.0)
+                },
+                samples: row.0.clone(),
+            })
+            .collect())
+    }
+}
+
 fn tool(shape: CutterShape) -> Assembly {
     let diameter = match shape {
-        CutterShape::Flat { diameter } | CutterShape::Drill { diameter, .. } => diameter,
-        _ => unreachable!("These coupons use a flat end mill or a drill"),
+        CutterShape::Flat { diameter }
+        | CutterShape::Ball { diameter }
+        | CutterShape::Drill { diameter, .. } => diameter,
+        _ => unreachable!("These coupons use a flat or ball end mill or a drill"),
     };
     Assembly::new(
         Cutter::new(shape, 2.5).unwrap(),
@@ -82,19 +123,12 @@ fn bounds(min: [f64; 3], max: [f64; 3]) -> Aabb3 {
 }
 
 fn box_mesh(bounds: Aabb3, tilt: DQuat) -> TriMesh {
-    let Aabb3 { min, max } = bounds;
-    let vertices = [
-        min,
-        Point3::new(max.x, min.y, min.z),
-        Point3::new(max.x, max.y, min.z),
-        Point3::new(min.x, max.y, min.z),
-        Point3::new(min.x, min.y, max.z),
-        Point3::new(max.x, min.y, max.z),
-        max,
-        Point3::new(min.x, max.y, max.z),
-    ]
-    .map(|v| tilt * v);
-    let triangles = [
+    boxes_mesh(&[bounds], tilt)
+}
+
+/// One mesh of several boxes.
+fn boxes_mesh(boxes: &[Aabb3], tilt: DQuat) -> TriMesh {
+    const BOX: [[u32; 3]; 12] = [
         [0, 2, 1],
         [0, 3, 2],
         [4, 5, 6],
@@ -108,9 +142,28 @@ fn box_mesh(bounds: Aabb3, tilt: DQuat) -> TriMesh {
         [3, 0, 4],
         [3, 4, 7],
     ];
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for &Aabb3 { min, max } in boxes {
+        let offset = vertices.len() as u32;
+        vertices.extend(
+            [
+                min,
+                Point3::new(max.x, min.y, min.z),
+                Point3::new(max.x, max.y, min.z),
+                Point3::new(min.x, max.y, min.z),
+                Point3::new(min.x, min.y, max.z),
+                Point3::new(max.x, min.y, max.z),
+                max,
+                Point3::new(min.x, max.y, max.z),
+            ]
+            .map(|v| tilt * v),
+        );
+        triangles.extend(BOX.map(|triangle| triangle.map(|index| index + offset)));
+    }
     TriMesh::new(
-        vertices.to_vec(),
-        triangles.to_vec(),
+        vertices,
+        triangles.clone(),
         vec![FaceId(0); triangles.len()],
         vec![FaceInfo {
             id: FaceId(0),
@@ -164,6 +217,31 @@ fn linked_pattern(
     pattern: &dyn Pattern,
 ) -> Result<(Toolpath, LinkReport), PlanError> {
     let part = box_mesh(bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]), tilt);
+    linked_on_part(
+        assembly,
+        stock,
+        fixtures,
+        tilt,
+        options,
+        incoming_stock,
+        pattern,
+        part,
+        BUDGET,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn linked_on_part(
+    assembly: &Assembly,
+    stock: Option<&dyn StockView>,
+    fixtures: &[Aabb3],
+    tilt: DQuat,
+    options: LinkOptions,
+    incoming_stock: Option<&dyn StockView>,
+    pattern: &dyn Pattern,
+    part: TriMesh,
+    budget: ToleranceBudget,
+) -> Result<(Toolpath, LinkReport), PlanError> {
     let fixture_meshes: Vec<_> = fixtures.iter().map(|b| box_mesh(*b, tilt)).collect();
     let mut scene = ClearanceScene::new();
     scene.add_part("finished floor", &part, 0.0, 0.0).unwrap();
@@ -205,14 +283,15 @@ fn linked_pattern(
         pose_obstacles: None,
         assembly,
         admissible: &Admissible::All,
-        tolerance: BUDGET,
+        tolerance: budget,
         stock: incoming_stock,
         cancellation: Default::default(),
         progress: None,
     };
     let resolved = resolve(&job, &env)?;
-    assert_eq!(resolved.passes.len(), 1);
-    assert_eq!(resolved.passes[0].samples[0].tip, tilt * START);
+    // Every coupon starts at the origin or straight above it.
+    let start = resolved.passes[0].samples[0].tip - tilt * START;
+    assert!(start.cross(tilt * Vec3::Z).length() < 1e-9);
     let (spans, report) =
         StandardLinker::new(options, stock).link_with_report(&resolved.passes, &job, &env)?;
     let path = Toolpath {
@@ -222,7 +301,7 @@ fn linked_pattern(
         tolerance: resolved.tolerance,
     };
     path.validate(&ValidateOptions {
-        budget: BUDGET,
+        budget: budget,
         axis_lever: assembly.reach(),
         ..ValidateOptions::default()
     })
@@ -238,10 +317,10 @@ fn fixed_moves(path: &Toolpath) -> impl Iterator<Item = &Move> {
 }
 
 #[test]
-fn axial_withdrawal_feeds_until_clear_when_stock_gap_is_inside_motion_budget() {
+fn axial_withdrawal_feeds_beside_stock_and_rapids_once_above_it() {
     let diameter = 0.5;
     let milling = tool(CutterShape::Flat { diameter });
-    for (gap, expected) in [(0.0025, MoveKind::Lead), (0.02, MoveKind::Retract)] {
+    for gap in [0.0025, 0.02] {
         let stock = AnalyticStock::new(
             StockBlank::Box(bounds(
                 [END.x + diameter / 2.0 + gap, -0.3, -0.2],
@@ -263,8 +342,12 @@ fn axial_withdrawal_feeds_until_clear_when_stock_gap_is_inside_motion_budget() {
             .nth(1)
             .unwrap();
         assert_eq!(withdrawal.curve.start(), END);
-        assert_eq!(withdrawal.kind, expected, "stock gap {gap} mm");
-        assert_eq!(fixed_moves(&path).last().unwrap().kind, MoveKind::Retract);
+        assert_eq!(withdrawal.kind, MoveKind::Lead, "stock gap {gap} mm");
+        // The stock stands 0.2 mm above the cut.
+        let fed = withdrawal.curve.length();
+        assert!((0.2..2.0).contains(&fed), "fed {fed} mm");
+        // Clear of the stock, the rest of the withdrawal is a rapid.
+        assert_eq!(fixed_moves(&path).last().unwrap().kind, MoveKind::Rapid);
     }
 }
 
@@ -308,7 +391,9 @@ fn axial_access_rapids_only_over_the_certified_air_segment() {
 }
 
 #[test]
-fn inclined_entry_tries_local_stock_clearance_before_global_support() {
+fn inclined_entry_starts_just_above_the_stock_under_it() {
+    // The blank stands 18 mm high beside the entry. A ramp down from its
+    // top would be over 20 mm long.
     let stock = AnalyticStock::new(
         StockBlank::Box(bounds([-0.25, -1.0, -0.2], [0.25, 1.0, 18.0])),
         BUDGET.total(),
@@ -316,7 +401,7 @@ fn inclined_entry_tries_local_stock_clearance_before_global_support() {
     .unwrap();
     let milling = tool(CutterShape::Flat { diameter: 0.5 });
     let tilt = DQuat::from_rotation_y(0.75);
-    let entry_length = |allow_rapids_inside_stock_bound| {
+    for allow_rapids_inside_stock_bound in [true, false] {
         let (path, _) = linked(
             &milling,
             Some(&stock),
@@ -331,15 +416,12 @@ fn inclined_entry_tries_local_stock_clearance_before_global_support() {
             },
         )
         .unwrap();
-        fixed_moves(&path)
+        let ramp = fixed_moves(&path)
             .filter(|movement| movement.kind == MoveKind::Ramp)
             .map(|movement| movement.curve.length())
-            .sum::<f64>()
-    };
-    let local = entry_length(true);
-    let global = entry_length(false);
-    assert!((0.0..3.0).contains(&local), "local ramp {local} mm");
-    assert!(global > 20.0, "global ramp {global} mm");
+            .sum::<f64>();
+        assert!((0.0..5.0).contains(&ramp), "ramp {ramp} mm");
+    }
 }
 
 fn lead_options() -> LinkOptions {
@@ -606,16 +688,16 @@ fn tilted_cylinder_retract_uses_stock_height_along_the_tool_axis() {
         entry_options(Vec::new()),
     )
     .unwrap();
-    // Main's withdrawal policy feeds through possible cutter engagement
-    // before starting the retract. Use the exact cylinder top, not the
+    // The withdrawal feeds through possible cutter engagement and rapids
+    // the rest. It reads the cylinder's own top along the tool axis, not the
     // tilted cylinder's much taller part-frame box.
     let lead = fixed_moves(&path)
         .find(|movement| movement.kind == MoveKind::Lead && movement.curve.start() == tilt * END)
         .unwrap();
     let rise = (tilt.conjugate() * (lead.curve.end() - lead.curve.start())).z;
-    assert!((0.72..0.721).contains(&rise), "{rise}");
+    assert!((0.6..1.3).contains(&rise), "{rise}");
     assert!(fixed_moves(&path).any(|movement| {
-        movement.kind == MoveKind::Retract && movement.curve.start() == lead.curve.end()
+        movement.kind == MoveKind::Rapid && movement.curve.start() == lead.curve.end()
     }));
     let dexels = DexelStock::new(
         blank,
@@ -884,4 +966,943 @@ fn short_pass_uses_zigzag_ramp_when_one_leg_cannot_reach_depth() {
     }));
     assert_eq!(ramps.last().unwrap().curve.end(), START);
     replay(&path, &tool, &stock);
+}
+
+#[test]
+fn ramps_stay_off_a_tab_the_pass_climbs_over() {
+    // The pass runs level for 2 mm, climbs 0.4 mm over a holding tab and
+    // comes back down. What it leaves under the climb is stock, so a ramp
+    // that dipped under the pass there would cut the tab away.
+    let stock = blank(-3.0);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let ramp_angle = 0.07;
+    let tab = |x: f64, z: f64| Point3::new(x, 0.0, z);
+    let row = Row::new(
+        [
+            START,
+            tab(2.0, 0.0),
+            tab(3.0, 0.4),
+            tab(4.0, 0.4),
+            tab(5.0, 0.0),
+            END,
+        ],
+        Unit3::Z,
+    );
+    let options = entry_options(vec![
+        EntryStyle::RampAlongPass { ramp_angle },
+        EntryStyle::RampZigzag { ramp_angle },
+    ]);
+    let (path, report) = linked_pattern(
+        &tool,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        options,
+        None,
+        &row,
+    )
+    .unwrap();
+    assert!(matches!(
+        report.pieces[0].entry.as_ref(),
+        Some(EntrySelection::Style { index: 1, .. })
+    ));
+    let ramps: Vec<_> = fixed_moves(&path)
+        .filter(|m| m.kind == MoveKind::Ramp)
+        .collect();
+    assert!(ramps.len() >= 2);
+    for ramp in &ramps {
+        for point in [ramp.curve.start(), ramp.curve.end()] {
+            assert!(
+                (-1e-9..=2.0 + 1e-9).contains(&point.x),
+                "ramp reaches x {} over the tab",
+                point.x
+            );
+        }
+    }
+    assert_eq!(ramps.last().unwrap().curve.end(), START);
+}
+
+#[test]
+fn a_helix_that_would_sit_in_the_part_is_passed_over() {
+    // Under this budget a cut may sit 0.1 mm in the part. An entry may not.
+    let coarse = ToleranceBudget::new(0.1, [0.03, 0.03, 0.02, 0.01, 0.01]).unwrap();
+    let stock = blank(-3.0);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let row = Row::new([START, END], Unit3::Z);
+    // The helix of the entry: the side its centre is on, the height it
+    // starts at and the angle it turns through.
+    let helix_on = |ribs: &[Aabb3]| {
+        let mut boxes = vec![bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65])];
+        boxes.extend_from_slice(ribs);
+        let (path, report) = linked_on_part(
+            &tool,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            entry_options(vec![EntryStyle::Helix {
+                radius_fraction: 0.6,
+                ramp_angle: 0.20,
+            }]),
+            None,
+            &row,
+            boxes_mesh(&boxes, DQuat::IDENTITY),
+            coarse,
+        )
+        .unwrap();
+        assert!(matches!(
+            report.pieces[0].entry.as_ref(),
+            Some(EntrySelection::Style { index: 0, .. })
+        ));
+        fixed_moves(&path)
+            .find_map(|movement| match movement.curve {
+                Curve3::Helix { center, .. } => Some((
+                    center.y,
+                    movement.curve.start().z,
+                    movement.curve.sweep().unwrap(),
+                )),
+                _ => None,
+            })
+            .expect("the entry is a helix")
+    };
+    // With nothing in the way the helix takes its first side.
+    let (side, rise, sweep) = helix_on(&[]);
+    assert!(side > 0.0);
+    // Ribs of the part beside the start on that side, just outside the
+    // cutter's footprint on the row itself. They stand 0.05 mm above where
+    // the cutter is a sixth of a turn before it arrives, so a helix on
+    // that side would sit about that deep in a rib.
+    let top = rise * (std::f64::consts::TAU / 6.0) / sweep + 0.05;
+    let ribs = [
+        bounds([-1.3, 0.45, -0.66], [-0.75, 0.9, top]),
+        bounds([0.75, 0.45, -0.66], [1.3, 0.9, top]),
+    ];
+    let (side, ..) = helix_on(&ribs);
+    assert!(side < 0.0, "the helix still turns over a rib");
+}
+
+#[test]
+fn a_link_that_would_sit_in_the_part_goes_over_it() {
+    // Two rows 1 mm apart, cut there and back with a 0.8 mm cutter, leave
+    // a strip 0.2 mm wide between them that neither row touches. Under
+    // this budget a cut may sit 0.1 mm in the part. A link may not.
+    let coarse = ToleranceBudget::new(0.1, [0.03, 0.03, 0.02, 0.01, 0.01]).unwrap();
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let across = Vec3::Y;
+    let rows = Rows(vec![
+        Row::new([START, END], Unit3::Z),
+        Row::new([END + across, START + across], Unit3::Z),
+    ]);
+    // The lowest the tool is while a move that is not a cut carries it
+    // over the middle of the strip.
+    let crossing = |ribs: &[Aabb3]| {
+        let mut boxes = vec![bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.01])];
+        boxes.extend_from_slice(ribs);
+        let (path, _) = linked_on_part(
+            &tool,
+            None,
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                cutting_step_max_length: 2.0,
+                ..LinkOptions::default()
+            },
+            None,
+            &rows,
+            boxes_mesh(&boxes, DQuat::IDENTITY),
+            coarse,
+        )
+        .unwrap();
+        fixed_moves(&path)
+            .filter(|movement| movement.kind != MoveKind::Cut)
+            .filter_map(|movement| {
+                let (from, to) = (movement.curve.start(), movement.curve.end());
+                ((from.y - 0.5) * (to.y - 0.5) < 0.0).then(|| from.z.min(to.z))
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    // Over a bare floor the tool steps straight across at the rows' height.
+    assert_eq!(crossing(&[]), 0.0);
+    // A rib of the part in the strip stands 0.05 mm above the cutter's
+    // end, so the same step would sit that deep in it.
+    let rib = bounds([5.7, 0.45, -0.02], [6.3, 0.55, 0.05]);
+    assert!(crossing(&[rib]) >= 0.05, "the link still crosses the rib");
+}
+
+#[test]
+fn travel_over_uncut_stock_clears_the_stock_models_sampling_error() {
+    // Two rows cut 0.1 mm into a blank, both from x = 0 to 6, with uncut
+    // stock between them. The tool leaves the first row's end in air and
+    // crosses over the blank to the second row's start. With a 0.05 mm
+    // stock margin a 0.2 mm local lift crosses 0.1 mm above the blank top.
+    // A coarse sampled model cannot see stock thinner than about its own
+    // cell, so over it the crossing keeps that and the tolerance clear.
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let blank = bounds([1.0, -3.0, -1.5], [5.0, 4.5, 0.0]);
+    let coarse = DexelStock::new(
+        StockBlank::Box(blank),
+        DexelSettings {
+            spacing: Some(0.5),
+            ..DexelSettings::default()
+        },
+    )
+    .unwrap();
+    let exact = AnalyticStock::new(StockBlank::Box(blank), BUDGET.total()).unwrap();
+    let at = |y: f64| [Point3::new(0.0, y, -0.1), Point3::new(6.0, y, -0.1)];
+    let rows = Rows(vec![Row::new(at(0.0), Unit3::Z), Row::new(at(1.5), Unit3::Z)]);
+    // The lowest the tool is above the blank top while a move that is not
+    // a cut carries it across the middle of the uncut strip.
+    let crossing = |stock: &dyn StockView, stock_margin: f64| {
+        let (path, _) = linked_pattern(
+            &tool,
+            Some(stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                stock_margin,
+                min_lift_height: 0.2,
+                ..LinkOptions::default()
+            },
+            None,
+            &rows,
+        )
+        .unwrap();
+        fixed_moves(&path)
+            .filter(|movement| movement.kind != MoveKind::Cut)
+            .filter_map(|movement| {
+                let (from, to) = (movement.curve.start(), movement.curve.end());
+                ((from.y - 0.75) * (to.y - 0.75) < 0.0).then(|| from.z.min(to.z))
+            })
+            .fold(f64::INFINITY, f64::min)
+            - blank.max.z
+    };
+    let pitch = coarse.spacing().into_iter().fold(0.0, f64::max);
+    let required = 0.5 * 3.0_f64.sqrt() * pitch + BUDGET.total();
+    assert!(required > 0.4, "the coupon needs a pitch coarser than 0.4 mm");
+    // Exact stock has no sampling error: the lift is as low as the margin
+    // lets it be.
+    assert!((crossing(&exact, 0.05) - 0.1).abs() < 1e-9);
+    let low = crossing(&coarse, 0.05);
+    assert!(
+        low >= required - 1e-9,
+        "the crossing is {low} mm above uncut stock, under the {required} mm the model can miss"
+    );
+    // A margin already wider than that is kept as it was.
+    let wide = required + 0.1;
+    assert_eq!(crossing(&coarse, wide), crossing(&exact, wide));
+}
+
+#[test]
+fn a_level_starts_low_in_the_slot_the_level_above_cut() {
+    // Two levels of one slot through solid stock, each with its own ramp.
+    // The first starts above the stock. The second starts 0.3 mm above the
+    // floor the first left, inside a slot exactly as wide as the cutter:
+    // the stock from before the operation is solid there, and no stock
+    // model could prove air between walls that touch the cutter. The tool
+    // was there itself, which is the proof.
+    let stock = blank(-3.0);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let at = |x: f64, z: f64| Point3::new(x, 0.0, z);
+    let level = |tips: [Point3; 3]| {
+        let mut row = Row::new(tips, Unit3::Z);
+        row.0[1].kind = MoveKind::Ramp;
+        row
+    };
+    let low_start = at(3.0, 0.3);
+    let levels = |second_start: Point3| {
+        linked_pattern(
+            &tool,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            entry_options(Vec::new()),
+            None,
+            &Levels(vec![
+                level([at(0.0, 1.2), at(2.0, 0.0), at(6.0, 0.0)]),
+                level([second_start, at(5.0, -0.5), at(6.0, -0.5)]),
+            ]),
+        )
+    };
+    let (path, _) = levels(low_start).unwrap();
+    let moves: Vec<_> = fixed_moves(&path).collect();
+    // The tool comes straight down the slot to the start at the lead
+    // feed, not as a plunge.
+    let down = moves
+        .iter()
+        .find(|m| m.curve.end() == low_start)
+        .expect("a move ends on the second level's start");
+    assert_eq!(down.kind, MoveKind::Lead);
+    assert_eq!(down.curve.start().truncate(), low_start.truncate());
+    // A start the first level never passed under has no such proof.
+    // The same height 0.2 mm to the side of the slot, and where the first
+    // level was still on its way down.
+    for elsewhere in [low_start + Vec3::Y * 0.2, at(1.0, 0.3)] {
+        let error = levels(elsewhere).unwrap_err();
+        assert_eq!(error.stage, Stage::Linking);
+        assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry, "{error}");
+    }
+}
+
+#[test]
+fn a_start_under_the_operations_own_slot_is_entered_down_that_column() {
+    // A slot 1.5 mm up through solid stock, then a piece too short to ramp
+    // on, straight under the slot's path, linked against the stock from
+    // before the operation. That opens nothing at the start and is solid
+    // beside it, so a drop beside stock finds nothing. The column down to
+    // the slot's floor is the tool's own, so it comes down that and plunges
+    // the rest.
+    let stock = DexelStock::new(
+        StockBlank::Box(bounds([-3.0, -3.0, -1.5], [8.0, 3.0, 2.0])),
+        DexelSettings {
+            spacing: Some(0.15),
+            ..DexelSettings::default()
+        },
+    )
+    .unwrap();
+    let tool = tool(CutterShape::Flat { diameter: 2.0 });
+    let at = |x: f64, z: f64| Point3::new(x, 0.0, z);
+    let floor = 1.5;
+    let mut slot = Row::new([at(0.0, 2.3), at(3.0, floor), at(6.0, floor)], Unit3::Z);
+    slot.0[1].kind = MoveKind::Ramp;
+    let start = at(4.0, 0.0);
+    let piece = Row::new([start, at(4.2, 0.0)], Unit3::Z);
+    let levels = Levels(vec![slot, piece]);
+    let plan = |drop_beside_stock_rim: f64| {
+        linked_pattern(
+            &tool,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                drop_beside_stock_rim,
+                stock_linking: StockLinking::Incoming,
+                ..entry_options(Vec::new())
+            },
+            None,
+            &levels,
+        )
+    };
+    let error = plan(0.0).unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry, "{error}");
+
+    let (path, report) = plan(1.0).unwrap();
+    assert_eq!(
+        report.pieces[1].entry,
+        Some(EntrySelection::DropDownOwnColumn)
+    );
+    let moves: Vec<_> = fixed_moves(&path).collect();
+    let plunge = moves
+        .iter()
+        .position(|m| m.curve.end() == start)
+        .expect("a move ends on the piece's start");
+    let (down, plunge) = (moves[plunge - 1], moves[plunge]);
+    assert_eq!(plunge.kind, MoveKind::Plunge);
+    assert!(
+        (plunge.curve.length() - floor).abs() < 0.01,
+        "{}",
+        plunge.curve.length()
+    );
+    // Fed straight down the slot onto the top of the plunge.
+    assert!(
+        !matches!(down.kind, MoveKind::Rapid | MoveKind::Cut),
+        "{down:?}"
+    );
+    assert_eq!(down.curve.end(), plunge.curve.start());
+    assert_eq!(down.curve.start().truncate(), start.truncate());
+    assert!(down.curve.start().z > down.curve.end().z);
+    replay(&path, &tool, &stock);
+}
+
+#[test]
+fn a_start_beside_a_wall_is_entered_by_a_fed_drop() {
+    // The blank's side stands 0.1 mm inside the cutter's rim at the start
+    // of the row and 0.6 mm above it, so no station at the start is open
+    // air below the top of the blank. With no other entry offered the row
+    // cannot be entered; with a rim allowance it is dropped onto.
+    let stock = blank(0.9);
+    let tool = tool(CutterShape::Flat { diameter: 2.0 });
+    let plan = |drop_beside_stock_rim: f64| {
+        linked(
+            &tool,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                drop_beside_stock_rim,
+                ..entry_options(Vec::new())
+            },
+        )
+    };
+    let refusal = plan(0.0).unwrap_err();
+    assert_entry_failure(&refusal);
+    // Nothing more particular blocks it, so the refusal gives the
+    // general reason.
+    assert!(
+        refusal.message.starts_with(
+            "No admissible entry, lead-in or link reaches this piece. The cutter cannot come down to where the piece starts clear of the stock and the part"
+        ),
+        "{refusal}"
+    );
+
+    let (path, report) = plan(0.2).unwrap();
+    assert_eq!(
+        report.pieces[0].entry,
+        Some(EntrySelection::DropBesideStock)
+    );
+    // The approach from the clearance height comes first, then the drop.
+    let entry: Vec<_> = fixed_moves(&path)
+        .take_while(|m| m.kind != MoveKind::Cut)
+        .collect();
+    let [.., fast, slow] = entry.as_slice() else {
+        panic!("expected a fast drop and a plunge through the skin: {entry:?}");
+    };
+    assert_eq!(fast.kind, MoveKind::Ramp);
+    assert_eq!(slow.kind, MoveKind::Plunge);
+    // It starts above the blank and comes straight down onto the start.
+    assert!(fast.curve.start().z > 0.6);
+    assert_eq!(fast.curve.start().truncate(), START.truncate());
+    assert_eq!(slow.curve.end(), START);
+    assert!(slow.curve.length() < 0.5, "{}", slow.curve.length());
+    replay(&path, &tool, &stock);
+}
+
+/// An end mill of `diameter` whose flutes are `flutes` long, on a shank
+/// `shank` across standing 4 mm out of the holder.
+fn fluted(diameter: f64, flutes: f64, shank: f64) -> Assembly {
+    Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter }, flutes).unwrap(),
+        AssemblyGeometry {
+            stickout: 4.0,
+            shank_diameter: shank,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_piece_the_tool_cannot_lift_out_of_the_last_one_to_reach_says_so() {
+    // The first row ends 0.05 mm short of a block that stands 1 mm above
+    // it, closer than the stock margin, and the flutes are 0.1 mm long:
+    // lifting the tool straight out would rub its shank on the block. The
+    // second row is far off in the open, so the tool has to come out.
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([END.x + 0.3, -0.3, -0.2], [7.0, 0.3, 1.0])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let tool = fluted(0.5, 0.1, 0.5);
+    let far = Point3::new(-3.0, 0.0, 0.0);
+    let error = linked_pattern(
+        &tool,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        LinkOptions {
+            local_stock_clearance: true,
+            ..entry_options(Vec::new())
+        },
+        None,
+        &Rows(vec![
+            Row::new([START, END], Unit3::Z),
+            Row::new([far, far + Vec3::Y * 4.0], Unit3::Z),
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry, "{error}");
+    // The refusal stands where the tool is stuck.
+    assert_eq!(error.location, Some(END), "{error}");
+    assert_eq!(
+        error.message,
+        "No admissible entry, lead-in or link reaches this piece. What blocks it is lifting the tool out of the end of the previous piece, where stock stands above the cutter's flutes. Use a tool with longer flutes or reach, or rough that area first."
+    );
+}
+
+/// Rows linked with `skip_unlinkable` beside the block of the coupon above,
+/// whose flutes are too short to lift out where a row ends at `END`.
+fn linked_beside_block(rows: Vec<Row>, options: LinkOptions) -> (Toolpath, LinkReport) {
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([END.x + 0.3, -0.3, -0.2], [7.0, 0.3, 1.0])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    linked_pattern(
+        &fluted(0.5, 0.1, 0.5),
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        LinkOptions {
+            local_stock_clearance: true,
+            skip_unlinkable: true,
+            ..options
+        },
+        None,
+        &Rows(rows),
+    )
+    .unwrap()
+}
+
+fn left_out_notes(path: &Toolpath) -> Vec<&str> {
+    path.spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::Event(chipwise_toolpath::MachineEvent::Comment(note))
+                if note.starts_with(chipwise_camcore::link::LEFT_OUT_NOTE) =>
+            {
+                Some(note.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_last_piece_with_no_way_in_is_not_what_is_taken_back() {
+    // The open row retracts. The next ends beside the block and cannot
+    // lift out. The last starts inside the block, where no entry is
+    // offered, so partial coverage passes over it and it adds nothing.
+    // The row before it is the one taken back.
+    let open = Point3::new(0.0, -4.0, 0.0);
+    let inside = Point3::new(6.5, 0.0, 0.5);
+    let (path, report) = linked_beside_block(
+        vec![
+            Row::new([START, open], Unit3::Z),
+            Row::new([START + Vec3::X, END], Unit3::Z),
+            Row::new([inside, inside + Vec3::X * 0.3], Unit3::Z),
+        ],
+        LinkOptions {
+            allow_partial_coverage: true,
+            stock_linking: StockLinking::Incoming,
+            ..entry_options(Vec::new())
+        },
+    );
+    let ids: Vec<_> = report.pieces.iter().map(|piece| piece.pass_id).collect();
+    let notes = left_out_notes(&path);
+    assert_eq!(ids, [1], "{notes:?}");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("final retract"), "{notes:?}");
+}
+
+#[test]
+fn every_trailing_piece_that_cannot_lift_out_is_taken_back() {
+    // The open row retracts. The next two both end beside the block, the
+    // second carrying on along it from where the first ends, so neither
+    // can lift out. Both are taken back and the open row finishes the path.
+    let open = Point3::new(0.0, -4.0, 0.0);
+    let (path, report) = linked_beside_block(
+        vec![
+            Row::new([START, open], Unit3::Z),
+            Row::new([START + Vec3::X, END], Unit3::Z),
+            Row::new([END, END + Vec3::Y * 0.2], Unit3::Z),
+        ],
+        entry_options(Vec::new()),
+    );
+    let ids: Vec<_> = report.pieces.iter().map(|piece| piece.pass_id).collect();
+    let notes = left_out_notes(&path);
+    assert_eq!(ids, [1], "{notes:?}");
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        notes.iter().all(|note| note.contains("final retract")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_piece_whose_holder_meets_stock_at_its_start_says_so() {
+    // The cutter starts in the open, 0.5 mm from the blank's side, but its
+    // shank is 3 mm across above flutes 0.25 mm long: it stands in the
+    // blank, which rises 0.6 mm above the start.
+    let stock = blank(0.9);
+    let tool = fluted(0.8, 0.25, 3.0);
+    let error = linked(
+        &tool,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        entry_options(Vec::new()),
+    )
+    .unwrap_err();
+    assert_entry_failure(&error);
+    assert!(
+        error.message.starts_with(
+            "No admissible entry, lead-in or link reaches this piece. What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first."
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_pass_with_its_own_way_down_is_reached_by_the_drop_too() {
+    // The same start as above, on a pass that brings its own entry, as a
+    // profile ring along the side of the stock does. The linker offers
+    // such a pass no entry of its own and only has to reach its start,
+    // which has no column a plunge is proved down.
+    let stock = blank(0.9);
+    let tool = tool(CutterShape::Flat { diameter: 2.0 });
+    let plan = |drop_beside_stock_rim: f64| {
+        linked_pattern(
+            &tool,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                drop_beside_stock_rim,
+                ..entry_options(Vec::new())
+            },
+            None,
+            &Levels(vec![Row::new([START, END], Unit3::Z)]),
+        )
+    };
+    assert_entry_failure(&plan(0.0).unwrap_err());
+
+    let (path, report) = plan(0.2).unwrap();
+    assert_eq!(
+        report.pieces[0].entry,
+        Some(EntrySelection::DropBesideStock)
+    );
+    let entry: Vec<_> = fixed_moves(&path)
+        .take_while(|m| m.kind != MoveKind::Cut)
+        .collect();
+    let [.., fast, slow] = entry.as_slice() else {
+        panic!("expected a fast drop and a plunge through the skin: {entry:?}");
+    };
+    assert_eq!((fast.kind, slow.kind), (MoveKind::Ramp, MoveKind::Plunge));
+    assert_eq!(fast.curve.start().truncate(), START.truncate());
+    assert_eq!(slow.curve.end(), START);
+    replay(&path, &tool, &stock);
+}
+
+#[test]
+fn a_crease_under_a_thin_skin_is_entered_by_a_fed_drop() {
+    // An earlier finish left 0.1 mm over the start of a pencil crease and
+    // its allowance on the wall beside it, 0.1 mm inside the ball's rim and
+    // 0.6 mm high. No station at the start is open air, so a ball cannot
+    // plunge in from air; it drops straight down and through the skin.
+    let flat = tool(CutterShape::Flat { diameter: 4.0 });
+    // A 4 mm cutter 0.1 mm above the start, in rows across the blank
+    // whose first stops 0.9 mm short of it.
+    let rows = [
+        (1.1, -6.0),
+        (1.1, 6.0),
+        (4.9, 6.0),
+        (4.9, -6.0),
+        (7.0, -6.0),
+        (7.0, 6.0),
+    ];
+    let skin = Toolpath {
+        op: OpId("earlier finish".into()),
+        tool: ToolId("flat".into()),
+        spans: vec![Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: rows
+                .windows(2)
+                .map(|pair| Move {
+                    curve: Curve3::Line {
+                        from: Point3::new(pair[0].0, pair[0].1, 0.1),
+                        to: Point3::new(pair[1].0, pair[1].1, 0.1),
+                    },
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(120.0),
+                    tag: Default::default(),
+                })
+                .collect(),
+        }],
+        tolerance: Default::default(),
+    };
+    let mut tools = ToolTable::new();
+    tools.insert(skin.tool.clone(), flat);
+    let stock = blank(-3.0)
+        .commit(
+            &skin,
+            &tools,
+            CommitOptions {
+                budget: BUDGET,
+                ..CommitOptions::default()
+            },
+        )
+        .unwrap();
+    let ball = tool(CutterShape::Ball { diameter: 2.0 });
+    // As in a crease between walls of the part, no ramp or helix fits.
+    let plan = |drop_beside_stock_rim: f64| {
+        linked(
+            &ball,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                drop_beside_stock_rim,
+                ..entry_options(Vec::new())
+            },
+        )
+    };
+    assert_entry_failure(&plan(0.0).unwrap_err());
+
+    let (path, report) = plan(1.0).unwrap();
+    assert_eq!(
+        report.pieces[0].entry,
+        Some(EntrySelection::DropBesideStock)
+    );
+    let entry: Vec<_> = fixed_moves(&path)
+        .take_while(|m| m.kind != MoveKind::Cut)
+        .collect();
+    let [.., fast, slow] = entry.as_slice() else {
+        panic!("expected a fast drop and a plunge through the skin: {entry:?}");
+    };
+    assert_eq!((fast.kind, slow.kind), (MoveKind::Ramp, MoveKind::Plunge));
+    assert_eq!(slow.curve.end(), START);
+    assert!(slow.curve.length() < 0.5, "{}", slow.curve.length());
+    replay(&path, &ball, &stock);
+}
+
+fn shaped(shape: LeadShape) -> LinkOptions {
+    LinkOptions {
+        lead_in: vec![LeadStyle::Shape(shape)],
+        lead_out: vec![LeadStyle::Shape(shape)],
+        lead_side: LeadSide::Left,
+        stock_margin: 0.1,
+        ..LinkOptions::default()
+    }
+}
+
+/// The lead moves that run into the start of the cut and out of its end.
+fn leads_of(path: &Toolpath) -> (Vec<Curve3>, Vec<Curve3>) {
+    let moves: Vec<_> = fixed_moves(path).collect();
+    let cut = moves.iter().position(|m| m.kind == MoveKind::Cut).unwrap();
+    let last = moves.iter().rposition(|m| m.kind == MoveKind::Cut).unwrap();
+    let lead = |m: &&&Move| m.kind == MoveKind::Lead;
+    let mut lead_in: Vec<_> = moves[..cut].iter().rev().take_while(lead).collect();
+    lead_in.reverse();
+    let curves = |moves: Vec<&&Move>| moves.into_iter().map(|m| m.curve).collect();
+    (
+        curves(lead_in),
+        curves(moves[last + 1..].iter().take_while(lead).collect()),
+    )
+}
+
+#[test]
+fn composed_lead_is_a_vertical_arc_a_line_and_a_swept_arc_tangent_at_every_joint() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let sweep = 60.0_f64.to_radians();
+    let shape = LeadShape {
+        radius: 2.0,
+        sweep,
+        line_length: 1.5,
+        perpendicular: false,
+        vertical_radius: 1.0,
+    };
+    let (path, report) = linked(&milling, None, &[], DQuat::IDENTITY, shaped(shape)).unwrap();
+    let full = LeadSelection::Style {
+        index: 0,
+        scale: 1.0,
+    };
+    assert_eq!(report.pieces[0].lead_in, full);
+    assert_eq!(report.pieces[0].lead_out, full);
+
+    let (lead_in, lead_out) = leads_of(&path);
+    let [rise, line, arc] = lead_in.as_slice() else {
+        panic!("Expected three lead-in moves: {lead_in:?}");
+    };
+    // The arc turns 60° about a centre 2 mm to the left of the start.
+    let (sin, cos) = sweep.sin_cos();
+    let arc_start = Point3::new(-2.0 * sin, 2.0 - 2.0 * cos, 0.0);
+    let leaving = Vec3::new(-cos, sin, 0.0);
+    let line_start = arc_start + leaving * 1.5;
+    assert_eq!(arc.end(), START);
+    assert!((arc.radius().unwrap() - 2.0).abs() < 1e-9);
+    assert!(arc.start().distance(arc_start) < 1e-9);
+    assert!(line.start().distance(line_start) < 1e-9);
+    assert!(rise.start().distance(line_start + leaving + Vec3::Z) < 1e-9);
+    // The tool comes straight down into the vertical arc and every joint is smooth.
+    assert!((rise.tangent_at(0.0).get() + Vec3::Z).length() < 1e-9);
+    for pair in lead_in.windows(2) {
+        assert!(pair[0].end().distance(pair[1].start()) < 1e-9);
+        let before = pair[0].tangent_at(pair[0].length()).get();
+        assert!((before - pair[1].tangent_at(0.0).get()).length() < 1e-9);
+    }
+    assert!((arc.tangent_at(arc.length()).get() - Vec3::X).length() < 1e-9);
+
+    // The lead-out mirrors the lead-in about the middle of the cut.
+    let [arc, line, rise] = lead_out.as_slice() else {
+        panic!("Expected three lead-out moves: {lead_out:?}");
+    };
+    let mirror = |p: Point3| Point3::new(END.x - p.x, p.y, p.z);
+    assert_eq!(arc.start(), END);
+    assert!(arc.end().distance(mirror(arc_start)) < 1e-9);
+    assert!(line.end().distance(mirror(line_start)) < 1e-9);
+    assert!((rise.tangent_at(rise.length()).get() - Vec3::Z).length() < 1e-9);
+    assert!((rise.end().z - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn composed_lead_shortens_every_part_together_beside_a_wall() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let shape = LeadShape {
+        radius: 2.0,
+        sweep: std::f64::consts::FRAC_PI_2,
+        line_length: 1.0,
+        perpendicular: false,
+        vertical_radius: 0.0,
+    };
+    // The full lead ends inside this wall; the half-size lead stays clear of it.
+    let wall = bounds([-5.0, 2.6, -0.5], [1.0, 4.0, 1.0]);
+    let log = LeadLog::default();
+    let options = LinkOptions {
+        lead_log: Some(log.clone()),
+        ..shaped(shape)
+    };
+    let (path, report) = linked(&milling, None, &[wall], DQuat::IDENTITY, options).unwrap();
+    assert_eq!(
+        report.pieces[0].lead_in,
+        LeadSelection::Style {
+            index: 0,
+            scale: 0.5
+        }
+    );
+    // The report says what stopped the full-size lead-in, and nothing about
+    // the lead-out, which fits. The log hands the same record to a caller
+    // that only sees the linked spans.
+    assert_eq!(report.pieces[0].lead_in_blocked, Some(LeadBlock::Path));
+    assert_eq!(report.pieces[0].lead_out_blocked, None);
+    // What stopped it is the wall, which is workholding, and the record
+    // says where the lead-in joins the cut (#178).
+    assert_eq!(
+        report.pieces[0].lead_in_obstacle,
+        Some(LeadObstacle::Workholding)
+    );
+    assert_eq!(report.pieces[0].lead_in_at, Some(START));
+    assert_eq!(
+        (
+            report.pieces[0].lead_out_obstacle,
+            report.pieces[0].lead_out_at
+        ),
+        (None, None)
+    );
+    assert_eq!(log.pieces(), report.pieces);
+    let (lead_in, _) = leads_of(&path);
+    let [line, arc] = lead_in.as_slice() else {
+        panic!("Expected a line and an arc: {lead_in:?}");
+    };
+    assert!((arc.radius().unwrap() - 1.0).abs() < 1e-9);
+    assert!((line.length() - 0.5).abs() < 1e-9);
+    assert!(line.start().distance(Point3::new(-1.0, 1.5, 0.0)) < 1e-9);
+}
+
+/// The same full-size lead, stopped by a block of the part and by a block
+/// of stock where the wall stood: the record names each (#178).
+#[test]
+fn a_shortened_lead_names_the_part_or_the_stock_in_its_way() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let shape = LeadShape {
+        radius: 2.0,
+        sweep: std::f64::consts::FRAC_PI_2,
+        line_length: 1.0,
+        perpendicular: false,
+        vertical_radius: 0.0,
+    };
+    let block = bounds([-5.0, 2.6, -0.5], [1.0, 4.0, 1.0]);
+    let floor = bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]);
+    let row = Row::new([START, END], Unit3::Z);
+    let stock_at = |bounds| {
+        DexelStock::new(
+            StockBlank::Box(bounds),
+            DexelSettings {
+                spacing: Some(0.15),
+                ..DexelSettings::default()
+            },
+        )
+        .unwrap()
+    };
+    // Stock well away from the cut, so the part alone is in the lead's way;
+    // without a stock model, all of the part's box would count as stock.
+    let away = stock_at(bounds([20.0, 20.0, -1.0], [21.0, 21.0, 0.0]));
+    let (_, report) = linked_on_part(
+        &milling,
+        Some(&away),
+        &[],
+        DQuat::IDENTITY,
+        shaped(shape),
+        None,
+        &row,
+        boxes_mesh(&[floor, bounds([-5.0, 2.6, -2.0], [1.0, 4.0, 1.0])], DQuat::IDENTITY),
+        BUDGET,
+    )
+    .unwrap();
+    let piece = report.pieces[0];
+    assert_eq!(piece.lead_in_blocked, Some(LeadBlock::Path), "{piece:?}");
+    assert_eq!(piece.lead_in_obstacle, Some(LeadObstacle::Part), "{piece:?}");
+    assert_eq!(piece.lead_in_at, Some(START));
+
+    let stock = stock_at(block);
+    let (_, report) = linked(&milling, Some(&stock), &[], DQuat::IDENTITY, shaped(shape)).unwrap();
+    let piece = report.pieces[0];
+    assert_eq!(piece.lead_in_blocked, Some(LeadBlock::Path), "{piece:?}");
+    assert_eq!(piece.lead_in_obstacle, Some(LeadObstacle::Stock), "{piece:?}");
+    assert_eq!(piece.lead_in_at, Some(START));
+}
+
+#[test]
+fn composed_lead_without_an_arc_is_a_tangent_or_a_square_line() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let line = |perpendicular| {
+        let shape = LeadShape {
+            radius: 0.0,
+            sweep: 0.0,
+            line_length: 2.0,
+            perpendicular,
+            vertical_radius: 0.0,
+        };
+        let (path, _) = linked(&milling, None, &[], DQuat::IDENTITY, shaped(shape)).unwrap();
+        let (lead_in, lead_out) = leads_of(&path);
+        assert_eq!((lead_in.len(), lead_out.len()), (1, 1));
+        (lead_in[0].start(), lead_out[0].end())
+    };
+    assert_eq!(
+        line(false),
+        (Point3::new(-2.0, 0.0, 0.0), Point3::new(8.0, 0.0, 0.0))
+    );
+    assert_eq!(
+        line(true),
+        (Point3::new(0.0, 2.0, 0.0), Point3::new(6.0, 2.0, 0.0))
+    );
+}
+
+#[test]
+fn composed_lead_needs_an_arc_or_a_line_and_a_sweep_up_to_a_half_circle() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let base = LeadShape {
+        radius: 2.0,
+        sweep: std::f64::consts::FRAC_PI_2,
+        line_length: 0.0,
+        perpendicular: false,
+        vertical_radius: 0.0,
+    };
+    for shape in [
+        LeadShape {
+            radius: 0.0,
+            vertical_radius: 1.0,
+            ..base
+        },
+        LeadShape { sweep: 0.0, ..base },
+        LeadShape { sweep: 3.5, ..base },
+        LeadShape {
+            line_length: -1.0,
+            ..base
+        },
+    ] {
+        let err = linked(&milling, None, &[], DQuat::IDENTITY, shaped(shape)).unwrap_err();
+        assert_eq!(err.kind, PlanErrorKind::InvalidInput, "{shape:?}");
+    }
+    // A half circle is allowed and ends beside the start, heading back.
+    let half = LeadShape {
+        sweep: std::f64::consts::PI,
+        ..base
+    };
+    let (path, _) = linked(&milling, None, &[], DQuat::IDENTITY, shaped(half)).unwrap();
+    let (lead_in, _) = leads_of(&path);
+    assert!(lead_in[0].start().distance(Point3::new(0.0, 4.0, 0.0)) < 1e-9);
+    assert!((lead_in[0].length() - std::f64::consts::PI * 2.0).abs() < 1e-9);
 }

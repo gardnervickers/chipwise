@@ -14,6 +14,7 @@ use crate::Part;
 pub struct ChamferSurface {
     source: Arc<Vec<u8>>,
     mesh: OnceLock<Result<TriMesh, String>>,
+    source_key: Arc<OnceLock<[u8; 32]>>,
 }
 
 impl ChamferSurface {
@@ -21,7 +22,24 @@ impl ChamferSurface {
         Self {
             source,
             mesh: OnceLock::new(),
+            source_key: Arc::default(),
         }
+    }
+
+    /// The same source, with its mesh built again when first asked.
+    pub(crate) fn reopened(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            mesh: OnceLock::new(),
+            source_key: self.source_key.clone(),
+        }
+    }
+
+    pub(crate) fn source_key(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        *self
+            .source_key
+            .get_or_init(|| Sha256::digest(self.source.as_slice()).into())
     }
 
     pub(crate) fn mesh(&self, part: &Part) -> Result<&TriMesh, String> {
@@ -42,6 +60,18 @@ impl ChamferSurface {
         let deflection = part.mesh["deflection_mm"]
             .as_f64()
             .ok_or("Missing chamfer mesh deflection.")?;
+        // A part picked from a STEP of several bodies keeps only its own
+        // faces: the stock and fixture bodies are not part to stay clear of
+        // (ux40 r2 S10, where the stock body around the plate put every
+        // pose of a hole chamfer inside "the part").
+        let kept: Option<std::collections::BTreeSet<usize>> =
+            part.analysis["machined_faces"].as_array().map(|faces| {
+                faces
+                    .iter()
+                    .filter_map(Value::as_u64)
+                    .map(|face| face as usize)
+                    .collect()
+            });
         let mut points = Vec::new();
         let mut triangles = Vec::new();
         let mut face_ids = Vec::new();
@@ -52,6 +82,14 @@ impl ChamferSurface {
             .into_iter()
             .enumerate()
         {
+            let id = FaceId(u32::try_from(index).map_err(|_| "Too many STEP faces.")?);
+            faces.push(FaceInfo {
+                id,
+                hint: SurfaceHint::Freeform,
+            });
+            if kept.as_ref().is_some_and(|kept| !kept.contains(&index)) {
+                continue;
+            }
             let face = result
                 .map_err(|e| format!("Cannot tessellate chamfer clearance face {index}: {e}"))?;
             if !face.converged || face.folded_dropped.0 != 0 || face.triangles.is_empty() {
@@ -59,7 +97,6 @@ impl ChamferSurface {
                     "Cannot certify chamfer clearance face {index} at the part tolerance."
                 ));
             }
-            let id = FaceId(u32::try_from(index).map_err(|_| "Too many STEP faces.")?);
             let base = points.len();
             points.extend(face.points.into_iter().map(Point3::from_array));
             for tri in face.triangles {
@@ -69,10 +106,6 @@ impl ChamferSurface {
                 triangles.push([a?, b?, c?]);
                 face_ids.push(id);
             }
-            faces.push(FaceInfo {
-                id,
-                hint: SurfaceHint::Freeform,
-            });
         }
         let mesh = TriMesh::new(
             points,

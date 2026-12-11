@@ -13,7 +13,7 @@
 //! floor continues to supply the depth and the loops around its islands.
 use crate::{
     Job, Operation, OperationTargets, Part, TargetFilter,
-    spec::{self, Resolution, StrategySpec, TargetPreset, TargetSpec},
+    spec::{self, OpKind, Resolution, StrategySpec, TargetPreset, TargetSpec},
 };
 use std::cell::OnceCell;
 
@@ -47,6 +47,7 @@ impl Operation {
         } else if targets.faces.is_empty()
             && targets.edges.is_empty()
             && targets.chains.is_empty()
+            && targets.stock_chains.is_empty()
             && targets.chain_source.is_none()
             && targets.features.is_empty()
             && targets.filter.is_none()
@@ -61,7 +62,7 @@ impl Operation {
     }
 }
 
-pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
+pub(crate) fn canonical_kind(kind: &str) -> Option<OpKind> {
     target_strategy(kind).map(|strategy| strategy.native_kind)
 }
 
@@ -100,15 +101,14 @@ impl Job {
             return Err(format!("unknown setup {setup}"));
         }
         // The create alias supplies a cutting method for the shared hole planner.
-        if kind == "bore" {
-            overrides.entry("hole_method").or_insert(json!("bore"));
+        if let Some(method) = crate::spec::targets::hole_method(kind) {
+            overrides.entry("hole_method").or_insert(json!(method));
         }
         let operation = Operation {
-            kind: canonical.into(),
             setup: setup.into(),
             targets: Some(targets),
             overrides,
-            ..Operation::default()
+            ..Operation::new(canonical)
         };
         self.insert_operation(operation, after)
     }
@@ -204,11 +204,11 @@ impl Job {
         let mut slots = Vec::new();
         for (index, entry) in self
             .operations
-            .iter_mut()
+            .iter()
             .enumerate()
             .filter(|(_, op)| op.setup == setup)
         {
-            let mut op = std::mem::take(entry);
+            let mut op = entry.clone();
             op.order = Some(ranks[op.id.as_str()] as u32);
             op.planned_order = None;
             entries.push(op);
@@ -245,7 +245,7 @@ fn resolve_geometry(
     let Some(targets) = operation.targets.as_ref() else {
         return geometry_without_chains(operation, templates, surface);
     };
-    let strategy = target_strategy(&operation.kind).ok_or("unknown operation kind")?;
+    let strategy = target_strategy(operation.kind.as_str()).ok_or("unknown operation kind")?;
     let kind = strategy.native_kind;
     let rules = &strategy.targets;
     if targets.chain_source.is_some() {
@@ -285,11 +285,23 @@ fn resolve_geometry(
         expanded.targets.as_mut().expect("selected chamfer").chains = chains;
         return geometry(&expanded, templates, surface);
     }
+    if !targets.stock_chains.is_empty() {
+        if targets.stock_chains.iter().any(|chain| !chain.closed) {
+            return Err("A stock contour must be a closed loop.".into());
+        }
+        if !matches!(rules.resolution, Resolution::Roughing | Resolution::Flat | Resolution::Facing) {
+            return Err(format!("{kind} does not take stock contours."));
+        }
+        return area_chains::geometry(operation, templates, surface, rules.resolution);
+    }
     if !targets.chains.is_empty() {
-        use spec::targets::{EDGE_CHAMFER, OUTSIDE_PROFILE, SLOT, TRACE, WALL_FINISH};
         if matches!(
             kind,
-            OUTSIDE_PROFILE | WALL_FINISH | TRACE | EDGE_CHAMFER | SLOT
+            OpKind::OutsideProfile
+                | OpKind::WallFinish
+                | OpKind::Trace
+                | OpKind::EdgeChamfer
+                | OpKind::Slot
         ) {
             return guide_chains::geometry(kind, operation, templates, surface);
         }
@@ -312,12 +324,11 @@ fn resolve_geometry(
         && targets.filter.is_none()
         && surface.part.mesh.get("face_wires").is_some()
     {
-        use spec::targets::{FACING, FLAT_FINISH, OUTSIDE_PROFILE, SLOT, TRACE, WALL_FINISH};
         let surface_pick = matches!(rules.resolution, Resolution::Rest | Resolution::Surface);
         let mut expanded = operation.clone();
         let expanded_targets = expanded.targets.as_mut().expect("selected operation");
         match kind {
-            TRACE => {
+            OpKind::Trace => {
                 // Trace also accepts freeform and non-horizontal faces. Validate
                 // their identities before trying any optional editable shortcut.
                 let mut native = geometry_without_chains(operation, templates, surface)?;
@@ -343,10 +354,10 @@ fn resolve_geometry(
                 }
                 return Ok(native);
             }
-            OUTSIDE_PROFILE | WALL_FINISH => {
+            OpKind::OutsideProfile | OpKind::WallFinish => {
                 // A recognized exterior profile carries its original section arcs,
                 // flip preparation, and full-depth limit.
-                if kind == OUTSIDE_PROFILE
+                if kind == OpKind::OutsideProfile
                     && let Ok(qualified) = geometry_without_chains(operation, templates, surface)
                 {
                     return Ok(qualified);
@@ -354,10 +365,10 @@ fn resolve_geometry(
                 expanded_targets.chains =
                     feature_chains::guide_chains(targets, surface, templates)?;
             }
-            SLOT => {
+            OpKind::Slot => {
                 expanded_targets.chains = feature_chains::slot_chains(targets, surface, templates)?;
             }
-            FACING | FLAT_FINISH => {
+            OpKind::Facing | OpKind::FlatFinish => {
                 let floors = feature_chains::area_faces(targets, surface, false)?
                     .ok_or("No planar machining face was selected.")?;
                 let wires = feature_chains::face_wires(surface, &floors)?;
@@ -365,7 +376,7 @@ fn resolve_geometry(
                 // recognition ID may name only its walls, even when its floor is valid.
                 expanded_targets.faces = floors;
                 expanded_targets.features.clear();
-                if kind == FACING {
+                if kind == OpKind::Facing {
                     // A picked face sets the facing level. Passes run out over
                     // the stock around it and stand off higher part material.
                     let mut result =
@@ -373,7 +384,7 @@ fn resolve_geometry(
                     result["resolved_chains"] = json!(wires);
                     return Ok(result);
                 }
-                if kind == FLAT_FINISH {
+                if kind == OpKind::FlatFinish {
                     // A complete floor is a contact target at its own level.
                     // Distinct floors may project over one another in setup XY.
                     let mut result = geometry_without_chains(&expanded, templates, surface)?;
@@ -410,12 +421,12 @@ fn geometry_without_chains(
             .iter()
             .find(|candidate| {
                 candidate["kind"] == operation.kind
-                    && crate::operation_id(&operation.setup, &operation.kind, candidate) == id
+                    && crate::operation_id(&operation.setup, operation.kind.as_str(), candidate) == id
             })
             .cloned()
             .ok_or_else(|| "the duplicated operation's geometry is no longer available".into());
     }
-    let strategy = target_strategy(&operation.kind).ok_or("unknown operation kind")?;
+    let strategy = target_strategy(operation.kind.as_str()).ok_or("unknown operation kind")?;
     let kind = strategy.native_kind;
     let rules = &strategy.targets;
     let targets = operation
@@ -430,6 +441,15 @@ fn geometry_without_chains(
     if rules.resolution == Resolution::Rest {
         let faces = surface.faces(targets, rules)?;
         let mut geometry = json!({});
+        // Rest cuts reach as deep as the lowest face they may touch; the
+        // automatic stickout is sized from the stock top down to it.
+        if let Some(z) = templates
+            .iter()
+            .find(|template| template["face_ranges"].is_array())
+            .and_then(|template| deepest_upward_z(template, &faces))
+        {
+            geometry["reach_floor_z"] = json!(z);
+        }
         if !faces.is_empty() {
             geometry["target_faces"] = json!(faces);
             geometry["faces"] = json!(faces);
@@ -464,13 +484,27 @@ fn geometry_without_chains(
                 return Err(format!("Face {id} has no machinable STEP surface"));
             }
         }
-        if faces.len() < rules.min_count {
+        // What is missing, said as state: the Geometry tab shows how to pick it.
+        if rules.faces.is_empty() {
+            // A trace follows picked edges, or the edges of picked faces.
+            if faces.is_empty() && targets.edges.is_empty() && targets.chains.is_empty() {
+                return Err("No edges picked.".into());
+            }
+        } else if faces.is_empty()
+            && matches!(kind, OpKind::RotaryRough | OpKind::RotaryFinish)
+            && let Some(template) = templates
+                .iter()
+                .find(|candidate| candidate["kind"] == kind && candidate["target_key"] == "rotary-surface")
+        {
+            // With nothing picked, a turned cut takes the faces the bar's
+            // own suggestion turns: those wrapping the rotary off its axis.
+            return Ok(template.clone());
+        } else if faces.len() < rules.min_count {
             return Err(match kind {
-                spec::targets::WRAPPED_POCKET => {
-                    "Click the pocket's floor: the curved face at the bottom of the pocket or groove"
-                }
-                spec::targets::ROTARY_FINISH => "Click the faces around the rotary axis to finish",
-                _ => "Select one or more swarf wall faces",
+                OpKind::WrappedPocket => "No pocket floor picked.",
+                OpKind::RotaryFinish => "No faces around the rotary axis picked.",
+                OpKind::RotaryRough => "No turned faces picked.",
+                _ => "No wall faces picked.",
             }
             .into());
         }
@@ -489,7 +523,7 @@ fn geometry_without_chains(
         || rules.template_kind.unwrap_or(kind),
         |rule| rule.template_kind,
     );
-    let source_rules = spec::native_targets(source_kind).expect("source target strategy");
+    let source_rules = spec::native_targets(source_kind);
     let surface_finish = rules.resolution == Resolution::Surface;
     let surface_faces = if surface_finish {
         surface.faces(targets, rules)?
@@ -525,15 +559,20 @@ fn geometry_without_chains(
         && missing_features.is_empty();
     let mut matches = Vec::new();
     for candidate in templates {
-        let candidate_kind = candidate["kind"].as_str().unwrap_or("");
+        let candidate_kind = OpKind::of(&candidate["kind"]);
         let contour_edges = candidate["contour_edge_ids"]
             .as_array()
             .filter(|_| !source_rules.contour_edge_targets.is_empty());
-        let matches_kind = candidate_kind == source_kind
-            || source_rules.alternate_template_kind == Some(candidate_kind)
+        let matches_kind = candidate_kind == Some(source_kind)
+            || candidate_kind.is_some() && source_rules.alternate_template_kind == candidate_kind
             || contour_edges.is_some()
-                && source_rules.contour_edge_targets.contains(&candidate_kind);
+                && candidate_kind.is_some_and(|kind| source_rules.contour_edge_targets.contains(&kind));
         if !matches_kind || candidate.get("refusal").is_some() {
+            continue;
+        }
+        // A template planned at an index of its own is not this
+        // operation's to cut when the operation holds its own index.
+        if operation.orientation.is_some() && candidate.get("orientation").is_some() {
             continue;
         }
         let filter_matches = filter.is_some_and(|filter| {
@@ -649,12 +688,12 @@ fn geometry_without_chains(
         }
     }
     if !missing_edges.is_empty() {
-        let mut ids: Vec<_> = missing_edges.into_iter().collect();
-        ids.sort_unstable();
-        return Err(format!(
-            "Edge IDs {} have no reachable geometry for this operation in this setup.",
-            ids.join(", ")
-        ));
+        // The workbench shows which edges were picked; their internal ids
+        // mean nothing to a machinist.
+        return Err(match missing_edges.len() {
+            1 => "This toolpath can't reach the picked edge in this setup.".to_owned(),
+            n => format!("This toolpath can't reach {n} picked edges in this setup."),
+        });
     }
     if !missing_faces.is_empty() || !missing_features.is_empty() {
         return Err("one or more selected face, edge, or feature IDs have no reachable geometry for this operation".into());
@@ -682,7 +721,7 @@ fn geometry_without_chains(
 }
 
 fn apply_nominal_threads(operation: &Operation, matches: &mut [Value]) -> Result<(), String> {
-    if let Some(rule) = target_strategy(&operation.kind)
+    if let Some(rule) = target_strategy(operation.kind.as_str())
         .and_then(|s| s.targets.nominal_holes)
         .filter(|r| operation.overrides.contains_key(r.pilot_setting))
     {
@@ -735,7 +774,8 @@ fn apply_nominal_threads(operation: &Operation, matches: &mut [Value]) -> Result
 }
 
 pub(crate) fn rest_kind(kind: &str) -> bool {
-    spec::FinishClass::for_native_kind(kind) == spec::FinishClass::Rest
+    kind.parse()
+        .is_ok_and(|kind| spec::FinishClass::for_native_kind(kind) == spec::FinishClass::Rest)
 }
 
 pub(crate) struct SurfaceTargets<'a> {
@@ -881,9 +921,22 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
         &template["face_ranges"],
         &unique,
     )?;
-    let upward = triangles
-        .iter()
-        .filter(|[a, b, c]| (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0]));
+    // A deliberately selected wall is finished where the cutter can reach
+    // it: upright triangles count with those facing up; only undercuts,
+    // which face down, are out of reach from above.
+    let upward = triangles.iter().filter(|[a, b, c]| {
+        let (u, v) = (
+            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+        );
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let length = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
+        length > 0.0 && normal[2] >= -1e-6 * length
+    });
     let (low, high) = upward
         .flatten()
         .map(|point| point[2])
@@ -891,7 +944,9 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
             (low.min(z), high.max(z))
         });
     if low > high {
-        return Err("selected faces have no upward-facing 3D finishing area in this setup".into());
+        return Err(
+            "selected faces face only downward in this setup, out of reach from above".into(),
+        );
     }
     let error = template["surface_error_mm"].as_f64().unwrap_or(0.);
     let mut geometry = template.clone();
@@ -899,6 +954,37 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
     geometry["selected_floor_z"] = json!(low - error);
     geometry["selected_finish_flat"] = json!(high - low <= 1e-6);
     Ok(geometry)
+}
+
+/// Lowest point of the faces' upward-facing triangles, or of the whole
+/// template mesh when no faces are given.
+fn deepest_upward_z(template: &Value, faces: &[u64]) -> Option<f64> {
+    let all: Vec<u64>;
+    let faces = if faces.is_empty() {
+        let ranges = template["face_ranges"].as_array()?;
+        all = (0..ranges.len() as u64)
+            .filter(|&face| ranges[face as usize][1].as_u64().unwrap_or(0) > 0)
+            .collect();
+        &all
+    } else {
+        faces
+    };
+    let triangles = selected_triangles(
+        &template["positions"],
+        &template["indices"],
+        &template["face_ranges"],
+        faces,
+    )
+    .ok()?;
+    triangles
+        .iter()
+        .filter(|[a, b, c]| {
+            let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
+            u[0] * v[1] - u[1] * v[0] >= 0.0
+        })
+        .flatten()
+        .map(|point| point[2])
+        .reduce(f64::min)
 }
 
 fn selected_triangles(
@@ -950,21 +1036,20 @@ pub(crate) fn retarget(
     surface: &SurfaceTargets<'_>,
 ) -> Result<Value, String> {
     let mut scoped = Operation {
-        kind: operation.kind.clone(),
         setup: operation.setup.clone(),
         overrides: operation.overrides.clone(),
         targets: Some(selection),
-        ..Default::default()
+        ..Operation::new(operation.kind)
     };
     let mut templates = template["regions"]
         .as_array()
         .cloned()
         .unwrap_or_else(|| vec![template.clone()]);
-    let surface_template = spec::native_targets(&scoped.kind)
+    let surface_template = Some(spec::native_targets(scoped.kind))
         .filter(|rules| rules.resolution == Resolution::Surface)
         .and_then(|rules| rules.template_kind);
     if let Some(kind) = surface_template {
-        scoped.kind = kind.into();
+        scoped.kind = kind;
         for candidate in &mut templates {
             candidate["kind"] = json!(kind);
         }
@@ -985,7 +1070,7 @@ pub(crate) fn retarget(
 }
 
 fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String> {
-    let rules = candidate["kind"].as_str().and_then(spec::native_targets);
+    let rules = OpKind::of(&candidate["kind"]).map(spec::native_targets);
     if rules.is_some_and(|rules| rules.resolution == Resolution::Chamfer) {
         return Ok(select_chamfer(candidate, targets));
     }
@@ -1107,6 +1192,33 @@ fn select_chamfer(candidate: &Value, targets: &OperationTargets) -> Value {
 mod tests {
     use super::*;
 
+    /// A rotary rough with nothing picked takes the bar's own turned
+    /// surfaces; with none to take it asks for the faces in its own words.
+    #[test]
+    fn an_unpicked_rotary_rough_takes_the_turned_surfaces() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let setup = json!({});
+        let surface = SurfaceTargets::new(&part, &setup);
+        let operation = Operation {
+            targets: Some(OperationTargets::default()),
+            ..Operation::new(OpKind::RotaryRough)
+        };
+        let template = json!({
+            "kind": spec::targets::ROTARY_ROUGH,
+            "faces": [3],
+            "target_faces": [3],
+            "target_key": "rotary-surface",
+            "rotary_extent": "full_turn",
+        });
+        let taken = geometry(&operation, std::slice::from_ref(&template), &surface).unwrap();
+        assert_eq!(taken, template);
+        let asked = geometry(&operation, &[], &surface).unwrap_err();
+        assert_eq!(asked, "No turned faces picked.");
+    }
+
     #[test]
     fn trace_retains_face_reference_when_trimming_wire_is_unavailable() {
         let mut part = crate::analyse_step(include_bytes!(
@@ -1127,12 +1239,11 @@ mod tests {
             .as_u64()
             .unwrap();
         let operation = Operation {
-            kind: spec::targets::TRACE.into(),
             targets: Some(OperationTargets {
                 faces: vec![face],
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::Trace)
         };
         let exact = geometry(&operation, &[], &SurfaceTargets::new(&part, &setup)).unwrap();
         assert_eq!(exact["target_faces"], json!([face]));
@@ -1165,12 +1276,11 @@ mod tests {
             ]
         });
         let mut operation = Operation {
-            kind: spec::targets::EDGE_CHAMFER.into(),
             targets: Some(OperationTargets {
                 faces: vec![1],
                 ..OperationTargets::default()
             }),
-            ..Operation::default()
+            ..Operation::new(OpKind::EdgeChamfer)
         };
         let selected = geometry(&operation, std::slice::from_ref(&template), &surface).unwrap();
         assert_eq!(selected["target_faces"], json!([1]));

@@ -19,6 +19,8 @@ pub struct ProgramGeometry {
     /// Authored blank for independent lowering and replay. The planner
     /// supplies its per-operation stock separately.
     pub stock: AnalyticStock,
+    /// The shape `stock` was made from, with `tolerance.total()`.
+    pub blank: StockBlank,
     pub machine: MachineModel,
     pub tolerance: ToleranceBudget,
 }
@@ -59,6 +61,7 @@ impl ProgramGeometry {
         Ok(Self {
             part: mesh()?,
             stock,
+            blank,
             machine,
             tolerance,
         })
@@ -107,13 +110,24 @@ pub fn setup_mount(setup: &Value) -> Result<Setup, String> {
 }
 
 /// Stock and workholding bounds of a resolved setup, in work coordinates.
+/// A vise's base below the stock is part of it: the vise stands on the
+/// table, not the stock.
 pub fn work_envelope(setup: &Value) -> Result<Aabb3, String> {
     let Bounds { min, max } = read::<Bounds>(&setup["stock"], "setup stock")?;
     let mut envelope = Aabb3 {
         min: Point3::from_array(min),
         max: Point3::from_array(max),
     };
-    for item in setup["fixtures"].as_array().into_iter().flatten() {
+    if let Some(base) = vise_base(setup)? {
+        envelope.min = envelope.min.min(base.min);
+        envelope.max = envelope.max.max(base.max);
+    }
+    for item in setup["fixtures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| !crate::fixtures::drawn_only(item))
+    {
         let Bounds { min, max } = read::<Bounds>(item, "fixture bounds")?;
         envelope.min = envelope.min.min(Point3::from_array(min));
         envelope.max = envelope.max.max(Point3::from_array(max));
@@ -204,38 +218,65 @@ pub fn assembly_for_machine(
 pub struct ResolvedFixture {
     pub name: String,
     pub mesh: TriMesh,
+    /// The operations this fixture is in place for; `None` for every one.
+    pub operations: Option<Vec<String>>,
+    /// Distance in mm every part of the tool keeps from this fixture.
+    pub clearance_mm: f64,
 }
 
 impl ResolvedFixture {
+    /// Whether the fixture is in place while this operation runs.
+    pub fn applies_to(&self, operation: &str) -> bool {
+        self.operations
+            .as_ref()
+            .is_none_or(|ids| ids.iter().any(|id| id == operation))
+    }
+
     pub fn as_mesh(&self) -> FixtureMesh<'_> {
         FixtureMesh {
             name: &self.name,
             mesh: &self.mesh,
-            clearance_mm: 0.0,
+            clearance_mm: self.clearance_mm,
         }
     }
 }
 
-/// Bound the vise base below the verified gap, across the stock footprint.
-pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, String> {
+/// The vise base below the verified gap, across the stock footprint and as
+/// deep as the stock is thick, in work coordinates. `None` without a vise.
+fn vise_base(setup: &Value) -> Result<Option<Aabb3>, String> {
     let Some(gap) = setup["vise"]["underStockClearance"].as_f64() else {
         return Ok(None);
     };
-    let stock: Bounds = read(&setup["stock"], "vise stock bounds")?;
-    let (frame, _) = operation_frame(setup)?;
+    let stock = crate::fixtures::held_stock(setup)?;
     let floor = stock.min[2] - gap;
-    let [xmin, ymin, _] = stock.min;
+    let [xmin, ymin, bottom] = stock.min;
     let [xmax, ymax, top] = stock.max;
-    let to_part = |x, y, z| {
-        frame
-            .apply_point(PointIn::new(Point3::new(x, y, z)))
-            .into_inner()
+    Ok(Some(Aabb3 {
+        min: Point3::new(xmin, ymin, floor - (top - bottom).max(1.0)),
+        max: Point3::new(xmax, ymax, floor),
+    }))
+}
+
+/// Bound the vise base below the verified gap, across the stock footprint.
+pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, String> {
+    let Some(base) = vise_base(setup)? else {
+        return Ok(None);
     };
-    let a = to_part(xmin, ymin, floor - (top - stock.min[2]).max(1.0));
-    let b = to_part(xmax, ymax, floor);
+    let (frame, _) = operation_frame(setup)?;
+    let to_part = |point: Point3| frame.apply_point(PointIn::new(point)).into_inner();
+    let a = to_part(base.min);
+    // A cut may come down to the top of this support, as to any other.
+    let b = to_part(Point3::new(
+        base.max.x,
+        base.max.y,
+        base.max.z - SUPPORT_CONTACT_MM,
+    ));
     Ok(Some(ResolvedFixture {
         name: "Vise base below stock".into(),
         mesh: box_mesh(a.min(b), a.max(b))?,
+        operations: None,
+        // This box already stands for the vise's own gap under the stock.
+        clearance_mm: 0.0,
     }))
 }
 
@@ -267,6 +308,10 @@ pub(crate) fn is_keep_out(item: &Value, operation: &str) -> bool {
         && crate::fixtures::applies_to(item, operation)
 }
 
+/// How far below its real top a support under the stock is modelled, in mm,
+/// so a tool that comes down to that top is clear of it.
+const SUPPORT_CONTACT_MM: f64 = 0.05;
+
 pub(crate) fn collect_fixture_meshes(
     setup: &Value,
     include: impl Fn(&Value) -> bool,
@@ -279,26 +324,58 @@ pub(crate) fn collect_fixture_meshes(
             origin[i] + (0..3).map(|j| rotation[4 * j + i] * p[j]).sum::<f64>()
         }))
     };
+    // The setup's margin from its fixtures (#154). The posted-program
+    // replay requires the same margin, so a move planned without it would
+    // be rejected there.
+    let clearance_mm = setup["fixture_clearance_mm"]
+        .as_f64()
+        .filter(|clearance| clearance.is_finite())
+        .map_or(0.0, |clearance| clearance.max(0.0));
+    // The underside of the stock the setup starts from, which a support
+    // such as a fixture plate carries.
+    let seat = crate::fixtures::held_stock(setup)
+        .ok()
+        .or_else(|| serde_json::from_value::<Bounds>(setup["stock"].clone()).ok())
+        .map(|stock| stock.min[2]);
     setup["fixtures"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|item| include(item))
+        .filter(|item| !crate::fixtures::drawn_only(item) && include(item))
         .map(|item| {
             let name = read(&item["id"], "fixture ID")?;
-            let Bounds { min, max } =
+            let Bounds { min, mut max } =
                 read::<Bounds>(item, "fixture bounds")?.validate("fixture")?;
+            // A cut through the stock ends on the top of what the stock
+            // rests on. That touch is contact with a support, not a
+            // collision, so the support's top stands just below the seat.
+            // A cut that goes deeper still runs into it.
+            if seat.is_some_and(|seat| max[2] <= seat + 1e-9)
+                && max[2] - min[2] > 2.0 * SUPPORT_CONTACT_MM
+            {
+                max[2] -= SUPPORT_CONTACT_MM;
+            }
             let a = to_part(min);
             let b = to_part(max);
             Ok(ResolvedFixture {
                 name,
                 mesh: box_mesh(a.min(b), a.max(b))?,
+                operations: (item["appliesTo"] != "all").then(|| {
+                    item["appliesTo"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| id.as_str().map(str::to_owned))
+                        .collect()
+                }),
+                clearance_mm,
             })
         })
         .collect()
 }
 
-fn box_mesh(min: Point3, max: Point3) -> Result<TriMesh, String> {
+/// A closed box mesh between two corners.
+pub fn box_mesh(min: Point3, max: Point3) -> Result<TriMesh, String> {
     let [x0, y0, z0] = min.to_array();
     let [x1, y1, z1] = max.to_array();
     let vertices = vec![

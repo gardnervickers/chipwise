@@ -807,10 +807,10 @@ impl Scan<'_> {
                 Fast::Cylinder => self.solid.distance(Point3::new(low, 0.0, a.z), true).0,
                 Fast::Disc { inner } => {
                     let high = points.into_iter().map(radial).fold(0.0, f64::max);
-                    (low - self.solid.r_max)
-                        .max(inner - high)
-                        .max(0.0)
-                        .hypot(a.z - self.solid.z_low)
+                    chipwise_trig::hypot(
+                        (low - self.solid.r_max).max(inner - high).max(0.0),
+                        a.z - self.solid.z_low,
+                    )
                 }
             };
             self.lower = self.lower.min(lower - roundoff);
@@ -1014,7 +1014,7 @@ fn radial(point: Point3) -> f64 {
     if squared.is_normal() {
         squared.sqrt()
     } else {
-        point.x.hypot(point.y)
+        chipwise_trig::hypot(point.x, point.y)
     }
 }
 
@@ -1024,7 +1024,7 @@ fn norm(point: Vec3) -> f64 {
     if squared.is_normal() {
         squared.sqrt()
     } else {
-        point.x.hypot(point.y).hypot(point.z)
+        chipwise_trig::hypot(chipwise_trig::hypot(point.x, point.y), point.z)
     }
 }
 
@@ -1086,11 +1086,11 @@ fn point_on_radius(near: Point3, far: Point3, inner: f64) -> Point3 {
         return far;
     }
     let delta = xy(far - near);
-    let length = delta.x.hypot(delta.y);
+    let length = chipwise_trig::hypot(delta.x, delta.y);
     let b = xy(near).dot(delta / length);
     let c = (inner - r) * (inner + r);
     // Positive root without subtracting nearly equal terms.
-    let root = c / (b + b.hypot(c.sqrt()));
+    let root = c / (b + chipwise_trig::hypot(b, c.sqrt()));
     near.lerp(far, (root / length).clamp(0.0, 1.0))
 }
 

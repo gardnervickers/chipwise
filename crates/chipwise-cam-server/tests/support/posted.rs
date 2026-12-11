@@ -1,10 +1,15 @@
 //! Checks on a posted job that hold for any part: the setup sheet's heights
-//! against the posted moves, and the planned times against playback. The
-//! coupon tests in tests/api and the whole-part tests run the same checks.
+//! against the posted moves, the planned times against playback, and where an
+//! operation's posted feed moves run. The coupon tests in tests/api and the
+//! whole-part tests run the same checks.
 
 use chipwise_gcode::{
-    contract::{EventKind, MachineConfig},
+    contract::{EventKind, InterpretedProgram, MachineConfig, Plane, Segment},
     linuxcnc::interpret,
+};
+use chipwise_geom::{
+    Point2,
+    plane2d::{Containment, OffsetOptions, Region2, Seg2},
 };
 
 use crate::common::{
@@ -225,11 +230,12 @@ fn sheet_heights(nc: &str, setup: &Value, text: &str, label: &str) -> (bool, boo
     (checked_facing, checked_cycle)
 }
 
-/// Each operation's planned playback and cycle time against the playback of
-/// the posted program, and each setup's totals against their sum. `snapshot`
-/// is the job planned and verified.
+/// Each operation's planned playback and cycle time against the simulation's
+/// playback, and each setup's totals against their sum. `snapshot` is the
+/// job planned; the machine's own times come with its verification.
 pub(crate) async fn check_playback_times(job: &Job, snapshot: &Value) {
     let revision = rev(snapshot);
+    job.verify(revision).await;
     for setup in snapshot["setups"].as_array().unwrap() {
         let manifest = get(&job.path(&format!(
             "/sim?rev={revision}&setup={}&resolution=32",
@@ -242,8 +248,7 @@ pub(crate) async fn check_playback_times(job: &Job, snapshot: &Value) {
         for path in operations {
             let op = op_by_id(snapshot, path["id"].as_str().unwrap());
             let playback = path["t1"].as_f64().unwrap() - path["t0"].as_f64().unwrap();
-            // Playback replays the posted NC, whose coordinates and arcs are
-            // rounded to the controller's precision: within 0.01% of the plan.
+            // Playback runs the toolpaths as planned, on the plan's clock.
             assert!(
                 (op["playbackTime"].as_f64().unwrap() - playback).abs() < 1e-4 * playback.max(1.),
                 "{} {} {playback}",
@@ -277,4 +282,149 @@ pub(crate) async fn check_playback_times(job: &Job, snapshot: &Value) {
             setup["time"]
         );
     }
+}
+
+/// The feed moves of one operation's section of a posted program.
+pub(crate) fn posted_feed_moves<'a>(
+    posted: &Value,
+    program: &'a InterpretedProgram,
+    id: &str,
+) -> impl Iterator<Item = &'a Segment> + use<'a> {
+    let section = posted["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|section| section["op"] == id)
+        .unwrap_or_else(|| panic!("Missing posted section for {id}"));
+    let start = section["startLine"].as_u64().unwrap() as usize;
+    let end = section["endLine"].as_u64().unwrap() as usize;
+    program
+        .segments
+        .iter()
+        .filter(move |segment| (start..=end).contains(&segment.line) && segment.is_feed())
+}
+
+/// Flat finishing rows as posted: some row lies at `depth`, and when
+/// `one_way` every lateral move near it is a straight stroke in one common
+/// direction, the row angle the finish chose.
+pub(crate) fn assert_posted_flat_rows<'a>(
+    feeds: impl Iterator<Item = &'a Segment>,
+    depth: f64,
+    tolerance: f64,
+    one_way: bool,
+) {
+    let mut rows_at_depth = 0;
+    let mut direction: Option<[f64; 2]> = None;
+    for segment in feeds {
+        let [x0, y0, z0] = segment.start_work;
+        let [x1, y1, z1] = segment.end_work;
+        let lateral = (x1 - x0).abs() > tolerance || (y1 - y0).abs() > tolerance;
+        if z0.min(z1) <= depth + 1.0 && (lateral || segment.arc.is_some()) {
+            if one_way {
+                let length = (x1 - x0).hypot(y1 - y0);
+                let stroke = [(x1 - x0) / length, (y1 - y0) / length];
+                let row = *direction.get_or_insert(stroke);
+                assert!(
+                    row[0] * stroke[0] + row[1] * stroke[1] > 1.0 - 1e-6
+                        && segment.arc.is_none()
+                        && segment.spline.is_none(),
+                    "{segment:?}"
+                );
+            }
+            rows_at_depth +=
+                usize::from((z0 - depth).abs() < tolerance && (z1 - depth).abs() < tolerance);
+        }
+    }
+    assert!(rows_at_depth > 0, "No posted rows at Z{depth}");
+}
+
+/// The part's faces at `height` in the setup's frame, as a region shrunk by
+/// `tolerance`. The setup must not rotate the part.
+pub(crate) fn land_at(step: &[u8], setup: &Value, height: f64, tolerance: f64) -> Region2 {
+    let part = chipwise_cam::analyse_step(step).unwrap();
+    let origin: [f64; 3] = serde_json::from_value(setup["frame"]["originModel"].clone()).unwrap();
+    assert_eq!(
+        setup["frame"]["rotation"],
+        json!([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]])
+    );
+    let positions: Vec<f64> = serde_json::from_value(part.mesh["positions"].clone()).unwrap();
+    let indices: Vec<usize> = serde_json::from_value(part.mesh["indices"].clone()).unwrap();
+    let vertices = positions.as_chunks::<3>().0;
+    let triangles = indices.as_chunks::<3>().0.iter().filter_map(|indices| {
+        let points = indices.map(|index| vertices[index]);
+        points
+            .iter()
+            .all(|p| (p[2] - origin[2] - height).abs() < tolerance)
+            .then(|| points.map(|p| Point2::new(p[0] - origin[0], p[1] - origin[1])))
+    });
+    Region2::from_projected_triangles(triangles, tolerance)
+        .unwrap()
+        .offset(-tolerance, OffsetOptions::default())
+        .unwrap()
+        .region
+}
+
+/// Check that no feed move crosses `land` while it is within `tolerance` of
+/// `height`, and return the distance fed below that height.
+pub(crate) fn distance_fed_below_a_land<'a>(
+    feeds: impl Iterator<Item = &'a Segment>,
+    land: &Region2,
+    height: f64,
+    tolerance: f64,
+) -> f64 {
+    let mut below = 0.0;
+    for segment in feeds {
+        let [x0, y0, z0] = segment.start_work;
+        let [x1, y1, z1] = segment.end_work;
+        if z0.max(z1) < height - tolerance {
+            below += (x1 - x0).hypot(y1 - y0);
+        }
+        if z0.min(z1) > height + tolerance || z0.max(z1) < height - tolerance {
+            continue;
+        }
+        assert!(segment.spline.is_none(), "{segment:?}");
+        let start = Point2::new(x0, y0);
+        let end = Point2::new(x1, y1);
+        let (lo, hi) = if z0 == z1 {
+            (0.0, 1.0)
+        } else {
+            let a = (height - tolerance - z0) / (z1 - z0);
+            let b = (height + tolerance - z0) / (z1 - z0);
+            (a.min(b).max(0.0), a.max(b).min(1.0))
+        };
+        let crosses_land = |motion: Seg2| {
+            if motion.from().distance(motion.to()) < 1e-8 {
+                land.contains(motion.from(), 0.0) == Containment::Inside
+            } else {
+                !land.segment_intervals(motion).unwrap().is_empty()
+            }
+        };
+        let intersects = if let Some(arc) = &segment.arc {
+            assert_eq!(arc.plane, Plane::Xy, "{segment:?}");
+            let center = Point2::new(arc.center_work[0], arc.center_work[1]);
+            let point =
+                |t| center + (start - center).rotate(Point2::from_angle(arc.sweep_radians * t));
+            // Seg2 arcs represent at most one revolution. Split any
+            // multi-turn helix remaining inside the Z band before testing it.
+            let pieces = (arc.sweep_radians.abs() * (hi - lo) / std::f64::consts::PI)
+                .ceil()
+                .max(1.0) as u32;
+            let t = |index| lo + (hi - lo) * f64::from(index) / f64::from(pieces);
+            (0..pieces).any(|index| {
+                crosses_land(Seg2::Arc {
+                    from: point(t(index)),
+                    to: point(t(index + 1)),
+                    center,
+                    ccw: arc.sweep_radians > 0.0,
+                })
+            })
+        } else {
+            crosses_land(Seg2::Line {
+                from: start.lerp(end, lo),
+                to: start.lerp(end, hi),
+            })
+        };
+        assert!(!intersects, "{segment:?}");
+    }
+    below
 }

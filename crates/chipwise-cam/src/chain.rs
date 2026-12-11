@@ -1,11 +1,14 @@
 //! The app's plan, lower and post chain.
 //!
-//! Planning and linking call `chipwise_gate::chain` so the app and the gate share one
+//! Planning and linking call `chipwise_chain` so the app and the gate share one
 //! pipeline. Lowering and posting mirror that chain with the cancellation control,
-//! dialect options and operation labels the workbench needs; move them onto the gate's
-//! `lower` and `post` once those accept the same inputs.
+//! dialect options and operation labels the workbench needs; move them onto
+//! `chipwise_chain::lower` and `post` once those accept the same inputs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use chipwise_camcore::{
     link::{ContactPoseClearance, lowering_clearance},
@@ -26,15 +29,16 @@ use chipwise_geom::{
 use chipwise_kinematics::{
     Joints, LowerOptions, Lowered, LoweringError, MachineGeometry, MachineModel, PoseClearance,
     Setup, TcpMotion,
-    lower::{LowerControl, lower_with_control},
+    lower::{LowerControl, LowerPrefix, lower_from_prefix, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
-use chipwise_stockview::{DexelStock, StockView};
+use chipwise_stockview::{AnalyticStock, StockBlank, StockSnapshot, StockView};
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
+use sha2::{Digest as _, Sha256};
 
 use crate::engine::{NextPlanError, OperationExecution, PlannedOperation};
 
-pub use chipwise_gate::chain::{FixtureMesh, PlanInput, Planned};
+pub use chipwise_chain::{FixtureMesh, PlanInput, Planned};
 
 pub fn clearance_scene<'scene>(
     part: &'scene TriMesh,
@@ -64,17 +68,37 @@ pub(crate) fn clearance_scene_with_backend<'scene>(
 }
 
 /// What the machine's own bodies must stay clear of in a setup: the part,
-/// the fixtures and the original blank, all at zero clearance.
+/// the fixtures and the stock, all at zero clearance. The stock is what the
+/// setup starts from when earlier setups have cut it (#186), else the
+/// original blank; either encloses all the stock the setup leaves. Each is
+/// grown by its own error so it still encloses the true material: a round
+/// blank's tessellation (#154), a carried stock's sampling.
 pub fn machine_scene<'scene>(
     part: &'scene TriMesh,
     fixtures: &[FixtureMesh<'scene>],
-    stock: &'scene dyn StockView,
+    blank: &'scene AnalyticStock,
+    entry: Option<&'scene dyn StockSnapshot>,
 ) -> Result<ClearanceScene<'scene>, String> {
     let mut scene = clearance_scene(part, fixtures, 0.0).map_err(|error| error.to_string())?;
-    let blank = stock.distance_source().map_err(|error| error.to_string())?;
-    scene
-        .add_source("original blank", ObstacleKind::Stock, blank, 0.0, 0.0)
-        .map_err(|error| error.to_string())?;
+    let carried = entry.and_then(|stock| {
+        let source = stock.distance_source().ok()?;
+        Some((source, stock.sampling_error()))
+    });
+    match carried {
+        Some((source, margin)) => {
+            scene.add_source("entry stock", ObstacleKind::Stock, source, margin, 0.0)
+        }
+        // Without the carried stock, the blank encloses it.
+        None => {
+            let source = blank.distance_source().map_err(|error| error.to_string())?;
+            let margin = match blank.blank() {
+                StockBlank::Box(_) => 0.0,
+                StockBlank::Cylinder { .. } => blank.tolerance(),
+            };
+            scene.add_source("original blank", ObstacleKind::Stock, source, margin, 0.0)
+        }
+    }
+    .map_err(|error| error.to_string())?;
     Ok(scene)
 }
 
@@ -91,7 +115,7 @@ pub(crate) fn plan_and_link_with_backend<'scene>(
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
 ) -> Result<Planned<'scene>, NextPlanError> {
-    chipwise_gate::chain::plan_and_link_with_backend(operation, input, backend)
+    chipwise_chain::plan_and_link_with_backend(operation, input, backend)
         .map_err(|failure| plan_error(operation, failure))
 }
 
@@ -101,7 +125,7 @@ pub(crate) fn preview_prepared(
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
 ) -> Result<PlannedOperation, NextPlanError> {
-    let (preview, _) = chipwise_gate::chain::with_planning_environment_with_backend(
+    let (preview, _) = chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
@@ -123,9 +147,9 @@ pub(crate) fn preview_linked_cuts(
 ) -> Result<PlannedOperation, NextPlanError> {
     let options = pipeline::PlanOptions {
         trim_setup_fixtures: true,
-        ..chipwise_gate::chain::planning_options(&input.link_options)
+        ..chipwise_chain::planning_options(&input.link_options)
     };
-    let ((path, collisions), _) = chipwise_gate::chain::with_planning_environment_with_backend(
+    let ((path, collisions), _) = chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
@@ -145,9 +169,9 @@ pub(crate) fn plan_roughing(
 ) -> Result<PlannedOperation, NextPlanError> {
     let enabled = input.link_options.chip_clearance;
     let work_from_part = DMat4::from_cols_array(&input.setup.work_from_part).transpose();
-    let mut options = chipwise_gate::chain::planning_options(&input.link_options);
+    let mut options = chipwise_chain::planning_options(&input.link_options);
     options.trim_setup_fixtures = true;
-    let (planned, _) = chipwise_gate::chain::with_planning_environment_with_backend(
+    let (planned, _) = chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
@@ -209,13 +233,13 @@ pub(crate) fn plan_finishing(
             .chart
             .lift(Point2::ZERO, 0.0)
             .is_ok_and(|point| point.normal == Unit3::Z)
-        && input.stock.entry_probe_bounds().is_some();
+        && input.stock.boundary_within_bounds();
     let mut options = pipeline::PlanOptions {
         trim_setup_fixtures: true,
-        ..chipwise_gate::chain::planning_options(&input.link_options)
+        ..chipwise_chain::planning_options(&input.link_options)
     };
     options.local_stock_bounds |= prefix;
-    chipwise_gate::chain::with_planning_environment_with_backend(
+    chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
@@ -246,9 +270,9 @@ pub(crate) fn plan_with_authorized_removal(
 > {
     let options = pipeline::PlanOptions {
         trim_setup_fixtures: true,
-        ..chipwise_gate::chain::planning_options(&input.link_options)
+        ..chipwise_chain::planning_options(&input.link_options)
     };
-    chipwise_gate::chain::with_authorized_removal_with_backend(
+    chipwise_chain::with_authorized_removal_with_backend(
         operation,
         input,
         backend,
@@ -267,9 +291,9 @@ pub(crate) fn plan_resolved(
 ) -> Result<(Toolpath, pipeline::ResolvedOperation), NextPlanError> {
     let options = pipeline::PlanOptions {
         trim_setup_fixtures: true,
-        ..chipwise_gate::chain::planning_options(&input.link_options)
+        ..chipwise_chain::planning_options(&input.link_options)
     };
-    chipwise_gate::chain::with_planning_environment_with_backend(
+    chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
@@ -283,7 +307,7 @@ pub(crate) fn plan_resolved(
     .map_err(|failure| plan_error(operation, failure))
 }
 
-fn plan_error(operation: &OpInput<'_>, failure: chipwise_gate::Failure) -> NextPlanError {
+fn plan_error(operation: &OpInput<'_>, failure: chipwise_chain::Failure) -> NextPlanError {
     if let Some(source) = failure.plan_error {
         NextPlanError::Pipeline {
             linear_lead_proven: false,
@@ -392,8 +416,13 @@ pub struct LowerInput<'a> {
     pub scene: &'a ClearanceScene<'a>,
     pub stock: &'a dyn StockView,
     pub tools: &'a BTreeMap<String, LowerTool<'a>>,
+    /// Earlier clearance answers, with what `scene` and `stock` were built
+    /// from. With it, a reposition asked about before is not checked again;
+    /// the lowering comes out the same either way.
+    pub remember: Option<(&'a ClearanceMemo, &'a BlendScene<'a>)>,
 }
 
+#[derive(Clone)]
 pub struct LowerOutput {
     pub lowered: Lowered,
     pub machine: MachineModel,
@@ -422,7 +451,7 @@ impl LowerOutput {
 
 /// Carry state across operations. Each reposition must clear all used tools.
 pub fn lower(input: LowerInput<'_>, control: &LowerControl<'_>) -> Result<LowerOutput, ChainError> {
-    lower_program(input, control, None, false)
+    lower_program(input, control, None, false, None)
 }
 
 /// Lower a rotary setup using the operation's physical index, active
@@ -431,9 +460,9 @@ pub fn lower_indexed(
     input: LowerInput<'_>,
     control: &LowerControl<'_>,
     indexes: &BTreeMap<String, Joints>,
-    stock: &BTreeMap<String, DexelStock>,
+    stock: &BTreeMap<String, Arc<dyn StockSnapshot>>,
 ) -> Result<LowerOutput, ChainError> {
-    lower_program(input, control, Some((indexes, stock)), false)
+    lower_program(input, control, Some((indexes, stock)), false, None)
 }
 
 /// Lower a path with diagnosed contacts for playback on its canonical clock.
@@ -441,22 +470,65 @@ pub fn lower_collision_preview(
     input: LowerInput<'_>,
     control: &LowerControl<'_>,
     indexes: &BTreeMap<String, Joints>,
-    stock: &BTreeMap<String, DexelStock>,
+    stock: &BTreeMap<String, Arc<dyn StockSnapshot>>,
 ) -> Result<LowerOutput, ChainError> {
     let indexed = (!indexes.is_empty()).then_some((indexes, stock));
-    lower_program(input, control, indexed, true)
+    lower_program(input, control, indexed, true, None)
+}
+
+/// Continue after a verified prefix of lowered operations. Collision preview
+/// can retry the entire program without machine bodies and uses [lower_collision_preview].
+pub fn lower_operations(
+    input: LowerInput<'_>,
+    control: &LowerControl<'_>,
+    indexes: &BTreeMap<String, Joints>,
+    stock: &BTreeMap<String, Arc<dyn StockSnapshot>>,
+    prefix: LowerPrefix<'_>,
+) -> Result<LowerOutput, ChainError> {
+    lower_program(
+        input,
+        control,
+        (!indexes.is_empty()).then_some((indexes, stock)),
+        false,
+        Some(prefix),
+    )
 }
 
 fn lower_program(
     input: LowerInput<'_>,
     control: &LowerControl<'_>,
-    indexed: Option<(&BTreeMap<String, Joints>, &BTreeMap<String, DexelStock>)>,
+    indexed: Option<(
+        &BTreeMap<String, Joints>,
+        &BTreeMap<String, Arc<dyn StockSnapshot>>,
+    )>,
     collision_preview: bool,
+    prefix: Option<LowerPrefix<'_>>,
 ) -> Result<LowerOutput, ChainError> {
     let mut clearances = Vec::new();
     let mut by_op = BTreeMap::new();
     let mut levers = BTreeMap::new();
     let mut radius = 0.0_f64;
+    let scene = input
+        .remember
+        .and_then(|(memo, scene)| Some((memo, scene.identity()?)));
+    // An answer depends on the scene, the authored blank or the operation's
+    // incoming material, and the assembly.
+    let remembered = |clearance, assembly: &Assembly, stock: Option<Option<[u8; 32]>>| {
+        let memo = scene.and_then(|(memo, scene)| {
+            let mut hash = Sha256::new();
+            hash.update(scene);
+            hash.update(serde_json::to_vec(assembly).ok()?);
+            match stock {
+                None => hash.update(b"blank"),
+                Some(material) => {
+                    hash.update(b"stock");
+                    hash.update(material?);
+                }
+            }
+            Some((memo, digest(hash)))
+        });
+        Remembered { clearance, memo }
+    };
     let tool_ids: BTreeSet<_> = input.paths.iter().map(|path| &path.tool.0).collect();
     for id in tool_ids {
         let tool = input
@@ -466,7 +538,7 @@ fn lower_program(
         let clearance = lowering_clearance(input.scene, tool.assembly, Some(input.stock))
             .map_err(|e| e.to_string())?;
         radius = radius.max(clearance.clearance_radius_mm());
-        clearances.push((id.as_str(), clearance));
+        clearances.push((id.as_str(), remembered(clearance, tool.assembly, None)));
         levers.insert(
             id.clone(),
             tool.axis_lever_mm.unwrap_or_else(|| tool.assembly.reach()),
@@ -475,10 +547,12 @@ fn lower_program(
     if let Some((_, stocks)) = indexed {
         for path in input.paths {
             let assembly = input.tools[&path.tool.0].assembly;
-            let stock = stocks.get(&path.op.0).map_or(input.stock, |stock| stock);
+            let incoming = stocks.get(&path.op.0);
+            let stock = incoming.map_or(input.stock, |stock| stock.as_ref() as &dyn StockView);
             let clearance = lowering_clearance(input.scene, assembly, Some(stock))
                 .map_err(|e| e.to_string())?;
-            by_op.insert(path.op.0.clone(), clearance);
+            let material = incoming.map(|stock| stock.material_fingerprint());
+            by_op.insert(path.op.0.clone(), remembered(clearance, assembly, material));
         }
     }
     let mut options = LowerOptions {
@@ -491,8 +565,15 @@ fn lower_program(
         ..LowerOptions::default()
     };
     if input.machine.rotaries().is_empty() && input.setup.start_joints.is_none() {
-        let stock = input.stock.distance_source().map_err(|e| e.to_string())?;
-        let stock = stock.bounds().ok_or("Missing stock clearance bounds")?;
+        // The distance source's box is the material box when its boundary
+        // stays inside it, so only a boundary that may reach past it is built.
+        let stock = if input.stock.boundary_within_bounds() {
+            input.stock.material_bounds()
+        } else {
+            let source = input.stock.distance_source().map_err(|e| e.to_string())?;
+            source.bounds()
+        }
+        .ok_or("Missing stock clearance bounds")?;
         let obstacles = input
             .scene
             .obstacles()
@@ -518,13 +599,14 @@ fn lower_program(
         (None, [(_, only)]) => only,
         _ => &all,
     };
-    let lowered = lower_with_control(
+    let lowered = lower_from_prefix(
         input.paths,
         input.machine,
         input.setup,
         &options,
         Some(clearance),
         control,
+        prefix,
     );
     // A retained path can also hit a machine body or block a transfer during
     // lowering. In that case replay its nominal motion with physical kinematics.
@@ -586,6 +668,15 @@ pub struct PostInput<'a> {
 
 /// Emit and independently read back TCP G-code using the lowering configuration.
 pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted, ChainError> {
+    post_with_blocks(lowering, input, None)
+}
+
+/// Post with optional verified formatter candidates, using the same readback checks.
+pub fn post_with_blocks(
+    lowering: &LowerOutput,
+    input: PostInput<'_>,
+    store: Option<&dyn tcp::BlockStore>,
+) -> Result<tcp::Posted, ChainError> {
     if lowering.collision_preview {
         return Err("Resolve the toolpath collision before posting.".into());
     }
@@ -603,7 +694,13 @@ pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted,
     // program. Post the same motion with that controller's pivot post.
     let pivot = tcp::pivot_for(input.dialect, &lowering.machine);
     let dialect = pivot.as_deref().unwrap_or(input.dialect);
-    Ok(tcp::post(&request, dialect, input.options)?)
+    let options = pivot.as_ref().map(|_| tcp::pivot_options(input.options));
+    Ok(tcp::post_with_blocks(
+        &request,
+        dialect,
+        options.as_ref().unwrap_or(input.options),
+        store,
+    )?)
 }
 
 /// Jerk-limited seconds for each lowered move as the controller would run
@@ -653,6 +750,138 @@ pub fn leave_blending_unchecked(paths: &[Toolpath], options: &mut tcp::Options, 
         }));
 }
 
+/// What a setup's blending is certified against, as the values it is made
+/// from: the part with the setup's allowance, the fixtures, and the authored
+/// blank. [certify_blending_in] builds its scene from these and from nothing
+/// else, so a hash of them names the scene.
+pub struct BlendScene<'a> {
+    pub part: &'a TriMesh,
+    pub fixtures: &'a [FixtureMesh<'a>],
+    /// Largest allowance left on the part by the setup's operations.
+    pub allowance: f64,
+    pub blank: StockBlank,
+    /// Tolerance the blank's boundary is built to.
+    pub blank_tolerance: f64,
+}
+
+type Digest = [u8; 16];
+
+fn digest(hash: Sha256) -> Digest {
+    let mut out = Digest::default();
+    out.copy_from_slice(&hash.finalize()[..16]);
+    out
+}
+
+fn hash_mesh(hash: &mut Sha256, mesh: &TriMesh) {
+    hash.update((mesh.vertices().len() as u64).to_le_bytes());
+    for vertex in mesh.vertices() {
+        for value in [vertex.x, vertex.y, vertex.z] {
+            hash.update(value.to_bits().to_le_bytes());
+        }
+    }
+    hash.update((mesh.triangles().len() as u64).to_le_bytes());
+    for triangle in mesh.triangles() {
+        for index in triangle {
+            hash.update(index.to_le_bytes());
+        }
+    }
+}
+
+impl BlendScene<'_> {
+    /// Names everything [certify_blending_in] builds its scene from. `None`
+    /// when the blank cannot be written down, and then nothing is
+    /// remembered.
+    fn identity(&self) -> Option<Digest> {
+        let mut hash = Sha256::new();
+        hash_mesh(&mut hash, self.part);
+        hash.update(self.allowance.to_bits().to_le_bytes());
+        hash.update((self.fixtures.len() as u64).to_le_bytes());
+        for fixture in self.fixtures {
+            hash.update((fixture.name.len() as u64).to_le_bytes());
+            hash.update(fixture.name.as_bytes());
+            hash_mesh(&mut hash, fixture.mesh);
+            hash.update(fixture.clearance_mm.to_bits().to_le_bytes());
+        }
+        hash.update(serde_json::to_vec(&self.blank).ok()?);
+        hash.update(self.blank_tolerance.to_bits().to_le_bytes());
+        Some(digest(hash))
+    }
+}
+
+/// Whether an operation's moves were swept clear for blending, kept by what
+/// was asked.
+///
+/// That answer depends only on the scene, the tool assembly, the tool axis,
+/// the operation's blend-candidate moves and the three numbers the sweeps
+/// are run with. The key is a hash of exactly those, so an answer taken
+/// from the memo is the answer certifying again would give. It holds no
+/// reference to a job or a plan and can be shared by every setup posted in
+/// a process.
+#[derive(Default)]
+pub struct BlendMemo {
+    answers: std::sync::Mutex<std::collections::HashMap<Digest, Option<usize>>>,
+    reused: std::sync::atomic::AtomicUsize,
+    certified: std::sync::atomic::AtomicUsize,
+}
+
+impl BlendMemo {
+    /// Past this many answers the memo starts again from empty.
+    const LIMIT: usize = 1 << 16;
+
+    /// Operations answered from the memo, and operations swept, since it
+    /// was made.
+    pub fn counts(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering;
+        (
+            self.reused.load(Ordering::Relaxed),
+            self.certified.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The first move swept blocked, or `None` when all are clear.
+    fn answer(&self, key: Digest, sweep: impl FnOnce() -> Option<usize>) -> Option<usize> {
+        use std::sync::atomic::Ordering;
+        if let Some(&known) = self.answers.lock().expect("blend memo").get(&key) {
+            self.reused.fetch_add(1, Ordering::Relaxed);
+            return known;
+        }
+        let clear = sweep();
+        self.certified.fetch_add(1, Ordering::Relaxed);
+        let mut answers = self.answers.lock().expect("blend memo");
+        if answers.len() >= Self::LIMIT {
+            answers.clear();
+        }
+        answers.insert(key, clear);
+        clear
+    }
+}
+
+/// [certify_blending] against a scene built here from `scene`'s values.
+/// With a `memo`, an operation whose moves, tool and scene it has already
+/// answered for is not swept again; the caps come out the same either way.
+pub fn certify_blending_in(
+    lowering: &LowerOutput,
+    paths: &[Toolpath],
+    scene: &BlendScene<'_>,
+    tools: &BTreeMap<String, LowerTool<'_>>,
+    options: &mut tcp::Options,
+    memo: Option<&BlendMemo>,
+) {
+    // The blank outlives the scene that borrows it.
+    let blank = AnalyticStock::new(scene.blank, scene.blank_tolerance);
+    let clearance = clearance_scene(scene.part, scene.fixtures, scene.allowance);
+    let (Ok(blank), Ok(clearance)) = (&blank, clearance) else {
+        if controller_blends(options) {
+            leave_blending_unchecked(paths, options, "the setup's scene cannot be built");
+        } else {
+            options.path_mode = Some(chipwise_post::PathMode::Exact);
+        }
+        return;
+    };
+    let memo = memo.and_then(|memo| Some((memo, scene.identity()?)));
+    certify(lowering, paths, clearance, blank, tools, options, memo);
+}
+
 /// Bound per-operation blending against the setup's clearance scene.
 /// The caller includes the original stock as a non-cutting assembly obstacle.
 ///
@@ -665,10 +894,22 @@ pub fn leave_blending_unchecked(paths: &[Toolpath], options: &mut tcp::Options, 
 pub fn certify_blending<'scene>(
     lowering: &LowerOutput,
     paths: &[Toolpath],
+    scene: ClearanceScene<'scene>,
+    stock: &'scene dyn StockView,
+    tools: &BTreeMap<String, LowerTool<'_>>,
+    options: &mut tcp::Options,
+) {
+    certify(lowering, paths, scene, stock, tools, options, None);
+}
+
+fn certify<'scene>(
+    lowering: &LowerOutput,
+    paths: &[Toolpath],
     mut scene: ClearanceScene<'scene>,
     stock: &'scene dyn StockView,
     tools: &BTreeMap<String, LowerTool<'_>>,
     options: &mut tcp::Options,
+    memo: Option<(&BlendMemo, Digest)>,
 ) {
     let controller = controller_blends(options);
     let stock = stock.distance_source();
@@ -755,8 +996,31 @@ pub fn certify_blending<'scene>(
             ))
             .expect("validated rigid setup"),
         };
+        let contact_tolerance = budget.share(ToleranceStage::Contact).min(0.003);
+        let axis = [8, 9, 10].map(|index| lowering.setup.work_from_part[index]);
+        // Everything the sweeps below read, and nothing else.
+        let key = memo.and_then(|(_, scene)| {
+            let assembly = serde_json::to_vec(assembly).ok()?;
+            let mut hash = Sha256::new();
+            hash.update(scene);
+            hash.update((assembly.len() as u64).to_le_bytes());
+            hash.update(&assembly);
+            for value in axis
+                .into_iter()
+                .chain([contact_tolerance, margin, mesh_tolerance])
+            {
+                hash.update(value.to_bits().to_le_bytes());
+            }
+            hash.update((moves.len() as u64).to_le_bytes());
+            for motion in &moves {
+                for value in motion.from[..3].iter().chain(&motion.to[..3]) {
+                    hash.update(value.to_bits().to_le_bytes());
+                }
+            }
+            Some(digest(hash))
+        });
         // The first move whose rounded corners could reach the part or stock.
-        let blocked = if blend_mm > 0.0 && mesh_tolerance > margin {
+        let first_blocked = || {
             moves
                 .chunks(256)
                 .enumerate()
@@ -773,7 +1037,7 @@ pub fn certify_blending<'scene>(
                         assembly,
                         &curves,
                         SweepOptions {
-                            tolerance: budget.share(ToleranceStage::Contact).min(0.003),
+                            tolerance: contact_tolerance,
                             required_margin: margin,
                             ..SweepOptions::default()
                         },
@@ -799,6 +1063,13 @@ pub fn certify_blending<'scene>(
                         })
                         .map(|index| chunk_index * 256 + index)
                 })
+        };
+        let swept = blend_mm > 0.0 && mesh_tolerance > margin;
+        let blocked = if swept {
+            match memo.zip(key) {
+                Some(((memo, _), key)) => memo.answer(key, first_blocked),
+                None => first_blocked(),
+            }
         } else {
             Some(0)
         };
@@ -807,7 +1078,7 @@ pub fn certify_blending<'scene>(
                 let [x, y, z, ..] = moves[index].from;
                 options.unchecked_blends.push(tcp::UncheckedBlend {
                     operation: path.op.0.clone(),
-                    at: (blend_mm > 0.0 && mesh_tolerance > margin).then_some([x, y, z]),
+                    at: swept.then_some([x, y, z]),
                     reason: format!(
                         "corners rounded by {blend_mm} mm could reach the part or stock"
                     ),
@@ -823,8 +1094,106 @@ pub fn certify_blending<'scene>(
 }
 
 struct AssemblyClearance<'a> {
-    tools: &'a [(&'a str, ContactPoseClearance<'a>)],
-    by_op: BTreeMap<String, ContactPoseClearance<'a>>,
+    tools: &'a [(&'a str, Remembered<'a>)],
+    by_op: BTreeMap<String, Remembered<'a>>,
+}
+
+/// Answers to lowering's reposition clearance questions, kept by what was
+/// asked.
+///
+/// An answer depends only on the clearance scene, the stock it was checked
+/// against, the tool assembly and the poses and travel bounds of the
+/// question. The key is a hash of exactly those, so an answer taken from the
+/// memo is the one checking again would give. Like [BlendMemo] it holds no
+/// reference to a job and can serve every lowering in a process: the motion
+/// summary, the posting for the simulation and later revisions.
+#[derive(Default)]
+pub struct ClearanceMemo {
+    answers: std::sync::Mutex<std::collections::HashMap<Digest, Result<(), usize>>>,
+    reused: std::sync::atomic::AtomicUsize,
+    checked: std::sync::atomic::AtomicUsize,
+}
+
+impl ClearanceMemo {
+    /// Past this many answers the memo starts again from empty.
+    const LIMIT: usize = 1 << 18;
+
+    /// Questions answered from the memo, and questions checked, since it
+    /// was made.
+    pub fn counts(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering;
+        (
+            self.reused.load(Ordering::Relaxed),
+            self.checked.load(Ordering::Relaxed),
+        )
+    }
+
+    fn answer(&self, key: Digest, check: impl FnOnce() -> Result<(), usize>) -> Result<(), usize> {
+        use std::sync::atomic::Ordering;
+        if let Some(&known) = self.answers.lock().expect("clearance memo").get(&key) {
+            self.reused.fetch_add(1, Ordering::Relaxed);
+            return known;
+        }
+        let answer = check();
+        self.checked.fetch_add(1, Ordering::Relaxed);
+        let mut answers = self.answers.lock().expect("clearance memo");
+        if answers.len() >= Self::LIMIT {
+            answers.clear();
+        }
+        answers.insert(key, answer);
+        answer
+    }
+}
+
+/// A tool's reposition clearance whose path answers go through a memo
+/// under the key that names its scene, stock and assembly.
+struct Remembered<'a> {
+    clearance: ContactPoseClearance<'a>,
+    memo: Option<(&'a ClearanceMemo, Digest)>,
+}
+
+impl PoseClearance for Remembered<'_> {
+    fn machine_geometry(&self, id: &str) -> Option<MachineGeometry<'_>> {
+        self.clearance.machine_geometry(id)
+    }
+
+    fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
+        self.clearance.pose_margin(tip, axis)
+    }
+
+    fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
+        self.clearance.translation_is_clear(from, to, axis)
+    }
+
+    fn rotation_is_clear(
+        &self,
+        center: Point3,
+        direction: Unit3,
+        tip: Point3,
+        axis: Unit3,
+        travel: f64,
+    ) -> bool {
+        self.clearance
+            .rotation_is_clear(center, direction, tip, axis, travel)
+    }
+
+    fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
+        let Some((memo, key)) = self.memo else {
+            return self.clearance.path_clear(poses, bounds);
+        };
+        let mut hash = Sha256::new();
+        hash.update(key);
+        hash.update((poses.len() as u64).to_le_bytes());
+        for (tip, axis) in poses {
+            for value in tip.to_array().into_iter().chain(axis.get().to_array()) {
+                hash.update(value.to_bits().to_le_bytes());
+            }
+        }
+        for bound in bounds {
+            hash.update(bound.to_bits().to_le_bytes());
+        }
+        memo.answer(digest(hash), || self.clearance.path_clear(poses, bounds))
+    }
 }
 
 impl PoseClearance for AssemblyClearance<'_> {
@@ -847,6 +1216,19 @@ impl PoseClearance for AssemblyClearance<'_> {
         self.tools
             .iter()
             .all(|(_, tool)| tool.translation_is_clear(from, to, axis))
+    }
+
+    fn rotation_is_clear(
+        &self,
+        center: Point3,
+        direction: Unit3,
+        tip: Point3,
+        axis: Unit3,
+        travel: f64,
+    ) -> bool {
+        self.tools
+            .iter()
+            .all(|(_, tool)| tool.rotation_is_clear(center, direction, tip, axis, travel))
     }
 
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
@@ -875,8 +1257,8 @@ pub(crate) fn plan_rotary_rough(
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
 ) -> Result<PlannedOperation, NextPlanError> {
-    let options = chipwise_gate::chain::planning_options(&input.link_options);
-    let (planned, _) = chipwise_gate::chain::with_planning_environment_with_backend(
+    let options = chipwise_chain::planning_options(&input.link_options);
+    let (planned, _) = chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
@@ -997,5 +1379,70 @@ fn pick<T>(items: &mut Vec<T>, keep: &[usize], n: usize) {
             index += 1;
             kept
         });
+    }
+}
+
+#[cfg(test)]
+mod machine_scene_tests {
+    use chipwise_geom::{Aabb3, Point3};
+    use chipwise_stockview::{AnalyticStock, StockBlank};
+
+    use super::machine_scene;
+
+    /// From #154: the machine bodies clear the original blank. A round
+    /// blank's tessellated boundary sits inside the true cylinder, so it is
+    /// held at its tessellation error; a box is exact.
+    #[test]
+    fn a_round_blank_is_grown_by_its_tessellation_error() {
+        let part =
+            crate::engine::environment::box_mesh(Point3::new(0., 0., 0.), Point3::new(1., 1., 1.))
+                .unwrap();
+        let clearance = |blank: StockBlank| {
+            let stock = AnalyticStock::new(blank, 0.05).unwrap();
+            let scene = machine_scene(&part, &[], &stock, None).unwrap();
+            scene
+                .obstacles()
+                .find(|obstacle| obstacle.name == "original blank")
+                .unwrap()
+                .required_clearance
+        };
+        let boxed = clearance(StockBlank::Box(Aabb3 {
+            min: Point3::new(-1., -1., -1.),
+            max: Point3::new(2., 2., 2.),
+        }));
+        let round = clearance(StockBlank::Cylinder {
+            start: Point3::new(-1., 0.5, 0.5),
+            end: Point3::new(2., 0.5, 0.5),
+            radius: 2.,
+        });
+        assert_eq!(boxed, 0.0);
+        assert!((round - 0.05).abs() < 1e-12, "{round}");
+    }
+
+    /// From #186: once earlier setups have cut the stock, the machine bodies
+    /// clear the stock the setup starts from instead of the blank, held at
+    /// its sampling error.
+    #[test]
+    fn a_later_setup_clears_its_entry_stock() {
+        use chipwise_stockview::{DexelSettings, DexelStock, StockView};
+
+        let part =
+            crate::engine::environment::box_mesh(Point3::new(0., 0., 0.), Point3::new(1., 1., 1.))
+                .unwrap();
+        let bounds = Aabb3 {
+            min: Point3::new(-1., -1., -1.),
+            max: Point3::new(2., 2., 2.),
+        };
+        let blank = AnalyticStock::new(StockBlank::Box(bounds), 0.05).unwrap();
+        let entry = DexelStock::new(StockBlank::Box(bounds), DexelSettings::default()).unwrap();
+        let scene = machine_scene(&part, &[], &blank, Some(&entry)).unwrap();
+        let names: Vec<_> = scene.obstacles().map(|obstacle| obstacle.name).collect();
+        assert!(!names.contains(&"original blank"), "{names:?}");
+        let stock = scene
+            .obstacles()
+            .find(|obstacle| obstacle.name == "entry stock")
+            .unwrap();
+        assert!((stock.required_clearance - entry.sampling_error()).abs() < 1e-12);
+        assert!(stock.required_clearance > 0.0);
     }
 }

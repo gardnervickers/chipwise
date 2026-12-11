@@ -18,11 +18,10 @@ use chipwise_camcore::{
     },
     select::{Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, ToolContainment},
 };
+use chipwise_chain::{PlanInput, plan_and_link};
 use chipwise_contact::ClearanceScene;
-use chipwise_gate::{
-    GateRun, Slice, Stage,
-    chain::{PlanInput, plan_and_link},
-};
+use chipwise_dexel::stock::StockShape;
+use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{
     Aabb2, Aabb3, Bvh, Curve3, FaceId, FaceInfo, MeshBuildOptions, Part, Point2, Point3, PointIn,
     Polyline2, Polyline3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3,
@@ -35,7 +34,6 @@ use chipwise_ops_surface::{
     parallel::{CuttingDirection, ParallelFinish},
     waterline::Waterline,
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath};
 use chipwise_tools::{Geometry, Tool, ToolKind};
@@ -249,6 +247,8 @@ fn links(ordering: OrderingMode) -> LinkOptions {
     }
 }
 
+/// Run the gate on the operation, then repeat it: the second run must post
+/// the same bytes.
 fn run(
     case: &Case,
     op: &OpInput<'_>,
@@ -257,8 +257,41 @@ fn run(
     faces: &[&str],
     ordering: OrderingMode,
 ) -> GateRun {
+    gate(
+        case,
+        op,
+        machine,
+        setup,
+        faces,
+        ordering,
+        GateRun::run_twice,
+    )
+}
+
+/// As [run] without the repeat, for a long run of a strategy that another
+/// test already posts twice.
+fn run_once(
+    case: &Case,
+    op: &OpInput<'_>,
+    machine: &str,
+    setup: Setup,
+    faces: &[&str],
+    ordering: OrderingMode,
+) -> GateRun {
+    gate(case, op, machine, setup, faces, ordering, GateRun::run)
+}
+
+fn gate(
+    case: &Case,
+    op: &OpInput<'_>,
+    machine: &str,
+    setup: Setup,
+    faces: &[&str],
+    ordering: OrderingMode,
+    runner: fn(&Slice<'_>) -> GateRun,
+) -> GateRun {
     let targets = faces.iter().map(|face| (*face).into()).collect::<Vec<_>>();
-    GateRun::run(&Slice {
+    runner(&Slice {
         preparation: &[],
         case,
         operation: op,
@@ -283,7 +316,6 @@ fn verified(report: GateRun) -> Toolpath {
             .filter(|gate| !gate.pass)
             .collect::<Vec<_>>()
     );
-    assert!(report.stages.contains(&Stage::Determinism));
     for gate in report.gates.iter().filter(|gate| {
         gate.name.starts_with("leftover") || gate.name.starts_with("cusp") || gate.name == "gouge"
     }) {
@@ -1419,13 +1451,76 @@ fn waterline_lead_lean_resolves_guides_on_five_axes() {
     assert_lead_lean_cuts(&path, policy);
 }
 
+/// A spread of another pattern's passes: the first `first` of them and
+/// every `stride`-th after that, with their IDs kept.
+struct Spread<'a> {
+    pattern: &'a dyn Pattern,
+    first: usize,
+    stride: usize,
+}
+
+impl Spread<'_> {
+    fn keep(&self, passes: Vec<Pass>) -> Vec<Pass> {
+        passes
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| *index < self.first || (index - self.first) % self.stride == 0)
+            .map(|(_, pass)| pass)
+            .collect()
+    }
+}
+
+impl Pattern for Spread<'_> {
+    fn requires_containment_overlap(&self) -> bool {
+        self.pattern.requires_containment_overlap()
+    }
+
+    fn generate(
+        &self,
+        ctx: &PatternCtx<'_>,
+    ) -> Result<Vec<Pass>, chipwise_camcore::pipeline::PlanError> {
+        Ok(self.keep(self.pattern.generate(ctx)?))
+    }
+
+    fn generate_selected(
+        &self,
+        ctx: &PatternCtx<'_>,
+        selection: &Selection,
+        region: Option<&Region2>,
+    ) -> Result<Vec<Pass>, chipwise_camcore::pipeline::PlanError> {
+        Ok(self.keep(self.pattern.generate_selected(ctx, selection, region)?))
+    }
+}
+
+/// The loops at the apex and a spread of the rest, for the suite.
 #[test]
+fn waterline_hint_free_dome_lead_lean_keeps_a_spread_of_continuous_sparse_guides() {
+    check_hint_free_waterline_dome(4, 7);
+}
+
+#[test]
+#[ignore = "release oracle: all 36 waterline loops of the hint-free dome"]
 fn waterline_hint_free_dome_lead_lean_keeps_continuous_sparse_guides() {
+    check_hint_free_waterline_dome(0, 1);
+}
+
+/// Resolve the hint-free dome's waterline loops with a fixed axis and with
+/// lead and lean, keeping the first `first` loops and every `stride`-th
+/// after, and require whole loops, loops at the apex and the analytic tilt.
+fn check_hint_free_waterline_dome(first: usize, stride: usize) {
     let case = dome_with_cap_hint(ToolKind::BallEndmill, SurfaceHint::Freeform);
     let bvh = Bvh::new(&case.part);
     let chart = chart(DQuat::IDENTITY, 2.0);
-    let mut pattern = waterline(&bvh, 0.25);
-    pattern.max_scallop = Some(0.041);
+    let mut waterline = waterline(&bvh, 0.25);
+    // The loosest scallop that still refines to loops at the apex and keeps
+    // them whole: at 0.10 mm four loops split at an axis corner. Each loop
+    // costs about half a second to resolve, so a finer one only adds time.
+    waterline.max_scallop = Some(0.08);
+    let pattern = Spread {
+        pattern: &waterline,
+        first,
+        stride,
+    };
     let (_, lead_lean, policy) = compare_dome_lead_lean(&case, &chart, &pattern, 0.68);
     assert!(
         lead_lean
@@ -1433,6 +1528,24 @@ fn waterline_hint_free_dome_lead_lean_keeps_continuous_sparse_guides() {
             .iter()
             .all(|pass| pass.split_after != Some(SplitReason::AxisCorner)),
         "waterline loops should follow LeadLean without axis-corner splits"
+    );
+    // The tight loops at the apex are the hard ones for a continuous guide.
+    let apex_loops = lead_lean
+        .passes
+        .iter()
+        .filter(|pass| {
+            let radii: Vec<_> = pass
+                .samples
+                .iter()
+                .filter(|sample| sample.kind == MoveKind::Cut)
+                .map(|sample| (sample.tip.x * sample.tip.x + sample.tip.y * sample.tip.y).sqrt())
+                .collect();
+            !radii.is_empty() && radii.iter().sum::<f64>() / (radii.len() as f64) < 0.5
+        })
+        .count();
+    assert!(
+        apex_loops >= 3,
+        "{apex_loops} loops within 0.5 mm of the apex"
     );
     let cuts = || {
         lead_lean
@@ -1479,7 +1592,7 @@ fn waterline_lead_lean_finishes_the_dome_on_five_axes() {
         0.68,
     );
     timed_plan(&case, &op, OrderingMode::ByRegion, "xyzbc-head-head");
-    let path = verified(run(
+    let path = verified(run_once(
         &case,
         &op,
         "xyzbc-head-head",

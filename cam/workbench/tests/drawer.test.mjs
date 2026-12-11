@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chipFields, matches, rackHtml, rankTools } from '../ui/drawer.js';
+import { chipFields, fitting, matches, rankTools } from '../contracts/drawer.js';
 
 const section = {title:'T{number} · {name}', summary:'{description}', groups:[{label:'Cutter', fields:[
   {key:'name', label:'Name'}, {key:'type', label:'Type', type:'choice', choices:{from:'records'}}, {key:'diameter', label:'Diameter'}]}]};
@@ -14,6 +14,11 @@ const tools = [
 test('tools the job uses come first, the shop last, otherwise in library order', () => {
   assert.deepEqual(rankTools(tools, new Set(['c'])).map((t) => t.id), ['c', 'a', 'b', 'my-1']);
   assert.deepEqual(rankTools([tools[3], ...tools.slice(0, 3)], new Set()).map((t) => t.id), ['a', 'b', 'c', 'my-1']);
+});
+
+test("the toolpath's own tool types lead, ahead of tools the job already uses", () => {
+  // Bull noses, then flat ends, then the rest; the in-job chamfer comes last.
+  assert.deepEqual(rankTools(tools, new Set(['c', 'a']), ['bull_nose', 'flat_end']).map((t) => t.id), ['b', 'my-1', 'a', 'c']);
 });
 
 test('a number finds that size, not a longer one or a slot or flute count', () => {
@@ -34,13 +39,8 @@ test('filter chips narrow by choice and by use in the job', () => {
   assert.deepEqual(tools.filter((t) => matches(section, t, '', {'':new Set([''])}, used)).map((t) => t.id), ['a']);
 });
 
-test('the rack draws every tool at one scale', () => {
-  const html = rackHtml(tools.slice(0, 2), 'b');
-  const widths = [...html.matchAll(/style="width:(\d+)px"/g)].map((m) => Number(m[1]));
-  assert.equal(widths.length, 2);
-  assert.ok(/aria-pressed="true"[^>]*aria-label="6 mm bull nose"/.test(html));
-  // Same holder, so the slot widths match; the cutters differ inside them.
-  const cutters = [...html.matchAll(/class="d-tool" d="M(-[\d.]+) /g)].map((m) => -Number(m[1]));
-  assert.ok(cutters[0] > cutters[cutters.length - 1], `12 mm cutter wider than 6 mm: ${cutters}`);
-  assert.equal(rackHtml([], null), '');
+test('the tools that fit come in the plan order, with the tool in use kept last', () => {
+  const tools = [{id:'a'}, {id:'b'}, {id:'c'}, {id:'d'}];
+  assert.deepEqual(fitting(tools, ['c', 'a'], 'd').map((t) => t.id), ['c', 'a', 'd']);
+  assert.deepEqual(fitting(tools, ['c', 'a'], 'a').map((t) => t.id), ['c', 'a']);
 });

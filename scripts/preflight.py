@@ -6,10 +6,11 @@ usage: scripts/preflight.sh [--bless] [--list] [--full] [--base REF]
 The full gate (scripts/check.sh) takes 10+ minutes and most of its reds have
 been stale goldens and ratchets that fail in seconds. Preflight runs exactly
 those, against the whole workspace, so a change in one crate that moves a
-golden owned by another (a new setting reaches operation-kinds.json, the
-inspector golden, cutting_capture, ...) shows up here:
+golden owned by another (a new setting reaches operation-kind-names.txt,
+cutting_capture, ...) shows up here:
 
-1. crate layering (scripts/check_crate_layers.py);
+1. crate layering (scripts/check_crate_layers.py), and that the change adds
+   no test to the slow list (scripts/suite_rules.py);
 2. a build of every Rust test binary in the workspace, so compile errors in
    any crate's tests surface;
 3. every contract test: Rust tests that pin a golden file (they honour
@@ -19,10 +20,10 @@ inspector golden, cutting_capture, ...) shows up here:
    also plans a job stays in the gate). They are found by scanning the
    sources, so a new one joins preflight without a list to keep. Tests listed
    in scripts/slow-tests.txt stay out;
-4. every Node test (web-next, workbench, Fusion dashboards), about 3 s.
+4. every Node test (Lab, workbench, Fusion dashboards), about 3 s.
 
 --bless regenerates every golden in one go: the Rust contract tests run with
-UPDATE_GOLDEN=1, then the Node tests (the inspector golden reads the
+UPDATE_GOLDEN=1, then the Node tests (the workbench tests read the
 operation-kinds fixture the Rust step just wrote), then a normal preflight
 confirms the result and lists the changed files. Review that diff before
 committing: a golden that moved for a reason you did not intend is a bug, not
@@ -128,9 +129,12 @@ def contract_tests(root=ROOT):
 
 PATH_ATTR = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 # Paths no Rust test reads and no Rust build compiles.
-INERT = re.compile(r"docs/|[^/]+\.md$|tests/[^/]+\.py$|scripts/[^/]+\.(py|sh)$")
+INERT = re.compile(r"docs/|[^/]+\.md$|tests/[^/]+\.py$|scripts/[^/]+\.(py|sh)$|scripts/(slow-tests\.allow\.json|release-oracles\.txt)$")
 TEST_SOURCE = re.compile(r"crates/([^/]+)/tests/.+\.rs$")
 SLOW_LIST = "scripts/slow-tests.txt"
+# Cargo target directories a caller left in a shared build tree are not part
+# of the change, whatever they are called (chipwise-build skips them too).
+BUILD_OUTPUT = re.compile(r"target[^/]*/")
 
 
 def path_includes(root=ROOT):
@@ -200,7 +204,8 @@ def change_against(base):
     try:
         fork = git_lines("merge-base", "HEAD", base)[0]
         changed = set(git_lines("diff", "--name-only", "--no-renames", fork))
-        changed.update(git_lines("ls-files", "--others", "--exclude-standard"))
+        changed.update(path for path in git_lines("ls-files", "--others", "--exclude-standard")
+                       if not BUILD_OUTPUT.match(path))
         slow = {line[1:].split("#", 1)[0].split()[0]
                 for line in git_lines("diff", "-U0", fork, "--", SLOW_LIST)
                 if line[:1] in ("+", "-") and line[:3] not in ("+++", "---")
@@ -258,11 +263,12 @@ class Run:
         print(f"  {'Total':<44} {sum(s for _, s in self.timings):7.1f}", flush=True)
 
 
-def preflight(tests, nextest, bless=False, packages=None):
+def preflight(tests, nextest, bless=False, packages=None, base="origin/main"):
     run = Run()
     env = {"UPDATE_GOLDEN": "1"} if bless else {}
     label = " (UPDATE_GOLDEN=1)" if bless else ""
     run.step("Check crate layers", ["python3", "scripts/check_crate_layers.py"])
+    run.step("Slow list only shrinks", ["python3", "scripts/suite_rules.py", "slow-list", "--base", base])
     if packages != []:
         run.step(f"Rust contract tests{label}", rust_command(tests, nextest, packages),
                  {"RAYON_NUM_THREADS": os.environ.get("RAYON_NUM_THREADS", "2"), **env})
@@ -294,9 +300,9 @@ def main(argv):
     covered = "the whole workspace" if packages is None else ", ".join(packages) or "no Rust step"
     print(f"Rust scope: {covered} ({reason})", flush=True)
     if args.bless:
-        preflight(tests, nextest, bless=True)
+        preflight(tests, nextest, bless=True, base=args.base)
         print("\nGoldens written; confirming with a normal preflight.\n", flush=True)
-    failed = preflight(tests, nextest, packages=packages)
+    failed = preflight(tests, nextest, packages=packages, base=args.base)
     if args.bless:
         changed = subprocess.run(["git", "status", "--short", "--", "crates", "cam"], cwd=ROOT,
                                  capture_output=True, text=True).stdout

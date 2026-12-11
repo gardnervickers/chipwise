@@ -1,7 +1,9 @@
 //! Planar and periodically connected material charts.
+pub(crate) mod tiles;
+
 use crate::{
-    Bitmap, Grid2, MAX_CELLS, Model, PlaneFrame, Result, StockBlank, StockError, StockView, bits,
-    positive,
+    Bitmap, Grid2, MAX_CELLS, PlaneFrame, Result, StockBlank, StockError, StockModel, StockView,
+    bits, positive,
     views::{frame_key, geometry, lift, rect_key},
 };
 use chipwise_geom::{
@@ -121,7 +123,7 @@ pub struct PeriodicLoop {
 }
 
 pub(crate) fn plane(
-    model: &impl Model,
+    model: &impl StockModel,
     frame: &PlaneFrame,
     clip: Option<Aabb2>,
     pitch: f64,
@@ -133,7 +135,7 @@ pub(crate) fn plane(
     let mut key = frame_key(frame);
     key.push(pitch.to_bits());
     key.extend(clip.into_iter().flat_map(rect_key));
-    model.cache().planes.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.planes), key, || {
         let inverse = frame.inverse();
         let projected =
             corners(model.bounds()).map(|p| inverse.apply_point(PointIn::new(p)).into_inner());
@@ -165,8 +167,9 @@ pub(crate) fn plane(
             )?;
             contour(polygon, tolerance)?.into_iter().collect()
         } else {
-            let lattice =
-                Lattice::sample(domain, pitch, false, |p| model.contains(lift(frame, p)))?;
+            let mut lattice =
+                Lattice::layout(domain, pitch, false, |p| model.contains(lift(frame, p)))?;
+            lattice.sample_plane(model, frame, tiles::Query::Plane, || true);
             lattice
                 .loops()
                 .into_iter()
@@ -179,7 +182,7 @@ pub(crate) fn plane(
 }
 
 pub(crate) fn plane_bitmap(
-    model: &impl Model,
+    model: &impl StockModel,
     frame: &PlaneFrame,
     domain: Aabb2,
     pitch: f64,
@@ -198,13 +201,34 @@ pub(crate) fn plane_bitmap(
         .chain(frame_key(frame))
         .chain(grid.key())
         .collect();
-    model.cache().bitmaps.get(key, || {
-        Ok(bitmap(grid, false, |p| model.contains(lift(frame, p))))
+    crate::cached(model.cache().map(|cache| &cache.bitmaps), key, || {
+        let inside = |p| model.contains(lift(frame, p));
+        if let Some(material) = model
+            .cache()
+            .and_then(|cache| cache.plane_tiles.as_ref())
+            .and_then(|charts| {
+                charts.sample(
+                    tiles::Query::Bitmap,
+                    frame,
+                    grid,
+                    |x, y| grid.center(x, y).expect("inside chart"),
+                    inside,
+                    || true,
+                )
+            })
+        {
+            return Ok(Bitmap {
+                grid,
+                periodic_rows: false,
+                material,
+            });
+        }
+        Ok(bitmap(grid, false, inside))
     })
 }
 
 pub(crate) fn above(
-    model: &impl Model,
+    model: &impl StockModel,
     frame: &PlaneFrame,
     clip: Option<Aabb2>,
     pitch: f64,
@@ -216,7 +240,7 @@ pub(crate) fn above(
     let mut key = frame_key(frame);
     key.extend([pitch.to_bits(), 0]);
     key.extend(clip.into_iter().flat_map(rect_key));
-    model.cache().planes.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.planes), key, || {
         let inverse = frame.inverse();
         let points =
             corners(model.bounds()).map(|p| inverse.apply_point(PointIn::new(p)).into_inner());
@@ -272,7 +296,7 @@ pub(crate) fn above(
             .apply_unit(chipwise_geom::UnitIn::new(Unit3::Z))
             .into_inner();
         let failed = std::sync::OnceLock::new();
-        let lattice = Lattice::sample(domain, pitch, false, |p| {
+        let mut lattice = Lattice::layout(domain, pitch, false, |p| {
             match model.has_material_above(lift(frame, p), up) {
                 Ok(inside) => inside,
                 Err(error) => {
@@ -281,6 +305,12 @@ pub(crate) fn above(
                 }
             }
         })?;
+        if model.empty_section_above(frame, domain, lattice.grid.len()) {
+            return Ok(PlaneSection {
+                region: Region2::default(),
+            });
+        }
+        lattice.sample_plane(model, frame, tiles::Query::Above, || failed.get().is_none());
         let contours = lattice
             .loops()
             .into_iter()
@@ -326,7 +356,7 @@ fn box_projection(bounds: Aabb3, frame: &PlaneFrame, domain: Aabb2) -> Vec<Point
 }
 
 pub(crate) fn cylinder(
-    model: &impl Model,
+    model: &impl StockModel,
     chart: &CylinderChart,
     clip: Option<[f64; 2]>,
     pitch: f64,
@@ -340,7 +370,7 @@ pub(crate) fn cylinder(
         .chain(bits([pitch]))
         .chain(clip.into_iter().flatten().map(f64::to_bits))
         .collect();
-    model.cache().cylinders.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.cylinders), key, || {
         let mut axial = corners(model.bounds()).map(|p| (p - chart.origin).dot(chart.axis.get()));
         axial.sort_unstable_by(f64::total_cmp);
         let mut limits = [axial[0], axial[7]];
@@ -417,7 +447,7 @@ pub(crate) fn cylinder(
 }
 
 pub(crate) fn cylinder_bitmap(
-    model: &impl Model,
+    model: &impl StockModel,
     chart: &CylinderChart,
     axial: [f64; 2],
     pitch: f64,
@@ -428,13 +458,13 @@ pub(crate) fn cylinder_bitmap(
         .chain(chart.key())
         .chain(grid.key())
         .collect();
-    model.cache().bitmaps.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.bitmaps), key, || {
         Ok(bitmap(grid, true, |p| model.contains(chart.lift_point(p))))
     })
 }
 
 pub(crate) fn chart_bitmap(
-    stock: &(impl StockView + ?Sized),
+    stock: &impl StockModel,
     chart: &dyn ChartGeometry,
     depth: f64,
     domain: Aabb2,
@@ -452,7 +482,7 @@ pub(crate) fn chart_bitmap(
                     .map_err(geometry)?
                     .then(frame)
             };
-            stock.section_raster(&frame, domain, pitch)
+            plane_bitmap(stock, &frame, domain, pitch)
         }
         Some(StandardChart::Cylinder {
             origin,
@@ -469,7 +499,7 @@ pub(crate) fn chart_bitmap(
             };
             let period = shell.period();
             if depth == 0.0 && domain.min.y == 0.0 && domain.max.y == period {
-                return stock.cylinder_section_raster(&shell, [domain.min.x, domain.max.x], pitch);
+                return cylinder_bitmap(stock, &shell, [domain.min.x, domain.max.x], pitch);
             }
 
             // The native method's complete strip uses its physical radius for
@@ -748,8 +778,7 @@ fn contour(mut points: Vec<Point2>, tolerance: f64) -> Result<Option<Contour2>> 
 // One padded, centre-sampled domain. Index edges canonically across the
 // periodic seam and store the lift *change* of each directed connection.
 struct Lattice<F> {
-    domain: Aabb2,
-    pitch: Vec2,
+    grid: Grid2,
     nx: usize,
     ny: usize,
     periodic: bool,
@@ -766,7 +795,7 @@ struct Next {
 }
 
 impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
-    fn sample(domain: Aabb2, pitch: f64, periodic: bool, inside: F) -> Result<Self> {
+    fn layout(domain: Aabb2, pitch: f64, periodic: bool, inside: F) -> Result<Self> {
         let grid = Grid2::from_pitch(domain, pitch)?;
         let [cols, rows] = grid.dimensions();
         // Three rows are needed to distinguish positive and negative
@@ -779,25 +808,55 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
                 "Padded section exceeds the cell budget",
             ));
         }
-        let mut lattice = Self {
-            domain,
-            pitch: grid.pitch(),
+        Ok(Self {
+            grid,
             nx,
             ny,
             periodic,
             material: Vec::new(),
             inside,
-        };
-        lattice.material = (0..nx * ny)
+        })
+    }
+
+    fn sample_material(&self) -> Vec<bool> {
+        (0..self.nx * self.ny)
             .into_par_iter()
-            .map(|i| lattice.sampled(lattice.point(i % nx, i / nx)))
-            .collect();
+            .map(|i| self.sampled(self.point(i % self.nx, i / self.nx)))
+            .collect()
+    }
+
+    fn sample(domain: Aabb2, pitch: f64, periodic: bool, inside: F) -> Result<Self> {
+        let mut lattice = Self::layout(domain, pitch, periodic, inside)?;
+        lattice.material = lattice.sample_material();
         Ok(lattice)
     }
 
+    fn sample_plane(
+        &mut self,
+        model: &impl StockModel,
+        frame: &PlaneFrame,
+        query: tiles::Query,
+        valid: impl Fn() -> bool,
+    ) {
+        self.material = model
+            .cache()
+            .and_then(|cache| cache.plane_tiles.as_ref())
+            .and_then(|charts| {
+                charts.sample(
+                    query,
+                    frame,
+                    self.grid,
+                    |x, y| self.point(x, y),
+                    |p| self.sampled(p),
+                    valid,
+                )
+            })
+            .unwrap_or_else(|| self.sample_material());
+    }
+
     fn point(&self, x: usize, y: usize) -> Point2 {
-        self.domain.min
-            + self.pitch
+        self.grid.domain().min
+            + self.grid.pitch()
                 * Vec2::new(
                     x as f64 - 0.5,
                     y as f64 + if self.periodic { 0.5 } else { -0.5 },
@@ -806,12 +865,12 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
 
     fn sampled(&self, mut p: Point2) -> bool {
         if self.periodic {
-            p.y = p.y.rem_euclid(self.domain.max.y);
+            p.y = p.y.rem_euclid(self.grid.domain().max.y);
         }
-        (p.x >= self.domain.min.x
-            && p.x <= self.domain.max.x
-            && p.y >= self.domain.min.y
-            && p.y <= self.domain.max.y)
+        (p.x >= self.grid.domain().min.x
+            && p.x <= self.grid.domain().max.x
+            && p.y >= self.grid.domain().min.y
+            && p.y <= self.grid.domain().max.y)
             && (self.inside)(p)
     }
 
@@ -831,59 +890,75 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
         }
         // Keep adjacent crossings distinct if the boundary hits a sample vertex.
         let mut p = a.lerp(b, lo.midpoint(hi).clamp(1e-5, 1.0 - 1e-5));
-        p.x = p.x.clamp(self.domain.min.x, self.domain.max.x);
+        p.x =
+            p.x.clamp(self.grid.domain().min.x, self.grid.domain().max.x);
         if !self.periodic {
-            p.y = p.y.clamp(self.domain.min.y, self.domain.max.y);
+            p.y =
+                p.y.clamp(self.grid.domain().min.y, self.grid.domain().max.y);
         }
         p
     }
 
     fn loops(&self) -> Vec<(usize, PeriodicLoop)> {
-        let mut edges = BTreeMap::new();
+        // Find the crossings row by row, then place them, all in parallel:
+        // each crossing's point is a search along its own edge.
         let rows = self.ny - usize::from(!self.periodic);
-        for y in 0..rows {
-            let y1 = (y + 1) % self.ny;
-            let lifts = [0, 0, i32::from(y1 == 0), 0];
-            for x in 0..self.nx - 1 {
-                let corners = [
-                    x + self.nx * y,
-                    x + 1 + self.nx * y,
-                    x + 1 + self.nx * y1,
-                    x + self.nx * y1,
-                ];
-                let signs = corners.map(|index| self.material[index]);
-                if signs.iter().all(|s| *s == signs[0]) {
-                    continue;
-                }
-                let sides = [
-                    (x, y, false),
-                    (x + 1, y, true),
-                    (x, y1, false),
-                    (x, y, true),
-                ];
-                for out in 0..4 {
-                    if !signs[out] || signs[(out + 1) % 4] {
-                        continue;
-                    }
-                    let mut start = out;
-                    while signs[(start + 3) % 4] {
-                        start = (start + 3) % 4;
-                    }
-                    let enter = (start + 3) % 4;
-                    edges.insert(
-                        sides[out],
-                        Next {
-                            edge: sides[enter],
-                            point: self.edge_point(sides[out]),
-                            lift: lifts[enter] - lifts[out],
-                            seed: corners[out],
-                        },
-                    );
-                }
-            }
+        let crossings: Vec<_> = (0..rows)
+            .into_par_iter()
+            .flat_map_iter(|y| {
+                let y1 = (y + 1) % self.ny;
+                let lifts = [0, 0, i32::from(y1 == 0), 0];
+                (0..self.nx - 1).flat_map(move |x| {
+                    let corners = [
+                        x + self.nx * y,
+                        x + 1 + self.nx * y,
+                        x + 1 + self.nx * y1,
+                        x + self.nx * y1,
+                    ];
+                    let signs = corners.map(|index| self.material[index]);
+                    let sides = [
+                        (x, y, false),
+                        (x + 1, y, true),
+                        (x, y1, false),
+                        (x, y, true),
+                    ];
+                    let mixed = signs.iter().any(|s| *s != signs[0]);
+                    (0..4)
+                        .filter(move |&out| mixed && signs[out] && !signs[(out + 1) % 4])
+                        .map(move |out| {
+                            let mut start = out;
+                            while signs[(start + 3) % 4] {
+                                start = (start + 3) % 4;
+                            }
+                            let enter = (start + 3) % 4;
+                            (
+                                sides[out],
+                                sides[enter],
+                                lifts[enter] - lifts[out],
+                                corners[out],
+                            )
+                        })
+                })
+            })
+            .collect();
+        let points: Vec<_> = crossings
+            .par_iter()
+            .map(|&(side, ..)| self.edge_point(side))
+            .collect();
+        let mut edges = BTreeMap::new();
+        for ((side, edge, lift, seed), point) in crossings.into_iter().zip(points) {
+            edges.insert(
+                side,
+                Next {
+                    edge,
+                    point,
+                    lift,
+                    seed,
+                },
+            );
         }
         let period = if self.periodic {
-            self.domain.max.y
+            self.grid.domain().max.y
         } else {
             0.0
         };

@@ -65,11 +65,36 @@ fn file(workspace: Option<&FsPath>) -> Option<PathBuf> {
 }
 
 fn load(workspace: Option<&FsPath>) -> Value {
-    file(workspace)
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({"machines": [], "tools": []}))
+    let empty = || json!({"machines": [], "tools": []});
+    let Some(path) = file(workspace) else {
+        return empty();
+    };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return empty();
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(store) if store.is_object() => store,
+        // A shop that cannot be read is kept aside, not overwritten by the
+        // empty one the next save would write.
+        _ => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            let aside = path.with_file_name(format!("shop.json.unreadable-{stamp}"));
+            match std::fs::rename(&path, &aside) {
+                Ok(()) => eprintln!(
+                    "The shop at {} could not be read; it is kept as {}",
+                    path.display(),
+                    aside.display()
+                ),
+                Err(error) => eprintln!(
+                    "The shop at {} could not be read or set aside: {error}",
+                    path.display()
+                ),
+            }
+            empty()
+        }
+    }
 }
 
 /// Runs `change` on the store under its lock and saves the result.
@@ -91,6 +116,12 @@ fn with_store<T>(
         write_atomic(&path, &bytes).map_err(ApiError::internal)?;
     }
     Ok(out)
+}
+
+/// The tools kept in the shop, for a job that chooses from them alone.
+pub(crate) fn tools(app: &App) -> Vec<Value> {
+    with_store(app, |store| Ok(store["tools"].as_array().cloned().unwrap_or_default()))
+        .unwrap_or_default()
 }
 
 async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiError> {
@@ -288,6 +319,32 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    /// An unreadable shop file is set aside with its bytes, so the empty
+    /// shop the next save writes does not replace it.
+    #[test]
+    fn an_unreadable_shop_is_kept_aside() {
+        let workspace = tempfile::tempdir().unwrap();
+        let path = workspace.path().join("shop.json");
+        std::fs::write(&path, b"{\"tools\": [").unwrap();
+        assert_eq!(load(Some(workspace.path())), json!({"machines": [], "tools": []}));
+        assert!(!path.exists());
+        let aside: Vec<_> = std::fs::read_dir(workspace.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        let [kept] = aside.as_slice() else {
+            panic!("{aside:?}");
+        };
+        assert!(
+            kept.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("shop.json.unreadable-")
+        );
+        assert_eq!(std::fs::read(kept).unwrap(), b"{\"tools\": [");
     }
 
     #[test]

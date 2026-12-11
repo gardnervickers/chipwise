@@ -196,12 +196,12 @@ pub fn hemisphere(axis: Unit3, max_tilt: f64, count: usize) -> Result<Vec<Unit3>
         .map_err(|_| invalid(Point3::ZERO, "The requested direction set is too large"))?;
     directions.push(axis);
     let (x, y) = axis.any_orthonormal_pair();
-    let opening = 2.0 * (max_tilt / 2.0).sin().powi(2);
+    let opening = 2.0 * chipwise_trig::sin(max_tilt / 2.0).powi(2);
     let turn = PI * (3.0 - 5.0_f64.sqrt());
     for i in 1..count {
         let height = opening * i as f64 / (count - 1) as f64;
         let sine = (height * (2.0 - height)).sqrt();
-        let (b, a) = (turn * i as f64).sin_cos();
+        let (b, a) = chipwise_trig::sin_cos(turn * i as f64);
         let direction = axis.get() * (1.0 - height) + (x.get() * a + y.get() * b) * sine;
         directions.push(Unit3::new(direction).unwrap_or(axis));
     }

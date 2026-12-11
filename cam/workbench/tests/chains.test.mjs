@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {chainPath, rimAt, rimRanges} from '../contracts/chains.js';
-import {withoutCarriedTargets} from '../contracts/proposals.js';
-import {chainEditor} from '../ui/inspector.js';
+import { chainPath, rimAt, rimRanges } from '../contracts/chains.js';
+import { withoutCarriedTargets } from '../contracts/proposals.js';
+
 
 const edge = (id, a, b, faces = ['face-1']) => ({id, vertices:[a,b], faces});
 const edges = [
@@ -28,16 +28,6 @@ test('picking a face rim keeps the seed on its actual ring and previews both rou
   assert.throws(() => rimRanges(rim.edges,'edge-1','edge-4'), /same rim/);
 });
 
-test('manifest controls chain authoring and the closure of open areas', () => {
-  const targets = {chains:[chainPath(edges,['edge-0'])],openClosure:'parallel'};
-  assert.equal(chainEditor([],[],{},null),'');
-  assert.match(chainEditor(['open'], [], targets, null), /Open chain/);
-  assert.doesNotMatch(chainEditor(['open'], [], targets, null), /data-chain-closure/);
-  assert.match(chainEditor(['open'], ['tangent','parallel'], targets, null), /value="parallel" selected/);
-  assert.match(chainEditor(['closed'],[],{}, {mode:'manual',path:targets.chains[0]}), /data-action="chain-apply" disabled/);
-  assert.equal(withoutCarriedTargets([{action:'add',body:{targets}}]),null);
-});
-
 test('a shuffled and oppositely picked set has the same canonical start and direction', () => {
   const edges = [edge('edge-12',40,2),edge('edge-3',9,40),edge('edge-22',2,9)];
   const forward = {edges:['edge-12','edge-3','edge-22'],closed:true,reversed:false};
@@ -51,18 +41,6 @@ test('imported face wires can distinguish different rims meeting at a vertex', (
   const wires = [['edge-0','edge-1'],['edge-2','edge-3']];
   assert.deepEqual(rimAt(faceEdges,'face-1',faceEdges[2],wires).edges,wires[1]);
   assert.throws(() => rimAt(faceEdges,'face-1',faceEdges[2]), /branches/);
-});
-
-test('a feature-derived loop is editable and clearing the final loop is explicit', () => {
-  const source = {features:['pocket-1']};
-  const resolved = {chains:[{edges:['edge-0'],closed:true,reversed:false}]};
-  const html = chainEditor(['closed'],[],source,null,resolved);
-  assert.match(html,/Edge chains · 1 loop/);
-  assert.match(html,/chain-edit/);
-  assert.doesNotMatch(html,/chain-remove/);
-  assert.match(html,/Reset to automatic/);
-  const override = chainEditor(['closed'],[],{...source,...resolved},null,resolved);
-  assert.match(override,/Use feature geometry/);
 });
 
 test('linked sources are compatible and acyclic, and detaching preserves receiver constraints', async () => {
@@ -97,22 +75,3 @@ test('stock side in setup XY changes with travel direction', async () => {
   assert.ok(labels(true).find(l => l.text === 'Stock side').at[1] < 0);
 });
 
-test('removing the last manual-only chain requires explicit automatic selection', () => {
-  const html = chainEditor(['open'],[],{chains:[chainPath(edges,['edge-0'])]},null);
-  assert.doesNotMatch(html,/chain-remove/);
-  assert.match(html,/Reset to automatic/);
-});
-
-test('area loops have no direction while followed and open chains do', async () => {
-  const {chainPreview} = await import('../contracts/chains.js');
-  const loop = {...edge('edge-4',4,4),points:[[0,0,0],[10,0,0],[10,10,0],[0,0,0]]};
-  const chain = {edges:[loop.id],closed:true,reversed:true};
-  assert.deepEqual(chainPreview([loop],chain,false,false).labels,[]);
-  assert.equal(chainPreview([loop],chain,false,false).lines.length,1);
-  assert.deepEqual(chainPreview([loop],chain).labels.map(l => l.text),['Seam']);
-  const area = chainEditor(['open','closed'],['tangent'],{chains:[chain]},null);
-  assert.doesNotMatch(area,/chain-reverse|reversed/);
-  assert.match(chainEditor(['open','closed'],[],{chains:[chain]},null),/chain-reverse/);
-  const draft = chainEditor(['closed'],[],{},{mode:'manual',path:chain});
-  assert.doesNotMatch(draft,/edge-4/);
-});

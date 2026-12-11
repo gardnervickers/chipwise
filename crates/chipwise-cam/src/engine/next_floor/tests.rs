@@ -7,38 +7,47 @@ use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use super::*;
 use crate::{Bounds, Job, analyse_step, effective_tool_library, engine, engine::environment};
 
-const SAMPLES: [(&str, &[u8], usize); 3] = [
+// Coupons with flat floors: a pocket, a pocket floor broken by a boss, and
+// a pocket on each of two sides. Each pocket's floor and each setup's top
+// face is one flat finish.
+const COUPONS: [(&str, &[u8], usize); 3] = [
     (
-        "bracket",
-        include_bytes!("../../../../../cam/samples/bracket.step"),
-        3,
+        "pocket",
+        include_bytes!("../../../../../cam/fixtures/coupons/pocket.step"),
+        2,
     ),
     (
-        "manifold",
-        include_bytes!("../../../../../cam/samples/manifold.step"),
-        6,
+        "boss-pocket",
+        include_bytes!("../../../../../cam/fixtures/coupons/boss-pocket.step"),
+        2,
     ),
     (
-        "mold",
-        include_bytes!("../../../../../cam/samples/mold.step"),
+        "flip",
+        include_bytes!("../../../../../cam/fixtures/coupons/flip.step"),
         4,
     ),
 ];
 
 #[test]
-fn flat_finish_default_sample_operations_on_precleared_stock() {
+fn flat_finish_default_coupon_operations_on_precleared_stock() {
     const FLOOR_PLAN_BUDGET_MS: f64 = 5_000.0;
     let enforce_budget =
         std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1");
     let registry = engine::NextRegistry::production();
     let cancellation = chipwise_camcore::pipeline::CancellationToken::default();
     let mut checked_untouched_top = false;
-    for (sample, step, expected_floors) in SAMPLES {
+    for (sample, step, expected_floors) in COUPONS {
         let part = analyse_step(step).unwrap();
         // Resolve the default job's exact operations and feeds without
         // cutting its rectangular blank or changing its fixtures.
         let default_job = crate::Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &engine::NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &engine::NextRegistry::default(),
+            )
             .unwrap();
         let job = &default_job.job;
         let stock_bounds = job.stock.bounds(part.bbox).unwrap();
@@ -60,7 +69,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
                 let stock = precleared_stock(stock_bounds, setup, depth, job.finish_tolerance_mm);
                 let plan = |stock: &engine::stock::JobStock| {
                     engine::run(
-                        registry.planner(&operation.kind).unwrap(),
+                        registry.planner(operation.kind.as_str()).unwrap(),
                         operation,
                         target,
                         engine::JobInputs {
@@ -82,21 +91,19 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
                         &engine::stock_reads::Reads::new(),
                     )
                 };
-                if sample == "bracket" && operation.name == "Finish top face Z-1" {
+                if sample == "pocket" && operation.name == "Finish top face Z-1" {
+                    // The untouched 1 mm top skin is more than a floor finish
+                    // takes but within what the cutter can: it plans, and
+                    // says where the stock stood.
                     let blank = engine::stock::JobStock::new(stock_bounds, job.finish_tolerance_mm);
-                    let Err(NextPlanError::Pipeline {
-                        source, message, ..
-                    }) = plan(&blank)
-                    else {
-                        panic!("The untouched 1 mm top skin should refuse floor finishing");
-                    };
-                    assert_eq!(source.kind, PlanErrorKind::ExcessFinishStock);
+                    let planned = plan(&blank).expect("the top skin is within the safe limit");
+                    let notes = planned.execution.map(|e| e.notes).unwrap_or_default();
                     assert!(
-                        message
-                            .starts_with("Incoming stock stands 1.00 mm above the floor at setup"),
-                        "{message}"
+                        notes.iter().any(|note| note.starts_with(
+                            "Finishing through more stock than a finish takes. Incoming stock stands 1.00 mm above the floor at setup"
+                        ) && note.contains("Rough this area first")),
+                        "{notes:?}"
                     );
-                    assert!(message.contains("Rough this area first"), "{message}");
                     checked_untouched_top = true;
                 }
                 let start = Instant::now();
@@ -189,6 +196,7 @@ pub(in crate::engine) fn native_kind(library: &str) -> &'static str {
         .find(|spec| spec.capabilities.library == Some(library))
         .unwrap()
         .native_kind
+        .as_str()
 }
 
 pub(in crate::engine) fn assert_parameter_errors(
@@ -212,6 +220,20 @@ pub(in crate::engine) fn assert_parameter_errors(
         };
         assert_eq!(error.to_string(), *expected, "{authored}");
     }
+}
+
+/// A kind the planner plans, for authored test operations that leave it out.
+pub(in crate::engine) fn with_planner_kind(planner: &dyn NextPlanner, authored: &Value) -> Value {
+    let mut authored = authored.clone();
+    if authored.get("kind").is_none() {
+        let kind = engine::spec::specs()
+            .iter()
+            .find(|spec| (spec.planner)().planner_type() == planner.planner_type())
+            // A stand-in planner takes any kind.
+            .map_or(engine::spec::OpKind::Roughing, |spec| spec.native_kind);
+        authored["kind"] = json!(kind);
+    }
+    authored
 }
 
 pub(in crate::engine) fn plan_with_stub(
@@ -251,7 +273,7 @@ pub(in crate::engine) fn plan_with_stub(
     };
     let operation = Operation {
         id: "test-op".into(),
-        ..serde_json::from_value(authored.clone()).unwrap()
+        ..serde_json::from_value(with_planner_kind(planner, authored)).unwrap()
     };
     let machine = crate::cutting::machine_profile(&job.machine).unwrap();
     let machine_definition = crate::catalogs::machine_profile(&job.machine).unwrap();

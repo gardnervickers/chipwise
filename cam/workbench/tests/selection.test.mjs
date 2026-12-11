@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { Ladder, edgeAngle, faceSlope } from '../contracts/ladder.js';
+import { Ladder, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../contracts/ladder.js';
 import { cutsFeature, featureTargets, withTarget, withoutTarget } from '../contracts/proposals.js';
 
 const manifest = new Manifest({
@@ -12,6 +12,7 @@ const manifest = new Manifest({
     {id:'clear', name:'Clear', schema:{targets:{featureKinds:['f1', 'f4'], faces:['planarUp'], edges:[]}}},
     {id:'surf', name:'Surface', schema:{targets:{featureKinds:['any'], faces:['upwardSurface'], edges:['openChain']}}},
     {id:'trace', name:'Trace', schema:{targets:{featureKinds:[], faces:[], edges:['openChain']}}},
+    {id:'wrap', name:'Wrap', schema:{targets:{featureKinds:[], faces:['surface'], edges:[]}}},
   ],
   featureKinds: [
     {id:'f1', label:'Bore', dimensions:'Ø{dia} · {depth} deep', address:'features', generic:false},
@@ -59,14 +60,26 @@ test('the start rung follows the open toolpath', () => {
   const clear = ladder.options(rungs, 'clear', {});
   assert.equal(clear.rungs[0].rung, 'feature');
   assert.equal(clear.rungs.some((r) => r.rung === 'group'), false);
-  // Surface toolpaths start at the tangent faces.
+  // Surface toolpaths start at the face clicked.
   const surf = ladder.options(rungs, 'surf', {});
-  assert.equal(surf.rungs[surf.start].rung, 'group');
+  assert.equal(surf.rungs[surf.start].rung, 'oneFace');
   // A field already holding single faces starts at a single face.
   const singles = ladder.options(rungs, 'surf', {faces:['face-5']});
   assert.equal(singles.rungs[singles.start].rung, 'oneFace');
   // A toolpath that takes only edges takes nothing here without an edge.
   assert.equal(ladder.options(rungs, 'trace', {}).start, -1);
+});
+
+test('a kind that takes faces takes the face a one-face feature stands for', () => {
+  const ladder = new Ladder(manifest, features);
+  // Bore 2 is all of face 5, so the ladder there holds only the bore.
+  const rungs = ladder.rungs('face-5');
+  assert.deepEqual(rungs.map((r) => r.feature.id), ['bore:2']);
+  const wrap = ladder.options(rungs, 'wrap', {});
+  assert.deepEqual(wrap.rungs.map((r) => [r.rung, r.feature.id]), [['oneFace', 'face-5']]);
+  assert.equal(wrap.start, 0);
+  // A kind that takes the feature keeps it.
+  assert.equal(ladder.options(rungs, 'clear', {}).rungs[0].feature.id, 'bore:2');
 });
 
 test('edges snap within the radius and only on the face under the cursor', () => {
@@ -76,6 +89,16 @@ test('edges snap within the radius and only on the face under the cursor', () =>
   assert.equal(ladder.nearestEdge(project, 50, 9, 'face-1', 6), null);
   assert.equal(ladder.nearestEdge(project, 50, 4, 'face-5', 6), null);
   assert.equal(ladder.nearestEdge(project, 50, 4, undefined, 6)?.id, 'edge-1');
+});
+
+test('with a sight test the nearest edge in view wins, on any face', () => {
+  const ladder = new Ladder(manifest, features);
+  const project = ([x, y]) => ({x:x*10, y:y*10, behind:false});
+  // edge-1 is nearer the cursor but hidden; edge-3 runs 5 px off, in view.
+  const seen = ([x]) => x > 14;
+  assert.equal(ladder.nearestEdge(project, 147, 4, 'face-5', 6, seen)?.id, 'edge-3');
+  assert.equal(ladder.nearestEdge(project, 50, 4, 'face-5', 6, seen), null);
+  assert.equal(ladder.nearestEdge(project, 50, 4, 'face-5', 6, () => true)?.id, 'edge-1');
 });
 
 test('a tangent chain runs on through edges in line and stops at a corner', () => {
@@ -149,4 +172,25 @@ test('a face gives its slope from flat, whichever way its normal points', () => 
   assert.equal(faceSlope([1, 0, 0]), 90);
   assert.equal(faceSlope([0, 1, 1]), 45);
   assert.equal(faceSlope([0, 0, 0]), null);
+});
+
+test('a start point is the point of the picked edge nearest the cursor, kept as a place along that edge', () => {
+  // An L-shaped edge seen from above at 10 pixels per millimetre.
+  const points = [[0, 0, -2], [8, 0, -2], [8, 5, -2]];
+  const seen = points.map(([x, y]) => ({x:x * 10, y:y * 10, behind:false}));
+  // 3 mm along 13 mm of edge, then half-way up its second leg.
+  assert.deepEqual(nearestOnEdge(points, seen, 30, 4), {point:[3, 0, -2], at:3 / 13});
+  assert.deepEqual(nearestOnEdge(points, seen, 86, 25), {point:[8, 2.5, -2], at:10.5 / 13});
+  // Past an end, the end itself.
+  assert.deepEqual(nearestOnEdge(points, seen, -20, 0), {point:[0, 0, -2], at:0});
+  // A segment behind the camera is not picked.
+  assert.equal(nearestOnEdge(points, seen.map((p) => ({...p, behind:true})), 30, 4), null);
+});
+
+test('a 45° chamfer 0.5 mm wide reads 0.5 across its edge; level and upright faces are none', () => {
+  const n = [Math.SQRT1_2, 0, Math.SQRT1_2];
+  const face = [[10, 0, 0], [10.5, 0, -0.5], [10.5, 8, -0.5], [10, 8, 0]];
+  assert.equal(chamferWidth(n, face), 0.5);
+  assert.equal(chamferWidth([0, 0, 1], face), null);
+  assert.equal(chamferWidth([1, 0, 0], face), null);
 });

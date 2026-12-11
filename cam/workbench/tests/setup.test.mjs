@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { setupSettingsBody } from '../contracts/setup.js';
-import { forSetup, inWork, itemsAfter } from '../ui/items.js';
+import { forSetup, inWork, itemsAfter } from '../contracts/items.js';
 
 // The flipped setup: turned 180° about X, zero at model (-60, 40, 25).
 const setup = {id:'bottom', origin:{reference:'part', x:'min', y:'min', z:'bottom'},

@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::spec::OpKind;
 use std::{
     cell::OnceCell,
     collections::BTreeMap,
@@ -30,11 +31,14 @@ pub(crate) mod chamfer;
 mod contour;
 pub mod environment;
 mod facing;
+mod finish_excess;
 mod frame;
 pub(crate) mod heights;
 pub(crate) mod stock_reads;
+pub use finish_excess::WARNING_READOUT as FINISH_STOCK_WARNING;
 pub use frame::OperationFrame;
 mod holes;
+pub mod leads;
 pub(crate) use holes::{breakthroughs, hole_notes};
 pub(crate) mod indexed;
 mod next_floor;
@@ -43,6 +47,7 @@ mod next_surface;
 mod next_swarf;
 pub(crate) mod next_wall;
 pub(crate) mod operation_cache;
+pub(crate) mod resolved_setup;
 
 /// Replan every operation whose cached result is reused for changed stock
 /// and panic unless the fresh plan has the same bytes.
@@ -65,8 +70,9 @@ mod wrapped_pocket;
 mod wrapped_trace;
 
 use spec::Chain;
+pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason, GapPlace, places};
 
-pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason};
+pub(crate) use adaptive_gap::stock_left_warning;
 
 use environment::{
     ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
@@ -135,7 +141,7 @@ impl NextPlanInput<'_> {
     pub fn authored_heights(&self) -> Result<AuthoredHeights, String> {
         use spec::heights::{HeightSurface, Retraction, Slot};
         let resolved = spec::heights::resolve_for(
-            &self.operation.kind,
+            self.operation.kind,
             &self.operation.overrides,
             self.operation_setup,
         )?
@@ -157,8 +163,7 @@ impl NextPlanInput<'_> {
                 .environment(self.part, self.job, self.chain.inputs.library)?;
         let stock = env
             .stock
-            .clearance_bounds()
-            .map_err(|error| error.to_string())?
+            .material_bounds()
             .ok_or("Missing stock clearance bounds")?;
         let setup = setup_mount(self.resolved_setup)?;
         let fixtures = environment::collect_fixture_meshes(self.resolved_setup, |_| true)?;
@@ -263,10 +268,13 @@ impl fmt::Display for NextPlanError {
             Self::NoAdaptiveCuts { operation, gaps } => {
                 write!(
                     f,
-                    "{operation}: Native adapter did not generate a cutting pass"
+                    "{operation}: No cuts: the tool reaches none of this stock"
                 )?;
-                if let Some(gap) = gaps.first() {
-                    write!(f, ". {}", gap.note())?;
+                if let Some(gap) = adaptive_gap::largest(gaps) {
+                    write!(f, ". Largest {}", gap.note())?;
+                    if let Some(width) = gap.width_mm() {
+                        write!(f, ", about {width:.1} mm wide")?;
+                    }
                     if gaps.len() > 1 {
                         write!(f, "; {} more stock regions", gaps.len() - 1)?;
                     }
@@ -296,8 +304,12 @@ impl fmt::Display for NextPlanError {
                 message,
             } => {
                 write!(f, "{operation} ({stage}): {message}")?;
-                if let Some([x, y, z]) = location {
-                    write!(f, " at [{x}, {y}, {z}] mm")?;
+                if let Some(location) = location {
+                    write!(
+                        f,
+                        " at {} mm",
+                        chipwise_camcore::pipeline::point_text(*location)
+                    )?;
                 }
                 Ok(())
             }
@@ -344,6 +356,34 @@ pub struct PlannedOperation {
     /// Spindle speed the strategy chose. Dispatch emits the start events.
     #[serde(skip)]
     pub(crate) spindle_rpm: Option<f64>,
+    /// Where planning did something other than what the settings asked for.
+    #[serde(default, skip_serializing_if = "PlanningRecord::is_empty")]
+    pub(crate) record: PlanningRecord,
+}
+
+/// What planning decided that differs from what a toolpath's settings asked
+/// for. It is typed, so whoever presents it chooses the words. Lead outcomes
+/// are its first member; avoidance responses and limit notes are to join it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct PlanningRecord {
+    /// Leads that were shortened, replaced or left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leads: Vec<leads::LeadOutcome>,
+}
+
+impl PlanningRecord {
+    /// Readout key the record travels under.
+    pub(crate) const READOUT: &'static str = "planningRecord";
+
+    pub fn is_empty(&self) -> bool {
+        self.leads.is_empty()
+    }
+
+    /// The record as plain lines, one for each thing it has to say, with
+    /// places given in the setup frame `to_setup` gives.
+    pub(crate) fn notes(&self, to_setup: Option<&dyn Fn([f64; 3]) -> [f64; 3]>) -> Vec<String> {
+        leads::outcome_notes(&self.leads, to_setup)
+    }
 }
 
 /// Readouts and notes that depend on the generated path and incoming stock.
@@ -398,9 +438,22 @@ pub trait NextPlanner: Send + Sync {
 
 #[derive(Default)]
 pub struct NextRegistry {
-    planners: BTreeMap<String, Box<dyn NextPlanner>>,
+    planners: BTreeMap<String, RegisteredPlanner>,
     production: bool,
     pub(crate) revision: u64,
+}
+
+pub(crate) struct RegisteredPlanner {
+    planner: Box<dyn NextPlanner>,
+    reuse: ProviderReuse,
+}
+
+#[derive(Clone, Copy)]
+enum ProviderReuse {
+    Untracked,
+    Builtin,
+    FullJob([u8; 32]),
+    Operation([u8; 32]),
 }
 
 /// Optional backing store for canonical operation paths and execution details.
@@ -421,7 +474,15 @@ impl NextRegistry {
         Self {
             planners: spec::specs()
                 .iter()
-                .map(|strategy| (strategy.native_kind.into(), (strategy.planner)()))
+                .map(|strategy| {
+                    (
+                        strategy.native_kind.into(),
+                        RegisteredPlanner {
+                            planner: (strategy.planner)(),
+                            reuse: ProviderReuse::Builtin,
+                        },
+                    )
+                })
                 .collect(),
             production: true,
             // The built-in registry is versioned by the server build.
@@ -433,9 +494,57 @@ impl NextRegistry {
         self.production
     }
 
-    /// Register a planner for the native operation kind.
+    /// Register a planner for the native operation kind. Its path is recomputed
+    /// each time, so it may read external state or any authored job field.
     pub fn register(&mut self, kind: impl Into<String>, planner: impl NextPlanner + 'static) {
-        self.planners.insert(kind.into(), Box::new(planner));
+        self.install(kind.into(), Box::new(planner), ProviderReuse::Untracked);
+    }
+
+    /// Opt a deterministic provider into reuse. Its complete authored job
+    /// and operation are inputs. The identity must distinguish its code and
+    /// configuration across processes sharing a persistent path store.
+    /// Providers reading mutable external state should use [Self::register].
+    pub fn register_cacheable(
+        &mut self,
+        kind: impl Into<String>,
+        planner: impl NextPlanner + 'static,
+        identity: &str,
+    ) {
+        self.install(
+            kind.into(),
+            Box::new(planner),
+            ProviderReuse::FullJob(
+                operation_cache::digest(("registered job planner", identity))
+                    .expect("string identity"),
+            ),
+        );
+    }
+
+    /// Install an operation-local adapter under the native planning contract.
+    /// Such an adapter may read resolved geometry, orientation, machining
+    /// parameters, tooling, machine settings and stock queries. It must
+    /// ignore sibling operations, authored names, ordering, UI fields, post
+    /// options and mutable external state. Its stable identity includes its
+    /// private settings. General plugins can use [Self::register_cacheable].
+    pub fn register_operation_strategy(
+        &mut self,
+        kind: impl Into<String>,
+        planner: impl NextPlanner + 'static,
+        identity: &str,
+    ) {
+        self.install(
+            kind.into(),
+            Box::new(planner),
+            ProviderReuse::Operation(
+                operation_cache::digest(("registered operation planner", identity))
+                    .expect("string identity"),
+            ),
+        );
+    }
+
+    fn install(&mut self, kind: String, planner: Box<dyn NextPlanner>, reuse: ProviderReuse) {
+        self.planners
+            .insert(kind, RegisteredPlanner { planner, reuse });
         self.bump_revision();
     }
 
@@ -444,8 +553,11 @@ impl NextRegistry {
         self.revision = REVISION.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(crate) fn planner_for(&self, op: &Operation) -> Result<&dyn NextPlanner, NextPlanError> {
-        self.planner(&op.kind)
+    pub(crate) fn planner_for(&self, op: &Operation) -> Result<&RegisteredPlanner, NextPlanError> {
+        self.registration(op.kind.as_str())
+            .ok_or_else(|| NextPlanError::UnsupportedKind {
+                kind: op.kind.to_string(),
+            })
     }
 
     pub fn kinds(&self) -> impl Iterator<Item = &str> {
@@ -480,7 +592,7 @@ impl NextRegistry {
             .ok_or_else(|| NextPlanError::OperationNotFound {
                 operation: id.into(),
             })?;
-        self.planner(&operation.kind)?;
+        self.planner(operation.kind.as_str())?;
         planned
             .programs
             .iter()
@@ -504,12 +616,16 @@ impl NextRegistry {
     }
 
     fn find_planner(&self, kind: &str) -> Option<&dyn NextPlanner> {
+        self.registration(kind).map(|r| r.planner.as_ref())
+    }
+
+    fn registration(&self, kind: &str) -> Option<&RegisteredPlanner> {
         let key = if self.production {
-            spec::spec(kind)?.native_kind
+            spec::spec(kind)?.native_kind.as_str()
         } else {
             kind
         };
-        self.planners.get(key).map(Box::as_ref)
+        self.planners.get(key)
     }
 }
 
@@ -523,7 +639,7 @@ fn input_error(operation: &Operation, message: impl Into<String>) -> NextPlanErr
 fn uses_swarf(job: &Job) -> bool {
     job.operations
         .iter()
-        .any(|operation| operation.enabled && operation.kind == "swarf_finish")
+        .any(|operation| operation.enabled && operation.kind == OpKind::SwarfFinish)
 }
 
 #[derive(Default)]
@@ -564,6 +680,21 @@ impl ChainGeometry {
             .as_ref()
             .map_err(Clone::clone)
     }
+}
+
+/// The stock an operation is about to be planned on, for the record a host
+/// asked for with [crate::Planner::set_stock_record].
+pub(crate) fn stock_record(
+    inputs: &JobInputs<'_>,
+    stock: &JobStock,
+) -> Option<std::sync::Arc<dyn chipwise_stockview::StockSnapshot>> {
+    stock.record(|| {
+        let (env, _) = inputs
+            .chain_geometry
+            .environment(inputs.part, inputs.job, inputs.library)
+            .ok()?;
+        Some((env.stock.blank(), env.tolerance.total()))
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -644,12 +775,12 @@ pub(crate) fn run(
     // The planner reads incoming stock through this recorder only.
     let recorder = stock_view
         .as_ref()
-        .map(|stock| stock_reads::Recorder::new(stock as &dyn StockView, reads));
+        .map(|stock| stock_reads::Recorder::new(stock.as_ref(), reads));
     if recorder.is_none() {
         reads.opaque();
     }
     // A replacement planner for a built-in kind uses that kind's chain.
-    let strategy = spec::spec(&operation.kind);
+    let strategy = spec::spec(operation.kind.as_str());
     let dispatch = strategy.map_or(Chain::Standard, |strategy| strategy.chain);
     let operation_chain = OperationChain {
         inputs,
@@ -661,17 +792,16 @@ pub(crate) fn run(
     };
     let operation_setup = inputs.operation_setup.unwrap_or(resolved_setup);
     let frame = frame::resolve(&frame::FrameSources {
-        kind: &operation.kind,
+        kind: operation.kind.as_str(),
         operation_setup,
         resolved_setup,
         setup,
-        job,
         part: part.bbox,
         stock: &job.stock,
     });
     // Hole cycles read their heights in the hole adapter.
     let milling_heights =
-        spec::heights::resolve_for(&operation.kind, &operation.overrides, operation_setup)
+        spec::heights::resolve_for(operation.kind, &operation.overrides, operation_setup)
             .map_err(|message| input_error(operation, message))?
             .filter(|_| {
                 strategy
@@ -951,7 +1081,7 @@ impl OperationChain<'_> {
                     .job_stock()
                     .initial_query_view(env.stock.blank(), env.tolerance.total())
                     .map_err(invalid)?;
-                &rolling_blank
+                rolling_blank.as_ref()
             }
             None => &env.stock,
         };

@@ -197,7 +197,7 @@ impl<'c, 'm> CylinderLevel<'c, 'm> {
         // A tool point has radial coordinate at most R + z in magnitude
         // along the cylinder normal, with a tangential offset at most r.
         let [a, b] = contact.z.map(|z| (radius + z).abs());
-        let motion_per_arc = a.max(b).hypot(contact.radius) / reference_radius;
+        let motion_per_arc = chipwise_trig::hypot(a.max(b), contact.radius) / reference_radius;
         if radius <= 0.0
             || period <= 0.0
             || !period.is_finite()
@@ -306,8 +306,9 @@ impl<'c, 'm> CylinderLevel<'c, 'm> {
                         } else {
                             let reach = 2.0
                                 * (self.radius + z).abs()
-                                * ((half / self.reference_radius).min(std::f64::consts::PI) * 0.5)
-                                    .sin();
+                                * chipwise_trig::sin(
+                                    (half / self.reference_radius).min(std::f64::consts::PI) * 0.5,
+                                );
                             level_probe_span(self.contact.rotary_mesh_source(), probe, reach)
                         }
                     }
@@ -471,7 +472,7 @@ impl LevelChart for CylinderLevel<'_, '_> {
             return Err(finite_error("Cylinder level point", Some(self.origin)));
         }
         let angle = TAU * (point.y.rem_euclid(self.period) / self.period);
-        let (sin, cos) = angle.sin_cos();
+        let (sin, cos) = chipwise_trig::sin_cos(angle);
         let axis = checked_direction(
             cos * self.seam.get() + sin * self.tangent,
             "Radial tool axis",

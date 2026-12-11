@@ -1,0 +1,34 @@
+[package]
+name = "chipwise"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Embeddable CAM library: job, stock, toolpaths, simulation and posting for any host"
+publish = false
+
+[dependencies]
+chipwise-cam = { path = "../chipwise-cam" }
+haecceity = { path = "../../cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd/crates/haecceity", default-features = false }
+chipwise-dexel = { path = "../chipwise-dexel" }
+chipwise-s5-adapter = { path = "../../cam/spikes/s5-front" }
+chipwise-contact = { path = "../chipwise-contact" }
+chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-finding = { path = "../chipwise-finding" }
+chipwise-geom = { path = "../chipwise-geom" }
+chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-post = { path = "../chipwise-post" }
+uuid = { version = "1", features = ["v4"] }
+chipwise-sim = { path = "../chipwise-sim" }
+chipwise-stockview = { path = "../chipwise-stockview" }
+chipwise-toolpath = { path = "../chipwise-toolpath" }
+chipwise-tools = { path = "../chipwise-tools" }
+chipwise-verify = { path = "../chipwise-verify" }
+serde.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+rayon.workspace = true
+
+[[example]]
+name = "coupon"

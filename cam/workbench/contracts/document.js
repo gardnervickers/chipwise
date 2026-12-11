@@ -1,6 +1,6 @@
 // Document: the job as entities with stable ids. Built from the job snapshot
 // until the server ships uniform entities; the shape is what the UI reads.
-import { get, template } from '../format.js';
+import { get, template } from '../src/lib/format.ts';
 
 function valueOf(raw) {
   return raw && typeof raw === 'object' && !Array.isArray(raw) && 'value' in raw ? raw.value : raw;
@@ -33,7 +33,7 @@ export function buildDocument(manifest, job) {
     opSetup: new Map(),
   };
   job.setups.forEach((setup, index) => {
-    const fixture = entity(manifest, 'fixture', `fixture:${setup.id}`, {workholding:setup.workholding, fixtures:setup.fixtures});
+    const fixture = entity(manifest, 'fixture', `fixture:${setup.id}`, {workholding:setup.workholding, fixtures:setup.fixtures, fixtureClearance:setup.fixtureClearance});
     const ops = setup.ops;
     for (const op of ops) { doc.ops.set(op.id, op); doc.opSetup.set(op.id, setup.id); }
     doc.setups.push({

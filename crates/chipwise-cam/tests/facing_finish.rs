@@ -1,5 +1,7 @@
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{Job, OperationTargets, Planner, analyse_step, engine::NextRegistry};
 use chipwise_geom::Vec3;
+use chipwise_stockview::DexelStock;
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::json;
 
@@ -7,14 +9,30 @@ use serde_json::json;
 mod wavefront;
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
-const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
+const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
+const PROFILE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/profile.step");
 
 #[test]
-fn default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish() {
-    for (sample, step) in [("Bracket", BRACKET), ("Manifold", MANIFOLD)] {
+fn default_coupon_facing_leaves_a_cutting_skin_for_the_flat_finish() {
+    for (sample, step) in [("pocket", POCKET), ("profile", PROFILE)] {
         let part = analyse_step(step).unwrap();
+        // Only the facing and the top face's finish run.
+        let mut job = Planner::default()
+            .plan_preview_with_registry(
+                &part,
+                chipwise_cam::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
+            .unwrap()
+            .job;
+        for operation in &mut job.operations {
+            operation.enabled = operation.kind == OpKind::Facing
+                || operation.kind == OpKind::FlatFinish && operation.name.starts_with("Finish top face");
+        }
         let planned = Planner::default()
-            .plan_with_final_stock_with_registry(&part, Job::default(), wavefront::registry())
+            .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
             .unwrap();
         let setup = &planned.plan["setups"][0];
         let targets = setup["operations"].as_array().unwrap();
@@ -34,7 +52,7 @@ fn default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish() {
             .iter()
             .find(|path| path.op.0 == id)
             .unwrap();
-        let stock = planned.committed_stock().unwrap();
+        let stock = DexelStock::behind(planned.committed_stock().unwrap().as_ref()).unwrap();
         let history = stock.history();
         let removal = history.iter().find(|record| record.op.0 == id).unwrap();
         assert!(removal.removed_mm3 > 0.0, "{sample}: {removal:?}");
@@ -82,12 +100,20 @@ fn facing_allowance_follows_the_enabled_matching_finish_and_preserves_overrides(
     let part = analyse_step(BRACKET).unwrap();
     let mut planner = Planner::default();
     let registry = NextRegistry::production();
-    let initial = planner.outline(&part, Job::default(), registry).unwrap();
+    let initial = planner
+        .outline(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            registry,
+        )
+        .unwrap();
     let mut job = initial.job;
     let facing = job
         .operations
         .iter()
-        .position(|op| op.setup == "top" && op.kind == "facing")
+        .position(|op| op.setup == "top" && op.kind == OpKind::Facing)
         .unwrap();
     let finish = job
         .operations

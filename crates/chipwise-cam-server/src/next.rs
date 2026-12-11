@@ -72,7 +72,7 @@ async fn axis_preview(
 ) -> Result<Json<Value>, ApiError> {
     let requested_rev = expected(&headers, &mut body)?;
     let request = serde_json::from_value(body).map_err(ApiError::internal_json)?;
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (rev, part, planned) = {
         let state = job.lock()?;
         check_rev(&state, requested_rev)?;
@@ -140,7 +140,7 @@ async fn plan_operation(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let requested_rev = expected(&headers, &mut Value::Null)?;
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (rev, part, planned, run, gates) = {
         let mut state = job.lock()?;
         check_rev(&state, requested_rev)?;
@@ -151,7 +151,7 @@ async fn plan_operation(
             .iter()
             .find(|operation| operation.id == op && !state.draft.is_deleted(&op))
             .ok_or_else(|| missing_operation(&op))?;
-        if !app.registry().supports(&operation.kind) {
+        if !app.registry().supports(operation.kind.as_str()) {
             let mut error =
                 ApiError::invalid(format!("no strategy available yet for {}", operation.kind));
             error.details = Some(json!({"kind":operation.kind}));

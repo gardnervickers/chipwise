@@ -610,7 +610,7 @@ impl ArcGeometry {
     }
 
     fn radial(self, f: f64) -> (Point, Point) {
-        let (sin, cos) = (f * self.sweep).sin_cos();
+        let (sin, cos) = chipwise_trig::sin_cos(f * self.sweep);
         (
             add(
                 scale(self.start_radial, cos),
@@ -645,13 +645,18 @@ impl ArcGeometry {
 
     /// Tip speed per unit progress.
     pub fn speed_at(self, f: f64) -> f64 {
-        (lerp(self.radius0, self.radius1, f) * self.sweep)
-            .hypot((self.radius1 - self.radius0).hypot(self.rise))
+        chipwise_trig::hypot(
+            lerp(self.radius0, self.radius1, f) * self.sweep,
+            chipwise_trig::hypot(self.radius1 - self.radius0, self.rise),
+        )
     }
 
     /// Maximum transverse speed per unit progress.
     pub fn radial_speed(self) -> f64 {
-        (self.radius0.max(self.radius1) * self.sweep).hypot(self.radius1 - self.radius0)
+        chipwise_trig::hypot(
+            self.radius0.max(self.radius1) * self.sweep,
+            self.radius1 - self.radius0,
+        )
     }
 
     /// Bound on tip second derivative with respect to progress.
@@ -666,8 +671,10 @@ impl ArcGeometry {
 
     /// Bound on the second derivative over a range of progress.
     pub fn curvature_between(self, first: f64, last: f64) -> f64 {
-        ((2.0 * (self.radius1 - self.radius0)).hypot(self.radius_between(first, last) * self.sweep))
-            * self.sweep.abs()
+        (chipwise_trig::hypot(
+            2.0 * (self.radius1 - self.radius0),
+            self.radius_between(first, last) * self.sweep,
+        )) * self.sweep.abs()
     }
 
     /// Integrated tip distance using three-point Gaussian quadrature.

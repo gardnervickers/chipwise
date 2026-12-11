@@ -16,6 +16,8 @@ from typing import Callable
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import suite_rules  # noqa: E402
 FEEDS = "chipwise-feeds"
 CAMCHECK = "chipwise-camcheck"
 CAM_SERVER = "chipwise-cam-server"
@@ -48,8 +50,8 @@ def check_distributions():
                 "fusion_addins/MymillCuttingData/dashboard.js",
                 "scripts/install_fusion_addins.py",
                 "cam/scripts/fetch_camlib.py", "cam/upstream-sources.json",
-                "cam/web-next/index.html", "cam/web-next/vendor/three.module.min.js",
-                "cam/web-next/vendor/LICENSE",
+                "cam/lab/index.html", "cam/lab/vendor/three.module.min.js",
+                "cam/lab/vendor/LICENSE",
                 "cam/workbench/index.html", "cam/workbench/vendor/three.module.min.js",
                 "cam/workbench/vendor/LICENSE",
                 "cam/tools/default-library.json",
@@ -77,7 +79,7 @@ def dashboard_command():
     return ("node", "--test", *dashboards)
 
 
-WORKBENCH_DIRS = ("cam/web-next/", "cam/workbench/")
+WORKBENCH_DIRS = ("cam/lab/", "cam/workbench/")
 WORKBENCH_TESTS = tuple(f"{d}tests/*.test.mjs" for d in WORKBENCH_DIRS)
 
 
@@ -86,6 +88,10 @@ def workbench_command():
     if not tests:
         raise SystemExit("No Workbench unit tests were found")
     return ("node", "--test", *tests)
+
+
+# The workbench is TypeScript; the bundle the server builds does not typecheck it.
+WORKBENCH_TYPECHECK = ("tsc", "-p", "cam/workbench")
 
 
 FETCH = ("python", "cam/scripts/fetch_camlib.py")
@@ -97,16 +103,38 @@ FEEDS_FIXTURES = ("python", "scripts/generate-rust-feeds-fixtures.py", "--check"
 BUILD_DISTRIBUTIONS = ("python", "-m", "build", "--no-isolation")
 
 
-CHECK_CAM_FAST = ("sh", "-c", "python scripts/acceptance.py run --tier fast"
-                  " && python scripts/acceptance.py diff --tier fast")
+def acceptance_command(environ=os.environ):
+    """The fast acceptance run and its baseline diff, with a thread count of its own.
+
+    The run is one process that should plan on every core. RAYON_NUM_THREADS in
+    the caller's environment is the pool each Rust test gets (2 under
+    chipwise-build). With it this lane took 317 s where it takes about 100 s,
+    so the step drops it. CHIPWISE_ACCEPTANCE_THREADS sets a limit when one is
+    wanted.
+    """
+    threads = environ.get("CHIPWISE_ACCEPTANCE_THREADS")
+    pool = ("env", f"RAYON_NUM_THREADS={threads}") if threads else ("env", "-u", "RAYON_NUM_THREADS")
+    return (*pool, "sh", "-c", "python scripts/acceptance.py run --tier fast"
+                               " && python scripts/acceptance.py diff --tier fast")
+
+
+CHECK_CAM_FAST = acceptance_command()
 
 
 CAM_FAST_STEP = "CAM acceptance fast run and baseline diff"
 
 
+# The full check builds the Rust test binaries before the lanes start, so
+# the suite cap counts running the tests only and the build is reported
+# beside it (Gardner, 2026-12-10: "compilation can be cached").
+BUILD_RUST_STEP = "Build Rust tests"
+BUILD_RUST = ("cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--workspace", "--no-run")
+
+
 def full_plan():
     return [
         Step("Verify pinned CAM dependencies", FETCH),
+        Step(BUILD_RUST_STEP, BUILD_RUST),
         Step("Rust tests", (*RUST_TEST, "--workspace"), lane="rust"),
         Step("Build native feeds executable", FEEDS_BIN, lane="python"),
         Step("Python tests", PYTEST, lane="python"),
@@ -115,6 +143,7 @@ def full_plan():
         Step("Check Python distributions", check_distributions, lane="python"),
         Step("Fusion dashboard tests", dashboard_command(), lane="node"),
         Step("Workbench unit tests", workbench_command(), lane="node"),
+        Step("Workbench typecheck", WORKBENCH_TYPECHECK, lane="node"),
         Step(CAM_FAST_STEP, CHECK_CAM_FAST, lane="cam"),
     ]
 
@@ -177,7 +206,7 @@ RUST_ASSETS = (
     ("cam/acceptance/challenges.json", ("chipwise-cam", CAM_SERVER)),
     ("cam/gcode-fixtures/", ("chipwise-gcode", "chipwise-gcode-cli")),
     ("cam/report/", ("chipwise-report",)),
-    ("cam/web-next/", (CAM_SERVER,)),
+    ("cam/lab/", (CAM_SERVER,)),
     ("cam/workbench/", (CAM_SERVER,)),
 )
 
@@ -298,6 +327,7 @@ def fast_plan(changes, metadata, all_checks=False):
         plan.append(Step("Fusion dashboard tests", dashboard_command(), "Fusion or dashboard test inputs changed", "node"))
     if all_checks or any(path.startswith(WORKBENCH_DIRS) for path in changes):
         plan.append(Step("Workbench unit tests", workbench_command(), "workbench inputs", "node"))
+        plan.append(Step("Workbench typecheck", WORKBENCH_TYPECHECK, "workbench inputs", "node"))
     if fixtures:
         plan.append(Step("Check frozen feeds fixtures", FEEDS_FIXTURES, "feeds or fixture inputs changed", "python"))
     if dist:
@@ -372,12 +402,26 @@ def execute_plan(plan):
         print("\nCheck timings (seconds)")
         for name, seconds in timings:
             print(f"  {name:<40} {seconds:9.2f}")
+        wall = time.monotonic() - started
         print(f"  {'Step total':<40} {sum(seconds for _, seconds in timings):9.2f}")
-        print(f"  {'Wall clock':<40} {time.monotonic() - started:9.2f}", flush=True)
+        print(f"  {'Wall clock':<40} {wall:9.2f}", flush=True)
     if failures:
         for name, error in failures:
             print(f"Failed: {name}: {error}", file=sys.stderr)
         raise subprocess.CalledProcessError(1, [name for name, _ in failures])
+    return wall, dict(timings)
+
+
+def check_suite_time(wall, timings):
+    """Report a full check's wall time less its Rust build against the suite cap, with the build
+    beside it. Raises when the cap is enforced and broken."""
+    build = timings.get(BUILD_RUST_STEP, 0.0)
+    slow = len(suite_rules.parse_slow_list(suite_rules.SLOW_LIST.read_text()))
+    line, passed = suite_rules.suite_time_verdict(wall - build, slow, *suite_rules.host_load(),
+                                                 suite_rules.suite_cap_enforced(), build=build)
+    print("\n" + line, flush=True)
+    if not passed:
+        raise subprocess.CalledProcessError(1, ["suite time"])
 
 
 def main():
@@ -429,7 +473,9 @@ def main():
             if not callable(step.action):
                 print(f"    {shlex.join(step.action)}")
         if not args.dry_run:
-            execute_plan(plan)
+            wall, timings = execute_plan(plan)
+            if not args.fast and not args.slow:
+                check_suite_time(wall, timings)
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"Check failed: {error}", file=sys.stderr)
         return 1

@@ -1,0 +1,392 @@
+// Opening jobs, the server's events, applying snapshots, and the one queue
+// every edit goes through.
+import { api } from '../api.ts';
+import { Manifest } from '../../contracts/manifest.js';
+import { buildDocument } from '../../contracts/document.js';
+import { subscribe } from '../../contracts/status.js';
+import { firstUnzeroed, gateStep } from '../../contracts/route.js';
+import { openWork } from '../../contracts/adder.js';
+import { S, STORE, redraw, startSig, toast, viewport } from './state.ts';
+import { beginGen, built, finished, loadPlan, pauseForEdit, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
+import { checkChainReview } from './chains.ts';
+import { openPanel, syncIssues, syncMark } from './select.ts';
+import { selectionFaces, syncSnaps } from './picking.ts';
+import { loadShop, refreshShop } from './shop.ts';
+import { syncView } from './view.ts';
+import type { Job } from '../types.ts';
+
+export async function boot() {
+  try {
+    S.manifest = await Manifest.load();
+    loadShop();
+  } catch (error: any) {
+    S.offline = error.message;
+    redraw();
+    return;
+  }
+  redraw();
+  const fromHash = new URLSearchParams(location.hash.slice(1)).get('job');
+  let stored: string | null = null;
+  try { stored = sessionStorage.getItem(STORE); } catch { /* storage unavailable */ }
+  const id = fromHash || stored;
+  if (id) {
+    try { await attach(id); return; } catch { /* fall through to the start screen */ }
+  }
+  showStart();
+}
+
+export function showStart(note = '') {
+  startSig.value = {...startSig.value, open:true, note, progress:false};
+  void loadRecent();
+}
+
+export function hideStart() { startSig.value = {...startSig.value, open:false}; }
+
+// The jobs to go back to, the open one marked. Opening another part leaves
+// each of them saved as it was.
+export async function loadRecent() {
+  let jobs: any[] = [];
+  try { jobs = await api.recent(); } catch { /* no workspace list */ }
+  startSig.value = {...startSig.value, recent:jobs};
+}
+
+export async function create(input: string | File) {
+  startSig.value = {...startSig.value, progress:true, note:typeof input === 'string' ? 'Opening the sample…' : `Reading ${input.name}…`};
+  try {
+    const created = await api.create(input);
+    await attach(created.jobId);
+  } catch (error: any) {
+    showStart(error.message);
+  }
+}
+
+export async function attach(id: string) {
+  const job = await api.job(id);
+  S.unsubscribe?.();
+  Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
+    gen:null, published:null, anchor:null, mark:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
+    panel:null, armed:null, pendingX:null, bodies:null, reimport:null, adding:null, menu:null, ostep:null, issues:null});
+  S.orient.clear();
+  viewport.pinned = null;
+  viewport.setBodyRoles({});
+  S.prints.clear();
+  S.cut = null;
+  S.pending.clear();
+  S.typed.clear();
+  S.typedStock = null;
+  S.typedSetups.clear();
+  S.drafts.clear();
+  S.chainReview = null;
+  S.chainFocus = null;
+  S.chain = null;
+  S.valuePick = S.live = S.orientPick = null;
+  S.features.clear(); S.sims.clear(); S.volumes.clear();
+  viewport.clearSetups();
+  // Nothing of the last job stays in the view: its tool and its marker.
+  viewport.showTool(null);
+  viewport.tool.visible = false;
+  viewport.setMarker(null);
+  try { sessionStorage.setItem(STORE, id); } catch { /* storage unavailable */ }
+  history.replaceState(null, '', `#job=${encodeURIComponent(id)}`);
+  hideStart();
+  S.unsubscribe = subscribe(api.events(id), onEvent);
+  apply(job);
+  void loadBodies();
+  // A new job starts with its machine, then its first setup.
+  if (!job.settings?.machine?.profileId) openPanel({kind:'machine'});
+}
+
+let refreshTimer = 0;
+export function refreshSoon(ms = 120) {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refresh, ms) as unknown as number;
+}
+
+export async function refresh() {
+  if (!S.jobId) return;
+  try {
+    apply(await api.job(S.jobId));
+    S.offline = null;
+  } catch (error: any) {
+    S.offline = error.status ? null : error.message;
+    redraw();
+  }
+}
+
+// A tab brought to the front fetches its job, which also moves the job's
+// plan ahead of saved jobs that only background tabs resumed.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshSoon(0);
+});
+
+export function onEvent(event: any) {
+  if (event.type === 'open') { refreshSoon(0); return; }
+  if (event.type === 'phase') { S.phase = event; track(event); redraw(); }
+  // The plan is published: fetch it now, and say it is loading meanwhile.
+  if (event.type === 'rev' && event.state === 'ready') { S.ready = Math.max(S.ready ?? 0, event.rev); redraw(); refreshSoon(0); }
+  // The part, its setups and the toolpaths to come are published once the
+  // features are found, long before the toolpaths are made.
+  if (event.type === 'phase' && event.pct >= 100 && event.phase !== 'planning') refreshSoon();
+  if (event.type === 'built') { finished(event); void built(event); }
+  if (event.type === 'verify' && event.pct >= 100) S.issues = null;
+  if (event.type === 'rev' || event.type === 'verify' && event.pct >= 100) refreshSoon();
+  if (event.type === 'verify') redraw();
+}
+
+// ---------- applying a snapshot ----------
+
+export function apply(job: Job) {
+  if (!job || (S.job && job.jobId === S.job.jobId && job.rev < S.job.rev)) return;
+  // A snapshot taken while the plan was still being made, arriving after the
+  // plan itself: it would start the sim waiting for a plan that is done.
+  if (S.job?.jobId === job.jobId && S.published! >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
+  // The angles of a 3+2 roughing come back as outcomes of their own; the
+  // toolpath they fold into is the one row.
+  for (const setup of job.setups) setup.ops = setup.ops.filter((op) => !op.visitOf);
+  S.job = job;
+  // Typed values show as the job has them once the server has answered and
+  // a plan with them is in: snapshots taken while planning lag behind.
+  if (!job.planning) {
+    for (const [key, entry] of S.typed) if (entry.done) S.typed.delete(key);
+    for (const [key, entry] of S.typedSetups) if (entry.done) S.typedSetups.delete(key);
+    if (S.typedStock?.done) S.typedStock = null;
+  }
+  syncIssues();
+  if (S.manifest) syncSnaps();
+  void syncChecks();
+  if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
+  api.setRevision(job.jobId, job.rev);
+  S.doc = buildDocument(S.manifest, job);
+  // What each toolpath was when last planned, shown on its row while a
+  // replan has not reached it yet.
+  if (job.planRevision === job.rev && !job.planning) S.planned = new Map(S.doc.ops);
+  checkChainReview(job);
+  if (S.focus && !job.setups.some((s) => s.id === S.focus)) S.focus = null;
+  // A job opens on its toolpaths, with each setup's steps above them: as
+  // much as there is to see, as soon as it is there.
+  if (!S.stage && job.setups.length) {
+    S.stage = 'toolpaths';
+    S.routeSetup = firstUnzeroed(job)?.id ?? job.setups[0]?.id ?? null;
+    S.step = gateStep(S.manifest);
+  }
+  if (!job.setups.some((s) => s.id === S.routeSetup)) S.routeSetup = job.setups[0]?.id ?? null;
+  if (S.gen && placeBuilt()) rebuildTimeline();
+  document.title = `${job.file?.name ?? 'Chipwise'} · Chipwise`;
+  if (!S.sims.size) rebuildTimeline();
+  refreshShop();
+  void loadGeometry(job);
+  const planned = job.planRevision === job.rev && !job.planning;
+  if (planned) void loadPlan(job);
+  else if (job.planning) beginGen(job.rev);
+  syncMark();
+  showWorking();
+  syncOpenWork();
+  syncView();
+  redraw();
+}
+
+// Faces of a setup that no toolpath cuts yet are outlined in the view.
+export function syncOpenWork() {
+  for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}: any) => feature.faces ?? []));
+}
+
+// Part, fixtures and features only change when setups do.
+async function loadGeometry(job: Job) {
+  const key = JSON.stringify(job.setups.map((s) => [s.id, s.frame, s.stockBounds, s.fixtures, s.wcs]));
+  if (key === S.sceneKey) return;
+  S.sceneKey = key;
+  viewport.clearSetups(job.setups.map((s) => s.id));
+  if (!job.setups.length) { void loadModel(job); return; }
+  for (const setup of job.setups) viewport.placeSetup(setup.id, setup);
+  const rev = job.rev;
+  await Promise.all(job.setups.map(async (setup) => {
+    try {
+      const [part, fixtures, features] = await Promise.all([
+        api.mesh(job.jobId, 'part', setup.id), api.mesh(job.jobId, 'fixtures', setup.id).catch(() => null),
+        api.features(job.jobId, setup.id)]);
+      if (S.job?.jobId !== job.jobId) return;
+      await viewport.setPart(setup.id, part);
+      if (fixtures) await viewport.setFixtures(setup.id, fixtures);
+      S.features.set(setup.id, features);
+    } catch (error: any) {
+      if (error.status !== 409 && error.status !== 425) console.warn('geometry', setup.id, error);
+    }
+  }));
+  // An empty job has nothing to frame yet; its first setup does.
+  if (S.firstView !== job.jobId && job.setups.length) { S.firstView = job.jobId; viewport.home(false); }
+  viewport.layoutMachine();
+  syncOpenWork();
+  if (S.job?.rev === rev) { syncView(); redraw(); }
+}
+
+// A job with no setups yet shows the part as modelled, so the machine and
+// the first setup are picked looking at it.
+const MODEL_VIEW = '';
+async function loadModel(job: Job) {
+  // The part is analysed after the job opens; until then the server says
+  // it has no part yet, so ask again for a while.
+  for (let wait = 400; wait < 8000; wait *= 1.5) {
+    if (S.job?.jobId !== job.jobId || S.job.setups.length) return;
+    try {
+      const bounds = S.job.file?.modelBounds ?? (await api.job(job.jobId)).file?.modelBounds;
+      const part = await api.mesh(job.jobId, 'part');
+      if (S.job?.jobId !== job.jobId || S.job.setups.length) return;
+      if (bounds) viewport.placeSetup(MODEL_VIEW, {partBounds:bounds, frame:{originModel:[0, 0, 0], rotation:[[1, 0, 0], [0, 1, 0], [0, 0, 1]]}});
+      // No setup, so no zero to show yet.
+      const shown = viewport.setup(MODEL_VIEW);
+      if (shown.origin) shown.origin.visible = false;
+      await viewport.setPart(MODEL_VIEW, part);
+      viewport.activate(MODEL_VIEW, false);
+      viewport.home(false);
+      return;
+    } catch { await new Promise((resolve) => setTimeout(resolve, wait)); }
+  }
+}
+
+export async function loadBodies() {
+  const id = S.jobId;
+  for (let wait = 400; wait < 8000; wait *= 1.5) {
+    try {
+      const bodies = await api.bodies(id!);
+      if (S.jobId !== id) return;
+      S.bodies = bodies;
+      viewport.setBodyRoles(bodies.selection ?? {});
+      syncView();
+      redraw();
+      return;
+    } catch (error: any) {
+      // Not analysed yet; a server without bodies says 404.
+      if (error.status === 404 || S.jobId !== id) return;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
+// ---------- edits ----------
+
+let queue: Promise<any> = Promise.resolve();
+export function enqueue(label: string, run: (id: string) => Promise<any>): Promise<any> {
+  pauseForEdit();
+  queue = queue.then(async () => {
+    try {
+      // An edit that aims at features is checked against the last plan with
+      // the same setups; while a change to the setups is being planned the
+      // server says "too early", so wait for it and send again.
+      let result;
+      for (let attempt = 0; ; attempt++) {
+        try { result = await run(S.jobId!); break; } catch (error: any) {
+          if (error.status !== 425 || attempt >= 3) throw error;
+          await planSettled();
+        }
+      }
+      if (result?.job) apply(result.job);
+      else refreshSoon(0);
+      return result;
+    } catch (error: any) {
+      if (error.status === 409) { await refresh(); toast('The job changed. Showing the latest version.'); }
+      else if (error.status === 425) { refreshSoon(400); toast('Still planning. Try again in a moment.'); }
+      else { toast(error.message || `${label} failed`, true); refreshSoon(0); }
+    }
+  });
+  return queue;
+}
+
+// Resolves once the server has published a plan for the job's revision.
+async function planSettled(limit = 180000) {
+  const until = Date.now() + limit;
+  while (Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const job = await api.job(S.jobId!).catch(() => null);
+    if (job) apply(job);
+    if (job && job.planRevision === job.rev && !job.planning) return;
+  }
+}
+
+export async function undo() {
+  // Undoing a new version of the model opens the job as it was.
+  const back = S.swapBack;
+  if (!S.job?.history?.undo && back?.from === S.jobId) {
+    S.swapBack = null;
+    try { await attach(back.to); toast(`Back on ${back.name}`); } catch (error: any) { toast(error.message, true); }
+    return;
+  }
+  void enqueue('Undo', (id) => api.history(id, 'undo'));
+}
+export const redo = () => enqueue('Redo', (id) => api.history(id, 'redo'));
+
+// Starts downloads from links that live outside any menu.
+export function download(files: {name: string, url: string}[]) {
+  files.forEach((f, i) => setTimeout(() => {
+    const a = document.createElement('a');
+    a.href = f.url;
+    a.download = f.name;
+    a.hidden = true;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }, i * 250));
+}
+
+// The job as a file in the downloads, to open again later.
+export async function saveJob() {
+  if (!S.jobId || !S.job) return;
+  try {
+    const text = await api.saveFile(S.jobId);
+    const href = URL.createObjectURL(new Blob([text], {type:'application/json'}));
+    download([{name:`${S.job.file.name.replace(/\.(step|stp)$/i, '')}.chipwise.json`, url:href}]);
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+    toast('Job saved to your downloads.');
+  } catch (error: any) { toast(error.message, true); }
+}
+
+// A newer version of the model: compared first, then the job moves onto it
+// as a new job when the operator says so. The old job stays as it was.
+export async function compareModel(file: File | undefined) {
+  const id = S.jobId;
+  if (!id || !file) return;
+  if (S.panel?.kind !== 'model') openPanel({kind:'model'});
+  S.reimport = {file, name:file.name};
+  redraw();
+  try {
+    const result = await api.reimport(id, file, false);
+    const {report, preview} = result;
+    if (S.jobId !== id || S.reimport?.file !== file) return;
+    S.reimport = {file, name:file.name, report};
+    // The faces the new version changes, lit on the part as it is now, and
+    // the new version drawn see-through over it.
+    viewport.setHighlight(selectionFaces(), [...(report?.faces?.movedIds ?? []), ...(report?.faces?.lostIds ?? [])]);
+    if (preview?.model) {
+      const setup = viewport.active || undefined;
+      api.mesh(id, 'part', setup, undefined, undefined, preview.model)
+        .then((bytes) => { if (S.reimport?.file === file) viewport.setModelGhost(viewport.active, bytes); }).catch(() => {});
+    }
+  } catch (error: any) {
+    if (S.jobId !== id) return;
+    S.reimport = {error:error.message};
+  }
+  redraw();
+}
+
+export async function useModel() {
+  const r = S.reimport;
+  if (!r?.report || r.applying) return;
+  S.reimport = {...r, applying:true};
+  redraw();
+  try {
+    const before = {id:S.jobId, name:S.job?.file?.name ?? 'the previous version'};
+    const {jobId} = await api.reimport(S.jobId!, r.file, true);
+    // The toolpaths keep their ids on the new model, so a marked issue is
+    // looked for again in its plan.
+    const mark = S.mark;
+    // The new version is a new job; undo in it goes back to the old one
+    // until it has edits of its own.
+    S.swapBack = {from:jobId, to:before.id, name:before.name};
+    await attach(jobId);
+    S.mark = mark;
+    syncMark();
+    toast(`The job is on ${r.name} now`);
+  } catch (error: any) {
+    S.reimport = {error:error.message};
+    redraw();
+  }
+}

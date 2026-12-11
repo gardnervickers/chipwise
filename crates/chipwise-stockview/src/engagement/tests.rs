@@ -1,5 +1,5 @@
 use super::*;
-use crate::{DexelStock, StockView, fixtures::*};
+use crate::{DexelStock, StockView, fixtures::*, measure::Engage};
 use chipwise_dexel::{
     stock::{
         PoseMove, StockShape,
@@ -74,6 +74,10 @@ fn chronological_fixture(count: usize, tilted: bool) -> (PlanningStock, Vec<Moti
         .enumerate()
         .map(|(item, pose)| Motion {
             pose,
+            ends: [pose.from, pose.to].map(|end| Pose {
+                tip: chipwise_geom::Point3::from_array(end.tip),
+                axis: Unit3::new(chipwise_geom::Vec3::from_array(end.axis)).unwrap(),
+            }),
             kind: MoveKind::Cut,
             span: 0,
             item,
@@ -312,7 +316,7 @@ fn snapshot_summaries_match_single_pose_bits_across_thread_counts() {
             (pose, [Unit3::X, -Unit3::Y, -pose.axis][i as usize % 3])
         })
         .collect();
-    for view in [&analytic as &dyn StockView, &stock] {
+    for view in [&analytic as &dyn Engage, &stock] {
         let single: Vec<_> = queries
             .iter()
             .map(|&(pose, heading)| {

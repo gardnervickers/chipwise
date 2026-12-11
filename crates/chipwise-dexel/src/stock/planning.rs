@@ -8,6 +8,42 @@ use std::sync::OnceLock;
 // grids instead, including a thin blank that would pass a voxel-only limit.
 const MAX_PLANNING_RAYS: usize = 2_000_000;
 
+fn planning_rays([nx, ny, nz]: [usize; 3]) -> usize {
+    nx * ny + ny * nz + nz * nx
+}
+
+/// The finest spacing, no finer than `requested`, at which a planning stock
+/// of this shape fits the kernel's grid and ray budgets. It is `requested`
+/// itself whenever that fits.
+pub fn fitted_spacing(shape: StockShape, requested: f64) -> Result<f64, String> {
+    if !requested.is_finite() || requested <= 0.0 {
+        return Err("Stock spacing must be finite and positive".into());
+    }
+    let (min, max) = shape.bounds()?;
+    let fits = |spacing: f64| {
+        let cells = Grid::cells(min, max, spacing);
+        cells.iter().all(|&n| n <= MAX_AXIS_CELLS) && planning_rays(cells) <= MAX_PLANNING_RAYS
+    };
+    if fits(requested) {
+        return Ok(requested);
+    }
+    // Both budgets fall as the spacing grows. Start from their continuous
+    // bounds and step up past the rounding of whole cells.
+    let side: [f64; 3] = std::array::from_fn(|i| max[i] - min[i]);
+    let longest = side.into_iter().fold(0.0, f64::max);
+    let faces = side[0] * side[1] + side[1] * side[2] + side[2] * side[0];
+    let mut spacing = requested
+        .max(longest / MAX_AXIS_CELLS as f64)
+        .max((faces / MAX_PLANNING_RAYS as f64).sqrt());
+    for _ in 0..4096 {
+        if fits(spacing) {
+            return Ok(spacing);
+        }
+        spacing *= 1.0 + 1.0 / 1024.0;
+    }
+    Err("Stock bounds are not representable on the planning grid".into())
+}
+
 #[inline]
 fn current_vote(ray: &Ray, coordinate: f64) -> Option<bool> {
     let source = match &ray.intervals {
@@ -26,11 +62,19 @@ fn current_vote(ray: &Ray, coordinate: f64) -> Option<bool> {
 
 mod boundary;
 mod clearance;
+mod read_tiles;
+pub use read_tiles::RayTileReads;
 mod cutter_contact;
 pub use cutter_contact::{CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep};
+mod columns;
 mod engagement;
+mod oriented;
+mod reach;
 mod sparse;
+mod tiles;
 pub use engagement::{CuttingReplay, EngagementReplay};
+pub use oriented::OrientedBox;
+pub use tiles::{RayChanges, TileStore};
 
 /// Radial law of one axial slab. All dimensions are in millimetres.
 #[derive(Clone, Copy, Debug)]
@@ -122,6 +166,8 @@ impl ProfileSlab {
 
 /// A continued positional sweep and its incremental material removal.
 pub struct PlanningSweep {
+    /// Populated for consumers that registered sampled views on the predecessor.
+    pub changed_tiles: Option<RayChanges>,
     pub stock: PlanningStock,
     pub collisions: Vec<Collision>,
     pub removed_mm3: f64,
@@ -212,8 +258,7 @@ fn sweep_continuation(
         .spacing
         .unwrap_or_else(|| 0.2f64.max(longest / 256.0));
     let grid = Grid::with_pitch(min, max, spacing)?;
-    let [nx, ny, nz] = grid.dims;
-    if nx * ny + ny * nz + nz * nx > MAX_PLANNING_RAYS {
+    if planning_rays(grid.dims) > MAX_PLANNING_RAYS {
         return Err(format!(
             "Stock at {spacing:.6} mm pitch exceeds the planning budget of {MAX_PLANNING_RAYS} dexel rays"
         ));
@@ -311,6 +356,7 @@ fn sweep_continuation(
                     offset,
                     None,
                     &NEVER_CANCELED,
+                    None,
                 );
                 if profiling && let Ok(output) = output {
                     eprintln!(
@@ -344,14 +390,57 @@ fn sweep_continuation(
         ..
     } = totals;
     let collisions: Vec<_> = collisions.into_values().collect();
-    let stock = Simulation {
-        summary: Summary {
-            remaining_mm3,
-            collisions: collisions.len(),
-            ..Summary::default()
-        },
-        collisions: Vec::new(),
-        regions: Vec::new(),
+    // Capture which parent views already exist exactly once. Another reader
+    // can initialize a previously cold view at any time during this commit.
+    // A cold child may rebuild independently without retaining its parent.
+    // Continuation accepts numerically equal grids. Share derived bytes only
+    // for identical grid bits, including the signs of zero at the origin.
+    let view_parent = planning_predecessor.filter(|p| {
+        let old = p.stock.grid;
+        old.min.map(f64::to_bits) == grid.min.map(f64::to_bits)
+            && old.max.map(f64::to_bits) == grid.max.map(f64::to_bits)
+            && old.pitch.map(f64::to_bits) == grid.pitch.map(f64::to_bits)
+    });
+    let prior_hash = view_parent.and_then(|p| p.material_chunks.get());
+    let prior_columns = std::array::from_fn(|axis| view_parent.and_then(|p| p.columns[axis].get()));
+    let prior_mesh = view_parent.and_then(|p| {
+        p.native_patches
+            .get()
+            .filter(|view| view.has_retained(p.stock.grid))
+    });
+    let track_planes =
+        view_parent.is_some_and(|p| p.track_planes.load(std::sync::atomic::Ordering::Relaxed));
+    let mut changed_tiles = None;
+    let mut material_chunks = OnceLock::new();
+    let mut columns = Default::default();
+    let mut native_patches = OnceLock::new();
+    if let Some(previous) = previous
+        && (track_planes
+            || prior_hash.is_some()
+            || prior_columns.iter().any(Option::is_some)
+            || prior_mesh.is_some())
+    {
+        let changes = tiles::RayChanges::between(
+            previous,
+            &rays,
+            prior_hash.is_some(),
+            prior_columns.map(|c| track_planes || c.is_some()),
+            prior_mesh.is_some(),
+        );
+        if let Some(parent) = prior_hash {
+            material_chunks = OnceLock::from(parent.successor(&changes));
+        }
+        columns = prior_columns
+            .map(|p| p.map_or_else(OnceLock::new, |c| OnceLock::from(c.successor(&changes))));
+        if let Some(parent) = prior_mesh {
+            native_patches = OnceLock::from(parent.successor(&changes.mesh_layers));
+        }
+        if track_planes {
+            changed_tiles = Some(changes);
+        }
+    }
+    let stock = SweptStock {
+        replay_geometry: None,
         grid,
         rays,
         sweeps: ReplayVec::append(
@@ -362,13 +451,7 @@ fn sweep_continuation(
             }),
         ),
         moves: ReplayVec::append(previous_moves, moves.iter().map(recorded)),
-        classes: Classes::Unclassified,
-        part_columns: Vec::new(),
-        final_deviation: Samples::default(),
-        surface_gouges: Vec::new(),
-        part: None,
-        finish_tolerance: settings.finish_tolerance,
-        removal: None,
+        remaining_mm3,
     };
     let geometry = if moves.is_empty() {
         prior_geometry
@@ -382,12 +465,26 @@ fn sweep_continuation(
         }))
     };
     Ok(PlanningSweep {
+        changed_tiles,
         stock: PlanningStock {
             stock,
             geometry,
             box_blank,
             uncut_box,
             sparse_remaining,
+            track_planes: Default::default(),
+            material_chunks,
+            columns,
+            native_patches,
+            native_patch_budget: planning_predecessor
+                .map_or_else(Arc::default, |p| p.native_patch_budget.clone()),
+            uncompressible: std::sync::atomic::AtomicBool::new(planning_predecessor.is_some_and(
+                |stock| {
+                    stock
+                        .uncompressible
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                },
+            )),
         },
         removed_mm3,
         collisions,
@@ -501,11 +598,20 @@ fn recorded(movement: &PoseMove) -> RecordedMove {
 
 /// Native rays plus removal history. This stock has no part deviation labels.
 pub struct PlanningStock {
-    stock: Simulation,
+    stock: SweptStock,
     geometry: Option<Arc<MotionBlock>>,
     box_blank: bool,
     uncut_box: bool,
     sparse_remaining: Option<sparse::Remaining>,
+    /// Per axis, where along each column uncut material can be.
+    columns: [OnceLock<columns::Columns>; 3],
+    track_planes: std::sync::atomic::AtomicBool,
+    material_chunks: OnceLock<tiles::MaterialChunks>,
+    native_patches: OnceLock<boundary::NativePatches>,
+    native_patch_budget: Arc<boundary::PatchBudget>,
+    /// This stock, or one it was cut from, has too many changed slices for
+    /// its boundary to be meshed on them. See [boundary::mesh].
+    uncompressible: std::sync::atomic::AtomicBool,
 }
 
 struct MotionBlock {
@@ -526,6 +632,13 @@ impl Drop for MotionBlock {
 }
 
 impl PlanningStock {
+    /// Ask the next continuation for its changed ray projections. A concurrent
+    /// continuation that already started may return no delta; rebuild then.
+    pub fn track_plane_tiles(&self) {
+        self.track_planes
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Fingerprint the native material votes, independent of replay time,
     /// the tool that removed material, and first-removal provenance.
     pub fn material_fingerprint(&self) -> [u8; 32] {
@@ -543,41 +656,9 @@ impl PlanningStock {
             u8::from(self.uncut_box),
             u8::from(self.is_empty()),
         ]);
-        for ray in sim.rays.iter().flat_map(ReplayVec::iter) {
-            if let Some(material) = ray.material {
-                hash.update([1]);
-                hash.update(material.low.to_le_bytes());
-                hash.update(material.high.to_le_bytes());
-            } else {
-                hash.update([0]);
-            }
-            let write_run = |hash: &mut Sha256, (range, live): (Range, bool)| {
-                hash.update([if live { 1 } else { 2 }]);
-                hash.update(range.low.to_le_bytes());
-                hash.update(range.high.to_le_bytes());
-            };
-            let mut run: Option<(Range, bool)> = None;
-            for interval in ray.intervals.iter() {
-                let live = interval.source == UNCUT;
-                match &mut run {
-                    Some((range, was_live))
-                        if *was_live == live && range.high == interval.range.low =>
-                    {
-                        range.high = interval.range.high;
-                    }
-                    _ => {
-                        if let Some(previous) = run.replace((interval.range, live)) {
-                            write_run(&mut hash, previous);
-                        }
-                    }
-                }
-            }
-            if let Some(last) = run {
-                write_run(&mut hash, last);
-            }
-            hash.update([0]);
-        }
-        hash.finalize().into()
+        self.material_chunks
+            .get_or_init(|| tiles::MaterialChunks::new(sim))
+            .finish(sim, hash)
     }
 
     /// Use this snapshot's final material to start an independent replay.
@@ -655,7 +736,7 @@ impl PlanningStock {
     pub fn remaining_mm3(&self) -> f64 {
         self.sparse_remaining
             .as_ref()
-            .map_or(self.stock.summary.remaining_mm3, |summary| {
+            .map_or(self.stock.remaining_mm3, |summary| {
                 summary.volume(&self.stock)
             })
     }
@@ -664,6 +745,48 @@ impl PlanningStock {
         self.sparse_remaining
             .as_ref()
             .map_or_else(|| self.remaining_mm3() == 0.0, |summary| summary.is_empty())
+    }
+
+    /// The least and greatest `direction · p` over the material, or `None`
+    /// when none is left, read from the rays without contouring them.
+    ///
+    /// A point's vote needs an uncut interval on at least one of its rays,
+    /// and each ray speaks for its cell's cross-section. So every point of
+    /// material lies in a box spanned by a cell's cross-section and the
+    /// envelope of its ray's uncut intervals. The answer covers all those
+    /// boxes: it is never narrower than the material. It is wider than the
+    /// contoured boundary by up to a cell's cross-section, and wherever one
+    /// ray keeps material that the votes of its cell remove.
+    pub fn material_extent(&self, direction: Point) -> Option<[f64; 2]> {
+        if self.is_empty() {
+            return None;
+        }
+        let grid = self.stock.grid;
+        // Along one axis, the least and greatest of `direction · p` over
+        // the span from `low` to `high`.
+        let span = |axis: usize, low: f64, high: f64| {
+            let (a, b) = (direction[axis] * low, direction[axis] * high);
+            [a.min(b), a.max(b)]
+        };
+        let mut extent = [f64::INFINITY, f64::NEG_INFINITY];
+        for (axis, rays) in self.stock.rays.iter().enumerate() {
+            let (u, v) = axes(axis);
+            let cell = |along: usize, index: usize| {
+                let low = grid.min[along] + grid.pitch[along] * index as f64;
+                span(along, low, low + grid.pitch[along])
+            };
+            for (index, ray) in rays.iter().enumerate() {
+                let Some(material) = ray.material else {
+                    continue;
+                };
+                let along = span(axis, material.low, material.high);
+                let (across_u, across_v) =
+                    (cell(u, index % grid.dims[u]), cell(v, index / grid.dims[u]));
+                extent[0] = extent[0].min(along[0] + across_u[0] + across_v[0]);
+                extent[1] = extent[1].max(along[1] + across_u[1] + across_v[1]);
+            }
+        }
+        (extent[0] <= extent[1]).then_some(extent)
     }
 
     /// Center of volume using the same three ray grids as the volume estimate.
@@ -697,17 +820,38 @@ impl PlanningStock {
     /// Bounds estimated from the surviving intervals along each dexel axis.
     /// This queries the replay directly, without rasterizing a stock mesh.
     pub fn material_extents(&self) -> Option<(Point, Point)> {
+        self.material_extents_in([f64::NEG_INFINITY; 3], [f64::INFINITY; 3])
+    }
+
+    /// [Self::material_extents] of the stock inside a box. A ray counts when
+    /// its line passes through the box, and contributes the part of its
+    /// surviving intervals that lies inside. `None` when the rays along some
+    /// axis find no stock there, as in a box thinner than the ray spacing.
+    pub fn material_extents_in(&self, clip_min: Point, clip_max: Point) -> Option<(Point, Point)> {
+        let grid = self.stock.grid;
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
         for (axis, rays) in self.stock.rays.iter().enumerate() {
-            for ray in rays.iter() {
+            let (u, v) = axes(axis);
+            for (index, ray) in rays.iter().enumerate() {
+                let line = ray_point(grid, axis, index % grid.dims[u], index / grid.dims[u]);
+                if [u, v]
+                    .into_iter()
+                    .any(|side| line[side] < clip_min[side] || line[side] > clip_max[side])
+                {
+                    continue;
+                }
                 for interval in ray
                     .intervals
                     .iter()
                     .filter(|interval| interval.source == UNCUT)
                 {
-                    min[axis] = min[axis].min(interval.range.low);
-                    max[axis] = max[axis].max(interval.range.high);
+                    let low = interval.range.low.max(clip_min[axis]);
+                    let high = interval.range.high.min(clip_max[axis]);
+                    if low < high {
+                        min[axis] = min[axis].min(low);
+                        max[axis] = max[axis].max(high);
+                    }
                 }
             }
             if min[axis] > max[axis] {
@@ -777,22 +921,28 @@ impl PlanningStock {
             return Err("Invalid stock query origin".into());
         }
         if let Some(axis) = cartesian_axis(direction) {
-            return Ok(self.cartesian_height(origin, axis, direction[axis], false));
+            return Ok(self.cartesian_height(origin, axis, direction[axis].signum(), false));
         }
         self.stock.ray_top(origin, direction)
     }
 
-    /// Returns whether the final stock height along this line is at least zero.
+    /// Whether stock stands beyond the origin along this line. Stock that
+    /// only touches the origin's plane does not count.
+    ///
+    /// Along a grid axis this is exact on the ray through the origin's cell:
+    /// a plane the stock was cut to has nothing above it, and a skim thinner
+    /// than half a cell still does. The cross rays, which speak for a cell
+    /// at its centre, decide only the cells wholly beyond the plane.
     pub fn has_material_above(&self, origin: Point, direction: Point) -> Result<bool, String> {
         if !origin.into_iter().all(f64::is_finite) {
             return Err("Invalid stock query origin".into());
         }
         if let Some(axis) = cartesian_axis(direction) {
-            return Ok(self
-                .cartesian_height(origin, axis, direction[axis], true)
-                .is_some());
+            return Ok(self.cartesian_above(origin, axis, direction[axis].signum()));
         }
-        Ok(self.height(origin, direction)?.is_some_and(|z| z >= 0.0))
+        Ok(self
+            .height(origin, direction)?
+            .is_some_and(|z| z > RAY_SNAP_MM))
     }
 
     fn cartesian_height(
@@ -801,6 +951,20 @@ impl PlanningStock {
         axis: usize,
         sign: f64,
         above_plane: bool,
+    ) -> Option<f64> {
+        self.column_height(origin, axis, sign, above_plane, true)
+    }
+
+    /// [Self::cartesian_height]. With `skip_empty`, cells of the column no
+    /// uncut interval reaches are not searched: they hold no material
+    /// wherever in them the point is, so the answer is the same.
+    fn column_height(
+        &self,
+        origin: Point,
+        axis: usize,
+        sign: f64,
+        above_plane: bool,
+        skip_empty: bool,
     ) -> Option<f64> {
         let sim = &self.stock;
         let grid = sim.grid;
@@ -882,8 +1046,78 @@ impl PlanningStock {
             (boundary != if upward { low } else { high } && material(None))
                 .then(|| signed_height(boundary))
         };
-        (first..len).find_map(|i| {
-            height_in_cell(cell_at(i)).filter(|&height| !above_plane || height >= 0.0)
+        // The cross rays speak for a cell at its centre. In the cell the
+        // plane passes through, that centre can lie on the wrong side of the
+        // plane, or beyond a skin thinner than half a cell. There the ray
+        // along the query axis is exact: it holds the stock's true extent
+        // above the plane on its own line. The cross rays still say where
+        // the stock ends sideways, as they do in a point's vote.
+        let cross_votes = |cell: usize| {
+            (
+                current_vote(&first_cross[indices[v] + grid.dims[v] * cell], origin[u]),
+                current_vote(&second_cross[cell + len * indices[u]], origin[v]),
+            )
+        };
+        let standing_on_axis = |cell: usize| {
+            let (low, high) = (boundary_at(cell), boundary_at(cell + 1));
+            let beyond = if upward {
+                Range::new(origin[axis] + RAY_SNAP_MM, high)
+            } else {
+                Range::new(low, origin[axis] - RAY_SNAP_MM)
+            };
+            if beyond.low >= beyond.high || !axial.has_material(beyond) {
+                return false;
+            }
+            let mut votes = cross_votes(cell);
+            // Removed at the centre says nothing of a skin that ends short
+            // of it. The cell the skin stands on does.
+            let toward_stock = if upward {
+                cell.checked_sub(1)
+            } else {
+                (cell + 1 < len).then_some(cell + 1)
+            };
+            if votes == (Some(false), Some(false))
+                && let Some(support) = toward_stock
+            {
+                votes = cross_votes(support);
+            }
+            // With the axial ray uncut, a point is stock unless both cross
+            // rays agree that it is not.
+            !(votes.0 == votes.1 && votes.0 != Some(true))
+        };
+        let mut searched = first..len;
+        if skip_empty {
+            let bounds = self.column_bounds(axis, [indices[u], indices[v]])?;
+            let (low, high) = (bounds.low, bounds.high);
+            let [low, high] = if increasing {
+                [low, high]
+            } else {
+                [len - 1 - high, len - 1 - low]
+            };
+            searched = first.max(low)..(high + 1).max(first);
+        }
+        searched.find_map(|i| {
+            let cell = cell_at(i);
+            if !above_plane {
+                return height_in_cell(cell);
+            }
+            let outer = outer_height(cell);
+            if outer < 0.0 {
+                return None;
+            }
+            let near = signed_height(boundary_at(cell + usize::from(!upward)));
+            if near > 0.0 {
+                // Wholly beyond the plane: the cell's own vote.
+                return height_in_cell(cell).filter(|&height| height >= 0.0);
+            }
+            if standing_on_axis(cell) {
+                return Some(outer);
+            }
+            let centre = signed_height(boundary_at(cell).midpoint(boundary_at(cell + 1)));
+            (centre > 0.0)
+                .then(|| height_in_cell(cell))
+                .flatten()
+                .filter(|&height| height >= 0.0)
         })
     }
 
@@ -931,7 +1165,7 @@ impl PlanningStock {
         if self.is_empty() {
             return Ok(StockMesh::default());
         }
-        boundary::mesh(&self.stock, self.box_blank)
+        boundary::mesh(self)
     }
 
     /// Build a spatial index over the commanded envelopes retained by this
@@ -947,11 +1181,245 @@ impl PlanningStock {
     }
 }
 
+/// One ray's current material for [PlanningStock::material_fingerprint]:
+/// its cached envelope, then its live and removed runs.
+fn hash_ray(hash: &mut Sha256, ray: &Ray) {
+    if let Some(material) = ray.material {
+        hash.update([1]);
+        hash.update(material.low.to_le_bytes());
+        hash.update(material.high.to_le_bytes());
+    } else {
+        hash.update([0]);
+    }
+    let write_run = |hash: &mut Sha256, (range, live): (Range, bool)| {
+        hash.update([if live { 1 } else { 2 }]);
+        hash.update(range.low.to_le_bytes());
+        hash.update(range.high.to_le_bytes());
+    };
+    let mut run: Option<(Range, bool)> = None;
+    for interval in ray.intervals.iter() {
+        let live = interval.source == UNCUT;
+        match &mut run {
+            Some((range, was_live)) if *was_live == live && range.high == interval.range.low => {
+                range.high = interval.range.high;
+            }
+            _ => {
+                if let Some(previous) = run.replace((interval.range, live)) {
+                    write_run(hash, previous);
+                }
+            }
+        }
+    }
+    if let Some(last) = run {
+        write_run(hash, last);
+    }
+    hash.update([0]);
+}
+
+/// The grid axis a unit direction runs along, when it does to within
+/// rounding. A chart turned a quarter turn about a grid axis carries its
+/// normal on another grid axis only up to the rounding of the turn, about
+/// 1e-16 off; reading along the grid axis there differs by no more than
+/// that times the distance read.
 fn cartesian_axis(direction: Point) -> Option<usize> {
+    const ROUNDING: f64 = 1e-12;
     (0..3).find(|&axis| {
         let (u, v) = axes(axis);
-        direction[axis].abs() == 1.0 && direction[u] == 0.0 && direction[v] == 0.0
+        (direction[axis].abs() - 1.0).abs() <= ROUNDING
+            && direction[u].abs() <= ROUNDING
+            && direction[v].abs() <= ROUNDING
     })
+}
+
+#[cfg(test)]
+mod fitted_spacing_tests {
+    use super::*;
+
+    fn plate(x: f64, y: f64, z: f64) -> StockShape {
+        StockShape::Box {
+            min: [0.0; 3],
+            max: [x, y, z],
+        }
+    }
+
+    #[test]
+    fn a_spacing_that_fits_is_kept() {
+        assert_eq!(fitted_spacing(plate(100.0, 80.0, 20.0), 0.14), Ok(0.14));
+    }
+
+    #[test]
+    fn a_long_blank_is_limited_by_cells_along_its_length() {
+        let shape = plate(400.0, 20.0, 10.0);
+        let spacing = fitted_spacing(shape, 0.14).unwrap();
+        assert!(spacing >= 400.0 / 2048.0 && spacing < 400.0 / 2048.0 * 1.01);
+        assert!(sweep(&[], shape, &BTreeMap::new(), settings(spacing), None).is_ok());
+        assert!(sweep(&[], shape, &BTreeMap::new(), settings(spacing * 0.99), None).is_err());
+    }
+
+    #[test]
+    fn a_wide_blank_is_limited_by_its_ray_count() {
+        let shape = plate(300.0, 280.0, 100.0);
+        let spacing = fitted_spacing(shape, 0.14).unwrap();
+        // Finer than the cell limit alone would allow.
+        assert!(spacing > 300.0 / 2048.0 * 1.5, "{spacing}");
+        assert!(sweep(&[], shape, &BTreeMap::new(), settings(spacing), None).is_ok());
+        assert!(sweep(&[], shape, &BTreeMap::new(), settings(spacing * 0.98), None).is_err());
+    }
+
+    fn settings(spacing: f64) -> Settings {
+        Settings {
+            spacing: Some(spacing),
+            ..Settings::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod extent_tests {
+    use super::*;
+
+    /// The material fingerprint hashes rays in parallel chunks, and does not
+    /// depend on the thread count.
+    #[test]
+    fn the_material_fingerprint_does_not_depend_on_the_thread_count() {
+        let fingerprint = |threads: usize| {
+            // Each pool starts with cold leaves, so the second run actually
+            // tests construction under its own scheduling.
+            let stock = reach::tests::cut_box();
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| stock.material_fingerprint())
+        };
+        assert_eq!(fingerprint(1), fingerprint(5));
+    }
+
+    /// A direction a quarter turn leaves within rounding of a grid axis is
+    /// read along that axis: the same heights as the exact axis.
+    #[test]
+    fn a_direction_within_rounding_of_a_grid_axis_reads_along_it() {
+        let stock = reach::tests::cut_box();
+        let turned = |axis: usize, sign: f64| {
+            let mut direction = [6.123233995736766e-17; 3];
+            direction[axis] = sign;
+            direction
+        };
+        let mut seed = 0x0dd_ba11_u64;
+        let mut random = |low: f64, high: f64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            low + (high - low) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        for _ in 0..2000 {
+            let origin = [random(-4.5, 4.5), random(-3.5, 3.5), random(-2.5, 2.5)];
+            for axis in 0..3 {
+                for sign in [1.0, -1.0] {
+                    let mut exact = [0.0; 3];
+                    exact[axis] = sign;
+                    let near = turned(axis, sign);
+                    assert_eq!(
+                        stock.height(origin, near).unwrap().map(f64::to_bits),
+                        stock.height(origin, exact).unwrap().map(f64::to_bits)
+                    );
+                    assert_eq!(
+                        stock.has_material_above(origin, near).unwrap(),
+                        stock.has_material_above(origin, exact).unwrap()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_material_extent_covers_the_material_and_stays_near_its_boundary() {
+        let stock = reach::tests::cut_box();
+        let pitch = stock.stock.grid.pitch;
+        let diagonal = pitch.iter().map(|p| p * p).sum::<f64>().sqrt();
+        let (vertices, _, _) = stock.mesh().unwrap();
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |low: f64, high: f64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            low + (high - low) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        let points: Vec<Point> = (0..20_000)
+            .map(|_| [random(-4.5, 4.5), random(-3.5, 3.5), random(-2.5, 2.5)])
+            .filter(|&point| stock.contains(point, f64::INFINITY))
+            .collect();
+        assert!(points.len() > 5000, "{} points of material", points.len());
+        let mut directions = vec![[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]];
+        directions.extend((0..20).map(|_| {
+            let d = [random(-1.0, 1.0), random(-1.0, 1.0), random(-1.0, 1.0)];
+            let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+            d.map(|c| c / length)
+        }));
+        for direction in directions {
+            let [low, high] = stock.material_extent(direction).unwrap();
+            let dot = |p: [f64; 3]| (0..3).map(|i| direction[i] * p[i]).sum::<f64>();
+            for &point in &points {
+                assert!(
+                    (low..=high).contains(&dot(point)),
+                    "{point:?} along {direction:?}"
+                );
+            }
+            let along = vertices.iter().map(|v| dot(v.map(f64::from)));
+            let mesh = along.fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], at| {
+                [a.min(at), b.max(at)]
+            });
+            assert!(
+                low <= mesh[0] + 1e-4 && high >= mesh[1] - 1e-4,
+                "{direction:?}: {low} {high} round the boundary's {mesh:?}"
+            );
+            assert!(
+                low >= mesh[0] - diagonal && high <= mesh[1] + diagonal,
+                "{direction:?}: {low} {high} beyond the boundary's {mesh:?}"
+            );
+        }
+        let empty = cut_box_emptied();
+        assert_eq!(empty.material_extent([0.0, 0.0, 1.0]), None);
+    }
+
+    fn cut_box_emptied() -> PlanningStock {
+        let shape = StockShape::Box {
+            min: [-1.0; 3],
+            max: [1.0; 3],
+        };
+        let settings = Settings {
+            spacing: Some(0.5),
+            ..Settings::default()
+        };
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0.0, 5.0],
+                radius: SlabRadius::Linear {
+                    low: 4.0,
+                    high: 4.0,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let pose = |x| Pose {
+            tip: [x, 0.0, -2.0],
+            axis: [0.0, 0.0, 1.0],
+        };
+        let motion = PoseMove {
+            from: pose(-1.0),
+            to: pose(1.0),
+            rapid: false,
+            tool: Some(1),
+            op: Some(0),
+            line: 1,
+            t0: 0.0,
+            t1: 1.0,
+        };
+        sweep(&[motion], shape, &slabs, settings, None)
+            .unwrap()
+            .stock
+    }
 }
 
 #[cfg(test)]
@@ -1156,6 +1624,9 @@ mod contains_tests {
         }
     }
 
+    /// Away from the cell the plane passes through, where the axial ray is
+    /// read directly, stock stands above a point exactly when the full
+    /// height query finds stock beyond it.
     #[test]
     fn stock_above_matches_full_height_on_both_sides_of_cell_boundaries() {
         let points: Vec<_> = coordinates().collect();
@@ -1177,7 +1648,7 @@ mod contains_tests {
                             let expected = stock.height(point, direction).unwrap();
                             assert_eq!(
                                 stock.has_material_above(point, direction).unwrap(),
-                                expected.is_some_and(|z| z >= 0.0),
+                                expected.is_some_and(|z| z > RAY_SNAP_MM),
                                 "{point:?} toward {direction:?} in {shape:?}, height {expected:?}",
                             );
                         }

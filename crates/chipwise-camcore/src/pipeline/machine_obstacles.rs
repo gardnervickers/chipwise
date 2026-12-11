@@ -64,6 +64,19 @@ impl PoseObstacles for MachineObstacles<'_> {
             .map(hit)
     }
 
+    fn path_hit_from(&self, near: ToolPose, poses: &[ToolPose]) -> Option<PoseHit> {
+        self.clearance
+            .path_hit_from(
+                (near.tip, near.axis),
+                poses.iter().map(|pose| (pose.tip, pose.axis)),
+            )
+            .map(hit)
+    }
+
+    fn safe_height(&self, tip: Point3, axis: Unit3) -> Option<f64> {
+        self.clearance.safe_height(tip, axis)
+    }
+
     fn fingerprint(&self, h: &mut FingerprintHasher) {
         // The scene, stock and assembly are part of the operation's own key.
         h.write_str("chipwise/machine-obstacles/1");
@@ -106,9 +119,9 @@ pub struct LazyStockDistance<'a> {
 }
 
 impl<'a> LazyStockDistance<'a> {
-    /// Borrow a stock snapshot. `None` when it is empty or cannot be bounded.
+    /// Borrow a stock snapshot. `None` when it is empty.
     pub fn new(view: &'a dyn StockView) -> Option<Self> {
-        let bounds = view.clearance_bounds().ok()??;
+        let bounds = view.material_bounds()?;
         Some(Self {
             view,
             bounds: Some(bounds),

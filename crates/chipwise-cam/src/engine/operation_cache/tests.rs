@@ -3,14 +3,18 @@ use std::{
     time::Instant,
 };
 
-use chipwise_geom::{Curve3, Point3, Unit3};
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
+use chipwise_stockview::{AnalyticStock, Built, StockBlank, StockBuilder};
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::json;
 
 use super::*;
 use crate::{
-    OperationPlanningSource, Planned, Planner, analyse_step,
-    engine::{NextPlanInput, NextRegistry, PlanChain},
+    OperationPlanningSource, Part, Planned, Planner, analyse_step,
+    engine::{
+        NextPlanInput, NextRegistry, PlanChain,
+        stock::{Dexels, dexel},
+    },
 };
 
 const SAMPLE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
@@ -86,13 +90,19 @@ impl Coupon {
     fn new() -> Self {
         let part = analyse_step(SAMPLE).unwrap();
         let mut job = Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap()
             .job;
         let first = job
             .operations
             .iter()
-            .find(|op| op.kind == "facing")
+            .find(|op| op.kind == OpKind::Facing)
             .unwrap()
             .id
             .clone();
@@ -100,7 +110,7 @@ impl Coupon {
         let third = job.duplicate_operation(&second).unwrap();
         let planner = CountingPlanner::default();
         let mut registry = NextRegistry::default();
-        registry.register("facing", planner.clone());
+        registry.register_operation_strategy("facing", planner.clone(), "CountingPlanner");
         Self {
             part,
             job,
@@ -112,7 +122,13 @@ impl Coupon {
 
     fn plan(&self, cache: &mut Planner, job: &Job) -> Planned {
         cache
-            .plan_preview_with_registry(&self.part, job.clone(), &self.registry)
+            .plan_preview_with_registry(
+                &self.part,
+                crate::Planner::default()
+                    .with_suggested_setups(&self.part, job.clone())
+                    .unwrap(),
+                &self.registry,
+            )
             .unwrap()
     }
 
@@ -141,6 +157,15 @@ impl Coupon {
     }
 }
 
+fn uncached() -> Planner {
+    let mut planner = Planner::default();
+    planner.operations.paths = TraceStore::disabled();
+    planner.operations.reads = TraceStore::disabled();
+    planner.operations.commits.entries = TraceStore::disabled();
+    planner.setups = crate::engine::resolved_setup::SetupTraces::disabled();
+    planner
+}
+
 fn operation<'a>(job: &'a mut Job, id: &str) -> &'a mut Operation {
     job.operations
         .iter_mut()
@@ -152,15 +177,24 @@ fn bytes(plan: &Planned) -> Vec<u8> {
     serde_json::to_vec(plan).unwrap()
 }
 
+/// The flip coupon's two setups, planned again unchanged with the largest
+/// stock cache, reuse every path and every stock commit.
 #[test]
-fn unchanged_manifold_reuses_every_operation() {
-    let part = analyse_step(include_bytes!("../../../../../cam/samples/manifold.step")).unwrap();
+fn unchanged_flip_coupon_reuses_every_operation() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/flip.step"
+    ))
+    .unwrap();
     let mut planner = Planner::default();
     planner.operations.commits.max_bytes = stock_cache_limit::CEILING_BYTES;
-    assert_unchanged_plan("manifold", &part, &Job::default(), &mut planner);
+    let cold = assert_unchanged_plan("flip coupon", &part, &Job::default(), &mut planner);
+    assert_eq!(cold.programs.len(), 2);
 }
 
 fn assert_unchanged_plan(name: &str, part: &Part, inputs: &Job, planner: &mut Planner) -> Planned {
+    let inputs = &Planner::default()
+        .with_suggested_setups(part, inputs.clone())
+        .unwrap();
     let start = Instant::now();
     let cold = planner.plan_preview(part, inputs.clone()).unwrap();
     let cold_elapsed = start.elapsed();
@@ -213,6 +247,247 @@ fn assert_unchanged_plan(name: &str, part: &Part, inputs: &Job, planner: &mut Pl
     assert_eq!(commits.hits, cold_commits);
     assert!(bytes(&cold) == bytes(&warm), "{name}: plan bytes changed");
     cold
+}
+
+/// The carried mount uses the requested jaw geometry on every edit.
+#[test]
+fn edited_carried_fixture_matches_a_plan_with_traces_disabled() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/flip.step"
+    ))
+    .unwrap();
+    let mut cache = Planner::default();
+    let mut job = cache.with_suggested_setups(&part, Job::default()).unwrap();
+    let first = cache.plan_preview(&part, job.clone()).unwrap();
+    assert_eq!(first.plan["setups"][1]["incoming_stock_source"], "carried");
+    job.setups[1].vise = Some(serde_json::from_value(json!({"jawWidth": 22.25})).unwrap());
+    let warm = cache.plan_preview(&part, job.clone()).unwrap();
+    let fresh = uncached().plan_preview(&part, job).unwrap();
+    assert_eq!(warm.plan["setups"][1]["vise"]["jawWidth"], 22.25);
+    assert_eq!(bytes(&warm), bytes(&fresh));
+}
+
+/// A post writes the planned toolpaths and plans nothing: choosing another
+/// one reuses every operation.
+#[test]
+fn a_post_change_reuses_every_operation() {
+    let test = Coupon::new();
+    let mut cache = Planner::default();
+    let cold = test.plan(&mut cache, &test.job);
+    test.assert_calls(&test.ids.each_ref().map(String::as_str));
+    let mut iso = cold.job.clone();
+    iso.postprocessor = "iso-tcp".into();
+    let reposted = test.plan(&mut cache, &iso);
+    test.assert_calls(&[]);
+    assert_eq!(cold.programs[0].toolpaths, reposted.programs[0].toolpaths);
+}
+
+/// The published job names the source of its work offset, "job", where the
+/// first plan resolved one, "auto". An indexed operation keys on its own
+/// setup at the index too, and that difference alone replans nothing.
+#[test]
+fn an_indexed_operation_is_reused_once_the_offset_source_is_named() {
+    let test = Coupon::new();
+    let mut auto_setups = test.job.clone();
+    auto_setups.machine = "xyza-table".into();
+    for setup in &mut auto_setups.setups {
+        setup.work_offset.clear();
+    }
+    for op in &mut auto_setups.operations {
+        if test.ids.contains(&op.id) {
+            op.orientation = Some(serde_json::from_value(json!({"kind":"rotary","a":90})).unwrap());
+        }
+    }
+    let mut cache = Planner::default();
+    let cold = test.plan(&mut cache, &auto_setups);
+    test.assert_calls(&test.ids.each_ref().map(String::as_str));
+    assert_eq!(cold.programs[0].rotary_indexes.len(), 3, "each is indexed");
+    assert!(
+        cold.job
+            .setups
+            .iter()
+            .all(|setup| !setup.work_offset.is_empty())
+    );
+    let published = test.plan(&mut cache, &cold.job);
+    test.assert_calls(&[]);
+    assert_eq!(cold.programs[0].toolpaths, published.programs[0].toolpaths);
+}
+
+/// The material after a feed edit is identical but its recorded removal
+/// times change. Reuse the prefix and rebuild every affected successor.
+#[test]
+fn a_feed_edit_rebuilds_the_timed_commits() {
+    let test = Coupon::new();
+    let mut cache = Planner::default();
+    let cold = test.plan_final(&mut cache, &test.job);
+    cache.operations.commits.misses.clear();
+    let mut edited = cold.job.clone();
+    operation(&mut edited, &test.ids[1])
+        .overrides
+        .insert("test_feed".into(), json!(150.0));
+    let warm = test.plan_final(&mut cache, &edited);
+    let fresh = test.plan_final(&mut uncached(), &edited);
+    assert_eq!(bytes(&warm), bytes(&fresh));
+    assert_eq!(cache.operations.commits.misses, test.ids[1..]);
+    let snapshot = |plan: &Planned| {
+        let stock = dexel(plan.committed_stock().unwrap());
+        (
+            stock.time_s().to_bits(),
+            stock.remaining_mm3().to_bits(),
+            serde_json::to_vec(&stock.history()).unwrap(),
+        )
+    };
+    assert_eq!(snapshot(&warm), snapshot(&fresh));
+    assert_ne!(snapshot(&cold).0, snapshot(&fresh).0);
+    assert_eq!(snapshot(&cold).1, snapshot(&fresh).1);
+}
+
+#[test]
+fn a_general_provider_keys_sibling_metadata_even_in_a_builtin_registry() {
+    struct Sibling(CountingPlanner);
+    impl NextPlanner for Sibling {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            let marker = input
+                .job
+                .operations
+                .iter()
+                .any(|op| op.name == "edited sibling");
+            let mut planned = self.0.plan(input, chain)?;
+            planned.allowance = if marker { 2.0 } else { 1.0 };
+            Ok(planned)
+        }
+    }
+    let mut test = Coupon::new();
+    test.registry = NextRegistry::with_builtin_strategies();
+    test.registry
+        .register_cacheable("facing", Sibling(test.planner.clone()), "sibling coupon");
+    let mut job = test.job.clone();
+    job.operations
+        .iter_mut()
+        .for_each(|op| op.enabled = test.ids.contains(&op.id));
+    let mut cache = Planner::default();
+    let old = test.plan(&mut cache, &job);
+    operation(&mut job, &test.ids[2]).name = "edited sibling".into();
+    let warm = test.plan(&mut cache, &job);
+    let fresh = test.plan(&mut uncached(), &job);
+    assert_ne!(
+        old.programs[0].allowances[&test.ids[0]],
+        fresh.programs[0].allowances[&test.ids[0]]
+    );
+    assert_eq!(bytes(&warm), bytes(&fresh));
+}
+
+#[test]
+fn changing_contact_backend_rechecks_the_operation() {
+    use chipwise_contact::ContactBackend;
+    struct UsesBackend(CountingPlanner);
+    impl NextPlanner for UsesBackend {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            let scalar = input.contact_backend == ContactBackend::Scalar;
+            let mut planned = self.0.plan(input, chain)?;
+            planned.allowance = if scalar { 1.0 } else { 2.0 };
+            Ok(planned)
+        }
+    }
+    let mut test = Coupon::new();
+    test.registry.register_cacheable(
+        "facing",
+        UsesBackend(test.planner.clone()),
+        "backend coupon",
+    );
+    let mut cache = Planner::default().with_contact_backend(ContactBackend::Scalar);
+    let scalar = test.plan(&mut cache, &test.job);
+    cache = cache.with_contact_backend(ContactBackend::Simd);
+    let simd = test.plan(&mut cache, &test.job);
+    assert_ne!(scalar.programs[0].allowances, simd.programs[0].allowances);
+    let fresh = test.plan(
+        &mut uncached().with_contact_backend(ContactBackend::Simd),
+        &test.job,
+    );
+    assert_eq!(bytes(&simd), bytes(&fresh));
+}
+
+/// A typed provider can inspect the complete timed snapshot through the
+/// chain. With opaque reads the unconditional key is its only route to reuse.
+#[test]
+fn opaque_stock_reads_cannot_reuse_an_equal_material_with_a_different_clock() {
+    struct Clock(CountingPlanner);
+    impl NextPlanner for Clock {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            input.chain.reads.opaque();
+            let time = input
+                .chain
+                .stock
+                .and_then(|stock| stock.last_commit())
+                .map_or(0.0, |record| record.time_s[1]);
+            let mut planned = self.0.plan(input, chain)?;
+            planned.allowance = time;
+            Ok(planned)
+        }
+    }
+    let mut test = Coupon::new();
+    test.registry = NextRegistry::with_builtin_strategies();
+    test.registry.register_operation_strategy(
+        "facing",
+        Clock(test.planner.clone()),
+        "opaque clock",
+    );
+    let mut job = test.job.clone();
+    job.operations
+        .iter_mut()
+        .for_each(|op| op.enabled = test.ids.contains(&op.id));
+    let mut cache = Planner::default();
+    let old = test.plan(&mut cache, &job);
+    operation(&mut job, &test.ids[0])
+        .overrides
+        .insert("test_feed".into(), json!(75.0));
+    let warm = test.plan(&mut cache, &job);
+    let fresh = test.plan(&mut uncached(), &job);
+    assert_ne!(
+        old.programs[0].allowances[&test.ids[1]],
+        fresh.programs[0].allowances[&test.ids[1]]
+    );
+    assert_eq!(bytes(&warm), bytes(&fresh));
+}
+
+#[test]
+fn an_untracked_provider_observes_external_changes_on_a_warm_plan() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    struct External(Arc<AtomicU64>, CountingPlanner);
+    impl NextPlanner for External {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            let mut planned = self.1.plan(input, chain)?;
+            planned.allowance = self.0.load(Ordering::Relaxed) as f64;
+            Ok(planned)
+        }
+    }
+    let mut test = Coupon::new();
+    let setting = Arc::new(AtomicU64::new(1));
+    test.registry
+        .register("facing", External(setting.clone(), test.planner.clone()));
+    let mut cache = Planner::default();
+    let old = test.plan(&mut cache, &test.job);
+    setting.store(2, Ordering::Relaxed);
+    let warm = test.plan(&mut cache, &test.job);
+    let fresh = test.plan(&mut uncached(), &test.job);
+    assert_ne!(old.programs[0].allowances, fresh.programs[0].allowances);
+    assert_eq!(bytes(&warm), bytes(&fresh));
 }
 
 #[test]
@@ -268,7 +543,7 @@ fn operation_edits_reuse_the_prefix_and_stop_when_path_bytes_match() {
         edited
             .operations
             .iter()
-            .filter(|op| op.setup == *setup && op.kind != "facing")
+            .filter(|op| op.setup == *setup && op.kind != OpKind::Facing)
             .map(|op| op.id.clone()),
     );
     edited.reorder_operations(setup, &order).unwrap();
@@ -295,7 +570,7 @@ impl NextPlanner for WearLead {
     ) -> Result<PlannedOperation, NextPlanError> {
         use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage};
         let op = input.operation;
-        if op.overrides.get("lead_in_type") == Some(&json!("arc"))
+        if op.overrides.get("lead_in_line_mm").is_none()
             || op.overrides.get("test_no_lead_fits") == Some(&json!(true))
         {
             return Err(NextPlanError::Pipeline {
@@ -326,11 +601,9 @@ fn a_wear_lead_refusal_reports_whether_a_line_lead_in_would_plan() {
     );
     let [first, second, third] = test.ids.each_ref().map(String::as_str);
     let mut job = test.job.clone();
-    for id in [first, second] {
-        operation(&mut job, id)
-            .overrides
-            .insert("lead_in_type".into(), json!("arc"));
-    }
+    operation(&mut job, third)
+        .overrides
+        .insert("lead_in_line_mm".into(), json!(2.0));
     operation(&mut job, second)
         .overrides
         .insert("test_no_lead_fits".into(), json!(true));
@@ -362,7 +635,7 @@ fn corrupt_and_evicted_entries_are_misses() {
     let warm = test.plan_final(&mut cache, &test.job);
     test.assert_calls(&[]);
     assert_eq!(bytes(&cold), bytes(&warm));
-    let cached = cache.operations.paths.entries[1].1.as_mut().unwrap();
+    let cached = cache.operations.paths.entries[1].value.as_mut().unwrap();
     cached.planned.allowance = 42.0;
     let repaired = test.plan_final(&mut cache, &test.job);
     assert_eq!(bytes(&cold), bytes(&repaired));
@@ -373,6 +646,7 @@ fn corrupt_and_evicted_entries_are_misses() {
         let key = digest(index).unwrap();
         cache.operations.paths.insert(
             key,
+            (),
             Err(NextPlanError::UnsupportedKind {
                 kind: index.to_string(),
             }),
@@ -380,19 +654,19 @@ fn corrupt_and_evicted_entries_are_misses() {
         );
     }
     assert_eq!(cache.operations.paths.entries.len(), MAX_PATH_ENTRIES);
-    let oldest = &cache.operations.paths.entries.front().unwrap().1;
+    let oldest = &cache.operations.paths.entries.front().unwrap().value;
     assert_eq!(
         oldest.as_ref().unwrap().planned.path.as_ref().unwrap().op.0,
         second
     );
     // Leave room to insert the rebuilt prefix without evicting the suffix.
-    cache.operations.paths.bytes -= cache.operations.paths.entries.pop_back().unwrap().2;
+    cache.operations.paths.bytes -= cache.operations.paths.entries.pop_back().unwrap().bytes;
     let reloaded = test.plan_final(&mut cache, &test.job);
     assert_eq!(bytes(&cold), bytes(&reloaded));
     test.assert_calls(&[first]);
     assert_eq!(
-        cold.committed_stock().unwrap().remaining_mm3(),
-        reloaded.committed_stock().unwrap().remaining_mm3()
+        dexel(cold.committed_stock().unwrap()).remaining_mm3(),
+        dexel(reloaded.committed_stock().unwrap()).remaining_mm3()
     );
 }
 
@@ -412,7 +686,9 @@ fn oversize_stock_is_refused_at_the_authored_tolerance() {
         .as_str()
         .unwrap();
     assert!(
-        reason.contains("0.001 mm job tolerance") && reason.contains("budget"),
+        reason.contains("0.001 mm job tolerance")
+            && reason.contains("too large to model at this tolerance")
+            && reason.contains("It fits at a tolerance of 0.02 mm or coarser"),
         "{reason}"
     );
 }
@@ -470,9 +746,9 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
                 "{reason}"
             );
         }
-        let stock = plan.committed_stock().unwrap();
+        let stock = dexel(plan.committed_stock().unwrap());
         assert_eq!(
-            control.committed_stock().unwrap().remaining_mm3(),
+            dexel(control.committed_stock().unwrap()).remaining_mm3(),
             stock.remaining_mm3()
         );
         assert_eq!(
@@ -484,6 +760,61 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
             [first, third]
         );
     }
+}
+
+/// A planner's caches outlive a job. Nothing planned or committed under one
+/// stock builder is reused under another, and each builder's entries stay
+/// good for it.
+#[test]
+fn a_plan_cached_under_one_stock_builder_is_not_reused_under_another() {
+    struct Renamed;
+    impl StockBuilder for Renamed {
+        fn identity(&self) -> [u8; 32] {
+            [7; 32]
+        }
+        fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, String> {
+            Dexels.build(blank, tolerance)
+        }
+    }
+    let test = Coupon::new();
+    let [first, second, third] = test.ids.each_ref().map(String::as_str);
+    let mut cache = Planner::default();
+    let built_in = test.plan_final(&mut cache, &test.job);
+    test.assert_calls(&[first, second, third]);
+    let swept = std::mem::take(&mut cache.operations.commits.misses);
+    assert!(!swept.is_empty());
+
+    cache.stock_builder = Some(Arc::new(Renamed));
+    let renamed = test.plan_final(&mut cache, &test.job);
+    test.assert_calls(&[first, second, third]);
+    assert_eq!(std::mem::take(&mut cache.operations.commits.misses), swept);
+    // It builds the same stock, so it plans the same job.
+    assert_eq!(bytes(&built_in), bytes(&renamed));
+
+    cache.stock_builder = None;
+    let again = test.plan_final(&mut cache, &test.job);
+    test.assert_calls(&[]);
+    assert!(cache.operations.commits.misses.is_empty());
+    assert_eq!(bytes(&built_in), bytes(&again));
+}
+
+#[test]
+fn a_stock_model_that_shares_nothing_is_charged_its_whole_size() {
+    let blank = StockBlank::Box(Aabb3 {
+        min: Point3::ZERO,
+        max: Point3::new(20.0, 20.0, 10.0),
+    });
+    let stock = AnalyticStock::new(blank, 0.01).unwrap();
+    let bytes = StockSnapshot::estimated_bytes(&stock);
+    assert!(bytes > 0);
+    let mut cache = CommitCache::default();
+    cache.retain_stock(&stock);
+    cache.retain_stock(&stock);
+    assert_eq!(cache.bytes, 2 * bytes);
+    assert!(cache.allocations.is_empty());
+    cache.release_stock(&stock);
+    cache.release_stock(&stock);
+    assert_eq!(cache.bytes, 0);
 }
 
 #[test]
@@ -514,7 +845,10 @@ fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
     test.assert_calls(&[]);
     test.assert_paths(&final_plan, &[first, third]);
     assert_eq!(cache.operations.commits.len(), 2);
-    assert_eq!(final_plan.committed_stock().unwrap().history().len(), 1);
+    assert_eq!(
+        dexel(final_plan.committed_stock().unwrap()).history().len(),
+        1
+    );
     assert!(
         final_plan.operation_outcomes.iter().any(|outcome| {
             outcome["id"] == third && outcome.collision_errors().next().is_some()
@@ -522,16 +856,25 @@ fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
     );
 }
 
+/// On the flip coupon's two setups, an edit to the last but one toolpath
+/// replans it and reuses every one before it.
 #[test]
-fn unchanged_bracket_reuses_every_operation_and_late_edit_reuses_prefix() {
-    let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
+fn unchanged_flip_coupon_reuses_every_operation_and_late_edit_reuses_prefix() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/flip.step"
+    ))
+    .unwrap();
     let mut planner = Planner::default();
     planner.operations.commits.max_bytes = stock_cache_limit::FLOOR_BYTES;
-    let job = Job::default();
-    let cold = assert_unchanged_plan("bracket", &part, &job, &mut planner);
+    let job = Planner::default()
+        .with_suggested_setups(&part, Job::default())
+        .unwrap();
+    let cold = assert_unchanged_plan("flip", &part, &job, &mut planner);
 
     let mut paths = cold.programs.iter().flat_map(|setup| &setup.toolpaths);
-    let prefix: Vec<_> = paths.clone().take(11).collect();
+    let count = paths.clone().count();
+    assert!(count >= 4, "{count} toolpaths");
+    let prefix: Vec<_> = paths.clone().take(count - 2).collect();
     let original = paths.nth(prefix.len()).unwrap();
     let mut edited_job = job;
     edited_job.operations.clone_from(&cold.job.operations);
@@ -565,28 +908,55 @@ fn unchanged_bracket_reuses_every_operation_and_late_edit_reuses_prefix() {
         prefix.iter().all(|path| !misses.contains(&path.op.0)),
         "commits during the edit: {misses:?}"
     );
-    while let Some((_, entry)) = planner.operations.commits.entries.pop_front() {
+    while let Some(entry) = planner.operations.commits.entries.pop_oldest() {
         planner.operations.commits.release(&entry);
     }
     assert_eq!(planner.operations.commits.bytes, 0);
     assert!(planner.operations.commits.allocations.is_empty());
 }
 
+/// A preview whose later setup has nothing to cut commits no stock for it.
 #[test]
-fn flip_preview_does_not_commit_stock_when_no_flip_cut_is_requested() {
+fn a_two_setup_preview_does_not_commit_stock_when_the_second_side_cuts_nothing() {
     let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
     let mut registry = NextRegistry::default();
     let facing = CountingPlanner::default();
-    registry.register("facing", facing.clone());
+    registry.register_operation_strategy("facing", facing.clone(), "CountingPlanner");
     let mut cache = Planner::default();
-    let mut job = cache.outline(&part, Job::default(), &registry).unwrap().job;
+    let sides = Job {
+        setups: ["top", "bottom"]
+            .map(|side| crate::Setup {
+                id: side.into(),
+                axes: crate::SetupAxes::facing(side).unwrap(),
+                secondary_roughing: side == "bottom",
+                ..crate::Setup::default()
+            })
+            .into(),
+        ..Job::default()
+    };
+    let mut job = cache
+        .outline(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, sides)
+                .unwrap(),
+            &registry,
+        )
+        .unwrap()
+        .job;
     assert_eq!(job.setups.len(), 2);
     for op in &mut job.operations {
-        op.enabled = op.setup == "top" && op.kind == "facing";
+        op.enabled = op.setup == "top" && op.kind == OpKind::Facing;
     }
 
     let preview = cache
-        .plan_preview_with_registry(&part, job, &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            &registry,
+        )
         .unwrap();
     assert_eq!(preview.programs[0].toolpaths.len(), 1);
     assert!(preview.programs[1].toolpaths.is_empty());

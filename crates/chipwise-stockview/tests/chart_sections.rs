@@ -5,7 +5,7 @@ use chipwise_geom::{
     Aabb2, Aabb3, ChartGeometry, ChartPoint, GeomError, Metric2, Point2, Point3, PointIn, Rigid,
     StandardChart, Unit3, UnitIn, Vec2, Vec3, glam::DQuat,
 };
-use chipwise_stockview::{AnalyticStock, Bitmap, CylinderChart, StockBlank, StockView};
+use chipwise_stockview::{AnalyticStock, Bitmap, CylinderChart, StockBlank, StockView, measure};
 
 #[derive(Clone, Copy)]
 struct Chart {
@@ -148,7 +148,7 @@ fn chart_plane_matches_native_offset_raster_and_fibres() {
         .then(frame);
     let domain = domain([-1.87, -1.78], [1.66, 1.12]);
     let pitch = 0.19;
-    let native = stock.section_raster(&level, domain, pitch).unwrap();
+    let native = measure::section_raster(&stock, &level, domain, pitch).unwrap();
 
     let reported = stock.section_on(&chart, depth, domain, pitch).unwrap();
     assert!(Arc::ptr_eq(&native, &reported));
@@ -178,9 +178,7 @@ fn chart_cylinder_matches_native_raster_and_unwrapped_fibres() {
     let shell = CylinderChart::new(Point3::ZERO, Unit3::X, Vec3::Y, radius).unwrap();
     let pitch = 0.16;
     let canonical = domain([-1.1, 0.0], [1.1, shell.period()]);
-    let native = stock
-        .cylinder_section_raster(&shell, [-1.1, 1.1], pitch)
-        .unwrap();
+    let native = measure::cylinder_section_raster(&stock, &shell, [-1.1, 1.1], pitch).unwrap();
     let reported = stock.section_on(&chart, 0.0, canonical, pitch).unwrap();
     assert!(Arc::ptr_eq(&native, &reported));
     let hidden = chart.hidden();

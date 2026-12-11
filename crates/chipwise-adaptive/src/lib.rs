@@ -63,6 +63,32 @@ const FINE_LINK_TOLERANCE: f64 = 0.02;
 const ROLL_LENGTH: f64 = 2.0;
 /// Smallest round entry orbit, in tool radii.
 const MIN_ORBIT: f64 = 0.25;
+
+/// A round entry orbit of 72 chords that ends exactly where it starts. The
+/// sine of a whole turn is not quite zero, so a last point worked out from
+/// the angle misses the first by a rounding error whenever the centre is
+/// near an axis, and the orbit would not be a closed loop.
+fn round_orbit(centre: P, orbit: f64) -> Vec<P> {
+    let mut points: Vec<P> = (0..72)
+        .map(|k| {
+            let a = f64::from(k) / 72.0 * std::f64::consts::TAU;
+            [
+                centre[0] + orbit * chipwise_trig::cos(a),
+                centre[1] + orbit * chipwise_trig::sin(a),
+            ]
+        })
+        .collect();
+    points.push(points[0]);
+    points
+}
+/// Places tried for a racetrack entry in a pocket whose widest point has
+/// no room for one.
+const SLOT_ENTRY_TRIES: usize = 64;
+/// A strip is cut with trochoids when its free width along its length
+/// stays within this share of its widest.
+const TROCHOID_TAPER: f64 = 0.8;
+/// Least stock (mm2) under a strip that is worth a trochoid.
+const MIN_TROCHOID_AREA: f64 = 2.0;
 /// Smallest half-width of a racetrack entry, mm.
 const MIN_SLOT_HALF: f64 = 0.1;
 /// How far a racetrack entry runs each way from its centre, in tool radii.
@@ -94,6 +120,11 @@ pub struct Input {
     /// `None` picks three quarters of a coarse cell. Raise it to what the
     /// caller's own check demands of travel beside a wall.
     pub link_clearance: Option<f64>,
+    /// Free width (mm) below which a straight strip of the domain is cut
+    /// with trochoidal loops instead of the ordinary passes, down to the
+    /// narrowest strip the tool can orbit in. `None` cuts no trochoids:
+    /// strips under `min_clearing_width` are then left.
+    pub trochoid_width: Option<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -230,6 +261,16 @@ fn simplify_by(points: &[P], tolerance: impl Fn(usize) -> f64) -> Vec<P> {
         .collect()
 }
 
+/// The smallest radius of a round tool-centre region a tool of `radius`
+/// enters by a round helix, with the caller's `link_clearance` and the
+/// default cell: the smallest orbit inside the wall inset, plus one coarse
+/// cell for the grid the clearance is measured on. A narrower round region
+/// has no entry and is left.
+pub fn min_helix_room(radius: f64, link_clearance: f64) -> f64 {
+    let cg = radius / 128.0 * COARSE as f64;
+    MIN_ORBIT * radius + link_clearance.max(WALL_MARGIN + cg) + cg
+}
+
 pub fn plan(input: &Input) -> Output {
     let r = input.radius;
     let c = input.cell.unwrap_or(r / 128.0);
@@ -301,6 +342,9 @@ pub fn plan(input: &Input) -> Output {
     };
     planner.out.target_area = planner.material.count() as f64 * c * c;
     let mut whole = planner.material.clone();
+    if let Some(width) = input.trochoid_width {
+        planner.trochoids(width);
+    }
     planner.drop_unreachable();
     planner.label_components();
     planner.run();
@@ -857,6 +901,270 @@ impl Planner {
         }
     }
 
+    /// Cuts the straight strips of the domain narrower than `width` with
+    /// trochoidal loops: circles that fill the strip from wall to wall,
+    /// advancing along its centreline by the width of cut each turn, entered
+    /// by a helix on the first circle, then once round the strip's outline
+    /// for its corners. The ordinary passes need room to lay a front across
+    /// the stock; in a strip this narrow they degenerate into short orbits
+    /// joined by links, or the strip is not entered at all.
+    ///
+    /// A strip that bends, tapers or is too narrow to orbit in is left to
+    /// the ordinary passes and their minimum width.
+    fn trochoids(&mut self, width: f64) {
+        let (w, h) = (self.cw, self.ch);
+        let legal = (WALL_MARGIN / self.cg) as f32;
+        let half = 0.5 * width / self.cg;
+        let field = &self.domain.field;
+        let to_wide = distance(w, h, |i, j| f64::from(field.at(i, j)) >= half);
+        let narrow: Vec<bool> = (0..w * h)
+            .map(|n| field.values[n] >= legal && f64::from(to_wide.values[n]) > 1.5 * half + 1.0)
+            .collect();
+        let mut seen = vec![false; w * h];
+        for seed in 0..w * h {
+            if !narrow[seed] || seen[seed] {
+                continue;
+            }
+            // One connected strip.
+            let mut strip = vec![seed];
+            seen[seed] = true;
+            let mut next = 0;
+            while next < strip.len() {
+                let n = strip[next];
+                next += 1;
+                let (i, j) = (n % w, n / w);
+                for (di, dj) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+                    let (a, b) = (i as i64 + di, j as i64 + dj);
+                    if a < 0 || b < 0 || a >= w as i64 || b >= h as i64 {
+                        continue;
+                    }
+                    let m = b as usize * w + a as usize;
+                    if narrow[m] && !seen[m] {
+                        seen[m] = true;
+                        strip.push(m);
+                    }
+                }
+            }
+            if let Some(path) = self.trochoid(&strip) {
+                self.cut_trochoid(path);
+            }
+        }
+    }
+
+    /// The trochoid for one strip of coarse nodes: its entry circle and its
+    /// path, or `None` when the strip is not a straight even slot.
+    fn trochoid(&self, strip: &[usize]) -> Option<(P, f64, Vec<P>)> {
+        let w = self.cw;
+        let at = |n: usize| self.world([(n % w) as f64 + 0.5, (n / w) as f64 + 0.5]);
+        // The strip's long axis: the principal direction of its nodes.
+        let count = strip.len() as f64;
+        let mean = strip.iter().fold([0.0, 0.0], |sum, &n| {
+            let p = at(n);
+            [sum[0] + p[0] / count, sum[1] + p[1] / count]
+        });
+        let (mut xx, mut xy, mut yy) = (0.0, 0.0, 0.0);
+        for &n in strip {
+            let d = sub(at(n), mean);
+            xx += d[0] * d[0];
+            xy += d[0] * d[1];
+            yy += d[1] * d[1];
+        }
+        let angle = 0.5 * chipwise_trig::atan2(2.0 * xy, xx - yy);
+        let along = [chipwise_trig::cos(angle), chipwise_trig::sin(angle)];
+        let reach = strip
+            .iter()
+            .map(|&n| {
+                let d = sub(at(n), mean);
+                d[0] * along[0] + d[1] * along[1]
+            })
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| {
+                (lo.min(t), hi.max(t))
+            });
+        let on_axis = |t: f64| [mean[0] + t * along[0], mean[1] + t * along[1]];
+        let room = |t: f64| self.domain.clearance(self.coarse(on_axis(t))) * self.cg;
+        // Free half width along the axis, a coarse cell apart.
+        let stations = ((reach.1 - reach.0) / self.cg).ceil().max(1.0) as usize;
+        let rooms: Vec<(f64, f64)> = (0..=stations)
+            .map(|k| {
+                let t = reach.0 + (reach.1 - reach.0) * k as f64 / stations as f64;
+                (t, room(t))
+            })
+            .collect();
+        let widest = rooms.iter().map(|s| s.1).fold(0.0, f64::max);
+        // The loops run as close to the walls as any pass may.
+        let inset = WALL_MARGIN + WALL_TOLERANCE;
+        // The orbit is the strip's half width. Near its ends the room on the
+        // axis is the distance to the end wall instead, so only stations
+        // further than that from the ends are measured, and they must agree:
+        // a strip that tapers is not a slot.
+        let middle: Vec<f64> = rooms
+            .iter()
+            .filter(|s| s.0 >= reach.0 + 1.5 * widest && s.0 <= reach.1 - 1.5 * widest)
+            .map(|s| s.1)
+            .collect();
+        if middle.iter().any(|room| *room < TROCHOID_TAPER * widest) {
+            return None;
+        }
+        let rough = middle.iter().copied().fold(widest, f64::min);
+        // The field is exact only beside a wall, so the orbit is found
+        // there: the furthest out from the axis, on either side, that a
+        // tool centre is still allowed.
+        let across = [-along[1], along[0]];
+        let allowed = |t: f64| {
+            [-1.0, 1.0]
+                .into_iter()
+                .map(|side| {
+                    let c = on_axis(t);
+                    let (mut inside, mut outside) = (0.0, rough + 4.0 * self.cg);
+                    for _ in 0..20 {
+                        let out = 0.5 * (inside + outside);
+                        let p = [c[0] + side * out * across[0], c[1] + side * out * across[1]];
+                        if self.domain.clearance(self.coarse(p)) * self.cg >= inset {
+                            inside = out;
+                        } else {
+                            outside = out;
+                        }
+                    }
+                    inside
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let orbit = rooms
+            .iter()
+            .filter(|s| s.0 >= reach.0 + 1.5 * widest && s.0 <= reach.1 - 1.5 * widest)
+            .map(|s| allowed(s.0))
+            .fold(allowed(0.5 * (reach.0 + reach.1)), f64::min);
+        if !(orbit >= MIN_ORBIT * self.r) {
+            return None;
+        }
+        // The axis must stay inside the strip from end to end; a bend takes
+        // it out through a wall, and such a strip is not a slot.
+        let fits = |room: f64| room >= 0.5 * widest;
+        let first = rooms.iter().position(|s| fits(s.1))?;
+        let last = rooms.iter().rposition(|s| fits(s.1))?;
+        if rooms[first..=last].iter().any(|s| !fits(s.1)) {
+            return None;
+        }
+        // The loops reach the strip's end walls: the axis is followed out
+        // from the run to where a tool centre is last allowed.
+        let limit = |inside: f64, outside: f64| {
+            let (mut inside, mut outside) = (inside, outside);
+            for _ in 0..20 {
+                let middle = 0.5 * (inside + outside);
+                if room(middle) >= inset {
+                    inside = middle;
+                } else {
+                    outside = middle;
+                }
+            }
+            inside
+        };
+        let span = reach.1 - reach.0 + 4.0 * self.cg;
+        let near = limit(rooms[first].0, rooms[first].0 - span);
+        let far = limit(rooms[last].0, rooms[last].0 + span);
+        let (start, length) = (near + orbit, far - near - 2.0 * orbit);
+        if length < 0.0 {
+            return None;
+        }
+        let turns = (length / self.w).ceil().max(1.0);
+        let per_turn = ((std::f64::consts::TAU * orbit / STEP).ceil() as usize).max(24);
+        let centre = |t: f64| on_axis(start + t.min(length));
+        let mut path = Vec::new();
+        // One more turn at the far end closes the last crescent.
+        for k in 0..=(turns as usize + 1) * per_turn {
+            let turn = k as f64 / per_turn as f64;
+            let a = turn * std::f64::consts::TAU;
+            let c = centre(length * turn / turns);
+            path.push([
+                c[0] + orbit * chipwise_trig::cos(a),
+                c[1] + orbit * chipwise_trig::sin(a),
+            ]);
+        }
+        // Once round the outline the orbits leave their corners in.
+        let corner = |t: f64, side: f64| {
+            let c = on_axis(t);
+            [
+                c[0] + side * orbit * across[0],
+                c[1] + side * orbit * across[1],
+            ]
+        };
+        let outline = [
+            corner(far, -1.0),
+            corner(far, 1.0),
+            corner(near, 1.0),
+            corner(near, -1.0),
+            corner(far, -1.0),
+        ];
+        if outline.iter().all(|p| self.clear_at(*p)) {
+            for pair in outline.windows(2) {
+                let steps = (dist(pair[0], pair[1]) / STEP).ceil().max(1.0) as usize;
+                for k in 0..=steps {
+                    let t = k as f64 / steps as f64;
+                    path.push([
+                        pair[0][0] + t * (pair[1][0] - pair[0][0]),
+                        pair[0][1] + t * (pair[1][1] - pair[0][1]),
+                    ]);
+                }
+            }
+        }
+        path.dedup();
+        if !path.iter().all(|p| self.clear_at(*p)) {
+            return None;
+        }
+        // Worth it only where there is stock to cut.
+        let reach = self.r / self.c;
+        let stock: u64 = path
+            .iter()
+            .step_by(per_turn / 8)
+            .map(|p| {
+                let f = self.fine(*p);
+                self.material.disc_count(f[0], f[1], reach)
+            })
+            .sum();
+        (stock as f64 * self.c * self.c >= MIN_TROCHOID_AREA).then(|| (centre(0.0), orbit, path))
+    }
+
+    fn cut_trochoid(&mut self, (centre, loops, path): (P, f64, Vec<P>)) {
+        // The descent keeps inside the wall by the caller's clearance, as
+        // every helix entry does, and steps out to the loops at depth.
+        let inside = self.wall_clearance.max(WALL_MARGIN + self.cg) - WALL_MARGIN - WALL_TOLERANCE;
+        let orbit = (loops - inside).max(0.5 * loops);
+        let entry = round_orbit(centre, orbit);
+        if let Some(from) = self
+            .out
+            .motions
+            .last()
+            .and_then(|m| m.points.last().copied())
+        {
+            self.out.motions.push(Motion {
+                kind: Kind::Lift,
+                points: vec![from, entry[0]],
+            });
+        }
+        let f = self.fine(centre);
+        self.material
+            .disc_clear(f[0], f[1], (self.r + orbit) / self.c);
+        self.helix_discs.push((centre, self.r + orbit));
+        self.out.motions.push(Motion {
+            kind: Kind::Helix,
+            points: entry,
+        });
+        let reach = self.r / self.c;
+        for p in &path {
+            let f = self.fine(*p);
+            self.material.disc_clear(f[0], f[1], reach);
+        }
+        // The pass starts where the descent ends.
+        let mut points = vec![[centre[0] + orbit, centre[1]]];
+        points.extend(path);
+        points.dedup();
+        self.out.motions.push(Motion {
+            kind: Kind::Cut,
+            points,
+        });
+        self.out.passes += 1;
+    }
+
     fn clear_at(&self, p: P) -> bool {
         self.domain.clearance(self.coarse(p)) * self.cg >= WALL_MARGIN
     }
@@ -1331,6 +1639,49 @@ impl Planner {
         Some((points, discs))
     }
 
+    /// The roomiest racetrack entry anywhere in the pocket of node `n`, for
+    /// when its widest point has no room for one: a banana-shaped pocket is
+    /// widest in a blob where every line is short, and has its long clear
+    /// line somewhere narrower.
+    #[allow(clippy::type_complexity)]
+    fn slot_entry_elsewhere(
+        &self,
+        dm: &Field,
+        n: usize,
+        inset: f64,
+    ) -> Option<(Vec<P>, Vec<(P, f64)>)> {
+        let w = self.cw;
+        let touch = (self.r / self.cg) as f32;
+        let floor = ((inset + MIN_SLOT_HALF) / self.cg) as f32;
+        let mut nodes: Vec<usize> = (0..self.components.len())
+            .filter(|&m| {
+                self.components[m] == self.components[n]
+                    && dm.values[m] <= touch
+                    && self.domain.field.values[m] >= floor
+            })
+            .collect();
+        nodes.sort_by(|a, b| {
+            self.domain.field.values[*b]
+                .total_cmp(&self.domain.field.values[*a])
+                .then(a.cmp(b))
+        });
+        let stride = nodes.len().div_ceil(SLOT_ENTRY_TRIES).max(1);
+        nodes
+            .into_iter()
+            .step_by(stride)
+            .filter_map(|m| {
+                let room = f64::from(self.domain.field.values[m]) * self.cg - inset;
+                let centre = self.world([(m % w) as f64 + 0.5, (m / w) as f64 + 0.5]);
+                self.slot_entry(centre, room, inset)
+            })
+            // The widest loop, then the longest: passes grow out of its
+            // width, and a long thin loop along a wall seeds none.
+            .max_by(|(_, a), (_, b)| {
+                let half = |discs: &[(P, f64)]| ((discs[0].1 - self.r) / self.cg).round();
+                half(a).total_cmp(&half(b)).then(a.len().cmp(&b.len()))
+            })
+    }
+
     /// Helix entry into a pocket the tool cannot reach from cleared space.
     fn helix(&mut self, dm: &Field, free_level: f32, pos: Option<P>) -> Option<P> {
         let (w, h) = (self.cw, self.ch);
@@ -1361,17 +1712,10 @@ impl Planner {
         let centre = self.world([(n % w) as f64 + 0.5, (n / w) as f64 + 0.5]);
         let orbit = (0.9 * self.r).min(room);
         let (points, discs) = if orbit >= MIN_ORBIT * self.r {
-            let points: Vec<P> = (0..=72)
-                .map(|k| {
-                    let a = k as f64 / 72.0 * std::f64::consts::TAU;
-                    [
-                        centre[0] + orbit * chipwise_trig::cos(a),
-                        centre[1] + orbit * chipwise_trig::sin(a),
-                    ]
-                })
-                .collect();
-            (points, vec![(centre, self.r + orbit)])
+            (round_orbit(centre, orbit), vec![(centre, self.r + orbit)])
         } else if let Some(entry) = self.slot_entry(centre, room, inset) {
+            entry
+        } else if let Some(entry) = self.slot_entry_elsewhere(dm, n, inset) {
             entry
         } else {
             // Too tight to enter. Block it so the level can finish.

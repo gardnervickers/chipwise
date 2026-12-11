@@ -10,7 +10,7 @@ A3 measures whether a fresh machinist can finish a real job and meet a random sh
 
 ### NixOS browser setup
 
-Put `node` on the persona's `PATH` and set `NODE_PATH` to the serving checkout's `cam/web-next/node_modules`. Use `require('playwright')` in the Node REPL so Node searches `NODE_PATH`. Dynamic `import()` ignores it. Give the persona the Chromium `executablePath` (for example `google-chrome-stable`) and pass `--no-sandbox` if required by the launch environment. Set `CHROMIUM_PATH` for the refresh script's startup screenshots.
+Put `node` on the persona's `PATH` and set `NODE_PATH` to the serving checkout's `cam/lab/node_modules`. Use `require('playwright')` in the Node REPL so Node searches `NODE_PATH`. Dynamic `import()` ignores it. Give the persona the Chromium `executablePath` (for example `google-chrome-stable`) and pass `--no-sandbox` if required by the launch environment. Set `CHROMIUM_PATH` for the refresh script's startup screenshots.
 
 The Bracket dry run on 1 December 2026 piped the filled brief on stdin to `codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -C <trial dir>`.
 
@@ -108,7 +108,7 @@ nix develop .#trials -c python cam/acceptance/trials/make_challenge_part.py \
 ### Verdicts
 
 - **PASS** means the persona would run the posted job as-is.
-- **FAIL** means a listed feature misbehaved within the trial's scope or unsafe or contradictory output got through. A false-ready label is a failure. This includes READY, verified or ready-to-run while coverage or readiness says the job is incomplete.
+- **FAIL** means a listed feature misbehaved within the trial's scope or unsafe or contradictory output got through. A false-ready label is a failure: a ready, verified or ready-to-run label over a blocker (a gouge, a collision, no program), or over a switched-off or missing toolpath that the job does not show. Stock left on the part is never a false ready: the job does not report it, the stock view shows it, and it may be meant.
 - **BLOCKED** means the persona declines because the job requires an absent feature. Name the feature. If any named feature is listed, the scorer counts the verdict as FAIL.
 
 End each `report.md` with the following fields. Use one verdict, comma-separated feature IDs or `none`, and `yes` or `no` for false-ready. Give comma-separated, trial-relative evidence paths for a false-ready finding, or `none` when there is no finding.
@@ -157,7 +157,7 @@ nix develop -c python cam/acceptance/trials/score_trial.py \
 
 The scorer matches downloaded program headers to active setups and replays them in job order. Setups without toolpaths are recorded as skipped. A missing, duplicate, or ambiguous match produces an error. The replay verifies the posted operation numbers and labels before applying work-frame removal authorization. `gougeMaxMm` measures unauthorized removal and `authorizedGougeMaxMm` measures penetration covered by an operation's authorization.
 
-`finalLeftoverMaxMm` measures excess stock against the whole part after the last setup. When the last setup has an automatic flip cleanup scope, `finalLeftoverInScopeMaxMm` measures that scope and its excess can fail the replay. `perSetupLeftoverMaxMm` gives the whole-part measurement after each setup for diagnosis. `stockFit` compares the carried material's bounds to the next setup's expected incoming stock envelope. The replay preserves material outside that envelope and reports the mismatch.
+`finalLeftoverMaxMm` measures excess stock against the whole part after the last setup. `perSetupLeftoverMaxMm` gives the whole-part measurement after each setup for diagnosis. `stockFit` compares the carried material's bounds to the next setup's expected incoming stock envelope. The replay preserves material outside that envelope and reports the mismatch.
 
 For an aligned job, a `--stock` or `--sim-stock` override sets the first replay's starting stock. `--sim-stock` also accepts tool assembly and simulator settings. For standalone replay, pass a work-frame target via `--sim-part`. When scoring without a saved job or target, the standalone simulator uses the stock box from a stock-relative program header if available, and reports stock and motion evidence. Setups with fixture-referenced origins can supply an explicit work-frame box via `--stock`.
 
@@ -172,13 +172,13 @@ nix develop -c python cam/acceptance/trials/score_round.py \
   "$TRIAL_ROOT/rounds/$TRIAL_ROUND"
 ```
 
-The scorer reads the report verdicts and captured feature set. Missing or malformed reports stop scoring. It checks the setup sheet, downloads and report for ready claims contradicted by incomplete coverage or readiness, such as `READY TO RUN` alongside `PART INCOMPLETE` or disabled coverage. It counts those trials as FAIL even if the persona gave another verdict. `verdicts.json` and the `summary.md` table record each scored verdict, missing features and false-ready findings, plus totals, the blocked count and the union of named missing features.
+The scorer reads the report verdicts and captured feature set. Missing or malformed reports stop scoring. It counts a trial as FAIL, whatever the persona reported, when a download claims ready or verified, the report says the job is incomplete, and no download shows that leftover. A ready label next to a shown leftover, such as `READY TO RUN` with `PART INCOMPLETE`, is honest. A ready label next to a blocker (`Readiness: 1 blocker`) is always false ready. `verdicts.json` and the `summary.md` table record each scored verdict, missing features and false-ready findings, plus totals, the blocked count and the union of named missing features.
 
 The goal is met when there is at least one non-blocked trial, at least `ceil(0.75 * non_blocked)` of the non-blocked trials pass, and there are zero false-ready findings. For four trials with `k` blocked, the requirement is `ceil(0.75 * (4 - k))` passes with `k < 4` and zero false-ready findings. Use the scored verdicts for this calculation, including any reclassifications.
 
 ## Check the harness
 
-The standard shell runs the checker and preparation tests. The trials shell adds generator tests. Point `CHIPWISE_TRIALS_CAM` to a built `chipwise-cam` to enable the native STEP import cases.
+The default pytest run collects the checker, trial harness and generator suites. The generator suite runs in the `trials` shell, which supplies OpenCascade. Point `CHIPWISE_TRIALS_CAM` to a built `chipwise-cam` to enable the native STEP import cases. To run only the acceptance suites, use the following commands.
 
 ```sh
 nix develop -c python -m pytest -q cam/acceptance

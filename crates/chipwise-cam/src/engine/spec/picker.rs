@@ -451,14 +451,29 @@ pub fn picker_info(client_id: &str) -> Option<&'static PickerInfo> {
         .map(|(_, info)| info)
 }
 
+/// Toolpaths taken out of the picker and its suggestions until they plan in
+/// seconds and succeed on ordinary parts (Gardner, 2026-12-09: an
+/// unacceptably slow toolpath comes out of the UI until it is fixed). Jobs
+/// that already hold one still load and plan it.
+const WITHDRAWN: &[&str] = &[REST_ROUGH];
+
+/// Rest roughing's client kind.
+pub const REST_ROUGH: &str = "restRough";
+
+/// Whether a toolpath is withdrawn from the picker and its suggestions.
+pub fn withdrawn(client_id: &str) -> bool {
+    WITHDRAWN.contains(&client_id)
+}
+
 /// The toolpath that cleans up one place another left material: rest
 /// roughing after a toolpath that clears stock (or when none is known),
 /// pencil after any other, since a finishing toolpath leaves only what its
-/// cutter could not reach into.
-pub fn follow_up(after: Option<&str>) -> &'static str {
+/// cutter could not reach into. `None` while that toolpath is withdrawn.
+pub fn follow_up(after: Option<&str>) -> Option<&'static str> {
     let clearing =
         after.is_none_or(|id| picker_info(id).is_some_and(|info| info.stage == Stage::Clearing));
-    if clearing { "restRough" } else { "pencil" }
+    let kind = if clearing { REST_ROUGH } else { "pencil" };
+    (!withdrawn(kind)).then_some(kind)
 }
 
 /// Picker order: by stage, then by the order in the table above.
@@ -474,15 +489,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stock_left_follows_clearing_with_rest_roughing_and_finishing_with_pencil() {
-        assert_eq!(follow_up(None), "restRough");
-        assert_eq!(follow_up(Some("adaptive")), "restRough");
-        assert_eq!(follow_up(Some("restRough")), "restRough");
-        assert_eq!(follow_up(Some("slot")), "pencil");
-        assert_eq!(follow_up(Some("parallel")), "pencil");
-        for kind in [follow_up(None), follow_up(Some("slot"))] {
-            assert!(picker_info(kind).is_some(), "{kind}");
-        }
+    fn stock_left_follows_finishing_with_pencil_and_clearing_with_nothing() {
+        assert!(withdrawn("restRough"));
+        assert_eq!(follow_up(None), None);
+        assert_eq!(follow_up(Some("adaptive")), None);
+        assert_eq!(follow_up(Some("restRough")), None);
+        assert_eq!(follow_up(Some("slot")), Some("pencil"));
+        assert_eq!(follow_up(Some("parallel")), Some("pencil"));
+        assert!(picker_info("pencil").is_some());
     }
 
     #[test]
@@ -515,8 +529,5 @@ mod tests {
         let info = picker_info(adaptive::KIND).unwrap();
         assert_eq!(info.name, Some(adaptive::LABEL));
         assert_eq!(info.maturity, Maturity::Stable);
-        for kind in adaptive::FORMER_KINDS {
-            assert!(picker_info(kind).is_none(), "{kind}");
-        }
     }
 }

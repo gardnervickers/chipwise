@@ -114,11 +114,11 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             }
             .into();
             if diagnostic["linearLeadProven"] == true {
-                actions.push(json!({"label":"Use line, 2 mm","patch":{"params":{"leadInType":"line","leadInSize":2.0}}}));
+                actions.push(json!({"label":"Use line, 2 mm","patch":{"params":{"leadInRadius":0.0,"leadInLine":2.0,"leadInPerpendicular":true}}}));
             } else if exit {
-                actions.push(field("Change lead-out…", "leadOutType"));
+                actions.push(field("Change lead-out…", "leadOutLine"));
             } else {
-                actions.push(field("Change lead-in…", "leadInType"));
+                actions.push(field("Change lead-in…", "leadInLine"));
             }
             actions.push(field("Change compensation…", "compensation"));
             if exit {
@@ -231,8 +231,37 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
 /// A plain title for a planner message too technical to show as it is, or
 /// `None` when the message is short and plain enough to be the title.
 fn plain_title(reason: &str) -> Option<&'static str> {
+    // "Mill bed cannot clear Vise base below stock": two machine or fixture
+    // bodies, named. A body's name can hold the word "stock"; that is not
+    // the cutter meeting stock (ux40 r2 S2).
+    // The planner's own sentences ("The tool assembly cannot clear ...", "A
+    // hole cycle rapid cannot clear ...") start with an article; a body hit
+    // starts with the body's name.
+    if let Some((before, _)) = reason.split_once(" cannot clear ") {
+        let subject = before
+            .rsplit([':', '\u{2014}'])
+            .next()
+            .unwrap_or(before)
+            .trim();
+        if !subject.is_empty() && !subject.starts_with("The ") && !subject.starts_with("A ") {
+            return Some("Machine would collide");
+        }
+    }
     let rapid = reason.contains("(Rapid)") || reason.contains("rapid");
-    let stock = reason.contains("stock");
+    // Stock met by the tool, not any sentence naming stock: "The setup's
+    // keep-outs cover all the stock this toolpath would rough" is no move
+    // into stock (ux40 r2 S10).
+    let lower = reason.to_lowercase();
+    let stock = [
+        "into stock",
+        "stock contact",
+        "stock cutter contact",
+        "contacts stock",
+        "touch stock",
+        "incoming stock",
+    ]
+    .iter()
+    .any(|words| lower.contains(words));
     if rapid && stock {
         return Some("A rapid move would touch stock");
     }
@@ -273,6 +302,34 @@ mod tests {
         );
         assert_eq!(info["title"], "not available in this build");
         assert!(info.get("technical").is_none());
+    }
+
+    /// A machine body that hits a fixture is a machine collision, even when
+    /// a body's name holds the word "stock" (ux40 r2 S2).
+    #[test]
+    fn a_body_hit_is_not_read_as_stock() {
+        let labels = DiagnosticLabels::new(None, None);
+        let reason = "Drill: Drill (Linking) at [12.000001, -4.5, 30.25] mm \u{2014} Mill bed cannot clear Vise base below stock";
+        let info = refusal(&json!({"status":"refused","reason":reason}), "x", &labels);
+        assert_eq!(info["title"], "Machine would collide");
+        // The planner's own clearance sentences keep their titles.
+        for (reason, title) in [
+            (
+                "Drill: The tool assembly cannot clear target. Choose a longer-reach assembly and recalculate the cutting data for this deep hole at [1.25, 2.5, 3.75] mm.",
+                "This toolpath couldn't be made",
+            ),
+            (
+                "Drill: A hole cycle rapid cannot clear the part, fixture or incoming stock. Raise the R or initial plane, or change the setup at [1.25, 2.5, 3.75].",
+                "A rapid move would touch stock",
+            ),
+            (
+                "Rough stock (Plan): Rough stock (Pattern) \u{2014} The setup's keep-outs cover all the stock this toolpath would rough. Move a keep-out or exclude this toolpath from it.",
+                "This toolpath couldn't be made",
+            ),
+        ] {
+            let info = refusal(&json!({"status":"refused","reason":reason}), "x", &labels);
+            assert_eq!(info["title"], title, "{reason}");
+        }
     }
 
     #[test]
@@ -331,13 +388,13 @@ mod tests {
         assert_eq!(
             proven["actions"],
             json!([
-                {"label":"Use line, 2 mm","patch":{"params":{"leadInType":"line","leadInSize":2.0}}},
+                {"label":"Use line, 2 mm","patch":{"params":{"leadInRadius":0.0,"leadInLine":2.0,"leadInPerpendicular":true}}},
                 {"label":"Change compensation…","field":"compensation"},
             ])
         );
         for (detail, title, field) in [
-            (lead_in, "Wear needs a straight lead-in", "leadInType"),
-            (lead_out, "Wear needs a straight lead-out", "leadOutType"),
+            (lead_in, "Wear needs a straight lead-in", "leadInLine"),
+            (lead_out, "Wear needs a straight lead-out", "leadOutLine"),
         ] {
             let unproven = info(detail, false);
             assert_eq!(unproven["title"], title);
@@ -359,5 +416,38 @@ mod tests {
         assert_eq!(info["at"], at);
         assert_eq!(info["actions"][0]["field"], "toolId");
         assert_eq!(info["actions"][1]["field"], "targets");
+    }
+
+    // A drill that would break through into the vise is refused with the
+    // gap that clears it and the tip height that stops short of it.
+    #[test]
+    fn breakthrough_refusal_offers_parallels_or_a_depth_limit() {
+        let labels = DiagnosticLabels::new(None, None);
+        let raise = json!({"diagnostic":{
+            "code":"breakthrough_fixture", "stage":"Clearance",
+            "raiseMm":2.7038, "depthLimitZ":-26.5,
+        }});
+        let info = refusal(&raise, "x", &labels);
+        assert_eq!(info["code"], "breakthrough_fixture");
+        assert_eq!(info["title"], "Fixture blocks drill breakthrough");
+        assert_eq!(
+            info["actions"],
+            json!([
+                {"label":"Raise on parallels by 2.71 mm…", "field":"underStockClearance"},
+                {"label":"Limit drill tip to Z -26.50 mm", "patch":{"params":{"depthZ":-26.5}}},
+            ])
+        );
+        assert!(
+            info["detail"]
+                .as_str()
+                .unwrap()
+                .ends_with("Limiting depth can leave the hole incomplete.")
+        );
+
+        // An authored fixture in the way cannot be cleared by raising the stock.
+        let fixture = json!({"diagnostic":{"code":"breakthrough_fixture","depthLimitZ":-26.5}});
+        let info = refusal(&fixture, "x", &labels);
+        assert_eq!(info["actions"][0]["field"], "fixtures");
+        assert_eq!(info["actions"][1]["patch"]["params"]["depthZ"], -26.5);
     }
 }

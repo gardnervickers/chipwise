@@ -1,17 +1,15 @@
+use crate::spec::OpKind;
 use chipwise_geom::Point3;
 
 use super::*;
-use crate::{Origin, OriginZ, Stock, Workholding};
+use crate::{Origin, OriginZ, Stock, Workholding, engine::stock::dexel};
 
 #[test]
 fn facing_one_way_returns_above_oversize_stock() {
     let part = analyse_step(SAMPLE).unwrap();
     let job = Job {
         setups: vec![JobSetup::default()],
-        stock: Stock::Offsets {
-            min: [2.0, 2.0, 1.0],
-            max: [2.0, 2.0, 1.6],
-        },
+        stock: Stock::grown([2.0, 2.0, 1.0], [2.0, 2.0, 1.6]),
         workholding: Some(Workholding::None),
         ..Job::default()
     };
@@ -22,7 +20,7 @@ fn facing_one_way_returns_above_oversize_stock() {
         .unwrap()
         .job;
     for op in &mut job.operations {
-        op.enabled = op.kind == "facing";
+        op.enabled = op.kind == OpKind::Facing;
         if op.enabled {
             op.overrides.insert("linking".into(), json!("one-way"));
             op.overrides.insert("stepover_mm".into(), json!(5.0));
@@ -74,10 +72,7 @@ fn facing_committed_stock_matches_posted_replay() {
     let part = analyse_step(SAMPLE).unwrap();
     let job = Job {
         setups: vec![JobSetup::default()],
-        stock: Stock::Offsets {
-            min: [2.0, 2.0, 1.0],
-            max: [2.0, 2.0, 1.6],
-        },
+        stock: Stock::grown([2.0, 2.0, 1.0], [2.0, 2.0, 1.6]),
         workholding: Some(Workholding::None),
         ..Job::default()
     };
@@ -89,7 +84,7 @@ fn facing_committed_stock_matches_posted_replay() {
     let first = job
         .operations
         .iter()
-        .position(|op| op.kind == "facing")
+        .position(|op| op.kind == OpKind::Facing)
         .unwrap();
     let floor = job.operations[first].params["floor_z_mm"]["value"]
         .as_f64()
@@ -131,7 +126,7 @@ fn facing_committed_stock_matches_posted_replay() {
     assert_eq!(levels.len(), 1, "{levels:?}");
     assert!((levels[0] - final_z).abs() < 1e-8);
 
-    let planned_stock = planned.committed_stock().unwrap();
+    let planned_stock = dexel(planned.committed_stock().unwrap());
     let [start_commit, end_commit]: [_; 2] = planned_stock.history().try_into().unwrap();
     assert_eq!(start_commit.op, rough.op);
     assert_eq!(end_commit.op, finish.op);
@@ -194,7 +189,7 @@ fn facing_carries_part_frame_stock_across_setup_without_cuts() {
     let setups = ["top", "left", "bottom"]
         .map(|side| JobSetup {
             id: side.into(),
-            side: side.into(),
+            axes: crate::SetupAxes::facing(side).unwrap(),
             origin: Origin {
                 z: OriginZ::PartTop,
                 ..Origin::default()
@@ -216,15 +211,14 @@ fn facing_carries_part_frame_stock_across_setup_without_cuts() {
         .unwrap()
         .job;
     for op in &mut job.operations {
-        op.enabled = op.kind == "facing" && op.setup == "top";
+        op.enabled = op.kind == OpKind::Facing && op.setup == "top";
     }
     let bottom_id = "6a53bb85-ae9b-411b-af56-1f56006ba9c4";
     job.operations.push(Operation {
         id: bottom_id.into(),
         setup: "bottom".into(),
-        kind: "facing".into(),
         geometry: Some(json!({"floor_z": 0.0})),
-        ..Operation::default()
+        ..Operation::new(OpKind::Facing)
     });
     let planned = planner.plan_with_final_stock(&part, job).unwrap();
     let [top, empty, bottom] = planned.programs.as_slice() else {
@@ -239,7 +233,7 @@ fn facing_carries_part_frame_stock_across_setup_without_cuts() {
         planned.operation_outcomes
     );
     assert_eq!(bottom.toolpaths[0].op.0, bottom_id);
-    let stock = planned.committed_stock().unwrap();
+    let stock = dexel(planned.committed_stock().unwrap());
     let [top_commit, bottom_commit]: [_; 2] = stock.history().try_into().unwrap();
     assert_eq!(top_commit.op, top.toolpaths[0].op);
     assert_eq!(bottom_commit.op, bottom.toolpaths[0].op);

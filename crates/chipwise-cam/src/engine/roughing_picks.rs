@@ -16,14 +16,121 @@ use crate::operation_targets::{WORKBENCH_TARGETS, roughing::PickedBore};
 
 use super::{NextPlanInput, spec::params::CONTAINMENT};
 
-/// Whether the setup has an authored keep-out that applies to this
-/// operation.
-pub fn has_keep_outs(input: &NextPlanInput<'_>) -> bool {
-    input.resolved_setup["fixtures"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|item| super::environment::is_keep_out(item, &input.operation.id))
+/// The triangles, in the part frame, of every authored setup keep-out that
+/// applies to this operation.
+pub fn keep_out_triangles(
+    input: &NextPlanInput<'_>,
+) -> Result<Vec<[chipwise_geom::Point3; 3]>, String> {
+    let keep_outs = super::environment::keep_out_meshes(input.resolved_setup, &input.operation.id)?;
+    Ok(keep_outs
+        .iter()
+        .flat_map(|keep_out| {
+            (0..keep_out.mesh.triangles().len() as u32)
+                .filter_map(|index| keep_out.mesh.triangle(index))
+        })
+        .collect())
+}
+
+/// The operation's geometry with its picked machining boundary moved by the
+/// tool containment and boundary offset, for a tool of `diameter` that
+/// leaves `wall_allowance` on walls. `None` when there is no boundary or it
+/// stays where it was picked: the whole tool inside it, with no offset.
+pub fn contained_geometry(
+    input: &NextPlanInput<'_>,
+    diameter: f64,
+    wall_allowance: f64,
+) -> Result<Option<Value>, String> {
+    use super::spec::adaptive::{BOUNDARY_CONTAINMENT, BOUNDARY_OFFSET};
+    let setting = |key: &str| {
+        input
+            .geometry
+            .get(key)
+            .filter(|value| !value.is_null())
+            .or_else(|| input.operation.overrides.get(key))
+            .filter(|value| !value.is_null())
+    };
+    // The boundary limits the tool's footprint. It moves out by a radius
+    // for the centre to reach where it was picked, and by a diameter for
+    // the whole tool to pass it. A tool outside a boundary picked on the
+    // part's own outline runs beside that wall, a wall allowance off it,
+    // and Adaptive Wavefront needs its minimum clearing width to run at
+    // all: outside, the boundary gives that much more.
+    let reach = match setting(BOUNDARY_CONTAINMENT) {
+        None => 0.0,
+        Some(mode) => match mode.as_str() {
+            Some("inside") => 0.0,
+            Some("center") => 0.5 * diameter,
+            Some("outside") => {
+                diameter
+                    + wall_allowance.max(0.0)
+                    + super::spec::adaptive::min_clearing_width(0.5 * diameter)
+            }
+            _ => return Err("Boundary containment is inside, center or outside.".into()),
+        },
+    };
+    let offset = match setting(BOUNDARY_OFFSET) {
+        None => 0.0,
+        Some(offset) => offset
+            .as_f64()
+            .filter(|offset| offset.is_finite())
+            .ok_or("The boundary offset must be a number of millimetres.")?,
+    };
+    let boundary = &input.geometry["machining_boundary"];
+    let moved = reach + offset;
+    if boundary.is_null() || moved == 0.0 {
+        return Ok(None);
+    }
+    let options = OffsetOptions {
+        tolerance_mm: 0.005,
+    };
+    let invalid = |error| format!("Moving the machining boundary: {error}");
+    let area: Region2 = serde_json::from_value(boundary["area"].clone())
+        .map_err(|error| format!("Invalid machining boundary: {error}"))?;
+    let area = area.offset(moved, options).map_err(invalid)?.region;
+    if area.components().is_empty() {
+        return Err("The boundary offset leaves no area inside the machining boundary.".into());
+    }
+    let limited = |within: &Value| -> Result<Region2, String> {
+        if within.is_null() {
+            return Ok(area.clone());
+        }
+        let within: Region2 = serde_json::from_value(within.clone())
+            .map_err(|error| format!("Invalid machining boundary: {error}"))?;
+        Ok(within
+            .boolean(&area, BooleanOp::Intersection, options)
+            .map_err(invalid)?
+            .region)
+    };
+    let mut geometry = input.geometry.clone();
+    let region = limited(&boundary["roughing_region"])?;
+    if region.components().is_empty() {
+        return Err("The selected chains have no area in common with the roughing targets.".into());
+    }
+    geometry["roughing_region"] = serde_json::json!(region);
+    if geometry["roughing_pocket"].is_object() {
+        geometry["roughing_pocket"]["region"] =
+            serde_json::json!(limited(&boundary["pocket_region"])?);
+    }
+    Ok(Some(geometry))
+}
+
+/// The triangles, in the part frame, of the setup's vise jaws, and the
+/// clearance every part of the tool keeps from them.
+pub fn vise_triangles(
+    input: &NextPlanInput<'_>,
+) -> Result<(Vec<[chipwise_geom::Point3; 3]>, f64), String> {
+    let jaws = super::environment::collect_fixture_meshes(input.resolved_setup, |item| {
+        item["kind"] == "vise"
+    })?;
+    let clearance = jaws.iter().map(|jaw| jaw.clearance_mm).fold(0.0, f64::max);
+    Ok((
+        jaws.iter()
+            .flat_map(|jaw| {
+                (0..jaw.mesh.triangles().len() as u32).filter_map(|index| jaw.mesh.triangle(index))
+            })
+            .collect(),
+        clearance,
+    ))
 }
 
 /// Refuse picks that did not resolve to a footprint the roughing can
@@ -80,7 +187,6 @@ pub fn picked_levels<'a>(
     planar: &'a PlanarLevels<'a>,
     geometry: &Value,
     params: &RoughingParams,
-    side_floor: Option<f64>,
 ) -> Result<Option<PickedLevels<'a>>, String> {
     let Some(bores) = geometry.get("roughing_bores") else {
         return Ok(None);
@@ -103,9 +209,7 @@ pub fn picked_levels<'a>(
         .map(|pocket| {
             let mut pocket: PickedRegion = serde_json::from_value(pocket.clone())
                 .map_err(|error| format!("Invalid picked pocket: {error}"))?;
-            let floor = pocket.floor.max(params.floor);
-            pocket.floor =
-                side_floor.map_or(floor, |limit| floor.max(limit)) + params.bottom_allowance;
+            pocket.floor = pocket.floor.max(params.floor) + params.bottom_allowance;
             Ok::<_, String>(pocket)
         })
         .transpose()?;

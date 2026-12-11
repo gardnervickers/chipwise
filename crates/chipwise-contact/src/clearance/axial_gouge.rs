@@ -15,6 +15,11 @@ use super::{
 /// away from that cap so a ball witnessing excessive penetration into any
 /// pose also fits at the deepest pose. The moving tool's burial probe still
 /// needs its own continuous check.
+///
+/// The same containment holds against the part less its authorized removal
+/// cylinders, since a pose's bound is a minimum over the points of the tool:
+/// one deep pose certifies a drill retracting up the hole it has just cut,
+/// whose flank runs along the removal's wall all the way (#198).
 pub(super) fn certify(
     scene: &ClearanceScene<'_>,
     profile: &Profile,
@@ -25,7 +30,7 @@ pub(super) fn certify(
 ) -> Option<SweptGouge> {
     if options.validate().is_err()
         || options.max_evaluations < 2
-        || !scene.authorized_removal.is_empty()
+        || scene.authorized_removal.cells().next().is_some()
         || path
             .covered_radius()
             .is_some_and(|covered| !covered.is_finite() || covered < radius)
@@ -48,14 +53,15 @@ pub(super) fn certify(
         return None;
     };
     let direction = axis.get();
-    let coordinate = direction.abs().max_position();
-    let sign = direction[coordinate];
-    if direction.abs() != [Vec3::X, Vec3::Y, Vec3::Z][coordinate]
-        || (0..3).any(|i| i != coordinate && from[i] != to[i])
-    {
+    // Each pose lies within the move's departure from the axis of a pose
+    // translated purely along it. Those are covered by the deepest pose, so
+    // the departure is paid for out of the margin.
+    let travel = to - from;
+    let lateral = (travel - direction * travel.dot(direction)).length();
+    if !(lateral <= options.tolerance / 4.0) {
         return None;
     }
-    let (shallow, deep) = if sign * from[coordinate] > sign * to[coordinate] {
+    let (shallow, deep) = if from.dot(direction) > to.dot(direction) {
         (from, to)
     } else {
         (to, from)
@@ -65,7 +71,7 @@ pub(super) fn certify(
     validate_pose(ToolPose { tip: shallow, axis }, options.tolerance).ok()?;
     let tool_scale = shallow.abs().max(deep.abs()).max_element() + radius;
     let mut pad = 4.0 * solid.roundoff(tool_scale);
-    let cap = sign * deep[coordinate] + solid.z_high;
+    let cap = deep.dot(direction) + solid.z_high;
     let probe_offset = direction * solid.probe.z;
     for obstacle in scene
         .obstacles()
@@ -85,11 +91,7 @@ pub(super) fn certify(
         }
         let roundoff = 4.0 * solid.roundoff(scale);
         pad = pad.max(roundoff);
-        let top = if sign > 0.0 {
-            bounds.max[coordinate]
-        } else {
-            -bounds.min[coordinate]
-        };
+        let top = Vec3::select(direction.cmpge(Vec3::ZERO), bounds.max, bounds.min).dot(direction);
         if !top.is_finite()
             || cap - top <= options.tolerance + roundoff
             || !(0.0..=options.tolerance - options.required_margin - roundoff)
@@ -117,6 +119,7 @@ pub(super) fn certify(
             return None;
         }
     }
+    let pad = pad + lateral;
     let result = evaluate(
         scene,
         solids,
@@ -144,9 +147,10 @@ mod tests {
     use super::super::{
         ClearanceScene, DistanceSource, LinearMove, MeshSource, SweepOptions, SweepStatus, gouge,
         swept_gouge,
-        test_support::{bore, box_mesh},
+        test_support::{bore, box_mesh, counterbored_hole, tilted_axis},
     };
     use super::*;
+    use chipwise_geom::{RemovalCylinder, removal::RemovalVolumes};
 
     fn drill() -> Cutter {
         Cutter::new(
@@ -233,5 +237,105 @@ mod tests {
         let descent = LinearMove::for_gouge(shallow, deep, &tool).unwrap();
         let report = swept_gouge(&scene, &tool, &descent, options).unwrap();
         assert!(matches!(report.status, SweepStatus::Violation { report, .. } if report.buried));
+    }
+
+    /// From #198: a drill plunging through and retracting up the hole it
+    /// cuts below a counterbore. Its flank runs along the removal's wall the
+    /// whole way, so no pose clears it by more than the tolerance and a
+    /// sampled sweep took minutes. The deepest pose proves either move.
+    #[test]
+    fn a_drill_in_its_own_removal_certifies_from_the_deepest_pose() {
+        let part = counterbored_hole();
+        let mut scene = ClearanceScene::new();
+        scene.add_part("plate", &part, 0.0, 0.0).unwrap();
+        scene.set_authorized_removal(RemovalVolumes::from_cylinders(vec![
+            RemovalCylinder::new(Point3::Z * 7.0, Unit3::Z, 7.0, 2.5).unwrap(),
+        ]));
+        let tool = Cutter::new(
+            CutterShape::Drill {
+                diameter: 5.0,
+                point_angle: 118_f64.to_radians(),
+            },
+            14.0,
+        )
+        .unwrap();
+        let options = SweepOptions {
+            tolerance: 0.1,
+            ..Default::default()
+        };
+        let pose = |x, z| ToolPose {
+            tip: Point3::new(x, 0.0, z),
+            axis: Unit3::Z,
+        };
+        for (from, to) in [(10.5, -2.5), (-2.5, 13.0)] {
+            let path = LinearMove::for_gouge(pose(0.0, from), pose(0.0, to), &tool).unwrap();
+            let report = swept_gouge(&scene, &tool, &path, options).unwrap();
+            assert!(matches!(report.status, SweepStatus::Clear), "{report:?}");
+            assert_eq!(report.evaluations, 1);
+        }
+        // Off its axis, the same plunge cuts the wall outside the removal.
+        let path = LinearMove::for_gouge(pose(0.3, 10.5), pose(0.3, -2.5), &tool).unwrap();
+        let report = swept_gouge(&scene, &tool, &path, options).unwrap();
+        assert!(
+            matches!(report.status, SweepStatus::Violation { .. }),
+            "{report:?}"
+        );
+    }
+
+    /// From #201: the plunge of #198 along a tilted axis, in a scene whose
+    /// removal was never prepared. The deepest pose still covers the move.
+    #[test]
+    fn a_tilted_drill_in_its_own_removal_certifies_without_prepared_headroom() {
+        // A turn of 0.3 rad about +Y, taking +Z to the tilted axis.
+        let Vec3 { x: sin, z: cos, .. } = tilted_axis(0.3, 0.0).get();
+        let rotate = |p: Point3| Point3::new(p.x * cos + p.z * sin, p.y, p.z * cos - p.x * sin);
+        let plate = counterbored_hole();
+        let part = TriMesh::new(
+            plate.vertices().iter().copied().map(rotate).collect(),
+            plate.triangles().to_vec(),
+            plate.face_of().to_vec(),
+            plate.faces().to_vec(),
+            Default::default(),
+        )
+        .unwrap();
+        let axis = Unit3::new(rotate(Point3::Z)).unwrap();
+        let mut scene = ClearanceScene::new();
+        scene.add_part("plate", &part, 0.0, 0.0).unwrap();
+        scene.set_authorized_removal(RemovalVolumes::from_cylinders(vec![
+            RemovalCylinder::new(rotate(Point3::Z * 7.0), axis, 7.0, 2.5).unwrap(),
+        ]));
+        let tool = Cutter::new(
+            CutterShape::Drill {
+                diameter: 5.0,
+                point_angle: 118_f64.to_radians(),
+            },
+            24.0,
+        )
+        .unwrap();
+        let options = SweepOptions {
+            tolerance: 0.1,
+            ..Default::default()
+        };
+        let pose = |z| ToolPose {
+            tip: rotate(Point3::Z * z),
+            axis,
+        };
+        let path = LinearMove::for_gouge(pose(10.5), pose(-2.5), &tool).unwrap();
+        let report = swept_gouge(&scene, &tool, &path, options).unwrap();
+        assert!(matches!(report.status, SweepStatus::Clear), "{report:?}");
+        assert_eq!(report.evaluations, 1);
+        // Sideways within the tolerance, every pose crosses the mouth. The
+        // default headroom above it proves the part clear there.
+        let side = ToolPose {
+            tip: rotate(Point3::new(0.05, 0.0, 3.0)),
+            axis,
+        };
+        let path = LinearMove::for_gouge(pose(3.0), side, &tool).unwrap();
+        let report = swept_gouge(&scene, &tool, &path, options).unwrap();
+        assert!(matches!(report.status, SweepStatus::Clear), "{report:?}");
+        assert_eq!(
+            scene.obstacles[0].default_headroom.get().map(Vec::len),
+            Some(1)
+        );
     }
 }
