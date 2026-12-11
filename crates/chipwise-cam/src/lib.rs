@@ -2629,6 +2629,14 @@ fn normalize_geometry(
         let index_templates = |operation: &Operation| -> Option<Result<IndexTemplates, String>> {
             let model = rotary_model.as_ref()?;
             operation.orientation?;
+            // A toolpath that cuts only along the setup's axis says so rather
+            // than cutting at the setup's angle.
+            if !operation.kind.spec().indexes() {
+                return Some(Err(
+                    "This toolpath cuts only along the setup's Z and can't be set to an angle yet. Set its tool direction to Setup Z."
+                        .into(),
+                ));
+            }
             Some(index_frame_templates(
                 model, part, document, operation, &templates,
             ))

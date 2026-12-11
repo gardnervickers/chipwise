@@ -934,6 +934,80 @@ mod three_axis_tests {
         BarAxis, Job, Planner, Setup, Size, Stock, Workholding, analyse_step, engine::NextRegistry,
     };
 
+    /// A toolpath at A90 on the rotary plans in the turned frame when its
+    /// kind can cut at an angle; one that cuts only along the setup's axis
+    /// (swarf) is refused with a reason instead of cutting at A0 (#308).
+    #[test]
+    fn a_toolpath_that_cannot_index_refuses_an_angle() {
+        use crate::{Operation, Orientation, spec::OpKind};
+        let part = analyse_step(include_bytes!("../../../cam/fixtures/coupons/bar-flat.step")).unwrap();
+        let at = |kind: OpKind, id: &str| Operation {
+            id: id.into(),
+            setup: "top".into(),
+            targets: Some(crate::OperationTargets::default()),
+            orientation: Some(Orientation::Rotary {
+                a: Some(90.),
+                b: None,
+                c: None,
+            }),
+            ..Operation::new(kind)
+        };
+        let job = Job {
+            machine: "pm728vt".into(),
+            workholding: Some(Workholding::None),
+            stock: Stock::Round {
+                axis: BarAxis::X,
+                diameter: Size::Fixed(16.),
+                length: Size::Grow(0.),
+                stick_out: [0.; 2],
+            },
+            setups: vec![Setup {
+                suggest: false,
+                ..Setup::default()
+            }],
+            operations: vec![
+                at(OpKind::SwarfFinish, "6f1e0f6a-0d1b-4c55-9e21-3c5c1b9b0a01"),
+                at(OpKind::FlatFinish, "6f1e0f6a-0d1b-4c55-9e21-3c5c1b9b0a02"),
+            ],
+            ..Job::default()
+        };
+        // Both kinds have a planner, so the refusal, not a missing planner,
+        // answers; one that is reached says so.
+        struct Reached;
+        impl crate::engine::NextPlanner for Reached {
+            fn plan(
+                &self,
+                input: crate::engine::NextPlanInput<'_>,
+                _: &crate::engine::PlanChain<'_>,
+            ) -> Result<crate::engine::PlannedOperation, crate::engine::NextPlanError> {
+                Err(crate::engine::NextPlanError::Input {
+                    operation: input.operation.id().to_owned(),
+                    message: "reached the planner".into(),
+                })
+            }
+        }
+        let mut registry = NextRegistry::default();
+        registry.register(OpKind::SwarfFinish, Reached);
+        registry.register(OpKind::FlatFinish, Reached);
+        let planned = Planner::default()
+            .plan_preview_with_registry(&part, job, &registry)
+            .unwrap();
+        let said = |id: &str| {
+            let outcome = planned
+                .operation_outcomes
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap_or_else(|| panic!("{id}"));
+            outcome
+                .value
+                .to_string()
+                .contains("can't be set to an angle")
+        };
+        assert!(said("6f1e0f6a-0d1b-4c55-9e21-3c5c1b9b0a01"));
+        // Flat finish is planned at A90.
+        assert!(!said("6f1e0f6a-0d1b-4c55-9e21-3c5c1b9b0a02"));
+    }
+
     /// Round stock on a machine with a rotary turns about the bar unless the
     /// setup holds it still: then its zero stays where its origin puts it
     /// and no turning line is planned (#205).

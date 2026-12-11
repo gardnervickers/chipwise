@@ -566,6 +566,14 @@ impl StrategySpec {
         }
     }
 
+    /// Whether this toolpath can cut at a locked angle away from the setup's
+    /// tool axis. One that resolves its frame from the setup cannot.
+    pub fn indexes(&self) -> bool {
+        self.app_supported
+            .iter()
+            .any(|(chart, _, _)| *chart == ChartKind::Tilted)
+    }
+
     /// Rest target faces are already authored contact masks.
     pub fn displays_rest_contact_faces(&self) -> bool {
         self.finishing == FinishClass::Rest
