@@ -965,6 +965,45 @@ impl Simulation {
             self.part_columns = crossings;
             return Ok(Vec::new());
         }
+        // Use the dense classifier and original voxel BFS directly for
+        // uncached small grids. This also gives cached replay an independent
+        // reference for tie order, fingerprints and region attribution.
+        if prefix.is_none() {
+            let started = std::time::Instant::now();
+            let mut cells = vec![Cell::default(); grid.count()];
+            let samples = cells
+                .par_chunks_mut(1024)
+                .enumerate()
+                .map(|(chunk, cells)| {
+                    check_canceled(canceled)?;
+                    let mut samples = Samples::default();
+                    for (offset, cell) in cells.iter_mut().enumerate() {
+                        let indices = grid.xyz(chunk * 1024 + offset);
+                        let column = indices[0] + grid.dims[0] * indices[1];
+                        *cell = self.classify_cell(
+                            indices,
+                            grid.point(indices),
+                            part.map(|part| (part, crossings[column].as_slice())),
+                            tolerance,
+                            &mut samples,
+                        );
+                    }
+                    Ok::<_, String>(samples)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            self.final_deviation = Samples::default();
+            for sample in samples {
+                self.final_deviation.merge(sample);
+            }
+            self.classes = Classes::Dense(cells.iter().map(|cell| cell.class).collect());
+            profile_phase("part classification", started);
+            let started = std::time::Instant::now();
+            self.regions = self.group_cells(&cells, self.end_time(), canceled)?;
+            profile_phase("region grouping", started);
+            self.part_columns = crossings;
+            self.summarize_regions();
+            return Ok(Vec::new());
+        }
         let run_count = AtomicUsize::new(0);
         let started = std::time::Instant::now();
         // Each block of cells is judged on its own: a cell's verdict reads
