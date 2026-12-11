@@ -68,8 +68,8 @@ impl Part {
     }
 }
 
-/// A document's revision. Every edit gives a new one, and each result
-/// records the revision it was made from.
+/// A document's revision number. Each result records the number it was
+/// made from. Numbers are local to a document's history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rev(u64);
 
@@ -84,7 +84,8 @@ impl Rev {
 pub struct Document {
     part: Part,
     job: Job,
-    rev: Rev,
+    // Allocation identity distinguishes snapshots with the same revision number.
+    snapshot: Arc<Rev>,
 }
 
 impl Document {
@@ -95,7 +96,7 @@ impl Document {
         Self {
             part,
             job,
-            rev: Rev(1),
+            snapshot: Arc::new(Rev(1)),
         }
     }
 
@@ -126,15 +127,35 @@ impl Document {
     }
 
     pub fn rev(&self) -> Rev {
-        self.rev
+        *self.snapshot
     }
 
-    /// Change the job. Returns the new revision; results made from earlier
-    /// revisions are stale.
+    pub(crate) fn snapshot(&self) -> &Arc<Rev> {
+        &self.snapshot
+    }
+
+    /// Change the job and return its new revision. Earlier results are stale.
+    /// If the callback panics, partial changes remain and the part binding
+    /// is restored.
     pub fn edit(&mut self, change: impl FnOnce(&mut Job)) -> Rev {
-        change(&mut self.job);
-        self.job.step.sha256 = self.part.sha256().to_owned();
-        self.rev = Rev(self.rev.0 + 1);
-        self.rev
+        struct RestorePartBinding<'a> {
+            job: &'a mut Job,
+            sha256: String,
+        }
+
+        impl Drop for RestorePartBinding<'_> {
+            fn drop(&mut self) {
+                self.job.step.sha256 = std::mem::take(&mut self.sha256);
+            }
+        }
+
+        let rev = Rev(self.rev().0 + 1);
+        self.snapshot = Arc::new(rev);
+        let binding = RestorePartBinding {
+            job: &mut self.job,
+            sha256: self.part.sha256().to_owned(),
+        };
+        change(binding.job);
+        rev
     }
 }

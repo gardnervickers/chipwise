@@ -116,6 +116,7 @@ pub struct Replay {
     /// options reuses.
     pub lowering: Option<Lowering>,
     pub transferred: bool,
+    pub stock_coverage: StockCoverage,
     /// Jerk-limited seconds as the post's controller blends the program,
     /// beside the playback clock's exact-stop timing: the total and each
     /// operation's motion. Only a posted replay has the certified blends.
@@ -146,19 +147,49 @@ pub struct ReplayInput<'a> {
     pub timing: &'a (dyn Fn(&str, Instant) + Sync),
 }
 
-/// The stock a setup before this one left, and the transform from this
-/// setup's work frame into that setup's.
-pub type Handover = (
+/// The preceding setup with toolpaths, in machining order.
+#[doc(hidden)]
+pub fn previous_program<'a>(planned: &'a Planned, setup: &str) -> Option<&'a SetupProgram> {
+    let index = planned
+        .programs
+        .iter()
+        .position(|entry| entry.setup == setup)?;
+    planned.programs[..index]
+        .iter()
+        .rfind(|entry| !entry.toolpaths.is_empty())
+}
+
+/// The stock a preceding setup left, and the transform from this setup's
+/// work frame into that setup's.
+pub type StockHandover = (
     Arc<dyn AsRef<SweptStock> + Send + Sync>,
     chipwise_kinematics::Transform,
 );
 
-/// Where a setup's stock comes from. The source is asked beside the
-/// setup's own posting or lowering, which do not read the stock, so the
-/// setups before it can replay meanwhile. No source, or no stock from it,
-/// starts the setup from its blank. Which runs first changes only when the
-/// result arrives.
+/// Whether stock includes every posted program through the setup that left it.
+#[derive(Clone)]
+pub struct StockCoverage(Option<String>);
+
+impl StockCoverage {
+    pub fn is_complete(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// The preceding program's stock and its cumulative replay coverage.
+#[derive(Clone)]
+pub struct Handover {
+    pub stock: StockHandover,
+    pub coverage: StockCoverage,
+}
+
+/// Stock from the preceding replay. The source runs alongside the setup's
+/// own posting and decoding. With no source or transfer, replay starts
+/// from the blank.
 pub type Previous<'a> = Option<&'a (dyn Fn() -> Option<Handover> + Sync)>;
+
+/// Stock from the preceding playback, which sweeps planned motion.
+pub type PreviousPlayback<'a> = Option<&'a (dyn Fn() -> Option<StockHandover> + Sync)>;
 
 /// Traces of successful stages shared across revisions. Keys identify their
 /// immutable inputs. Each replay binds the decoded tool numbers to its own
@@ -217,6 +248,20 @@ impl AsRef<SweptStock> for Replay {
 }
 
 impl Replay {
+    /// The program, stock, and blank-stock findings, in replay order.
+    pub fn findings(&self) -> impl Iterator<Item = &Finding> {
+        self.program_findings
+            .iter()
+            .chain(&self.stock_findings)
+            .chain(&self.blank_note)
+    }
+
+    /// Whether the posted setup ran to completion with no blocking findings.
+    /// A local replay from the blank can still supply stock to the next setup.
+    pub fn can_transfer_stock(&self) -> bool {
+        program_completed(self.program.as_deref(), self.findings())
+    }
+
     pub fn build(input: ReplayInput<'_>) -> Result<Self, ReplayError> {
         let ReplayInput {
             setup: setup_id,
@@ -245,11 +290,21 @@ impl Replay {
                 )
             },
         );
-        let transfer = handover
-            .as_ref()
-            .and_then(|(stock, transform)| StockTransfer::new(&**stock, *transform));
+        let transfer = handover.as_ref().and_then(|handover| {
+            let (stock, transform) = &handover.stock;
+            StockTransfer::new(&**stock, *transform).map(|transfer| (transfer, &handover.coverage))
+        });
         program?.replay(transfer, memo, canceled, timing)
     }
+}
+
+fn program_completed<'a>(
+    program: Option<&str>,
+    mut findings: impl Iterator<Item = &'a Finding>,
+) -> bool {
+    program.is_some()
+        && !findings
+            .any(|finding| finding.blocks_post() || chipwise_verify::stops_decoding(finding))
 }
 
 /// A setup's program, posted and decoded, with the findings that read only
@@ -434,7 +489,7 @@ impl<'a> ReplayProgram<'a> {
     /// at once, then judge the stock.
     fn replay(
         self,
-        transfer: Option<StockTransfer<'_>>,
+        transfer: Option<(StockTransfer<'_>, &StockCoverage)>,
         memo: Option<&ReplayMemo>,
         canceled: &AtomicBool,
         timing: &(dyn Fn(&str, Instant) + Sync),
@@ -467,7 +522,19 @@ impl<'a> ReplayProgram<'a> {
             mesh_deflection,
             excess: false,
         };
+        let previous = previous_program(planned, setup_id);
         let transferred = transfer.is_some();
+        let (transfer, incoming_complete) = match transfer {
+            Some((transfer, coverage)) => (
+                Some(transfer),
+                previous.is_some_and(|entry| coverage.0.as_deref() == Some(entry.setup.as_str())),
+            ),
+            None => (None, previous.is_none()),
+        };
+        let program_complete =
+            program_completed(program_identity.as_deref(), program_findings.iter());
+        let stock_coverage =
+            StockCoverage((incoming_complete && program_complete).then(|| setup_id.to_owned()));
         // The sweep binds the program's tools to its own table; the checks
         // read the program as decoded.
         let mut swept = motion.clone();
@@ -542,10 +609,6 @@ impl<'a> ReplayProgram<'a> {
         let (tools, stock) = sweep?;
         let motion = swept;
         let mut stock_findings = stock_findings(&stock, &context);
-        let first = planned.plan["setups"]
-            .get(0)
-            .and_then(|first| first["id"].as_str())
-            == Some(setup_id);
         // Threads are judged once: on the stock the job's last program
         // leaves, when every setup before it handed its stock on.
         let last = planned
@@ -554,7 +617,7 @@ impl<'a> ReplayProgram<'a> {
             .rev()
             .find(|entry| !entry.toolpaths.is_empty())
             .is_some_and(|entry| entry.setup == setup_id);
-        if last && (transferred || first) {
+        if last && stock_coverage.is_complete() {
             let started = Instant::now();
             stock_findings.extend(threads::findings(
                 part, planned, setup_id, &stock, &context,
@@ -571,7 +634,7 @@ impl<'a> ReplayProgram<'a> {
             .collect();
         mark_consequences(&order, &left_out, &mut program_findings);
         mark_consequences(&order, &left_out, &mut stock_findings);
-        let blank_note = (!transferred && !first).then(|| Finding {
+        let blank_note = (!transferred && previous.is_some()).then(|| Finding {
             setup: Some(setup_id.to_owned()),
             t: Some(0.),
             ..Finding::new(code::STOCK_FROM_BLANK, Class::Inconclusive, Severity::Note)
@@ -595,6 +658,7 @@ impl<'a> ReplayProgram<'a> {
             program: program_identity,
             lowering,
             transferred,
+            stock_coverage,
             machine_total,
             machine_ops,
             motion,
@@ -630,7 +694,7 @@ pub struct PlaybackInput<'a> {
     pub part: &'a Part,
     pub planned: &'a Planned,
     /// The stock the setup before this one left.
-    pub previous: Previous<'a>,
+    pub previous: PreviousPlayback<'a>,
     /// What earlier lowerings worked out, which the host keeps between
     /// them. The result is the same with or without it.
     pub memo: Option<&'a ReplayMemo>,
@@ -1348,7 +1412,7 @@ mod tests {
     use chipwise_post::tcp;
     use chipwise_verify::clearance::MACHINE_COLLISION;
 
-    use super::{blend_findings, listed, separate_contacts};
+    use super::{blend_findings, listed, program_completed, separate_contacts};
 
     #[test]
     fn unchecked_blends_are_one_line_per_located_operation_and_per_cause() {
@@ -1446,5 +1510,17 @@ mod tests {
         .map(|finding| finding.line.unwrap())
         .collect();
         assert_eq!(lines, [1, 4, 5, 6]);
+    }
+
+    #[test]
+    fn stopped_posted_program_cannot_establish_complete_stock() {
+        let stop = Finding::new(
+            Code::scoped(code::CONTROLLER, "unbounded_blend"),
+            Class::Inconclusive,
+            Severity::Warning,
+        );
+        assert!(!stop.blocks_post());
+        assert!(!program_completed(Some("posted"), [&stop].into_iter()));
+        assert!(program_completed(Some("posted"), std::iter::empty()));
     }
 }

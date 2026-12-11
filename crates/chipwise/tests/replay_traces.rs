@@ -376,3 +376,110 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
     );
     [fresh, fresh_edit]
 }
+
+// A stopped replay of top supplies no stock to middle. The last setup can
+// still sweep middle's stock, but cannot judge threads for the whole job.
+#[test]
+fn a_later_stock_transfer_does_not_repair_a_replay_gap() {
+    use chipwise::replay::Handover;
+    use std::sync::{Arc, atomic::Ordering};
+
+    let mut job = facing_job();
+    let setups = [
+        ("middle", "G55", "40000000-0000-4000-8000-000000000001"),
+        ("last", "G56", "40000000-0000-4000-8000-000000000002"),
+    ];
+    for (id, offset, operation_id) in setups {
+        let mut setup = job.setups[0].clone();
+        setup.id = id.into();
+        setup.work_offset = offset.into();
+        job.setups.push(setup);
+        let mut operation = job.operations[0].clone();
+        operation.setup = id.to_owned();
+        operation.id = operation_id.to_owned();
+        job.operations.push(operation);
+    }
+    let document = Document::new(Part::from_step(CUBE).unwrap(), job);
+    let engine = Engine::new(EngineOptions::default());
+    let plan = engine.plan(&document, &PlanControl::default()).unwrap();
+    // Use the same facing motion in each work offset to isolate replay from
+    // the planner's decision about which setups need facing.
+    let [face] = plan.toolpaths("top") else {
+        panic!("one facing path");
+    };
+    let mut paths = BTreeMap::from([("top".to_owned(), vec![face.clone()])]);
+    for (id, _, operation) in setups {
+        let mut path = face.clone();
+        path.op.0 = operation.to_owned();
+        paths.insert(id.to_owned(), vec![path]);
+    }
+    let planned = plan.planned().with_toolpaths(paths);
+    let run = |planned: &Planned, setup: &str, prior: Option<(&str, Arc<Replay>)>| {
+        let frame = chipwise::frame::setup_frame(planned, Some(setup)).unwrap();
+        let previous = || -> Option<Handover> {
+            let (id, replay) = prior.as_ref()?;
+            let prior_frame = chipwise::frame::setup_frame(planned, Some(id)).unwrap();
+            Some(Handover {
+                stock: (Arc::clone(replay) as _, frame.transform_into(prior_frame)),
+                coverage: replay.stock_coverage.clone(),
+            })
+        };
+        let checked = AtomicBool::new(false);
+        let replay = Replay::build(ReplayInput {
+            setup,
+            part: document.part().inner(),
+            planned,
+            operation_names: &BTreeMap::new(),
+            previous: Some(&previous),
+            memo: None,
+            canceled: &AtomicBool::new(false),
+            timing: &|stage, _| {
+                if stage == "simulation threads" {
+                    checked.store(true, Ordering::Relaxed);
+                }
+            },
+        })
+        .unwrap();
+        (Arc::new(replay), checked.load(Ordering::Relaxed))
+    };
+
+    let (middle, _) = run(&planned, "middle", None);
+    assert!(middle.blank_note.is_some());
+    assert!(middle.can_transfer_stock());
+    let (last, checked) = run(&planned, "last", Some(("middle", middle)));
+    assert!(last.transferred);
+    assert!(
+        !checked,
+        "whole-job thread check ran despite a missing first setup"
+    );
+
+    assert!(!last.stock_coverage.is_complete());
+
+    let (top, _) = run(&planned, "top", None);
+    assert!(top.stock_coverage.is_complete());
+    let (skipped, checked) = run(&planned, "last", Some(("top", Arc::clone(&top))));
+    assert!(skipped.transferred);
+    assert!(!checked && !skipped.stock_coverage.is_complete());
+
+    let (middle, _) = run(&planned, "middle", Some(("top", top)));
+    let (last, checked) = run(&planned, "last", Some(("middle", middle)));
+    assert!(last.transferred && checked);
+    assert!(last.stock_coverage.is_complete());
+
+    let last_paths = planned
+        .programs
+        .iter()
+        .find(|program| program.setup == "last")
+        .unwrap()
+        .toolpaths
+        .clone();
+    let mut single = planned.with_toolpaths(BTreeMap::from([("last".to_owned(), last_paths)]));
+    let (last, checked) = run(&single, "last", None);
+    assert!(last.blank_note.is_none() && !last.transferred);
+    assert!(checked && last.stock_coverage.is_complete());
+
+    single.effective_post_options.units = "inch".into();
+    let (preview, checked) = run(&single, "last", None);
+    assert!(preview.program.is_none() && !preview.motion.moves.is_empty());
+    assert!(!checked && !preview.stock_coverage.is_complete());
+}

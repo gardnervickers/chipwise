@@ -17,8 +17,7 @@ pub enum Error {
     Plan(String),
     /// The machines a host supplied could not be installed.
     Catalog(String),
-    /// A result was made from another revision of the document, or from
-    /// another plan.
+    /// A result was made from another document snapshot or another plan.
     Stale,
     /// A setup could not be replayed.
     Simulation(String),
@@ -59,7 +58,9 @@ impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Canceled => formatter.write_str("Canceled."),
-            Self::Stale => formatter.write_str("The result is from another revision."),
+            Self::Stale => {
+                formatter.write_str("The result does not match this document snapshot or plan.")
+            }
             Self::Blocked(reasons) => {
                 write!(formatter, "Posting is blocked: {}", reasons.join("; "))
             }

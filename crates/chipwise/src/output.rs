@@ -53,12 +53,11 @@ pub struct Posted {
 impl Engine {
     /// Write each setup's program with the job's post.
     ///
-    /// Only what was replayed is released: the verification must be of this
-    /// plan and this revision, and each program must be the one its setup's
-    /// replay decoded. A setup is held while something in it or in the plan
-    /// holds it ([release]); the other setups are posted. A toolpath the
-    /// planner left out is not in the program. [Error::Blocked] when every
-    /// setup is held.
+    /// Verification must cover this plan for this document snapshot. Each
+    /// released program must match the one replay decoded for its setup.
+    /// Posts the setups that pass the [release] checks and includes only
+    /// toolpaths from the plan. Returns [Error::Blocked] when every setup
+    /// is held.
     pub fn post(
         &self,
         document: &Document,
@@ -66,10 +65,7 @@ impl Engine {
         verification: &Verification,
         request: &PostRequest,
     ) -> Result<Posted, Error> {
-        if plan.rev() != document.rev()
-            || verification.rev() != document.rev()
-            || !verification.covers(plan)
-        {
+        if !plan.matches_document(document) || !verification.covers(plan) {
             return Err(Error::Stale);
         }
         let planned = plan.planned();

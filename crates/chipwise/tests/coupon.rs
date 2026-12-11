@@ -64,6 +64,21 @@ fn a_result_from_another_revision_is_refused() {
     let verification = engine
         .verify(&document, &plan, &SimControl::default())
         .unwrap();
+    let mut interrupted = document.clone();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        interrupted.edit(|job| {
+            job.finish_tolerance_mm *= 0.5;
+            job.step.sha256 = "0".repeat(64);
+            panic!("interrupted edit");
+        });
+    }));
+    assert!(result.is_err());
+    Document::load(interrupted.part().clone(), &interrupted.save()).unwrap();
+    assert!(matches!(
+        engine.verify(&interrupted, &plan, &SimControl::default()),
+        Err(Error::Stale)
+    ));
+
     document.edit(|job| job.finish_tolerance_mm *= 0.5);
     let stale = |result: Result<_, Error>| result.err().map(|error| error.code());
     assert_eq!(
@@ -150,4 +165,44 @@ fn the_library_links_no_http_or_async_runtime() {
     for banned in ["axum", "hyper", "tokio", "tower", "chipwise-cam-server"] {
         assert!(!reached.contains(banned), "chipwise reaches {banned}");
     }
+}
+
+#[test]
+fn equal_revisions_do_not_make_document_snapshots_interchangeable() {
+    let engine = Engine::new(EngineOptions::default());
+    let mut a = Document::new(Part::from_step(POCKET).unwrap(), top_up());
+    let mut other_job = top_up();
+    other_job.finish_tolerance_mm *= 0.5;
+    let b = Document::new(a.part().clone(), other_job);
+    let check = |doc: &Document, other: &Document| {
+        assert_eq!(doc.rev(), other.rev());
+        let plan = engine.plan(doc, &PlanControl::default()).unwrap();
+        let unchanged = doc.clone();
+        let control = SimControl::default();
+        let verified = engine.verify(&unchanged, &plan, &control).unwrap();
+        let setup = verified.setups().first().unwrap().setup();
+        assert!(engine.simulate(&unchanged, &plan, setup, &control).is_ok());
+        let request = PostRequest::default();
+        let posted = engine.post(&unchanged, &plan, &verified, &request).unwrap();
+        assert!(!posted.files.is_empty());
+        let wrong = engine.post(other, &plan, &verified, &request);
+        assert!(
+            matches!(wrong, Err(Error::Stale)),
+            "foreign post returned {:?}",
+            wrong.map(|p| p.files.len())
+        );
+        assert!(matches!(
+            engine.verify(other, &plan, &control),
+            Err(Error::Stale)
+        ));
+        assert!(matches!(
+            engine.simulate(other, &plan, setup, &control),
+            Err(Error::Stale)
+        ));
+    };
+    check(&a, &b);
+    let mut fork = a.clone();
+    a.edit(|job| job.finish_tolerance_mm *= 0.75);
+    fork.edit(|job| job.finish_tolerance_mm *= 0.5);
+    check(&a, &fork);
 }
