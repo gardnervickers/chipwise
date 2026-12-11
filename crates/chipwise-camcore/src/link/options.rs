@@ -319,8 +319,8 @@ pub struct LinkOptions {
     pub prefer_local_link: bool,
     /// Preferred side for horizontal lead motion. Default is automatic.
     pub lead_side: LeadSide,
-    /// Require a lateral lead on intact ends of a pass. Fixture-trimmed
-    /// ends may use a checked axial approach or departure.
+    /// Require a lateral lead on intact ends of a pass. Ends trimmed at a
+    /// fixture or collision may use a checked axial approach or departure.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub require_lateral_leads: bool,
     /// Permit a lead's cutting surfaces to enter stock. Its outer endpoint

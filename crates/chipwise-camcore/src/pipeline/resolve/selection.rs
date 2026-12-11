@@ -123,6 +123,23 @@ impl PassResolver<'_, '_, '_> {
             })
     }
 
+    /// Whether a selection region, height band or avoid zone judges
+    /// samples at this depth.
+    pub(super) fn selects_at(&self, depth: f64) -> bool {
+        let job = self.context.job;
+        self.regions
+            .get(&level_key(depth))
+            .is_some_and(|region| region.is_active(true))
+            || job.selection().height.is_some()
+            || !job.selection().avoid.is_empty()
+    }
+
+    /// Whether check-only stations between a pass's vertices are there only
+    /// to find where a trim starts and ends, not for any selection.
+    pub(super) fn densifies_to_trim(&self, depth: f64) -> bool {
+        crate::pipeline::collision::trims(self.context.job) && !self.selects_at(depth)
+    }
+
     pub(super) fn check_only_samples(
         &self,
         guide: &WorkGuide,
@@ -142,13 +159,10 @@ impl PassResolver<'_, '_, '_> {
             },
             contact: None,
         };
-        if !self
-            .regions
-            .get(&level_key(info.depth))
-            .is_some_and(|region| region.is_active(true))
-            && job.selection().height.is_none()
-            && job.selection().avoid.is_empty()
-        {
+        let selecting = self.selects_at(info.depth);
+        // A trimmed pass keeps each stretch that clears, so a chord that
+        // cannot be certified whole is sampled finely enough to find them.
+        if !self.densifies_to_trim(info.depth) && !selecting {
             return Ok((
                 points
                     .iter()
@@ -180,7 +194,7 @@ impl PassResolver<'_, '_, '_> {
                 // is inconclusive. Record the sweep on the original adjacent
                 // pair. The resolver still checks selection and any new
                 // chord created by a split or changed pose.
-                if self.selection_chord(&motion, info.depth, true).is_none()
+                if (!selecting || self.selection_chord(&motion, info.depth, true).is_none())
                     && self
                         .motion_gouge_bound(&motion, Stage::Clearance, env.tolerance.total())
                         .is_ok_and(|bound| bound.is_some())

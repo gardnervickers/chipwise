@@ -557,15 +557,14 @@ fn wall_face_chains(
                     matches.push(((z - floor).abs(), edge));
                 }
             }
-            let min = matches
+            // A face with no rim on its band is left for the others.
+            let Some(min) = matches
                 .iter()
                 .map(|(distance, _)| *distance)
                 .reduce(f64::min)
-                .ok_or_else(|| {
-                    format!(
-                        "Wall face-{face} has no STEP rim matching its qualified band at Z {floor}."
-                    )
-                })?;
+            else {
+                continue;
+            };
             picked.extend(
                 matches
                     .into_iter()
@@ -576,7 +575,10 @@ fn wall_face_chains(
         }
         chains.extend(connected_rims(surface.part, picked)?);
     }
-    if let Some(face) = unresolved.first() {
+    // Faces without a wall band are left uncut when others have one.
+    if chains.is_empty()
+        && let Some(face) = unresolved.first()
+    {
         return Err(format!(
             "Wall face-{face} has no qualified wall band in this setup."
         ));

@@ -297,7 +297,7 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
     };
     if !wear
         && (!checks.options.require_lateral_leads
-            || split == Some(crate::pipeline::SplitReason::FixtureAvoid))
+            || split.is_some_and(crate::pipeline::SplitReason::at_obstacle))
     {
         candidates.push(Lead {
             outer: at(sample),

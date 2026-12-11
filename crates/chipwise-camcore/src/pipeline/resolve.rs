@@ -1,5 +1,6 @@
 //! Convert generated passes to pieces with checked cutting chords.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
@@ -89,6 +90,17 @@ pub enum SplitReason {
     HeightLimit,
 }
 
+impl SplitReason {
+    /// Whether the pass stops here at an obstacle, so no lateral lead can
+    /// continue past this end.
+    pub fn at_obstacle(self) -> bool {
+        matches!(
+            self,
+            Self::PoseCollision | Self::SweepCollision | Self::Avoid | Self::FixtureAvoid
+        )
+    }
+}
+
 /// A contiguous, checked piece of a pattern pass, in execution order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedPass {
@@ -119,6 +131,106 @@ pub struct ResolvedPass {
 }
 
 impl ResolvedPass {
+    /// The poses `range` of this piece, with their curves and per-pose
+    /// records. A cut end is a split at an obstacle, as a trim makes.
+    pub(crate) fn slice(&self, range: std::ops::Range<usize>) -> Self {
+        fn per_pose<T: Clone>(values: &[T], range: &std::ops::Range<usize>) -> Vec<T> {
+            if values.is_empty() {
+                Vec::new()
+            } else {
+                values[range.clone()].to_vec()
+            }
+        }
+        let cut = |kept: bool, reason: Option<SplitReason>| {
+            if kept {
+                reason
+            } else {
+                Some(SplitReason::PoseCollision)
+            }
+        };
+        Self {
+            info: self.info,
+            samples: self.samples[range.clone()].to_vec(),
+            curves: if self.curves.is_empty() {
+                Vec::new()
+            } else {
+                self.curves[range.start..range.end - 1].to_vec()
+            },
+            guide_parameters: self
+                .guide_parameters
+                .as_ref()
+                .map(|values| values[range.clone()].to_vec()),
+            axis_decisions: per_pose(&self.axis_decisions, &range),
+            off_contact: per_pose(&self.off_contact, &range),
+            split_before: cut(range.start == 0, self.split_before),
+            split_after: cut(range.end == self.samples.len(), self.split_after),
+        }
+    }
+
+    /// This piece stopped `back` mm short of each end trimmed at an
+    /// obstacle, or `None` when it has no such end or too little is left.
+    /// A straight piece ends partway along its line; one with curves ends
+    /// at the first pose past the distance.
+    pub(crate) fn stopped_short(&self, back: f64) -> Option<Self> {
+        let mut piece = Cow::Borrowed(self);
+        for front in [true, false] {
+            let split = if front {
+                piece.split_before
+            } else {
+                piece.split_after
+            };
+            if split.is_some_and(SplitReason::at_obstacle) {
+                piece = Cow::Owned(piece.shortened(back, front)?);
+            }
+        }
+        match piece {
+            Cow::Owned(piece) => Some(piece),
+            Cow::Borrowed(_) => None,
+        }
+    }
+
+    fn shortened(&self, back: f64, front: bool) -> Option<Self> {
+        let count = self.samples.len();
+        // Poses counted from the end being shortened.
+        let pose = |k: usize| if front { k } else { count - 1 - k };
+        let mut run = 0.0;
+        for k in 0..count - 1 {
+            let (near, far) = (pose(k), pose(k + 1));
+            let step = self.samples[near].tip.distance(self.samples[far].tip);
+            if run + step <= back {
+                run += step;
+                continue;
+            }
+            let rest = if front { far..count } else { 0..far + 1 };
+            if !self.curves.is_empty() || run + step - back < 1e-6 {
+                return (rest.len() >= 2).then(|| self.slice(rest));
+            }
+            // A new end on the line between the two poses.
+            let t = (back - run) / step;
+            let mut piece = self.slice(rest);
+            let arriving = if front { far } else { near };
+            let mut end = self.samples[arriving].clone();
+            end.tip = self.samples[near].tip.lerp(self.samples[far].tip, t);
+            end.contact = None;
+            let at = if front { 0 } else { piece.samples.len() };
+            piece.samples.insert(at, end);
+            if let (Some(parameters), Some(original)) =
+                (&mut piece.guide_parameters, &self.guide_parameters)
+            {
+                let value = original[near] + (original[far] - original[near]) * t;
+                parameters.insert(at, value);
+            }
+            if !piece.axis_decisions.is_empty() {
+                piece.axis_decisions.insert(at, self.axis_decisions[arriving]);
+            }
+            if !piece.off_contact.is_empty() {
+                piece.off_contact.insert(at, None);
+            }
+            return Some(piece);
+        }
+        None
+    }
+
     pub(crate) fn has_fixture_split(&self) -> bool {
         self.split_before == Some(SplitReason::FixtureAvoid)
             || self.split_after == Some(SplitReason::FixtureAvoid)
@@ -1538,12 +1650,78 @@ impl PassResolver<'_, '_, '_> {
         located: Located,
         locator: Option<&Locator<'_>>,
     ) -> Result<Checked, PlanError> {
-        match (self.has_filters, self.avoids.is_some()) {
+        let mut checked = match (self.has_filters, self.avoids.is_some()) {
             (false, false) => self.check_samples::<false, false>(work, located, locator),
             (true, false) => self.check_samples::<true, false>(work, located, locator),
             (false, true) => self.check_samples::<false, true>(work, located, locator),
             (true, true) => self.check_samples::<true, true>(work, located, locator),
+        }?;
+        self.rejoin_trim_stations(work, &mut checked)?;
+        Ok(checked)
+    }
+
+    /// Drop the stations a trim search added inside each kept stretch of a
+    /// pass's original lines, so the cut keeps the pattern's vertices plus
+    /// the ends of each piece. Every station's chord was checked, and the
+    /// line through them sweeps the same space.
+    fn rejoin_trim_stations(&self, work: &WorkPass, checked: &mut Checked) -> Result<(), PlanError> {
+        let WorkGeometry::Guide(guide) = &work.geometry else {
+            return Ok(());
+        };
+        if guide.projection != Projection::CheckOnly || !self.densifies_to_trim(work.info.depth) {
+            return Ok(());
         }
+        let vertices = guide_parameters(guide, self.context.job)?;
+        for piece in &mut checked.passes {
+            let pass = &mut piece.pass;
+            let Some(parameters) = &pass.guide_parameters else {
+                continue;
+            };
+            if pass.off_contact.iter().any(Option::is_some)
+                || pass.samples.windows(2).any(|pair| pair[0].axis != pair[1].axis)
+            {
+                continue;
+            }
+            let last = parameters.len() - 1;
+            let keep: Vec<bool> = parameters
+                .iter()
+                .enumerate()
+                .map(|(index, parameter)| {
+                    index == 0 || index == last || vertices.contains(parameter)
+                })
+                .collect();
+            fn kept<T>(values: &mut Vec<T>, keep: &[bool]) {
+                if values.len() == keep.len() {
+                    let mut flags = keep.iter();
+                    values.retain(|_| *flags.next().expect("one flag per pose"));
+                }
+            }
+            if !pass.curves.is_empty() {
+                // One curve of the guide between each pair of kept poses.
+                let kept_poses: Vec<_> = (0..keep.len()).filter(|&index| keep[index]).collect();
+                pass.curves = kept_poses
+                    .windows(2)
+                    .map(|pair| {
+                        let [a, b] = [pair[0], pair[1]];
+                        let (from, to) = (&pass.samples[a], &pass.samples[b]);
+                        chart_curve(guide, parameters[a], parameters[b], from, to).unwrap_or(
+                            Curve3::Line {
+                                from: from.tip,
+                                to: to.tip,
+                            },
+                        )
+                    })
+                    .collect();
+            }
+            kept(&mut pass.samples, &keep);
+            kept(&mut pass.axis_decisions, &keep);
+            kept(&mut pass.off_contact, &keep);
+            kept(&mut piece.policy_normals, &keep);
+            if let Some(parameters) = &mut pass.guide_parameters {
+                kept(parameters, &keep);
+            }
+        }
+        Ok(())
     }
 
     fn check_samples<const FILTER: bool, const AVOID: bool>(

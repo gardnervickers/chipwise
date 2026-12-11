@@ -517,6 +517,10 @@ pub struct StrategySpec {
     pub(crate) cutting: CuttingSpec,
     naming: naming::NamingSpec,
     pub(crate) finishing: FinishClass,
+    /// A collision trims the stretch it blocks instead of refusing the
+    /// toolpath. Each pass takes only the finishing skin, so a stretch left
+    /// out keeps its stock without any later pass relying on it.
+    pub(crate) trims_locally: bool,
     pub display: DisplaySpec,
     pub(crate) template: Option<TemplateSpec>,
     /// Heights the planner honors beyond those implied by its settings.
@@ -550,6 +554,7 @@ impl StrategySpec {
             cutting: CuttingSpec::UNSUPPORTED,
             naming: naming::NamingSpec::Generic,
             finishing: FinishClass::None,
+            trims_locally: matches!(ui_kinds[0].group, Group::Finishing),
             display: DisplaySpec::DEFAULT,
             template: None,
             heights: heights::HeightSupport::MILLING,
@@ -1268,6 +1273,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("rest" => ClientDisplay::named("Rest finishing")),
+        trims_locally: true,
         inspector_fields: client::REST_FIELDS,
         overrides: client::REST,
         chain: Chain::Finishing,
@@ -1315,6 +1321,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("pencil" => ClientDisplay::named("Pencil finishing")),
+        trims_locally: true,
         inspector_fields: client::PENCIL_FIELDS,
         overrides: client::REST_LIMITS,
         chain: Chain::Finishing,
@@ -1452,6 +1459,7 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::ROTARY_SURFACE,
         cutting: cutting::ROTARY_FINISH,
         naming: naming::NamingSpec::Fixed("Rotary finish"),
+        trims_locally: true,
         client_kinds: client_aliases!(targets::ROTARY_FINISH.as_str() => ClientDisplay::named("Rotary finish")),
         inspector_fields: client::ROTARY_FINISH_FIELDS,
         // Heights are radii about the rotary axis.
