@@ -212,7 +212,10 @@ impl NextPlanner for Planner {
                             mouth,
                             hole_axis,
                             dimensions.diameter,
-                            dimensions.top - bottom,
+                            // A bore programmed short of the hole's floor,
+                            // such as one cut halfway from each end, is
+                            // authorized down to its own floor.
+                            (dimensions.top - bottom).min(dimensions.depth),
                         )
                     })
                     .flatten();
