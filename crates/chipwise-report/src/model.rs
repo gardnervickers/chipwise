@@ -855,15 +855,18 @@ fn strategy(op: &Op, include_tabs: bool) -> String {
         let positive = |key| p.number(key).filter(|v| *v > 0.0);
         let shape = match (positive(arc), positive(line)) {
             (Some(radius), Some(line)) => {
-                format!("arc {} mm with a {} mm line", length(radius), length(line))
+                format!(
+                    "arc {} mm with a {} mm line",
+                    posted_length(radius, 3),
+                    posted_length(line, 3)
+                )
             }
-            (Some(radius), None) => format!("arc {} mm", length(radius)),
-            (None, Some(line)) => format!("line {} mm", length(line)),
-            (None, None) => String::new(),
+            (Some(radius), None) => format!("arc {} mm", posted_length(radius, 3)),
+            (None, Some(line)) => format!("line {} mm", posted_length(line, 3)),
+            // The linker requires a lateral component for a vertical arc.
+            (None, None) => return,
         };
-        if !shape.is_empty() {
-            items.push(format!("{name} {shape}"));
-        }
+        items.push(format!("{name} {shape}"));
         if let Some(radius) = positive(vertical) {
             items.push(format!(
                 "vertical {name} arc {} mm",
