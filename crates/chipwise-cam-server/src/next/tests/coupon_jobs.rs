@@ -281,9 +281,8 @@ async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
 }
 
 // A through drill breaks out under the stock, into the gap the parallels
-// leave. With the stock seated on the vise bed each through hole is refused
-// with the two ways out, and limiting the depth of one leaves the other
-// refused.
+// leave. On the vise bed each through hole remains visible with a fixture
+// collision that blocks export. Limiting one clears only its own collision.
 #[tokio::test]
 async fn coupon_through_drills_need_the_gap_under_the_stock() {
     let draft = draft_running("holes.step", HOLES, |op| {
@@ -343,8 +342,25 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
             assert_eq!(drill["status"], "generated", "{drill}");
             continue;
         }
-        assert_eq!(drill["status"], "refused", "{drill}");
+        // A blocked stroke remains drawable at the drill's actual depth.
+        // Every contact must still prevent NC release.
+        assert_eq!(drill["status"], "generated", "{drill}");
         assert_eq!(drill["refusal"]["code"], "breakthrough_fixture", "{drill}");
+        let hit = &drill["errors"][0];
+        assert_eq!(hit["code"], "collision", "{drill}");
+        assert!(hit["span"].is_number() && hit["item"].is_number());
+        assert_eq!(hit["at"]["frame"], "setup");
+        assert!(hit["at"]["xyz"][2].as_f64().unwrap() < stock_bottom);
+        assert!(hit["t"].as_f64().unwrap() > 0.);
+        assert!(
+            blocked["readiness"]["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|blocker| blocker["kind"] == "collision" && blocker["target"]["op"] == id),
+            "{}",
+            blocked["readiness"]
+        );
         let actions = drill["refusal"]["actions"].as_array().unwrap();
         assert!(
             actions
@@ -357,6 +373,17 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
             "{actions:?}"
         );
     }
+    verified(&app, &job, blocked["rev"].as_u64().unwrap()).await;
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["export"]["eligible"], false, "{posted}");
+    assert!(posted["files"].as_array().unwrap().is_empty(), "{posted}");
     let limit = op(&blocked, through[0])["refusal"]["actions"]
         .as_array()
         .unwrap()
@@ -378,7 +405,14 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
     let drill = op(&limited, through[0]);
     assert_eq!(drill["status"], "generated", "{drill}");
     assert!(drill["zMin"].as_f64().unwrap() > stock_bottom, "{drill}");
-    assert_eq!(op(&limited, through[1])["status"], "refused");
+    assert!(
+        drill["errors"].as_array().is_none_or(Vec::is_empty),
+        "{drill}"
+    );
+    let unsafe_drill = op(&limited, through[1]);
+    assert_eq!(unsafe_drill["status"], "generated");
+    assert_eq!(unsafe_drill["errors"][0]["code"], "collision");
+    assert_eq!(unsafe_drill["refusal"]["code"], "breakthrough_fixture");
 
     // The limited drill's full diameter stops above the exit of its 10 mm
     // deep hole, and that stays listed once verification has run.
