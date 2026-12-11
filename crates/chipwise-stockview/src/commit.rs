@@ -275,6 +275,17 @@ impl DexelStock {
     pub fn time_s(&self) -> f64 {
         self.time
     }
+
+    /// This stock with its clock moved forward to `start_s` and
+    /// `spindle_rpm` in force. Material, cutting history and commit records
+    /// are shared. `None` when `start_s` is before the clock or not finite.
+    pub fn restarted_at(&self, start_s: f64, spindle_rpm: Option<f64>) -> Option<Self> {
+        (start_s.is_finite() && start_s >= self.time).then(|| Self {
+            time: start_s,
+            spindle: spindle_rpm,
+            ..self.clone()
+        })
+    }
     pub fn remaining_mm3(&self) -> f64 {
         self.state.sim.remaining_mm3()
     }

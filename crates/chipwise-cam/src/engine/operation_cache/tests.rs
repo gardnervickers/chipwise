@@ -44,31 +44,54 @@ impl NextPlanner for CountingPlanner {
         } else {
             input.tool.unwrap()["id"].as_str().unwrap()
         };
+        let feed = if collision {
+            Feed::Rapid
+        } else {
+            Feed::PerMinute(
+                op.overrides
+                    .get("test_feed")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(120.),
+            )
+        };
+        let mut moves = vec![Move {
+            curve,
+            kind: if collision {
+                MoveKind::Rapid
+            } else {
+                MoveKind::Cut
+            },
+            feed,
+            tag: Default::default(),
+        }];
+        let end = curve.end();
+        // Cuts back along the same line: the same material, cut twice.
+        if op.overrides.get("test_retrace") == Some(&Value::Bool(true)) {
+            moves.push(Move {
+                curve: Curve3::line(end, curve.start()).unwrap(),
+                kind: MoveKind::Cut,
+                feed,
+                tag: Default::default(),
+            });
+        }
+        // Retracts clear of the stock: a longer path that cuts nothing more.
+        if let Some(height) = op.overrides.get("test_retract").and_then(Value::as_f64) {
+            let from = moves.last().unwrap().curve.end();
+            moves.push(Move {
+                curve: Curve3::line(from, Point3::new(from.x, from.y, bounds.max[2] + height))
+                    .unwrap(),
+                kind: MoveKind::Rapid,
+                feed: Feed::Rapid,
+                tag: Default::default(),
+            });
+        }
         Ok(PlannedOperation::with_path(
             Toolpath {
                 op: OpId(op.id.clone()),
                 tool: ToolId(tool.into()),
                 spans: vec![Span::ConstantAxis {
                     axis: Unit3::Z,
-                    moves: vec![Move {
-                        curve,
-                        kind: if collision {
-                            MoveKind::Rapid
-                        } else {
-                            MoveKind::Cut
-                        },
-                        feed: if collision {
-                            Feed::Rapid
-                        } else {
-                            Feed::PerMinute(
-                                op.overrides
-                                    .get("test_feed")
-                                    .and_then(Value::as_f64)
-                                    .unwrap_or(120.),
-                            )
-                        },
-                        tag: Default::default(),
-                    }],
+                    moves,
                 }],
                 tolerance: Default::default(),
             },
@@ -313,22 +336,25 @@ fn an_indexed_operation_is_reused_once_the_offset_source_is_named() {
     assert_eq!(cold.programs[0].toolpaths, published.programs[0].toolpaths);
 }
 
-/// The material after a feed edit is identical but its recorded removal
-/// times change. Reuse the prefix and rebuild every affected successor.
+/// Planning stock is cut by geometry alone, so a feed edit leaves every
+/// later stock as it was: the edited toolpath is planned again and every
+/// commit and later plan is reused, with the result of a plan made cold.
 #[test]
-fn a_feed_edit_rebuilds_the_timed_commits() {
+fn a_feed_edit_reuses_every_commit_and_every_later_plan() {
     let test = Coupon::new();
     let mut cache = Planner::default();
     let cold = test.plan_final(&mut cache, &test.job);
+    test.assert_calls(&[&test.ids[0], &test.ids[1], &test.ids[2]]);
     cache.operations.commits.misses.clear();
     let mut edited = cold.job.clone();
-    operation(&mut edited, &test.ids[1])
+    operation(&mut edited, &test.ids[0])
         .overrides
         .insert("test_feed".into(), json!(150.0));
     let warm = test.plan_final(&mut cache, &edited);
+    test.assert_calls(&[&test.ids[0]]);
+    assert!(cache.operations.commits.misses.is_empty());
     let fresh = test.plan_final(&mut uncached(), &edited);
     assert_eq!(bytes(&warm), bytes(&fresh));
-    assert_eq!(cache.operations.commits.misses, test.ids[1..]);
     let snapshot = |plan: &Planned| {
         let stock = dexel(plan.committed_stock().unwrap());
         (
@@ -338,8 +364,7 @@ fn a_feed_edit_rebuilds_the_timed_commits() {
         )
     };
     assert_eq!(snapshot(&warm), snapshot(&fresh));
-    assert_ne!(snapshot(&cold).0, snapshot(&fresh).0);
-    assert_eq!(snapshot(&cold).1, snapshot(&fresh).1);
+    assert_eq!(snapshot(&cold), snapshot(&fresh));
 }
 
 #[test]
@@ -415,10 +440,10 @@ fn changing_contact_backend_rechecks_the_operation() {
     assert_eq!(bytes(&simd), bytes(&fresh));
 }
 
-/// A typed provider can inspect the complete timed snapshot through the
-/// chain. With opaque reads the unconditional key is its only route to reuse.
+/// A plan that read the record of the commit before it is reused only on
+/// the same commit history, even with opaque reads and equal material.
 #[test]
-fn opaque_stock_reads_cannot_reuse_an_equal_material_with_a_different_clock() {
+fn a_plan_that_read_the_last_commit_is_reused_only_on_the_same_history() {
     struct Clock(CountingPlanner);
     impl NextPlanner for Clock {
         fn plan(
@@ -450,16 +475,84 @@ fn opaque_stock_reads_cannot_reuse_an_equal_material_with_a_different_clock() {
         .for_each(|op| op.enabled = test.ids.contains(&op.id));
     let mut cache = Planner::default();
     let old = test.plan(&mut cache, &job);
+    test.planner.0.lock().unwrap().clear();
     operation(&mut job, &test.ids[0])
         .overrides
-        .insert("test_feed".into(), json!(75.0));
+        .insert("test_retract".into(), json!(30.0));
     let warm = test.plan(&mut cache, &job);
+    test.assert_calls(&[&test.ids[0], &test.ids[1], &test.ids[2]]);
     let fresh = test.plan(&mut uncached(), &job);
     assert_ne!(
         old.programs[0].allowances[&test.ids[1]],
         fresh.programs[0].allowances[&test.ids[1]]
     );
     assert_eq!(bytes(&warm), bytes(&fresh));
+}
+
+/// A longer path that cuts the same material leaves later plans that read
+/// only material as they were. Their commits run again on the new history.
+#[test]
+fn an_edit_that_leaves_the_same_material_reuses_later_plans() {
+    let test = Coupon::new();
+    let mut cache = Planner::default();
+    let cold = test.plan_final(&mut cache, &test.job);
+    test.assert_calls(&[&test.ids[0], &test.ids[1], &test.ids[2]]);
+    cache.operations.commits.misses.clear();
+    let mut edited = cold.job.clone();
+    operation(&mut edited, &test.ids[0])
+        .overrides
+        .insert("test_retract".into(), json!(30.0));
+    let warm = test.plan_final(&mut cache, &edited);
+    test.assert_calls(&[&test.ids[0]]);
+    assert_eq!(cache.operations.commits.misses, test.ids);
+    assert_eq!(
+        bytes(&warm),
+        bytes(&test.plan_final(&mut uncached(), &edited))
+    );
+}
+
+/// A plan that read the cutting history is planned again when an edit
+/// before it cuts the same material twice.
+#[test]
+fn a_plan_that_read_the_cutting_history_is_reused_only_on_the_same_cuts() {
+    struct Cutting(CountingPlanner);
+    impl NextPlanner for Cutting {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            let bounds = input.stock_bounds;
+            let covered = input.chain.stock.is_some_and(|stock| {
+                stock.cutting_history_covers_box(Aabb3 {
+                    min: Point3::from_array(bounds.min),
+                    max: Point3::from_array(bounds.max),
+                })
+            });
+            let mut planned = self.0.plan(input, chain)?;
+            planned.allowance = if covered { 1.0 } else { 0.0 };
+            Ok(planned)
+        }
+    }
+    let mut test = Coupon::new();
+    test.registry.register_operation_strategy(
+        "facing",
+        Cutting(test.planner.clone()),
+        "cutting history",
+    );
+    let mut cache = Planner::default();
+    let cold = test.plan_final(&mut cache, &test.job);
+    test.assert_calls(&[&test.ids[0], &test.ids[1], &test.ids[2]]);
+    let mut edited = cold.job.clone();
+    operation(&mut edited, &test.ids[0])
+        .overrides
+        .insert("test_retrace".into(), json!(true));
+    let warm = test.plan_final(&mut cache, &edited);
+    test.assert_calls(&[&test.ids[0], &test.ids[1], &test.ids[2]]);
+    assert_eq!(
+        bytes(&warm),
+        bytes(&test.plan_final(&mut uncached(), &edited))
+    );
 }
 
 #[test]
@@ -508,7 +601,7 @@ fn operation_edits_reuse_the_prefix_and_stop_when_path_bytes_match() {
         .overrides
         .insert("test_feed".into(), json!(150.0));
     let changed = test.plan(&mut cache, &edited);
-    test.assert_calls(&[second, third]);
+    test.assert_calls(&[second]);
     assert_ne!(
         cold.programs[0].toolpaths[1],
         changed.programs[0].toolpaths[1]
@@ -641,19 +734,22 @@ fn corrupt_and_evicted_entries_are_misses() {
     assert_eq!(bytes(&cold), bytes(&repaired));
     test.assert_calls(&[second]);
 
-    // Fill the entry budget and verify the least recently used prefix left.
-    for index in 0..(MAX_PATH_ENTRIES - 2) {
-        let key = digest(index).unwrap();
-        cache.operations.paths.insert(
-            key,
-            (),
-            Err(NextPlanError::UnsupportedKind {
-                kind: index.to_string(),
-            }),
-            1,
-        );
-    }
-    assert_eq!(cache.operations.paths.entries.len(), MAX_PATH_ENTRIES);
+    // Go one byte over the budget and verify the least recently used
+    // prefix left. Paths are kept by size, however many there are.
+    let over = MAX_PATH_BYTES - cache.operations.paths.bytes + 1;
+    let beyond = Beyond {
+        cutting: None,
+        history: None,
+    };
+    cache.operations.paths.insert(
+        digest("filler").unwrap(),
+        beyond,
+        Err(NextPlanError::UnsupportedKind {
+            kind: "filler".into(),
+        }),
+        over,
+    );
+    assert_eq!(cache.operations.paths.entries.len(), 3);
     let oldest = &cache.operations.paths.entries.front().unwrap().value;
     assert_eq!(
         oldest.as_ref().unwrap().planned.path.as_ref().unwrap().op.0,

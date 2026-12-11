@@ -36,14 +36,22 @@ pub trait StockSnapshot: StockView {
         None
     }
 
-    /// Whether an exact replay identifies every observable planner answer.
-    /// Returning true promises both fingerprints are available and that the
-    /// same builder, blank, tolerance and ordered commits (paths, tools and
-    /// options) reproduce the same material, cutting history and commit
-    /// records. A caller with that complete key can skip computing the
-    /// fingerprints. The default requires the relevant fingerprints.
-    fn identified_by_exact_replay(&self) -> bool {
-        false
+    /// Where the stock's clock stands: the time a commit made now starts
+    /// at, in seconds. `None` for a model without a clock.
+    fn clock_s(&self) -> Option<f64> {
+        None
+    }
+
+    /// The same material and history with the clock moved forward to
+    /// `start_s` and `spindle_rpm` in force, so what is committed next does
+    /// not depend on how long earlier commits ran. `None` for a model
+    /// without a clock, or when `start_s` is before [Self::clock_s].
+    fn restarted(
+        &self,
+        _start_s: f64,
+        _spindle_rpm: Option<f64>,
+    ) -> Option<Arc<dyn StockSnapshot>> {
+        None
     }
 
     /// Approximate heap bytes this snapshot would hold if it shared nothing.
@@ -133,8 +141,13 @@ impl StockSnapshot for DexelStock {
         Some(DexelStock::cutting_fingerprint(self))
     }
 
-    fn identified_by_exact_replay(&self) -> bool {
-        true
+    fn clock_s(&self) -> Option<f64> {
+        Some(self.time_s())
+    }
+
+    fn restarted(&self, start_s: f64, spindle_rpm: Option<f64>) -> Option<Arc<dyn StockSnapshot>> {
+        self.restarted_at(start_s, spindle_rpm)
+            .map(|stock| Arc::new(stock) as Arc<dyn StockSnapshot>)
     }
 
     fn estimated_bytes(&self) -> usize {
