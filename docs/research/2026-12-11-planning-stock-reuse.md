@@ -61,7 +61,9 @@ With top roughing `stepover_mm = 1.5`, the preview took 68.296 s. It replanned t
 
 For [#212](https://github.com/gardnervickers/chipwise/issues/212), operation 13 is `top-wall_finish-7bb61e3b73327b70`. The current suggested job has 22 operations on the top setup. A second preview on the same planner used `Operation::set_targets` to pick faces 4 and 8 from the original 4, 8, 22 and 25. A run at `601afca1` with diagnostic logging took 13.933 s cold and 6.249 s for the pick. Twenty paths were reused, including all twelve earlier paths. The selected wall took 4.481 s and the outside profile took 736 ms. Eight reuse checks totaled 206 ms, stock commits took 628 ms and no timed boundary mesh build appeared. A run before the strict height comparison gave the same reuse decisions in 5.981 s.
 
-The outside profile exceeded the 16 MiB evidence budget after recording 78,779 checks. Exhausting that budget discards the entire log, so the operation runs again. The flip coupon separately covers changed stock across two setups.
+The outside profile exceeded the 16 MiB evidence budget after recording 78,779 checks. Of those, 67,884 region probes consumed 15.2 MB. A box now stores six coordinates and a verdict of clear or unknown carries no witness or lazy hash. The two verdicts remain distinct. A material hit still verifies the entire witness including float bits. The budget is unchanged.
+
+With compact probes the same Bracket edit took 5.836 s after a 12.955 s cold preview. **Only the selected wall replanned.** The outside profile checked in 522 ms versus 681 ms to plan it cold. The edit spent 4.407 s on the selected wall, 706 ms in all nine reuse checks and 570 ms on stock commits. A boundary mesh was built during the cold plan and none during the edit. This demonstrates reuse on this workload. The load differed between runs, so the elapsed-time difference alone is weak evidence of a speedup. The flip coupon separately covers changed stock across two setups.
 
 ### Speed plan
 
