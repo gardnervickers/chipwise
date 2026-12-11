@@ -1412,11 +1412,6 @@ fn fingerprint(
 }
 
 impl Simulation {
-    /// The part the stock was judged against.
-    pub fn part(&self) -> Option<&PartMesh> {
-        self.part.as_ref()
-    }
-
     /// Closest point on the target mesh and its caller-supplied face ID.
     pub fn nearest_part_surface(&self, point: Point) -> Option<SurfaceHit> {
         self.part.as_ref()?.nearest_surface(point)
