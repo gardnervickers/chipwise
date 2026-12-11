@@ -3,7 +3,7 @@
 use chipwise_camcore::{
     link::EntryStyle,
     pattern::LineDirection,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput},
+    pipeline::{CollisionResponse, OpInput},
 };
 use chipwise_geom::{Point3, PointIn};
 use chipwise_ops_prismatic::facing::{
@@ -54,14 +54,22 @@ impl NextPlanner for Planner {
                 .decode(parameter(op, param))
                 .ok_or_else(|| invalid(format!("Facing requires a finite {}.", param.key())))
         };
-        let feed = number(&FEED)?;
-        let plunge = number(&PLUNGE)?;
-        let rpm = number(&SPINDLE_RPM)?;
-        if feed <= 0.0 || plunge <= 0.0 || rpm <= 0.0 {
-            return Err(invalid(
-                "Facing feeds and spindle speed must be positive.".into(),
-            ));
-        }
+        let (feeds, rpm, timing_log) = super::ramp_feed::planar(
+            op,
+            input.machine.max_feed_mm_min,
+            parameter(op, &FACE_SKIM_FEED).is_some_and(|v| !v.is_null()),
+            || {
+                let feed = number(&FEED)?;
+                let plunge = number(&PLUNGE)?;
+                let rpm = number(&SPINDLE_RPM)?;
+                if feed <= 0.0 || plunge <= 0.0 || rpm <= 0.0 {
+                    return Err(invalid(
+                        "Facing feeds and spindle speed must be positive.".into(),
+                    ));
+                }
+                Ok((feed, plunge, rpm))
+            },
+        )?;
         let floor = FLOOR_Z
             .decode(FLOOR_Z.get_resolved(&op.params()))
             .map_or_else(|| number(&FLOOR_Z), Ok)?;
@@ -143,7 +151,7 @@ impl NextPlanner for Planner {
             .collect();
         let pattern = Facing {
             params,
-            feed_mm_min: feed,
+            feed_mm_min: feeds.cut,
             part,
             blank: None,
             keep_outs: &keep_outs,
@@ -151,6 +159,7 @@ impl NextPlanner for Planner {
             stand_off: &stand_off,
         };
         let mut links = link_options(direction);
+        links.timing_log = timing_log;
         let bounded = input.geometry.get("area_region").is_some();
         if bounded {
             // A row trimmed to the picked face can start inside the blank.
@@ -192,22 +201,7 @@ impl NextPlanner for Planner {
             collision_response: CollisionResponse::Fail,
             allowance: 0.0,
             depth: floor,
-            feeds: MoveFeeds {
-                cut: feed,
-                lead: feed,
-                plunge,
-                ramp: super::ramp_feed::entry_ramp_feed(
-                    op.calculated(),
-                    Some(rpm),
-                    plunge,
-                    feed,
-                    input.machine.max_feed_mm_min,
-                    3.0,
-                ),
-                link: feed,
-                retract: feed,
-                rapid: None,
-            },
+            feeds,
             clearance_margin: CLEARANCE_MARGIN,
             parameters: Default::default(),
         };

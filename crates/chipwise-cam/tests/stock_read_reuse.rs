@@ -64,6 +64,22 @@ fn drilled_plate_spot_drill_edits_replan_only_what_cuts_its_hole() {
         .as_f64()
         .unwrap();
 
+    // The rounded spindle speed is a published value, independent of
+    // the positions and feed of this drill cycle.
+    let mut job = cold.job.clone();
+    let rpm = spot.calculated.as_ref().unwrap()["spindle_rpm"]
+        .as_f64()
+        .unwrap();
+    set(&mut job, &id, "spindle_rpm", json!(rpm * 0.9));
+    let sped = planner
+        .plan_preview_with_registry(&part, job.clone(), registry)
+        .unwrap();
+    let fresh = Planner::without_plan_reuse()
+        .plan_preview_with_registry(&part, job, registry)
+        .unwrap();
+    assert!(replanned(&sped).is_empty(), "{:?}", replanned(&sped));
+    assert!(serde_json::to_vec(&sped).unwrap() == serde_json::to_vec(&fresh).unwrap());
+
     // A feed edit changes no material, so no other toolpath sees new stock.
     let mut job = cold.job.clone();
     set(&mut job, &id, "feed_mm_min", json!(feed * 0.9));
@@ -84,7 +100,7 @@ fn drilled_plate_spot_drill_edits_replan_only_what_cuts_its_hole() {
 
 /// Roughing edits on the flip coupon with Adaptive Wavefront. Its plan is
 /// not keyed by the coolant, which publishing reads, nor by its spindle
-/// speed and feeds, which it writes from placeholders. It chooses its links
+/// speed and feeds, which it stamps by move kind. It chooses its links
 /// with the feeds' values, so a feed edit is reused only while every link
 /// choice comes out the same: a tenth slower does, a fifth of the feed does
 /// not. Every reuse is checked against a plan made fresh with the values,
@@ -135,8 +151,60 @@ fn flip_roughing_edits_replan_only_when_a_link_choice_changes() {
         let expected: Vec<&str> = if replans { vec![&id] } else { Vec::new() };
         assert_eq!(replanned(&warm), expected, "{key} {value}");
         // Return the cache to the cold job for the next edit.
-        planner
+        let reverted = planner
             .plan_preview_with_registry(&part, cold.job.clone(), registry)
             .unwrap();
+        assert!(
+            replanned(&reverted).is_empty(),
+            "{key}: undo replanned roughing"
+        );
+        assert!(serde_json::to_vec(&reverted).unwrap() == serde_json::to_vec(&cold).unwrap());
     }
+}
+
+#[test]
+fn facing_and_finishing_stamp_rates_when_the_link_choices_hold() {
+    let part = analyse_step(include_bytes!(
+        "../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let registry = wavefront::registry();
+    let mut planner = Planner::default();
+    let job = planner
+        .with_suggested_setups(&part, Job::default())
+        .unwrap();
+    let cold = planner
+        .plan_preview_with_registry(&part, job, registry)
+        .unwrap();
+    let mut job = cold.job.clone();
+    let mut edited = Vec::new();
+    for op in &cold.job.operations {
+        if !op.enabled
+            || !matches!(
+                op.kind,
+                OpKind::Facing | OpKind::FlatFinish | OpKind::WallFinish
+            )
+        {
+            continue;
+        }
+        let cut = op.calculated.as_ref().unwrap();
+        let feed = cut["feed_mm_min"].as_f64().unwrap();
+        let rpm = cut["spindle_rpm"].as_f64().unwrap();
+        set(&mut job, &op.id, "feed_mm_min", json!(feed * 0.99));
+        set(&mut job, &op.id, "spindle_rpm", json!(rpm * 0.99));
+        edited.push(op.kind);
+    }
+    assert!(edited.contains(&OpKind::Facing));
+    let warm = planner
+        .plan_preview_with_registry(&part, job.clone(), registry)
+        .unwrap();
+    let fresh = Planner::without_plan_reuse()
+        .plan_preview_with_registry(&part, job, registry)
+        .unwrap();
+    assert!(serde_json::to_vec(&warm).unwrap() == serde_json::to_vec(&fresh).unwrap());
+    assert!(
+        replanned(&warm).is_empty(),
+        "{:?}, edited {edited:?}",
+        replanned(&warm)
+    );
 }

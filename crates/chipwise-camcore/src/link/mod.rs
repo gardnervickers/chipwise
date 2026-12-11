@@ -22,6 +22,7 @@ pub use options::{
     Between, ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadLog, LeadShape, LeadSide,
     LeadStyle, LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
 };
+pub use timing::TimingLog;
 pub use prepared::{
     DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,
     PreparedTurn,

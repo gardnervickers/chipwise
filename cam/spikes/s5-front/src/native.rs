@@ -73,8 +73,7 @@ impl NextPlanner for NativeAdapter {
                 "Adaptive Wavefront only cuts at a constant feed with steady engagement.".into(),
             ));
         }
-        // The spindle speed is only written out: the plan carries a
-        // placeholder and is not keyed by it.
+        // Publishing stamps the spindle speed independently of the path.
         let rpm = op
             .stamp_spindle_speed(Arc::new(|op| {
                 resolved(op, "spindle_rpm")
@@ -109,11 +108,14 @@ impl NextPlanner for NativeAdapter {
         let machine_feed = input.machine.max_feed_mm_min;
         // Never slower in air than in the cut.
         let travel_feed = op
-            .stamp(Arc::new(move |op| {
-                inputs::feeds(op, machine_feed)
-                    .ok()
-                    .map(|[cut, ..]| machine_feed.max(cut))
-            }))
+            .stamp(
+                &[chipwise_toolpath::MoveKind::Link],
+                Arc::new(move |op| {
+                    inputs::feeds(op, machine_feed)
+                        .ok()
+                        .map(|[cut, ..]| machine_feed.max(cut))
+                }),
+            )
             .ok_or_else(|| invalid("Cut and entry feed must be positive".into()))?;
         let pattern = LivePattern {
             recipe: &recipe,
@@ -206,7 +208,7 @@ struct LivePattern<'a> {
     // The synchronous chain receives motion through Pattern and hands the
     // operation's certified level sidecars back to the caller here.
     gaps: Mutex<Option<GapReport>>,
-    /// Feed for level travel in air, or its placeholder.
+    /// Feed for level travel in air.
     travel_feed: f64,
     /// How each arrival was chosen with the feeds' values.
     choices: Mutex<Vec<drive::Choice>>,
@@ -281,10 +283,16 @@ const NO_MATERIAL: &str = "Nothing left to rough.";
 const FRAGMENT_REMOVAL_MM2: f64 = 0.5;
 
 impl LivePattern<'_> {
-    /// The rates links are chosen with: the feeds' values, never the
-    /// placeholders the path is written with.
+    /// Choose links with the actual cutting, entry and ramp rates.
     fn rates(&self) -> drive::Rates {
-        rates(self.machine_rates, self.recipe.real_feeds)
+        rates(
+            self.machine_rates,
+            [
+                self.recipe.cut_feed,
+                self.recipe.entry_feed,
+                self.recipe.ramp_feed,
+            ],
+        )
     }
 
     fn generate(

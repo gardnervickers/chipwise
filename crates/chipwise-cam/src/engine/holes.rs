@@ -87,7 +87,16 @@ impl NextPlanner for Planner {
                 ))
             })
         };
-        let rpm = positive(&params::SPINDLE_RPM)?.round();
+        let rpm = match operation.stamp_spindle_speed(std::sync::Arc::new(|op| {
+            optional_number(op, &params::SPINDLE_RPM)
+                .ok()
+                .flatten()
+                .map(f64::round)
+                .filter(|rpm| *rpm > 0.0)
+        })) {
+            Some(rpm) => rpm,
+            None => positive(&params::SPINDLE_RPM)?.round(),
+        };
         if rpm <= 0.0 {
             return Err(invalid("Spindle speed rounds to zero RPM.".into()));
         }

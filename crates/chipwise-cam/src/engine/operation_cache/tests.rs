@@ -480,7 +480,7 @@ impl NextPlanner for Stamping {
         _: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
         let op = input.operation;
-        let feed = op.stamp(Arc::new(test_feed)).unwrap();
+        let feed = op.stamp(&[MoveKind::Cut], Arc::new(test_feed)).unwrap();
         let retrace = op.ask(Arc::new(|op| test_feed(op).unwrap() > 130.0));
         let bounds = input.stock_bounds;
         let y = bounds.min[1].midpoint(bounds.max[1]);
@@ -522,7 +522,7 @@ impl NextPlanner for Stamping {
     }
 }
 
-/// A feed the planner only writes out is a placeholder: an edit to it
+/// A feed the planner only writes out has a typed stamp: an edit to it
 /// reuses the plan with the new feed written in, until the question the
 /// planner asked of it answers differently. Every reuse is checked against
 /// a fresh plan made with the value, and every result against a plan made
@@ -539,6 +539,11 @@ fn a_stamped_feed_is_reused_until_a_question_about_it_changes() {
         // Over 130 mm/min it cuts back along the line.
         (150.0, &[first][..]),
         (140.0, &[][..]),
+        // A legitimate feed equal to the old numerical sentinel.
+        (1000.0078125, &[][..]),
+        // Return to the previous link decision, then cross back again.
+        (125.0, &[][..]),
+        (150.0, &[][..]),
     ] {
         operation(&mut job, first)
             .overrides
@@ -555,10 +560,10 @@ fn a_stamped_feed_is_reused_until_a_question_about_it_changes() {
     }
 }
 
-/// A planner that uses a placeholder for anything but writing it out is
+/// A planner that uses a stamped feed beyond its declared output is
 /// planned again with the value, and keyed by it.
 #[test]
-fn a_placeholder_used_beyond_writing_it_out_plans_with_the_value() {
+fn a_stamp_used_beyond_writing_it_out_plans_with_the_value() {
     let test = Coupon::recorded(Stamping { leak: true });
     let mut cache = Planner::default();
     let cold = test.plan_final(&mut cache, &test.job);

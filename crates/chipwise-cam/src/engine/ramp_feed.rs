@@ -7,8 +7,14 @@
 //! below the plunge feed nor above the toolpath's cutting feed. Without a
 //! slot reference entries ramp at the plunge feed.
 
-use super::spec::params::{SLOTTING_FEED, SLOTTING_SPINDLE_RPM, SPINDLE_RPM, SettingSource};
+use super::PlanOperation;
+use super::spec::params::{
+    FEED, PLUNGE, Param, SLOTTING_FEED, SLOTTING_SPINDLE_RPM, SPINDLE_RPM, SettingSource,
+};
+use chipwise_camcore::{link::TimingLog, pipeline::MoveFeeds};
 use chipwise_feeds::ramp_feed::{RampFeedInput, SHALLOW_RAMP_FEED_FRACTION, select_ramp_feed};
+use chipwise_toolpath::MoveKind;
+use std::sync::Arc;
 
 /// Readout key for the feed a toolpath's entry ramps were posted at.
 pub const RAMP_FEED_READOUT: &str = "rampFeedMmMin";
@@ -47,6 +53,60 @@ pub fn entry_ramp_feed<'a>(
     .map_or(plunge, |ramp| {
         ramp.path_feed_mm_min.clamp(plunge, feed.max(plunge))
     })
+}
+
+/// Facing and flat finishing use one cutting rate for ordinary transfers.
+/// Keep the authored rates separate from the ramp derived from the cutter.
+/// Explicit per-pass rates require ordinary setting tracking.
+pub(super) fn planar(
+    op: PlanOperation<'_>,
+    machine: f64,
+    per_pass: bool,
+    checked_rates: impl FnOnce() -> Result<(f64, f64, f64), super::NextPlanError>,
+) -> Result<(MoveFeeds, f64, Option<TimingLog>), super::NextPlanError> {
+    let rates = move |op: PlanOperation<'_>, cut, plunge, rpm| MoveFeeds {
+        cut,
+        lead: cut,
+        plunge,
+        ramp: entry_ramp_feed(op.calculated(), Some(rpm), plunge, cut, machine, 3.0),
+        link: cut,
+        retract: cut,
+        rapid: None,
+    };
+    let resolve = move |op: PlanOperation<'_>| {
+        let positive = |param: &Param<f64>| {
+            let value = op
+                .overrides()
+                .get(param.key())
+                .or_else(|| param.get_resolved(&op.params()))
+                .or_else(|| param.get(op.calculated()));
+            param.decode(value).filter(|v| *v > 0.0)
+        };
+        let rpm = positive(&SPINDLE_RPM)?;
+        Some((rates(op, positive(&FEED)?, positive(&PLUNGE)?, rpm), rpm))
+    };
+    if !per_pass
+        && op.stamping()
+        && let Some((feeds, rpm)) = resolve(op.read_for_questions())
+    {
+        use MoveKind::{Cut, Lead, Link, Plunge, Ramp, Retract};
+        op.stamp(
+            &[Cut, Lead, Link, Retract],
+            Arc::new(move |op| Some(resolve(op)?.0.cut)),
+        );
+        op.stamp(&[Plunge], Arc::new(move |op| Some(resolve(op)?.0.plunge)));
+        op.stamp(&[Ramp], Arc::new(move |op| Some(resolve(op)?.0.ramp)));
+        op.stamp_spindle_speed(Arc::new(move |op| Some(resolve(op)?.1)));
+        let log = TimingLog::new(feeds);
+        let checks = log.clone();
+        op.ask(Arc::new(move |op| {
+            resolve(op).is_some_and(|(feeds, _)| checks.holds(feeds))
+        }));
+        return Ok((feeds, rpm, Some(log)));
+    }
+    // Keep the strategy-specific validation and diagnostics.
+    let (feed, plunge, rpm) = checked_rates()?;
+    Ok((rates(op, feed, plunge, rpm), rpm, None))
 }
 
 #[cfg(test)]
