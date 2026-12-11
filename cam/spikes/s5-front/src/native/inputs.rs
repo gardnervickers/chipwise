@@ -560,39 +560,11 @@ impl<'a> Recipe<'a> {
         let (Some(first), Some(last)) = (stepped.first(), stepped.last()) else {
             return Vec::new();
         };
-        let (top, bottom) = (first.top, last.depth);
         let tolerance = ctx.tolerance.total();
         let merge = (tolerance / 5.0)
             .min(self.params.bottom_allowance / 4.0)
             .max(1e-6);
-        let mut stops: Vec<f64> = floors
-            .iter()
-            .copied()
-            .filter(|depth| *depth < top - merge && *depth > bottom + merge)
-            .collect();
-        stops.sort_by(|a, b| b.total_cmp(a));
-        stops.dedup_by(|deeper, shallower| *shallower - *deeper <= merge);
-        stops.push(bottom);
-        let mut levels = Vec::new();
-        let mut from = top;
-        for stop in stops {
-            let steps = ((from - stop) / self.params.stepdown - 1e-9)
-                .ceil()
-                .max(1.0);
-            for k in 1..=steps as usize {
-                let depth = if k == steps as usize {
-                    stop
-                } else {
-                    from - (from - stop) * k as f64 / steps
-                };
-                let top = levels
-                    .last()
-                    .map_or(top, |level: &RoughingLevel| level.depth);
-                levels.push(RoughingLevel { depth, top });
-            }
-            from = stop;
-        }
-        levels
+        through_floors(first.top, last.depth, floors, self.params.stepdown, merge)
     }
 
     pub(super) fn stock_model(&self, ctx: &PatternCtx<'_>) -> Result<PostedModel, String> {
@@ -1129,6 +1101,54 @@ pub(super) fn feeds(operation: PlanOperation<'_>, machine_feed: f64) -> Result<[
     Ok([cut, entry, ramp])
 }
 
+/// The levels from `top` down to `bottom` that land on every floor in
+/// `floors`, with even steps of at most `stepdown` between one and the
+/// next. Levels closer than `merge` are one.
+///
+/// A floor just above the bottom is the bottom (#349). The bottom comes
+/// from the operation's floor, which can lie a hair below a floor of the
+/// part; a last level there would cut into that floor's allowance, so the
+/// floor is protected across it and keeps the whole stepdown of stock.
+fn through_floors(
+    top: f64,
+    bottom: f64,
+    floors: &[f64],
+    stepdown: f64,
+    merge: f64,
+) -> Vec<RoughingLevel> {
+    let bottom = floors
+        .iter()
+        .copied()
+        .filter(|depth| *depth >= bottom && *depth <= bottom + merge && *depth < top)
+        .fold(bottom, f64::max);
+    let mut stops: Vec<f64> = floors
+        .iter()
+        .copied()
+        .filter(|depth| *depth < top - merge && *depth > bottom + merge)
+        .collect();
+    stops.sort_by(|a, b| b.total_cmp(a));
+    stops.dedup_by(|deeper, shallower| *shallower - *deeper <= merge);
+    stops.push(bottom);
+    let mut levels = Vec::new();
+    let mut from = top;
+    for stop in stops {
+        let steps = ((from - stop) / stepdown - 1e-9).ceil().max(1.0);
+        for k in 1..=steps as usize {
+            let depth = if k == steps as usize {
+                stop
+            } else {
+                from - (from - stop) * k as f64 / steps
+            };
+            let top = levels
+                .last()
+                .map_or(top, |level: &RoughingLevel| level.depth);
+            levels.push(RoughingLevel { depth, top });
+        }
+        from = stop;
+    }
+    levels
+}
+
 /// The step-up levels for each base level: evenly spaced, at most `fine`
 /// apart, between the level and its top, deepest first, each with the next
 /// one up as its top. Keyed by the base level's depth.
@@ -1154,6 +1174,27 @@ fn step_ups(base: &[RoughingLevel], fine: f64) -> Vec<(f64, Vec<RoughingLevel>)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Takeo's enclosure (#349): the operation's floor puts the last level
+    /// at -19.312, 0.012 under the pocket floor's allowance level at
+    /// -19.3. The floor is the last level, so it is cut, not protected.
+    #[test]
+    fn a_floor_a_hair_above_the_bottom_is_the_last_level() {
+        let levels = through_floors(-2.5, -19.312, &[-19.3, -7.0], 10.5, 0.02);
+        let depths: Vec<f64> = levels.iter().map(|level| level.depth).collect();
+        assert_eq!(depths.last(), Some(&-19.3), "{depths:?}");
+        assert!(depths.contains(&-7.0), "{depths:?}");
+        assert!(depths.iter().all(|depth| *depth >= -19.3), "{depths:?}");
+        for pair in levels.windows(2) {
+            assert_eq!(pair[1].top, pair[0].depth);
+            assert!(pair[1].top - pair[1].depth <= 10.5 + 1e-9);
+        }
+        // A floor further above the bottom than the merge is a level of
+        // its own, and the bottom stays.
+        let apart = through_floors(-2.5, -19.312, &[-19.2], 10.5, 0.02);
+        let depths: Vec<f64> = apart.iter().map(|level| level.depth).collect();
+        assert_eq!(&depths[depths.len() - 2..], [-19.2, -19.312]);
+    }
 
     /// A 10.5 mm level over a 2.1 mm fine stepdown takes four step-ups at
     /// 2.1 mm, deepest first; a level no deeper than the fine step none.
