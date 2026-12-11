@@ -132,6 +132,9 @@ pub(crate) struct OperationCache {
     reads: TraceStore<Key, (ReadLog, Observed), CachedResult>,
     path_store: Option<Arc<dyn OperationPathStore>>,
     pub(crate) commits: CommitCache,
+    /// The inputs and incoming stock content each operation was last
+    /// planned with, to say in the timing log why a plan ran again.
+    last_planned: HashMap<String, [Option<Key>; 2]>,
 }
 
 impl Default for OperationCache {
@@ -141,6 +144,7 @@ impl Default for OperationCache {
             reads: TraceStore::new(usize::MAX, MAX_PATH_BYTES),
             path_store: None,
             commits: CommitCache::default(),
+            last_planned: HashMap::new(),
         }
     }
 }
@@ -198,6 +202,21 @@ impl CommitCache {
             #[cfg(test)]
             {
                 self.hits += 1;
+            }
+            if VERIFY_READ_REUSE.load(std::sync::atomic::Ordering::Relaxed) {
+                let identity = |result: &Result<Committed, SweepFailure>| {
+                    result.as_ref().ok().map(|state| {
+                        (
+                            state.stock.material_fingerprint(),
+                            state.stock.cutting_fingerprint(),
+                            state.stock.clock_s().map(f64::to_bits),
+                        )
+                    })
+                };
+                assert!(
+                    identity(&result) == identity(&commit()),
+                    "{operation}: a reused stock commit differs from a fresh one"
+                );
             }
             return result;
         }
@@ -383,6 +402,21 @@ impl OperationCache {
         {
             verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
             return (publish(result, stock), OperationPlanning::REUSED);
+        }
+        if crate::timing::enabled() && key.is_some() {
+            let now = [
+                operation_inputs_key(&inputs, &setup, operation, target, None),
+                stock.content_key(),
+            ];
+            let why = match self.last_planned.insert(operation.id.clone(), now) {
+                None => "first plan",
+                Some([inputs, _]) if inputs != now[0] => "its settings or geometry changed",
+                Some([_, content]) if content != now[1] => "its incoming material changed",
+                Some(_) => {
+                    "the cutting history or commit record it read changed, or it was evicted"
+                }
+            };
+            eprintln!("chipwise-cam timing: {} rerun: {why}", operation.id);
         }
         // Cuts elsewhere changed the stock. Reuse the result if the stock
         // still answers every question its planner asked.
@@ -593,8 +627,9 @@ impl CachedOperation {
     }
 }
 
-/// Replan every result reused for a changed stock and require the same
-/// bytes, so a stock read missing from the record fails a test.
+/// Replan every reused result and commit every reused stock again, and
+/// require the same bytes and stock, so an input missing from a key or a
+/// stock read missing from the record fails a test.
 pub(super) static VERIFY_READ_REUSE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 

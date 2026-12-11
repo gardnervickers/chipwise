@@ -1058,3 +1058,79 @@ fn a_two_setup_preview_does_not_commit_stock_when_the_second_side_cuts_nothing()
     assert!(preview.programs[1].toolpaths.is_empty());
     assert_eq!(cache.operations.commits.len(), 0);
 }
+
+/// Edits on the flip coupon, planned with the cache and every reused plan
+/// planned again to compare, against a plan with every store off. The
+/// replanned toolpaths are the rerun baseline later work keeps or lowers.
+#[test]
+fn flip_coupon_edit_scenarios() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/flip.step"
+    ))
+    .unwrap();
+    let mut cache = Planner::default();
+    let job = cache.with_suggested_setups(&part, Job::default()).unwrap();
+    let cold = cache.plan_preview(&part, job).unwrap();
+    let planned: Vec<String> = cold
+        .programs
+        .iter()
+        .flat_map(|setup| &setup.toolpaths)
+        .map(|path| path.op.0.clone())
+        .collect();
+    let replanned = |plan: &Planned| -> Vec<String> {
+        plan.operation_outcomes
+            .iter()
+            .filter(|outcome| {
+                outcome
+                    .planning
+                    .is_some_and(|planning| planning.source == OperationPlanningSource::Planned)
+            })
+            .map(|outcome| outcome["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let first = planned[0].clone();
+    let middle = planned[planned.len() / 2].clone();
+    let feed = cold
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == first)
+        .unwrap()
+        .calculated
+        .as_ref()
+        .unwrap()["feed_mm_min"]
+        .as_f64()
+        .unwrap();
+    let scenarios = [
+        (
+            "feed, first toolpath",
+            &first,
+            "feed_mm_min",
+            json!(feed * 0.9),
+        ),
+        (
+            "clearance, middle toolpath",
+            &middle,
+            "clearance_z_mm",
+            json!(40.0),
+        ),
+    ];
+    for (name, id, key, value) in scenarios {
+        let mut job = cold.job.clone();
+        operation(&mut job, id).overrides.insert(key.into(), value);
+        crate::engine::verify_read_reuse_for_test(true);
+        let warm = cache.plan_preview(&part, job.clone());
+        crate::engine::verify_read_reuse_for_test(false);
+        let warm = warm.unwrap();
+        let fresh = uncached().plan_preview(&part, job).unwrap();
+        assert!(
+            bytes(&warm) == bytes(&fresh),
+            "{name}: differs from a fresh plan"
+        );
+        // Neither edit changes the material, so only the edited toolpath
+        // is planned again.
+        assert_eq!(replanned(&warm), [id.clone()], "{name}");
+        // Return the cache to the cold job for the next scenario.
+        cache.plan_preview(&part, cold.job.clone()).unwrap();
+    }
+}
