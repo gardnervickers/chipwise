@@ -1670,7 +1670,7 @@ async fn with_partial_simulation<T: Send + 'static>(
         let rev = state.rev;
         let part = state.read_part()?;
         let run = state.verification_run();
-        let partial = state.partial_simulation()?;
+        let partial = state.partial_simulation(app)?;
         if query
             .built
             .is_some_and(|built| built != 0 && built != partial.version)

@@ -21,6 +21,7 @@ use std::{
 };
 
 use axum::body::Bytes;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chipwise::replay::{
     Handover, Playback, PlaybackInput, Previous, PreviousPlayback, Replay, ReplayError,
     ReplayInput, ReplayMemo, StockCoverage, StockHandover, previous_program,
@@ -285,7 +286,7 @@ impl Simulations {
 }
 
 pub(crate) struct SetupSimulation {
-    pub(crate) stock: Simulation,
+    pub(crate) stock: Arc<Simulation>,
     pub(crate) tolerance: f64,
     pub(crate) issues: Vec<Value>,
     /// [output::program_identity] of the replayed NC; `None` when the setup
@@ -327,7 +328,8 @@ pub(crate) struct Checked<'a> {
 
 /// One setup's toolpaths as the simulation view plays them.
 pub(crate) struct SetupPlayback {
-    pub(crate) stock: Unjudged,
+    pub(crate) stock: Arc<Unjudged>,
+    volume_key: Option<[u8; 32]>,
     transferred: bool,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
@@ -475,6 +477,7 @@ impl SetupPlayback {
             .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
             .ok_or(NO_TOOLPATHS)?;
         let Playback {
+            volume_key,
             stock,
             motion,
             machine,
@@ -492,6 +495,7 @@ impl SetupPlayback {
         })?;
         let ops = operations(program, &op_ids, &motion);
         Ok(Self {
+            volume_key,
             stock,
             transferred,
             motion,
@@ -521,7 +525,9 @@ impl SetupPlayback {
     ) -> Value {
         let replay = checked.and_then(|checked| checked.replay);
         let problems = checked.map_or(&[][..], |checked| checked.problems);
-        let volume = self.stock.volume_spec(resolution, self.motion.total);
+        let volume = self
+            .stock
+            .volume_spec(resolution, self.motion.moves.len() as f64);
         // How much is left is the stock on screen. Whether it should be
         // there, and whether the part was cut into or hit, is the
         // verification replay's to say, and only its.
@@ -543,7 +549,7 @@ impl SetupPlayback {
             "kinematics":playback::kinematics(self.machine.as_ref()),
             "tools":self.tools, "ops":ops,
             "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "machineTotal":replay.and_then(|replay| replay.machine_total), "timing":self.motion.timing,
-            "volume":{"url":url,"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
+            "volume":{"url":url,"clock":"move","key":self.volume_key.map(|key| format!("{resolution}:{}", URL_SAFE_NO_PAD.encode(key))),"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
                 "remainingMm3":self.stock.remaining_mm3(),
                 "leftoverMaxMm":verdict.map(|stock| stock.leftover_max_mm),
@@ -571,7 +577,7 @@ impl SetupPlayback {
         let started = Instant::now();
         let volume = self
             .stock
-            .volume_until(resolution, self.motion.total, canceled)
+            .volume_until(resolution, self.motion.moves.len() as f64, canceled)
             .ok_or("Simulation revision was superseded")?;
         let bytes = Bytes::from(volume.bytes);
         log_timing(rev, &format!("simulation volume {resolution}"), started);
@@ -1189,19 +1195,36 @@ mod tests {
                     let replay = simulations.completed(setup).expect("replayed");
                     evidence.push(json!([replay.issues, replay.program, replay.stock.summary]));
                 }
-                (evidence, volumes)
+                ((evidence, volumes), simulations)
             })
         };
-        let one = run(1, Arc::default());
+        let one = run(1, Arc::default()).0;
         assert!(
-            one == run(4, Arc::default()),
+            one == run(4, Arc::default()).0,
             "four threads differ from one"
         );
         // Fill what is kept on four threads, then take from it on one.
-        assert!(one == run(4, memo.clone()), "a run that keeps differs");
-        assert!(
-            one == run(1, memo),
-            "a run that takes what was kept differs"
-        );
+        let (kept, prior) = run(4, memo.clone());
+        assert!(one == kept, "a run that keeps differs");
+        let (again, current) = run(1, memo.clone());
+        assert!(one == again, "a run that takes what was kept differs");
+        if memo.is_enabled() {
+            let stats = memo.trace_stats();
+            assert_eq!(stats["playback_stock"].hits, 2, "{stats:?}");
+            assert_eq!(stats["replay_stock"].hits, 2, "{stats:?}");
+            // An edit to the second program must not invalidate the first.
+            let top = &setups[0];
+            let original = current.playback(1, top, &part, &planned).unwrap();
+            let mut edited = planned;
+            edited.programs.last_mut().unwrap().toolpaths.pop().unwrap();
+            let next = Simulations::new(Arc::default(), memo);
+            let replay = next.get(2, top, &part, &edited).unwrap();
+            assert!(Arc::ptr_eq(&replay.stock, &prior.completed(top).unwrap().stock));
+            let playback = next.playback(2, top, &part, &edited).unwrap();
+            assert!(Arc::ptr_eq(
+                &playback.stock,
+                &original.stock
+            ));
+        }
     }
 }

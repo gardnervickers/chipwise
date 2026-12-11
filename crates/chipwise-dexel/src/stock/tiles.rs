@@ -357,6 +357,14 @@ impl<'a> Run<'a> {
     }
 }
 
+impl super::StockTransfer<'_> {
+    /// Identity of the previous grid and material in this mounting. Use the
+    /// tile store's own naming rule, including its refusal of unnamed stock.
+    pub fn replay_key(&self) -> Option<[u8; 32]> {
+        prefix(&StockSource::Transferred(self.clone()), self.previous.grid)
+    }
+}
+
 /// The blank and grid every tile name of a replay starts with. A mesh
 /// blank has none.
 fn prefix(stock: &StockSource<'_>, grid: Grid) -> Option<[u8; 32]> {

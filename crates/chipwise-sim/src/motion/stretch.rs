@@ -84,7 +84,8 @@ impl DecodedStretch {
 
 /// Stretches kept by a host. The host keys each by everything the call
 /// reads, including the kinematics and gauge lengths it decodes with.
-pub trait StretchStore {
+/// An interpretation can run alongside the decoding of an earlier stretch.
+pub trait StretchStore: Sync {
     /// The interpretation of `input` from `entry`, from the store or from
     /// `interpret`.
     fn interpreted(
@@ -400,24 +401,61 @@ pub fn decode_by_operation_with_stretches(
         lines.to_vec()
     };
     let inputs = split_by_operation(source, config, &lines);
-    // Interpret every stretch first: a stretch's timing reads the kind of
-    // the first tool length change after it.
-    let mut entries = Vec::with_capacity(inputs.len());
-    let mut interpreted: Vec<Arc<Stretch>> = Vec::with_capacity(inputs.len());
-    let mut entry: Option<ControllerState> = None;
+    // The two state machines are individually serial. Timing a stretch
+    // also reads the next tool length change, which may be several
+    // stretches ahead. As soon as we see one, time the entire waiting
+    // prefix while the interpreter goes on to the following stretch.
+    let read = |input: &StretchInput, entry: Option<&ControllerState>| {
+        let interpret = || interpret_stretch(input, machine, gauge_lengths, entry);
+        match store {
+            Some(store) => store.interpreted(input, entry, &interpret),
+            None => Arc::new(interpret()),
+        }
+    };
+    let mut state = DecodeState::default();
+    let mut decoded = Vec::with_capacity(inputs.len());
+    let mut stopped = false;
+    let mut time = |waiting: &[(Arc<Stretch>, Option<ControllerState>)], later| {
+        for (stretch, entry) in waiting {
+            if stopped {
+                break;
+            }
+            let input = &inputs[decoded.len()];
+            let decode = || {
+                decode_stretch(
+                    &stretch.program,
+                    input,
+                    machine,
+                    gauge_lengths,
+                    tool_change_seconds,
+                    &state,
+                    later,
+                    canceled,
+                )
+            };
+            let part = match store {
+                Some(store) => store.decoded(input, entry.as_ref(), &state, later, &decode),
+                None => decode().map(|decoded| (Arc::new(decoded), None)),
+            }?;
+            state = part.0.exit;
+            stopped = part.0.broke;
+            decoded.push(part);
+        }
+        Some(())
+    };
+
+    let mut waiting = Vec::new();
+    let mut interpreted = Vec::with_capacity(inputs.len());
+    let mut entry = None;
+    let mut next = None;
     for (index, input) in inputs.iter().enumerate() {
         if index > 0 && entry.is_none() {
             break;
         }
-        let interpret = || interpret_stretch(input, machine, gauge_lengths, entry.as_ref());
-        let stretch = match store {
-            Some(store) => store.interpreted(input, entry.as_ref(), &interpret),
-            None => Arc::new(interpret()),
-        };
-        entries.push(entry.take());
+        let stretch = next.take().unwrap_or_else(|| read(input, entry.as_ref()));
         if !stretch.ended && stretch.exit.is_none() && !input.last {
-            // A stretch that ends with cutter compensation on cannot be
-            // cut after: decode the program whole.
+            // Cutter compensation crosses this boundary. Discard any
+            // partial clock and decode the program as a single stretch.
             return decode_by_operation_whole(
                 source,
                 config,
@@ -429,43 +467,27 @@ pub fn decode_by_operation_with_stretches(
                 canceled,
             );
         }
-        entry = stretch.exit.clone();
+        let exit = stretch.exit.clone();
+        if !waiting.is_empty()
+            && let Some(tcp) = first_length_change_tcp(&stretch.program, &input.config)
+        {
+            if let Some((following, state)) = inputs.get(index + 1).zip(exit.as_ref()) {
+                let (prefetched, timed) = rayon::join(
+                    || read(following, Some(state)),
+                    || time(&waiting, Some(tcp)),
+                );
+                timed?;
+                next = Some(prefetched);
+            } else {
+                time(&waiting, Some(tcp))?;
+            }
+            waiting.clear();
+        }
+        waiting.push((stretch.clone(), entry));
+        entry = exit;
         interpreted.push(stretch);
     }
-    let mut later = vec![None; interpreted.len()];
-    for index in (0..interpreted.len().saturating_sub(1)).rev() {
-        later[index] =
-            first_length_change_tcp(&interpreted[index + 1].program, &inputs[index + 1].config)
-                .or(later[index + 1]);
-    }
-    let mut decoded = Vec::with_capacity(interpreted.len());
-    let mut state = DecodeState::default();
-    for (index, stretch) in interpreted.iter().enumerate() {
-        let input = &inputs[index];
-        let entry = entries[index].as_ref();
-        let decode = || {
-            decode_stretch(
-                &stretch.program,
-                input,
-                machine,
-                gauge_lengths,
-                tool_change_seconds,
-                &state,
-                later[index],
-                canceled,
-            )
-        };
-        let part = match store {
-            Some(store) => store.decoded(input, entry, &state, later[index], &decode),
-            None => decode().map(|decoded| (Arc::new(decoded), None)),
-        }?;
-        state = part.0.exit;
-        let broke = part.0.broke;
-        decoded.push(part);
-        if broke {
-            break;
-        }
-    }
+    time(&waiting, None)?;
     join(
         &inputs,
         &interpreted,

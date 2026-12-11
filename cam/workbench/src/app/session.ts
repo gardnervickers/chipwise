@@ -7,7 +7,7 @@ import { hasPlan, subscribe } from '../../contracts/status.js';
 import { firstUnzeroed, gateStep } from '../../contracts/route.js';
 import { openWork } from '../../contracts/adder.js';
 import { S, STORE, redraw, startSig, toast, viewport } from './state.ts';
-import { beginGen, built, finished, loadPlan, pauseForEdit, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
+import { beginGen, built, clearPlayback, finished, prefetchPlayback, loadPlan, pauseForEdit, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
 import { checkChainReview } from './chains.ts';
 import { openPanel, syncIssues, syncMark } from './select.ts';
 import { selectionFaces, syncSnaps } from './picking.ts';
@@ -63,6 +63,7 @@ export async function create(input: string | File) {
 export async function attach(id: string) {
   const job = await api.job(id);
   S.unsubscribe?.();
+  clearPlayback();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
     gen:null, published:null, anchor:null, mark:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
     fresh:null, openRequest:null, anglesPending:null, suggestion:null, panel:null, armed:null, pendingX:null, bodies:null, reimport:null, adding:null, menu:null, ostep:null, issues:null});
@@ -128,9 +129,10 @@ export function onEvent(event: any) {
   // The part, its setups and the toolpaths to come are published once the
   // features are found, long before the toolpaths are made.
   if (event.type === 'phase' && event.pct >= 100 && event.phase !== 'planning') refreshSoon();
+  if (event.type === 'playback') prefetchPlayback(event);
   if (event.type === 'built') { finished(event); void built(event); }
   if (event.type === 'verify' && event.pct >= 100) S.issues = null;
-  if (event.type === 'rev' || event.type === 'verify' && event.pct >= 100) refreshSoon();
+  if (event.type === 'rev' && event.state !== 'ready' || event.type === 'verify' && event.pct >= 100) refreshSoon();
   if (event.type === 'verify') redraw();
 }
 

@@ -340,7 +340,7 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
         .unwrap();
         let volume = result
             .stock
-            .volume_until(16, result.motion.total, &canceled)
+            .volume_until(16, result.motion.moves.len() as f64, &canceled)
             .unwrap();
         let segments = chipwise_sim::playback::segments(
             &result.motion.moves,
