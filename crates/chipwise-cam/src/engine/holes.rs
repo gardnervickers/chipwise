@@ -354,7 +354,10 @@ impl NextPlanner for Planner {
         let to_next_error = |error: PlanError| {
             if error.pose_hit.is_some()
                 || error.assembly_contact.is_some()
-                || matches!(error.kind, PlanErrorKind::ThreadPilotMissing)
+                || matches!(
+                    error.kind,
+                    PlanErrorKind::ThreadPilotMissing | PlanErrorKind::InsufficientFluteLength
+                )
             {
                 NextPlanError::Pipeline {
                     linear_lead_proven: false,

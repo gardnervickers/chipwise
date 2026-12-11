@@ -18,7 +18,7 @@ import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
 import { featureById, geoOf, pickMode, selectionFaces, untarget } from '../app/picking.ts';
 import { clock, num, sentence } from '../lib/format.ts';
-import { programmedContour } from '../lib/values.ts';
+import { programmedFeeds } from '../lib/values.ts';
 import { Check, IconButton, Input, cx } from './kit.tsx';
 import { FeedTable, Fields, type FieldCtx } from './fields/Fields.tsx';
 import { CompoundControl, chipAction, compoundChips, type CompoundCtx } from './fields/Compound.tsx';
@@ -310,9 +310,9 @@ export function OpPane({op: raw}: {op: any}) {
     context:{kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)},
     valuePick:S.valuePick?.op === op.id ? S.valuePick.key : null,
     onValuePick:(field, on) => opAction(op, 'value-pick', on ? {key:field.key, pick:field.pick} : {})};
-  const passes = op.readouts?.contourPasses;
+  const passes = op.readouts?.contourPasses ?? op.readouts?.borePasses;
   const cutter = S.job!.toolLibrary?.find((tool: any) => tool.id === op.toolId);
-  const programmed = op.status === 'generated' ? programmedContour(passes, op.readouts?.programmedSpindleRpm, cutter?.flutes) : [];
+  const programmed = op.status === 'generated' ? programmedFeeds(passes, op.readouts?.programmedSpindleRpm, cutter?.flutes) : [];
   const group = groups.find(({step}: any) => step.id === open);
   const tilts = Boolean(S.job!.rotaryAxes?.length && indexes(kind));
   let body: any = null;

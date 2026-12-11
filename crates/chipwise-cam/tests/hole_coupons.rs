@@ -74,6 +74,60 @@ fn tap_authorizes_its_thread_cylinder() {
     );
 }
 
+fn paired_holes(coupon: &Coupon) -> chipwise_cam::OperationTargets {
+    let features: Vec<_> = coupon.part.analysis["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| {
+            f["family"] == "holes"
+                && f["record"]["diameter"] == 5.
+                && !f["record"]["cbore"].is_object()
+        })
+        .map(|f| &f["id"])
+        .collect();
+    assert_eq!(features.len(), 2);
+    serde_json::from_value(json!({"features":features})).unwrap()
+}
+
+#[test]
+fn picked_reaming_pilot_prepares_both_holes_for_the_reamer() {
+    let coupon = Coupon::open(HOLES);
+    let targets = Some(paired_holes(&coupon));
+    let pilot = Operation {
+        id: TAP.into(),
+        setup: "top".into(),
+        targets: targets.clone(),
+        method: Some("drill".into()),
+        overrides: serde_json::from_value(json!({"hole_method":"drill", "tool":"drill4.8"}))
+            .unwrap(),
+        ..Operation::new(OpKind::Holes)
+    };
+    let ream = Operation {
+        id: "ee924a84-5935-4936-bc05-72db85f141f5".into(),
+        setup: "top".into(),
+        targets,
+        ..Operation::new(OpKind::Reaming)
+    };
+    let ream_id = ream.id.clone();
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        pilot,
+        ream,
+    ]);
+    for id in [TAP, &ream_id] {
+        let result = outcome(&planned, id);
+        assert_eq!(result["status"], "planned", "{result}");
+    }
+    let drill = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == TAP)
+        .unwrap();
+    assert_eq!(drill.params["pilot_diameter_mm"]["value"], 4.8);
+}
+
 // The bores coupon's 6 mm through hole sits under a 14 x 4 counterbore.
 // Drilling it authorizes removal of its own wall only: one 3 mm radius
 // cylinder from the counterbore floor at part Z8 down to the part's bottom,
