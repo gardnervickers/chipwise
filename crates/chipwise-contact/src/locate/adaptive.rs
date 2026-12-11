@@ -15,7 +15,7 @@ use serde::Serialize;
 mod adaptive_support;
 
 use self::adaptive_support::{Pose, Sweep};
-use super::directional::{ball_interval, enclosed_ball, solid_intervals};
+use super::directional::{ball_interval, bands_below, enclosed_ball, solid_intervals};
 use super::surface::roundoff;
 use super::{Contact, ContactError, LocateQuery, Locator, Scratch, ToolPose};
 
@@ -485,6 +485,11 @@ struct Refine<'a, 'm> {
 /// thousand; one ring of a rotary rough on the bearing block took millions
 /// and ran for minutes, holding the planner.
 const MAX_REFINEMENT_STEPS: usize = 500_000;
+/// Height of the cutter's bottom used to cover a turning interval piece by
+/// piece, in millimetres.
+const BOTTOM_COVER_MM: f64 = 0.5;
+/// Most pieces a turning interval's coverage is split into.
+const MAX_COVER_PIECES: usize = 64;
 /// Intervals between checks of the stop flag.
 const STOP_CHECK_STEPS: usize = 256;
 
@@ -979,6 +984,65 @@ impl Refine<'_, '_> {
                     );
                     if have_coverage {
                         break;
+                    }
+                }
+            }
+        }
+        if phase.is_some()
+            && !have_coverage
+            && !covers_range(&mut self.coverage, 1.0)
+            && angle > 0.0
+        {
+            // One frame for the whole turning interval needs a margin first
+            // order in the turn, which can swamp the contact share at a
+            // sharp rim no enclosed ball reaches. Re-centre the frame on
+            // pieces of the chord, each with its own exact orientation, and
+            // use only the cutter's bottom so the turn moves its points
+            // least: each piece's margin is that many times smaller.
+            let bottom = bands_below(&locator.directional_bands, BOTTOM_COVER_MM);
+            let reach = bottom
+                .iter()
+                .flat_map(|band| band.meridian.rims())
+                .map(|rim| chipwise_trig::hypot(rim.r, rim.z.abs()))
+                .fold(0.0, f64::max);
+            let wanted = 0.5 * lower.abs();
+            let pieces = ((reach * motion + lower.abs() * rotation) / wanted).ceil().max(1.0);
+            if !bottom.is_empty() && wanted > 0.0 && pieces <= MAX_COVER_PIECES as f64 {
+                let pieces = pieces as usize;
+                let span = b.s - a.s;
+                let piece_length = chord_length / pieces as f64;
+                let piece_turn = 2.0 * chipwise_trig::sin(angle / (4.0 * pieces as f64));
+                let piece_rotation =
+                    2.0 * chipwise_trig::sin(direction_angle / (4.0 * pieces as f64));
+                let margin = reach * piece_turn + projection_error + lower.abs() * piece_rotation + pad;
+                for piece in 0..pieces {
+                    let [from, to] = [piece, piece + 1].map(|end| end as f64 / pieces as f64);
+                    let middle = 0.5 * (from + to);
+                    let s = a.s + middle * span;
+                    let axis = segment.axes.at(segment.fraction(s));
+                    let direction = segment.direction_at(s).get().normalize();
+                    let start = a.contact.tip + chord * from;
+                    let frame = ToolPose { tip: start, axis }.to_tool_frame()?;
+                    let local_direction = frame.apply_vec(VecIn::new(direction)).into_inner();
+                    let along = frame.apply_vec(VecIn::new(chord)).into_inner();
+                    let along = along.try_normalize().unwrap_or(Vec3::X);
+                    let offset = piece as f64 * piece_length;
+                    for &i in &self.candidates {
+                        let points = mesh.triangle(i).ok_or_else(precision)?;
+                        let local = points.map(|p| {
+                            frame.apply_vec(VecIn::new(p - start)).into_inner()
+                                - lower * local_direction
+                        });
+                        solid_intervals(local, along, &bottom, margin, |[lo, hi]| {
+                            let [lo, hi] = [lo.max(0.0), hi.min(piece_length)];
+                            if lo < hi {
+                                record_coverage(
+                                    &mut self.coverage,
+                                    chord_length,
+                                    [offset + lo, offset + hi],
+                                );
+                            }
+                        });
                     }
                 }
             }

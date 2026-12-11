@@ -1481,6 +1481,32 @@ pub(super) fn prism_front(
     }
 }
 
+/// The part of a profile's bands at or below a height, as a solid inside the
+/// cutter. A line band crossing the height is cut there; a circle band
+/// crossing it is left out, which only makes the solid smaller.
+pub(super) fn bands_below(bands: &[Band], height: f64) -> Vec<Band> {
+    bands
+        .iter()
+        .filter_map(|&band| {
+            let [a, b] = band.meridian.rims();
+            if a.z.max(b.z) <= height {
+                return Some(band);
+            }
+            match band.meridian {
+                Meridian::Line { a, b } if a.z < height && b.z > a.z => {
+                    let t = (height - a.z) / (b.z - a.z);
+                    let end = ProfilePoint::new(a.r + (b.r - a.r) * t, height);
+                    Some(Band {
+                        meridian: Meridian::Line { a, b: end },
+                        ..band
+                    })
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 pub(super) fn enclosed_ball(bands: &[Band]) -> Option<(f64, f64)> {
     // A flat bottom of width w holds a ball of radius w resting on the tip
     // while the sides stay at least w from the axis up to the ball's top.
