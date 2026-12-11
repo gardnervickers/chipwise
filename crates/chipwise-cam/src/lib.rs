@@ -341,7 +341,7 @@ impl OperationPlanning {
         time_ms: 0.0,
     };
 
-    fn planned(time: std::time::Duration) -> Self {
+    pub(crate) fn planned(time: std::time::Duration) -> Self {
         Self {
             source: OperationPlanningSource::Planned,
             time_ms: time.as_secs_f64() * 1000.0,
