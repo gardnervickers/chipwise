@@ -1328,14 +1328,7 @@ fn playback_order(plan: &Planned, focus: Option<&str>) -> Vec<String> {
         .collect();
     let focus = focus.and_then(|focus| {
         plan.programs.iter().find(|program| {
-            program.setup == focus
-                || program.toolpaths.iter().any(|path| {
-                    path.op.0 == focus
-                        || plan
-                            .visit_of
-                            .get(&path.op.0)
-                            .is_some_and(|parent| parent == focus)
-                })
+            program.setup == focus || program.toolpaths.iter().any(|path| path.op.0 == focus)
         })
     });
     if let Some(index) = focus.and_then(|focus| order.iter().position(|id| *id == focus.setup)) {
