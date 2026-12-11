@@ -95,8 +95,10 @@ pub(super) const TRACE: CuttingSpec = CuttingSpec::new(
 );
 pub(super) const ROTARY_ROUGH: CuttingSpec =
     CuttingSpec::new(CutModel::Fixed(CutKind::Roughing), FLAT_MILLS);
+/// Rotary finishing places its rows from the cutter's own profile, so it
+/// takes any milling cutter; a ball or bull mill is still the first choice.
 pub(super) const ROTARY_FINISH: CuttingSpec =
-    CuttingSpec::new(CutModel::Fixed(CutKind::Parallel), SURFACE_MILLS);
+    CuttingSpec::new(CutModel::Fixed(CutKind::Parallel), &["ball_mill", "bull_mill", "end_mill"]);
 pub(super) const WRAPPED_POCKET: CuttingSpec =
     CuttingSpec::new(CutModel::Fixed(CutKind::Roughing), FLAT_MILLS);
 pub(super) const BORE: CuttingSpec = CuttingSpec::new(CutModel::Bore, &["boring_bar", "end_mill"]);

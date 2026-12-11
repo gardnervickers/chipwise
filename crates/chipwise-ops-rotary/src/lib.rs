@@ -10,4 +10,5 @@ pub mod index_move;
 pub mod indexed;
 pub mod reach;
 pub mod rough;
+pub mod rows;
 pub mod wrapped;

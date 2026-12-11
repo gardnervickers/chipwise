@@ -4,13 +4,14 @@ use chipwise_camcore::{
     axis::ChartNormal,
     chart::ChartGeometry,
     link::LinkOptions,
-    pattern::{LineDirection, Pattern},
+    pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
 use chipwise_geom::{FaceId, Unit3, Vec3};
 use chipwise_ops_rotary::{
-    finish::{self, FinishStyle, HelicalFinish, RotaryFinish, Stepover},
+    finish,
     reach::{self, ReachMap, ReachOptions},
+    rows,
     wrapped::WrapFrame,
 };
 use chipwise_toolpath::{OpId, ToolId};
@@ -18,7 +19,8 @@ use serde_json::Value;
 
 use super::PlanOperation;
 use super::spec::params::{
-    BAND_END, BAND_END_FROM, BAND_START, BAND_START_FROM, FEED, PLUNGE, Param, ROTARY_EXTENT,
+    BAND_END, BAND_END_FROM, BAND_START, BAND_START_FROM, FEED, MAX_CUSP_HEIGHT, PLUNGE, Param,
+    ROTARY_EXTENT,
     SPINDLE_RPM, STEPOVER,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
@@ -382,6 +384,22 @@ fn open_edges(
     Ok((open, faces))
 }
 
+/// Ridge left between rows when the operation gives none and the stepover
+/// leaves a lower one on a plane, in millimetres.
+const DEFAULT_RIDGE_MM: f64 = 0.01;
+/// Smallest step between rows, as a share of the stepover.
+const LEAST_STEP_SHARE: f64 = 0.05;
+
+/// The farthest the part reaches from the rotary axis, in millimetres.
+fn part_radius(input: &NextPlanInput<'_>, frame: &WrapFrame) -> Result<f64, String> {
+    Ok(input
+        .part_mesh()?
+        .vertices()
+        .iter()
+        .map(|&point| frame.cylindrical(point).1)
+        .fold(0.0, f64::max))
+}
+
 /// Distance between the reach map's drop lines, as a share of the cutter's
 /// radius, and its finest and coarsest values in millimetres.
 const REACH_SPACING: (f64, [f64; 2]) = (0.25, [0.1, 0.5]);
@@ -586,18 +604,6 @@ impl NextPlanner for Planner {
                 "The picked faces reach the rotary axis; finish them at an index instead".into(),
             ));
         }
-        let layout = RotaryFinish {
-            style: FinishStyle::Rings,
-            axial,
-            start_arc,
-            sweep: sector.map(|_| sweep),
-            level,
-            envelope_radius: envelope,
-            stepover: Stepover::Distance(stepover),
-            // Alternating rings keep the rotary from winding up.
-            direction: LineDirection::Zigzag,
-            run_off,
-        };
         // A full turn starts just above the bar's surface, or the envelope
         // without bar stock: a turn of ramp that takes off what a rough
         // left, then one helix the length of the band, turning one way, so
@@ -605,18 +611,33 @@ impl NextPlanner for Planner {
         // cuts arcs to and fro across it.
         let stock = input.stock.bar(input.part.bbox).map_err(invalid)?;
         let top_level = stock.map_or(0.0, |bar| (bar.radius - envelope).max(0.0));
-        let turning;
-        let pattern: &dyn Pattern = match sector {
-            Some(_) => &layout,
-            // One continuous helix with a turn of ramp in: no seam.
-            None => {
-                turning = HelicalFinish {
-                    finish: layout,
-                    top_level,
-                };
-                &turning
-            }
+        // Rows are placed from the cutter's own profile: as far apart as
+        // the ridge limit allows, never farther than the stepover.
+        let bottom = rows::Bottom::of(input.assembly(tool).map_err(invalid)?.cutter().profile())
+            .map_err(invalid)?;
+        let ridge = number(&MAX_CUSP_HEIGHT)
+            .unwrap_or_else(|| bottom.ridge([0.0, 0.0], stepover).max(DEFAULT_RIDGE_MM));
+        if !(ridge.is_finite() && ridge > 0.0) {
+            return Err(invalid("The ridge height must be positive".into()));
+        }
+        let outside = part_radius(&input, &frame).map_err(invalid)? + 1.0 - envelope;
+        let pattern = rows::ProfileFinish {
+            axial,
+            start_arc,
+            sweep: sector.map(|_| sweep),
+            run_off,
+            ridge,
+            steps: [(LEAST_STEP_SHARE * stepover).min(stepover), stepover],
+            top_level,
+            outside: outside.max(top_level + 1.0),
+            faces: match &selection.target {
+                chipwise_camcore::select::Target::Faces(faces) => {
+                    faces.iter().map(|face| face.0).collect()
+                }
+                _ => picked.faces.clone(),
+            },
         };
+        let pattern: &dyn Pattern = &pattern;
         let job = OpInput {
             op: OpId(operation.id().to_owned()),
             tool: ToolId(tool.into()),

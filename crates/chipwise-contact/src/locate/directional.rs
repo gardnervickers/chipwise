@@ -1482,6 +1482,40 @@ pub(super) fn prism_front(
 }
 
 pub(super) fn enclosed_ball(bands: &[Band]) -> Option<(f64, f64)> {
+    // A flat bottom of width w holds a ball of radius w resting on the tip
+    // while the sides stay at least w from the axis up to the ball's top.
+    // A corner arc on the outer side of its centre stays outside its
+    // centre's radius.
+    let flat = match bands.first().map(|band| band.meridian) {
+        Some(Meridian::Disc {
+            z: 0.0,
+            inner: 0.0,
+            outer,
+        }) if outer > 0.0 => Some(outer),
+        Some(Meridian::Line { a, b }) if a.z == 0.0 && b.z == 0.0 && a.r == 0.0 && b.r > 0.0 => {
+            Some(b.r)
+        }
+        _ => None,
+    };
+    if let Some(width) = flat {
+        let mut top = 0.0_f64;
+        let mut holds = true;
+        for band in &bands[1..] {
+            if top >= 2.0 * width {
+                break;
+            }
+            let [a, b] = band.meridian.rims();
+            holds &= match band.meridian {
+                Meridian::Line { .. } => a.r.min(b.r) >= width,
+                Meridian::Circle { cr, .. } => cr >= width && a.r >= cr && b.r >= cr,
+                Meridian::Disc { inner, .. } => inner >= width,
+            };
+            top = top.max(a.z).max(b.z);
+        }
+        if holds && top >= 2.0 * width {
+            return Some((width, width));
+        }
+    }
     for (i, &band) in bands.iter().enumerate() {
         if let Meridian::Circle {
             a,

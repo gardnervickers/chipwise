@@ -12,6 +12,10 @@ use chipwise_contact::{ContactFeature, LocateQuery, Locator};
 use chipwise_cutter::SegmentRole;
 use chipwise_geom::{Point3, TriMesh, Unit3};
 
+/// Cosine of the widest angle between the tool and the surface at an edge
+/// or corner contact for that contact to count as on the face.
+const FACING_COS: f64 = 0.866;
+
 /// Most drop lines one map may hold.
 const MAX_CELLS: usize = 4_000_000;
 
@@ -23,8 +27,9 @@ pub struct Reach {
     /// The face touched, or `None` where the tool met nothing above the
     /// axis.
     pub face: Option<u32>,
-    /// Whether the cutter touched the face inside one of its triangles, not
-    /// on an edge or corner it shares with a neighbouring face.
+    /// Whether the cutter touched the face inside one of its triangles, or
+    /// at an edge or corner whose surface faces the tool, not on a sharp
+    /// edge it shares with a neighbouring face.
     pub inside: bool,
     /// Whether the touch was by the cutting part of the tool. A touch by the
     /// shank or holder means the cutter cannot get down here.
@@ -116,8 +121,15 @@ impl ReachMap {
         let cells = locator
             .locate_batch(&queries)
             .into_iter()
-            .map(|contact| {
+            .zip(&queries)
+            .map(|(contact, query)| {
                 let contact = contact.map_err(|error| error.to_string())?;
+                // A flat bottom meets a facet of a round at a corner of it;
+                // a corner whose surface faces the tool is on the face, one
+                // on a sharp edge such as a slot's rim is not.
+                let facing = contact
+                    .cc_normal
+                    .is_some_and(|normal| normal.get().dot(query.axis.get()) >= FACING_COS);
                 Ok(Reach {
                     radius: contact.t,
                     face: contact
@@ -126,7 +138,7 @@ impl ReachMap {
                         .flatten()
                         .and_then(|triangle| faces.get(triangle as usize))
                         .map(|face| face.0),
-                    inside: contact.feature == ContactFeature::Facet,
+                    inside: contact.feature == ContactFeature::Facet || facing,
                     cutting: contact.role == SegmentRole::Cutting,
                 })
             })
