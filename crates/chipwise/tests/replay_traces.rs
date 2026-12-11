@@ -91,6 +91,8 @@ fn check_facing() {
     if memo.is_enabled() {
         assert!(stats["decoded"].hits >= 2, "{stats:?}");
         assert!(stats["clearance_findings"].hits >= 2, "{stats:?}");
+        assert!(stats["stock_tiles"].hits >= 2, "{stats:?}");
+        assert!(stats["stock_verdicts"].hits >= 2, "{stats:?}");
     }
 
     // Same motion and NC, different cuts authorized into the target.
@@ -126,6 +128,15 @@ fn check_facing() {
         assert_eq!(
             edited_stats["clearance_findings"].key_misses,
             stats["clearance_findings"].key_misses + 1
+        );
+        // The swept stock is the same; its verdict is judged anew.
+        assert_eq!(
+            edited_stats["stock_tiles"].key_misses,
+            stats["stock_tiles"].key_misses
+        );
+        assert!(
+            edited_stats["stock_verdicts"].key_misses > stats["stock_verdicts"].key_misses,
+            "{edited_stats:?}"
         );
     }
     canceled.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -306,10 +317,10 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
         assert_eq!(memo.lowering_counts(), (reused + 1, computed + 1));
         assert!(memo.verified_post_blocks() > verified_blocks);
         assert!(
-            after["stock_checkpoint"].hits > before["stock_checkpoint"].hits,
+            after["stock_tiles"].hits > before["stock_tiles"].hits,
             "{before:?} -> {after:?}"
         );
-        assert!(after["stock_checkpoint"].key_misses > before["stock_checkpoint"].key_misses);
+        assert!(after["stock_tiles"].key_misses > before["stock_tiles"].key_misses);
         assert!(after["decoded"].key_misses > before["decoded"].key_misses);
     }
     // Playback uses lowered motion on its own clock. A store already used
@@ -344,13 +355,13 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
         play(&initial, None) == play(&initial, Some(&memo)),
         "initial playback changed"
     );
-    let playback_before = memo.trace_stats()["stock_checkpoint"];
+    let playback_before = memo.trace_stats()["stock_tiles"];
     assert!(
         play(&edited, None) == play(&edited, Some(&memo)),
         "edited playback changed"
     );
     if memo.is_enabled() {
-        assert!(memo.trace_stats()["stock_checkpoint"].hits > playback_before.hits);
+        assert!(memo.trace_stats()["stock_tiles"].hits > playback_before.hits);
     }
     // A newly opened document and independent engine yield the same complete
     // NC and report, including per-face areas, witnesses and source lines.

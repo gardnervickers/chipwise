@@ -428,4 +428,4 @@ fn stale_joint_replay_observes_cancellation() {
     assert!(matches!(canceled, Err(message) if message.contains("canceled")));
 }
 
-mod checkpoints;
+mod tiles;

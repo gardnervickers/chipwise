@@ -39,10 +39,7 @@ use chipwise_sim::{
     lowered,
     motion::{MotionProgram, MoveKind, MoveSource, Timing},
     playback,
-    verdict::{
-        RemovalAuthorization, Simulation, Unjudged, simulate_with_checkpoints,
-        sweep_with_checkpoints,
-    },
+    verdict::{RemovalAuthorization, Simulation, Unjudged, simulate_with_tiles, sweep_with_tiles},
 };
 use chipwise_toolpath::Feed;
 use chipwise_verify::{
@@ -51,9 +48,9 @@ use chipwise_verify::{
     mark_consequences, motion_findings, stock_findings,
 };
 
-mod checkpoints;
 mod checks;
 mod decoded;
+mod tiles;
 
 use crate::{
     frame::{Frame, setup_frame},
@@ -149,7 +146,8 @@ pub struct ReplayInput<'a> {
 #[derive(Default)]
 pub struct ReplayMemo {
     decoded: decoded::DecodedPrograms,
-    checkpoints: checkpoints::Checkpoints,
+    tiles: tiles::Tiles,
+    verdicts: tiles::Verdicts,
     findings: checks::Findings,
     pub(crate) lowerings: crate::program::LoweringTraces,
     pub(crate) postings: crate::post::PostingTraces,
@@ -184,7 +182,8 @@ impl ReplayMemo {
             ("posting", self.postings.stats()),
             ("decoded", self.decoded.stats()),
             ("clearance_findings", self.findings.stats()),
-            ("stock_checkpoint", self.checkpoints.stats()),
+            ("stock_tiles", self.tiles.stats()),
+            ("stock_verdicts", self.verdicts.stats()),
         ])
     }
 }
@@ -589,14 +588,20 @@ impl StockSweep<'_> {
                 .iter()
                 .map(|op| program.authorized_removal.get(&op.0).cloned())
                 .collect();
-            Some(RemovalAuthorization::distance(move |op, point| {
+            // The answers follow from the frame and each operation's volumes.
+            let key = chipwise_cam::traces::input_key(&(frame.origin, frame.rows, &volumes));
+            let removal = RemovalAuthorization::distance(move |op, point| {
                 volumes
                     .get(op)
                     .and_then(Option::as_ref)
                     .map_or(f64::INFINITY, |volumes| {
                         volumes.deviation_distance(frame.model(point).into())
                     })
-            }))
+            });
+            Some(match key {
+                Some(key) => removal.keyed(key),
+                None => removal,
+            })
         };
         // A bar is round in the part frame, so express its axis in the work
         // frame rather than taking the work-frame box around it.
@@ -626,7 +631,7 @@ impl StockSweep<'_> {
         memo: Option<&ReplayMemo>,
     ) -> Result<(Vec<Tool>, Simulation), ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
-        let stock = simulate_with_checkpoints(
+        let stock = simulate_with_tiles(
             self.machine,
             &motion.moves,
             stock_shape,
@@ -636,7 +641,8 @@ impl StockSweep<'_> {
             self.transfer,
             removal,
             self.canceled,
-            memo.map(|memo| &memo.checkpoints as &dyn chipwise_dexel::stock::ReplayCheckpointStore),
+            memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
+            memo.map(|memo| &memo.verdicts as &dyn chipwise_sim::verdict::VerdictStore),
         )?;
         Ok((tools, stock))
     }
@@ -648,7 +654,7 @@ impl StockSweep<'_> {
         memo: Option<&ReplayMemo>,
     ) -> Result<(Vec<Tool>, Unjudged), ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
-        let stock = sweep_with_checkpoints(
+        let stock = sweep_with_tiles(
             self.machine,
             &motion.moves,
             stock_shape,
@@ -658,7 +664,7 @@ impl StockSweep<'_> {
             self.transfer,
             removal,
             self.canceled,
-            memo.map(|memo| &memo.checkpoints as &dyn chipwise_dexel::stock::ReplayCheckpointStore),
+            memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
         )?;
         Ok((tools, stock))
     }
