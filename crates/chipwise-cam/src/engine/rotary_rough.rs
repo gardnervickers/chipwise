@@ -71,7 +71,15 @@ impl NextPlanner for Planner {
         let seam = Unit3::new(Vec3::new(x, y, z))
             .ok_or_else(|| invalid("The setup has no spindle direction".into()))?;
         // Roughing turns whole turns; the picks set its band and depth.
-        let picked = PickedBand::measure(&input, &machine, &mount, seam, "the rough")?;
+        let picked = PickedBand::measure(&input, &machine, &mount, seam, "the rough")?
+            .clear_of_chuck(
+                &input,
+                &machine,
+                &mount,
+                seam,
+                &input.assembly(tool).map_err(invalid)?,
+                "the rough",
+            )?;
         let (axial, radial) = (picked.axial, picked.radial);
         let stock = input.stock.bar(input.part.bbox).map_err(invalid)?;
         let envelope = stock.map_or(radial[1], |bar| bar.radius.max(radial[1]));
