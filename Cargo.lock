@@ -351,6 +351,7 @@ dependencies = [
  "clap",
  "futures-util",
  "mime_guess",
+ "rayon",
  "serde",
  "serde_json",
  "sha2 0.10.9",

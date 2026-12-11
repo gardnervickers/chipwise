@@ -2,7 +2,6 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use chipwise_dexel::stock::StockTransfer;
 use chipwise_finding::Finding;
 use chipwise_sim::motion::MotionProgram;
 
@@ -10,7 +9,7 @@ use crate::{
     CancellationToken, Document, Engine, Error, Plan, Rev,
     frame::setup_frame,
     program::has_collision,
-    replay::{Replay, ReplayError, ReplayInput, SUPERSEDED},
+    replay::{Handover, Previous, Replay, ReplayError, ReplayInput, SUPERSEDED},
 };
 
 /// How the host stops one [Engine::simulate] or [Engine::verify] call.
@@ -130,7 +129,7 @@ impl Engine {
             if program.toolpaths.is_empty() {
                 continue;
             }
-            let transfer = setups
+            let handover: Option<Handover> = setups
                 .last()
                 .filter(|previous| {
                     !has_collision(planned, previous.setup())
@@ -141,13 +140,17 @@ impl Engine {
                 .and_then(|previous| {
                     let this = setup_frame(planned, Some(&program.setup)).ok()?;
                     let other = setup_frame(planned, Some(previous.setup())).ok()?;
-                    StockTransfer::new(previous.stock(), this.transform_into(other))
+                    Some((
+                        Arc::clone(&previous.replay) as _,
+                        this.transform_into(other),
+                    ))
                 });
+            let previous = || handover.clone();
             let simulation = replay(
                 document,
                 plan,
                 &program.setup,
-                transfer,
+                Some(&previous),
                 control,
                 &self.replay,
             )?;
@@ -165,7 +168,7 @@ fn replay(
     document: &Document,
     plan: &Plan,
     setup: &str,
-    transfer: Option<StockTransfer<'_>>,
+    previous: Previous<'_>,
     control: &SimControl,
     memo: &crate::replay::ReplayMemo,
 ) -> Result<Simulation, Error> {
@@ -183,7 +186,7 @@ fn replay(
         part: document.part().inner(),
         planned,
         operation_names: &operation_names,
-        transfer,
+        previous,
         memo: Some(memo),
         canceled: control.cancel.flag(),
         timing: &|_, _| {},

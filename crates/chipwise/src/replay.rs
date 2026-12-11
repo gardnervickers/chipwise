@@ -10,6 +10,12 @@
 //! through the same stock sweep, without posting or checking anything, so
 //! it is ready as soon as the toolpaths are. It makes no claim about the
 //! program; the replay's findings are shown on it when they arrive.
+//!
+//! Work that does not depend on other work runs at once on the host's
+//! thread pool: a setup's posting or lowering beside the setups before it,
+//! and a program's clearance checks, stock sweep and controller timing
+//! beside each other. Results are put together in a fixed order, so they
+//! are the same at any thread count.
 
 use std::{
     collections::BTreeMap,
@@ -27,7 +33,7 @@ use chipwise_cam::{
 };
 use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind, SweepOptions};
 use chipwise_dexel::{
-    stock::{Settings, StockShape, StockTransfer},
+    stock::{Settings, StockShape, StockTransfer, SweptStock},
     tool::Tool,
 };
 use chipwise_finding::{At, Class, Code, Finding, Severity, code};
@@ -130,15 +136,29 @@ pub struct ReplayInput<'a> {
     pub planned: &'a Planned,
     /// The host's name for an operation, by id, for the program's comments.
     pub operation_names: &'a BTreeMap<String, String>,
-    /// The stock the setup before this one left, in this setup's frame.
-    pub transfer: Option<StockTransfer<'a>>,
+    /// The stock the setup before this one left.
+    pub previous: Previous<'a>,
     /// What earlier replays worked out, which the host keeps between them.
     /// The result is the same with or without it.
     pub memo: Option<&'a ReplayMemo>,
     pub canceled: &'a AtomicBool,
     /// Called as each stage finishes, with its name and when it started.
-    pub timing: &'a dyn Fn(&str, Instant),
+    pub timing: &'a (dyn Fn(&str, Instant) + Sync),
 }
+
+/// The stock a setup before this one left, and the transform from this
+/// setup's work frame into that setup's.
+pub type Handover = (
+    Arc<dyn AsRef<SweptStock> + Send + Sync>,
+    chipwise_kinematics::Transform,
+);
+
+/// Where a setup's stock comes from. The source is asked beside the
+/// setup's own posting or lowering, which do not read the stock, so the
+/// setups before it can replay meanwhile. No source, or no stock from it,
+/// starts the setup from its blank. Which runs first changes only when the
+/// result arrives.
+pub type Previous<'a> = Option<&'a (dyn Fn() -> Option<Handover> + Sync)>;
 
 /// Traces of successful stages shared across revisions. Keys identify their
 /// immutable inputs. Each replay binds the decoded tool numbers to its own
@@ -190,6 +210,12 @@ impl ReplayMemo {
     }
 }
 
+impl AsRef<SweptStock> for Replay {
+    fn as_ref(&self) -> &SweptStock {
+        self.stock.as_ref()
+    }
+}
+
 impl Replay {
     pub fn build(input: ReplayInput<'_>) -> Result<Self, ReplayError> {
         let ReplayInput {
@@ -197,12 +223,69 @@ impl Replay {
             part,
             planned,
             operation_names,
-            transfer,
+            previous,
             memo,
             canceled,
             timing,
         } = input;
         let memo = memo.filter(|memo| memo.is_enabled());
+        // The setup's own program does not read the stock it starts from:
+        // it is posted and decoded while the setups before it replay.
+        let (handover, program) = rayon::join(
+            || previous.and_then(|previous| previous()),
+            || {
+                ReplayProgram::build(
+                    setup_id,
+                    part,
+                    planned,
+                    operation_names,
+                    memo,
+                    canceled,
+                    timing,
+                )
+            },
+        );
+        let transfer = handover
+            .as_ref()
+            .and_then(|(stock, transform)| StockTransfer::new(&**stock, *transform));
+        program?.replay(transfer, memo, canceled, timing)
+    }
+}
+
+/// A setup's program, posted and decoded, with the findings that read only
+/// the program, before it is checked and swept through its stock.
+struct ReplayProgram<'a> {
+    setup_id: &'a str,
+    part: &'a Part,
+    planned: &'a Planned,
+    program: &'a SetupProgram,
+    stock_box: ([f64; 3], [f64; 3]),
+    tolerance: f64,
+    mesh_deflection: f64,
+    simulation_mesh: chipwise_dexel::part::PartMesh,
+    frame: Frame,
+    lowered: Arc<LoweredSetup>,
+    motion: MotionProgram,
+    program_identity: Option<String>,
+    lowering: Option<Lowering>,
+    decoded_inputs: Option<[u8; 32]>,
+    decoded_stretches: Vec<chipwise_sim::motion::MotionStretch>,
+    ops: Vec<String>,
+    left_out: Vec<(String, String)>,
+    program_findings: Vec<Finding>,
+    machine: Box<dyn Kinematics>,
+}
+
+impl<'a> ReplayProgram<'a> {
+    fn build(
+        setup_id: &'a str,
+        part: &'a Part,
+        planned: &'a Planned,
+        operation_names: &BTreeMap<String, String>,
+        memo: Option<&ReplayMemo>,
+        canceled: &AtomicBool,
+        timing: &(dyn Fn(&str, Instant) + Sync),
+    ) -> Result<Self, ReplayError> {
         // The part mesh of this setup is already in its A=0 work frame.
         let setup = plan_setup(planned, Some(setup_id))?;
         let Bounds { min, max } = serde_json::from_value(setup["stock"].clone())
@@ -247,7 +330,7 @@ impl Replay {
         let mut planned_axes = Vec::new();
         let mut decoded_inputs = None;
         let mut decoded_stretches = Vec::new();
-        let (lowered, mut motion, program_identity, lowering) = match replay {
+        let (lowered, motion, program_identity, lowering) = match replay {
             Ok(((posted, program_key), lowering)) => {
                 let lowered = Arc::clone(&lowering.setup);
                 let decoded = decoded::DecodedProgram::for_replay(
@@ -323,9 +406,74 @@ impl Replay {
             &planned_axes,
             &context,
         ));
-        if let Some(verified) = &lowering {
+        Ok(Self {
+            setup_id,
+            part,
+            planned,
+            program,
+            stock_box: (min, max),
+            tolerance,
+            mesh_deflection,
+            simulation_mesh,
+            frame,
+            lowered,
+            motion,
+            program_identity,
+            lowering,
+            decoded_inputs,
+            decoded_stretches,
+            ops,
+            left_out,
+            program_findings,
+            machine,
+        })
+    }
+
+    /// Check the program against the fixtures, the part and the machine,
+    /// sweep it through its stock and time it on the controller, the three
+    /// at once, then judge the stock.
+    fn replay(
+        self,
+        transfer: Option<StockTransfer<'_>>,
+        memo: Option<&ReplayMemo>,
+        canceled: &AtomicBool,
+        timing: &(dyn Fn(&str, Instant) + Sync),
+    ) -> Result<Replay, ReplayError> {
+        let Self {
+            setup_id,
+            part,
+            planned,
+            program,
+            stock_box,
+            tolerance,
+            mesh_deflection,
+            simulation_mesh,
+            frame,
+            lowered,
+            motion,
+            program_identity,
+            lowering,
+            decoded_inputs,
+            decoded_stretches,
+            ops,
+            left_out,
+            mut program_findings,
+            machine,
+        } = self;
+        let context = Context {
+            setup: Some(setup_id),
+            ops: &ops,
+            tolerance,
+            mesh_deflection,
+            excess: false,
+        };
+        let transferred = transfer.is_some();
+        // The sweep binds the program's tools to its own table; the checks
+        // read the program as decoded.
+        let mut swept = motion.clone();
+        let clearance = || -> Result<Vec<Finding>, ReplayError> {
             let started = Instant::now();
-            program_findings.extend(
+            let findings = if let Some(verified) = &lowering {
                 checks::Query {
                     lowered: &lowered,
                     machine: machine.as_ref(),
@@ -336,40 +484,63 @@ impl Replay {
                     entry: program.entry_stock.as_ref(),
                     stretches: &decoded_stretches,
                 }
-                .run(&verified.evidence, decoded_inputs, memo, canceled)?,
-            );
-            timing("simulation fixture and machine clearance", started);
-        } else {
-            // A setup that could not be posted replays its lowered motion.
-            // Posting is blocked anyway; a fixture in that motion's way is
-            // still worth showing (#154). Machine bodies need the posted
-            // program's joint motion, so they wait for it.
-            program_findings.extend(fixture_findings(
-                &lowered,
-                machine.as_ref(),
-                &motion,
-                &frame,
-                &context,
+                .run(&verified.evidence, decoded_inputs, memo, canceled)?
+            } else {
+                // A setup that could not be posted replays its lowered
+                // motion. Posting is blocked anyway; a fixture in that
+                // motion's way is still worth showing (#154). Machine bodies
+                // need the posted program's joint motion, so they wait for
+                // it.
+                fixture_findings(
+                    &lowered,
+                    machine.as_ref(),
+                    &motion,
+                    &frame,
+                    &context,
+                    canceled,
+                )?
+            };
+            if lowering.is_some() {
+                timing("simulation fixture and machine clearance", started);
+            }
+            Ok(findings)
+        };
+        let sweep = || {
+            let started = Instant::now();
+            let swept = StockSweep {
+                part,
+                planned,
+                program,
+                lowered: &lowered,
+                frame,
+                machine: machine.as_ref(),
+                stock_box,
+                simulation_mesh: &simulation_mesh,
+                tolerance,
+                transfer,
                 canceled,
-            )?);
-        }
-        let transferred = transfer.is_some();
-        let started = Instant::now();
-        let (tools, stock) = StockSweep {
-            part,
-            planned,
-            program,
-            lowered: &lowered,
-            frame,
-            machine: machine.as_ref(),
-            stock_box: (min, max),
-            simulation_mesh: &simulation_mesh,
-            tolerance,
-            transfer,
-            canceled,
-        }
-        .judge(&mut motion, memo)?;
-        timing("simulation stock replay", started);
+            }
+            .judge(&mut swept, memo);
+            timing("simulation stock replay", started);
+            swept
+        };
+        let controller = || {
+            lowering.as_ref().and_then(|lowering| {
+                let dialect = lowering.dialect().ok()?;
+                chain::controller_times(
+                    &lowering.setup.lowering,
+                    dialect.as_ref(),
+                    lowering.certified(),
+                )
+                .ok()
+                .flatten()
+            })
+        };
+        let (clearance, (sweep, controller)) =
+            rayon::join(clearance, || rayon::join(sweep, controller));
+        program_findings.extend(clearance?);
+        let (tools, stock) = sweep?;
+        let motion = swept;
         let mut stock_findings = stock_findings(&stock, &context);
         let first = planned.plan["setups"]
             .get(0)
@@ -405,16 +576,6 @@ impl Replay {
             t: Some(0.),
             ..Finding::new(code::STOCK_FROM_BLANK, Class::Inconclusive, Severity::Note)
         });
-        let controller = lowering.as_ref().and_then(|lowering| {
-            let dialect = lowering.dialect().ok()?;
-            chain::controller_times(
-                &lowering.setup.lowering,
-                dialect.as_ref(),
-                lowering.certified(),
-            )
-            .ok()
-            .flatten()
-        });
         let mut machine_ops = BTreeMap::new();
         if let Some(times) = &controller {
             let lowered = &lowered.lowering.lowered;
@@ -425,7 +586,7 @@ impl Replay {
             }
         }
         let machine_total = controller.map(|times| times.total_s);
-        Ok(Self {
+        Ok(Replay {
             stock,
             tolerance,
             program_findings,
@@ -468,14 +629,14 @@ pub struct PlaybackInput<'a> {
     pub setup: &'a str,
     pub part: &'a Part,
     pub planned: &'a Planned,
-    /// The stock the setup before this one left, in this setup's frame.
-    pub transfer: Option<StockTransfer<'a>>,
+    /// The stock the setup before this one left.
+    pub previous: Previous<'a>,
     /// What earlier lowerings worked out, which the host keeps between
     /// them. The result is the same with or without it.
     pub memo: Option<&'a ReplayMemo>,
     pub canceled: &'a AtomicBool,
     /// Called as each stage finishes, with its name and when it started.
-    pub timing: &'a dyn Fn(&str, Instant),
+    pub timing: &'a (dyn Fn(&str, Instant) + Sync),
 }
 
 impl Playback {
@@ -484,7 +645,7 @@ impl Playback {
             setup: setup_id,
             part,
             planned,
-            transfer,
+            previous,
             memo,
             canceled,
             timing,
@@ -501,10 +662,22 @@ impl Playback {
             .iter()
             .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
             .ok_or(NO_TOOLPATHS)?;
-        let started = Instant::now();
-        // The replay reports what cannot be lowered; the view leaves it out.
-        let lowered = lower_for_view(part, planned, program, None, canceled, memo)?.lowered;
-        timing("playback lowering", started);
+        // The setup's toolpaths are lowered while the setups before it play.
+        let (handover, lowered) = rayon::join(
+            || previous.and_then(|previous| previous()),
+            || {
+                let started = Instant::now();
+                // The replay reports what cannot be lowered; the view leaves
+                // it out.
+                let lowered = lower_for_view(part, planned, program, None, canceled, memo);
+                timing("playback lowering", started);
+                lowered
+            },
+        );
+        let lowered = lowered?.lowered;
+        let transfer = handover
+            .as_ref()
+            .and_then(|(stock, transform)| StockTransfer::new(&**stock, *transform));
         let simulation_mesh = simulation_mesh(part, planned, setup_id)?;
         let frame = setup_frame(planned, Some(setup_id))?;
         let mut motion = lowered_motion(&lowered, &frame);

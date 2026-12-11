@@ -33,7 +33,7 @@ use crate::{
     plan_cache::{OperationPaths, OrderedInputs, PlanCache, PlanKeys, PreparedInput},
     plan_queue::{PlanQueue, Turn},
     presentation,
-    simulation::Simulations,
+    simulation::{DEFAULT_RESOLUTION, Simulations},
     write_atomic,
 };
 
@@ -845,9 +845,69 @@ impl App {
             };
             drop(foreground);
             let _ = done.send(published);
+            if cause != "resume" {
+                app.start_playbacks(&job, rev);
+            }
             app.start_verification(&job, rev);
         });
         result
+    }
+
+    /// Play each setup of a published plan before it is asked for, and
+    /// announce each as it is ready: the setup the edit was made in first,
+    /// as that is the one on screen, then the others in machining order.
+    /// A setup's playback plays the setups before it as it needs them, but
+    /// they are announced after it. Each setup takes the playback lane on
+    /// its own, so a request for another setup waits for one setup at
+    /// most, and a newer revision stops the rest.
+    pub fn start_playbacks(self: &Arc<Self>, job: &Arc<Session>, rev: u64) {
+        let Ok(state) = job.lock() else {
+            return;
+        };
+        if state.rev != rev || state.working || state.error.is_some() {
+            return;
+        }
+        let (Some(plan), Some(part)) = (state.plan.clone(), state.part.clone()) else {
+            return;
+        };
+        let order = playback_order(&plan, state.focus.as_deref());
+        let run = state.verification_run();
+        let simulations = self.simulation_cache(&job.id, rev, &run, &plan);
+        drop(state);
+        let app = self.clone();
+        let job = job.clone();
+        tokio::spawn(async move {
+            for setup in order {
+                let (simulations, part, plan) = (simulations.clone(), part.clone(), plan.clone());
+                let id = setup.clone();
+                let played = app
+                    .run_playback_work(&run, move || {
+                        let playback = simulations.playback(rev, &id, &part, &plan).ok()?;
+                        // The view loads the volume next.
+                        playback
+                            .volume(rev, DEFAULT_RESOLUTION, simulations.canceled())
+                            .ok()
+                    })
+                    .await;
+                if !run.is_current() {
+                    return;
+                }
+                if !matches!(played, Ok(Some(Some(_)))) {
+                    continue;
+                }
+                let Ok(mut state) = job.lock() else {
+                    return;
+                };
+                if state.rev != rev {
+                    return;
+                }
+                job.record(rev, "playback_published", || json!({"setup":setup}));
+                job.event(
+                    &mut state,
+                    json!({"type":"playback", "rev":rev, "setup":setup}),
+                );
+            }
+        });
     }
 
     /// Read the STEP file and publish the part, its setups and the operations
@@ -1247,6 +1307,35 @@ impl App {
     }
 }
 
+/// The setups of `plan` that have toolpaths, in the order they are played
+/// ahead of a request: the one `focus` names, or whose operation it names,
+/// first, then the rest in machining order.
+fn playback_order(plan: &Planned, focus: Option<&str>) -> Vec<String> {
+    let mut order: Vec<_> = plan
+        .programs
+        .iter()
+        .filter(|program| !program.toolpaths.is_empty())
+        .map(|program| program.setup.clone())
+        .collect();
+    let focus = focus.and_then(|focus| {
+        plan.programs.iter().find(|program| {
+            program.setup == focus
+                || program.toolpaths.iter().any(|path| {
+                    path.op.0 == focus
+                        || plan
+                            .visit_of
+                            .get(&path.op.0)
+                            .is_some_and(|parent| parent == focus)
+                })
+        })
+    });
+    if let Some(index) = focus.and_then(|focus| order.iter().position(|id| *id == focus.setup)) {
+        let setup = order.remove(index);
+        order.insert(0, setup);
+    }
+    order
+}
+
 #[derive(Clone)]
 struct Analyzed {
     part: Arc<Part>,
@@ -1360,6 +1449,9 @@ pub(crate) struct JobState {
     pub working: bool,
     /// This revision replaced one that was still planning.
     settling: bool,
+    /// What the edit that made this revision named: an operation or a
+    /// setup. Its setup is the one on screen, and plays first.
+    pub(crate) focus: Option<String>,
     /// Stops this revision's plan.
     cancellation: CancellationToken,
     pub error: Option<String>,
@@ -1778,6 +1870,7 @@ impl Session {
                 partial: None,
                 working: true,
                 settling: false,
+                focus: None,
                 cancellation: CancellationToken::default(),
                 verifying: false,
                 verification_run: VerificationRun::default(),
@@ -1946,6 +2039,7 @@ impl Session {
         state.cancellation.cancel();
         state.cancellation = CancellationToken::default();
         state.settling = state.working;
+        state.focus = None;
         state.verification_run.supersede();
         state.verification_run = VerificationRun::default();
         state.stop_partial();
@@ -2686,6 +2780,110 @@ mod tests {
         }
     }
 
+    /// After an edit the setup it was made in, the one on screen, plays
+    /// first. The setup before it plays too, as its stock is needed, but is
+    /// published after it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_edited_setup_plays_before_the_other_setup() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Request, header},
+        };
+        use tower::ServiceExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let app = App::open(None, None, Some(root.path().to_owned())).unwrap();
+        let flip = include_bytes!("../../../cam/fixtures/coupons/flip.step");
+        let job = app
+            .create_with("flip.step", flip.to_vec(), |draft| {
+                draft.add_setup("top", None)?;
+                draft.add_setup("bottom", None)?;
+                Ok(())
+            })
+            .unwrap();
+        let (past, mut live) = job.subscribe().unwrap();
+        let mut ready = past
+            .iter()
+            .any(|event| event["type"] == "rev" && event["state"] == "ready");
+        while !ready {
+            let event = live.recv().await.unwrap();
+            ready = event["type"] == "rev" && event["state"] == "ready";
+        }
+        let (rev, snapshot) = {
+            let state = job.lock().unwrap();
+            (state.rev, state.snapshot(&job.id))
+        };
+        let machined: Vec<_> = snapshot["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|setup| setup["ops"].as_array().is_some_and(|ops| !ops.is_empty()))
+            .collect();
+        assert_eq!(
+            machined.len(),
+            2,
+            "the flip coupon is machined from both sides"
+        );
+        let edited = machined[1];
+        let op = edited["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["params"]["feed"]["value"].as_f64().is_some())
+            .expect("the second side has a fed toolpath");
+        let feed = op["params"]["feed"]["value"].as_f64().unwrap() * 0.9;
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(format!(
+                "/api/jobs/{}/ops/{}",
+                job.id,
+                op["id"].as_str().unwrap()
+            ))
+            .header(header::HOST, "127.0.0.1:8737")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::IF_MATCH, format!("\"{rev}\""))
+            .header("prefer", "respond-async")
+            .body(Body::from(json!({"params":{"feed":feed}}).to_string()))
+            .unwrap();
+        let response = crate::api::router_for(app.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+        // The lossless event log, as the live channel keeps only the newest.
+        let log = root.path().join(&job.id).join("events.jsonl");
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let published = loop {
+            let rows = fs::read_to_string(&log).unwrap_or_default();
+            let published: Vec<String> = rows
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|row| row["event"] == "playback_published" && row["revision"] == rev + 1)
+                .map(|row| row["setup"].as_str().unwrap().to_owned())
+                .collect();
+            if published.len() == 2 {
+                break published;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "playbacks were not published: {published:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(
+            published,
+            [
+                edited["id"].as_str().unwrap(),
+                machined[0]["id"].as_str().unwrap()
+            ]
+        );
+    }
+
     /// The replay's sweep of the cutter against the part is asked again only
     /// about motion it has not seen. A feed edit changes when the tool is
     /// where, not where it goes, so the verification after it takes its
@@ -2775,11 +2973,14 @@ mod tests {
 
         let (edited, second) = verified().await;
         assert_eq!(edited, rev + 1);
+        // The toolpaths whose posted stretch did not change keep their
+        // findings whole; the chords of the rest are answered from the first
+        // verification.
         let (now_reused, now_swept) = app.replay_memo.gouges.counts();
-        assert_eq!(
-            (now_reused, now_swept),
-            (swept, swept),
-            "every chord was answered from the first verification"
+        assert_eq!(now_swept, swept, "no chord was swept again");
+        assert!(
+            (1..=swept).contains(&now_reused),
+            "the edited toolpath's chords were answered from the first verification: {now_reused}"
         );
         // The same for blending: no operation was certified again, and the
         // post got the same caps.

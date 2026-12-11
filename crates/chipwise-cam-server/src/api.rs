@@ -1018,6 +1018,7 @@ async fn mutate(
                 }
             }
             job.begin_revision(&mut state, draft, rev);
+            state.focus = edit.target.clone();
             let replanning = respond_async.then(|| job.client_snapshot(&mut state, "edit"));
             Ok((rev, before, extra, replanning))
         })
