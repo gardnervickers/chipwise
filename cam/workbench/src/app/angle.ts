@@ -80,7 +80,8 @@ async function loadDial(state: Dial, rev: number, orientation: any) {
     const latest = activeDial();
     if (!latest || latest.session !== state.session || latest.previewRev !== rev || result.rev !== S.job?.rev) return;
     const saved = orientation?.kind === 'rotary' ? orientation.a ?? 0 : result.angles?.A ?? latest.saved;
-    dial.value = {...latest, physical:result.dial, angle:latest.pending ? latest.angle : saved, saved,
+    const editing = latest.pending || latest.angle !== latest.saved;
+    dial.value = {...latest, physical:result.dial, angle:editing ? latest.angle : saved, saved,
       error:result.dial ? '' : 'This rotary has no A-axis dial.'};
     update();
   } catch (error: any) {

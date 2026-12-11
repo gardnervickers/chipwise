@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { blockedArcs, reachableAt, ringPoint } from '../../contracts/angledial.js';
-import { activeDial, cancelAngle, commitAngle, dial, dialShape, draftAngle, dragAngle } from '../app/angle.ts';
-import { version, viewport } from '../app/state.ts';
+import { activeDial, cancelAngle, closeDial, commitAngle, dial, dialShape, draftAngle, dragAngle } from '../app/angle.ts';
+import { clockSig, version, viewport } from '../app/state.ts';
 import { num } from '../lib/format.ts';
 
 export function AngleDial() {
   version.value;
-  dial.value;
+  const opened = dial.value;
+  const playing = clockSig.value.playing;
   const state = activeDial();
   const shape = state && dialShape(state);
   const handle = useRef<HTMLButtonElement>(null);
@@ -15,6 +16,11 @@ export function AngleDial() {
   const ticks = useRef<SVGPathElement>(null);
   const drag = useRef<number | null>(null);
   const stepping = useRef(false);
+
+  useLayoutEffect(() => {
+    // Playback can follow another operation without running the edit sync.
+    if (opened && (playing || !state)) closeDial();
+  }, [opened, playing, state]);
 
   useLayoutEffect(() => {
     if (!shape || !state || !viewport) return;

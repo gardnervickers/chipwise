@@ -29,7 +29,7 @@ export function dialGeometry(physical, bounds, faces) {
   const stops = [0, 90, 180, 270];
   const flats = [];
   for (const {id, normal} of faces) {
-    if (normal && Math.abs(dot(normal, n) - axial) < 1e-4) {
+    if (normal && Math.abs(Math.hypot(...normal) - 1) < 1e-6 && Math.abs(dot(normal, n) - axial) < 1e-6) {
       const angle = (360 + Math.atan2(dot(normal, v), dot(normal, u)) / RAD) % 360;
       stops.push(angle);
       flats.push({id, angle});
