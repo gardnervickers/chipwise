@@ -125,6 +125,7 @@ impl NextPlanError {
                     PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
                     PlanErrorKind::HoldingTabPlacement => ("tab_placement", message.to_owned()),
                     PlanErrorKind::StockSectionLimit => ("stock_section_limit", message.to_owned()),
+                    PlanErrorKind::InsufficientFluteLength => ("flute_length", message.to_owned()),
                     PlanErrorKind::RegionEmpty
                         if message.starts_with("No part of the selected wall is reachable") =>
                     {
