@@ -4,9 +4,7 @@ use std::collections::BTreeSet;
 
 use chipwise_camcore::{
     link::{LeadShape, LeadStyle, StockLinking},
-    pipeline::{
-        CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
-    },
+    pipeline::{CollisionResponse, OpInput, PlanError, PlanErrorKind, Projection, Stage},
 };
 use chipwise_geom::{FaceId, Point3, PointIn, plane2d::Contour2};
 use chipwise_ops_prismatic::{
@@ -310,9 +308,14 @@ impl NextPlanner for Planner {
                 .ok_or_else(|| error("The setup stock has no top height.".into()))?;
             links.safe_distance = links.safe_distance.max(z - top);
         }
-        let feed = positive(&FEED)?;
-        let plunge = positive(&PLUNGE)?;
-        let rpm = positive(&SPINDLE_RPM)?;
+        let (feeds, rpm, timing_log) =
+            super::ramp_feed::planar(operation, input.machine.max_feed_mm_min, false, || {
+                let feed = positive(&FEED)?;
+                let plunge = positive(&PLUNGE)?;
+                let rpm = positive(&SPINDLE_RPM)?;
+                Ok((feed, plunge, rpm))
+            })?;
+        links.timing_log = timing_log;
         let clearance_margin = links.safe_distance;
         let job = OpInput {
             op: OpId(operation.id().to_owned()),
@@ -326,22 +329,7 @@ impl NextPlanner for Planner {
             collision_response: CollisionResponse::Fail,
             allowance: 0.0,
             depth,
-            feeds: MoveFeeds {
-                cut: feed,
-                lead: feed,
-                plunge,
-                ramp: super::ramp_feed::entry_ramp_feed(
-                    calculated,
-                    Some(rpm),
-                    plunge,
-                    feed,
-                    input.machine.max_feed_mm_min,
-                    3.0,
-                ),
-                link: feed,
-                retract: feed,
-                rapid: None,
-            },
+            feeds,
             clearance_margin,
             parameters: Default::default(),
         };

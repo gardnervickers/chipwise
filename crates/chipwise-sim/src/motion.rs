@@ -38,7 +38,7 @@ pub enum Interpolation {
     Tcp = 1,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub enum MoveKind {
     Rapid,
     Linear,

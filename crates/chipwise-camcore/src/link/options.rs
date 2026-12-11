@@ -302,6 +302,9 @@ pub struct LinkOptions {
     /// Record the accepted lead choices here. It changes no decision.
     #[serde(skip)]
     pub lead_log: Option<LeadLog>,
+    /// Keep the linker's decisions that depend on the operation feeds.
+    #[serde(skip)]
+    pub timing_log: Option<super::TimingLog>,
     /// Piece scheduling preference. Default is AsGiven.
     pub ordering: OrderingMode,
     /// Permit reversal of eligible passes when either milling direction is allowed. Default is false.
@@ -459,6 +462,7 @@ impl Default for LinkOptions {
             local_stock_clearance: false,
             entry_probe: None,
             lead_log: None,
+            timing_log: None,
             ordering: OrderingMode::AsGiven,
             allow_reverse: false,
             winding_balance: None,

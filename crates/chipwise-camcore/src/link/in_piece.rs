@@ -58,6 +58,12 @@ pub(super) fn air_transfers(
         let flute = checks.env.assembly.cutter().flute_length();
         (20.0 / (1.0 + depth / flute)).clamp(5.0, 20.0)
     });
+    if interval.is_some()
+        && let Some(log) = &checks.options.timing_log
+    {
+        // A feed change can move the chip-clearing station.
+        log.fixed();
+    }
     let mut cut_seconds = 0.0;
     let mut stations = HashSet::new();
     let machine = checks
@@ -260,12 +266,14 @@ fn compact_straight_moves(moves: Vec<Move>, aligned: [bool; 3]) -> Vec<Move> {
     compact
 }
 
+type Leg = ([f64; 3], [f64; 3], Feed);
+
 /// Time a run from rest to rest in the same controller mode as the
 /// post. Without a jerk profile retain the axis-limited block estimate.
 pub(super) fn polyline_seconds(
     machine: Option<MachineAdmissible<'_>>,
     exact: bool,
-    legs: &[([f64; 3], [f64; 3], Feed)],
+    legs: &[Leg],
     rapid: f64,
 ) -> f64 {
     if let Some(machine) = machine {
@@ -356,7 +364,7 @@ fn transfer(
     {
         return Ok(None);
     }
-    let mut route = Vec::with_capacity(retrace.len());
+    let mut route = Vec::with_capacity(retrace.len() + 3);
     for i in retrace {
         let feed @ Feed::PerMinute(_) = pass.samples[i].feed else {
             return Ok(None);
@@ -367,11 +375,7 @@ fn transfer(
         };
         route.push((from.to_array(), to.to_array(), feed));
     }
-    let rapid = super::timing::rapid_rate(checks);
-    let time =
-        |legs: &[_]| polyline_seconds(machine, checks.options.exact_link_corners, legs, rapid);
-    let retrace = time(&route);
-    route.clear();
+    let split = route.len();
     route.extend(transfer.iter().flatten().map(|motion| {
         (
             motion.curve.start().to_array(),
@@ -379,7 +383,48 @@ fn transfer(
             checks.job.feeds.for_kind(motion.kind),
         )
     }));
-    if retrace <= 1.10 * time(&route) {
+    let exact = checks.options.exact_link_corners;
+    let quicker = move |machine: Option<MachineAdmissible<'_>>, route: &[Leg], rapid| {
+        let time = |legs: &[Leg]| polyline_seconds(machine, exact, legs, rapid);
+        time(&route[..split]) > 1.10 * time(&route[split..])
+    };
+    let lift = quicker(machine, &route, super::timing::rapid_rate(checks));
+    if let Some(log) = &checks.options.timing_log {
+        if route
+            .iter()
+            .all(|leg| leg.2 == Feed::Rapid || leg.2 == Feed::PerMinute(checks.job.feeds.link))
+        {
+            // Both alternatives must be timed on exactly the same machine
+            // and with the same rapid fallback as the original comparison.
+            let rapid = checks
+                .env
+                .admissible
+                .machine()
+                .and_then(|m| m.model.machine().max_rapid_mm_min);
+            let owned = machine.map(|m| log.machine(m));
+            log.record(route.capacity() * size_of::<Leg>(), move |feeds| {
+                let machine = owned
+                    .as_deref()
+                    .map(|(model, setup)| MachineAdmissible { model, setup });
+                let rapid = feeds.rapid.or(rapid).unwrap_or(feeds.link);
+                let route = route
+                    .iter()
+                    .map(|&(from, to, feed)| {
+                        let rate = if feed == Feed::Rapid {
+                            feed
+                        } else {
+                            Feed::PerMinute(feeds.link)
+                        };
+                        (from, to, rate)
+                    })
+                    .collect::<Vec<_>>();
+                quicker(machine, &route, rapid) == lift
+            });
+        } else {
+            log.fixed();
+        }
+    }
+    if !lift {
         return Ok(None);
     }
     // Each axial move stays in the flat cutter's earlier swept column

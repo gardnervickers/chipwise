@@ -268,6 +268,7 @@ pub struct PoseMove {
 }
 
 /// Final stock from a previous setup, remounted by a rigid axis permutation.
+#[derive(Clone)]
 pub struct StockTransfer<'a> {
     previous: &'a SweptStock,
     /// For each new axis, the corresponding previous axis and its sign.

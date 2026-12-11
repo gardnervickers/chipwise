@@ -485,7 +485,7 @@ impl OperationCache {
         let unstocked =
             key.and_then(|_| operation_inputs_key(&inputs, &setup, operation, target, None));
         let records = registration.reuse.records_settings();
-        // A plan whose stores are on may write placeholders for settings it
+        // A plan whose stores are on may stamp settings it
         // only writes out; with the stores off, it plans with the values.
         let first = if !records {
             SettingReads::everything()
@@ -510,7 +510,7 @@ impl OperationCache {
             if let Some(key) = keyed(key, shape)
                 && let Some(result) = self
                     .paths
-                    .get(&key, |beyond, result| valid(result) && beyond.holds(stock))
+                    .matching(&key, |beyond, result| valid(result) && beyond.holds(stock))
                     .cloned()
             {
                 verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
@@ -583,7 +583,7 @@ impl OperationCache {
             if let Some(key) = keyed(key, shape)
                 && let Some(beyond) = Beyond::of(trace.reads.1, stock)
             {
-                self.paths.insert(
+                self.paths.insert_variant(
                     key,
                     beyond,
                     result.clone(),
@@ -642,9 +642,8 @@ impl OperationCache {
             let label = crate::timing::enabled().then(|| format!("{} plan", operation.id));
             let timing = label.as_deref().map(crate::timing::stage);
             let mut result = run(planner, plan_operation, target, inputs, stock, &reads);
-            // A plan that used a placeholder for anything but writing it out,
-            // or refused with placeholders or answers in hand, is planned
-            // again with the values.
+            // Record ordinary setting reads on refusal or when the path
+            // does not follow the planner's declared feed policy.
             let stamped = settings.stamped();
             if !stamped.is_empty()
                 && result
@@ -653,7 +652,7 @@ impl OperationCache {
             {
                 if crate::timing::enabled() {
                     eprintln!(
-                        "chipwise-cam timing: {} planned again without placeholders",
+                        "chipwise-cam timing: {} planned again without stamps",
                         operation.id
                     );
                 }
@@ -758,7 +757,8 @@ impl OperationCache {
             if let Some(payload_bytes) = payload_bytes {
                 let bytes = size_of::<(Key, Beyond, CachedResult, usize)>() + payload_bytes;
                 if let Some(beyond) = Beyond::of(observed, stock) {
-                    self.paths.insert(key, beyond, result.clone(), bytes);
+                    self.paths
+                        .insert_variant(key, beyond, result.clone(), bytes);
                 }
                 if let (Some(local), Some(log)) = (keyed(local, &shape), reads.finish()) {
                     let log = log.planned_in(activity.time_ms);
@@ -863,7 +863,7 @@ fn verify_reuse(
         &Reads::new(),
     );
     // The fresh plan is made with the values, so this also checks that
-    // writing the values in place of placeholders gives the same plan.
+    // writing the stamped values gives the same plan.
     let reused = reused.as_ref().map(|cached| {
         let mut planned = cached.planned.clone();
         cached.stamped.apply(operation, &mut planned);

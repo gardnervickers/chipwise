@@ -286,7 +286,7 @@ impl NextPlanner for RestPlanner {
             parameters: Default::default(),
         };
         // Read last, so a bad setting is reported before a missing speed.
-        // The spindle speed is only written out: a valid one is a placeholder.
+        // The spindle speed is stamped at publication.
         let rpm = match op.stamp_spindle_speed(std::sync::Arc::new(|op| {
             match op
                 .overrides()

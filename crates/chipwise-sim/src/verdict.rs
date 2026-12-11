@@ -119,6 +119,11 @@ impl RemovalAuthorization {
         Self(self.0, Some(key))
     }
 
+    /// Stable name supplied for this query, if any.
+    pub fn key(&self) -> Option<[u8; 32]> {
+        self.1
+    }
+
     /// Use an exact membership predicate when a distance query is unavailable.
     pub fn membership(query: impl Fn(usize, Point) -> bool + Send + Sync + 'static) -> Self {
         Self::distance(move |op, point| if query(op, point) { 0.0 } else { f64::INFINITY })

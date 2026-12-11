@@ -482,11 +482,19 @@ fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanEr
     let margin = checks.options.stock_margin;
     // Not worth the proofs where the whole move fed as a link would save
     // next to nothing.
-    let minutes = |kind| match checks.job.feeds.for_kind(kind) {
-        Feed::PerMinute(feed) if feed > 0.0 => length / feed,
-        _ => 0.0,
+    let kind = motion.kind;
+    let skip = move |feeds: crate::pipeline::MoveFeeds| {
+        let minutes = |kind| match feeds.for_kind(kind) {
+            Feed::PerMinute(feed) if feed > 0.0 => length / feed,
+            _ => 0.0,
+        };
+        60.0 * (minutes(kind) - minutes(MoveKind::Link)) < AIR_MIN_SAVING_S
     };
-    if 60.0 * (minutes(motion.kind) - minutes(MoveKind::Link)) < AIR_MIN_SAVING_S {
+    let skipped = skip(checks.job.feeds);
+    if let Some(log) = &checks.options.timing_log {
+        log.keep(move |now| skip(now) == skipped);
+    }
+    if skipped {
         return Ok(0.0);
     }
     let profile = checks.env.assembly.cutter().profile();

@@ -115,7 +115,17 @@ impl Connection {
         let Some(feed) = checks.options.air_feed_mm_min else {
             return Ok(());
         };
-        if checks.virtual_stock || checks.entry_screen.is_some() || feed <= checks.job.feeds.link {
+        if checks.virtual_stock || checks.entry_screen.is_some() {
+            return Ok(());
+        }
+        if feed <= checks.job.feeds.link {
+            // If this edit starts qualifying for air promotion, the stock
+            // check skipped here must run before choosing a new feed.
+            if let Some(log) = &checks.options.timing_log
+                && self.spans.iter().any(|span| matches!(span, Span::ConstantAxis { moves, .. } if moves.iter().any(|m| m.kind == MoveKind::Link)))
+            {
+                log.keep(move |now| feed <= now.link);
+            }
             return Ok(());
         }
         let margin = checks.travel_margin(checks.options.stock_margin);

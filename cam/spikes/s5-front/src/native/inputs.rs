@@ -50,9 +50,6 @@ pub(super) struct Recipe<'a> {
     pub entry_feed: f64,
     /// Feed for helix and ramp entries.
     pub ramp_feed: f64,
-    /// The cut, entry and ramp feeds' values, for which the feeds above
-    /// may be placeholders. Links are decided with these.
-    pub real_feeds: [f64; 3],
     part: &'a chipwise_geom::TriMesh,
     floors: Vec<PlanarFloor>,
     bores: Vec<PlanarBore>,
@@ -200,7 +197,7 @@ impl<'a> Recipe<'a> {
                     .map(|diameter| FINE_STEPDOWN_RATIO * diameter)
             })
             .filter(|step| step.is_finite() && *step > 0.0 && *step < params.stepdown);
-        // The feeds are written into the path from placeholders, and the
+        // The feeds are stamped by move kind, and the
         // links are decided with their values under a question the plan
         // asks (see `LivePattern`), so the plan is not keyed by them.
         let operation = input.operation;
@@ -210,17 +207,23 @@ impl<'a> Recipe<'a> {
         })) {
             return Err(feeds(operation, machine_feed).expect_err("the feeds were refused"));
         }
-        let real_feeds = feeds(operation.read_for_questions(), machine_feed)?;
-        let stamp = |index: usize| {
+        use chipwise_toolpath::MoveKind as Kind;
+        let stamp = |index: usize, kinds: &'static [Kind]| {
             operation
-                .stamp(Arc::new(move |operation| {
-                    feeds(operation, machine_feed)
-                        .ok()
-                        .map(|feeds| feeds[index])
-                }))
+                .stamp(
+                    kinds,
+                    Arc::new(move |operation| {
+                        feeds(operation, machine_feed)
+                            .ok()
+                            .map(|feeds| feeds[index])
+                    }),
+                )
                 .ok_or_else(|| "Cut and entry feed must be positive".to_owned())
         };
-        let [cut_feed, entry_feed, ramp_feed] = [stamp(0)?, stamp(1)?, stamp(2)?];
+        let cut_feed = stamp(0, &[Kind::Cut, Kind::Lead, Kind::Retract])?;
+        // A plunge through cleared space is published as a Link.
+        let entry_feed = stamp(1, &[Kind::Plunge, Kind::Link])?;
+        let ramp_feed = stamp(2, &[Kind::Ramp])?;
         // A picked floor bounds the levels itself, so feature floors and
         // reserved bores apply to whole-blank roughing only. The floors are
         // resolved along the setup's axis, so an indexed operation, which
@@ -348,7 +351,6 @@ impl<'a> Recipe<'a> {
             cut_feed,
             entry_feed,
             ramp_feed,
-            real_feeds,
             part,
             floors,
             bores,

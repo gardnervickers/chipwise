@@ -56,6 +56,7 @@ use chipwise_verify::{
 
 mod checks;
 mod decoded;
+mod sweeps;
 mod tiles;
 
 use crate::{
@@ -99,7 +100,7 @@ pub const SUPERSEDED: &str = "Simulation revision was superseded";
 /// [Replay::blank_note].
 pub struct Replay {
     /// The stock as the program leaves it, in the setup work frame.
-    pub stock: Simulation,
+    pub stock: Arc<Simulation>,
     pub tolerance: f64,
     /// Failures to lower or post, the decoder's errors, and contacts with
     /// the fixtures and the machine's own bodies.
@@ -196,6 +197,8 @@ pub type PreviousPlayback<'a> = Option<&'a (dyn Fn() -> Option<StockHandover> + 
 /// tool table and judges the swept stock against its current part.
 #[derive(Default)]
 pub struct ReplayMemo {
+    played: sweeps::Completed<Unjudged>,
+    judged: sweeps::Completed<Simulation>,
     decoded: decoded::DecodedPrograms,
     tiles: tiles::Tiles,
     verdicts: tiles::Verdicts,
@@ -235,6 +238,8 @@ impl ReplayMemo {
             ("decoded", self.decoded.stats()),
             ("decoded_stretch", self.decoded.stretch_stats()),
             ("clearance_findings", self.findings.stats()),
+            ("playback_stock", self.played.stats()),
+            ("replay_stock", self.judged.stats()),
             ("stock_tiles", self.tiles.stats()),
             ("stock_verdicts", self.verdicts.stats()),
         ])
@@ -587,7 +592,7 @@ impl<'a> ReplayProgram<'a> {
                 transfer,
                 canceled,
             }
-            .judge(&mut swept, memo);
+            .judge(&mut swept, decoded_inputs, memo);
             timing("simulation stock replay", started);
             swept
         };
@@ -679,7 +684,11 @@ impl<'a> ReplayProgram<'a> {
 /// left out, as in [Replay].
 pub struct Playback {
     /// The stock as the toolpaths leave it, in the setup work frame.
-    pub stock: Unjudged,
+    /// Its removal clock is the move index plus fraction along the move.
+    /// Use motion.moves.len() as the volume extent, even after a feed edit.
+    pub stock: Arc<Unjudged>,
+    /// All inputs to the stock, excluding the clock the view plays it on.
+    pub volume_key: Option<[u8; 32]>,
     pub motion: MotionProgram,
     pub machine: Box<dyn Kinematics>,
     pub tools: Vec<Tool>,
@@ -759,7 +768,7 @@ impl Playback {
             .map_err(|error| error.to_string())?;
         let transferred = transfer.is_some();
         let started = Instant::now();
-        let (tools, stock) = StockSweep {
+        let (tools, stock, volume_key) = StockSweep {
             part,
             planned,
             program,
@@ -775,6 +784,7 @@ impl Playback {
         .play(&mut motion, memo)?;
         timing("playback stock sweep", started);
         Ok(Self {
+            volume_key,
             stock,
             motion,
             machine,
@@ -880,23 +890,28 @@ impl StockSweep<'_> {
     fn judge(
         self,
         motion: &mut MotionProgram,
+        decoded: Option<[u8; 32]>,
         memo: Option<&ReplayMemo>,
-    ) -> Result<(Vec<Tool>, Simulation), ReplayError> {
+    ) -> Result<(Vec<Tool>, Arc<Simulation>), ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
         let settings = self.settings(stock_shape)?;
-        let stock = simulate_with_tiles(
-            self.machine,
-            &motion.moves,
-            stock_shape,
-            &tools,
-            Some(self.simulation_mesh),
-            settings,
-            self.transfer,
-            removal,
-            self.canceled,
-            memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
-            memo.map(|memo| &memo.verdicts as &dyn chipwise_sim::verdict::VerdictStore),
-        )?;
+        let key =
+            decoded.and_then(|decoded| self.key(decoded, &tools, &removal, stock_shape, settings));
+        let stock = sweeps::get_or_build(memo.map(|m| &m.judged), key, self.canceled, || {
+            simulate_with_tiles(
+                self.machine,
+                &motion.moves,
+                stock_shape,
+                &tools,
+                Some(self.simulation_mesh),
+                settings,
+                self.transfer,
+                removal,
+                self.canceled,
+                memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
+                memo.map(|memo| &memo.verdicts as &dyn chipwise_sim::verdict::VerdictStore),
+            )
+        })?;
         Ok((tools, stock))
     }
 
@@ -905,22 +920,39 @@ impl StockSweep<'_> {
         self,
         motion: &mut MotionProgram,
         memo: Option<&ReplayMemo>,
-    ) -> Result<(Vec<Tool>, Unjudged), ReplayError> {
+    ) -> Result<sweeps::Played, ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
         let settings = self.settings(stock_shape)?;
-        let stock = sweep_with_tiles(
-            self.machine,
-            &motion.moves,
-            stock_shape,
-            &tools,
-            Some(self.simulation_mesh),
-            settings,
-            self.transfer,
-            removal,
-            self.canceled,
-            memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
-        )?;
-        Ok((tools, stock))
+        let ordered = sweeps::ordered(&motion.moves);
+        let key = memo.and_then(|_| {
+            self.key(
+                chipwise_cam::traces::input_key(&ordered)?,
+                &tools,
+                &removal,
+                stock_shape,
+                settings,
+            )
+        });
+        let stock = sweeps::get_or_build(memo.map(|m| &m.played), key, self.canceled, || {
+            let moves = ordered
+                .into_iter()
+                .enumerate()
+                .map(|(index, command)| command.at(index))
+                .collect::<Vec<_>>();
+            sweep_with_tiles(
+                self.machine,
+                &moves,
+                stock_shape,
+                &tools,
+                Some(self.simulation_mesh),
+                settings,
+                self.transfer,
+                removal,
+                self.canceled,
+                memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
+            )
+        })?;
+        Ok((tools, stock, key))
     }
 }
 
