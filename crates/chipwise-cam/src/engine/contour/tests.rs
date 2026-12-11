@@ -1072,7 +1072,7 @@ fn contour_parameter_errors() {
         &[
             (
                 json!({"params": {"floor_z_mm": {"value": "bad"}}, "overrides": {"floor_z_mm": 0.}}),
-                "test-op (Contour setup): floor_z_mm must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Depth limit Z must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"params": {"floor_z_mm": {"value": -1.}}}),
@@ -1222,18 +1222,18 @@ fn contour_parameter_errors() {
                     "overrides": {"tabs": {"width": 1., "height": 1., "on_finishing": "bad"}},
                     "calculated": {"full_depth_finish": "bad", "stepdown_mm": "bad"}
                 }),
-                "test-op (Contour setup): stepdown_mm must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Stepdown must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"overrides": {"stepdown_mm": "bad"}}),
-                "test-op (Contour setup): stepdown_mm must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Stepdown must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({
                     "overrides": {"stepdown_mm": "bad", "feed_mm_min": "bad"},
                     "calculated": {"full_depth_finish": true}
                 }),
-                "test-op (Contour setup): feed_mm_min must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Feed must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"overrides": {"lead_in_radius_mm": "bad"}}),
@@ -1257,15 +1257,15 @@ fn contour_parameter_errors() {
             ),
             (
                 json!({"overrides": {"feed_mm_min": "bad", "spindle_rpm": "bad"}}),
-                "test-op (Contour setup): feed_mm_min must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Feed must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"overrides": {"plunge_mm_min": "bad"}}),
-                "test-op (Contour setup): plunge_mm_min must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Plunge / ramp must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"overrides": {"spindle_rpm": "bad"}}),
-                "test-op (Contour setup): spindle_rpm must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Spindle must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"overrides": {"spindle_rpm": 0.}}),
@@ -1273,35 +1273,35 @@ fn contour_parameter_errors() {
             ),
             (
                 json!({"calculated": {"roughing_spindle_rpm": "bad"}}),
-                "test-op (Contour setup): roughing_spindle_rpm must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Roughing spindle speed must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"calculated": {"slotting_spindle_rpm": "bad"}}),
-                "test-op (Contour setup): slotting_spindle_rpm must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Slotting spindle speed must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"overrides": {"roughing_feed_mm_min": "bad"}}),
-                "test-op (Contour setup): roughing_feed_mm_min must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Roughing feed must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"calculated": {"stepover_mm": "bad"}}),
-                "test-op (Contour setup): stepover_mm must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Stepover must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"overrides": {"roughing_stepover_mm": "bad"}}),
-                "test-op (Contour setup): roughing_stepover_mm must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Roughing stepover limit must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"overrides": {"roughing_stepdown_mm": "bad"}}),
-                "test-op (Contour setup): roughing_stepdown_mm must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Roughing stepdown limit must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"calculated": {"slotting_stepdown_mm": "bad"}}),
-                "test-op (Contour setup): slotting_stepdown_mm must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Slotting stepdown must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({"calculated": {"slotting_feed_mm_min": "bad"}}),
-                "test-op (Contour setup): slotting_feed_mm_min must be a finite number at [0, 0, 0] mm",
+                "test-op (Contour setup): Slotting feed must be a finite number at [0, 0, 0] mm",
             ),
         ],
     );

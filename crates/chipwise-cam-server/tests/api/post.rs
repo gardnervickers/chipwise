@@ -392,6 +392,10 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
     let speeds = section["spindleSpeedsRpm"].as_array().unwrap();
     assert_eq!(speeds.len(), 1, "{section}");
     let rpm = speeds[0].as_f64().unwrap();
+    let published_rpm = profile["readouts"]["contourPasses"]["spindleRpm"]
+        .as_f64()
+        .unwrap();
+    assert!((published_rpm - rpm).abs() <= 0.01, "{profile}");
     let tool = plan["toolLibrary"]
         .as_array()
         .unwrap()
@@ -938,4 +942,93 @@ async fn a_dishs_surface_finish_splits_at_45_degrees_and_stays_off_the_top_land(
     let feeds = posted_feed_moves(&posted, &program, surface["id"].as_str().unwrap());
     let below = distance_fed_below_a_land(feeds, &land, -1.0, TOL);
     assert!(below > 50.0, "{below} mm");
+}
+
+#[tokio::test]
+async fn a_picked_peck_drill_shows_its_depth_and_posts_g83() {
+    let job = Job::upload_step("drilled-plate.step", DRILLED_PLATE).await;
+    let initial = job.planned(1).await;
+    let drill = ops(&initial).find(|op| op["holeCycle"] == "drill").unwrap();
+    let setup = initial["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| {
+            setup["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|op| op["id"] == drill["id"])
+        })
+        .unwrap();
+    let disabled = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{}", drill["id"].as_str().unwrap()),
+            json!({"enabled":false}),
+            rev(&initial),
+        )
+        .await;
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({
+                "kind":"peck","setup":setup["id"],"targets":drill["targets"],
+            }),
+            rev(&disabled),
+        )
+        .await;
+    let op = &added["op"];
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(op["params"]["cycle"]["value"], "G83", "{op}");
+    assert!(
+        op["params"]["peck"]["value"]
+            .as_f64()
+            .is_some_and(|peck| peck > 0.0),
+        "{op}"
+    );
+    let tail = format!("/ops/{}", op["id"].as_str().unwrap());
+    let edited = job
+        .edit("PATCH", &tail, json!({"params":{"peck":1.25}}), rev(&added))
+        .await;
+    let op = &edited["op"];
+    assert_eq!(op["params"]["peck"]["value"], 1.25, "{op}");
+    job.plan(rev(&edited)).await;
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    let section = posted["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["op"] == op["id"])
+        .expect("the peck drill is in the posted program");
+    let file = posted["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == section["file"])
+        .unwrap();
+    let bytes = response_bytes(
+        request(
+            "GET",
+            file["url"].as_str().unwrap(),
+            "",
+            Body::empty(),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let first = section["startLine"].as_u64().unwrap() as usize;
+    let last = section["endLine"].as_u64().unwrap() as usize;
+    assert!(
+        text.lines()
+            .enumerate()
+            .any(|(index, line)| (first..=last).contains(&(index + 1))
+                && line.contains("G83 ")
+                && line.contains("Q1.25")),
+        "{text}"
+    );
 }

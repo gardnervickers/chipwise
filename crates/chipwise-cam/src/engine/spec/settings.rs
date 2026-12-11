@@ -217,8 +217,7 @@ settings! {
     SPRING_PASSES = ("springPasses", "spring_passes", "Spring passes", Passes, Whole { allows_zero: true }, Some(Number(0.0)), Standard, family = SettingFamily::Threads);
     THREAD_DIRECTION = ("threadDirection", "thread_direction", "Milling direction", None, Choice(&["bottom_up", "top_down"]), Some(Text("bottom_up")), Standard, choices = options!("bottom_up" => "Bottom-up", "top_down" => "Top-down"), family = SettingFamily::Threads);
     THREAD_HAND = ("threadHand", "thread_hand", "Thread hand", None, Choice(&["right", "left"]), Some(Text("right")), Standard, choices = options!("right" => "Right-hand", "left" => "Left-hand"), family = SettingFamily::Threads);
-    // The inspector offers cycle choices. The server has no cycle validator.
-    CYCLE = ("cycle", "cycle", "Cycle", None, ValueKind::Text, Some(Text("G81")), Essential, maps = false, choices = DRILL_CYCLES, family = SettingFamily::Holes);
+    CYCLE = ("cycle", "cycle", "Cycle", None, ValueKind::Text, Some(Text("G81")), Essential, choices = DRILL_CYCLES, family = SettingFamily::Holes);
     PECK = ("peck", "peck_mm", "Peck", Mm, NonNegative, None, Essential, family = SettingFamily::Holes);
     CHIP_BREAK = ("chip_break_mm", "chip_break_mm", "Chip break", Mm, NonNegative, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Holes);
     PILOT_DIAMETER = ("pilot_diameter_mm", "pilot_diameter_mm", "Pilot diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Holes);

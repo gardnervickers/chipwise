@@ -17,6 +17,7 @@ import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
 import { featureById, geoOf, pickMode, selectionFaces, untarget } from '../app/picking.ts';
 import { clock, num, sentence } from '../lib/format.ts';
+import { programmedContour } from '../lib/values.ts';
 import { Check, IconButton, Input, cx } from './kit.tsx';
 import { FeedTable, Fields, type FieldCtx } from './fields/Fields.tsx';
 import { CompoundControl, chipAction, compoundChips, type CompoundCtx } from './fields/Compound.tsx';
@@ -295,6 +296,9 @@ export function OpPane({op: raw}: {op: any}) {
     context:{kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)},
     valuePick:S.valuePick?.op === op.id ? S.valuePick.key : null,
     onValuePick:(field, on) => opAction(op, 'value-pick', on ? {key:field.key, pick:field.pick} : {})};
+  const passes = op.readouts?.contourPasses;
+  const cutter = S.job!.toolLibrary?.find((tool: any) => tool.id === op.toolId);
+  const programmed = op.status === 'generated' ? programmedContour(passes, cutter?.flutes) : [];
   const group = groups.find(({step}: any) => step.id === open);
   const tilts = Boolean(S.job!.rotaryAxes?.length && indexes(kind));
   let body: any = null;
@@ -315,7 +319,9 @@ export function OpPane({op: raw}: {op: any}) {
       {lead.length > 0 && tilts && <Direction op={op} />}
       {feeds.length > 0 && <div class="sec">
         <FeedTable fields={feeds} values={values} scope={op.id} onEdit={onEdit} />
-        {Number.isFinite(chip) && <p class="chipline">Chip {num(chip, 3)} {op.readouts.chipLoadUnit ?? 'mm/tooth'}</p>}
+        {programmed.length > 0 ? <details open><summary>Programmed spindle and feeds</summary>
+          {programmed.map(([label, value]) => <div key={label} class="kv"><span>{label}</span><span class="num">{value}</span></div>)}
+        </details> : Number.isFinite(chip) && <p class="chipline">Chip {num(chip, 3)} {op.readouts.chipLoadUnit ?? 'mm/tooth'}</p>}
       </div>}
       {rest.length > 0 && <div class="sec"><Fields fields={rest} values={values} ctx={fctx} /></div>}
     </>;
@@ -323,7 +329,7 @@ export function OpPane({op: raw}: {op: any}) {
   // The cut as the machine will see it, and what the plan says about this
   // toolpath. How the feeds were worked out stays out of the pane.
   const stops = op.readouts?.limitNotes ?? [];
-  const readouts = cutData(op.readouts);
+  const readouts = cutData(op.readouts, programmed.length > 0);
   const notes = [...(op.readouts?.fixtureNote ? [op.readouts.fixtureNote] : []), ...(op.readouts?.operationNotes ?? []).filter((n: string) => !stops.includes(n))];
   const time = op.playbackTime ?? op.time;
   const offLabel = op.enabled === false ? 'Switch on' : 'Switch off';

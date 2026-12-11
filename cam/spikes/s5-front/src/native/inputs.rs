@@ -156,7 +156,12 @@ impl<'a> Recipe<'a> {
         }
         let mut params = RoughingParams {
             floor: number("floor_z_mm")?,
-            stepdown: number("stepdown_mm")?,
+            stepdown: input
+                .operation
+                .resolved("stepdown_mm")
+                .and_then(Value::as_f64)
+                .filter(|step| step.is_finite() && *step > 0.0)
+                .ok_or("Roughing stepdown must be a positive number.")?,
             stepover: number("stepover_mm")?,
             radial_allowance: number("radial_allowance_mm")?,
             // The prepared audit does not resolve the gouge check of a tip

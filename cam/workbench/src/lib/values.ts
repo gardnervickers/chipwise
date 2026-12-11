@@ -19,6 +19,13 @@ export function readText(field: any, raw: string): any {
   return text;
 }
 
+// Some operations place a positive upper bound on a numeric setting.
+export function positiveLimitProblem(value: unknown, max: number, unit: string): string | null {
+  if (!Number.isFinite(max) || (value as any)?.source === 'calc') return null;
+  if (typeof value === 'number' && value > 0 && value <= max) return null;
+  return `Enter a number greater than zero and at most ${max}${unit ? ' ' + unit : ''}.`;
+}
+
 // A feed typed as a share such as "50%" becomes mm/min: a share of the row
 // the server names in shareOf (ramp and plunge take a share of cutting), or
 // else of the row's own automatic value. Nothing to take a share of leaves
@@ -35,6 +42,19 @@ export function readFeed(field: any, raw: string, params: Record<string, any> = 
 
 // Chip load, surface speed and spindle load: the numbers a machinist checks
 // a cut by. [label, value with unit] for those the plan reported.
+export function programmedContour(passes: any, flutes: number): [string, string][] {
+  const rpm = passes?.spindleRpm;
+  if (!(rpm > 0)) return [];
+  const result: [string, string][] = [['Spindle', `${num(rpm, 2)} rpm`]];
+  for (const [key, label] of [['finishing', 'Finish'], ['roughing', 'Roughing'], ['slotting', 'Slotting']]) {
+    const feed = passes[key]?.feedMmMin;
+    if (!(feed > 0)) continue;
+    const perTooth = flutes > 0 ? ` · ${num(feed / (rpm * flutes), 3)} mm/tooth` : '';
+    result.push([`${label} feed`, `${num(feed, 2)} mm/min${perTooth}`]);
+  }
+  return result;
+}
+
 const CUT_DATA: [string, string, (r: any) => string][] = [
   ['chipLoad', 'Chip load', (r) => `${num(r.chipLoad, 3)} ${r.chipLoadUnit ?? 'mm/tooth'}`],
   ['surfaceSpeed', 'Surface speed', (r) => `${num(r.surfaceSpeed, 0)} m/min`],
@@ -43,8 +63,11 @@ const CUT_DATA: [string, string, (r: any) => string][] = [
   ['swarfMaxTiltDeg', 'Tool tilt', (r) => `up to ${num(r.swarfMaxTiltDeg, 1)}°`],
   ['swarfFlankFaces', 'Flank contact', (r) => `${num(r.swarfFlankFaces, 0)} face${r.swarfFlankFaces === 1 ? '' : 's'}`],
 ];
-export function cutData(readouts: any = {}): [string, string][] {
-  const out = CUT_DATA.filter(([key]) => Number.isFinite(readouts?.[key])).map(([, label, text]) => [label, text(readouts)] as [string, string]);
+export function cutData(readouts: any = {}, programmed = false): [string, string][] {
+  const out = CUT_DATA.filter(([key]) => Number.isFinite(readouts?.[key])).map(([, label, text]) => [
+    programmed && ['Chip load', 'Surface speed', 'Spindle load', 'Peak spindle load'].includes(label) ? `Modeled ${label.toLowerCase()}` : label,
+    text(readouts),
+  ] as [string, string]);
   // A drill's tip travels past the depth its full diameter reaches.
   const drill = readouts?.drillDepths;
   if (Number.isFinite(drill?.tipTravelMm) && Number.isFinite(drill?.fullDiameterMm)) {
