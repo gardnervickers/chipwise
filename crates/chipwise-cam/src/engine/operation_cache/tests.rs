@@ -1069,16 +1069,28 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
             assert_eq!(error["item"], 0);
             assert!((0.0..1.0).contains(&error["moveFraction"].as_f64().unwrap()));
             assert_eq!(error["text"], "Cutter collided with remaining stock.");
+            assert!(
+                outcome["stockOmission"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Simulation")
+            );
             assert!(!plan.export.eligible);
             assert!(
                 plan.readiness["blockers"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|b| b["kind"] == "collision" && b["target"]["op"] == second)
+                    .any(|b| b["kind"] == "collision"
+                        && b["target"]["op"] == second
+                        && b["text"]
+                            .as_str()
+                            .unwrap()
+                            .contains("ignore its stock removal"))
             );
         } else {
             test.assert_paths(&plan, &[first, third]);
+            assert!(outcome.get("stockOmission").is_none());
             assert_eq!(outcome["status"], "refused");
             let reason = outcome["reason"].as_str().unwrap();
             assert!(

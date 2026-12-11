@@ -1466,6 +1466,13 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
             readouts["operationNotes"] = json!(notes);
             readouts["avoidance"] = json!(spans);
         }
+        if let Some(omission) = outcome["stockOmission"].as_str() {
+            let notes = &mut view["readouts"]["operationNotes"];
+            if !notes.is_array() {
+                *notes = json!([]);
+            }
+            notes.as_array_mut().unwrap().push(json!(omission));
+        }
         let errors: Vec<Value> = rows(&outcome["errors"])
             .map(|error| {
                 let mut error = error.clone();

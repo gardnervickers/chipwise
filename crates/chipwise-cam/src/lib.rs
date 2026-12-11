@@ -1881,6 +1881,25 @@ fn plan_job(
                             if let engine::NextPlanError::NoAdaptiveCuts { gaps, .. } = error {
                                 adaptive_gaps = gaps;
                             }
+                            // A colliding sweep stays in the preview but is absent
+                            // from planning stock. Keep that distinction with a
+                            // stock refusal even if its path result came from cache.
+                            if matches!(
+                                outcome["diagnostic"]["code"].as_str(),
+                                Some(
+                                    "flute_length"
+                                        | "finish_stock"
+                                        | "stock_clearance"
+                                        | "entry_blocked"
+                                        | "thread_pilot_missing"
+                                )
+                            ) && let Some((omitted, _)) =
+                                failed_sweeps.iter().find(|(_, failure)| {
+                                    matches!(failure, engine::stock::SweepFailure::Contacts(_))
+                                })
+                            {
+                                outcome["diagnostic"]["firstOmittedSweep"] = json!(omitted);
+                            }
                             if let Some(text) = &shortfall
                                 && let Some(detail) = outcome["diagnostic"]["detail"].as_str()
                             {
@@ -2147,6 +2166,9 @@ fn plan_job(
             .expect("stock producer has an outcome");
         let reason = match failure {
             engine::stock::SweepFailure::Contacts(contacts) => {
+                outcome.value["stockOmission"] = json!(
+                    "Simulation shows this cut. Because it collides with stock, later toolpaths ignore its stock removal."
+                );
                 let setup = geometry["setups"]
                     .as_array()
                     .into_iter()
@@ -2432,6 +2454,10 @@ fn plan_job(
             outcome["name"].as_str().unwrap_or("Toolpath"),
             if count == 1 { "finding" } else { "findings" }
         );
+        if let Some(omission) = outcome["stockOmission"].as_str() {
+            text.push(' ');
+            text.push_str(omission);
+        }
         if let Some(advice) = outcome["collision_advice"].as_str() {
             text.push(' ');
             text.push_str(advice);
