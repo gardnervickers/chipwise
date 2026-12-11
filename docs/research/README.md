@@ -4,6 +4,7 @@ Studies and reviews that inform upcoming work. Each is linked from the GitHub is
 
 | Note | Informs |
 | --- | --- |
+| [Finishing a two-patch saddle](2026-12-11-saddle.md) (Dec 11 2026) | Downstream patterns and decoded motion measurements (#389, #378, #377, #388) |
 | [A composable CAM kernel for desktop multi-axis machines](2026-12-11-kernel-audit.md) (Dec 11 2026) | Strategy composition (#375), arc clearance (#386), host and gate parity (#387), engagement (#388) |
 | [A setup's entry stock](2026-12-08-setup-entry-stock.md) (Dec 8 2026) | A later setup's stock box from the stock carried into it (#119), with #45 |
 | [Test speed: where the time goes, how other CAM libraries test, and what to adopt](2026-12-07-test-speed.md) (Dec 7 2026) | Tests on small coupons, suite under 5 minutes (#140), check time (#9), plan-time targets (#76) |
