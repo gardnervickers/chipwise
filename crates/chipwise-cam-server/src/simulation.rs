@@ -803,7 +803,7 @@ mod tests {
             .collect();
         assert!(clearance.is_empty(), "{clearance:#?}");
 
-        let lowered = &simulation.lowering.as_ref().expect("posted").setup;
+        let lowered = &simulation.lowering.as_ref().expect("posted").setup();
         let fixture = lowered
             .fixtures
             .first()
