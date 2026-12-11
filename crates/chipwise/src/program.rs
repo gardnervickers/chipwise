@@ -316,7 +316,18 @@ impl LoweredSetup {
             .collect();
         let fixtures = fixture_meshes(resolved_setup, &operations)?;
         let meshes: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+        let body_stock = if matches!(&planned.job.stock, chipwise_cam::Stock::Mesh { .. }) {
+            Some(
+                program
+                    .entry_stock
+                    .as_deref()
+                    .ok_or("Missing setup entry material for the selected stock body")?,
+            )
+        } else {
+            None
+        };
         let inputs = MotionInputs {
+            body_stock,
             env: &env,
             machine,
             mount: &setup,
@@ -354,7 +365,20 @@ impl LoweredSetup {
             && let Some(post) = post
             && (post.path_mode == Some(PathMode::Blend) || chain::controller_blends(post))
         {
-            if env.machine.rotaries().is_empty() {
+            if env.machine.rotaries().is_empty()
+                && let Some(stock) = body_stock
+            {
+                let scene = chain::clearance_scene(&env.part, &meshes, inputs.allowance)
+                    .map_err(|error| error.to_string())?;
+                chain::certify_blending(
+                    &lowering,
+                    &program.toolpaths,
+                    scene,
+                    stock,
+                    &inputs.tools(),
+                    post,
+                );
+            } else if env.machine.rotaries().is_empty() {
                 chain::certify_blending_in(
                     &lowering,
                     &program.toolpaths,

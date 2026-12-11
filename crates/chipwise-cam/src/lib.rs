@@ -1237,6 +1237,9 @@ fn plan_job(
     });
     let mut job_stock =
         engine::stock::JobStock::shaped(stock, job.finish_tolerance_mm, bar, stock_builder);
+    if !outline && let Stock::Mesh { mesh, .. } = &job.stock {
+        job_stock.seed_body(&mesh.part_mesh(|point| point)?, job.finish_tolerance_mm)?;
+    }
     let operation_indices: HashMap<_, _> = job
         .operations
         .iter()
@@ -1283,11 +1286,11 @@ fn plan_job(
         if plans_paths && let Err(error) = job_stock.settle(&mut cache.operations.commits) {
             failed_sweeps.push(error);
         }
-        if plans_paths {}
         if plans_paths
-            && cache
+            && (cache
                 .setups
                 .resolve(setup, &job.fixtures.for_setup(own_vise), &job_stock)?
+                || matches!(&job.stock, Stock::Mesh { .. }))
         {
             entry_stock = job_stock.query_view();
         }
@@ -2412,7 +2415,7 @@ fn plan_job(
             setup["workholding_adequacy"] = json!(assessment);
         }
     }
-    for blocker in fixtures::plan_blockers(&geometry) {
+    for blocker in fixtures::plan_blockers(&geometry, &job.stock) {
         blocking_reasons.push(blocker["text"].as_str().unwrap_or_default().to_owned());
         blockers.push(blocker);
     }

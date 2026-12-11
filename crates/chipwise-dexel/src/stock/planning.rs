@@ -204,6 +204,7 @@ pub fn sweep_with_cutting_inset(
     sweep_continuation(
         moves,
         shape,
+        None,
         slabs,
         settings,
         previous,
@@ -225,6 +226,7 @@ pub fn sweep_prepared_with_cutting_inset(
     sweep_continuation(
         moves,
         shape,
+        None,
         slabs,
         settings,
         Some(previous),
@@ -248,6 +250,7 @@ pub fn sweep_prepared_reusing(
     sweep_continuation(
         moves,
         shape,
+        None,
         slabs,
         settings,
         Some(previous),
@@ -256,9 +259,29 @@ pub fn sweep_prepared_reusing(
     )
 }
 
+/// Seed all three planning ray grids from a closed mesh in the part
+/// frame. Later continuations inherit those rays on the same lattice.
+pub fn mesh_blank(mesh: &PartMesh, settings: Settings) -> Result<PlanningStock, String> {
+    let (min, max) = mesh.bounds();
+    let blank = StockShape::Box { min, max };
+    Ok(sweep_continuation(
+        &[],
+        blank,
+        Some(mesh),
+        &BTreeMap::new(),
+        settings,
+        None,
+        None,
+        None,
+    )?
+    .stock)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn sweep_continuation(
     moves: &[PoseMove],
     shape: StockShape,
+    mesh: Option<&PartMesh>,
     slabs: &BTreeMap<u32, Vec<ProfileSlab>>,
     settings: Settings,
     previous: Option<&PlanningStock>,
@@ -269,13 +292,15 @@ fn sweep_continuation(
     if cutting_inset_mm.is_some_and(|inset| !inset.is_finite() || inset < 0.0) {
         return Err("Planning cutting inset must be finite and nonnegative".into());
     }
-    let starts_as_uncut_box = previous.map_or(matches!(shape, StockShape::Box { .. }), |stock| {
-        stock.uncut_box
-    });
+    let starts_as_uncut_box = previous.map_or(
+        mesh.is_none() && matches!(shape, StockShape::Box { .. }),
+        |stock| stock.uncut_box,
+    );
     let prior_geometry = previous.and_then(|stock| stock.geometry.clone());
-    let box_blank = previous.map_or(matches!(shape, StockShape::Box { .. }), |stock| {
-        stock.box_blank
-    });
+    let box_blank = previous.map_or(
+        mesh.is_none() && matches!(shape, StockShape::Box { .. }),
+        |stock| stock.box_blank,
+    );
     let planning_predecessor = previous;
     let previous = previous.map(|stock| &stock.stock);
     let (min, max) = shape.bounds()?;
@@ -366,9 +391,14 @@ fn sweep_continuation(
             .for_each(|(axis, output)| {
                 let initial = previous.map_or_else(
                     || {
-                        shape
-                            .cylinder()
-                            .map_or(InitialStock::Box, InitialStock::Cylinder)
+                        mesh.map_or_else(
+                            || {
+                                shape
+                                    .cylinder()
+                                    .map_or(InitialStock::Box, InitialStock::Cylinder)
+                            },
+                            InitialStock::Mesh,
+                        )
                     },
                     |stock| InitialStock::Continued(&stock.rays[axis]),
                 );

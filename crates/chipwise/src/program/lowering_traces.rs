@@ -18,6 +18,7 @@ type Stocks = BTreeMap<String, Arc<dyn StockSnapshot>>;
 
 pub(super) struct MotionInputs<'a> {
     pub env: &'a ProgramGeometry,
+    pub body_stock: Option<&'a dyn StockSnapshot>,
     pub machine: &'a MachineModel,
     pub mount: &'a Setup,
     pub paths: &'a [Toolpath],
@@ -57,6 +58,11 @@ impl MotionInputs<'_> {
     }
 
     pub(super) fn keys(&self) -> Option<MotionKeys> {
+        // BlendScene names analytic blanks only. Never reuse that proof
+        // for a selected body's (possibly equal) enclosing box.
+        if self.body_stock.is_some() {
+            return None;
+        }
         // The machine record may reference STL files. Key the geometry
         // actually loaded, including the empty mesh list of an unseated setup.
         let bodies: Vec<(&str, &TriMesh)> = self
@@ -150,9 +156,14 @@ impl MotionInputs<'_> {
             setup: self.mount,
             tolerance: self.env.tolerance,
             scene: &scene,
-            stock: &self.env.stock,
+            stock: self.body_stock.map_or(
+                &self.env.stock as &dyn chipwise_stockview::StockView,
+                |stock| stock,
+            ),
             tools: &tools,
-            remember: memo.map(|memo| (&memo.clearances, &built_from)),
+            remember: memo
+                .filter(|_| self.body_stock.is_none())
+                .map(|memo| (&memo.clearances, &built_from)),
         };
         let control = LowerControl {
             cancel: canceled,

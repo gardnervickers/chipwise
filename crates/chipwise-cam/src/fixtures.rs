@@ -11,9 +11,10 @@ pub enum FixtureKind {
     Vise,
     Keepout,
     Box,
+    Mesh,
 }
 
-/// Legacy workholding box in STEP coordinates.
+/// Workholding in STEP coordinates. For a body the box is its envelope.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fixture {
@@ -21,6 +22,8 @@ pub struct Fixture {
     pub max: [f64; 3],
     pub label: String,
     pub kind: FixtureKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<crate::bodies::BodyMesh>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -104,6 +107,14 @@ impl Fixtures {
         self.parts().0
     }
 
+    pub(crate) fn remove_body(&mut self) {
+        let boxes = match self {
+            Self::Legacy(boxes) => boxes,
+            Self::Config(config) => &mut config.model_boxes,
+        };
+        boxes.retain(|item| item.kind != FixtureKind::Mesh);
+    }
+
     pub fn push(&mut self, fixture: Fixture) {
         match self {
             Self::Legacy(boxes) => boxes.push(fixture),
@@ -147,6 +158,12 @@ impl Fixtures {
             }
         }
         for fixture in boxes {
+            if (fixture.kind == FixtureKind::Mesh) != fixture.mesh.is_some() {
+                return Err("A mesh fixture needs a selected solid".into());
+            }
+            if let Some(mesh) = &fixture.mesh {
+                mesh.solid()?;
+            }
             Bounds {
                 min: fixture.min,
                 max: fixture.max,
@@ -1004,13 +1021,17 @@ fn resolve_projected(
             },
             &transform,
         );
-        boxes.push(resolved_box(
+        let mut resolved = resolved_box(
             &format!("fixture-{index}"),
             &fixture.label,
             fixture.kind,
             bounds,
             &all,
-        ));
+        );
+        if let Some(mesh) = &fixture.mesh {
+            resolved["mesh_model"] = json!(mesh);
+        }
+        boxes.push(resolved);
     }
     boxes.extend(authored_items(setup, items, stock, part, &transform)?);
     if let Some(chuck) = &chuck {
@@ -1256,8 +1277,41 @@ pub fn lowest_side_depth(setup: &Value) -> Option<f64> {
     setup["vise_lowest_side_z"]["value"].as_f64()
 }
 
+/// When a selected body's enclosing box reaches the stock, test the
+/// actual closed surfaces before reporting interference. A failed
+/// clearance certificate keeps the original conservative blocker.
+fn bodies_clear(
+    setup: &Value,
+    blank: &crate::Stock,
+    stock: Bounds,
+    item: &Value,
+    fixture: Bounds,
+) -> Result<bool, String> {
+    use chipwise_contact::clearance::BodyMesh;
+    use chipwise_geom::Rigid;
+    let transform = plan::setup_transform(setup)?;
+    let in_work = |mut body: crate::bodies::BodyMesh| {
+        for point in &mut body.positions {
+            *point = transform(*point);
+        }
+        body.solid()
+    };
+    let box_mesh =
+        |bounds: Bounds| crate::engine::environment::box_mesh(bounds.min.into(), bounds.max.into());
+    let material = match blank {
+        crate::Stock::Mesh { mesh, .. } => in_work(mesh.clone())?,
+        _ => box_mesh(stock)?,
+    };
+    let holding = if item["kind"] == "mesh" {
+        in_work(serde_json::from_value(item["mesh_model"].clone()).map_err(|e| e.to_string())?)?
+    } else {
+        box_mesh(fixture)?
+    };
+    Ok(BodyMesh::new(&holding).clear_of(BodyMesh::new(&material).source(), &Rigid::identity(), 0.))
+}
+
 /// Readiness blockers for authored fixtures that overlap a setup's stock.
-pub(crate) fn plan_blockers(geometry: &Value) -> Vec<Value> {
+pub(crate) fn plan_blockers(geometry: &Value, blank: &crate::Stock) -> Vec<Value> {
     let mut blockers = Vec::new();
     for setup in geometry["setups"].as_array().into_iter().flatten() {
         let Ok(stock) = serde_json::from_value::<Bounds>(setup["stock"].clone()) else {
@@ -1274,6 +1328,11 @@ pub(crate) fn plan_blockers(geometry: &Value) -> Vec<Value> {
             let inside = (0..3)
                 .all(|axis| min[axis].max(stock.min[axis]) + 1e-3 < max[axis].min(stock.max[axis]));
             if item["source"] == "job" && item["kind"] != "vise" && inside {
+                if (item["kind"] == "mesh" || matches!(blank, crate::Stock::Mesh { .. }))
+                    && bodies_clear(setup, blank, stock, item, Bounds { min, max }).unwrap_or(false)
+                {
+                    continue;
+                }
                 let name = item["label"].as_str().unwrap_or("item");
                 let id = &setup["id"];
                 blockers.push(json!({

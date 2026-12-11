@@ -120,6 +120,10 @@ impl RotaryChain {
 }
 
 impl Kinematics for RotaryChain {
+    fn sweep_family(&self) -> Option<&'static str> {
+        Some(std::any::type_name::<Self>())
+    }
+
     fn kind(&self) -> &'static str {
         match (self.table_count, self.rotary.as_slice()) {
             (_, [axis]) => match axis.name.as_str() {

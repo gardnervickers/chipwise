@@ -895,6 +895,22 @@ impl StockSweep<'_> {
     ) -> Result<(Vec<Tool>, Arc<Simulation>), ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
         let settings = self.settings(stock_shape)?;
+        if self.transfer.is_none()
+            && let chipwise_cam::Stock::Mesh { mesh, .. } = &self.planned.job.stock
+        {
+            let body = mesh.part_mesh(|point| self.frame.work(point))?;
+            let stock = chipwise_sim::verdict::simulate_from_with_removal_until(
+                self.machine,
+                &motion.moves,
+                chipwise_dexel::stock::StockSource::Mesh(&body),
+                &tools,
+                Some(self.simulation_mesh),
+                settings,
+                removal,
+                self.canceled,
+            )?;
+            return Ok((tools, Arc::new(stock)));
+        }
         let key =
             decoded.and_then(|decoded| self.key(decoded, &tools, &removal, stock_shape, settings));
         let stock = sweeps::get_or_build(memo.map(|m| &m.judged), key, self.canceled, || {
@@ -924,6 +940,29 @@ impl StockSweep<'_> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
         let settings = self.settings(stock_shape)?;
         let ordered = sweeps::ordered(&motion.moves);
+        let moves = |ordered: Vec<sweeps::Ordered>| {
+            ordered
+                .into_iter()
+                .enumerate()
+                .map(|(index, command)| command.at(index))
+                .collect::<Vec<_>>()
+        };
+        if self.transfer.is_none()
+            && let chipwise_cam::Stock::Mesh { mesh, .. } = &self.planned.job.stock
+        {
+            let body = mesh.part_mesh(|point| self.frame.work(point))?;
+            let stock = chipwise_sim::verdict::sweep_from_with_removal_until(
+                self.machine,
+                &moves(ordered),
+                chipwise_dexel::stock::StockSource::Mesh(&body),
+                &tools,
+                Some(self.simulation_mesh),
+                settings,
+                removal,
+                self.canceled,
+            )?;
+            return Ok((tools, Arc::new(stock), None));
+        }
         let key = memo.and_then(|_| {
             self.key(
                 chipwise_cam::traces::input_key(&ordered)?,
@@ -934,11 +973,7 @@ impl StockSweep<'_> {
             )
         });
         let stock = sweeps::get_or_build(memo.map(|m| &m.played), key, self.canceled, || {
-            let moves = ordered
-                .into_iter()
-                .enumerate()
-                .map(|(index, command)| command.at(index))
-                .collect::<Vec<_>>();
+            let moves = moves(ordered);
             sweep_with_tiles(
                 self.machine,
                 &moves,
