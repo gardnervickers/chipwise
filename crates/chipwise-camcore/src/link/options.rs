@@ -393,6 +393,11 @@ pub struct LinkOptions {
     /// approach, transfer and retract, including the retract separation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minimum_transfer_plane_point: Option<Point3>,
+    /// Point on the lowest plane the retract surface may lie under, as over
+    /// blocks the user placed above the stock. Unlike the minimum transfer
+    /// plane, it leaves lower transfers wherever they are proved clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retract_floor_point: Option<Point3>,
     /// Point on the lowest plane fixed-axis hole cycles move between holes
     /// at. A move between holes whose R plane is below it goes by the
     /// cycles' initial plane instead. Unlike the minimum transfer plane it
@@ -480,6 +485,7 @@ impl Default for LinkOptions {
             skip_unlinkable: false,
             clearance: ClearanceChoice::Auto,
             minimum_transfer_plane_point: None,
+            retract_floor_point: None,
             cycle_transfer_floor_point: None,
             safe_distance: 2.0,
             retract_distance: 3.0,
@@ -516,6 +522,9 @@ impl LinkOptions {
         .all(nonnegative)
             && self
                 .minimum_transfer_plane_point
+                .is_none_or(|point| point.is_finite() && self.clearance == ClearanceChoice::Auto)
+            && self
+                .retract_floor_point
                 .is_none_or(|point| point.is_finite() && self.clearance == ClearanceChoice::Auto)
             && self.cycle_transfer_floor_point.is_none_or(|point| point.is_finite())
             && (!self.allow_partial_coverage || self.stock_linking == StockLinking::Incoming)

@@ -1182,9 +1182,10 @@ impl OperationChain<'_> {
     }
 }
 
-/// Automatic transfers are sized from the part and stock, so they can pass
-/// through a block the user placed above the stock. Keep every automatic
-/// transfer above the authored keep-outs that apply to the operation.
+/// The automatic retract surface is sized from the part and stock, so it
+/// can pass through a block the user placed above the stock. Keep it above
+/// the authored keep-outs that apply to the operation. Lower transfers stay
+/// open: the linker proves each one clear of the keep-outs it passes.
 fn raise_transfers_over_keep_outs(
     options: &mut LinkOptions,
     op: &OpInput<'_>,
@@ -1208,9 +1209,9 @@ fn raise_transfers_over_keep_outs(
         return Ok(());
     };
     let floor = *top + axis * options.safe_distance;
-    let current = options.minimum_transfer_plane_point;
+    let current = options.retract_floor_point;
     if current.is_none_or(|point| point.dot(axis) < floor.dot(axis)) {
-        options.minimum_transfer_plane_point = Some(floor);
+        options.retract_floor_point = Some(floor);
     }
     Ok(())
 }
