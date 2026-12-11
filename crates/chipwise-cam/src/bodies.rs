@@ -501,6 +501,19 @@ mod tests {
         assert!(apply(&part, &mut twice).is_err());
     }
 
+    /// A part written as build123d writes it, an assembly product holding
+    /// the part's own product, each with its own unit context, is read as
+    /// that one part.
+    #[test]
+    fn a_one_part_assembly_is_read_as_its_part() {
+        const ASSEMBLY: &[u8] =
+            include_bytes!("../../../cam/fixtures/coupons/one-part-assembly.step");
+        let part = analyse_step(ASSEMBLY).unwrap();
+        assert_eq!(part.bbox.min, [-20., -15., 0.]);
+        assert_eq!(part.bbox.max, [20., 15., 10.]);
+        assert_eq!(bodies(&part).len(), 1);
+    }
+
     /// The bodies coupon written as an assembly, one product per solid and
     /// a unit context for each, as OpenCascade (and CAD exports) write it:
     /// the plate, with the most faces, is the part; the other products are

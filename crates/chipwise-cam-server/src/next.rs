@@ -158,10 +158,7 @@ async fn plan_operation(
             return Err(error);
         }
         let planned = state.require_plan()?;
-        let part = state
-            .part
-            .clone()
-            .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+        let part = state.read_part()?;
         (
             state.rev,
             part,
