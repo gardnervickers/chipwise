@@ -43,7 +43,7 @@ export function AngleDial() {
       button.classList.toggle('label-left', p.x > viewport.canvas.clientWidth - 96);
       ring.current!.setAttribute('d', visible ? arc(0, 360) : '');
       blocked.current!.setAttribute('d', visible ? blockedArcs(shape.travel).map(([a, b]: number[]) => arc(a, b)).join('') : '');
-      ticks.current!.setAttribute('d', visible ? [...new Set(shape.stops.map((a: number) => a % 360))].map((a: number) =>
+      ticks.current!.setAttribute('d', visible ? [...new Set<number>(shape.stops.map((a: number) => a % 360))].map((a: number) =>
         `M${point(a, shape.radius * .94)}L${point(a, shape.radius * 1.06)}`).join('') : '');
     };
     paint();
