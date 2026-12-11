@@ -63,7 +63,8 @@ impl Trial {
             None => PITCH,
         };
         let rows = match raster {
-            Adaptive | TightUniform => {
+            Adaptive | TightUniform | Directed(..) => {
+                let frame = raster.frame();
                 let faces = coupon
                     .faces()
                     .iter()
@@ -75,17 +76,25 @@ impl Trial {
                     .map(|j| {
                         (0..=20)
                             .map(|i| {
-                                project(&faces, -5. + 0.5 * f64::from(i), -5. + 0.1 * f64::from(j))
+                                let [x, y] = frame.xy(
+                                    -5. + 0.5 * f64::from(i),
+                                    frame.parameter(-5. + 0.1 * f64::from(j)),
+                                );
+                                project(&faces, x, y)
                             })
                             .collect::<Result<Vec<_>, _>>()
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let rows: Vec<f64> =
-                    ball_rows(&grid, radius, target.ok_or("missing target")?, 1000)
-                        .map_err(|e| format!("{e:?}"))?
-                        .into_iter()
-                        .map(|s| -5. + 0.1 * s)
-                        .collect();
+                let rows: Vec<f64> = ball_rows(
+                    &grid,
+                    radius,
+                    target.ok_or("missing target")? * raster.allowance(),
+                    1000,
+                )
+                .map_err(|e| format!("{e:?}"))?
+                .into_iter()
+                .map(|s| frame.parameter(-5. + 0.1 * s))
+                .collect();
                 if raster == TightUniform {
                     // Keep the tightest adaptive interval all the way across.
                     let tight = rows

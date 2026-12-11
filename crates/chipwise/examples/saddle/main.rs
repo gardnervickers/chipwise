@@ -3,7 +3,9 @@
 //!
 //! Add -- --compare to compare finishing on both parts at 5 and 10 µm.
 mod comparison;
+mod direction;
 use comparison::{Coupon, Trial};
+use direction::Frame;
 mod engagement;
 mod reference;
 mod relief;
@@ -35,6 +37,7 @@ enum Raster {
     EdgeRows,
     NormalOffset,
     Adaptive,
+    Directed(Frame, bool),
     TightUniform,
     UniformIntervals(u32),
     Scallop,
@@ -48,6 +51,7 @@ fn edge_rows(
     ctx: &PatternCtx<'_>,
     faces: &[FreeformFace<'_>],
     rows: &[f64],
+    frame: Frame,
 ) -> Result<Vec<Pass>, PlanError> {
     let invalid = |msg| {
         PlanError::new(
@@ -68,6 +72,7 @@ fn edge_rows(
             let points = (0..=20)
                 .map(|i| {
                     let x = (-5. + 0.5 * f64::from(i)) * if row % 2 == 0 { 1. } else { -1. };
+                    let [x, y] = frame.xy(x, y);
                     if faces.is_empty() {
                         return Ok(Point3::new(x, y, -2.));
                     };
@@ -94,7 +99,7 @@ fn edge_rows(
 }
 enum Guides<'a> {
     Diagonal(f64),
-    Edges(Vec<FreeformFace<'a>>, &'a [f64]),
+    Edges(Vec<FreeformFace<'a>>, &'a [f64], Frame),
 }
 impl Pattern for Guides<'_> {
     fn requires_containment_overlap(&self) -> bool {
@@ -102,7 +107,7 @@ impl Pattern for Guides<'_> {
     }
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         let pitch = match self {
-            Self::Edges(faces, rows) => return edge_rows(ctx, faces, rows),
+            Self::Edges(faces, rows, frame) => return edge_rows(ctx, faces, rows, *frame),
             Self::Diagonal(pitch) => *pitch,
         };
         // At the origin the positive principal direction is (1,1).
@@ -140,16 +145,19 @@ impl Strategy for Trial {
                 .plan(input, chain);
             }
             Diagonal => Guides::Diagonal(self.pitch),
-            EdgeRows => Guides::Edges(Vec::new(), &self.rows),
-            NormalOffset | Adaptive | TightUniform | UniformIntervals(_) => Guides::Edges(
-                self.coupon
-                    .faces()
-                    .iter()
-                    .copied()
-                    .map(face)
-                    .collect::<Result<_, _>>()?,
-                &self.rows,
-            ),
+            EdgeRows => Guides::Edges(Vec::new(), &self.rows, Frame::X),
+            NormalOffset | Adaptive | Directed(..) | TightUniform | UniformIntervals(_) => {
+                Guides::Edges(
+                    self.coupon
+                        .faces()
+                        .iter()
+                        .copied()
+                        .map(face)
+                        .collect::<Result<_, _>>()?,
+                    &self.rows,
+                    self.raster.frame(),
+                )
+            }
         };
         strategy::builtin(KIND).plan(input, &|op, links| {
             chain(&op.with_pattern(&guides).as_input(), links)
@@ -286,6 +294,13 @@ fn run(
         .iter()
         .map(|p| p.cutting_length())
         .sum();
+    let slow_feed_s: f64 = setup
+        .motion()
+        .moves
+        .iter()
+        .filter(|m| matches!(m.feed,Some(chipwise_sim::motion::Feed::PerMin(f)) if Some(f)<feed))
+        .map(|m| m.t1 - m.t0)
+        .sum();
     let stock = engagement::measure(setup, radius);
     let mut surface = vec![
         reference::measure(setup, radius, 0.5, &trial, part.bounds().max[2])?,
@@ -303,7 +318,7 @@ fn run(
     Ok(json!({
         "cutting_mm":cutting_mm,"peak_feed_mm_min":feed,"settings":settings,
         "coupon":format!("{coupon:?}"),"target_mm":target,"pitch_mm":trial.pitch,
-        "rows_y_mm":trial.rows,"spacing_ms":spacing_ms,"blank_top":part.bounds().max[2],
+        "slow_feed_s":slow_feed_s,"rows_y_mm":trial.rows,"spacing_ms":spacing_ms,"blank_top":part.bounds().max[2],
         "machine":machine, "tool":tool, "raster":format!("{raster:?}"),
         "replay_s":setup.motion().total, "cold_ms":cold_ms,"edit_ms":edit_ms,
         "machine_s":setup.replay().machine_total, "moves":setup.motion().moves.len(),
@@ -313,6 +328,9 @@ fn run(
 
 #[allow(dead_code)]
 fn main() -> Result<(), Box<dyn Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--directions") {
+        return direction::compare();
+    }
     if std::env::args().nth(1).as_deref() == Some("--compare") {
         return comparison::compare();
     }
