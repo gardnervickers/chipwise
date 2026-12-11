@@ -196,15 +196,15 @@ Fusion users rough a 4th-axis part with one 3D Adaptive per side and report the 
 
 | # | Strategy | Why | Evidence or status |
 | --- | --- | --- | --- |
-| C1 | **Links with a real margin.** The final stay-down link check keeps the link clearance, not one fine cell. | 3+2 from round bar is blocked on the lobe and shaft today. | Cause traced by the indexing thread to `chipwise-adaptive` `fn link`; draft issue in `chipwise-wt/rotaround/issue-3plus2-round-bar-links.md` |
-| C2 | **Deep cuts with thin steps.** Cut at 1 to 2 tool diameters deep with a small stepover, and add intermediate levels only where a floor or a slope needs them. | The lobe runs 7 shallow levels at 2.1 mm with half its length in light engagement. | Calculator and level scheduling; needs the feeds owner |
-| C3 | **A depth the user can see and set on each side.** A side roughs down to its own bottom height, shown as a plane in the view and draggable, defaulting to the rotary axis as today. | A0 alone runs 7 levels to the axis and the other sides then find little to cut, but pay for the links. With one angle per toolpath the user decides where each side stops. | The axis-level default exists (`rotary_plan::axis_level`); the visible, draggable bottom is new |
-| C4 | **Enter from outside the stock.** On bar stock every side is open, so no helix or plunge is needed. | Entries and their links are a large share of 24 m of links on the lobe. | Open-side entry exists for floors; extend to bar sides |
-| C5 | **Fine steps on slopes only** (step-ups between levels where the part is curved). | 3+2 leaves stairs up to 2.4 mm on the lobe and blade in the prototype. | Fusion's "fine stepdown"; new for Wavefront |
-| C6 | **Cheap moves between sides.** The toolpaths run in the user's order; the move between two angles retracts only as far as the stock and machine need. | Index moves are slow and each one retracts to the safe cylinder. | `index_move` exists |
-| C7 | **No fins where two angles meet.** | Thin walls between two sides chatter and break off. | Seam handling exists (be38084e); add a coupon |
-| C8 | **Changing one side replans only what it must.** | Editing one angle should not replan the sides before it. | Incremental planning (#212) already reuses unaffected toolpaths; confirm it across angles |
-| C9 | **Show what is left after each toolpath**, from stock on faces. | The user picking angles needs to see the effect of each side. | Readiness measure exists (#258); show it per toolpath |
+| C1 (#309) | **Links with a real margin.** The final stay-down link check keeps the link clearance, not one fine cell. | 3+2 from round bar is blocked on the lobe and shaft today. | Cause traced by the indexing thread to `chipwise-adaptive` `fn link`; draft issue in `chipwise-wt/rotaround/issue-3plus2-round-bar-links.md` |
+| C2 (#310) | **Deep cuts with thin steps.** Cut at 1 to 2 tool diameters deep with a small stepover, and add intermediate levels only where a floor or a slope needs them. | The lobe runs 7 shallow levels at 2.1 mm with half its length in light engagement. | Calculator and level scheduling; needs the feeds owner |
+| C3 (#311) | **A depth the user can see and set on each side.** A side roughs down to its own bottom height, shown as a plane in the view and draggable, defaulting to the rotary axis as today. | A0 alone runs 7 levels to the axis and the other sides then find little to cut, but pay for the links. With one angle per toolpath the user decides where each side stops. | The axis-level default exists (`rotary_plan::axis_level`); the visible, draggable bottom is new |
+| C4 (#312) | **Enter from outside the stock.** On bar stock every side is open, so no helix or plunge is needed. | Entries and their links are a large share of 24 m of links on the lobe. | Open-side entry exists for floors; extend to bar sides |
+| C5 (#313) | **Fine steps on slopes only** (step-ups between levels where the part is curved). | 3+2 leaves stairs up to 2.4 mm on the lobe and blade in the prototype. | Fusion's "fine stepdown"; new for Wavefront |
+| C6 (#314) | **Cheap moves between sides.** The toolpaths run in the user's order; the move between two angles retracts only as far as the stock and machine need. | Index moves are slow and each one retracts to the safe cylinder. | `index_move` exists |
+| C7 (#315) | **No fins where two angles meet.** | Thin walls between two sides chatter and break off. | Seam handling exists (be38084e); add a coupon |
+| C8 (#316) | **Changing one side replans only what it must.** | Editing one angle should not replan the sides before it. | Incremental planning (#212) already reuses unaffected toolpaths; confirm it across angles |
+| C9 (#317) | **Show what is left after each toolpath**, from stock on faces. | The user picking angles needs to see the effect of each side. | Readiness measure exists (#258); show it per toolpath |
 
 ### Judging "better than Fusion"
 

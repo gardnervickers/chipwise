@@ -57,6 +57,11 @@ const CUT_TOLERANCE: f64 = 0.02;
 const LINK_TOLERANCE: f64 = 0.2;
 /// The most of a route's standoff from the stock its chords may use.
 const LINK_ROOM_SHARE: f64 = 0.4;
+/// The share of a route's standoff a link's chords keep from the stock.
+/// The verifier replays links against its own stock model, which differs
+/// from the planner's by a few hundredths, so a chord one fine cell off the
+/// stock counts there as a collision.
+const LINK_MARGIN_SHARE: f64 = 0.5;
 /// Chord tolerance (mm) for a route too tight for coarse chords.
 const FINE_LINK_TOLERANCE: f64 = 0.02;
 /// Length (mm) over which a pass rolls in from, and out to, its guide.
@@ -1432,6 +1437,11 @@ impl Planner {
                         travel.pop();
                         travel.append(&mut points);
                         points = travel;
+                    } else if self.link_touches(&travel, before) {
+                        // The guide's chords cut inside a convex corner of
+                        // the stock; route round it instead.
+                        let link = self.link(travel[0], points[0], dm, free_level, before);
+                        self.out.motions.push(link);
                     } else {
                         self.out.motions.push(Motion {
                             kind: Kind::Link,
@@ -1536,21 +1546,7 @@ impl Planner {
         // Few long chords: a link is travel in air, and every chord is a
         // move the machine starts and ends. The check below judges the
         // chords that are output.
-        // Independent check on the fine stock: a link must touch nothing.
-        let rc = self.r / self.c - 1.0;
-        let touches = |points: &[P]| {
-            points.windows(2).any(|pair| {
-                let steps = (dist(pair[0], pair[1]) / 0.5).ceil().max(1.0) as usize;
-                (0..=steps).any(|s| {
-                    let t = s as f64 / steps as f64;
-                    let f = self.fine([
-                        pair[0][0] + t * (pair[1][0] - pair[0][0]),
-                        pair[0][1] + t * (pair[1][1] - pair[0][1]),
-                    ]);
-                    stock.disc_count(f[0], f[1], rc) > 0
-                })
-            })
-        };
+        let touches = |points: &[P]| self.link_touches(points, stock);
         // The coarse chords use part of the room the route keeps from the
         // stock, so they are sized to it; where even that touches, the
         // closely followed route is tried before lifting.
@@ -1559,6 +1555,13 @@ impl Planner {
             coarse
         } else {
             let fine = simplify(&points, FINE_LINK_TOLERANCE);
+            // Relaxing pulls a route round a corner of the stock towards
+            // it; the route as found keeps its full standoff.
+            let fine = if touches(&fine) {
+                simplify(&raw, FINE_LINK_TOLERANCE)
+            } else {
+                fine
+            };
             if touches(&fine) {
                 self.out.lifted_for_contact += 1;
                 return Motion {
@@ -1572,6 +1575,23 @@ impl Planner {
             kind: Kind::Link,
             points,
         }
+    }
+
+    /// Independent check of link chords on the fine stock: a link keeps a
+    /// margin from it, not merely off it.
+    fn link_touches(&self, points: &[P], stock: &Bitmap) -> bool {
+        let rc = (self.r + LINK_MARGIN_SHARE * self.standoff) / self.c;
+        points.windows(2).any(|pair| {
+            let steps = (dist(pair[0], pair[1]) / 0.5).ceil().max(1.0) as usize;
+            (0..=steps).any(|s| {
+                let t = s as f64 / steps as f64;
+                let f = self.fine([
+                    pair[0][0] + t * (pair[1][0] - pair[0][0]),
+                    pair[0][1] + t * (pair[1][1] - pair[0][1]),
+                ]);
+                stock.disc_count(f[0], f[1], rc) > 0
+            })
+        })
     }
 
     /// Entry loop for a pocket too narrow for a round orbit: a racetrack
