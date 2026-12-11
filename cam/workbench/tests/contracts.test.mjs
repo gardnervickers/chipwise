@@ -208,8 +208,7 @@ test('status pill words the server readiness state and adds no rules of its own'
 test('with warnings standing the pill says it can post, never plain ready', () => {
   const at = (readiness) => pill(job({readiness, planRevision:1}));
   assert.deepEqual(at({state:'ready', blockers:[], warnings:1}), {tone:'warn', text:'Can post with 1 warning', post:true});
-  // A part left unfinished names what is not cut ahead of counting warnings.
-  assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['4 holes are not machined']}).text, '4 holes are not machined');
+  assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['2 operations switched off']}).text, 'Can post with 3 warnings');
   // A toolpath left out of the program is named, not counted among them (ux40 r2 S10).
   assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['1 toolpath not in the program'],
     coverage:{leftOut:1}}).text, 'Can post, but 1 toolpath is not in the program');

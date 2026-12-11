@@ -35,11 +35,6 @@ pub const EXCESS: Code = Code::new("replay.excess");
 /// job's last program ends: it was drilled, or not, but never tapped or
 /// thread milled. `face` is a face of the hole and `detail` the thread.
 pub const THREAD_NOT_CUT: Code = Code::new("replay.thread_not_cut");
-/// A feature of the part was not machined: when the job's last program
-/// ends, stock still stands a feature's own depth off most of one of its
-/// faces, past any allowance. `face` is that face, `detail` what the
-/// feature is and `limit` the depth looked at, in mm.
-pub const FEATURE_NOT_CUT: Code = Code::new("replay.feature_not_cut");
 /// A cutting move holds the tool off its planned axis: the program's rotary
 /// words, read from the machine as the program finds it, give another tool
 /// axis than lowering planned. `observed` is the largest angle in the

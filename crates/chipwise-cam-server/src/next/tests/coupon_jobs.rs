@@ -181,17 +181,13 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
     verified(&app, &job, revision).await;
     let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
     let readiness = &snapshot["readiness"];
-    // The vise hold-up is a note: the part's side under the jaws is left
-    // for another setup. What the switched-off suggestions would have cut,
-    // the top face and the hole, is not machined, and the job says so.
+    // The vise hold-up is a note. Only the switched-off suggestions leave
+    // the job unfinished. The stock the one profile leaves is not reported:
+    // the stock view shows it.
     assert_eq!(readiness["state"], "incomplete", "{readiness}");
     assert_eq!(
         readiness["unfinished"],
-        json!([
-            "Face is not machined",
-            "Hole is not machined",
-            "5 operations switched off"
-        ]),
+        json!(["5 operations switched off"]),
         "{readiness}"
     );
     assert_eq!(
@@ -213,20 +209,15 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
         .filter(|issue| issue["severity"] == "warn")
         .filter_map(|issue| issue["kind"].as_str())
         .collect();
-    // Each unmachined feature is listed once, by the replay, and no stock
-    // left anywhere else is.
-    assert_eq!(warnings, ["switchedOff", "left", "left"], "{issues:#}");
-    let titles: Vec<_> = rows
-        .iter()
-        .filter_map(|issue| issue["title"].as_str())
-        .filter(|title| title.contains("of stock") || title.contains("not machined"))
-        .collect();
-    assert_eq!(
-        titles,
-        ["Face is not machined", "Hole is not machined"],
+    assert_eq!(warnings, ["switchedOff"], "{issues:#}");
+    assert!(
+        rows.iter().all(|issue| {
+            let title = issue["title"].as_str().unwrap_or_default();
+            !title.contains("of stock") && !title.contains("not machined")
+        }),
         "{issues:#}"
     );
-    assert_eq!(readiness["warnings"], 3, "{readiness}");
+    assert_eq!(readiness["warnings"], 1, "{readiness}");
     let vise = issues["issues"]
         .as_array()
         .unwrap()

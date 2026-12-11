@@ -38,7 +38,6 @@ use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timing};
 
-mod features;
 mod threads;
 
 pub(crate) const DEFAULT_RESOLUTION: usize = 192;
@@ -412,15 +411,10 @@ impl SetupSimulation {
         let ops = operations(program, &op_ids, &motion);
         // Stock left on the part's faces is not reported (Gardner,
         // 2026-12-10): the stock view shows it, and it may be meant. A
-        // thread that was not cut cannot be seen there, so it is one note;
-        // a feature no cutter reached is one warning for each kind.
+        // thread that was not cut cannot be seen there, so it is one note.
         let (threads, others): (Vec<_>, Vec<_>) = stock_findings
             .iter()
             .partition(|finding| finding.code == code::THREAD_NOT_CUT);
-        let (features, others): (Vec<_>, Vec<_>) = others
-            .into_iter()
-            .partition(|finding| finding.code == code::FEATURE_NOT_CUT);
-        issues.extend(features::rows(part, &features));
         issues.extend(threads::rows(part, &threads));
         issues.extend(others.into_iter().map(issue));
         issues.extend(blank_note.as_ref().map(issue));

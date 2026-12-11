@@ -612,19 +612,15 @@ mod tests {
         .unwrap();
         let (clean, export) = post(&planned, &report, &simulations);
         assert_eq!(export["eligible"], true, "{export}");
-        // Only the top is faced: the cube's four sides were never cut, so
-        // the job is incomplete and says so, once. The bottom looks away
-        // from the one setup and is left for another, not reported.
+        // Only the top is faced: the sides and the bottom are still in the
+        // stock. That is not reported and takes nothing from ready; the
+        // stock view shows it.
         assert_eq!(
-            clean["readiness"]["state"], "incomplete",
+            clean["readiness"]["state"], "ready",
             "{}",
             clean["readiness"]
         );
-        assert_eq!(
-            clean["readiness"]["unfinished"],
-            json!(["4 faces are not machined"])
-        );
-        assert_eq!(clean["readiness"]["warnings"], 1);
+        assert_eq!(clean["readiness"]["warnings"], 0);
 
         // One finding added to the replay's report, as the replay words it.
         let with = |finding: Finding| {
