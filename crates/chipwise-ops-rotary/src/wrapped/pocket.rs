@@ -400,10 +400,20 @@ impl WrappedPocket {
         let period = std::f64::consts::TAU * reference;
         let region = self.scaled(ctx, scale, flatten, period)?;
         let margin = cutter * (1.0 + footprint_excess(ratio)) + self.wall_allowance + flatten;
-        let eroded = region
+        let mut eroded = region
             .offset(-margin, OffsetOptions::default())
             .map_err(invalid)?
             .region;
+        // A groove as wide as the cutter is a slot: one row down its middle
+        // cuts both walls, as a wrapped slot does (#364). Its walls keep no
+        // allowance.
+        let slot = eroded.components().is_empty();
+        if slot {
+            eroded = region
+                .offset(-(cutter - SLOT_FIT_MM), OffsetOptions::default())
+                .map_err(invalid)?
+                .region;
+        }
         if eroded.components().is_empty() {
             if let Some(mut carried) = carried {
                 self.finish_rows(ctx, level, &mut carried.samples, passes)?;
@@ -411,8 +421,9 @@ impl WrappedPocket {
             return Ok(None);
         }
         // Rows run round the part. A region that winds round it, as a
-        // helical groove does, has them run along it instead (#354).
-        let slant = if wound {
+        // helical groove does, and a slot have them run along it instead
+        // (#354).
+        let slant = if wound || slot {
             slant(&eroded, flatten).map_err(invalid)?
         } else {
             0.0
@@ -1019,6 +1030,10 @@ fn slant(region: &Region2, flatten: f64) -> Result<f64, chipwise_geom::plane2d::
         from_arc
     })
 }
+
+/// How much narrower than the cutter a groove may be and still be cut as a
+/// slot down its middle, per wall, in millimetres.
+const SLOT_FIT_MM: f64 = 0.02;
 
 /// Rows within this angle of the arc direction run round the part as usual.
 const SLANT_MIN_RAD: f64 = 0.05;

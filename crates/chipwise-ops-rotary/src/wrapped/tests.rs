@@ -323,8 +323,8 @@ mod pocket {
         )
         .unwrap();
         let period = std::f64::consts::TAU * RADIUS;
-        let helix = |lead: f64| {
-            let (turns, width) = (1.2, 4.0);
+        let groove = |lead: f64, width: f64| {
+            let turns = 1.2;
             let rise = lead * turns;
             let loops = vec![vec![
                 Point2::new(6.0, 0.0),
@@ -359,6 +359,7 @@ mod pocket {
                 cancellation: &Default::default(),
             })
         };
+        let helix = |lead: f64| groove(lead, 4.0);
         let passes = helix(14.0).unwrap();
         let samples: Vec<&PoseSample> = passes
             .iter()
@@ -386,6 +387,42 @@ mod pocket {
         assert!(along > 10, "{along}");
         let tight = helix(5.0).unwrap_err().to_string();
         assert!(tight.contains("one turn"), "{tight}");
+        // A groove as wide as the cutter is cut as a slot: one row down its
+        // middle at each level, the same distance from both walls (#364).
+        // Across its slant it is as wide as the cutter.
+        let width = 2.0 * CUTTER / 0.97;
+        let slot = groove(14.0, width).unwrap();
+        let cuts: Vec<&PoseSample> = slot
+            .iter()
+            .flat_map(|pass| match pass {
+                Pass::Poses { samples, .. } => samples.iter(),
+                _ => panic!("expected pose passes"),
+            })
+            .filter(|sample| sample.kind == MoveKind::Cut)
+            .collect();
+        assert!(cuts.len() > 10);
+        // The rows at the floor; moves between levels run elsewhere.
+        let floor = cuts
+            .iter()
+            .map(|sample| polar(sample).0)
+            .fold(f64::INFINITY, f64::min);
+        for sample in cuts
+            .into_iter()
+            .filter(|sample| polar(sample).0 < floor + 0.02)
+        {
+            // The groove's middle, half its width in from its lower edge,
+            // which climbs 14 mm a turn.
+            let (_, angle) = polar(sample);
+            let turn = angle.rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
+            // The chart may turn either way about the axis.
+            let off = |turn: f64| {
+                let offset = (sample.tip.x - 6.0 - 0.5 * width - 14.0 * turn).rem_euclid(14.0);
+                offset.min(14.0 - offset)
+            };
+            let offset = off(turn).min(off(1.0 - turn));
+            assert!(offset < 0.1, "{offset} at {:?}", sample.tip);
+        }
+        assert!(groove(14.0, 2.0 * CUTTER - 0.3).is_err());
     }
 }
 
