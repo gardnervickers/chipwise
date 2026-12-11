@@ -133,7 +133,6 @@ impl Slotting {
             }),
             stock_margin: 0.0,
             ordering: OrderingMode::AsPrepared,
-            full_retract_between_pieces: true,
             local_stock_clearance: true,
             safe_distance: self.options.extra_clearance_mm.max(2.0),
             chip_clearance: self.options.chip_clearance,

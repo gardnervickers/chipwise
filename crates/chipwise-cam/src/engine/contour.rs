@@ -308,12 +308,6 @@ impl NextPlanner for Planner {
         // the lead it was given.
         let lifted = [&mut links.lead_in, &mut links.lead_out]
             .map(|styles| compensation != Compensation::Wear && with_vertical_arc(styles));
-        if input.geometry["regions"]
-            .as_array()
-            .is_some_and(|r| r.len() > 1 && r.iter().any(|r| r.get("guide_profile").is_some()))
-        {
-            links.full_retract_between_pieces = true;
-        }
         // When the horizontal lead cannot start in air, feed from outside the
         // blank or ramp along a checked straight portion of the contour.
         let span = Vec3::from_array(stock.max) - Vec3::from_array(stock.min);

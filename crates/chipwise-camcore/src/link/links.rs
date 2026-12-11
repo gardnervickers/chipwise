@@ -548,7 +548,6 @@ impl State {
             pass.info.prepared_entry
                 && checks.options.stock_linking == super::StockLinking::Rolling
                 && checks.finish_stock.is_some()
-                && checks.options.full_retract_between_pieces
                 && previous.cut_here
                 && from.axis == target.axis
                 && height >= 0.0
