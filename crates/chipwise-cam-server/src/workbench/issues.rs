@@ -110,14 +110,21 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             }));
         }
     }
-    // What the program leaves undone (material left, switched-off or missing
-    // toolpaths): the same lines the setup sheet reports as incomplete.
+    // What the program leaves undone (switched-off or missing toolpaths):
+    // the same lines the setup sheet reports as incomplete. A feature not
+    // machined is the replay's own row, with its place on the part.
+    let listed = &snapshot["readiness"]["notMachined"];
     for (index, text) in snapshot["readiness"]["unfinished"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .enumerate()
+        .filter(|(_, text)| {
+            !listed
+                .as_array()
+                .is_some_and(|listed| listed.iter().any(|row| row == text))
+        })
     {
         out.push(json!({
             "id": format!("unfinished:{index}"),

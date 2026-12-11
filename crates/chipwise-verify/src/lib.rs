@@ -35,9 +35,11 @@ use chipwise_sim::{
 
 mod axis;
 pub mod clearance;
+pub mod features;
 pub mod threads;
 
 pub use axis::{PlannedAxis, axis_findings};
+pub use features::{PartFeature, features_not_cut};
 pub use threads::{ThreadedHole, threads_not_cut};
 
 pub use chipwise_finding as finding;
@@ -295,6 +297,8 @@ pub fn kind(finding: &Finding) -> &'static str {
         Class::Excess => "left",
         // A thread that was not cut is material left in the hole.
         _ if finding.code == code::THREAD_NOT_CUT => "left",
+        // So is a feature that was not machined.
+        _ if finding.code == code::FEATURE_NOT_CUT => "left",
         _ => "limit",
     }
 }
