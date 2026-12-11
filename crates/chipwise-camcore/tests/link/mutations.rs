@@ -1,7 +1,7 @@
 #[path = "audit.rs"]
 mod audit;
 
-use chipwise_contact::ClearanceScene;
+use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{
     Aabb3, Bvh, FaceId, FaceInfo, Point3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
@@ -54,6 +54,8 @@ struct Coupon {
     rows: Rows,
     /// Programmed rapid rate, mm/min; none rapids at the link feed.
     rapid: Option<f64>,
+    /// A block the user placed in the setup, which no tool may touch.
+    keep_out: Option<TriMesh>,
 }
 
 impl Coupon {
@@ -78,6 +80,7 @@ impl Coupon {
             blank: StockBlank::Box(bounds),
             rows: Rows(rows),
             rapid: None,
+            keep_out: None,
         }
     }
 
@@ -97,6 +100,11 @@ impl Coupon {
         scene
             .add_part("finished floor", &self.part, 0.0, 0.0)
             .unwrap();
+        if let Some(keep_out) = &self.keep_out {
+            scene
+                .add_mesh("keep-out", ObstacleKind::Fixture, keep_out, 0.0)
+                .unwrap();
+        }
         scene
     }
 
@@ -440,6 +448,53 @@ fn staying_low_stays_down_however_far_the_next_piece_is() {
     );
     assert_eq!(report.pieces[1].incoming, LinkKind::StayDown);
     audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
+}
+
+#[test]
+fn a_keep_out_lifts_only_the_links_that_pass_near_it() {
+    // The retract surface stays over the block, as for any authored
+    // keep-out. A lift over the web far from the block stays low; one
+    // whose way across meets the block goes over it.
+    let floor = LinkOptions {
+        retract_floor_point: Some(Point3::new(0.0, 0.0, 4.0)),
+        ..web_options()
+    };
+    let lowest_transfer = |coupon: &Coupon| {
+        let stock = coupon.stock();
+        let (path, report) = coupon.plan(&stock, floor.clone(), None);
+        audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
+        let top = path
+            .spans
+            .iter()
+            .filter_map(|span| match span {
+                chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter(|motion| {
+                let (a, b) = (motion.curve.start(), motion.curve.end());
+                a.x.min(b.x) < 0.0 && a.x.max(b.x) > 0.0
+            })
+            .map(|motion| motion.curve.start().z.min(motion.curve.end().z))
+            .fold(f64::INFINITY, f64::min);
+        (report.pieces[1].incoming, top)
+    };
+    let mut coupon = web(0.85, 0.20);
+    coupon.keep_out = Some(block(
+        Point3::new(10.0, -0.5, 0.9),
+        Point3::new(11.0, 0.5, 3.0),
+    ));
+    let (far, low) = lowest_transfer(&coupon);
+    assert_eq!(far, LinkKind::MinimumLift);
+    assert!(low < 2.0, "{low}");
+
+    coupon.keep_out = Some(block(
+        Point3::new(-0.3, -0.8, 0.9),
+        Point3::new(0.3, 0.8, 3.0),
+    ));
+    let (near, high) = lowest_transfer(&coupon);
+    assert_eq!(near, LinkKind::FullRetract);
+    assert!(high > 3.0, "{high}");
 }
 
 #[test]
