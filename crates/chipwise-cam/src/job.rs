@@ -393,6 +393,14 @@ impl<'a> Library<'a> {
                     && bore_diameter > 1.25 * diameter(tool) + 1e-9
                     && mill_reaches_bore(tool)
             })
+            // Even with a tight orbit, prefer full axial reach to a wider
+            // short cutter. If none reaches, keep the strategy's detailed
+            // refusal and the user's explicit tool choice.
+            .or_else(|| {
+                self.preferred(shapes, |tool| {
+                    tool["type"] == "end_mill" && mill_reaches_bore(tool) && fallback(tool)
+                })
+            })
             .or_else(|| self.preferred(shapes, |tool| tool["type"] == "end_mill" && fallback(tool)))
         };
         let slot = |tool: &Value| {
@@ -1881,6 +1889,41 @@ mod calculation_target_ties {
 #[cfg(test)]
 mod bore_tools {
     use super::*;
+
+    #[test]
+    fn a_deep_bore_prefers_a_smaller_mill_with_axial_reach() {
+        let mut data = cutting::default_library();
+        let tools = data["tools"].as_array_mut().unwrap();
+        tools.retain(|tool| tool["id"] == "em6");
+        tools[0]["flute_length"] = json!(18.);
+        let mut long = tools[0].clone();
+        long["id"] = json!("long");
+        long["number"] = json!(501);
+        long["diameter"] = json!(5.5);
+        long["flute_length"] = json!(25.);
+        long["stickout"] = json!(30.);
+        tools.push(long);
+        let library = Library::new(&data).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let choose = |wanted: Value| {
+            let (tool, _, _) = library
+                .select(
+                    &Operation::new(OpKind::Holes),
+                    &json!({"diameter":6.6, "top_z":0., "bottom_z":-22.5, "bottom":"through"}),
+                    &wanted,
+                    0.,
+                    cutting::DEFAULT_MATERIAL,
+                    &machine,
+                    CoolantMode::Flood,
+                    0.,
+                    0.,
+                )
+                .unwrap();
+            id(tool)
+        };
+        assert_eq!(choose(json!({})), "long");
+        assert_eq!(choose(json!({"tool":"em6"})), "em6");
+    }
 
     #[test]
     fn automatic_bore_tool_leaves_orbit_room_when_a_smaller_mill_reaches() {

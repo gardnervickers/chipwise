@@ -68,9 +68,9 @@ pub struct Draft {
     pub shop_tools: Vec<Value>,
 }
 
-/// Why a saved operation is listed without a toolpath.
-pub const UNLOADED_REASON: &str = "This saved operation did not load: the part, setup or \
-    preceding operations no longer produce it. Delete it, or add the operation again.";
+/// Why an unmatched operation is listed without a toolpath.
+pub const UNLOADED_REASON: &str =
+    "The part, setup or preceding cuts no longer produce this operation.";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -490,6 +490,16 @@ impl Draft {
         let mut unloaded = BTreeSet::new();
         let mut saved = std::mem::take(&mut self.opened);
         saved.append(&mut self.unloaded);
+        // A different roughing tool can remove the need for a generated
+        // rest cut. Keep its row like an unmatched saved operation so a
+        // later edit can match it again, or the user can delete it.
+        for op in previous.values() {
+            if op.id.starts_with(&format!("{}-roughing-rest-", op.setup))
+                && engine.setups.iter().any(|setup| setup.id == op.setup)
+            {
+                saved.insert(op.id.clone());
+            }
+        }
         for id in saved {
             if planned_ids.contains(&id) || self.is_deleted(&id) {
                 continue;
@@ -497,9 +507,10 @@ impl Draft {
             if let Some(before) = previous.get(&id) {
                 unloaded.insert(id);
                 let mut op = (*before).clone();
-                op.enabled = true;
-                op.status = Some("refused".into());
-                op.reason = Some(UNLOADED_REASON.into());
+                op.enabled |= self.switched_off(before);
+                op.status = Some(if op.enabled { "refused" } else { "disabled" }.into());
+                op.reason = op.enabled.then(|| UNLOADED_REASON.into());
+                op.tool_ids.clear();
                 op.calculated = None;
                 op.params = Value::Null;
                 op.readouts = Value::Null;
@@ -881,11 +892,10 @@ impl Draft {
                     fields.remove("skip");
                 }
                 request["setup"] = json!(id);
-                let result = self.suggest(&request)?;
-                if let Some(setup) = self.engine.setups.iter_mut().find(|setup| setup.id == id) {
-                    setup.suggest = true;
-                }
-                self.deleted.extend(skip);
+                let mut draft = self.clone();
+                let result = draft.suggest(&request)?;
+                draft.add_suggestions(id, skip, part)?;
+                *self = draft;
                 result
             }
             "setupSettings" => {
@@ -1223,6 +1233,44 @@ impl Draft {
             if let Some(message) = message.or_else(|| param_error(key, value, &self.settings)) {
                 return Err(message);
             }
+        }
+        Ok(())
+    }
+
+    /// The checklist is an explicit request. Bind those same template IDs
+    /// before planning, so failures stay visible and unticked operations
+    /// cannot cut stock on the first plan. A later replan must not silently
+    /// turn a checked row into an optional suggestion again.
+    fn add_suggestions(&mut self, id: &str, skip: Vec<String>, part: &Part) -> Result<(), String> {
+        let mut input = self.prepare(part)?;
+        let setup = input
+            .setups
+            .iter_mut()
+            .find(|setup| setup.id == id)
+            .ok_or("missing setup")?;
+        setup.suggest = true;
+        let outline =
+            chipwise_cam::Planner::default().outline(part, input, crate::plan::registry())?;
+        self.deleted.extend(skip);
+        for mut op in outline.job.operations {
+            if op.setup != id {
+                continue;
+            }
+            if let Some(previous) = self
+                .engine
+                .operations
+                .iter_mut()
+                .find(|old| old.id == op.id)
+            {
+                if self.deleted.contains(&op.id) {
+                    previous.enabled = false;
+                }
+                continue;
+            }
+            op.enabled = !self.is_deleted(&op.id);
+            op.overrides.clear();
+            self.ops.entry(op.id.clone()).or_default().enabled_edited = true;
+            self.engine.operations.push(op);
         }
         Ok(())
     }
