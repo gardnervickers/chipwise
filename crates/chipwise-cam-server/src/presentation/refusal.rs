@@ -104,6 +104,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             }
             "Fixture blocks drill breakthrough"
         }
+        "hole_part_collision" => "The part blocks this hole",
         "finish_stock" => "Too much stock for finishing",
         "stock_clearance" => "Shank or holder cannot clear the stock",
         "tab_setup" | "tab_placement" => {

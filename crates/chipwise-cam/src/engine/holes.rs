@@ -356,7 +356,9 @@ impl NextPlanner for Planner {
                 || error.assembly_contact.is_some()
                 || matches!(
                     error.kind,
-                    PlanErrorKind::ThreadPilotMissing | PlanErrorKind::InsufficientFluteLength
+                    PlanErrorKind::ThreadPilotMissing
+                        | PlanErrorKind::InsufficientFluteLength
+                        | PlanErrorKind::HolePartCollision
                 )
             {
                 NextPlanError::Pipeline {

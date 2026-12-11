@@ -91,6 +91,53 @@ fn paired_holes(coupon: &Coupon) -> chipwise_cam::OperationTargets {
 }
 
 #[test]
+fn multiple_indexed_holes_spot_and_drill_at_the_selected_angle() {
+    let coupon = Coupon::open(HOLES);
+    // Tilt the mount. The two straight holes in the model now require
+    // an explicit index back to model Z.
+    let mut setup = chipwise_cam::Setup::default();
+    let (sin, cos) = 28_f64.to_radians().sin_cos();
+    setup.axes.z = chipwise_cam::SetupAxis::along([0., -sin, cos]);
+    setup.suggest = false;
+    let operation = |id: &str, kind| Operation {
+        id: id.into(),
+        setup: setup.id.clone(),
+        targets: Some(paired_holes(&coupon)),
+        orientation: Some(chipwise_cam::Orientation::ToolAxis {
+            axis: [0., 0., 1.],
+            from: None,
+        }),
+        ..Operation::new(kind)
+    };
+    let job = chipwise_cam::Job {
+        machine: "xyzac-table-table".into(),
+        workholding: Some(chipwise_cam::Workholding::None),
+        operations: vec![
+            operation(TAP, OpKind::Spot),
+            operation("ee924a84-5935-4936-bc05-72db85f141f5", OpKind::Drilling),
+        ],
+        setups: vec![setup],
+        ..Default::default()
+    };
+    let planned = coupon.plan_with(&mut Planner::default(), job);
+    assert_eq!(planned.operation_outcomes.len(), 2);
+    for result in &planned.operation_outcomes {
+        assert_eq!(result["status"], "planned", "{result:?}");
+    }
+    for path in &planned.programs[0].toolpaths {
+        let count: usize = path
+            .spans
+            .iter()
+            .map(|span| match span {
+                chipwise_toolpath::Span::Cycle { holes, .. } => holes.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(count, 2);
+    }
+}
+
+#[test]
 fn picked_reaming_pilot_prepares_both_holes_for_the_reamer() {
     let coupon = Coupon::open(HOLES);
     let targets = Some(paired_holes(&coupon));
