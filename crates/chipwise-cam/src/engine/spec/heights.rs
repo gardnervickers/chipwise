@@ -219,7 +219,9 @@ fn is_zero(value: &f64) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Retraction {
-    /// Chipwise's default: stay down or lift locally when proven clear.
+    /// Stay down whenever a proven route along the floor exists, however
+    /// long, and otherwise lift as little as possible. Unset, each
+    /// transfer takes whichever proven way is quickest.
     Minimum,
     /// Return to the retract height between every pass.
     Full,

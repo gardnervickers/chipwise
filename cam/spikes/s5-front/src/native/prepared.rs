@@ -158,7 +158,7 @@ impl Schedule {
             }
             // Travel through cleared space runs at the machine's top feed
             // when the planner knows it.
-            MoveKind::Link => (
+            MoveKind::Link | MoveKind::Descent => (
                 Kind::Link,
                 self.travel_feed.map_or(cut_feed, Feed::PerMinute),
                 PreparedIntent::Travel,

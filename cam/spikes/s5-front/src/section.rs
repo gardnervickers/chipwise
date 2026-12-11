@@ -16,6 +16,9 @@ pub enum MoveKind {
     Cut,
     WallContour,
     Link,
+    /// Fed straight down through air the tool has cleared, at the travel
+    /// feed. It stops short of the floor: the last of the drop is a Link.
+    Descent,
     Retract,
 }
 

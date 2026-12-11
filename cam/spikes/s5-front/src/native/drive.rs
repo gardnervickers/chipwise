@@ -5,6 +5,7 @@
 //! first. A refused arrival is replaced by the next one, down to a full
 //! retract. A pass no arrival reaches is skipped and reported.
 
+use chipwise_cam::engine::spec::heights::Retraction;
 use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
 
 use crate::{
@@ -24,6 +25,9 @@ const HOP_MARGIN: f64 = 0.5;
 /// A floor route no longer than this many tool radii is a hop: it is
 /// tried first whatever a retract would take.
 const HOP_RADII: f64 = 4.0;
+/// The last of a drop onto the floor, mm, fed at the entry feed. The rest
+/// of the drop runs at the travel feed.
+const LAND_MM: f64 = HOP_MARGIN;
 /// Two chart points closer than this are the same point.
 const SAME_POINT_MM: f64 = 1e-6;
 /// Most times one pass is split around moves the judge refuses.
@@ -68,6 +72,7 @@ impl Rates {
         let rate = match b.kind {
             MoveKind::Rapid => self.rapid,
             MoveKind::Link if level => self.travel,
+            MoveKind::Descent => self.travel,
             MoveKind::Link if b.z_chart_depth < a.z_chart_depth => self.entry,
             MoveKind::Plunge => self.entry,
             MoveKind::Ramp => self.ramp,
@@ -109,8 +114,9 @@ pub(super) struct Heights<'a> {
     pub(super) retract: Option<f64>,
     /// The operation's feed height: no rapid descends below it.
     pub(super) feed: Option<f64>,
-    /// Every transfer lifts; none stays on the floor.
-    pub(super) full_retraction: bool,
+    /// Full: every transfer lifts. Minimum: a floor route goes first
+    /// however long, then the lowest lift. Unset: the quickest way first.
+    pub(super) retraction: Option<Retraction>,
     pub(super) rates: Rates,
     /// Where each arrival's choice is kept, for a plan that stands on
     /// the rates deciding as they did.
@@ -118,6 +124,10 @@ pub(super) struct Heights<'a> {
 }
 
 impl Heights<'_> {
+    fn full_retraction(self) -> bool {
+        self.retraction == Some(Retraction::Full)
+    }
+
     /// Keep how an arrival came out, for a plan that stands on its choices.
     fn record(self, mut choice: Choice, order: &[usize], tried: usize) {
         if let Some(choices) = self.choices {
@@ -191,10 +201,13 @@ fn lift(
         MoveKind::Link
     };
     push(at(to, travel, across), &mut path);
-    push(
-        at(to, approach.clamp(depth, travel), MoveKind::Rapid),
-        &mut path,
-    );
+    let approach = approach.clamp(depth, travel);
+    push(at(to, approach, MoveKind::Rapid), &mut path);
+    // Through what this level has cut at the travel feed, and onto the
+    // floor at the entry feed. The judge refuses either if it meets stock.
+    if approach > depth + LAND_MM {
+        push(at(to, depth + LAND_MM, MoveKind::Descent), &mut path);
+    }
     push(at(to, depth, MoveKind::Link), &mut path);
     path
 }
@@ -233,6 +246,7 @@ fn choose(
             lifts: vec![Vec::new()],
             retracts: 1,
             floor: None,
+            stay_low: false,
             refused: Vec::new(),
             decisive: None,
         };
@@ -256,7 +270,7 @@ fn choose(
         }
     }
     let retracts = lifts.len();
-    if from.is_some_and(|from| from.z_chart_depth <= just_above) && !heights.full_retraction {
+    if from.is_some_and(|from| from.z_chart_depth <= just_above) && !heights.full_retraction() {
         // Across just above this level: clear wherever the levels above
         // have been cut away.
         let hop = heights.transfer(just_above);
@@ -266,7 +280,7 @@ fn choose(
     // just above the level: staying down is preferred to any lift it is
     // not much slower than.
     let floor = stay_down
-        .filter(|_| !heights.full_retraction)
+        .filter(|_| !heights.full_retraction())
         .zip(from)
         // The route ends at the pass start to rounding; it is made to end
         // exactly there.
@@ -304,6 +318,7 @@ fn choose(
         lifts,
         retracts,
         floor,
+        stay_low: heights.retraction == Some(Retraction::Minimum),
         refused: Vec::new(),
         decisive: None,
     };
@@ -333,6 +348,8 @@ pub(super) struct Choice {
     /// The route along the floor, its length, and whether it is short
     /// enough to go first whatever it takes.
     floor: Option<(Vec<PathPoint>, f64, bool)>,
+    /// Stay low: the floor route, then hops, go first whatever they take.
+    stay_low: bool,
     /// The ways tried and refused, and the way the judge accepted or whose
     /// cut it refused, each by the first index of an equal way.
     refused: Vec<usize>,
@@ -384,16 +401,22 @@ impl Choice {
 
     /// The ways to try, by index, quickest lift first; the floor route,
     /// whose index follows the lifts, goes first when it is no slower than
-    /// a retract.
+    /// a retract. Staying low, the floor route goes first and hops go
+    /// before retracts, whatever each takes.
     pub(super) fn order(&self, rates: Rates) -> Vec<usize> {
         let seconds = |path: &[PathPoint]| rates.path_seconds(self.from, path);
         let retract = self.retract_seconds(rates);
         let mut order: Vec<usize> = (0..self.lifts.len()).collect();
-        order.sort_by(|&a, &b| seconds(&self.lifts[a]).total_cmp(&seconds(&self.lifts[b])));
+        let lifted = |index: usize| self.stay_low && index < self.retracts;
+        order.sort_by(|&a, &b| {
+            lifted(a)
+                .cmp(&lifted(b))
+                .then(seconds(&self.lifts[a]).total_cmp(&seconds(&self.lifts[b])))
+        });
         order.dedup_by(|a, b| same_way(&self.lifts[*a], &self.lifts[*b]));
         if let Some((_, length, hop)) = &self.floor {
             let floor = self.lifts.len();
-            if *hop || rates.route_seconds(*length) <= STAY_DOWN_BIAS * retract {
+            if self.stay_low || *hop || rates.route_seconds(*length) <= STAY_DOWN_BIAS * retract {
                 order.insert(0, floor);
             } else {
                 order.push(floor);
@@ -685,7 +708,7 @@ mod tests {
             rapid_floor: 3.0,
             retract: None,
             feed: None,
-            full_retraction: false,
+            retraction: None,
             rates: Rates {
                 rapid: 15000.0,
                 travel: 3000.0,
@@ -721,29 +744,15 @@ mod tests {
         );
         let from = Some(at([0.0, 0.0], -5.0, MoveKind::Cut));
         let rates = heights().rates;
-        let seconds = |path: &[PathPoint]| rates.path_seconds(from, path);
         // Out along X and back to a start half a millimetre away.
         let route = |out: f64| [[out, 0.0], [0.0, 0.5]];
         let ratio = |out: f64| {
-            let arrived = arrivals(
-                from,
-                [0.0, 0.5],
-                -5.0,
-                &level(),
-                heights(),
-                Some(&route(out)),
-            );
-            let floor = arrived
-                .iter()
-                .find(|path| path.iter().all(|point| point.z_chart_depth == -5.0))
-                .map(|path| seconds(path))
-                .unwrap();
-            let retract = arrived
-                .iter()
-                .filter(|path| path.iter().any(|point| point.z_chart_depth > -5.0))
-                .map(|path| seconds(path))
-                .fold(f64::INFINITY, f64::min);
-            (floor / retract, arrived)
+            let route = route(out);
+            let choice = choose(from, [0.0, 0.5], -5.0, &level(), heights(), Some(&route));
+            // The floor route is timed as one blended run.
+            let floor = rates.route_seconds(out + out.hypot(0.5));
+            let arrived = arrivals(from, [0.0, 0.5], -5.0, &level(), heights(), Some(&route));
+            (floor / choice.retract_seconds(rates), arrived)
         };
         let out = (1..400)
             .map(f64::from)
@@ -755,5 +764,47 @@ mod tests {
             "{:?}",
             arrived[0]
         );
+        // Staying low, the same route goes first however long it is.
+        let low = Heights {
+            retraction: Some(Retraction::Minimum),
+            ..heights()
+        };
+        let arrived = arrivals(from, [0.0, 0.5], -5.0, &level(), low, Some(&route(out)));
+        assert!(
+            arrived[0].iter().all(|point| point.z_chart_depth == -5.0),
+            "{:?}",
+            arrived[0]
+        );
+        // Full retraction never offers it.
+        let full = Heights {
+            retraction: Some(Retraction::Full),
+            ..heights()
+        };
+        let arrived = arrivals(from, [0.0, 0.5], -5.0, &level(), full, Some(&route(out)));
+        assert!(
+            arrived
+                .iter()
+                .all(|path| path.iter().any(|point| point.z_chart_depth > -5.0)),
+            "{arrived:?}"
+        );
+    }
+
+    /// A lift drops through what the level cut at the travel feed and only
+    /// the last of the drop at the entry feed.
+    #[test]
+    fn a_lift_drops_through_cleared_air_at_the_travel_feed() {
+        let from = Some(at([0.0, 0.0], -5.0, MoveKind::Cut));
+        let arrived = arrivals(from, [40.0, 0.0], -5.0, &level(), heights(), None);
+        let lift = &arrived[0];
+        let n = lift.len();
+        assert_eq!(lift[n - 2].kind, MoveKind::Descent, "{lift:?}");
+        assert_eq!(lift[n - 2].z_chart_depth, -5.0 + LAND_MM);
+        assert_eq!(lift[n - 1].kind, MoveKind::Link);
+        assert_eq!(lift[n - 1].z_chart_depth, -5.0);
+        // The descent is timed at the travel feed, not the entry feed.
+        let rates = heights().rates;
+        let descent = rates.seconds(lift[n - 3], lift[n - 2]);
+        let drop = lift[n - 3].z_chart_depth - lift[n - 2].z_chart_depth;
+        assert!(descent < run_seconds(drop, rates.entry / 60.0) / 2.0);
     }
 }
