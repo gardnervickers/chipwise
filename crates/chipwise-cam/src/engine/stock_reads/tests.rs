@@ -606,3 +606,22 @@ fn a_height_test_changes_only_when_the_disc_crosses_the_limit() {
     .unwrap();
     assert!(!touching.holds_snapshot(&slot));
 }
+
+#[test]
+fn contour_box_checks_fit_the_read_budget_and_still_notice_a_slot() {
+    let blank = block();
+    let point = Point3::new(7., 10., 8.);
+    let region = Region::Box(Aabb3 {
+        min: point,
+        max: point + Point3::splat(0.1),
+    });
+    let probes = log(&blank, |stock| {
+        // About as many probes as the Bracket outside profile.
+        for _ in 0..80_000 {
+            assert_eq!(stock.probe(&region, 0.), Presence::Unknown);
+        }
+    })
+    .expect("a contour fits in the existing evidence budget");
+    assert!(probes.holds(&blank));
+    assert!(!probes.holds(&cut(&blank, 7.)));
+}

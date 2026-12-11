@@ -858,10 +858,33 @@ impl StockView for Recorder<'_> {
 
     fn probe(&self, region: &Region, tolerance: f64) -> Presence {
         let region = *region;
-        self.ask_local(
-            move |stock| stock.probe(&region, tolerance),
-            |tiles| tiles.probe(&region),
-        )
+        let answer = self.inner().probe(&region, tolerance);
+        // A contour can ask tens of thousands of these questions. Keep a
+        // box as six coordinates, and a unit verdict without a witness or
+        // lazy digest. Clear and Unknown must still be distinguished.
+        fn verifier(
+            region: impl Fn() -> Region + Send + Sync + 'static,
+            tolerance: f64,
+            answer: Presence,
+        ) -> Check {
+            let ask = move |stock: &dyn StockView| stock.probe(&region(), tolerance);
+            match answer {
+                Presence::Clear => Box::new(move |stock| ask(stock) == Presence::Clear),
+                Presence::Unknown => Box::new(move |stock| ask(stock) == Presence::Unknown),
+                Presence::Material { .. } => Box::new(move |stock| {
+                    let actual = ask(stock);
+                    actual == answer
+                        && input_key(&answer).is_some_and(|key| input_key(&actual) == Some(key))
+                }),
+            }
+        }
+        let check = match region {
+            Region::Box(bounds) => verifier(move || Region::Box(bounds), tolerance, answer),
+            _ => verifier(move || region, tolerance, answer),
+        };
+        self.reads()
+            .push_local(check, 0, |tiles| tiles.probe(&region));
+        answer
     }
 
     fn boundary_within_bounds(&self) -> bool {
