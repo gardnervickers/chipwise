@@ -11,7 +11,7 @@ use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
 use crate::{
     polygon_flow::takes_skipped_load,
     section::{HelixEntry, LINK_MARGIN},
-    section::{Level, MoveKind, PathPoint, Point},
+    section::{Level, MoveKind, PathPoint, Point, PostedModel},
 };
 
 /// A floor route longer than a hop is tried first only when it is no
@@ -482,9 +482,25 @@ fn helix(orbit: &[Point], top: f64, depth: f64) -> Result<Vec<PathPoint>, String
     Ok(path)
 }
 
+/// A pass may start with its centre outside the blank but its cutting
+/// edge on a thin rim. Land with the whole cutter outside and feed in
+/// normally to the original start. Since the centre approaches along the
+/// outward normal in reverse, every point of the blank swept by this lead
+/// is already inside the disc at the start of the cut.
+fn outside_start(to: Point, radius: f64, model: PostedModel) -> Option<Point> {
+    let offset: Point = std::array::from_fn(|i| to[i] - to[i].clamp(model.blank_min[i], model.blank_max[i]));
+    let distance = offset[0].hypot(offset[1]);
+    if distance <= SAME_POINT_MM || distance >= radius {
+        return None;
+    }
+    let shift = (radius + LINK_MARGIN - distance) / distance;
+    Some(std::array::from_fn(|i| to[i] + offset[i] * shift))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level(
     level: &Level,
+    model: PostedModel,
     passes: Vec<Vec<Point>>,
     entries: Vec<HelixEntry>,
     proposed: Vec<Option<Vec<Point>>>,
@@ -587,11 +603,29 @@ pub(super) fn level(
             let stay_down = stay_down.filter(|_| whole);
             let mut refused_at = None;
             let mut cut_ok = false;
-            let choice = choose(*tail, piece[0], depth, level, heights, stay_down);
+            let start = piece[0];
+            let arrived = tail.is_some_and(|p| p.xy() == start && p.z_chart_depth == depth);
+            let approach = outside_start(start, level.tool_radius, model).filter(|_| !arrived);
+            let to = approach.unwrap_or(start);
+            let mut shifted;
+            let stay_down = if let (Some(route), Some(_)) = (stay_down, approach)
+                && let Some(end) = route.last()
+                && (end[0] - start[0]).abs().max((end[1] - start[1]).abs()) <= SAME_POINT_MM
+            {
+                shifted = route.to_vec();
+                *shifted.last_mut().unwrap() = to;
+                Some(shifted.as_slice())
+            } else {
+                stay_down
+            };
+            let choice = choose(*tail, to, depth, level, heights, stay_down);
             let order = choice.order(heights.rates);
             let mut tried = order.len();
             for (attempt, &way) in order.iter().enumerate() {
                 let mut path = choice.candidate(way).to_vec();
+                if approach.is_some() {
+                    path.push(at(start, depth, MoveKind::Lead));
+                }
                 let arrival = path.len();
                 path.extend(
                     piece[1..]
