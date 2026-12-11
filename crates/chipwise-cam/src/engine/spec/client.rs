@@ -593,8 +593,17 @@ pub(super) const DRILL: &[(&str, SettingOverride)] = &[
     ("dwell", STANDARD),
 ];
 
-pub(super) const PECK_DRILL: &[(&str, SettingOverride)] =
-    &[("depth", ESSENTIAL), ("dwell", STANDARD)];
+pub(super) const PECK_DRILL: &[(&str, SettingOverride)] = &[
+    ("depth", ESSENTIAL),
+    ("dwell", STANDARD),
+    (
+        "cycle",
+        SettingOverride {
+            default: Some(DefaultValue::Text("G83")),
+            ..ESSENTIAL
+        },
+    ),
+];
 
 pub(super) const SPOT: &[(&str, SettingOverride)] = &[
     ("depth", ESSENTIAL),

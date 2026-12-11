@@ -463,6 +463,7 @@ impl<'a> Library<'a> {
             Some(kind @ (CutKind::Parallel | CutKind::Waterline | CutKind::Scallop)) => kind,
             _ => default,
         };
+        let peck_drill = operation.method.as_deref() == Some("peck");
         let tool_kind = |tool: &Value| {
             let shape = tool["type"].as_str().unwrap_or("");
             let preferred_shape = shapes.contains(&shape);
@@ -485,6 +486,7 @@ impl<'a> Library<'a> {
                 {
                     Some(CutKind::Drilling)
                 }
+                CutModel::Holes if peck_drill => None,
                 CutModel::Reaming if preferred_shape && drill(tool) => Some(CutKind::Reaming),
                 CutModel::Spot if preferred_shape => Some(CutKind::Drilling),
                 CutModel::Holes | CutModel::Bore
@@ -714,6 +716,7 @@ impl<'a> Library<'a> {
                     // A chosen drill cycle takes a drill or nothing: a mill
                     // would make it a bore.
                     if wanted["hole_method"] == crate::spec::targets::DRILL_METHOD
+                        || peck_drill
                         || thread_pilot && wanted["hole_method"] != "bore"
                     {
                         preferred_drill()
@@ -1062,6 +1065,32 @@ fn chamfer_calculation_target(regions: &[Value], wanted: &Value, reach: f64) -> 
     Some(combined)
 }
 
+// One contour operation uses one tool, one floor and one feed set for
+// every loop. Size the cutter for the full range of the selected guides.
+fn contour_calculation_target(regions: &[Value]) -> Option<Value> {
+    let eligible = regions
+        .iter()
+        .filter(|region| !region["refusal"].is_string());
+    let floor = |region: &Value| {
+        region["selected_floor_z"]
+            .as_f64()
+            .or_else(|| region["floor_z"].as_f64())
+    };
+    let mut combined = eligible
+        .clone()
+        .filter_map(|region| Some((region, floor(region)?)))
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))?
+        .0
+        .clone();
+    if let Some(top) = eligible
+        .filter_map(|region| region["top_z"].as_f64())
+        .reduce(f64::max)
+    {
+        combined["top_z"] = json!(top);
+    }
+    Some(combined)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct CutContext<'a> {
     pub tools: &'a Library<'a>,
@@ -1123,6 +1152,7 @@ impl CutContext<'_> {
                 }
                 CutModel::FlatFinish => floor_calculation_target(regions),
                 CutModel::WallFinish => wall_calculation_target(regions),
+                CutModel::OutsideProfile => contour_calculation_target(regions),
                 _ => None,
             };
             let (results, values) = if let Some(combined) = combined {
@@ -1342,8 +1372,16 @@ impl CutContext<'_> {
             floor
         };
         // Fixture limits and tool reach still read the cut's JSON spelling.
+        let peck_drill = operation.method.as_deref() == Some("peck");
+        let requested_peck = wanted[setting::CYCLE.native].as_str().is_some_and(|mode| {
+            matches!(
+                mode.to_ascii_lowercase().as_str(),
+                "g83" | "g73" | "peck" | "chip_break"
+            )
+        });
         let mut cut = json!({
             "kind":kind.as_str(),
+            "peck_drill":peck_drill || requested_peck,
             "top_z_mm":top,
             "floor_z_mm":floor,
             "depth_z_mm":depth,
@@ -1722,6 +1760,19 @@ impl CutContext<'_> {
             coolant,
         )?;
         let mut values = data.values.clone();
+        if kind == Drilling && peck_drill {
+            settings.resolve("cycle", wanted, &Value::Null, json!("G83"));
+        }
+        if kind == Flat {
+            // The visible limit is the same value the stock check uses.
+            // Engagement used for the feeds model may be shallower.
+            settings.resolve(
+                "stepdown_mm",
+                wanted,
+                &Value::Null,
+                json!(cutting::DEFAULT_FLOOR_SKIN_MM),
+            );
+        }
         if let Some(skin) = self.facing_handoff.finish_skin_mm {
             values["floor_skin_mm"] = json!(skin);
         }

@@ -729,13 +729,13 @@ impl Draft {
             "bulk_feeds" => self.bulk_feeds(body)?,
             "edit" => {
                 let id = op_id.ok_or("missing operation ID")?;
-                self.edit_op(Some(part), id, body)?;
+                let notice = self.edit_op(Some(part), id, body)?;
                 if has_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
                     plan.validate_target_edit(self.prepare(part)?, id, part)?;
                 }
-                json!({"opId":id})
+                json!({"opId":id,"notice":notice})
             }
             "delete" => {
                 let id = op_id.ok_or("missing operation ID")?;
@@ -1028,7 +1028,12 @@ impl Draft {
         Ok(json!({"removed": removed}))
     }
 
-    fn edit_op(&mut self, part: Option<&Part>, id: &str, body: &Value) -> Result<(), String> {
+    fn edit_op(
+        &mut self,
+        part: Option<&Part>,
+        id: &str,
+        body: &Value,
+    ) -> Result<Option<String>, String> {
         for limit in [
             &fields::BOUNDARY,
             &fields::AVOID,
@@ -1047,8 +1052,12 @@ impl Draft {
             .map_err(|error| format!("Invalid operation orientation: {error}"))?;
         let index = self.operation_index(id)?;
         self.validate_flat_finish_edit(index, body)?;
+        let stickout_reset = self.check_stickout_edit(index, body)?;
         let op = &mut self.engine.operations[index];
         let edit = self.ops.entry(id.into()).or_default();
+        if stickout_reset.is_some() {
+            reset_op_param(op, edit, fields::STICKOUT.client);
+        }
         // A saved invalid selection keeps the operation refused, but must not
         // stop the user from renaming, disabling or otherwise editing it.
         let saved = selection_issues(op, Some(edit), part);
@@ -1169,7 +1178,76 @@ impl Draft {
         selection_issues(op, Some(edit), part)
             .into_iter()
             .find(|(key, _)| touched(key) || saved.iter().all(|(old, _)| old != key))
-            .map_or(Ok(()), |(_, reason)| Err(reason))
+            .map_or(Ok(stickout_reset), |(_, reason)| Err(reason))
+    }
+
+    fn check_stickout_edit(&self, index: usize, body: &Value) -> Result<Option<String>, String> {
+        let pin = body["params"].as_object().and_then(|params| {
+            params
+                .iter()
+                .find(|(key, _)| client_param(key) == fields::STICKOUT.client)
+                .map(|(_, value)| value)
+        });
+        let selected_tool = body[fields::TOOL.client].as_str();
+        if pin.is_none() && selected_tool.is_none() {
+            return Ok(None);
+        }
+        let op = &self.engine.operations[index];
+        let edit = self.ops.get(&op.id);
+        let catalog = self.tool_catalog()?;
+        let lookup = |id: &str| {
+            let number = id
+                .strip_prefix('T')
+                .and_then(|digits| digits.parse::<u64>().ok());
+            catalog["tools"].as_array()?.iter().find(|tool| {
+                tool["id"] == id || number.is_some_and(|number| tool["number"] == number)
+            })
+        };
+        let current_tool = edit
+            .and_then(|edit| edit.tool_id.as_deref())
+            .or_else(|| op.overrides.get(fields::TOOL.native)?.as_str())
+            .or_else(|| op.calculated.as_ref()?[fields::TOOL.native].as_str())
+            .and_then(lookup);
+        let tool = if body.get(fields::TOOL.client).is_some() {
+            selected_tool.and_then(lookup)
+        } else {
+            current_tool
+        };
+        let limit = operation_stickout_max(&self.settings, self.engine.tools.max_stickout, tool);
+        if let Some(value) = pin {
+            if value["source"] == "calc" && value.get("value").is_none() {
+                return Ok(None);
+            }
+            let value = value.get("value").unwrap_or(value);
+            if spec::is_part_pick(value) {
+                return Ok(None);
+            }
+            let Some(amount) = value
+                .as_f64()
+                .filter(|amount| amount.is_finite() && *amount > 0.)
+            else {
+                return Err("Enter a positive stickout in mm.".into());
+            };
+            if let Some(limit) = limit.filter(|limit| amount > *limit) {
+                return Err(format!(
+                    "Stickout must be greater than zero and at most {limit:.3} mm for this tool and job."
+                ));
+            }
+            return Ok(None);
+        }
+        let carried = edit
+            .and_then(|edit| {
+                edit.params
+                    .get(fields::STICKOUT.client)
+                    .or_else(|| edit.params.get(fields::STICKOUT.native))
+            })
+            .or_else(|| op.overrides.get(fields::STICKOUT.native))
+            .and_then(Value::as_f64);
+        let changed =
+            tool.is_some() && tool.map(|tool| &tool["id"]) != current_tool.map(|tool| &tool["id"]);
+        Ok(carried.zip(limit).filter(|(amount, limit)| changed && *amount > *limit).map(|(amount, limit)| {
+            format!("Stickout returned to automatic. The limit for this tool and job is {limit:.3} mm. The previous setting was {amount:.3} mm.")
+        }))
     }
 
     fn validate_flat_finish_edit(&self, index: usize, body: &Value) -> Result<(), String> {
@@ -2002,7 +2080,11 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
 }
 
 fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {
-    // The hole method a person chose holds the planner to that cycle.
+    // Keep the chosen workbench method available during the first calculation.
+    if let Some(kind) = edit.kind.as_deref() {
+        authoring::stamp(op, Some(kind));
+    }
+    // The hole method a person chose holds the planner to that cutter type.
     if let Some(method) = edit
         .kind
         .as_deref()
@@ -2184,6 +2266,22 @@ pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
     let setting =
         fields::mapped().find(|setting| setting.client == key || setting.native == key)?;
     supports_parameter(kind, setting.native).then_some(setting.native)
+}
+
+pub fn operation_stickout_max(
+    settings: &Value,
+    job_cap: Option<f64>,
+    tool: Option<&Value>,
+) -> Option<f64> {
+    let cap = match settings["tools"].get("maxStickout") {
+        Some(value) => value.as_f64(),
+        None => job_cap,
+    };
+    let tool_max = tool.and_then(|tool| tool["stickout"].as_f64());
+    match (tool_max, cap) {
+        (Some(tool), Some(cap)) => Some(tool.min(cap)),
+        (tool, cap) => tool.or(cap),
+    }
 }
 
 pub fn flat_finish_param_max(key: &str, tool: Option<&Value>) -> Option<f64> {

@@ -56,6 +56,10 @@ impl<T: ?Sized> Param<T> {
         self.setting.native
     }
 
+    pub const fn label(&self) -> &'static str {
+        self.setting.label
+    }
+
     pub fn get<'a>(&self, object: impl SettingSource<'a>) -> Option<&'a Value> {
         object.setting(self.key())
     }

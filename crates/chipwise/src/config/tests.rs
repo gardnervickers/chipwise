@@ -1252,6 +1252,55 @@ fn only_shop_tools_limits_the_library_to_the_shop() {
     );
 }
 
+#[test]
+fn an_invalid_stickout_preserves_the_tool_and_a_shorter_tool_resets_the_pin() {
+    let part = example_part();
+    let mut draft = Draft::new("coupon.step", &part.sha256);
+    draft.engine.operations.push(Operation {
+        id: "cut".into(),
+        setup: "top".into(),
+        ..Operation::new(OpKind::OutsideProfile)
+    });
+    let catalog = draft.tool_catalog().unwrap();
+    let allowance = |id| {
+        catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == id)
+            .unwrap()["stickout"]
+            .as_f64()
+            .unwrap()
+    };
+    let (long, short) = (allowance("em12"), allowance("em3"));
+    assert!(long > short);
+    let previous = (long + short) / 2.0;
+    draft
+        .edit_op(
+            Some(&part),
+            "cut",
+            &json!({"toolId":"em12","params":{"stickout":previous}}),
+        )
+        .unwrap();
+    let message = draft
+        .edit_op(
+            Some(&part),
+            "cut",
+            &json!({"params":{"stickout":long + 1.0}}),
+        )
+        .unwrap_err();
+    assert!(message.contains(&format!("{long:.3} mm")), "{message}");
+    assert_eq!(draft.ops["cut"].params["stickout"], previous);
+    assert_eq!(draft.ops["cut"].tool_id.as_deref(), Some("em12"));
+    let notice = draft
+        .edit_op(Some(&part), "cut", &json!({"toolId":"em3"}))
+        .unwrap()
+        .unwrap();
+    assert!(notice.contains(&format!("{short:.3} mm")), "{notice}");
+    assert!(!draft.ops["cut"].params.contains_key("stickout"));
+    assert_eq!(draft.ops["cut"].tool_id.as_deref(), Some("em3"));
+}
+
 /// A stickout or trace depth picked on the part is kept as the pick in its
 /// own setting, read again from the part on every plan; a typed number
 /// replaces it (#83).

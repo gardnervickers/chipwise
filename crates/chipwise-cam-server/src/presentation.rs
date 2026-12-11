@@ -944,6 +944,14 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     // Tool selection already has dedicated ID, source and description fields.
     // Keeping the native tool parameter here leaks the ID into report overrides.
     params.remove("tool");
+    if let Some(max) = crate::draft::operation_stickout_max(
+        settings,
+        input.stickout_cap,
+        (!tool.is_null()).then_some(tool),
+    ) && let Some(stickout) = params.get_mut(fields::STICKOUT.client)
+    {
+        stickout["max"] = json!(max);
+    }
     if let Some(coolant) = settings["coolant"].as_str().filter(|mode| *mode != "auto") {
         params
             .entry("coolant")

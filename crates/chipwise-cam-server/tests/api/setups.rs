@@ -2020,3 +2020,57 @@ async fn drill_along(
     }
     ids
 }
+
+#[tokio::test]
+async fn added_contour_in_the_flipped_setup_gets_cutting_defaults() {
+    let part = chipwise_cam::analyse_step(FLIP).unwrap();
+    let model_bottom = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|face| face["kind"] == "plane" && face["direction"][2].as_f64() == Some(-1.0))
+        .min_by(|a, b| {
+            a["centroid"][2]
+                .as_f64()
+                .unwrap()
+                .total_cmp(&b["centroid"][2].as_f64().unwrap())
+        })
+        .unwrap();
+    let chains = part
+        .face_chains(model_bottom["id"].as_u64().unwrap() as usize)
+        .unwrap();
+    assert!(
+        chains.len() > 1,
+        "profile the outside and pocket rim together"
+    );
+    let job = Job::upload_empty("flip.step", FLIP).await;
+    job.planned(1).await;
+    let selected = job
+        .settings(json!({"machine":{"profileId":"generic-mill"}}), 1)
+        .await;
+    let top = job
+        .edit("POST", "/setups", json!({"side":"top"}), rev(&selected))
+        .await;
+    let bottom = job
+        .edit("POST", "/setups", json!({"side":"bottom"}), rev(&top))
+        .await;
+    let setup = bottom["setup"]["id"].as_str().unwrap();
+    let contour = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"contour","setup":setup,"targets":{"chains":chains},
+                   "params":{"floorZ":-1.5}}),
+            rev(&bottom),
+        )
+        .await;
+    let op = &contour["op"];
+    for field in ["stepdown", "stepover", "rpm", "feed"] {
+        assert!(
+            op["params"][field]["value"]
+                .as_f64()
+                .is_some_and(|value| value > 0.),
+            "{field}: {op}"
+        );
+    }
+}

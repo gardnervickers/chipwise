@@ -55,7 +55,11 @@ export function edit(target: Target, field: any, value: any, reset = false) {
     if (widgetOf(field) === 'tool') body = {toolId:value};
     else if (reset || value?.source === 'calc') body = {reset:[field.key]};
     else body = {params:{[field.key]:value}};
-    void enqueue(`Change ${field.label}`, (id) => api.editOp(id, op.id, body));
+    void enqueue(`Change ${field.label}`, async (id) => {
+      const result = await api.editOp(id, op.id, body);
+      if (result?.notice) toast(result.notice);
+      return result;
+    });
     return;
   }
   const write = field.write;

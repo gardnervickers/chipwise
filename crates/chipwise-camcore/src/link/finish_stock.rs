@@ -296,7 +296,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                     column,
                     FinishStockLimit::Depth,
                     format!(
-                        "Incoming stock stands {height:.2} mm above the programmed tip. The finishing depth limit is {depth:.2} mm."
+                        "Incoming stock stands {height:.2} mm above the programmed tip. The stock check allows {depth:.2} mm including {tolerance:.2} mm of tolerance."
                     ),
                 ));
             }
@@ -311,7 +311,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 return Err(self.refusal(
                     curve.start(),
                     FinishStockLimit::Depth,
-                    format!("Could not verify that incoming stock stays within the {depth:.2} mm finishing depth limit along this cut."),
+                    format!("Could not verify incoming stock along this cut. The stock check allows {depth:.2} mm including {tolerance:.2} mm of tolerance."),
                 ));
             }
         };
