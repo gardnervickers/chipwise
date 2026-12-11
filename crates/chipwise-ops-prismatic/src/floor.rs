@@ -206,15 +206,14 @@ impl FloorFinish {
         let mut passes = Vec::new();
         let mut cleanup = Vec::new();
         let one_way = self.one_way();
-        // One-way rows carry on past open edges until the cutter is clear of
-        // the face and the wall stock beside it, as a face toolpath does, so
-        // the tool comes in from outside the part. Zigzag rows, offset loops
-        // and a boundary cleanup follow the floor's own outline.
-        let run_out = match options.pattern {
-            FloorPattern::Parallel { zigzag: false, .. } if !options.boundary_cleanup => {
-                ctx.cutter.profile().max_radius() + options.wall_allowance_mm
-            }
-            _ => 0.0,
+        // Rows and offset loops carry on past open edges until the cutter is
+        // clear of the face and the wall stock beside it, as a face toolpath
+        // does, so the tool comes in from outside the part (#344). A
+        // boundary cleanup follows the floor's own outline.
+        let run_out = if options.boundary_cleanup {
+            0.0
+        } else {
+            ctx.cutter.profile().max_radius() + options.wall_allowance_mm
         };
         for level in levels {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
@@ -383,6 +382,12 @@ impl FloorFinish {
                             let Pass::Chart { info, mut path, .. } = row else {
                                 unreachable!("parallel lines are chart paths")
                             };
+                            // A row runs on past open edges, as one-way
+                            // rows do, so the tool comes in from outside
+                            // the part (#344).
+                            if let Some(grown) = run_out {
+                                path.segments = carry_on(ctx, grown, path.segments)?;
+                            }
                             if self.climb() {
                                 path.segments.reverse();
                                 for segment in &mut path.segments {
@@ -436,6 +441,9 @@ impl FloorFinish {
                 }
             }
             FloorPattern::Offset { inside_out } => {
+                // Loops step in from past the open edges, so the outer ones
+                // start outside the part; at walls the two outlines agree.
+                let region = run_out.unwrap_or(region);
                 let max_insets = (region.bounds().extent().min_element() / (2.0 * stepover)).ceil();
                 if !max_insets.is_finite() || max_insets > 100_000.0 {
                     return Err(invalid(
@@ -687,11 +695,29 @@ fn carry_on(
     else {
         return Ok(segments);
     };
+    // An end moves only where the run-out reaches past it: a closed floor's
+    // row ends stay exactly where they were.
+    let before = (reach - interval.start * span).max(0.0);
+    let after = (interval.end * span - reach - length).max(0.0);
+    if before <= MIN_RUN_OUT_MM && after <= MIN_RUN_OUT_MM {
+        return Ok(segments);
+    }
     Ok(vec![Seg2::Line {
-        from: start + tangent * (interval.start * span).min(reach),
-        to: start + tangent * (interval.end * span).max(reach + length),
+        from: if before > MIN_RUN_OUT_MM {
+            from - tangent * before
+        } else {
+            from
+        },
+        to: if after > MIN_RUN_OUT_MM {
+            to + tangent * after
+        } else {
+            to
+        },
     }])
 }
+
+/// The least run-out worth carrying a row on for, in mm.
+const MIN_RUN_OUT_MM: f64 = 0.01;
 
 /// Rotate a closed loop so it starts at its point closest to `near`,
 /// splitting a straight segment there. Open paths are returned unchanged.
@@ -806,7 +832,7 @@ fn order_zigzag_rows(
 
 impl Pattern for FloorFinish {
     fn fingerprint(&self, h: &mut FingerprintHasher) {
-        h.write_str("chipwise/floor-finish/3");
+        h.write_str("chipwise/floor-finish/4");
         let options = self.options;
         h.write_f64(options.stepover_mm);
         h.write_f64(options.wall_allowance_mm);
@@ -1105,6 +1131,83 @@ mod tests {
             let (low, high) = (from.y.min(to.y), from.y.max(to.y));
             assert!(near(low, -4.3) && near(high, 28.3), "{from:?} {to:?}");
         }
+    }
+
+    /// A floor open at both ends of a slot, between two walls: zigzag rows
+    /// run out past the open ends and offset loops start out there, so the
+    /// tool comes down outside the part (#344).
+    #[test]
+    fn zigzag_rows_and_offset_loops_run_out_past_open_ends() {
+        let chart = PlaneChart::new(
+            Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+        );
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 6.0 }, 20.0).unwrap();
+        let op = OpId("test-floor-open-ends".into());
+        let budget = ToleranceBudget::finishing();
+        let cancellation = Default::default();
+        // Tool centres on a 30 x 20 floor between walls along X; the run-out
+        // reaches a radius and the allowance past each open end.
+        let region = Region2::rectangle(Point2::new(0.0, 3.0), Point2::new(30.0, 17.0)).unwrap();
+        let grown = Region2::rectangle(Point2::new(-3.3, 3.0), Point2::new(33.3, 17.0)).unwrap();
+        let ctx = PatternCtx {
+            op: &op,
+            chart: &chart,
+            region: Some(&region),
+            cutter: &cutter,
+            tolerance: &budget,
+            stock: None,
+            depth: -0.4,
+            cancellation: &cancellation,
+        };
+        let fill = |pattern| {
+            let mut passes = Vec::new();
+            FloorFinish::new(FloorOptions {
+                stepover_mm: 2.0,
+                wall_allowance_mm: 0.3,
+                floor_allowance_mm: 0.0,
+                pattern,
+                boundary_cleanup: false,
+                direction: FloorDirection::Climb,
+                detect_z: None,
+                cut_over_holes_mm: 0.0,
+            })
+            .fill(
+                &ctx,
+                &region,
+                Some(&grown),
+                OffsetOptions::default(),
+                &mut passes,
+            )
+            .unwrap();
+            passes
+                .iter()
+                .map(|pass| {
+                    let Pass::Chart { path, .. } = pass else {
+                        panic!("expected chart pass")
+                    };
+                    path.segments
+                        .iter()
+                        .flat_map(|segment| [segment.from().x, segment.to().x])
+                        .fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], x| {
+                            [low.min(x), high.max(x)]
+                        })
+                })
+                .collect::<Vec<_>>()
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        let zigzag = fill(FloorPattern::Parallel {
+            angle_rad: Some(0.0),
+            zigzag: true,
+        });
+        // Every row but the closing wall loop runs end to end of the run-out.
+        let rows = &zigzag[..zigzag.len() - 1];
+        assert!(rows.len() >= 2, "{zigzag:?}");
+        for [low, high] in rows {
+            assert!(near(*low, -3.3) && near(*high, 33.3), "{zigzag:?}");
+        }
+        let offset = fill(FloorPattern::Offset { inside_out: false });
+        let [low, high] = offset[0];
+        assert!(low < 0.0 && high > 30.0, "{offset:?}");
     }
 
     #[test]
