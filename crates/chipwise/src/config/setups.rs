@@ -491,6 +491,37 @@ mod tests {
         assert_eq!(rows[0][2].abs(), 1.);
     }
 
+    #[test]
+    fn a_rotary_zero_follows_the_exposed_end_after_reconcile() {
+        let part = chipwise_cam::analyse_step(BLIND_HOLE).unwrap();
+        let mut draft = Draft::new("blind-hole.step", &part.sha256);
+        draft.add_setup("top", Some("none")).unwrap();
+        draft.settings["machine"]["profileId"] = json!("xyza-table");
+        draft.settings["stock"] = json!({"mode":"cylinder","axis":"x","grow":1.,"ends":1.});
+        let planned = chipwise_cam::Planner::default()
+            .outline(
+                &part,
+                draft.prepare(&part).unwrap(),
+                &chipwise_cam::engine::NextRegistry::default(),
+            )
+            .unwrap();
+        draft.reconcile(&planned);
+        let setup = draft.setup_preview("top", &json!({}), &part).unwrap();
+        assert_eq!(setup["stock"]["max"][0], 0.);
+        draft.engine.setups[0].rotary_reversed = true;
+        let reversed = draft.setup_preview("top", &json!({}), &part).unwrap();
+        assert_eq!(reversed["stock"]["min"][0], 0.);
+        for i in 1..3 {
+            assert_eq!(setup["frame"]["origin"][i], reversed["frame"]["origin"][i]);
+        }
+        let shifted = draft.setup_preview(
+            "top",
+            &json!({"origin":{"x":"center","offset":[0.,0.,1.]}}),
+            &part,
+        );
+        assert!(shifted.unwrap_err().contains("only shift along X"));
+    }
+
     /// A zero picked on a hole's wall sits on the hole's centre line in X
     /// and Y, with Z0 still on the stock top.
     #[test]

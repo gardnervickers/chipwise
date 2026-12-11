@@ -328,8 +328,14 @@ impl MachineModel {
         }
     }
 
+    pub(crate) fn axis_touch_off(&self) -> Option<[f64; 3]> {
+        self.body_rotary.map(|axis| axis.pivot)
+    }
+
     pub(crate) fn body_rotaries(&self) -> &[RotaryProfile] {
-        self.body_rotary.as_ref().map_or(&self.rotaries, std::slice::from_ref)
+        self.body_rotary
+            .as_ref()
+            .map_or(&self.rotaries, std::slice::from_ref)
     }
 
     /// Validated machine collision geometry, in profile order.

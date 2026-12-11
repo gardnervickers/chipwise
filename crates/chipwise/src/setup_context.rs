@@ -152,13 +152,24 @@ impl SetupContext {
         if let Some([x, y, z]) = self.origin.custom {
             let model = format!("Work zero at STEP model X{x} Y{y} Z{z} mm");
             if self.zero_on_a {
-                let end = match self.selectors().0 {
-                    "min" => "left end",
-                    "max" => "right end",
-                    _ => "middle",
+                let shift = self.origin.offset.unwrap_or_default()[0];
+                let end = self.stock.and_then(|stock| {
+                    let left = stock.min[0] + shift;
+                    let right = stock.max[0] + shift;
+                    if left.abs() < 0.001 {
+                        Some("left")
+                    } else if right.abs() < 0.001 {
+                        Some("right")
+                    } else {
+                        None
+                    }
+                });
+                return match end {
+                    Some(end) => {
+                        format!("Y0 and Z0 on the A axis. X0 at the {end} stock end. {model}")
+                    }
+                    None => format!("Y0 and Z0 on the A axis. {model}"),
                 };
-                let reference = self.reference();
-                return format!("Y0 and Z0 on the A axis. X0 at the {reference} {end}. {model}");
             }
             return model;
         }

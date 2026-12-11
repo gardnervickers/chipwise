@@ -80,8 +80,8 @@ pub fn seat_on_rotary(job: &mut Job, part: &Part) -> Result<(), String> {
         };
         let mut setup = job.setups[index].clone();
         crate::settings::configure_setup(job, index == 0, &mut setup);
-        let on_a = machine.rotaries().len() == 1
-            && rotary.name == chipwise_kinematics::JointName::A;
+        let on_a =
+            machine.rotaries().len() == 1 && rotary.name == chipwise_kinematics::JointName::A;
         if on_a {
             // Default to the exposed end, opposite the chuck. An explicit
             // axial choice is retained. The offset is applied by Frame once.
@@ -89,10 +89,17 @@ pub fn seat_on_rotary(job: &mut Job, part: &Part) -> Result<(), String> {
             if origin.x.is_none() && matches!(origin.xy, crate::OriginXY::MinMin) {
                 let x = setup.axes.rows()?[0];
                 let forward = (0..3).map(|i| x[i] * line.direction[i]).sum::<f64>() > 0.;
-                origin.x = Some(if forward { crate::OriginAxis::Max } else { crate::OriginAxis::Min });
+                origin.x = Some(if forward {
+                    crate::OriginAxis::Max
+                } else {
+                    crate::OriginAxis::Min
+                });
             }
             if origin.offset.is_some_and(|[_, y, z]| y != 0. || z != 0.) {
-                return Err(format!("Setup {}: a fourth-axis zero can only shift along X", setup.id));
+                return Err(format!(
+                    "Setup {}: a fourth-axis zero can only shift along X",
+                    setup.id
+                ));
             }
             origin.y = Some(crate::OriginAxis::Center);
             origin.z = crate::OriginZ::Center;
@@ -347,7 +354,9 @@ pub(crate) fn height_line(
 ) -> Result<Option<Value>, String> {
     let machine = catalogs::job_rotary_model(job).ok();
     let axes = machine.as_ref().map_or(&[][..], |model| model.rotaries());
-    let carried = axes.first().is_some_and(|axis| axis.side == RotarySide::Table);
+    let carried = axes
+        .first()
+        .is_some_and(|axis| axis.side == RotarySide::Table);
     if !carried {
         return Ok(None);
     }
@@ -1011,7 +1020,11 @@ mod three_axis_tests {
             }],
             ..Job::default()
         };
-        let plan = |job| Planner::default().outline(&part, job, &NextRegistry::default()).unwrap();
+        let plan = |job| {
+            Planner::default()
+                .outline(&part, job, &NextRegistry::default())
+                .unwrap()
+        };
         for (reversed, end) in [(false, "max"), (true, "min")] {
             job.setups[0].rotary_reversed = reversed;
             let planned = plan(job.clone());
@@ -1020,7 +1033,9 @@ mod three_axis_tests {
             assert_eq!(super::axis_level(doc), Some(0.));
             let machine = crate::catalogs::job_machine_model(&planned.job).unwrap();
             assert_eq!(machine.rotaries()[0].pivot, [0.; 3]);
-            let kin = machine.kinematics(&chipwise_kinematics::Setup::default()).unwrap();
+            let kin = machine
+                .kinematics(&chipwise_kinematics::Setup::default())
+                .unwrap();
             let mut joints = [0.; 6];
             joints[3] = 90.;
             let axis = kin.joints_for_tip([2., 0., 0.], joints, 35.);
