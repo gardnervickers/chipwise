@@ -29,13 +29,13 @@ test('a swarf finish shows how far the tool leans and on how many faces it cuts'
 
 
 test('a contour shows programmed feeds and their feed per tooth', () => {
-  assert.deepEqual(programmedContour({spindleRpm:8000, finishing:{feedMmMin:4800},
-    roughing:{feedMmMin:3600}, slotting:{feedMmMin:2400}}, 3), [
+  assert.deepEqual(programmedContour({finishing:{feedMmMin:4800},
+    roughing:{feedMmMin:3600}, slotting:{feedMmMin:2400}}, 8000, 3), [
     ['Spindle', '8000 rpm'], ['Finish feed', '4800 mm/min · 0.2 mm/tooth'],
     ['Roughing feed', '3600 mm/min · 0.15 mm/tooth'], ['Slotting feed', '2400 mm/min · 0.1 mm/tooth'],
   ]);
   assert.deepEqual(cutData({chipLoad:0.045}, true), [['Modeled chip load', '0.045 mm/tooth']]);
-  assert.deepEqual(programmedContour({}, 3), []);
+  assert.deepEqual(programmedContour({}, undefined, 3), []);
 });
 
 test('a positive finish limit rejects an out-of-range edit and allows reset', () => {

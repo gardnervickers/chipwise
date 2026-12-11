@@ -42,12 +42,11 @@ export function readFeed(field: any, raw: string, params: Record<string, any> = 
 
 // Chip load, surface speed and spindle load: the numbers a machinist checks
 // a cut by. [label, value with unit] for those the plan reported.
-export function programmedContour(passes: any, flutes: number): [string, string][] {
-  const rpm = passes?.spindleRpm;
-  if (!(rpm > 0)) return [];
+export function programmedContour(passes: any, rpm: number, flutes: number): [string, string][] {
+  if (!passes || !(rpm > 0)) return [];
   const result: [string, string][] = [['Spindle', `${num(rpm, 2)} rpm`]];
-  for (const [key, label] of [['finishing', 'Finish'], ['roughing', 'Roughing'], ['slotting', 'Slotting']]) {
-    const feed = passes[key]?.feedMmMin;
+  for (const [pass, label] of [[passes.finishing, 'Finish'], [passes.roughing, 'Roughing'], [passes.slotting, 'Slotting']]) {
+    const feed = pass?.feedMmMin;
     if (!(feed > 0)) continue;
     const perTooth = flutes > 0 ? ` · ${num(feed / (rpm * flutes), 3)} mm/tooth` : '';
     result.push([`${label} feed`, `${num(feed, 2)} mm/min${perTooth}`]);

@@ -298,7 +298,7 @@ export function OpPane({op: raw}: {op: any}) {
     onValuePick:(field, on) => opAction(op, 'value-pick', on ? {key:field.key, pick:field.pick} : {})};
   const passes = op.readouts?.contourPasses;
   const cutter = S.job!.toolLibrary?.find((tool: any) => tool.id === op.toolId);
-  const programmed = op.status === 'generated' ? programmedContour(passes, cutter?.flutes) : [];
+  const programmed = op.status === 'generated' ? programmedContour(passes, op.readouts?.programmedSpindleRpm, cutter?.flutes) : [];
   const group = groups.find(({step}: any) => step.id === open);
   const tilts = Boolean(S.job!.rotaryAxes?.length && indexes(kind));
   let body: any = null;

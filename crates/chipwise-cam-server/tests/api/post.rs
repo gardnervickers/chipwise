@@ -392,7 +392,7 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
     let speeds = section["spindleSpeedsRpm"].as_array().unwrap();
     assert_eq!(speeds.len(), 1, "{section}");
     let rpm = speeds[0].as_f64().unwrap();
-    let published_rpm = profile["readouts"]["contourPasses"]["spindleRpm"]
+    let published_rpm = profile["readouts"]["programmedSpindleRpm"]
         .as_f64()
         .unwrap();
     assert!((published_rpm - rpm).abs() <= 0.01, "{profile}");
