@@ -174,7 +174,7 @@ pub(super) fn verify(
         if lines.nth(line - previous - 1).map(str::trim) != Some(block.as_str()) {
             return Err(fail(
                 Some(line),
-                format!("Expected XYZ clearance entry block {block}"),
+                format!("Expected clearance positioning block {block}"),
             ));
         }
         previous = line;

@@ -88,7 +88,7 @@ fn replay_and_post(machine: &str, custom: bool) {
             assert!(blocks[change + 3].starts_with("G0 Z"));
             assert!(blocks[change + 4].starts_with("G0 X"));
             assert!(blocks[change + 4].contains(" Y") && !blocks[change + 4].contains(" Z"));
-            assert!(file.text.ends_with("G0 A0\nM2\n"));
+            assert!(file.text.ends_with("G0 A0\nG49\nM2\n"));
         }
     }
 }

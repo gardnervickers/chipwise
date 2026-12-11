@@ -283,7 +283,7 @@ impl MachineModel {
         })
     }
 
-    /// The original machine record, including its TCP controller configuration.
+    /// The effective work-frame machine record, including its TCP configuration.
     pub fn machine(&self) -> &Machine {
         &self.source
     }

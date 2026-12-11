@@ -617,8 +617,33 @@ fn table_indexes_at_clearance_and_approaches_the_new_tools_own_start() {
                 }
             }
         }
-        assert_eq!(blocks[blocks.len() - 2], home);
-        let changed = mutate(&posted.text, blocks.len() - 1, |_| "G0 A1".into());
+        let return_line = *posted.rotary_position_lines.last().unwrap();
+        assert_eq!(blocks[return_line - 1], home);
+        let simulation = decode_with_tools(
+            &posted.text,
+            &posted.machine_config,
+            kin.as_ref(),
+            &[],
+            None,
+            &posted.gauge_lengths,
+        );
+        assert!(
+            simulation
+                .findings
+                .iter()
+                .all(|f| f.severity != Severity::Error),
+            "{:?}",
+            simulation.findings
+        );
+        let returned = simulation.move_at_line(return_line).unwrap();
+        assert!(
+            (returned.from[2] - 60.).abs() < 0.001,
+            "{dialect} {:?}",
+            returned.from
+        );
+        assert_eq!(returned.from[..3], returned.to[..3]);
+        assert_eq!(returned.to[3], 0.);
+        let changed = mutate(&posted.text, return_line, |_| "G0 A1".into());
         assert_eq!(
             job.verify(dialect, &options(), &changed).kind,
             ErrorKind::Readback

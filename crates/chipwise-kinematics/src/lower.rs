@@ -983,10 +983,11 @@ impl<'a> Env<'a> {
             }
             prior = Some(end.state.clone());
         }
-        if carried.park_after
-            && let (Some(state), Some(node), Some(z)) =
-                (&prior, nodes.last(), options.table_clearance_z)
-        {
+        if let (Some(state), Some(node), Some(z)) = (
+            &prior,
+            nodes.last(),
+            options.table_clearance_z.filter(|_| carried.park_after),
+        ) {
             context.vertical_clearance(state, z, &node.at, false)?;
         }
         control.report(op, LowerStage::Emit, 1.0)?;

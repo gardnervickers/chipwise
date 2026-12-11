@@ -809,6 +809,13 @@ impl<'a> Writer<'a> {
         for header in self.request.header_comments {
             self.comment("PROGRAM", header)?;
         }
+        if let Some(z) = self.table_clearance() {
+            let z = (z * 1000.).ceil() / 1000.;
+            self.comment(
+                "PROGRAM",
+                &format!("Table index clearance at M6 requires tip Z {z:.3} mm or higher in machine-aligned work coordinates."),
+            )?;
+        }
         for (id, tool) in self.request.tools {
             let info = tool.comment.as_deref().unwrap_or(id);
             self.comment(
@@ -984,9 +991,6 @@ impl<'a> Writer<'a> {
         let shutdown = self.block("M5 M9")?;
         self.expect_spindle(shutdown, "M5", None, Some(DecodedDirection::Off));
         self.expect_coolant(shutdown, "M9");
-        if self.switch.is_some() {
-            self.cancel()?;
-        }
         if self.table_clearance().is_some() {
             // Lowering retracts the last tool above the whole swept table.
             // Return with TCP off so the carriage stays put during the turn.
@@ -999,7 +1003,20 @@ impl<'a> Writer<'a> {
             {
                 return Err(self.bad("The table zero is outside rotary travel"));
             }
+            // Keep the independent length offset active through the return.
+            // Otherwise a final joint-mode turn could be replayed at the
+            // spindle gauge line instead of the withdrawn tip.
+            match self.switch {
+                Some(Switch::SeparateM { off, .. }) => self.switch_m(off)?,
+                Some(Switch::LengthG { .. }) => self.cancel()?,
+                _ => {}
+            }
             self.rotary_position([0.; 3])?;
+            if !matches!(self.switch, Some(Switch::LengthG { .. })) {
+                self.tool_length("G49", None)?;
+            }
+        } else if self.switch.is_some() {
+            self.cancel()?;
         }
         for block in self.desc.end {
             self.block(block)?;

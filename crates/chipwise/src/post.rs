@@ -46,7 +46,6 @@ pub(crate) fn resolved_options(
         return Err("TCP posting requires controller-managed tool changes".into());
     }
     options.air_via_m7 = saved.air_via_m7;
-    options.g28 |= saved.g28;
     options.path_mode.get_or_insert(saved.path_mode);
     options
         .blend_tolerance_mm

@@ -65,9 +65,11 @@ optional `g28: true` Z retracts as controller-managed motion, with the
 arrival pose assumed at the start of the next lowered move. Verify the
 controller's M6 arrival and any stored G28 route independently.
 
-The STEP app uses the job's stored G28 policy, enabled by default. It
-requires the stored Z and the M6 arrival to clear the setup with the
-longest tool. The tool change itself has no modeled travel time.
+On a rotary table without head axes the STEP app uses the job's stored
+G28 policy, enabled by default. It requires the stored Z and the M6
+arrival to clear the setup with the longest tool. The tool change itself
+has no modeled travel time.
+
 On a table-only machine the app bounds the stock and fixture sweep in
 machine-aligned work coordinates. The outgoing tool retracts above that
 sweep. The new tool indexes directly at the tool-change position, takes
@@ -234,8 +236,8 @@ differs in `linuxcnc-tcp`.
   cycle alongside already expanded moves and compact that recorded run.
   TCP needs canonical cycle intent and the supported peck reentry.
 - **Tool changes and clearance.** The standalone TCP dialect defaults to
-  no G28. The STEP app supplies the job's G28 policy and the setup
-  clearance from lowering. TCP assumes the lowered next move's start as
+  no G28. The STEP app supplies the job's G28 policy for rotary
+  tables and the setup clearance from lowering. TCP assumes the lowered next move's start as
   the nominal M6 arrival and requires controller-managed tool changes.
 - **Modal handoffs and coolant.** The TCP post emits flood M8, mist M7 and
   off M9. A LinuxCNC job with an explicit `air_via_m7` mapping uses M7 for air.
