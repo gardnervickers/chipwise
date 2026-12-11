@@ -127,6 +127,7 @@ impl NextPlanError {
                         );
                         ("tool_clearance", detail)
                     }
+                    PlanErrorKind::HolePartCollision => ("hole_part_collision", message.to_owned()),
                     PlanErrorKind::ThreadPilotMissing => {
                         ("thread_pilot_missing", message.to_owned())
                     }

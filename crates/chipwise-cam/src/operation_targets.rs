@@ -486,6 +486,23 @@ fn resolve_geometry(
     geometry_without_chains(operation, templates, surface)
 }
 
+pub(crate) fn indexed_hole_hint(kind: OpKind) -> Option<&'static str> {
+    match kind {
+        OpKind::Thread | OpKind::Tap => {
+            Some("Pick threaded holes that open toward the selected tool axis.")
+        }
+        OpKind::Drilling
+        | OpKind::Reaming
+        | OpKind::Counterbore
+        | OpKind::Bore
+        | OpKind::Spot
+        | OpKind::Holes => {
+            Some("Pick holes that open toward the selected tool axis or flip the tool direction.")
+        }
+        _ => None,
+    }
+}
+
 fn geometry_without_chains(
     operation: &Operation,
     templates: &[Value],
@@ -805,6 +822,11 @@ fn geometry_without_chains(
         });
     }
     if !missing_faces.is_empty() || !missing_features.is_empty() {
+        if operation.orientation.is_some()
+            && let Some(hint) = indexed_hole_hint(kind)
+        {
+            return Err(hint.into());
+        }
         return Err("one or more selected face, edge, or feature IDs have no reachable geometry for this operation".into());
     }
     if surface_finish {
@@ -849,6 +871,11 @@ fn geometry_without_chains(
         }
         0 => Err("no matching reachable geometry for these targets in this setup".into()),
         1 => Ok(matches.remove(0)),
+        // Each indexed hole has its own template. Preserve the chart only
+        // when the entire pick was resolved in that frame.
+        _ if matches.iter().all(|target| target["index_chart"] == true) => {
+            Ok(json!({"regions":matches, "index_chart":true}))
+        }
         _ => Ok(json!({"regions":matches})),
     }
 }
@@ -1477,6 +1504,43 @@ mod tests {
             geometry(&spot, &templates, &surface).unwrap()["centers"],
             json!([[1., 2.]])
         );
+    }
+
+    #[test]
+    fn multiple_indexed_holes_keep_their_chart_only_when_every_pick_matches() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let setup = json!({});
+        let surface = SurfaceTargets::new(&part, &setup);
+        for kind in [OpKind::Spot, OpKind::Holes] {
+            let operation = Operation {
+                orientation: Some(crate::Orientation::Rotary {
+                    a: Some(28.),
+                    b: None,
+                    c: None,
+                }),
+                targets: Some(OperationTargets {
+                    features: vec!["hole-1".into(), "hole-2".into()],
+                    ..Default::default()
+                }),
+                ..Operation::new(kind)
+            };
+            let mut templates = [1, 2].map(|n| {
+                json!({"kind":kind, "centers":[[n,2.]], "features":[format!("hole-{n}")], "index_chart":true})
+            });
+            let picked = geometry(&operation, &templates, &surface).unwrap();
+            assert_eq!(picked["index_chart"], true);
+            assert_eq!(picked["regions"].as_array().unwrap().len(), 2);
+            templates[1]["index_chart"] = json!(false);
+            assert_ne!(
+                geometry(&operation, &templates, &surface).unwrap()["index_chart"],
+                true
+            );
+            let missing = geometry(&operation, &templates[..1], &surface).unwrap_err();
+            assert!(missing.contains("selected tool axis"), "{missing}");
+        }
     }
 
     /// A rotary rough with nothing picked takes the bar's own turned

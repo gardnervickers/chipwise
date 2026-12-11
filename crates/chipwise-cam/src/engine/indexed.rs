@@ -189,20 +189,8 @@ pub(crate) fn prepare(
                 .geometry
                 .as_ref()
                 .is_some_and(|geometry| geometry.get("template").is_none());
-    if matches!(
-        operation.kind,
-        OpKind::Drilling
-            | OpKind::Reaming
-            | OpKind::Counterbore
-            | OpKind::Bore
-            | OpKind::Spot
-            | OpKind::Holes
-            | OpKind::Tap
-    ) && !direct
-    {
-        return Err(invalid(
-            "Supply authored hole geometry in the indexed chart for this selection".into(),
-        ));
+    if !direct && let Some(hint) = crate::operation_targets::indexed_hole_hint(operation.kind) {
+        return Err(invalid(hint.into()));
     }
     if !direct {
         match operation.kind {

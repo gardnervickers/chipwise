@@ -118,6 +118,14 @@ fn hole_cycles_link_at_r_then_above_an_obstructed_traverse() {
     assert_eq!(returns, [3.5, 3.5, 3.5], "{raised:?}");
     assert_eq!(floored(0.5), spans);
 
+    // A valid approach can still drive the drill through the part.
+    holes[0].1.depth = 4.0;
+    let gouge = linker
+        .link_cycles(Unit3::Z, &holes, None, &job, &env)
+        .unwrap_err();
+    assert_eq!(gouge.kind, PlanErrorKind::HolePartCollision);
+    assert!(gouge.message.contains("gouge the part"), "{gouge}");
+
     holes[0].1.top.z = -1.1;
     holes[0].1.depth = 0.9;
     holes[0].1.retract = 5.1;
