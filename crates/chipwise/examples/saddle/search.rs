@@ -20,11 +20,30 @@ fn estimate(plan: &chipwise::Plan) -> f64 {
     seconds
 }
 
-fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
-    evaluate(part, tool, h, all, Coupon::Saddle)
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Policy {
+    Axial,
+    Geometry,
+    Diverse,
+    Exhaustive,
 }
 
-pub(super) fn evaluate(part: &Part, tool: &str, h: f64, all: bool, coupon: Coupon) -> Value {
+fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
+    evaluate(
+        part,
+        tool,
+        h,
+        if all {
+            Policy::Exhaustive
+        } else {
+            Policy::Axial
+        },
+        Coupon::Saddle,
+    )
+}
+
+pub(super) fn evaluate(part: &Part, tool: &str, h: f64, policy: Policy, coupon: Coupon) -> Value {
+    let all = policy == Policy::Exhaustive;
     let start = Instant::now();
     let mut attempts = Vec::new();
     let mut planned = 0;
@@ -36,14 +55,17 @@ pub(super) fn evaluate(part: &Part, tool: &str, h: f64, all: bool, coupon: Coupo
     if all {
         frames.extend([Rising, Falling]);
     }
-    let geometry_driven = !all && coupon != Coupon::Saddle;
+    let geometry_driven = matches!(policy, Policy::Geometry | Policy::Diverse);
     if geometry_driven {
         frames = match geometry::candidates(part, coupon) {
             Ok(v) => v,
             Err(e) => return json!({"tool":tool,"target_mm":h,"error":e.to_string()}),
         };
     }
-    let proposal = format!("{frames:?}");
+    if policy == Policy::Diverse {
+        geometry::diversify(&mut frames);
+    }
+    let proposal: Vec<_> = frames.iter().map(|f| format!("{f:?}")).collect();
     let leader = frames[0];
     for reserve in [false, true] {
         let mut pool = Vec::new();
@@ -74,13 +96,13 @@ pub(super) fn evaluate(part: &Part, tool: &str, h: f64, all: bool, coupon: Coupo
         }
         // Preserve frame order on ties regardless of parallel completion.
         // If the first proposal fails the sampled screen, retry the two
-        // cheapest frames with the same spacing reserve as the oracle.
+        // retained frames with the same spacing reserve as the oracle.
         if !all {
             pool.sort_by(|a, b| a.0.total_cmp(&b.0));
             if !reserve {
                 if geometry_driven {
                     // Check both the geometry leader and the feed-time leader.
-                    // If they agree, include the next distinct axis.
+                    // If they agree, retain the next cheapest start.
                     let other = pool.iter().position(|p| p.1 == leader).unwrap_or(0);
                     if other > 1 {
                         pool.swap(1, other);
@@ -108,6 +130,9 @@ pub(super) fn evaluate(part: &Part, tool: &str, h: f64, all: bool, coupon: Coupo
                 Ok(r) => {
                     entry["machine_s"] = r["machine_s"].clone();
                     entry["peak_mm"] = r["fine"]["relief"]["max_mm"].clone();
+                    entry["bracket_fraction"] = r["fine"]["relief"]["coverage"].clone();
+                    entry["sweep_fraction"] = r["fine"]["relief"]["sweep_coverage"].clone();
+                    entry["grids"] = r["fine"]["grids"].clone();
                     let pass = direction::meets_target(&r["fine"], h);
                     entry["pass"] = json!(pass);
                     if pass

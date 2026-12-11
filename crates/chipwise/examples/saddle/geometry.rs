@@ -41,7 +41,17 @@ pub(super) fn candidates(part: &Part, coupon: Coupon) -> Result<Vec<Frame>, Box<
     Ok(propose(normals))
 }
 
-pub(super) fn compare(all: bool) -> Result<(), Box<dyn Error>> {
+// The second policy covers both diagonals when one leads on slope.
+// Keep four proposals by trading the alternate axial start.
+pub(super) fn diversify(frames: &mut [Frame]) {
+    match frames[0] {
+        Falling => frames[3] = Rising,
+        Rising => frames[3] = Falling,
+        _ => {}
+    }
+}
+
+pub(super) fn compare(policy: search::Policy) -> Result<(), Box<dyn Error>> {
     macro_rules! patch {
         ($name:literal,$k:expr,$b:expr,$l:expr) => {
             (
@@ -59,11 +69,14 @@ pub(super) fn compare(all: bool) -> Result<(), Box<dyn Error>> {
         patch!("bank", 0., -1., 0.09),
         patch!("skew", -0.019, 0.5, 0.04),
         patch!("channel", 0.04, 0., 0.05),
+        patch!("bevel", 0., -0.7, 0.12),
+        patch!("incline", 0., 1., -0.11),
+        patch!("flute", 0.006, -1., 0.06),
     ] {
         let part = Part::from_step(bytes)?;
         for h in [0.005, 0.010] {
             for tool in ["bm3", "bm6"] {
-                let mut result = search::evaluate(&part, tool, h, all, coupon);
+                let mut result = search::evaluate(&part, tool, h, policy, coupon);
                 result["part"] = json!(name);
                 println!("{result}");
             }
