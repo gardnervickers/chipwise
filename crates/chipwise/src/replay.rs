@@ -63,7 +63,7 @@ use crate::{
     frame::{Frame, setup_frame},
     mesh::simulation_mesh,
     post::{self, Lowering},
-    program::{LoweredSetup, has_collision, plan_setup},
+    program::{LoweredSetup, PlaybackProgram, has_collision, plan_setup},
     threads,
 };
 
@@ -118,9 +118,8 @@ pub struct Replay {
     pub lowering: Option<Lowering>,
     pub transferred: bool,
     pub stock_coverage: StockCoverage,
-    /// Jerk-limited seconds as the post's controller blends the program,
-    /// beside the playback clock's exact-stop timing: the total and each
-    /// operation's motion. Only a posted replay has the certified blends.
+    /// Jerk-limited seconds confirmed with the posted program's blend
+    /// options. Unavailable when the post or controller model is unavailable.
     pub machine_total: Option<f64>,
     pub machine_ops: BTreeMap<String, f64>,
     pub motion: MotionProgram,
@@ -414,8 +413,8 @@ impl<'a> ReplayProgram<'a> {
                     lower_for_view(part, planned, program, Some(failure), canceled, memo)?;
                 failures = viewable.findings;
                 left_out = viewable.left_out;
-                let lowered = Arc::new(viewable.lowered);
-                let motion = lowered_motion(&lowered, &frame);
+                let motion = lowered_motion(&viewable.playback, &frame);
+                let lowered = Arc::new(viewable.playback.setup);
                 (lowered, motion, None, None)
             }
         };
@@ -767,13 +766,14 @@ impl Playback {
                 lowered
             },
         );
-        let lowered = lowered?.lowered;
+        let playback = lowered?.playback;
+        let lowered = &playback.setup;
         let transfer = handover
             .as_ref()
             .and_then(|(stock, transform)| StockTransfer::new(&**stock, *transform));
         let simulation_mesh = simulation_mesh(part, planned, setup_id)?;
         let frame = setup_frame(planned, Some(setup_id))?;
-        let mut motion = lowered_motion(&lowered, &frame);
+        let mut motion = lowered_motion(&playback, &frame);
         let ops = lowered
             .lowering
             .lowered
@@ -792,7 +792,7 @@ impl Playback {
             part,
             planned,
             program,
-            lowered: &lowered,
+            lowered,
             frame,
             machine: machine.as_ref(),
             stock_box: (min, max),
@@ -1012,10 +1012,13 @@ impl StockSweep<'_> {
 }
 
 /// The planned motion in the setup work frame, for a setup the post refused.
-fn lowered_motion(lowered: &LoweredSetup, frame: &Frame) -> MotionProgram {
-    let moves = lowered::joint_moves(&lowered.lowering.lowered)
-        .into_iter()
-        .map(|mut movement| {
+fn lowered_motion(playback: &PlaybackProgram, frame: &Frame) -> MotionProgram {
+    let lowered = &playback.setup;
+    let moves = playback
+        .moves()
+        .map(|(motion, start, duration)| {
+            let mut movement =
+                lowered::timed_joint_move(playback.lowered(), motion, start, duration);
             let work = |joints: &mut chipwise_kinematics::Joints| {
                 let [x, y, z, ..] = *joints;
                 joints[..3].copy_from_slice(&frame.work([x, y, z]));
@@ -1051,8 +1054,12 @@ fn lowered_motion(lowered: &LoweredSetup, frame: &Frame) -> MotionProgram {
             .map(|tool| lowered.assignments[&tool.id.0].number)
             .collect(),
         findings: Vec::new(),
-        total: lowered.lowering.lowered.total_time_s,
-        timing: Timing::Feed,
+        total: playback.total_s(),
+        timing: if playback.controller.is_some() {
+            Timing::Controller
+        } else {
+            Timing::Feed
+        },
         max_tip_feed_ratio: 1.0,
         winding_turns: 0.0,
         winding_turns_by_axis: BTreeMap::new(),
@@ -1092,7 +1099,7 @@ fn planned_feed(item: &LoweredItem) -> Option<f64> {
 
 /// A setup lowered so that it can be viewed, and what that took.
 struct Viewable {
-    lowered: LoweredSetup,
+    playback: PlaybackProgram,
     /// Why the setup cannot run as planned, one finding for each failure.
     findings: Vec<Finding>,
     /// The operations left out, each with the id of the finding that says
@@ -1119,7 +1126,8 @@ fn lower_for_view(
     let mut left_out = Vec::new();
     let mut program = std::borrow::Cow::Borrowed(program);
     let mut preview = false;
-    let mut posting = failure.is_some();
+    let replay = failure.is_some();
+    let mut posting = replay;
     let mut failure = failure;
     loop {
         if let Some(error) = failure.take() {
@@ -1167,17 +1175,27 @@ fn lower_for_view(
             }
         }
         posting = false;
-        let lowered = if preview {
-            LoweredSetup::build_preview(part, planned, &program, Some(canceled), memo)
-        } else if let Some(memo) = memo {
-            LoweredSetup::build_remembering(part, planned, &program, Some(canceled), memo)
+        let playback = if replay {
+            // A failed post is checked on its fallback lowering, independently
+            // of the controller estimate used for the viewer.
+            let lowered = if preview {
+                LoweredSetup::build_preview(part, planned, &program, Some(canceled), memo)
+            } else if let Some(memo) = memo {
+                LoweredSetup::build_remembering(part, planned, &program, Some(canceled), memo)
+            } else {
+                LoweredSetup::build(part, planned, &program, Some(canceled))
+            };
+            lowered.map(|setup| PlaybackProgram {
+                setup,
+                controller: None,
+            })
         } else {
-            LoweredSetup::build(part, planned, &program, Some(canceled))
+            PlaybackProgram::build(part, planned, &program, Some(canceled), memo, preview)
         };
-        match lowered {
-            Ok(lowered) => {
+        match playback {
+            Ok(playback) => {
                 return Ok(Viewable {
-                    lowered,
+                    playback,
                     findings,
                     left_out,
                 });
