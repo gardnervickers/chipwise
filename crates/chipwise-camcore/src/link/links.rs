@@ -1020,10 +1020,16 @@ impl State {
                 };
                 // On a rotary the tool points away from the axis at both
                 // ends, and the table turns it round at the clearance
-                // radius (#340). Any other change of axis turns the tool
-                // at its station, inside a ball of twice its reach.
+                // radius (#340) to over the start of the cut. An entry
+                // that starts beside that is reached along the clearance.
+                // Any other change of axis turns the tool at its station,
+                // inside a ball of twice its reach.
                 let turn = changes_axis
-                    .then(|| Turn::radial(via, from_top, top, checks.radius))
+                    .then(|| {
+                        let cut = access.moves.last().map_or(target, |motion| motion.end());
+                        exit(via, cut)
+                            .and_then(|over| Turn::radial(via, from_top, over, checks.radius))
+                    })
                     .flatten();
                 let turned = match &turn {
                     Some(turn) if !checks.turn(turn)? => {
@@ -1088,8 +1094,8 @@ impl State {
                     );
                 }
             }
-            connection.add(approach, checks, tag);
-            connection.add(access.moves.iter().copied(), checks, tag);
+            let descent = approach.into_iter().chain(access.moves.iter().copied());
+            connection.add(entry::through_air(checks, descent)?, checks, tag);
             connection.entry = Some(access.selection);
             return Ok(Some(connection));
         }
@@ -1135,7 +1141,11 @@ impl State {
         let mut connection = Connection::new(LinkKind::StayDown);
         connection.add(withdrawal, checks, tag);
         connection.add(shift, checks, tag);
-        connection.add(access.moves.iter().copied(), checks, tag);
+        connection.add(
+            entry::through_air(checks, access.moves.iter().copied())?,
+            checks,
+            tag,
+        );
         connection.entry = Some(access.selection);
         Ok(Some(connection))
     }
@@ -1217,8 +1227,8 @@ impl State {
             motion => motion,
         };
         connection.add(shift, checks, &shift_tag);
-        connection.add(approach, checks, tag);
-        connection.add(access.moves.iter().copied(), checks, tag);
+        let descent = approach.into_iter().chain(access.moves.iter().copied());
+        connection.add(entry::through_air(checks, descent)?, checks, tag);
         connection.entry = Some(access.selection);
         Ok(Some(connection))
     }

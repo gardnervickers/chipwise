@@ -752,6 +752,44 @@ fn solid_stock_helix_uses_tool_scaled_radius_and_bounded_ramp_angle() {
 }
 
 #[test]
+fn a_helix_turns_only_as_far_as_its_rise_after_a_fed_drop_through_air() {
+    // The blank's top stands 0.6 mm over the start. At this angle a whole
+    // turn of the helix would descend 1.65 mm.
+    let stock = blank(-3.0);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let ramp_angle = 0.5_f64;
+    let options = LinkOptions {
+        entry: vec![EntryStyle::Helix {
+            radius_fraction: 0.6,
+            ramp_angle,
+        }],
+        ..LinkOptions::default()
+    };
+    let (path, _) = linked(&tool, Some(&stock), &[], DQuat::IDENTITY, options).unwrap();
+    let moves: Vec<_> = fixed_moves(&path).collect();
+    let [rapid, drop, helix, cut, ..] = moves.as_slice() else {
+        panic!("Expected a rapid, a drop and a helix onto the cut: {moves:?}");
+    };
+    assert_eq!(rapid.kind, MoveKind::Rapid);
+    // Below where a rapid is proved, the drop to the top of the helix is
+    // in air over the stock and fed as a link, not as a plunge.
+    assert_eq!(drop.kind, MoveKind::Link);
+    assert_eq!(drop.feed, Feed::PerMinute(180.0));
+    assert_eq!(drop.curve.end(), helix.curve.start());
+    assert!(drop.curve.end().z >= 0.6 + 0.4 - 1e-6, "{drop:?}");
+    assert_eq!(helix.kind, MoveKind::Ramp);
+    assert_eq!(helix.curve.end(), START);
+    assert_eq!(cut.kind, MoveKind::Cut);
+    let sweep = helix.curve.sweep().unwrap();
+    assert!(sweep < std::f64::consts::TAU, "{sweep} rad");
+    let rise = helix.curve.start().z - START.z;
+    let angle = rise.atan2(helix.curve.radius().unwrap() * sweep);
+    assert!((angle - ramp_angle).abs() < 1e-6, "{angle} rad");
+    // Nothing fed as a link touches the stock.
+    replay(&path, &tool, &stock);
+}
+
+#[test]
 fn solid_bound_without_linker_stock_allows_cutting_entry() {
     let stock = blank(-3.0);
     let assembly = tool(CutterShape::Flat { diameter: 0.8 });
@@ -1652,7 +1690,9 @@ fn a_crease_under_a_thin_skin_is_entered_by_a_fed_drop() {
     let [.., fast, slow] = entry.as_slice() else {
         panic!("expected a fast drop and a plunge through the skin: {entry:?}");
     };
-    assert_eq!((fast.kind, slow.kind), (MoveKind::Ramp, MoveKind::Plunge));
+    // The drop is fed fast, as a link where the stock proves it in air.
+    assert!(matches!(fast.kind, MoveKind::Ramp | MoveKind::Link), "{fast:?}");
+    assert_eq!(slow.kind, MoveKind::Plunge);
     assert_eq!(slow.curve.end(), START);
     assert!(slow.curve.length() < 0.5, "{}", slow.curve.length());
     replay(&path, &ball, &stock);

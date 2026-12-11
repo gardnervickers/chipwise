@@ -344,7 +344,11 @@ fn minimum_lift_transfers_clear_the_stock_top_by_its_gap() {
                 _ => None,
             })
             .flatten()
-            .filter(|motion| matches!(motion.kind, MoveKind::Link | MoveKind::Rapid))
+            // A fed drop down a column may be a link too.
+            .filter(|motion| {
+                let d = motion.curve.end() - motion.curve.start();
+                matches!(motion.kind, MoveKind::Link | MoveKind::Rapid) && d.x.hypot(d.y) > 1e-9
+            })
             .map(|motion| motion.curve.start().z.min(motion.curve.end().z))
             .fold(f64::INFINITY, f64::min)
     };
@@ -524,7 +528,8 @@ fn axial_moves_between_pieces_feed_only_near_the_stock() {
         })
         .flatten()
         .collect();
-    // Each approach after the first rapids down its column and feeds the rest.
+    // Each approach after the first rapids down its column and feeds the
+    // rest, as a link through the air over the stock.
     let split: Vec<_> = moves
         .windows(2)
         .filter(|pair| {
@@ -533,7 +538,7 @@ fn axial_moves_between_pieces_feed_only_near_the_stock() {
                 d.z < 0.0 && d.x.hypot(d.y) < 1e-9
             };
             pair[0].kind == MoveKind::Rapid
-                && pair[1].kind == MoveKind::Plunge
+                && matches!(pair[1].kind, MoveKind::Link | MoveKind::Plunge)
                 && down(pair[0])
                 && down(pair[1])
         })
