@@ -252,8 +252,10 @@ pub struct Heights {
 
 impl Heights {
     /// Read the setting from saved overrides. Absent or null means automatic.
-    pub fn from_overrides(overrides: &Map<String, Value>) -> Result<Option<Self>, String> {
-        match overrides.get(KEY) {
+    pub fn from_overrides<'a>(
+        overrides: impl super::params::SettingSource<'a>,
+    ) -> Result<Option<Self>, String> {
+        match overrides.setting(KEY) {
             None | Some(Value::Null) => Ok(None),
             Some(value) => Self::parse(value).map(Some),
         }
@@ -916,9 +918,9 @@ impl Resolved {
 }
 
 /// Resolve an operation's heights, when it has any, in its own frame.
-pub fn resolve_for(
+pub fn resolve_for<'a>(
     kind: OpKind,
-    overrides: &Map<String, Value>,
+    overrides: impl super::params::SettingSource<'a>,
     setup: &Value,
 ) -> Result<Option<Resolved>, String> {
     let own = Heights::from_overrides(overrides)?;
@@ -966,7 +968,7 @@ pub fn apply(
     overrides: &mut Map<String, Value>,
     setup: &Value,
 ) -> Result<Option<Value>, String> {
-    let Some(resolved) = resolve_for(kind, overrides, setup)? else {
+    let Some(resolved) = resolve_for(kind, &*overrides, setup)? else {
         return Ok(None);
     };
     // Radii about the rotary are applied when the operation links.

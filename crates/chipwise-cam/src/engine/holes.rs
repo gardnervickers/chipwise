@@ -29,6 +29,7 @@ use chipwise_ops_prismatic::holes::{
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
+use super::PlanOperation;
 use super::spec::heights::{self, HoleAnchor, Level, Resolved, Slot};
 use super::spec::params::{self, Param};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
@@ -54,10 +55,8 @@ impl NextPlanner for Planner {
         let chart = resolved.chart();
         let tool = input.tool.ok_or_else(|| {
             invalid(
-                operation
-                    .calculated
-                    .as_ref()
-                    .and_then(|cut| cut["notes"][0].as_str())
+                operation.calculated()["notes"][0]
+                    .as_str()
                     .unwrap_or("Select a tool compatible with the hole geometry.")
                     .into(),
             )
@@ -112,9 +111,12 @@ impl NextPlanner for Planner {
         let mut candidates = Vec::new();
         let mut tap_pilot = None;
         let breakthrough = number(&params::BREAKTHROUGH)?.unwrap_or(1.0);
-        let heights =
-            heights::resolve_for(operation.kind, &operation.overrides, input.operation_setup)
-                .map_err(invalid)?;
+        let heights = heights::resolve_for(
+            operation.kind(),
+            operation.overrides(),
+            input.operation_setup,
+        )
+        .map_err(invalid)?;
         let CycleLevels {
             initial: clearance,
             r_plane,
@@ -191,14 +193,14 @@ impl NextPlanner for Planner {
                         group["hole_faces"][id]
                             .as_array()
                             .is_some_and(|actual| matches_faces(faces, actual))
-                            || operation.targets.as_ref().is_some_and(|targets| {
+                            || operation.targets().is_some_and(|targets| {
                                 targets.features.iter().any(|target| target == id)
                             })
                     })
                 } else {
                     false
                 };
-                let bore_volume = (cuts_modeled_wall && operation.geometry.is_none())
+                let bore_volume = (cuts_modeled_wall && operation.geometry().is_none())
                     .then(|| {
                         let bottom = group["bottom_z"]
                             .as_f64()
@@ -308,7 +310,7 @@ impl NextPlanner for Planner {
             .collect();
         let empty_pattern = strategy.clone();
         let op = OpInput {
-            op: OpId(operation.id.clone()),
+            op: OpId(operation.id().to_owned()),
             tool: ToolId(tool_id.into()),
             chart: &chart,
             region: None,
@@ -370,7 +372,7 @@ impl NextPlanner for Planner {
         let scene_error = |failure: chipwise_chain::Failure| match failure.plan_error {
             Some(error) => to_next_error(*error),
             None => NextPlanError::Strategy {
-                operation: operation.id.clone(),
+                operation: operation.id().to_owned(),
                 stage: format!("{:?}", failure.stage),
                 location: None,
                 message: failure.detail,
@@ -445,7 +447,7 @@ impl NextPlanner for Planner {
                     && !(minimum..=maximum).contains(&thread.pitch_mm)
                 {
                     return Err(NextPlanError::Strategy {
-                        operation: operation.id.clone(),
+                        operation: operation.id().to_owned(),
                         stage: "Validate".into(),
                         location: Some(hole.mouth.to_array()),
                         message: "The thread pitch is outside the cutter's pitch range.".into(),
@@ -708,12 +710,13 @@ pub(crate) fn breakthroughs(
     let stock_bottom = setup["stock"]["min"][2].as_f64()?;
     let part_bottom = setup["part_bounds"]["min"][2].as_f64();
     let diameter = tool["diameter"].as_f64()?;
+    let operation = PlanOperation::unrecorded(operation);
     let point_angle = tool["point_angle"].as_f64().map(f64::to_radians);
     let breakthrough = optional_number(operation, &params::BREAKTHROUGH)
         .ok()?
         .unwrap_or(1.0);
     let axial_stock = axial_stock(operation).ok()?;
-    let heights = heights::resolve_for(operation.kind, &operation.overrides, setup).ok()?;
+    let heights = heights::resolve_for(operation.kind(), operation.overrides(), setup).ok()?;
     let drills = regions(geometry)
         .filter(|group| !group["refusal"].is_string())
         .filter_map(|group| {
@@ -753,9 +756,9 @@ pub(crate) fn breakthroughs(
     Some(drills)
 }
 
-fn kind(operation: &Operation, tool: &Value, rigid_tap: bool) -> Result<HoleKind, String> {
-    let tap_mode = || params::TAP_MODE.decode(operation.overrides.get(params::TAP_MODE.key()));
-    Ok(match operation.kind {
+fn kind(operation: PlanOperation<'_>, tool: &Value, rigid_tap: bool) -> Result<HoleKind, String> {
+    let tap_mode = || params::TAP_MODE.decode(operation.overrides().get(params::TAP_MODE.key()));
+    Ok(match operation.kind() {
         OpKind::Spot => HoleKind::SpotDrill,
         OpKind::Thread => HoleKind::ThreadMill,
         // Only rigid tapping is implemented. Other holders never fall back to it.
@@ -784,20 +787,23 @@ fn kind(operation: &Operation, tool: &Value, rigid_tap: bool) -> Result<HoleKind
             HoleKind::Bore
         }
         OpKind::Holes => HoleKind::Drilling,
-        _ => return Err(format!("Unsupported hole operation {}", operation.kind)),
+        _ => return Err(format!("Unsupported hole operation {}", operation.kind())),
     })
 }
 
-fn parameter<'a, T: ?Sized>(operation: &'a Operation, param: &Param<T>) -> Option<&'a Value> {
+fn parameter<'a, T: ?Sized>(operation: PlanOperation<'a>, param: &Param<T>) -> Option<&'a Value> {
     operation
-        .overrides
+        .overrides()
         .get(param.key())
-        .or_else(|| param.get_resolved(&operation.params))
-        .or_else(|| param.get(operation.calculated.as_ref()?))
+        .or_else(|| param.get_resolved(&operation.params()))
+        .or_else(|| param.get(operation.calculated()))
         .filter(|value| !value.is_null())
 }
 
-fn optional_number(operation: &Operation, param: &Param<f64>) -> Result<Option<f64>, String> {
+fn optional_number(
+    operation: PlanOperation<'_>,
+    param: &Param<f64>,
+) -> Result<Option<f64>, String> {
     parameter(operation, param)
         .map(|value| {
             param
@@ -807,7 +813,10 @@ fn optional_number(operation: &Operation, param: &Param<f64>) -> Result<Option<f
         .transpose()
 }
 
-fn thread_mill_parameters(operation: &Operation, tool: &Value) -> Result<ThreadMill, String> {
+fn thread_mill_parameters(
+    operation: PlanOperation<'_>,
+    tool: &Value,
+) -> Result<ThreadMill, String> {
     let passes = |param: &Param<usize>, default| {
         parameter(operation, param).map_or(Ok(default), |value| {
             param
@@ -845,7 +854,7 @@ fn thread_mill_parameters(operation: &Operation, tool: &Value) -> Result<ThreadM
 }
 
 fn cycle_parameters(
-    operation: &Operation,
+    operation: PlanOperation<'_>,
     kind: HoleKind,
     peck: Option<f64>,
     chip_break: Option<f64>,
@@ -896,7 +905,7 @@ fn cycle_parameters(
         }
         _ => Err(format!(
             "Cycle {cycle} does not apply to {}.",
-            operation.kind
+            operation.kind()
         )),
     }
 }
@@ -915,7 +924,7 @@ struct Dimensions {
 impl Dimensions {
     fn read(
         group: &Value,
-        operation: &Operation,
+        operation: PlanOperation<'_>,
         kind: HoleKind,
         stock_bottom: f64,
         part_bottom: Option<f64>,
@@ -1129,7 +1138,7 @@ impl Dimensions {
 
     fn tool_fits(
         &self,
-        operation: &Operation,
+        operation: PlanOperation<'_>,
         kind: HoleKind,
         diameter: f64,
         tolerance: f64,
@@ -1142,30 +1151,33 @@ impl Dimensions {
     }
 }
 
-fn explicit_number(operation: &Operation, param: &Param<f64>) -> Result<Option<f64>, String> {
-    if operation.overrides.contains_key(param.key()) {
+fn explicit_number(
+    operation: PlanOperation<'_>,
+    param: &Param<f64>,
+) -> Result<Option<f64>, String> {
+    if operation.overrides().contains_key(param.key()) {
         optional_number(operation, param)
     } else {
         Ok(None)
     }
 }
 
-fn axial_stock(operation: &Operation) -> Result<f64, String> {
+fn axial_stock(operation: PlanOperation<'_>) -> Result<f64, String> {
     Ok(optional_number(operation, &params::LEAVE_FLOORS)?
         .or(optional_number(operation, &params::STOCK_TO_LEAVE)?)
         .unwrap_or(0.0))
 }
 
-fn selection(operation: &Operation) -> Result<Selection, String> {
+fn selection(operation: PlanOperation<'_>) -> Result<Selection, String> {
     let mut select: Selection = operation
-        .overrides
+        .overrides()
         .get(params::SELECTION.key())
         .map(|value| serde_json::from_value(value.clone()))
         .transpose()
         .map_err(|error| format!("Invalid hole selection: {error}"))?
         .unwrap_or_default();
     if matches!(select.target, Target::WholePart)
-        && let Some(targets) = &operation.targets
+        && let Some(targets) = &operation.targets()
         && !targets.faces.is_empty()
     {
         let faces = targets

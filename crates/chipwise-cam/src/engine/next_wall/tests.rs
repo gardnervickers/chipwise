@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use chipwise_toolpath::{MachineEvent, MoveKind, Span};
+use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
 use crate::{Job, Operation, analyse_step, effective_tool_library, engine};
@@ -286,7 +286,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                 let plan = |operation: &Operation, stock: &engine::stock::JobStock| {
                     engine::run(
                         registry.planner(operation.kind.as_str()).unwrap(),
-                        operation,
+                        engine::PlanOperation::unrecorded(operation),
                         target,
                         engine::JobInputs {
                             part: &part,
@@ -313,10 +313,9 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                 let planned =
                     result.unwrap_or_else(|error| panic!("{sample}: {}: {error}", operation.name));
                 generated += 1;
+                // Publishing a plan starts the spindle at this speed.
+                assert!(planned.spindle_rpm.is_some_and(|rpm| rpm > 0.0));
                 let path = planned.path.unwrap();
-                assert!(
-                    matches!(path.spans[0], Span::Event(MachineEvent::Spindle { rpm, .. }) if rpm > 0.0)
-                );
                 assert!(path.cutting_length() > 0.0);
                 assert!(path.spans.iter().any(|span| match span {
                     Span::ConstantAxis { moves, .. } =>

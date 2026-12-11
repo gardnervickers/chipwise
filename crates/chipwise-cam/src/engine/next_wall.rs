@@ -17,6 +17,7 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::PlanOperation;
 use super::spec::params::{
     CLEARANCE, CUT_DIRECTION, FEED, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM,
     SPRING_PASSES, STEPDOWN, STEPOVER, STICKOUT,
@@ -25,7 +26,6 @@ use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error, leads::Leads,
 };
-use crate::Operation;
 
 pub(crate) const DEFAULT_FLOOR_CLEARANCE_MM: f64 = 0.05;
 
@@ -57,7 +57,7 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let operation = input.operation;
         let error = |message: String| input_error(operation, message);
-        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let calculated = operation.calculated();
         let tool = input.tool.ok_or_else(|| {
             error(
                 calculated["notes"][0]
@@ -99,7 +99,7 @@ impl NextPlanner for Planner {
         let chart = resolved.chart();
         let tolerance = input.job.finish_tolerance_mm;
         let depth_override = operation
-            .overrides
+            .overrides()
             .get(FLOOR_Z.key())
             .map(|value| {
                 FLOOR_Z
@@ -135,7 +135,7 @@ impl NextPlanner for Planner {
                 let refuse = |message: String| NextPlanError::Pipeline {
                     linear_lead_proven: false,
                     source: Box::new(PlanError::new(
-                        &OpId(operation.id.clone()),
+                        &OpId(operation.id().to_owned()),
                         Stage::Pattern,
                         witness,
                         PlanErrorKind::RegionEmpty,
@@ -223,7 +223,7 @@ impl NextPlanner for Planner {
             max_radial_stock_mm: max_radial,
             floor_clearance_mm: floor_clearance,
             flute_length_mm: flute.min(stickout),
-            full_depth: !operation.overrides.contains_key(STEPDOWN.key())
+            full_depth: !operation.overrides().contains_key(STEPDOWN.key())
                 && input.job.prefs.full_depth_finish(&input.job.material),
             spring_pass,
             direction,
@@ -232,7 +232,7 @@ impl NextPlanner for Planner {
             start: {
                 let to_chart = frame.inverse();
                 super::contour::profile_start(
-                    &Value::Object(operation.overrides.clone()),
+                    operation.overrides(),
                     &Value::Null,
                     input.part,
                     |point| to_chart.apply_point(PointIn::new(point)).into_inner(),
@@ -279,7 +279,7 @@ impl NextPlanner for Planner {
                 }),
             ]);
         }
-        if let Some(clearance) = operation.overrides.get(CLEARANCE.key()) {
+        if let Some(clearance) = operation.overrides().get(CLEARANCE.key()) {
             let z = CLEARANCE
                 .decode(Some(clearance))
                 .ok_or_else(|| error("Clearance Z must be finite.".into()))?;
@@ -293,7 +293,7 @@ impl NextPlanner for Planner {
         let rpm = positive(&SPINDLE_RPM)?;
         let clearance_margin = links.safe_distance;
         let job = OpInput {
-            op: OpId(operation.id.clone()),
+            op: OpId(operation.id().to_owned()),
             tool: ToolId(tool_id.into()),
             chart: &chart,
             region: None,
@@ -449,12 +449,12 @@ fn floor_limit_note(requested: f64, wall_floor: f64, floor_clearance: f64) -> St
     )
 }
 
-fn parameter<'a, T: ?Sized>(operation: &'a Operation, param: &Param<T>) -> Option<&'a Value> {
+fn parameter<'a, T: ?Sized>(operation: PlanOperation<'a>, param: &Param<T>) -> Option<&'a Value> {
     operation
-        .overrides
+        .overrides()
         .get(param.key())
-        .or_else(|| param.get_resolved(&operation.params))
-        .or_else(|| param.get(operation.calculated.as_ref()?))
+        .or_else(|| param.get_resolved(&operation.params()))
+        .or_else(|| param.get(operation.calculated()))
         .filter(|value| !value.is_null())
 }
 

@@ -16,7 +16,7 @@ use chipwise_ops_surface::scallop::Scallop;
 use super::*;
 use crate::engine::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
-    environment::{self, assembly, import_library, tool_definition},
+    environment::{self, assembly, import_library},
     next_surface,
 };
 
@@ -274,7 +274,7 @@ impl NextPlanner for MoldFloorRemnant {
         let machine = profiles::named("xyz").unwrap();
         let started = Instant::now();
         let planned = next_surface::FinishingPlanner.plan(input, &|op, link_options| {
-            let tool = tool_definition(&library, operation, &op.tool.0).unwrap();
+            let tool = environment::tool_definition(&library, operation.raw(), &op.tool.0).unwrap();
             let assembly = assembly(&library, &tool).unwrap();
             let planned = plan_and_link(
                 op,
@@ -291,7 +291,7 @@ impl NextPlanner for MoldFloorRemnant {
                 },
             )
             .map_err(|error| NextPlanError::Strategy {
-                operation: operation.id.clone(),
+                operation: operation.id().to_owned(),
                 stage: "chain".into(),
                 location: None,
                 message: error.to_string(),

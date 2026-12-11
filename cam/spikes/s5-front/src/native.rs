@@ -6,12 +6,9 @@ mod region;
 
 use std::sync::Mutex;
 
-use chipwise_cam::{
-    Operation,
-    engine::{
-        AdaptiveGap, AdaptiveGapReason, NextPlanError, NextPlanInput, NextPlanner, PlanChain,
-        PlannedOperation,
-    },
+use chipwise_cam::engine::{
+    AdaptiveGap, AdaptiveGapReason, NextPlanError, NextPlanInput, NextPlanner, PlanChain,
+    PlanOperation, PlannedOperation,
 };
 use chipwise_camcore::{
     link::{OrderingMode, PreparedStream, StockLinking},
@@ -68,7 +65,7 @@ impl NextPlanner for NativeAdapter {
     ) -> Result<PlannedOperation, NextPlanError> {
         let op = input.operation;
         let invalid = |message| NextPlanError::Input {
-            operation: op.id.clone(),
+            operation: op.id().to_owned(),
             message,
         };
         if self.settings.load_control != LoadControl::SteadyEngagement {
@@ -86,7 +83,7 @@ impl NextPlanner for NativeAdapter {
         // Leave one output step for work-frame transformation and NC rounding.
         // The setup's clearance is a height along the setup's axis. An
         // indexed operation travels along its own, above the stock there.
-        let rapid_floor = match op.orientation {
+        let rapid_floor = match op.orientation() {
             Some(_) => None,
             None => Some(
                 input.roughing_work_clearance_z().map_err(invalid)?
@@ -121,7 +118,7 @@ impl NextPlanner for NativeAdapter {
             gaps: Mutex::new(None),
         };
         let operation = OpInput {
-            op: OpId(op.id.clone()),
+            op: OpId(op.id().to_owned()),
             tool: ToolId(tool.into()),
             chart: &chart,
             region: None,
@@ -149,7 +146,7 @@ impl NextPlanner for NativeAdapter {
         match (result, gaps) {
             (Err(_), Some(GapReport::NoCuts(gaps))) if !gaps.is_empty() => {
                 Err(NextPlanError::NoAdaptiveCuts {
-                    operation: op.id.clone(),
+                    operation: op.id().to_owned(),
                     gaps,
                 })
             }
@@ -475,14 +472,11 @@ impl LivePattern<'_> {
     }
 }
 
-fn resolved<'a>(op: &'a Operation, key: &str) -> &'a Value {
-    op.params[key]
-        .get("value")
-        .or_else(|| op.overrides.get(key))
-        .or_else(|| {
-            op.calculated
-                .as_ref()
-                .and_then(|calculated| calculated.get(key))
-        })
+fn resolved<'a>(op: PlanOperation<'a>, key: &str) -> &'a Value {
+    op.params()
+        .get(key)
+        .and_then(|param| param.get("value"))
+        .or_else(|| op.overrides().get(key))
+        .or_else(|| op.calculated().get(key))
         .unwrap_or(&Value::Null)
 }

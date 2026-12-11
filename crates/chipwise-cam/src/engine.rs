@@ -48,6 +48,8 @@ mod next_swarf;
 pub(crate) mod next_wall;
 pub(crate) mod operation_cache;
 pub(crate) mod resolved_setup;
+pub(crate) mod setting_reads;
+pub use setting_reads::{PlanOperation, SettingMap};
 
 /// Replan every operation whose cached result is reused and commit every
 /// reused stock again, and panic unless the fresh results are the same.
@@ -76,7 +78,6 @@ pub(crate) use adaptive_gap::stock_left_warning;
 
 use environment::{
     ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
-    tool_definition,
 };
 use stock::{JobStock, Sweep};
 
@@ -96,7 +97,9 @@ pub struct NextPlanInput<'a> {
     /// Shared job settings. Planning must use the resolved operation and
     /// setup below for local inputs, and the chain for incoming stock.
     pub job: &'a Job,
-    pub operation: &'a Operation,
+    /// The operation, whose settings are read through a record of the
+    /// keys read.
+    pub operation: PlanOperation<'a>,
     /// Resolved operation targets and setup-local feature geometry.
     pub geometry: &'a Value,
     pub setup: &'a Setup,
@@ -141,8 +144,8 @@ impl NextPlanInput<'_> {
     pub fn authored_heights(&self) -> Result<AuthoredHeights, String> {
         use spec::heights::{HeightSurface, Retraction, Slot};
         let resolved = spec::heights::resolve_for(
-            self.operation.kind,
-            &self.operation.overrides,
+            self.operation.kind(),
+            self.operation.overrides(),
             self.operation_setup,
         )?
         .filter(|resolved| resolved.surface != HeightSurface::Cylinder);
@@ -172,9 +175,9 @@ impl NextPlanInput<'_> {
         let automatic = chain::xyz_setup_top(&setup, stock, obstacles)
             + chipwise_kinematics::LowerOptions::default().rewind_distance_mm;
         let key = spec::settings::CLEARANCE.native;
-        let requested = self.operation.params[key]["value"]
+        let requested = self.operation.params()[key]["value"]
             .as_f64()
-            .or_else(|| self.operation.overrides.get(key)?.as_f64());
+            .or_else(|| self.operation.overrides().get(key)?.as_f64());
         Ok(requested.map_or(automatic, |z| z.max(automatic)))
     }
 
@@ -183,7 +186,8 @@ impl NextPlanInput<'_> {
         let (env, library) =
             self.chain_geometry
                 .environment(self.part, self.job, self.chain.inputs.library)?;
-        let definition = tool_definition(library, self.operation, tool)?;
+        let definition =
+            environment::tool_with_stickout(library, self.operation.calculated(), tool)?;
         assembly_for_machine(library, &definition, &env.machine)
     }
 }
@@ -353,8 +357,9 @@ pub struct PlannedOperation {
     pub(crate) adaptive_gaps: Vec<AdaptiveGap>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) hole_notes: Vec<chipwise_ops_prismatic::holes::HoleNote>,
-    /// Spindle speed the strategy chose. Dispatch emits the start events.
-    #[serde(skip)]
+    /// Spindle speed the strategy chose. Publishing emits the start events,
+    /// so a stored plan keeps the speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) spindle_rpm: Option<f64>,
     /// Where planning did something other than what the settings asked for.
     #[serde(default, skip_serializing_if = "PlanningRecord::is_empty")]
@@ -454,6 +459,16 @@ enum ProviderReuse {
     Builtin,
     FullJob([u8; 32]),
     Operation([u8; 32]),
+    /// An operation strategy that reads its settings only through
+    /// [PlanOperation], so its plans are keyed by the settings it read.
+    Recorded([u8; 32]),
+}
+
+impl ProviderReuse {
+    /// Whether a plan is keyed by the settings it read rather than by all.
+    fn records_settings(self) -> bool {
+        matches!(self, Self::Builtin | Self::Recorded(_))
+    }
 }
 
 /// Optional backing store for canonical operation paths and execution details.
@@ -536,6 +551,27 @@ impl NextRegistry {
             kind.into(),
             Box::new(planner),
             ProviderReuse::Operation(
+                operation_cache::digest(("registered operation planner", identity))
+                    .expect("string identity"),
+            ),
+        );
+    }
+
+    /// Install an operation-local adapter as for
+    /// [Self::register_operation_strategy], which also reads its
+    /// operation's settings only through [NextPlanInput::operation] and
+    /// never through the job's operation list. Its plans are keyed by the
+    /// settings it read, so an edit to any other setting reuses them.
+    pub fn register_recorded_strategy(
+        &mut self,
+        kind: impl Into<String>,
+        planner: impl NextPlanner + 'static,
+        identity: &str,
+    ) {
+        self.install(
+            kind.into(),
+            Box::new(planner),
+            ProviderReuse::Recorded(
                 operation_cache::digest(("registered operation planner", identity))
                     .expect("string identity"),
             ),
@@ -629,9 +665,9 @@ impl NextRegistry {
     }
 }
 
-fn input_error(operation: &Operation, message: impl Into<String>) -> NextPlanError {
+fn input_error(operation: impl setting_reads::Named, message: impl Into<String>) -> NextPlanError {
     NextPlanError::Input {
-        operation: operation.id.clone(),
+        operation: operation.operation_id().to_owned(),
         message: message.into(),
     }
 }
@@ -716,7 +752,7 @@ pub(crate) struct JobInputs<'a> {
 
 pub(crate) fn run(
     planner: &dyn NextPlanner,
-    operation: &Operation,
+    operation: PlanOperation<'_>,
     geometry: &Value,
     inputs: JobInputs<'_>,
     stock: &JobStock,
@@ -734,18 +770,13 @@ pub(crate) fn run(
     let setup = job
         .setups
         .iter()
-        .find(|setup| setup.id == operation.setup)
+        .find(|setup| setup.id == operation.setup())
         .ok_or_else(|| input_error(operation, "The operation has no configured setup"))?;
     let tools = library["tools"].as_array().map_or(&[][..], Vec::as_slice);
     let tool = operation
-        .overrides
+        .overrides()
         .get("tool")
-        .or_else(|| {
-            operation
-                .calculated
-                .as_ref()
-                .and_then(|cut| cut.get("tool"))
-        })
+        .or_else(|| operation.calculated().get("tool"))
         .and_then(Value::as_str)
         .map(|id| -> Result<Value, NextPlanError> {
             let mut tool = tools
@@ -758,11 +789,11 @@ pub(crate) fn run(
                         format!("Tool {id} is outside the effective catalog"),
                     )
                 })?;
-            if let Some(stickout) = operation
-                .calculated
-                .as_ref()
-                .filter(|cut| cut["tool"] == id)
-                .and_then(|cut| cut.get("stickout_mm"))
+            let cut = operation.calculated();
+            if let Some(stickout) = cut
+                .get("tool")
+                .filter(|tool| *tool == id)
+                .and_then(|_| cut.get("stickout_mm"))
             {
                 tool["stickout"] = stickout.clone();
             }
@@ -780,7 +811,7 @@ pub(crate) fn run(
         reads.opaque();
     }
     // A replacement planner for a built-in kind uses that kind's chain.
-    let strategy = spec::spec(operation.kind.as_str());
+    let strategy = spec::spec(operation.kind().as_str());
     let dispatch = strategy.map_or(Chain::Standard, |strategy| strategy.chain);
     let operation_chain = OperationChain {
         inputs,
@@ -792,7 +823,7 @@ pub(crate) fn run(
     };
     let operation_setup = inputs.operation_setup.unwrap_or(resolved_setup);
     let frame = frame::resolve(&frame::FrameSources {
-        kind: operation.kind.as_str(),
+        kind: operation.kind().as_str(),
         operation_setup,
         resolved_setup,
         setup,
@@ -801,7 +832,7 @@ pub(crate) fn run(
     });
     // Hole cycles read their heights in the hole adapter.
     let milling_heights =
-        spec::heights::resolve_for(operation.kind, &operation.overrides, operation_setup)
+        spec::heights::resolve_for(operation.kind(), operation.overrides(), operation_setup)
             .map_err(|message| input_error(operation, message))?
             .filter(|_| {
                 strategy
@@ -836,12 +867,12 @@ pub(crate) fn run(
         chain: &operation_chain,
         contact_backend: inputs.contact_backend,
     };
-    let mut planned = planner.plan(input, &|op, mut link_options| {
+    let planned = planner.plan(input, &|op, mut link_options| {
         // A set "Stay down within" replaces the planner's own distance; unset,
         // the links are what they were.
         if let Some(distance) = spec::params::STAY_DOWN.decode(
             operation
-                .overrides
+                .overrides()
                 .get(spec::params::STAY_DOWN.key())
                 .filter(|value| !value.is_null()),
         ) {
@@ -854,7 +885,7 @@ pub(crate) fn run(
         }
         let attempt = |op: &OpInput<'_>, link_options| {
             operation_chain.with_input(op, link_options, |input| {
-                let input = if operation.kind == spec::targets::EDGE_CHAMFER
+                let input = if operation.kind() == spec::targets::EDGE_CHAMFER
                     && let Some(surface) = &part.chamfer_surface
                     && crate::chamfer_surface::interior(part, geometry)
                 {
@@ -871,7 +902,7 @@ pub(crate) fn run(
                     return chain::preview_prepared(op, input, inputs.contact_backend);
                 }
                 #[cfg(test)]
-                if tests::stock_timing::measure_rest(operation) {
+                if tests::stock_timing::measure_rest(operation.kind()) {
                     return tests::stock_timing::plan_measured(op, input, inputs.contact_backend);
                 }
                 match dispatch {
@@ -994,13 +1025,12 @@ pub(crate) fn run(
             "This toolpath has no spindle speed. Set the spindle speed or recalculate its cutting data.",
         ));
     }
-    spindle::emit(operation, &mut planned);
     Ok(planned)
 }
 
 struct OperationChain<'a> {
     inputs: JobInputs<'a>,
-    operation: &'a Operation,
+    operation: PlanOperation<'a>,
     job_stock: &'a JobStock,
     reads: &'a stock_reads::Reads,
     seeds_rolling_stock: bool,
@@ -1023,7 +1053,7 @@ impl OperationChain<'_> {
     ) -> Result<T, NextPlanError> {
         let operation = self.operation;
         let invalid = |message| input_error(operation, message);
-        if op.op.0 != operation.id {
+        if op.op.0 != operation.id() {
             return Err(invalid(format!(
                 "Pipeline input belongs to operation {}",
                 op.op.0
@@ -1040,7 +1070,8 @@ impl OperationChain<'_> {
         let (env, library) = chain_geometry
             .environment(part, job, library)
             .map_err(invalid)?;
-        let tool = tool_definition(library, operation, &op.tool.0).map_err(invalid)?;
+        let tool = environment::tool_with_stickout(library, operation.calculated(), &op.tool.0)
+            .map_err(invalid)?;
         let assembly = assembly_for_machine(library, &tool, &env.machine).map_err(invalid)?;
         let mut setup = setup_mount(resolved_setup).map_err(invalid)?;
         if let Some(gauge) = tool.assembly_gauge_length(library.holder_for(&tool)) {
@@ -1064,10 +1095,10 @@ impl OperationChain<'_> {
                 None => None,
             };
         let machine = unseated.as_ref().unwrap_or(&env.machine);
-        let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
+        let fixtures = fixture_meshes(resolved_setup, &[operation.id()]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
         let mut link_options = link_options;
-        raise_transfers_over_keep_outs(&mut link_options, op, resolved_setup, &operation.id)
+        raise_transfers_over_keep_outs(&mut link_options, op, resolved_setup, operation.id())
             .map_err(invalid)?;
         let rolling_blank;
         let stock: &dyn StockView = match self.stock {
@@ -1134,11 +1165,11 @@ fn raise_transfers_over_keep_outs(
 
 fn prepare_sweep(
     inputs: &JobInputs<'_>,
-    operation: &Operation,
+    operation: PlanOperation<'_>,
     path: &Toolpath,
 ) -> Result<Sweep, NextPlanError> {
-    let invalid = |error| stock_error(&operation.id, error);
-    if path.op.0 != operation.id {
+    let invalid = |error| stock_error(operation.id(), error);
+    if path.op.0 != operation.id() {
         return Err(invalid(format!(
             "Toolpath belongs to operation {}",
             path.op.0
@@ -1148,7 +1179,8 @@ fn prepare_sweep(
         .chain_geometry
         .environment(inputs.part, inputs.job, inputs.library)
         .map_err(invalid)?;
-    let tool = tool_definition(library, operation, &path.tool.0).map_err(invalid)?;
+    let tool = environment::tool_with_stickout(library, operation.calculated(), &path.tool.0)
+        .map_err(invalid)?;
     let assembly = assembly_for_machine(library, &tool, &env.machine).map_err(invalid)?;
     Ok(Sweep::new(env.stock.blank(), assembly, env.tolerance))
 }

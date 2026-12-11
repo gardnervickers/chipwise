@@ -12,6 +12,7 @@ use chipwise_stockview::{AnalyticStock, StockBlank};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use super::spec::params::SettingSource;
 use crate::{Bounds, Job, Operation, Part, chain::FixtureMesh, plan};
 
 pub struct ProgramGeometry {
@@ -173,18 +174,31 @@ pub fn tool_definition(
     operation: &Operation,
     id: &str,
 ) -> Result<chipwise_tools::Tool, String> {
+    tool_with_stickout(
+        library,
+        operation.calculated.as_ref().unwrap_or(&Value::Null),
+        id,
+    )
+}
+
+/// The catalog tool `id` at the stickout the operation's cutting data
+/// records for it.
+pub(crate) fn tool_with_stickout<'a>(
+    library: &chipwise_tools::Library,
+    calculated: impl SettingSource<'a>,
+    id: &str,
+) -> Result<chipwise_tools::Tool, String> {
     let mut tool = library
         .tools
         .iter()
         .find(|tool| tool.id == id)
         .ok_or_else(|| format!("Tool {id} is outside the effective catalog"))?
         .clone();
-    if let Some(cut) = operation
-        .calculated
-        .as_ref()
-        .filter(|cut| cut["tool"] == id)
-    {
-        tool.stickout = cut["stickout_mm"].as_f64().or(tool.stickout);
+    if calculated.setting("tool").is_some_and(|tool| tool == id) {
+        tool.stickout = calculated
+            .setting("stickout_mm")
+            .and_then(Value::as_f64)
+            .or(tool.stickout);
     }
     Ok(tool)
 }

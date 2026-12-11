@@ -29,7 +29,7 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let operation = input.operation;
         let error = |message| input_error(operation, message);
-        let cut = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let cut = operation.calculated();
         let (cutter, tool) = input
             .tool
             .and_then(|tool| tool["id"].as_str().map(|id| (tool, id)))
@@ -43,7 +43,7 @@ impl NextPlanner for Planner {
             })?;
         let number = |param: &Param<f64>| {
             operation
-                .overrides
+                .overrides()
                 .get(param.key())
                 .filter(|value| !value.is_null())
                 .map(|value| {
@@ -98,7 +98,7 @@ impl NextPlanner for Planner {
         let selection = selection_for_target(&input, target)?;
         let defaults = SwarfOptions::default();
         let cut_direction = operation
-            .overrides
+            .overrides()
             .get(CUT_DIRECTION.key())
             .filter(|value| !value.is_null())
             .or_else(|| CUT_DIRECTION.get_resolved(&cut["params"]));
@@ -140,7 +140,7 @@ impl NextPlanner for Planner {
             .entry
             .sort_by_key(|style| !matches!(style, EntryStyle::FromOutsideStock { .. }));
         let job = OpInput {
-            op: OpId(operation.id.clone()),
+            op: OpId(operation.id().to_owned()),
             tool: ToolId(tool.to_owned()),
             chart: &chart,
             region: None,

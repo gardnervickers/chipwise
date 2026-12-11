@@ -14,6 +14,7 @@ use chipwise_ops_prismatic::trace::{Trace, TracePath, link_options};
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
+use super::PlanOperation;
 use super::spec::params::{
     FEED, FLOOR_Z, PLUNGE, Param, RAMP_ANGLE, SPINDLE_RPM, STEPDOWN, TRACE_DEPTH, TRACE_DEPTH_FROM,
     TRACE_DEPTH_TO, ramp_angle_deg,
@@ -207,12 +208,12 @@ impl NextPlanner for Planner {
             .tool
             .and_then(|tool| tool["id"].as_str())
             .ok_or_else(|| invalid("Select a cutter for this trace".into()))?;
-        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let calculated = operation.calculated();
         let number = |param: &Param<f64>| {
             param
                 .first_number([
-                    operation.overrides.get(param.key()),
-                    param.get_resolved(&operation.params),
+                    operation.overrides().get(param.key()),
+                    param.get_resolved(&operation.params()),
                     param.get(calculated),
                 ])
                 .ok_or_else(|| invalid(format!("Trace requires a finite {}", param.key())))
@@ -358,7 +359,7 @@ impl NextPlanner for Planner {
         let pattern = Strokes(strokes);
         let mut planned = chain(
             &OpInput {
-                op: OpId(operation.id.clone()),
+                op: OpId(operation.id().to_owned()),
                 tool: ToolId(tool.into()),
                 chart: &resolved.chart(),
                 region: None,
@@ -402,14 +403,11 @@ impl NextPlanner for Planner {
     }
 }
 
-fn parameter<'a, T: ?Sized>(
-    operation: &'a crate::Operation,
-    param: &Param<T>,
-) -> Option<&'a Value> {
+fn parameter<'a, T: ?Sized>(operation: PlanOperation<'a>, param: &Param<T>) -> Option<&'a Value> {
     operation
-        .overrides
+        .overrides()
         .get(param.key())
-        .or_else(|| param.get_resolved(&operation.params))
+        .or_else(|| param.get_resolved(&operation.params()))
         .filter(|value| !value.is_null())
 }
 

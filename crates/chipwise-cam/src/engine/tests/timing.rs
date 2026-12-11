@@ -126,13 +126,13 @@ impl NextPlanner for TimedFinishing {
         let geometry = ProgramGeometry::new(input.part, input.job).unwrap();
         let library = import_library(&effective_tool_library(input.job).unwrap()).unwrap();
         let setup = setup_mount(input.resolved_setup).unwrap();
-        let fixtures = fixture_meshes(input.resolved_setup, &[&operation.id]).unwrap();
+        let fixtures = fixture_meshes(input.resolved_setup, &[operation.id()]).unwrap();
         assert_eq!(fixtures.len(), if self.vise { 2 } else { 0 });
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
 
         next_surface::FinishingPlanner.plan(input, &|op, options| {
             // Mirror the production chain's environment with a progress sink.
-            let tool = tool_definition(&library, operation, &op.tool.0).unwrap();
+            let tool = environment::tool_definition(&library, operation.raw(), &op.tool.0).unwrap();
             let assembly = assembly(&library, &tool).unwrap();
             let mut setup = setup.clone();
             if let Some(gauge) = tool.assembly_gauge_length(library.holder_for(&tool)) {
@@ -161,7 +161,7 @@ impl NextPlanner for TimedFinishing {
             timing.advance(None);
             eprintln!("pipeline {:.3} s", start.elapsed().as_secs_f64());
             let path = result.map_err(|error| NextPlanError::Strategy {
-                operation: operation.id.clone(),
+                operation: operation.id().to_owned(),
                 stage: format!("{:?}", error.stage),
                 location: None,
                 message: error.to_string(),

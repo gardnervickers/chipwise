@@ -1,4 +1,4 @@
-use crate::spec::OpKind;
+use crate::{Operation, spec::OpKind};
 use chipwise_geom::Point3;
 
 use super::*;

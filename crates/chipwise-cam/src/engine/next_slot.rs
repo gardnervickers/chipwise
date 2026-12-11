@@ -10,12 +10,12 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::PlanOperation;
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error,
     spec::params::{self, Param},
 };
-use crate::Operation;
 
 #[derive(Deserialize)]
 struct ResolvedSlot {
@@ -57,7 +57,7 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let op = input.operation;
         let invalid = |message: String| input_error(op, message);
-        let calculated = op.calculated.as_ref().unwrap_or(&Value::Null);
+        let calculated = op.calculated();
         let tool = input.tool.ok_or_else(|| {
             invalid(
                 calculated["notes"][0]
@@ -150,7 +150,7 @@ impl NextPlanner for Planner {
         let rpm = positive(&params::SPINDLE_RPM)?;
         let mut planned = chain(
             &OpInput {
-                op: OpId(op.id.clone()),
+                op: OpId(op.id().to_owned()),
                 tool: ToolId(tool_id.into()),
                 chart: &chart,
                 region: None,
@@ -221,12 +221,12 @@ fn corner_readouts<'a>(
         .collect()
 }
 
-fn parameter<'a, T: ?Sized>(operation: &'a Operation, param: &Param<T>) -> Option<&'a Value> {
+fn parameter<'a, T: ?Sized>(operation: PlanOperation<'a>, param: &Param<T>) -> Option<&'a Value> {
     operation
-        .overrides
+        .overrides()
         .get(param.key())
-        .or_else(|| param.get_resolved(&operation.params))
-        .or_else(|| param.get(operation.calculated.as_ref()?))
+        .or_else(|| param.get_resolved(&operation.params()))
+        .or_else(|| param.get(operation.calculated()))
         .filter(|value| !value.is_null())
 }
 

@@ -29,8 +29,8 @@ impl NextPlanner for CountingPlanner {
         _: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
         let op = input.operation;
-        self.0.lock().unwrap().push(op.id.clone());
-        let collision = op.overrides.get("test_collision") == Some(&Value::Bool(true));
+        self.0.lock().unwrap().push(op.id().to_owned());
+        let collision = op.overrides().get("test_collision") == Some(&Value::Bool(true));
         let bounds = input.stock_bounds;
         let y = bounds.min[1].midpoint(bounds.max[1]);
         let z = input.part.bbox.max[2] - if collision { 0.5 } else { 0.0 };
@@ -39,7 +39,7 @@ impl NextPlanner for CountingPlanner {
             Point3::new(bounds.max[0] + 20., y, z),
         )
         .unwrap();
-        let tool = if op.overrides.get("test_unknown_tool") == Some(&Value::Bool(true)) {
+        let tool = if op.overrides().get("test_unknown_tool") == Some(&Value::Bool(true)) {
             "missing"
         } else {
             input.tool.unwrap()["id"].as_str().unwrap()
@@ -48,7 +48,7 @@ impl NextPlanner for CountingPlanner {
             Feed::Rapid
         } else {
             Feed::PerMinute(
-                op.overrides
+                op.overrides()
                     .get("test_feed")
                     .and_then(Value::as_f64)
                     .unwrap_or(120.),
@@ -66,7 +66,7 @@ impl NextPlanner for CountingPlanner {
         }];
         let end = curve.end();
         // Cuts back along the same line: the same material, cut twice.
-        if op.overrides.get("test_retrace") == Some(&Value::Bool(true)) {
+        if op.overrides().get("test_retrace") == Some(&Value::Bool(true)) {
             moves.push(Move {
                 curve: Curve3::line(end, curve.start()).unwrap(),
                 kind: MoveKind::Cut,
@@ -75,7 +75,7 @@ impl NextPlanner for CountingPlanner {
             });
         }
         // Retracts clear of the stock: a longer path that cuts nothing more.
-        if let Some(height) = op.overrides.get("test_retract").and_then(Value::as_f64) {
+        if let Some(height) = op.overrides().get("test_retract").and_then(Value::as_f64) {
             let from = moves.last().unwrap().curve.end();
             moves.push(Move {
                 curve: Curve3::line(from, Point3::new(from.x, from.y, bounds.max[2] + height))
@@ -87,7 +87,7 @@ impl NextPlanner for CountingPlanner {
         }
         Ok(PlannedOperation::with_path(
             Toolpath {
-                op: OpId(op.id.clone()),
+                op: OpId(op.id().to_owned()),
                 tool: ToolId(tool.into()),
                 spans: vec![Span::ConstantAxis {
                     axis: Unit3::Z,
@@ -365,6 +365,131 @@ fn a_feed_edit_reuses_every_commit_and_every_later_plan() {
     };
     assert_eq!(snapshot(&warm), snapshot(&fresh));
     assert_eq!(snapshot(&cold), snapshot(&fresh));
+}
+
+impl Coupon {
+    /// The coupon with its planner keyed by the settings it read.
+    fn recorded(planner: impl NextPlanner + 'static) -> Self {
+        let mut test = Self::new();
+        test.registry = NextRegistry::default();
+        test.registry
+            .register_recorded_strategy("facing", planner, "recorded coupon");
+        test
+    }
+}
+
+/// The operations a plan ran the planner for rather than reused.
+fn replanned(plan: &Planned) -> Vec<String> {
+    plan.operation_outcomes
+        .iter()
+        .filter(|outcome| {
+            outcome
+                .planning
+                .is_some_and(|planning| planning.source == OperationPlanningSource::Planned)
+        })
+        .map(|outcome| outcome["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A plan is keyed by the settings its planner read. An edit to another
+/// setting, or to the coolant, which is read when a plan is published,
+/// reuses every plan. An edit to a setting it read plans that operation
+/// again, and undoing the edit reuses the first plan. Every reuse is
+/// checked against a fresh plan, and every result has the bytes of a plan
+/// made with every store off.
+#[test]
+fn an_edit_to_a_setting_the_planner_did_not_read_reuses_its_plan() {
+    let test = Coupon::recorded(CountingPlanner::default());
+    let mut cache = Planner::default();
+    let cold = test.plan_final(&mut cache, &test.job);
+    assert_eq!(replanned(&cold), test.ids);
+    let first = test.ids[0].as_str();
+    let mut job = cold.job.clone();
+    for (key, value, replans) in [
+        ("test_unread", Some(json!(1.0)), &[][..]),
+        ("coolant", Some(json!("mist")), &[][..]),
+        ("test_feed", Some(json!(150.0)), &[first][..]),
+        ("test_feed", None, &[][..]),
+    ] {
+        let overrides = &mut operation(&mut job, first).overrides;
+        match value {
+            Some(value) => overrides.insert(key.into(), value),
+            None => overrides.remove(key),
+        };
+        crate::engine::verify_read_reuse_for_test(true);
+        let warm = test.plan_final(&mut cache, &job);
+        crate::engine::verify_read_reuse_for_test(false);
+        assert_eq!(replanned(&warm), replans, "{key}");
+        let fresh = test.plan_final(&mut uncached(), &job);
+        assert!(
+            bytes(&warm) == bytes(&fresh),
+            "{key}: differs from a fresh plan"
+        );
+    }
+    // The coolant edit reached the program without a plan.
+    assert!(bytes(&cold) != bytes(&test.plan_final(&mut cache, &job)));
+}
+
+/// A planner that reads a whole setting map is keyed by every setting.
+#[test]
+fn a_plan_that_read_a_whole_setting_map_is_keyed_by_every_setting() {
+    struct WholeMap(CountingPlanner);
+    impl NextPlanner for WholeMap {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            let _ = input.operation.overrides().to_value();
+            self.0.plan(input, chain)
+        }
+    }
+    let test = Coupon::recorded(WholeMap(CountingPlanner::default()));
+    let mut cache = Planner::default();
+    let cold = test.plan_final(&mut cache, &test.job);
+    let mut job = cold.job.clone();
+    operation(&mut job, &test.ids[0])
+        .overrides
+        .insert("test_unread".into(), json!(1.0));
+    let warm = test.plan_final(&mut cache, &job);
+    assert_eq!(replanned(&warm), [test.ids[0].clone()]);
+    assert!(bytes(&warm) == bytes(&test.plan_final(&mut uncached(), &job)));
+}
+
+/// A planner that reads its settings around the record, here through the
+/// job's operation list, breaks its contract. Recomputing each reuse finds
+/// it.
+#[test]
+#[should_panic(expected = "a reused plan differs from a fresh one")]
+fn a_setting_read_around_the_record_is_found_by_recomputing_reuse() {
+    struct Around(CountingPlanner);
+    impl NextPlanner for Around {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            let id = input.operation.id();
+            let hidden = input
+                .job
+                .operations
+                .iter()
+                .find(|operation| operation.id == id)
+                .and_then(|operation| operation.overrides.get("test_hidden")?.as_f64());
+            let mut planned = self.0.plan(input, chain)?;
+            planned.allowance = hidden.unwrap_or(0.0);
+            Ok(planned)
+        }
+    }
+    let test = Coupon::recorded(Around(CountingPlanner::default()));
+    let mut cache = Planner::default();
+    let cold = test.plan_final(&mut cache, &test.job);
+    let mut job = cold.job.clone();
+    operation(&mut job, &test.ids[0])
+        .overrides
+        .insert("test_hidden".into(), json!(1.0));
+    crate::engine::verify_read_reuse_for_test(true);
+    test.plan_final(&mut cache, &job);
 }
 
 #[test]
@@ -663,13 +788,13 @@ impl NextPlanner for WearLead {
     ) -> Result<PlannedOperation, NextPlanError> {
         use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage};
         let op = input.operation;
-        if op.overrides.get("lead_in_line_mm").is_none()
-            || op.overrides.get("test_no_lead_fits") == Some(&json!(true))
+        if op.overrides().get("lead_in_line_mm").is_none()
+            || op.overrides().get("test_no_lead_fits") == Some(&json!(true))
         {
             return Err(NextPlanError::Pipeline {
                 linear_lead_proven: false,
                 source: Box::new(PlanError::new(
-                    &OpId(op.id.clone()),
+                    &OpId(op.id().to_owned()),
                     Stage::Linking,
                     None,
                     PlanErrorKind::NoAdmissibleEntry,
@@ -1077,17 +1202,6 @@ fn flip_coupon_edit_scenarios() {
         .flat_map(|setup| &setup.toolpaths)
         .map(|path| path.op.0.clone())
         .collect();
-    let replanned = |plan: &Planned| -> Vec<String> {
-        plan.operation_outcomes
-            .iter()
-            .filter(|outcome| {
-                outcome
-                    .planning
-                    .is_some_and(|planning| planning.source == OperationPlanningSource::Planned)
-            })
-            .map(|outcome| outcome["id"].as_str().unwrap().to_owned())
-            .collect()
-    };
     let first = planned[0].clone();
     let middle = planned[planned.len() / 2].clone();
     let feed = cold
@@ -1101,21 +1215,44 @@ fn flip_coupon_edit_scenarios() {
         .unwrap()["feed_mm_min"]
         .as_f64()
         .unwrap();
+    let last = planned[planned.len() - 1].clone();
+    // None of the edits changes the material, so at most the edited
+    // toolpath is planned again: the facing and wall finishing planners
+    // read their feed, facing does not read the clearance, and the coolant
+    // is read when a plan is published. Roughing, which this crate plans
+    // with no planner, is not on the coupon; its edits are in
+    // tests/stock_read_reuse.rs.
     let scenarios = [
         (
             "feed, first toolpath",
             &first,
             "feed_mm_min",
             json!(feed * 0.9),
+            true,
         ),
         (
             "clearance, middle toolpath",
             &middle,
             "clearance_z_mm",
             json!(40.0),
+            false,
+        ),
+        (
+            "coolant, first toolpath",
+            &first,
+            "coolant",
+            json!("mist"),
+            false,
+        ),
+        (
+            "feed, last toolpath",
+            &last,
+            "feed_mm_min",
+            json!(feed * 0.9),
+            true,
         ),
     ];
-    for (name, id, key, value) in scenarios {
+    for (name, id, key, value, replans) in scenarios {
         let mut job = cold.job.clone();
         operation(&mut job, id).overrides.insert(key.into(), value);
         crate::engine::verify_read_reuse_for_test(true);
@@ -1127,9 +1264,8 @@ fn flip_coupon_edit_scenarios() {
             bytes(&warm) == bytes(&fresh),
             "{name}: differs from a fresh plan"
         );
-        // Neither edit changes the material, so only the edited toolpath
-        // is planned again.
-        assert_eq!(replanned(&warm), [id.clone()], "{name}");
+        let expected: Vec<&str> = if replans { vec![id] } else { Vec::new() };
+        assert_eq!(replanned(&warm), expected, "{name}");
         // Return the cache to the cold job for the next scenario.
         cache.plan_preview(&part, cold.job.clone()).unwrap();
     }

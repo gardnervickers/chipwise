@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use chipwise_geom::{Aabb3, Point3, PointIn};
 use chipwise_stockview::{DexelSettings, DexelStock, StockBlank};
-use chipwise_toolpath::{MachineEvent, MoveKind, Span};
+use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
 use crate::{Bounds, Job, analyse_step, effective_tool_library, engine, engine::environment};
@@ -70,7 +70,7 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                 let plan = |stock: &engine::stock::JobStock| {
                     engine::run(
                         registry.planner(operation.kind.as_str()).unwrap(),
-                        operation,
+                        engine::PlanOperation::unrecorded(operation),
                         target,
                         engine::JobInputs {
                             part: &part,
@@ -111,11 +111,10 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                 let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
                 let report = match result {
                     Ok(planned) => {
+                        // Publishing a plan starts the spindle at this speed.
+                        assert!(planned.spindle_rpm.is_some_and(|rpm| rpm > 0.0));
                         let path = planned.path.unwrap();
                         generated += 1;
-                        assert!(
-                            matches!(path.spans[0], Span::Event(MachineEvent::Spindle { rpm, .. }) if rpm > 0.0)
-                        );
                         assert!(path.cutting_length() > 0.0);
                         assert!(
                             path.spans.iter().any(|span| match span {
@@ -297,7 +296,7 @@ pub(in crate::engine) fn plan_with_stub(
     let operation_chain = OperationChain {
         reads: &crate::engine::stock_reads::Reads::new(),
         inputs,
-        operation: &operation,
+        operation: crate::engine::PlanOperation::unrecorded(&operation),
         job_stock: &stock,
         seeds_rolling_stock: false,
         stock: None,
@@ -305,7 +304,7 @@ pub(in crate::engine) fn plan_with_stub(
     planner.plan(
         NextPlanInput {
             job: &job,
-            operation: &operation,
+            operation: crate::engine::PlanOperation::unrecorded(&operation),
             geometry,
             setup: &setup,
             resolved_setup: &resolved_setup,

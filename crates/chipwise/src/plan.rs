@@ -205,14 +205,15 @@ impl Plan {
 }
 
 /// The built-in strategies, with Adaptive Wavefront planning every roughing
-/// operation.
+/// operation. It reads its settings through the recorded view, so its
+/// plans are keyed by the settings it read.
 #[doc(hidden)]
 pub fn registry() -> &'static NextRegistry {
     use chipwise_s5_adapter::{NativeAdapter, PolygonFlow, Settings};
     static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| {
         let mut registry = NextRegistry::with_builtin_strategies();
-        registry.register_operation_strategy(
+        registry.register_recorded_strategy(
             chipwise_cam::spec::targets::ROUGHING,
             NativeAdapter::new(PolygonFlow, Settings::default()),
             "Wavefront PolygonFlow default settings",

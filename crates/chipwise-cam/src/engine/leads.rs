@@ -7,6 +7,7 @@ use chipwise_geom::Point3;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::PlanOperation;
 use super::spec::params::{
     LEAD_IN_LINE, LEAD_IN_PERPENDICULAR, LEAD_IN_RADIUS, LEAD_IN_SWEEP, LEAD_IN_VERTICAL,
     LEAD_OUT_DIFFERENT, LEAD_OUT_LINE, LEAD_OUT_PERPENDICULAR, LEAD_OUT_RADIUS, LEAD_OUT_SWEEP,
@@ -76,14 +77,14 @@ impl Leads {
     /// Read the lead block of an operation. An arc radius that is not set is
     /// `default_radius`; the other sizes default to none and the sweep to a
     /// quarter circle. The lead out copies the lead in unless it is set apart.
-    pub(crate) fn of(operation: &Operation, default_radius: f64) -> Result<Self, String> {
+    pub(crate) fn of(operation: PlanOperation<'_>, default_radius: f64) -> Result<Self, String> {
         Self::read(
             |key| {
                 operation
-                    .overrides
+                    .overrides()
                     .get(key)
-                    .or_else(|| operation.params.get(key)?.get("value"))
-                    .or_else(|| operation.calculated.as_ref()?.get(key))
+                    .or_else(|| operation.params().get(key)?.get("value"))
+                    .or_else(|| operation.calculated().get(key))
                     .filter(|value| !value.is_null())
             },
             default_radius,

@@ -21,8 +21,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    JobInputs, NextPlanError, NextPlanner, OperationPathStore, PlannedOperation, prepare_sweep,
-    run,
+    JobInputs, NextPlanError, NextPlanner, OperationPathStore, PlanOperation, PlannedOperation,
+    prepare_sweep, run,
+    setting_reads::{SettingReads, Shape, Shapes},
     spec::params::{LEAD_IN_LINE, LEAD_IN_PERPENDICULAR, LEAD_IN_RADIUS},
     stock::{self, Committed, JobStock, StockKey, Sweep, SweepFailure},
     stock_reads::{HeldBy, Observed, ReadLog, Reads},
@@ -132,9 +133,11 @@ pub(crate) struct OperationCache {
     reads: TraceStore<Key, (ReadLog, Observed), CachedResult>,
     path_store: Option<Arc<dyn OperationPathStore>>,
     pub(crate) commits: CommitCache,
-    /// The inputs and incoming stock content each operation was last
-    /// planned with, to say in the timing log why a plan ran again.
-    last_planned: HashMap<String, [Option<Key>; 2]>,
+    /// Which settings earlier plans of each operation read.
+    shapes: Shapes,
+    /// The inputs, settings and incoming stock content each operation was
+    /// last planned with, to say in the timing log why a plan ran again.
+    last_planned: HashMap<String, [Option<Key>; 3]>,
 }
 
 impl Default for OperationCache {
@@ -144,6 +147,7 @@ impl Default for OperationCache {
             reads: TraceStore::new(usize::MAX, MAX_PATH_BYTES),
             path_store: None,
             commits: CommitCache::default(),
+            shapes: Shapes::default(),
             last_planned: HashMap::new(),
         }
     }
@@ -409,7 +413,8 @@ impl OperationCache {
             .and_then(|scope| match registration.reuse {
                 super::ProviderReuse::Untracked => None,
                 super::ProviderReuse::Builtin => Some(scope),
-                super::ProviderReuse::Operation(provider) => Some(combine(scope, provider)),
+                super::ProviderReuse::Operation(provider)
+                | super::ProviderReuse::Recorded(provider) => Some(combine(scope, provider)),
                 super::ProviderReuse::FullJob(provider) => digest((
                     scope,
                     provider,
@@ -424,26 +429,46 @@ impl OperationCache {
             cache_scope: scope,
             ..inputs
         };
+        // A plan is keyed by the inputs below, without the operation's
+        // settings, and then by the settings its planner read. The settings
+        // plans of this operation read before are tried in turn.
         let key = operation_key(&inputs, &setup, operation, target, stock);
+        let unstocked =
+            key.and_then(|_| operation_inputs_key(&inputs, &setup, operation, target, None));
+        let records = registration.reuse.records_settings();
+        let settings = if records {
+            SettingReads::default()
+        } else {
+            SettingReads::everything()
+        };
+        let shapes = match unstocked {
+            Some(index) if records => self.shapes.candidates(index),
+            _ => vec![Arc::new(Shape::Everything)],
+        };
+        let keyed = |key: Option<Key>, shape: &Shape| Some(combine(key?, shape.key(operation)?));
         let valid = |result: &CachedResult| result.as_ref().map_or(true, CachedOperation::valid);
-        if let Some(key) = key
-            && let Some(result) = self
-                .paths
-                .get(&key, |beyond, result| valid(result) && beyond.holds(stock))
-                .cloned()
-        {
-            verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
-            return (publish(result, stock), OperationPlanning::REUSED);
+        for shape in &shapes {
+            if let Some(key) = keyed(key, shape)
+                && let Some(result) = self
+                    .paths
+                    .get(&key, |beyond, result| valid(result) && beyond.holds(stock))
+                    .cloned()
+            {
+                verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
+                return (publish(result, operation, stock), OperationPlanning::REUSED);
+            }
         }
         if crate::timing::enabled() && key.is_some() {
             let now = [
-                operation_inputs_key(&inputs, &setup, operation, target, None),
+                unstocked,
+                Shape::Everything.key(operation),
                 stock.content_key(),
             ];
             let why = match self.last_planned.insert(operation.id.clone(), now) {
                 None => "first plan",
-                Some([inputs, _]) if inputs != now[0] => "its settings or geometry changed",
-                Some([_, content]) if content != now[1] => "its incoming material changed",
+                Some([inputs, ..]) if inputs != now[0] => "its targets, geometry or setup changed",
+                Some([_, settings, _]) if settings != now[1] => "its settings changed",
+                Some([.., content]) if content != now[2] => "its incoming material changed",
                 Some(_) => {
                     "the cutting history or commit record it read changed, or it was evicted"
                 }
@@ -452,39 +477,42 @@ impl OperationCache {
         }
         // Cuts elsewhere changed the stock. Reuse the result if the stock
         // still answers every question its planner asked.
-        let local = key.and_then(|_| local_key(&inputs, &setup, operation, target));
-        if let Some(local) = local
-            && let Some(trace) = self.reads.verified(&local, |(log, _), result| {
-                let label =
-                    crate::timing::enabled().then(|| format!("{} reuse check", operation.id));
-                let timing = label.as_deref().map(crate::timing::stage);
-                let held = valid(result)
-                    .then(|| stock.query_view())
-                    .flatten()
-                    .and_then(|view| log.held_by(view.as_ref()));
-                if timing.is_some() {
-                    drop(timing);
-                    eprintln!(
-                        "chipwise-cam timing: {} reuse check {} ({} tile footprint)",
-                        operation.id,
-                        match held {
-                            Some(HeldBy::Tiles) => "held by the material of the tiles read",
-                            Some(HeldBy::Answers) => "held by the recorded answers",
-                            None => "failed",
-                        },
-                        if log.has_tiles() {
-                            "with a"
-                        } else {
-                            "without a"
-                        },
-                    );
-                }
-                held.is_some()
-            })
-        {
+        let local = key.and_then(|_| local_key(&inputs, unstocked));
+        for shape in &shapes {
+            let Some(trace) = keyed(local, shape).and_then(|local| {
+                self.reads.verified(&local, |(log, _), result| {
+                    let label =
+                        crate::timing::enabled().then(|| format!("{} reuse check", operation.id));
+                    let timing = label.as_deref().map(crate::timing::stage);
+                    let held = valid(result)
+                        .then(|| stock.query_view())
+                        .flatten()
+                        .and_then(|view| log.held_by(view.as_ref()));
+                    if timing.is_some() {
+                        drop(timing);
+                        eprintln!(
+                            "chipwise-cam timing: {} reuse check {} ({} tile footprint)",
+                            operation.id,
+                            match held {
+                                Some(HeldBy::Tiles) => "held by the material of the tiles read",
+                                Some(HeldBy::Answers) => "held by the recorded answers",
+                                None => "failed",
+                            },
+                            if log.has_tiles() {
+                                "with a"
+                            } else {
+                                "without a"
+                            },
+                        );
+                    }
+                    held.is_some()
+                })
+            }) else {
+                continue;
+            };
             let result = trace.value.clone();
             verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
-            if let Some(key) = key
+            if let Some(key) = keyed(key, shape)
                 && let Some(beyond) = Beyond::of(trace.reads.1, stock)
             {
                 self.paths.insert(
@@ -494,23 +522,30 @@ impl OperationCache {
                     trace.bytes - trace.reads.0.retained_bytes(),
                 );
             }
-            return (publish(result, stock), OperationPlanning::REUSED);
+            return (publish(result, operation, stock), OperationPlanning::REUSED);
         }
+        let plan_operation = PlanOperation::new(operation, &settings);
         let inputs = JobInputs {
             setup: &setup,
             ..inputs
         };
         // A persisted path keeps no record of what its plan read, so it is
-        // keyed by everything a plan can read of the stock.
+        // keyed by every setting and everything a plan can read of the stock.
         let store = self
             .path_store
             .as_deref()
             // Chamfer skip notes are kept only in the in-memory result.
             .filter(|_| inputs.production && operation.kind != OpKind::EdgeChamfer)
-            .zip(key.and_then(|key| digest((key, stock.cutting_key()?, stock.history_key()?))));
+            .and_then(|store| {
+                let key = keyed(key, &Shape::Everything)?;
+                Some((
+                    store,
+                    digest((key, stock.cutting_key()?, stock.history_key()?))?,
+                ))
+            });
         let persisted = store.and_then(|(store, key)| {
             let planned = store.load(key)?;
-            let cached = CachedOperation::new(planned, &inputs, operation).ok()?;
+            let cached = CachedOperation::new(planned, &inputs, plan_operation).ok()?;
             let path = cached.planned.path.as_ref()?;
             (cached.planned.allowance.is_finite() && cached.sweep.as_ref()?.validates(path))
                 .then_some(cached)
@@ -521,8 +556,9 @@ impl OperationCache {
             _ => Reads::exact(),
         };
         let (result, activity) = if let Some(cached) = persisted {
-            // A persisted path carries no record of its stock reads.
+            // A persisted path carries no record of its stock or setting reads.
             reads.opaque();
+            settings.read_everything();
             (Ok(cached), OperationPlanning::REUSED)
         } else {
             let start = Instant::now();
@@ -534,7 +570,7 @@ impl OperationCache {
             }
             let label = crate::timing::enabled().then(|| format!("{} plan", operation.id));
             let timing = label.as_deref().map(crate::timing::stage);
-            let mut result = run(planner, operation, target, inputs, stock, &reads);
+            let mut result = run(planner, plan_operation, target, inputs, stock, &reads);
             // A canceled plan can surface as any refusal. None of it is kept.
             if inputs.cancellation.is_cancelled() {
                 let result = result.and_then(|_| {
@@ -553,14 +589,18 @@ impl OperationCache {
                 && source
                     .message
                     .starts_with("Wear compensation needs a checked linear lead-in")
-                && operation
-                    .overrides
+                // Whether it retries depends on the lead it read, so the read
+                // is recorded.
+                && plan_operation
+                    .overrides()
                     .get(LEAD_IN_LINE.key())
                     .and_then(Value::as_f64)
                     .is_none_or(|length| length == 0.0)
             {
-                // The retry and its trial commit read stock outside the record.
+                // The retry and its trial commit read stock and settings outside
+                // the record.
                 reads.opaque();
+                settings.read_everything();
                 let mut candidate = operation.clone();
                 for (key, value) in [
                     (LEAD_IN_RADIUS.key(), json!(0.0)),
@@ -569,15 +609,15 @@ impl OperationCache {
                 ] {
                     candidate.overrides.insert(key.into(), value);
                 }
-                *linear_lead_proven =
-                    run(planner, &candidate, target, inputs, stock, &Reads::new()).is_ok_and(
-                        |planned| {
-                            planned.path.as_ref().is_some_and(|path| {
-                                prepare_sweep(&inputs, &candidate, path)
-                                    .is_ok_and(|sweep| stock.commit(path, &sweep).is_ok())
-                            })
-                        },
-                    );
+                let unrecorded = SettingReads::everything();
+                let candidate = PlanOperation::new(&candidate, &unrecorded);
+                *linear_lead_proven = run(planner, candidate, target, inputs, stock, &Reads::new())
+                    .is_ok_and(|planned| {
+                        planned.path.as_ref().is_some_and(|path| {
+                            prepare_sweep(&inputs, candidate, path)
+                                .is_ok_and(|sweep| stock.commit(path, &sweep).is_ok())
+                        })
+                    });
             }
             if inputs.cancellation.is_cancelled()
                 && let Err(error) = result
@@ -585,7 +625,7 @@ impl OperationCache {
                 return (Err(error), OperationPlanning::planned(start.elapsed()));
             }
             let result =
-                result.and_then(|planned| CachedOperation::new(planned, &inputs, operation));
+                result.and_then(|planned| CachedOperation::new(planned, &inputs, plan_operation));
             drop(timing);
             let activity = OperationPlanning::planned(start.elapsed());
             if let (Some((store, key)), Ok(cached)) = (store, &result)
@@ -597,7 +637,8 @@ impl OperationCache {
             }
             (result, activity)
         };
-        if let Some(key) = key {
+        let shape = settings.shape();
+        if let Some(key) = keyed(key, &shape) {
             let payload_bytes = match &result {
                 Ok(cached) => serde_json::to_vec(&cached.planned).ok().map(|bytes| {
                     bytes.len() * 2
@@ -616,27 +657,35 @@ impl OperationCache {
                 if let Some(beyond) = Beyond::of(observed, stock) {
                     self.paths.insert(key, beyond, result.clone(), bytes);
                 }
-                if let (Some(local), Some(log)) = (local, reads.finish()) {
+                if let (Some(local), Some(log)) = (keyed(local, &shape), reads.finish()) {
                     let charge = bytes.saturating_add(log.retained_bytes());
                     self.reads
                         .insert(local, (log, observed), result.clone(), charge);
                 }
             }
+            if let Some(index) = unstocked.filter(|_| records) {
+                self.shapes.remember(index, Arc::new(shape));
+            }
         }
-        (publish(result, stock), activity)
+        (publish(result, operation, stock), activity)
     }
 }
 
+/// Hand a plan on, with the spindle and coolant events the operation's
+/// current settings ask for: coolant is read here, after reuse, so a
+/// coolant edit replans nothing.
 fn publish(
     result: Result<CachedOperation, NextPlanError>,
+    operation: &Operation,
     stock: &mut JobStock,
 ) -> Result<PlannedOperation, NextPlanError> {
     let CachedOperation {
-        planned,
+        mut planned,
         sweep,
         path_digest,
         ..
     } = result?;
+    super::spindle::emit(operation, &mut planned);
     // Only a path without known contacts can supply stock for a later operation.
     if planned.collisions.is_empty()
         && !planned.collisions_kept
@@ -651,12 +700,13 @@ impl CachedOperation {
     fn new(
         planned: PlannedOperation,
         inputs: &JobInputs<'_>,
-        operation: &Operation,
+        operation: PlanOperation<'_>,
     ) -> Result<Self, NextPlanError> {
+        // Publishing adds the spindle start to a path with a speed.
         let sweep = planned
             .path
             .as_ref()
-            .filter(|path| !path.spans.is_empty())
+            .filter(|path| !path.spans.is_empty() || planned.spindle_rpm.is_some())
             .map(|path| prepare_sweep(inputs, operation, path).map(Arc::new))
             .transpose()?;
         let fingerprint = digest(&planned);
@@ -696,7 +746,15 @@ fn verify_reuse(
         return;
     }
     let inputs = JobInputs { setup, ..inputs };
-    let fresh = run(planner, operation, target, inputs, stock, &Reads::new());
+    let settings = SettingReads::default();
+    let fresh = run(
+        planner,
+        PlanOperation::new(operation, &settings),
+        target,
+        inputs,
+        stock,
+        &Reads::new(),
+    );
     let reused = reused.as_ref().map(|cached| digest(&cached.planned));
     let fresh = fresh.as_ref().map(digest);
     match (reused, fresh) {
@@ -729,17 +787,9 @@ mod tests;
 
 // TODO(WP-14d): Use the stable camcore OpInput fingerprint when it is available.
 /// The operation's key without its incoming stock.
-fn local_key(
-    inputs: &JobInputs<'_>,
-    setup: &Value,
-    operation: &Operation,
-    target: &Value,
-) -> Option<Key> {
+fn local_key(inputs: &JobInputs<'_>, unstocked: Option<Key>) -> Option<Key> {
     // Custom planners can inspect the full replay history.
-    inputs
-        .production
-        .then(|| operation_inputs_key(inputs, setup, operation, target, None))
-        .flatten()
+    unstocked.filter(|_| inputs.production)
 }
 
 fn operation_key(
@@ -805,10 +855,7 @@ fn operation_inputs_key(
             &operation.orientation,
         ),
         target,
-        &operation.overrides,
-        &operation.calculated,
-        &operation.params,
-        &operation.readouts,
+        // The settings are keyed by what the planner read of them.
         &operation.regions,
         &operation.targets,
         &operation.geometry,

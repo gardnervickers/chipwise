@@ -65,7 +65,7 @@ fn a_pointed_drill_honors_the_detected_cone_and_usable_exit() {
     let drill = |geometry: Value| {
         Dimensions::read(
             &geometry,
-            &parameters,
+            PlanOperation::unrecorded(&parameters),
             HoleKind::Drilling,
             -20.,
             Some(-19.),
@@ -104,7 +104,7 @@ fn blind_drill_depth_measures_full_diameter_or_tip_without_a_breakthrough() {
         let resolved = heights::resolve_for(kind, &operation.overrides, &setup).unwrap();
         Dimensions::read(
             &json!({"diameter": 6.0, "top_z": 0.0, "bottom_z": -20.0, "bottom": "flat"}),
-            &operation,
+            PlanOperation::unrecorded(&operation),
             HoleKind::Drilling,
             -30.,
             Some(-25.),
@@ -209,7 +209,7 @@ fn a_drill_tip_through_the_bottom_adds_its_point_and_the_break_through() {
         group["exit_clear_mm"] = exit_clear;
         let read = Dimensions::read(
             &group,
-            &Operation::new(OpKind::Holes),
+            PlanOperation::unrecorded(&Operation::new(OpKind::Holes)),
             HoleKind::Drilling,
             -30.,
             Some(-10.),
@@ -253,7 +253,7 @@ fn only_rigid_tapping_and_thread_milling_run_a_tap() {
                 .overrides
                 .insert(params::TAP_MODE.key().into(), json!(mode));
         }
-        kind(&operation, &json!({}), rigid)
+        kind(PlanOperation::unrecorded(&operation), &json!({}), rigid)
     };
     let tap = |mode| tap_on(mode, true);
     assert_eq!(tap(None), Ok(HoleKind::Tapping));
@@ -261,7 +261,7 @@ fn only_rigid_tapping_and_thread_milling_run_a_tap() {
     assert_eq!(tap_on(None, false), Ok(HoleKind::Tapping));
     assert_eq!(
         kind(
-            &Operation::new(OpKind::Tap),
+            PlanOperation::unrecorded(&Operation::new(OpKind::Tap)),
             &json!({"tooth_height": 0.5}),
             false
         ),
@@ -288,7 +288,7 @@ fn through_drill_extends_from_the_exit_instead_of_the_stock_floor() {
     let drill = |exit| {
         Dimensions::read(
             &json!({"diameter": 9., "top_z": -1., "bottom_z": exit, "bottom": "through"}),
-            &Operation::new(OpKind::Holes),
+            PlanOperation::unrecorded(&Operation::new(OpKind::Holes)),
             HoleKind::Drilling,
             -27.,
             Some(-26.),

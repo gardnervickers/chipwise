@@ -47,7 +47,7 @@ impl NextPlanner for RestPlanner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let op = input.operation;
         let invalid = |message| input_error(op, message);
-        let cut = op.calculated.as_ref().unwrap_or(&Value::Null);
+        let cut = op.calculated();
         let tool = input
             .tool
             .and_then(|tool| tool["id"].as_str())
@@ -60,7 +60,7 @@ impl NextPlanner for RestPlanner {
                 )
             })?;
         let number = |param: &Param<f64>| {
-            op.overrides
+            op.overrides()
                 .get(param.key())
                 .filter(|value| !value.is_null())
                 .map(|value| {
@@ -79,7 +79,7 @@ impl NextPlanner for RestPlanner {
             }
             Ok(value)
         };
-        let source_value = op.overrides.get(REST_SOURCE.key());
+        let source_value = op.overrides().get(REST_SOURCE.key());
         let source = match REST_SOURCE.decode(source_value) {
             None if source_value.is_none_or(Value::is_null) => RestSource::InProcess,
             Some("in_process") => RestSource::InProcess,
@@ -153,7 +153,7 @@ impl NextPlanner for RestPlanner {
         let bvh = Bvh::new(part)
             .with_simd_candidates(input.contact_backend == chipwise_contact::ContactBackend::Simd);
         let notes = Mutex::new(Vec::new());
-        let strategy: Box<dyn Pattern + '_> = match op.kind {
+        let strategy: Box<dyn Pattern + '_> = match op.kind() {
             OpKind::RestRough => Box::new(RestRough {
                 part: &bvh,
                 settings,
@@ -165,7 +165,7 @@ impl NextPlanner for RestPlanner {
             OpKind::Rest => Box::new(RestFinish {
                 part: &bvh,
                 settings,
-                pattern: match FINISH_STRATEGY.decode(op.overrides.get(FINISH_STRATEGY.key())) {
+                pattern: match FINISH_STRATEGY.decode(op.overrides().get(FINISH_STRATEGY.key())) {
                     None | Some("automatic") => FinishPattern::Automatic {
                         slope: number(&REST_SLOPE)?.unwrap_or(45.0).to_radians(),
                     },
@@ -186,7 +186,7 @@ impl NextPlanner for RestPlanner {
             OpKind::Pencil => Box::new(Pencil {
                 part: &bvh,
                 settings,
-                offset_passes: match op.overrides.get(OFFSET_PASSES.key()) {
+                offset_passes: match op.overrides().get(OFFSET_PASSES.key()) {
                     None => 0,
                     Some(value) => OFFSET_PASSES
                         .decode(Some(value))
@@ -215,7 +215,7 @@ impl NextPlanner for RestPlanner {
             LeadStyle::PerpendicularLine { length: diameter },
             LeadStyle::None,
         ];
-        let finishing = op.kind != OpKind::RestRough;
+        let finishing = op.kind() != OpKind::RestRough;
         let mut links = LinkOptions {
             ordering: OrderingMode::ByRegion,
             local_stock_clearance: true,
@@ -223,8 +223,8 @@ impl NextPlanner for RestPlanner {
             stock_margin: input.job.finish_tolerance_mm,
             lead_in: access_leads.clone(),
             lead_out: access_leads,
-            prefer_local_link: op.kind == OpKind::RestRough,
-            stock_linking: if op.kind == OpKind::RestRough {
+            prefer_local_link: op.kind() == OpKind::RestRough,
+            stock_linking: if op.kind() == OpKind::RestRough {
                 StockLinking::Rolling
             } else {
                 StockLinking::Incoming
@@ -255,7 +255,7 @@ impl NextPlanner for RestPlanner {
             links.safe_distance = clearance - blank.max.z;
         }
         let job = OpInput {
-            op: OpId(op.id.clone()),
+            op: OpId(op.id().to_owned()),
             tool: ToolId(tool.into()),
             chart: &chart,
             region: None,
@@ -291,7 +291,7 @@ impl NextPlanner for RestPlanner {
         let readouts = rest_notes(&notes.lock().map_err(|error| invalid(error.to_string()))?);
         if pattern.empty.load(Ordering::Relaxed) {
             return Err(NextPlanError::NoRest {
-                operation: op.id.clone(),
+                operation: op.id().to_owned(),
                 readouts,
             });
         }

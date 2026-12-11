@@ -111,7 +111,7 @@ impl<'a> Recipe<'a> {
         picked_scope(input, region.as_ref())?;
         let centre_limit = input
             .operation
-            .overrides
+            .overrides()
             .get("containment")
             .filter(|value| !value.is_null())
             .map(|value| {
@@ -182,7 +182,7 @@ impl<'a> Recipe<'a> {
             .filter(|feed| feed.is_finite() && *feed > 0.0)
             .unwrap_or_else(|| {
                 chipwise_cam::engine::ramp_feed::entry_ramp_feed(
-                    input.operation.calculated.as_ref().unwrap_or(&Value::Null),
+                    input.operation.calculated(),
                     None,
                     entry_feed,
                     cut_feed,
@@ -194,7 +194,7 @@ impl<'a> Recipe<'a> {
         // reserved bores apply to whole-blank roughing only. The floors are
         // resolved along the setup's axis, so an indexed operation, which
         // cuts along its own, steps evenly instead.
-        let floors = if region.is_some() || input.operation.orientation.is_some() {
+        let floors = if region.is_some() || input.operation.orientation().is_some() {
             Vec::new()
         } else {
             input
@@ -209,7 +209,7 @@ impl<'a> Recipe<'a> {
         // roughing is, roughs every bore its tool fits, as other CAM
         // systems' adaptive clearing does; a boundary leaves one out, and
         // the hole operation finishes it.
-        let bores = if region.is_some() || input.operation.orientation.is_some() {
+        let bores = if region.is_some() || input.operation.orientation().is_some() {
             Vec::new()
         } else {
             reserved_bores(input.part, frame)
@@ -325,7 +325,7 @@ impl<'a> Recipe<'a> {
             silhouette,
             trochoid: input
                 .operation
-                .overrides
+                .overrides()
                 .get(chipwise_cam::spec::adaptive::TROCHOIDAL_SLOTS)
                 .and_then(Value::as_bool)
                 .unwrap_or(true),

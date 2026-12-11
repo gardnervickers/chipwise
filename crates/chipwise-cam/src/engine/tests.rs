@@ -681,7 +681,7 @@ impl NextPlanner for MoldDomeReplay {
             let Target::Faces(faces) = &op.selection().target else {
                 panic!("the app failed to attach the resolved mold dome faces");
             };
-            let tool = tool_definition(&library, operation, &op.tool.0).unwrap();
+            let tool = environment::tool_definition(&library, operation.raw(), &op.tool.0).unwrap();
             let mut case = case.clone();
             case.tools.push(ToolDefinition {
                 holder: library.holder_for(&tool).cloned(),
@@ -872,13 +872,13 @@ impl NextPlanner for TestPlanner {
         input: NextPlanInput<'_>,
         chain: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
-        assert_eq!(input.operation.kind, OpKind::Facing);
-        assert_eq!(input.operation.setup, input.setup.id);
-        assert_eq!(input.geometry["id"], input.operation.id);
+        assert_eq!(input.operation.kind(), OpKind::Facing);
+        assert_eq!(input.operation.setup(), input.setup.id);
+        assert_eq!(input.geometry["id"], input.operation.id());
         assert!(input.stock_bounds.max[2] > input.part.bbox.max[2]);
         assert!(!input.tools.is_empty());
         assert!(input.tool.is_some());
-        assert!(input.operation.calculated.as_ref().unwrap()["feed_mm_min"].is_number());
+        assert!(input.operation.calculated()["feed_mm_min"].is_number());
         assert!(input.machine.max_feed_mm_min > 0.);
         let depth = input.part.bbox.max[2];
         let pattern = TraceCurve::new(
@@ -887,7 +887,7 @@ impl NextPlanner for TestPlanner {
         );
         chain(
             &OpInput {
-                op: OpId(input.operation.id.clone()),
+                op: OpId(input.operation.id().to_owned()),
                 tool: ToolId(input.tool.unwrap()["id"].as_str().unwrap().into()),
                 chart: &PlaneChart::new(
                     Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),

@@ -7,10 +7,8 @@
 //! below the plunge feed nor above the toolpath's cutting feed. Without a
 //! slot reference entries ramp at the plunge feed.
 
+use super::spec::params::{SLOTTING_FEED, SLOTTING_SPINDLE_RPM, SPINDLE_RPM, SettingSource};
 use chipwise_feeds::ramp_feed::{RampFeedInput, SHALLOW_RAMP_FEED_FRACTION, select_ramp_feed};
-use serde_json::Value;
-
-use super::spec::params::{SLOTTING_FEED, SLOTTING_SPINDLE_RPM, SPINDLE_RPM};
 
 /// Readout key for the feed a toolpath's entry ramps were posted at.
 pub const RAMP_FEED_READOUT: &str = "rampFeedMmMin";
@@ -18,8 +16,8 @@ pub const RAMP_FEED_READOUT: &str = "rampFeedMmMin";
 /// Entry ramp feed for ramps at `angle_deg` on a toolpath running at
 /// `rpm` (or the cutting data's spindle speed), `plunge` and `feed`, from
 /// the calculated cutting data `cut`.
-pub fn entry_ramp_feed(
-    cut: &Value,
+pub fn entry_ramp_feed<'a>(
+    cut: impl SettingSource<'a>,
     rpm: Option<f64>,
     plunge: f64,
     feed: f64,

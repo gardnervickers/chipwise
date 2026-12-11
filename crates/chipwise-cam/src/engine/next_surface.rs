@@ -63,11 +63,11 @@ fn set_entry_ramp_angle(entry: &mut [EntryStyle], angle: f64) {
 /// feature it is cutting, or `pattern`, the rows or levels in turn across
 /// the part.
 fn link_order(
-    operation: &crate::Operation,
+    operation: super::PlanOperation<'_>,
     nearest: OrderingMode,
     pattern: OrderingMode,
 ) -> OrderingMode {
-    match LINK_ORDER.decode(operation.overrides.get(LINK_ORDER.key())) {
+    match LINK_ORDER.decode(operation.overrides().get(LINK_ORDER.key())) {
         Some("pattern") => pattern,
         _ => nearest,
     }
@@ -101,7 +101,7 @@ impl NextPlanner for FinishingPlanner {
         let operation = input.operation;
         let geometry = input.geometry;
         let error = |message: String| input_error(operation, message);
-        let cut = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let cut = operation.calculated();
         let tool = input
             .tool
             .and_then(|tool| tool["id"].as_str())
@@ -110,7 +110,7 @@ impl NextPlanner for FinishingPlanner {
             })?;
 
         let kind = match FINISH_OPERATION_KIND.decode(FINISH_OPERATION_KIND.get(cut)) {
-            _ if operation.kind == super::spec::targets::STEEP_SHALLOW_FINISH => {
+            _ if operation.kind() == super::spec::targets::STEEP_SHALLOW_FINISH => {
                 FinishKind::SteepShallow
             }
             Some("parallel") => FinishKind::Parallel,
@@ -124,7 +124,7 @@ impl NextPlanner for FinishingPlanner {
         };
         let wanted = |param: &Param<f64>| {
             operation
-                .overrides
+                .overrides()
                 .get(param.key())
                 .map(|value| {
                     param
@@ -144,7 +144,7 @@ impl NextPlanner for FinishingPlanner {
         let rpm = positive(&SPINDLE_RPM)?;
         let ramp_angle = ramp_angle_deg(
             operation
-                .overrides
+                .overrides()
                 .get(RAMP_ANGLE.key())
                 .or_else(|| RAMP_ANGLE.get(cut)),
         )
@@ -168,7 +168,7 @@ impl NextPlanner for FinishingPlanner {
             .unwrap_or(0.0);
         let spline_stay_down =
             operation
-                .overrides
+                .overrides()
                 .get(SPLINE_STAY_DOWN.key())
                 .map_or(Ok(false), |value| {
                     SPLINE_STAY_DOWN.decode(Some(value)).ok_or_else(|| {
@@ -232,7 +232,7 @@ impl NextPlanner for FinishingPlanner {
             options.skip_unlinkable = partial_coverage;
             set_entry_ramp_angle(&mut options.entry, ramp_angle.to_radians());
             let job = OpInput {
-                op: OpId(operation.id.clone()),
+                op: OpId(operation.id().to_owned()),
                 tool: ToolId(tool.into()),
                 chart: &chart,
                 region: None,
@@ -293,9 +293,9 @@ impl NextPlanner for FinishingPlanner {
             // Rows cut both ways unless one-way rows are asked for, so the
             // cutter stays on the surface from one row to the next.
             let direction = if !matches!(
-                LINKING.decode(operation.overrides.get(LINKING.key())),
+                LINKING.decode(operation.overrides().get(LINKING.key())),
                 Some("oneWay" | "one-way")
-            ) || PATTERN.decode(operation.overrides.get(PATTERN.key()))
+            ) || PATTERN.decode(operation.overrides().get(PATTERN.key()))
                 == Some("zigzag")
             {
                 CuttingDirection::Zigzag
@@ -450,7 +450,7 @@ impl NextPlanner for FinishingPlanner {
                     positive(&STEPOVER)?.powi(2) / (8.0 * radius)
                 }
             };
-            let source = match operation.overrides.get(SCALLOP_SEEDS.key()) {
+            let source = match operation.overrides().get(SCALLOP_SEEDS.key()) {
                 Some(value) => {
                     let seeds: Vec<[f64; 3]> =
                         serde_json::from_value(value.clone()).map_err(|err| {
@@ -470,7 +470,7 @@ impl NextPlanner for FinishingPlanner {
                 None => Source::OutsideIn,
             };
             let spiral = operation
-                .overrides
+                .overrides()
                 .get(SCALLOP_SPIRAL.key())
                 .map(|value| {
                     SCALLOP_SPIRAL
@@ -836,8 +836,8 @@ pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlan
     // Steep and shallow always keeps to its faces: unbounded, its levels
     // would follow every wall of the part.
     let target = if input.geometry["selected_floor_z"].is_number()
-        || (crate::operation_targets::rest_kind(input.operation.kind.as_str())
-            || input.operation.kind == super::spec::targets::STEEP_SHALLOW_FINISH)
+        || (crate::operation_targets::rest_kind(input.operation.kind().as_str())
+            || input.operation.kind() == super::spec::targets::STEEP_SHALLOW_FINISH)
             && input.geometry["target_faces"].is_array()
     {
         Target::Faces(
@@ -887,7 +887,7 @@ pub(super) fn selection_for_target(
     target: Target,
 ) -> Result<Selection, NextPlanError> {
     let error = |message| input_error(input.operation, message);
-    let overrides = &input.operation.overrides;
+    let overrides = &input.operation.overrides();
     let value = |param: &Param<Value>| overrides.get(param.key()).filter(|v| !v.is_null());
     let containment = match (value(&BOUNDARY), value(&CONTAINMENT)) {
         (Some(_), Some(_)) => {
@@ -926,7 +926,7 @@ pub(super) fn selection_for_target(
         .collect::<Result<_, _>>()
         .map_err(error)?;
     let height = value(&HEIGHT)
-        .map(|height| height_range(input.operation.kind.as_str(), height))
+        .map(|height| height_range(input.operation.kind().as_str(), height))
         .transpose()
         .map_err(error)?;
     Ok(Selection {
@@ -996,7 +996,7 @@ fn slope_range(input: &NextPlanInput<'_>) -> Result<Option<(f64, f64)>, NextPlan
     let read = |param: &Param<f64>| {
         input
             .operation
-            .overrides
+            .overrides()
             .get(param.key())
             .or_else(|| param.get(input.geometry))
             .filter(|value| !value.is_null())

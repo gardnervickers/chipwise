@@ -277,8 +277,8 @@ thread_local! {
     static MEASURE_REST: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(in crate::engine) fn measure_rest(op: &crate::Operation) -> bool {
-    MEASURE_REST.get() && matches!(op.kind.as_str(), "rest_rough" | "rest" | "pencil")
+pub(in crate::engine) fn measure_rest(kind: crate::spec::OpKind) -> bool {
+    MEASURE_REST.get() && matches!(kind.as_str(), "rest_rough" | "rest" | "pencil")
 }
 
 pub(super) fn plan_thread_cpu() -> Option<Duration> {
