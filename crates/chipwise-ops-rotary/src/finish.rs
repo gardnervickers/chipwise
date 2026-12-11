@@ -192,6 +192,83 @@ impl RotaryFinish {
 
 impl Pattern for RotaryFinish {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        self.generate_at(ctx, None)
+    }
+
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        self.write_fingerprint(h);
+    }
+}
+
+/// Rings or sector arcs at given positions along the axis, such as rows
+/// placed from the cutter's profile, instead of evenly by the stepover.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedRows {
+    /// The layout. Its stepover is unused.
+    pub finish: RotaryFinish,
+    /// Row positions along the axis, increasing, from the first position of
+    /// the axial range to its last.
+    pub rows: Vec<f64>,
+}
+
+impl Pattern for PlacedRows {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        self.finish.generate_at(ctx, Some(&self.rows))
+    }
+
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        self.finish.write_fingerprint(h);
+        h.write_str("placed-rows");
+        for &row in &self.rows {
+            h.write_f64(row);
+        }
+    }
+}
+
+impl RotaryFinish {
+    /// Positions of the rows along the axis: the given ones, or evenly at
+    /// the stepover.
+    fn positions(
+        &self,
+        ctx: &PatternCtx<'_>,
+        along: f64,
+        placed: Option<&[f64]>,
+    ) -> Result<Vec<f64>, PlanError> {
+        let [first, last] = self.axial;
+        if let Some(placed) = placed {
+            let increasing = placed.windows(2).all(|pair| pair[0] < pair[1]);
+            if placed.len() < 2
+                || !increasing
+                || placed.first() != Some(&first)
+                || placed.last() != Some(&last)
+            {
+                return Err(Self::error(
+                    ctx,
+                    PlanErrorKind::InvalidInput,
+                    "Placed rows must increase from the first to the last axial position.",
+                ));
+            }
+            return Ok(placed.to_vec());
+        }
+        let rows = ((last - first) / along).ceil().max(1.0);
+        if rows > MAX_PASSES {
+            return Err(Self::error(
+                ctx,
+                PlanErrorKind::ToleranceNotAchievable,
+                "The stepover is too fine for the surface.",
+            ));
+        }
+        let rows = rows as u32;
+        Ok((0..=rows)
+            .map(|row| first + (last - first) * f64::from(row) / f64::from(rows))
+            .collect())
+    }
+
+    fn generate_at(
+        &self,
+        ctx: &PatternCtx<'_>,
+        placed: Option<&[f64]>,
+    ) -> Result<Vec<Pass>, PlanError> {
         let invalid = |message: &str| Self::error(ctx, PlanErrorKind::InvalidInput, message);
         let Some(OffsetModel::Cylinder { radius: reference }) = ctx.chart.offset_model() else {
             return Err(invalid("Rotary finishing needs a cylinder chart."));
@@ -212,8 +289,7 @@ impl Pattern for RotaryFinish {
         let (along, around) = self.steps(ctx)?;
         let period = std::f64::consts::TAU * reference;
         let sweep = self.sector(ctx, period)?;
-        let length = last - first;
-        let rows = (length / along).ceil().max(1.0);
+        let positions = self.positions(ctx, along, placed)?;
         // Chart arc is measured at the reference radius.
         let columns = match sweep {
             None => (std::f64::consts::TAU * self.envelope_radius / around)
@@ -223,14 +299,14 @@ impl Pattern for RotaryFinish {
                 .ceil()
                 .max(1.0),
         };
-        if rows > MAX_PASSES || columns > MAX_PASSES {
+        if columns > MAX_PASSES {
             return Err(Self::error(
                 ctx,
                 PlanErrorKind::ToleranceNotAchievable,
                 "The stepover is too fine for the surface.",
             ));
         }
-        let (rows, columns) = (rows as u32, columns as u32);
+        let columns = columns as u32;
         let start = self.start_arc;
         let reverse = |index: u32| self.direction == LineDirection::Zigzag && index % 2 == 1;
         let mut passes = Vec::new();
@@ -260,8 +336,7 @@ impl Pattern for RotaryFinish {
                 let [before, after] = self.run_off;
                 let (start, end) = (start - before, start + sweep.unwrap_or(period) + after);
                 let mut previous: Option<Point2> = None;
-                for row in 0..=rows {
-                    let u = first + length * f64::from(row) / f64::from(rows);
+                for (row, &u) in (0_u32..).zip(&positions) {
                     let mut arc = [Point2::new(u, start), Point2::new(u, end)];
                     if reverse(row) {
                         arc.reverse();
@@ -272,8 +347,7 @@ impl Pattern for RotaryFinish {
                 }
             }
             FinishStyle::Rings => {
-                for row in 0..=rows {
-                    let u = first + length * f64::from(row) / f64::from(rows);
+                for (row, &u) in (0_u32..).zip(&positions) {
                     let end = start + sweep.unwrap_or(period);
                     let mut ring = vec![Point2::new(u, start), Point2::new(u, end)];
                     if reverse(row) {
@@ -289,16 +363,19 @@ impl Pattern for RotaryFinish {
             }
             FinishStyle::Helix => {
                 // A full ring at each end finishes the ends the helix leaves.
-                let turns = f64::from(rows);
-                push(
-                    vec![
-                        Point2::new(first, start),
-                        Point2::new(first, start + period),
-                        Point2::new(last, start + period * (1.0 + turns)),
-                        Point2::new(last, start + period * (2.0 + turns)),
-                    ],
-                    false,
-                )?;
+                // Placed rows take a turn each; even rows are one line.
+                let mut helix = vec![Point2::new(first, start)];
+                if placed.is_some() {
+                    for (turn, &u) in (1_u32..).zip(&positions) {
+                        helix.push(Point2::new(u, start + period * f64::from(turn)));
+                    }
+                } else {
+                    helix.push(Point2::new(first, start + period));
+                    helix.push(Point2::new(last, start + period * positions.len() as f64));
+                }
+                let turns = positions.len() as f64;
+                helix.push(Point2::new(last, start + period * (1.0 + turns)));
+                push(helix, false)?;
             }
             FinishStyle::Axial => {
                 // A sector has a line on each of its edges.
@@ -319,7 +396,7 @@ impl Pattern for RotaryFinish {
         Ok(passes)
     }
 
-    fn fingerprint(&self, h: &mut FingerprintHasher) {
+    fn write_fingerprint(&self, h: &mut FingerprintHasher) {
         h.write_str("chipwise/rotary-finish");
         h.write_str(match self.style {
             FinishStyle::Rings => "rings",
@@ -508,13 +585,17 @@ impl Pattern for RotaryRough {
 /// turn of ramp from just above the material down to the level, a ring, a
 /// helix to the far end and a ring. The rotary turns one way throughout,
 /// so no reversal or step along the axis marks the surface.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HelicalFinish {
     /// The layout: axial range, start arc, level, envelope and stepover.
     /// Its style and sector are unused.
     pub finish: RotaryFinish,
     /// Chart level of the material surface the ramp starts above.
     pub top_level: f64,
+    /// Positions along the axis the helix takes a turn to each of, such as
+    /// rows placed from the cutter's profile, or `None` for an even pitch
+    /// at the stepover.
+    pub rows: Option<Vec<f64>>,
 }
 
 impl Pattern for HelicalFinish {
@@ -532,7 +613,10 @@ impl Pattern for HelicalFinish {
         if !self.top_level.is_finite() {
             return Err(invalid("The material surface must be finite."));
         }
-        let Some(Pass::Chart { mut info, path, .. }) = layout.generate(ctx)?.into_iter().next()
+        let Some(Pass::Chart { mut info, path, .. }) = layout
+            .generate_at(ctx, self.rows.as_deref())?
+            .into_iter()
+            .next()
         else {
             return Err(invalid("The helix did not produce chart geometry."));
         };
@@ -606,6 +690,12 @@ impl Pattern for HelicalFinish {
         h.write_str("chipwise/rotary-helical-finish");
         self.finish.fingerprint(h);
         h.write_f64(self.top_level);
+        if let Some(rows) = &self.rows {
+            h.write_str("placed-rows");
+            for &row in rows {
+                h.write_f64(row);
+            }
+        }
     }
 }
 
@@ -862,6 +952,7 @@ mod tests {
         let finish = HelicalFinish {
             finish: finish(FinishStyle::Rings),
             top_level: -5.0,
+            rows: None,
         };
         let passes = finish
             .generate(&PatternCtx {

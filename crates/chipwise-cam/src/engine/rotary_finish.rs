@@ -9,8 +9,9 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{FaceId, Unit3, Vec3};
 use chipwise_ops_rotary::{
-    finish::{self, FinishStyle, HelicalFinish, RotaryFinish, Stepover},
+    finish::{self, FinishStyle, HelicalFinish, PlacedRows, RotaryFinish, Stepover},
     reach::{self, ReachMap, ReachOptions},
+    rows,
     wrapped::WrapFrame,
 };
 use chipwise_toolpath::{OpId, ToolId};
@@ -18,8 +19,8 @@ use serde_json::Value;
 
 use super::PlanOperation;
 use super::spec::params::{
-    BAND_END, BAND_END_FROM, BAND_START, BAND_START_FROM, FEED, PLUNGE, Param, ROTARY_EXTENT,
-    SPINDLE_RPM, STEPOVER,
+    BAND_END, BAND_END_FROM, BAND_START, BAND_START_FROM, FEED, MAX_CUSP_HEIGHT, PLUNGE, Param,
+    ROTARY_EXTENT, SPINDLE_RPM, STEPOVER,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 
@@ -382,6 +383,15 @@ fn open_edges(
     Ok((open, faces))
 }
 
+/// Ridge left between rows when the operation gives none and the stepover
+/// leaves a lower one on a plane, in millimetres.
+const DEFAULT_RIDGE_MM: f64 = 0.01;
+/// Largest step between rows when the operation gives no stepover, as a
+/// share of the cutter's width.
+const WIDEST_STEP_SHARE: f64 = 0.9;
+/// Smallest step between rows, as a share of the largest.
+const LEAST_STEP_SHARE: f64 = 0.05;
+
 /// Distance between the reach map's drop lines, as a share of the cutter's
 /// radius, and its finest and coarsest values in millimetres.
 const REACH_SPACING: (f64, [f64; 2]) = (0.25, [0.1, 0.5]);
@@ -495,9 +505,15 @@ impl NextPlanner for Planner {
         let picked = PickedBand::measure(&input, &machine, &mount, seam, "the finish")?;
         // Finish only the faces the tool reaches held radial to the axis;
         // the rest are named once for an indexed finish.
-        let reached =
-            reach_map(&input, tool, &machine, &mount, seam, picked.axial)?.reached_faces();
-        let picked = picked.keep_reached(&reached, &input, &machine, &mount, seam, "the finish")?;
+        let map = reach_map(&input, tool, &machine, &mount, seam, picked.axial)?;
+        let picked = picked.keep_reached(
+            &map.reached_faces(),
+            &input,
+            &machine,
+            &mount,
+            seam,
+            "the finish",
+        )?;
         // A suggested finish around the whole bar is a full turn unless the
         // operation says otherwise.
         let suggested = ROTARY_EXTENT
@@ -605,14 +621,63 @@ impl NextPlanner for Planner {
         // cuts arcs to and fro across it.
         let stock = input.stock.bar(input.part.bbox).map_err(invalid)?;
         let top_level = stock.map_or(0.0, |bar| (bar.radius - envelope).max(0.0));
+        // Rows are placed from the cutter's own profile: each as far from
+        // the last as the ridge limit allows where the tool sits on a face
+        // being finished. A stepover the operation gives is the largest
+        // step; otherwise the cutter's width bounds it.
+        let bottom = rows::Bottom::of(input.assembly(tool).map_err(invalid)?.cutter().profile())
+            .map_err(invalid)?;
+        let ridge = number(&MAX_CUSP_HEIGHT)
+            .unwrap_or_else(|| bottom.ridge([0.0, 0.0], stepover).max(DEFAULT_RIDGE_MM));
+        if !(ridge.is_finite() && ridge > 0.0) {
+            return Err(invalid("The ridge height must be positive".into()));
+        }
+        // A stepover the user gave, not one the calculator suggested.
+        let given = operation
+            .overrides()
+            .get(STEPOVER.key())
+            .or_else(|| {
+                STEPOVER
+                    .get(&operation.params())
+                    .filter(|param| param["source"] != "calc")
+                    .and_then(|param| param.get("value"))
+            })
+            .and_then(|value| STEPOVER.decode(Some(value)));
+        let most = match given {
+            Some(given) => given,
+            None => (WIDEST_STEP_SHARE * 2.0 * bottom.radius()).max(stepover),
+        };
+        let faces: Vec<u32> = match &selection.target {
+            chipwise_camcore::select::Target::Faces(faces) => {
+                faces.iter().map(|face| face.0).collect()
+            }
+            _ => picked.faces.clone(),
+        };
+        let placed = rows::place_rows(
+            &map,
+            &bottom,
+            &faces,
+            axial,
+            ridge,
+            [LEAST_STEP_SHARE * most, most],
+        )
+        .map_err(invalid)?;
+        let placed_rows;
         let turning;
         let pattern: &dyn Pattern = match sector {
-            Some(_) => &layout,
+            Some(_) => {
+                placed_rows = PlacedRows {
+                    finish: layout,
+                    rows: placed,
+                };
+                &placed_rows
+            }
             // One continuous helix with a turn of ramp in: no seam.
             None => {
                 turning = HelicalFinish {
                     finish: layout,
                     top_level,
+                    rows: Some(placed),
                 };
                 &turning
             }

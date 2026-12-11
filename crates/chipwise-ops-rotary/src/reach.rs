@@ -34,6 +34,10 @@ pub struct Reach {
     /// Whether the touch was by the cutting part of the tool. A touch by the
     /// shank or holder means the cutter cannot get down here.
     pub cutting: bool,
+    /// How far the surface at the touch leans around the axis away from
+    /// square to the tool, in radians: zero on a round about the axis,
+    /// growing toward the edges of a flat.
+    pub tilt: f64,
 }
 
 /// The reach of one tool about the rotary axis: rows along the axis by
@@ -140,6 +144,13 @@ impl ReachMap {
                         .map(|face| face.0),
                     inside: contact.feature == ContactFeature::Facet || facing,
                     cutting: contact.role == SegmentRole::Cutting,
+                    tilt: contact.cc_normal.filter(|_| contact.touched).map_or(0.0, |normal| {
+                        let around = axis.direction.get().cross(query.axis.get());
+                        chipwise_trig::atan2(
+                            normal.get().dot(around).abs(),
+                            normal.get().dot(query.axis.get()).max(0.0),
+                        )
+                    }),
                 })
             })
             .collect::<Result<_, String>>()?;
