@@ -4,7 +4,7 @@
 use chipwise_cam::{Part, SetupAxes, SetupAxis, tool_axis};
 use serde_json::{Map, Value, json};
 
-use super::{Draft, compat, native_origin, native_stock, object, string};
+use super::{Draft, compat, native_origin, object, string};
 
 /// Edit keys that turn the part or set its heights. The rest are the
 /// setup's settings.
@@ -357,7 +357,8 @@ impl Draft {
     pub fn setup_preview(&self, id: &str, body: &Value, part: &Part) -> Result<Value, String> {
         let fields = object(body, "setup")?;
         let index = self.setup_index(id)?;
-        let mut setup = self.engine.setups[index].clone();
+        let mut job = self.prepare(part)?;
+        let mut setup = job.setups[index].clone();
         setup.axes = edited_axes(part, setup.axes, fields)?;
         let origin = match fields.get("origin").filter(|value| !value.is_null()) {
             Some(value) => Some(value),
@@ -374,11 +375,11 @@ impl Draft {
         }
         // The stock as the plan will hold it: measured round the part, and
         // sticking out of the chuck.
-        let mut job = self.engine.clone();
-        job.stock = native_stock(&self.settings["stock"], part.bbox)?;
-        job.setups[index] = setup.clone();
-        let stock = chipwise_cam::rotary_plan::held_stock(&job, part)?;
-        let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &stock, &setup)?;
+        job.setups[index] = setup;
+        job.stock = chipwise_cam::rotary_plan::held_stock(&job, part)?;
+        chipwise_cam::rotary_plan::seat_on_rotary(&mut job, part)?;
+        let setup = &job.setups[index];
+        let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, setup)?;
         let rows = frame.rotation;
         let o = frame.origin_model;
         let to_setup = |p: [f64; 3]| {

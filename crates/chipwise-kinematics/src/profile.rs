@@ -77,6 +77,7 @@ pub struct MachineModel {
     one_turn: Machine,
     linear: Vec<Joint>,
     rotaries: Vec<RotaryProfile>,
+    body_rotary: Option<RotaryProfile>,
     body_profile: BodyProfile,
     tcp: TcpCodes,
 }
@@ -276,6 +277,7 @@ impl MachineModel {
                 .filter(|joint| !joint.name.is_rotary())
                 .collect(),
             rotaries,
+            body_rotary: None,
             body_profile,
             tcp,
         })
@@ -306,6 +308,28 @@ impl MachineModel {
     /// Stage order is table then head, innermost stage first on each side.
     pub fn rotaries(&self) -> &[RotaryProfile] {
         &self.rotaries
+    }
+
+    /// Express a single table A in a work offset touched off on its axis.
+    /// Machine bodies still rotate about the original, table-datum pivot.
+    pub fn zero_on_a_axis(&mut self) {
+        let [axis] = self.rotaries.as_mut_slice() else {
+            return;
+        };
+        if axis.side != RotarySide::Table || axis.name != JointName::A {
+            return;
+        }
+        self.body_rotary.get_or_insert(*axis);
+        axis.pivot = [0.; 3];
+        for machine in [&mut self.source, &mut self.physical, &mut self.one_turn] {
+            for stage in machine.rotaries.iter_mut().chain(machine.rotary.iter_mut()) {
+                stage.center = [0.; 3];
+            }
+        }
+    }
+
+    pub(crate) fn body_rotaries(&self) -> &[RotaryProfile] {
+        self.body_rotary.as_ref().map_or(&self.rotaries, std::slice::from_ref)
     }
 
     /// Validated machine collision geometry, in profile order.

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 pub struct SetupContext {
     origin: Origin,
+    zero_on_a: bool,
     origin_model: [f64; 3],
     rotation: [[f64; 3]; 3],
     index: usize,
@@ -36,6 +37,7 @@ impl SetupContext {
         let part = serde_json::from_value(geometry["part_bounds"].clone()).ok()?;
         Some(Self {
             origin: setup.origin,
+            zero_on_a: geometry["rotary_line"]["zero_on_a"] == true,
             origin_model: serde_json::from_value(geometry["origin_model"].clone()).ok()?,
             rotation: serde_json::from_value(geometry["rotation"].clone()).ok()?,
             index,
@@ -148,7 +150,17 @@ impl SetupContext {
 
     fn touch_off_point(&self) -> String {
         if let Some([x, y, z]) = self.origin.custom {
-            return format!("Work zero at STEP model X{x} Y{y} Z{z} mm");
+            let model = format!("Work zero at STEP model X{x} Y{y} Z{z} mm");
+            if self.zero_on_a {
+                let end = match self.selectors().0 {
+                    "min" => "left end",
+                    "max" => "right end",
+                    _ => "middle",
+                };
+                let reference = self.reference();
+                return format!("Y0 and Z0 on the A axis. X0 at the {reference} {end}. {model}");
+            }
+            return model;
         }
         let blank = if self.index == 0 {
             "stock"

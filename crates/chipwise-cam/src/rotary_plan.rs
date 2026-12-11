@@ -62,7 +62,7 @@ pub(crate) fn fit_wrapped_tool(kind: crate::spec::OpKind, geometry: &mut Value, 
 /// table rotary in the setup's work frame; the zero is placed so that the
 /// line passes through the rotary's pivot, where a 4th axis is touched off.
 /// A machine without a table rotary leaves the setups unchanged.
-pub(crate) fn seat_on_rotary(job: &mut Job, part: &Part) -> Result<(), String> {
+pub fn seat_on_rotary(job: &mut Job, part: &Part) -> Result<(), String> {
     let Ok(machine) = catalogs::job_rotary_model(job) else {
         return Ok(());
     };
@@ -80,6 +80,25 @@ pub(crate) fn seat_on_rotary(job: &mut Job, part: &Part) -> Result<(), String> {
         };
         let mut setup = job.setups[index].clone();
         crate::settings::configure_setup(job, index == 0, &mut setup);
+        let on_a = machine.rotaries().len() == 1
+            && rotary.name == chipwise_kinematics::JointName::A;
+        if on_a {
+            // Default to the exposed end, opposite the chuck. An explicit
+            // axial choice is retained. The offset is applied by Frame once.
+            let origin = &mut setup.origin;
+            if origin.x.is_none() && matches!(origin.xy, crate::OriginXY::MinMin) {
+                let x = setup.axes.rows()?[0];
+                let forward = (0..3).map(|i| x[i] * line.direction[i]).sum::<f64>() > 0.;
+                origin.x = Some(if forward { crate::OriginAxis::Max } else { crate::OriginAxis::Min });
+            }
+            if origin.offset.is_some_and(|[_, y, z]| y != 0. || z != 0.) {
+                return Err(format!("Setup {}: a fourth-axis zero can only shift along X", setup.id));
+            }
+            origin.y = Some(crate::OriginAxis::Center);
+            origin.z = crate::OriginZ::Center;
+        }
+        job.setups[index].origin = setup.origin;
+        setup.origin.offset = None;
         let coords = crate::plan::setup_coordinates(part.bbox, &job.stock, &setup)?;
         let rows = coords.rotation;
         let work = |v: [f64; 3]| -> [f64; 3] {
@@ -326,10 +345,9 @@ pub(crate) fn height_line(
     part: &Part,
     setup: &crate::Setup,
 ) -> Result<Option<Value>, String> {
-    let carried = catalogs::job_rotary_model(job)
-        .ok()
-        .and_then(|machine| machine.rotaries().first().map(|rotary| rotary.side))
-        .is_some_and(|side| side == RotarySide::Table);
+    let machine = catalogs::job_rotary_model(job).ok();
+    let axes = machine.as_ref().map_or(&[][..], |model| model.rotaries());
+    let carried = axes.first().is_some_and(|axis| axis.side == RotarySide::Table);
     if !carried {
         return Ok(None);
     }
@@ -387,6 +405,7 @@ pub(crate) fn height_line(
         "point": line.point,
         "direction": line.direction,
         "along": along,
+        "zero_on_a": axes.len() == 1 && axes[0].name == chipwise_kinematics::JointName::A,
         "stock_radius": outer,
         "model_min_radius": near,
         "model_max_radius": far,
@@ -969,6 +988,50 @@ mod three_axis_tests {
         assert!(still.plan["setups"][0]["rotary_line"].is_null());
         assert!(still.job.setups[0].three_axis);
         assert!(still.job.setups[0].origin.custom.is_none());
+    }
+
+    #[test]
+    fn fourth_axis_zero_uses_the_exposed_end_and_the_table_centerline() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/blind-hole.step"
+        ))
+        .unwrap();
+        let mut job = Job {
+            machine: "xyza-table".into(),
+            workholding: Some(Workholding::None),
+            stock: Stock::Round {
+                axis: BarAxis::X,
+                diameter: Size::Grow(1.),
+                length: Size::Grow(1.),
+                stick_out: [0.; 2],
+            },
+            setups: vec![Setup {
+                chuck: Some(serde_json::from_value(serde_json::json!({})).unwrap()),
+                ..Setup::default()
+            }],
+            ..Job::default()
+        };
+        let plan = |job| Planner::default().outline(&part, job, &NextRegistry::default()).unwrap();
+        for (reversed, end) in [(false, "max"), (true, "min")] {
+            job.setups[0].rotary_reversed = reversed;
+            let planned = plan(job.clone());
+            let doc = &planned.plan["setups"][0];
+            assert_eq!(doc["stock"][end][0], 0.);
+            assert_eq!(super::axis_level(doc), Some(0.));
+            let machine = crate::catalogs::job_machine_model(&planned.job).unwrap();
+            assert_eq!(machine.rotaries()[0].pivot, [0.; 3]);
+            let kin = machine.kinematics(&chipwise_kinematics::Setup::default()).unwrap();
+            let mut joints = [0.; 6];
+            joints[3] = 90.;
+            let axis = kin.joints_for_tip([2., 0., 0.], joints, 35.);
+            assert_eq!(axis[..3], [2., 0., 0.]);
+        }
+        job.setups[0].origin.x = Some(crate::OriginAxis::Center);
+        job.setups[0].origin.offset = Some([2., 0., 0.]);
+        let planned = plan(job);
+        let stock = &planned.plan["setups"][0]["stock"];
+        let x = |end: &str| stock[end][0].as_f64().unwrap();
+        assert!((x("min").midpoint(x("max")) + 2.).abs() < 1e-4);
     }
 
     /// A chuck and tailstock hold a setup turning on the rotary: the chuck's

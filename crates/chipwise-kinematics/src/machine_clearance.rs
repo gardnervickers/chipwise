@@ -237,7 +237,7 @@ impl<'a> MachineBodyChecker<'a> {
         if !gauge.is_finite() || !tip_speed.is_finite() || tip_speed < 0.0 {
             return Some(invalid());
         }
-        let stages = self.model.rotaries();
+        let stages = self.model.body_rotaries();
         let angles = |f: f64| {
             std::array::from_fn(|i| {
                 stages.get(i).map_or(0.0, |stage| {
@@ -309,7 +309,7 @@ impl<'a> MachineBodyChecker<'a> {
             return None;
         }
         let start = self.elapsed.as_ref().map(|_| Instant::now());
-        let stages = self.model.rotaries();
+        let stages = self.model.body_rotaries();
         let angles = std::array::from_fn(|i| {
             stages
                 .get(i)
