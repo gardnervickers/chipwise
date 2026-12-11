@@ -5,6 +5,7 @@ edition = "2024"
 description = "Joint-space replay and volumetric stock verification for Chipwise CAM"
 
 [dependencies]
+chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-dexel = { path = "../chipwise-dexel" }
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-geom = { path = "../chipwise-geom" }

@@ -9,13 +9,24 @@
     {
       "id": "T2",
       "number": 2,
-      "kind": "ball",
-      "diameter": 4,
-      "cornerRadius": 2,
-      "fluteLength": 8,
+      "name": "T2",
+      "kind": "ball_endmill",
+      "material": "carbide",
+      "units": "mm",
+      "geometry": {
+        "diameter": 4,
+        "flute_length": 8,
+        "shank_diameter": 4
+      },
       "stickout": 16,
-      "shankDiameter": 4,
-      "holder": [{ "diameter": 20, "length": 22 }]
+      "holder": {
+        "id": "holder",
+        "name": "Holder",
+        "segments": [
+          { "lower_diameter": 20, "upper_diameter": 20, "height": 22 }
+        ]
+      },
+      "source": { "format": "chipwise" }
     }
   ]
 }

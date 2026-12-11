@@ -35,8 +35,9 @@ pub(crate) struct Input {
     radius: Option<f64>,
     spacing: Option<f64>,
     finish_tolerance: Option<f64>,
+    /// Catalog definitions, each with its number and any inline holder.
     #[serde(default)]
-    tools: Vec<Tool>,
+    tools: Vec<chipwise_tools::Tool>,
     initial: Option<Vec<f64>>,
     initial_tool: Option<u32>,
 }
@@ -122,7 +123,8 @@ pub(crate) struct ReplayOptions<'a> {
     pub(crate) mesh_deflection: f64,
     pub(crate) timeline: bool,
     pub(crate) face_ids: Option<&'a [usize]>,
-    pub(crate) setup_tools: Option<&'a [Tool]>,
+    /// Catalog definitions, each with its number and any inline holder.
+    pub(crate) setup_tools: Option<&'a [chipwise_tools::Tool]>,
     /// The setup's fixtures, checked against every tool (#154).
     pub(crate) fixtures: Option<crate::fixtures::FixtureCheck<'a>>,
 }
@@ -190,16 +192,23 @@ pub(crate) fn replay(
     playback::configure_controller(&mut config, profile, initial)?;
     let lines: Vec<_> = op_comments.iter().map(|(_, _, lines)| *lines).collect();
     let mut tools = BTreeMap::new();
-    for tool in input.tools {
-        let number = tool.number;
+    let numbered = |definition: &chipwise_tools::Tool| {
+        let number = definition
+            .number
+            .ok_or_else(|| format!("Tool {} has no number", definition.id))?;
+        Ok::<_, String>((number, Tool::from_definition(number, definition, None)?))
+    };
+    for definition in &input.tools {
+        let (number, tool) = numbered(definition)?;
         if tools.insert(number, tool).is_some() {
             return Err(format!("Duplicate tool T{number}"));
         }
     }
     let explicit: BTreeSet<_> = tools.keys().copied().collect();
     if let Some(setup_tools) = options.setup_tools {
-        for tool in setup_tools {
-            tools.entry(tool.number).or_insert_with(|| tool.clone());
+        for definition in setup_tools {
+            let (number, tool) = numbered(definition)?;
+            tools.entry(number).or_insert(tool);
         }
     } else {
         let default_library = chipwise_cam::effective_tool_library(&chipwise_cam::Job::default())?;
@@ -214,6 +223,7 @@ pub(crate) fn replay(
                     definition,
                     default_library.holder_for(definition),
                 )
+                .ok()
             {
                 entry.insert(tool);
             }
@@ -221,7 +231,7 @@ pub(crate) fn replay(
     }
     let gauge_lengths = tools
         .iter()
-        .map(|(&number, tool)| (number, tool.effective_gauge_length()))
+        .map(|(&number, tool)| (number, tool.gauge_length))
         .collect();
     let mut motion = decode_with_tools(
         source,

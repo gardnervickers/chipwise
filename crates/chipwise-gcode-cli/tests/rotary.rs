@@ -204,9 +204,10 @@ fn posted_three_axis_facing_still_verifies_without_stock_problems() {
         "min": [0, 0, -4.9], "max": [50, 16, 0], "initial": [-12, -8, 30, 0],
         "spacing": 0.175,
         "tools": [{
-            "id": "T1", "number": 1, "kind": "flat", "diameter": 32,
-            "cornerRadius": 0, "fluteLength": 4, "stickout": 12,
-            "shankDiameter": 32, "holder": []
+            "id": "T1", "number": 1, "name": "T1", "kind": "flat_endmill",
+            "material": "carbide", "units": "mm", "stickout": 12,
+            "geometry": { "diameter": 32, "flute_length": 4, "shank_diameter": 32 },
+            "source": { "format": "chipwise" }
         }]
     });
     let stock = stock.to_string();
@@ -231,8 +232,10 @@ fn g95_times_known_spindle_and_marks_semantic_stock_contact() {
     .unwrap();
     let tool = |number| {
         serde_json::json!({
-            "id":format!("T{number}"),"number":number,"kind":"flat","diameter":1,
-            "cornerRadius":0,"fluteLength":6,"stickout":6,"shankDiameter":1,"holder":[],
+            "id":format!("T{number}"),"number":number,"name":"flat","kind":"flat_endmill",
+            "material":"carbide","units":"mm","stickout":6,
+            "geometry":{"diameter":1,"flute_length":6,"shank_diameter":1},
+            "source":{"format":"chipwise"},
         })
     };
     let stock = serde_json::json!({

@@ -423,7 +423,8 @@ mod tests {
         SweptStock, sweep_input_remembering,
     };
     use super::*;
-    use crate::tool::{Component, Tool, ToolKind};
+    use crate::tool::{Component, Tool};
+    use chipwise_cutter::CutterShape;
     use chipwise_geom::array::Pose;
     use std::{
         collections::{BTreeMap, HashMap},
@@ -478,23 +479,7 @@ mod tests {
     fn tools() -> BTreeMap<u32, Tool> {
         BTreeMap::from([(
             1,
-            Tool {
-                id: "T1".into(),
-                number: 1,
-                kind: ToolKind::Flat,
-                diameter: 1.0,
-                corner_radius: 0.0,
-                flute_length: 1.0,
-                stickout: 5.0,
-                gauge_length: None,
-                shank_diameter: 1.2,
-                holder: vec![],
-                tip_angle: 118.0,
-                tip_diameter: 0.0,
-                neck_diameter: None,
-                neck_length: None,
-                revolved: None,
-            },
+            Tool::from_shape(1, CutterShape::Flat { diameter: 1.0 }, 1.0, 5.0, 1.2, &[]).unwrap(),
         )])
     }
 

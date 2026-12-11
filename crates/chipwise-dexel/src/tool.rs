@@ -2,50 +2,26 @@
 
 use std::fmt;
 
-use chipwise_cutter::{Assembly, BandSurface, ComponentKind, Profile, SegmentRole};
+use chipwise_cutter::{
+    Assembly, AssemblyGeometry, BandSurface, ComponentKind, Cutter, CutterShape, Profile,
+    SegmentRole,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::stock::planning::{ProfileSlab, SlabRadius};
 
-/// Named simulator tool envelope.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ToolKind {
-    Flat,
-    Ball,
-    Bullnose,
-    Drill,
-    Chamfer,
-    Tap,
-    /// Circle-segment tool, with the assembled meridian in [Tool::revolved].
-    Barrel,
-}
-
+/// A simulated tool: the shared `chipwise-cutter` assembly meridian with a
+/// physical component for each segment, placed by its tip-to-gauge length.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tool {
     pub id: String,
     pub number: u32,
-    pub kind: ToolKind,
+    /// Largest cutting diameter, for display and reach estimates.
     pub diameter: f64,
-    pub corner_radius: f64,
-    pub flute_length: f64,
     pub stickout: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gauge_length: Option<f64>,
-    pub shank_diameter: f64,
-    pub holder: Vec<HolderSegment>,
-    #[serde(default = "point_angle", skip_serializing)]
-    pub tip_angle: f64,
-    #[serde(default, skip_serializing)]
-    pub tip_diameter: f64,
-    #[serde(default, skip_serializing)]
-    pub neck_diameter: Option<f64>,
-    #[serde(default, skip_serializing)]
-    pub neck_length: Option<f64>,
-    /// Complete meridian and component identity for tools using exact profile replay.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revolved: Option<RevolvedTool>,
+    pub gauge_length: f64,
+    pub revolved: RevolvedTool,
 }
 
 /// Exact assembled profile, with a physical component for each meridian segment.
@@ -65,11 +41,6 @@ pub enum ProfileReplayError {
         /// Length of the parallel component array.
         components: usize,
     },
-    /// An inner circle branch gives a non-convex slab.
-    InnerArc {
-        /// Zero-based meridian segment index.
-        segment: usize,
-    },
     /// The assembly must have an active volumetric cutting surface.
     NoCuttingSlab,
 }
@@ -83,10 +54,6 @@ impl fmt::Display for ProfileReplayError {
             } => write!(
                 formatter,
                 "The revolved tool has {segments} profile segments and {components} component IDs"
-            ),
-            Self::InnerArc { segment } => write!(
-                formatter,
-                "Profile segment {segment} is an inner arc and requires a non-convex sweep"
             ),
             Self::NoCuttingSlab => {
                 formatter.write_str("The revolved tool has no volumetric cutting layer")
@@ -116,10 +83,12 @@ impl RevolvedTool {
         &self.profile
     }
 
-    /// Convert a convex-arc meridian to filled axial slabs with exact radial laws.
+    /// Convert the meridian to filled axial slabs with exact radial laws.
     ///
     /// A shared cap belongs to each adjacent slab. Radial surfaces have no
-    /// volume of their own. Concave arcs require a separate sweep model.
+    /// volume of their own. A concave arc has no convex slab, so it becomes
+    /// chords through points on the arc, at most [CONCAVE_CHORD_ERROR] outside
+    /// it. Collinear slabs of one component merge into one.
     pub fn slabs(&self) -> Result<Vec<ProfileSlab>, ProfileReplayError> {
         if self.components.len() != self.profile.segments().len() {
             return Err(ProfileReplayError::ComponentCount {
@@ -127,14 +96,39 @@ impl RevolvedTool {
                 components: self.components.len(),
             });
         }
-        let mut slabs = Vec::new();
-        for (index, ((band, segment), kind)) in self
+        let mut slabs: Vec<ProfileSlab> = Vec::new();
+        let mut push = |slab: ProfileSlab| {
+            if let Some(last) = slabs.last_mut()
+                && let (
+                    SlabRadius::Linear { low, high },
+                    SlabRadius::Linear {
+                        low: next_low,
+                        high: next_high,
+                    },
+                ) = (last.radius, slab.radius)
+                && last.component == slab.component
+                && last.z[1] == slab.z[0]
+                && high == next_low
+                && ((high - low) / (last.z[1] - last.z[0])
+                    - (next_high - next_low) / (slab.z[1] - slab.z[0]))
+                    .abs()
+                    <= 1e-12
+            {
+                last.z[1] = slab.z[1];
+                last.radius = SlabRadius::Linear {
+                    low,
+                    high: next_high,
+                };
+                return;
+            }
+            slabs.push(slab);
+        };
+        for ((band, segment), kind) in self
             .profile
             .bands()
             .into_iter()
             .zip(self.profile.segments())
             .zip(&self.components)
-            .enumerate()
         {
             let component = if band.role == SegmentRole::Cutting {
                 Component::Cutter
@@ -164,11 +158,50 @@ impl RevolvedTool {
                     radius,
                     radius_at_low: segment.start().r,
                 },
-                BandSurface::Torus { outer: false, .. } => {
-                    return Err(ProfileReplayError::InnerArc { segment: index });
+                BandSurface::Torus {
+                    center_r,
+                    center_z,
+                    radius,
+                    outer: false,
+                    ..
+                } => {
+                    // Points on the arc, evenly spaced in meridian angle.
+                    // A chord of angle `step` sits `radius * (1 - cos(step / 2))`
+                    // outside the concave arc.
+                    let angle =
+                        |z: f64| chipwise_trig::asin(((z - center_z) / radius).clamp(-1.0, 1.0));
+                    let (first, last) = (angle(z_low), angle(z_high));
+                    let step = 2.0
+                        * chipwise_trig::acos(
+                            (1.0 - CONCAVE_CHORD_ERROR / radius).clamp(-1.0, 1.0),
+                        );
+                    let count = ((last - first) / step).ceil().clamp(1.0, 4096.0) as usize;
+                    let mut low = (z_low, segment.start().r);
+                    for index in 1..=count {
+                        let high = if index == count {
+                            (z_high, segment.end().r)
+                        } else {
+                            let (sin, cos) = chipwise_trig::sin_cos(
+                                first + (last - first) * index as f64 / count as f64,
+                            );
+                            (center_z + radius * sin, (center_r - radius * cos).max(0.0))
+                        };
+                        if high.0 > low.0 {
+                            push(ProfileSlab {
+                                z: [low.0, high.0],
+                                radius: SlabRadius::Linear {
+                                    low: low.1,
+                                    high: high.1,
+                                },
+                                component,
+                            });
+                            low = high;
+                        }
+                    }
+                    continue;
                 }
             };
-            slabs.push(ProfileSlab {
+            push(ProfileSlab {
                 z: [z_low, z_high],
                 radius,
                 component,
@@ -181,15 +214,8 @@ impl RevolvedTool {
     }
 }
 
-fn point_angle() -> f64 {
-    118.0
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-pub struct HolderSegment {
-    pub diameter: f64,
-    pub length: f64,
-}
+/// Largest distance a chord of a concave meridian arc lies outside the arc.
+pub const CONCAVE_CHORD_ERROR: f64 = 2e-3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -281,136 +307,63 @@ pub(crate) struct Layer {
     pub component: Component,
 }
 
-impl Layer {
-    fn taper(low: f64, high: f64, small: f64, large: f64, component: Component) -> Self {
+impl Tool {
+    /// The simulated tool for an assembly mapped by `chipwise-cutter`.
+    pub fn from_assembly(number: u32, assembly: &Assembly) -> Self {
         Self {
-            low,
-            high,
-            radius: Radius::Linear {
-                at_low: small,
-                slope: (large - small) / (high - low),
-            },
-            max_radius: small.max(large),
-            component,
+            id: format!("T{number}"),
+            number,
+            diameter: 2.0 * assembly.cutter().profile().max_radius(),
+            stickout: assembly.stickout(),
+            gauge_length: assembly.gauge_length(),
+            revolved: RevolvedTool::from(assembly),
         }
     }
-}
 
-impl Tool {
+    /// Map a catalog tool and its holder (or its inline holder) through
+    /// `chipwise-cutter`, the same model the planners use.
     pub fn from_definition(
         number: u32,
         tool: &chipwise_tools::Tool,
         holder: Option<&chipwise_tools::Holder>,
-    ) -> Option<Self> {
-        use chipwise_tools::ToolKind as LibraryKind;
-        let geometry = &tool.geometry;
-        let barrel = if tool.kind == LibraryKind::BarrelEndmill {
-            Some(geometry.barrel_diameters().ok()?)
-        } else {
-            None
-        };
-        let nominal_diameter = barrel
-            .map(|dimensions| dimensions.maximum)
-            .or(geometry.diameter)?;
-        if nominal_diameter <= 0.0 || !nominal_diameter.is_finite() {
-            return None;
-        }
-        let (kind, diameter) = match tool.kind {
-            LibraryKind::BallEndmill => (ToolKind::Ball, nominal_diameter),
-            LibraryKind::BullnoseEndmill => (ToolKind::Bullnose, nominal_diameter),
-            LibraryKind::BarrelEndmill => (ToolKind::Barrel, nominal_diameter),
-            LibraryKind::Drill => (ToolKind::Drill, nominal_diameter),
-            LibraryKind::ChamferMill | LibraryKind::SpotDrill | LibraryKind::Countersink => {
-                (ToolKind::Chamfer, nominal_diameter)
-            }
-            // Replay the tap's major cutting envelope when the catalog has
-            // no explicit replay diameter, matching the native cutter.
-            LibraryKind::Tap => (
-                ToolKind::Tap,
-                geometry.tip_diameter.unwrap_or(nominal_diameter),
-            ),
-            LibraryKind::FlatEndmill
-            | LibraryKind::SingleFluteEndmill
-            | LibraryKind::FaceMill
-            | LibraryKind::Reamer
-            | LibraryKind::BoringBar
-            | LibraryKind::Counterbore
-            | LibraryKind::ThreadMill => (ToolKind::Flat, nominal_diameter),
-            _ => return None,
-        };
-        let holder = holder.or_else(|| tool.inline_holder());
-        let assembly = if kind == ToolKind::Barrel {
-            Some(Assembly::from_tool(tool, holder).ok()?.assembly)
-        } else {
-            None
-        };
-        let flute_length = geometry.flute_length?;
-        let stickout = assembly
-            .as_ref()
-            .map(Assembly::stickout)
-            .or(tool.stickout)?;
-        let gauge_length = tool
-            .assembly_gauge_length(holder)
-            .filter(|length| length.is_finite() && *length >= stickout);
-        let holder: Vec<_> = holder
-            .into_iter()
-            .flat_map(|holder| &holder.segments)
-            .map(|segment| HolderSegment {
-                diameter: segment.lower_diameter.max(segment.upper_diameter),
-                length: segment.height,
-            })
-            .collect();
-        Some(Self {
-            id: format!("T{number}"),
-            number,
-            kind,
-            diameter,
-            corner_radius: geometry.corner_radius.unwrap_or_default(),
-            flute_length,
-            stickout,
-            gauge_length: Some(assembly.as_ref().map_or_else(
-                || {
-                    gauge_length.unwrap_or_else(|| {
-                        stickout + holder.iter().map(|segment| segment.length).sum::<f64>()
-                    })
-                },
-                Assembly::gauge_length,
-            )),
-            shank_diameter: geometry.shank_diameter.unwrap_or(nominal_diameter),
-            holder,
-            tip_angle: geometry
-                .tip_angle
-                .or(geometry.taper_angle)
-                .unwrap_or_else(|| {
-                    if kind == ToolKind::Chamfer {
-                        90.
-                    } else {
-                        point_angle()
-                    }
-                }),
-            tip_diameter: barrel
-                .map(|dimensions| dimensions.tip)
-                .or(geometry.tip_diameter)
-                .unwrap_or_default(),
-            neck_diameter: geometry.neck_diameter,
-            neck_length: geometry.neck_length,
-            revolved: assembly.as_ref().map(RevolvedTool::from),
-        })
+    ) -> Result<Self, String> {
+        Assembly::from_tool(tool, holder)
+            .map(|mapped| Self::from_assembly(number, &mapped.assembly))
+            .map_err(|error| format!("Tool T{number}: {error}"))
     }
 
-    /// Tip-to-gauge distance. When it has not been measured, use the total
-    /// modeled length of the exposed cutter and its holder.
-    pub fn effective_gauge_length(&self) -> f64 {
-        self.gauge_length
-            .filter(|length| length.is_finite() && *length >= self.stickout)
-            .unwrap_or_else(|| {
-                self.stickout
-                    + self
-                        .holder
-                        .iter()
-                        .map(|segment| segment.length)
-                        .sum::<f64>()
-            })
+    /// A cutter on a plain shank in cylindrical holder sections, each a
+    /// diameter and length from the holder face up, gauged at the top.
+    pub fn from_shape(
+        number: u32,
+        shape: CutterShape,
+        flute_length: f64,
+        stickout: f64,
+        shank_diameter: f64,
+        holder: &[(f64, f64)],
+    ) -> Result<Self, String> {
+        let cutter = Cutter::new(shape, flute_length).map_err(|error| error.to_string())?;
+        let geometry = AssemblyGeometry {
+            stickout,
+            shank_diameter,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        };
+        let holder = (!holder.is_empty()).then(|| chipwise_tools::Holder {
+            segments: holder
+                .iter()
+                .map(|&(diameter, height)| chipwise_tools::HolderSegment {
+                    lower_diameter: diameter,
+                    upper_diameter: diameter,
+                    height,
+                })
+                .collect(),
+            ..Default::default()
+        });
+        Assembly::new(cutter, geometry, holder.as_ref())
+            .map(|assembly| Self::from_assembly(number, &assembly))
+            .map_err(|error| error.to_string())
     }
 
     /// How far each layer the kernel sweeps reaches from the tip, from the
@@ -424,127 +377,10 @@ impl Tool {
     }
 
     pub(crate) fn layers(&self) -> Result<Vec<Layer>, String> {
-        if self.kind == ToolKind::Barrel {
-            return self
-                .revolved
-                .as_ref()
-                .ok_or_else(|| "The barrel tool needs a revolved assembly".to_owned())
-                .and_then(|tool| tool.slabs().map_err(|error| error.to_string()))
-                .and_then(|slabs| slabs.into_iter().map(ProfileSlab::layer).collect())
-                .map_err(|error| format!("Tool {}: {error}", self.id));
-        }
-        if [
-            self.diameter,
-            self.flute_length,
-            self.stickout,
-            self.shank_diameter,
-        ]
-        .into_iter()
-        .any(|value| !value.is_finite() || value <= 0.0)
-            || self.holder.iter().any(|segment| {
-                [segment.diameter, segment.length]
-                    .into_iter()
-                    .any(|value| !value.is_finite() || value <= 0.0)
-            })
-            || !self.corner_radius.is_finite()
-            || !self.tip_diameter.is_finite()
-            || matches!(self.kind, ToolKind::Drill | ToolKind::Chamfer)
-                && (!self.tip_angle.is_finite() || self.tip_angle <= 0.0 || self.tip_angle > 180.0)
-        {
-            return Err(format!("Invalid simulator geometry for {}", self.id));
-        }
-        let radius = self.diameter / 2.0;
-        let top = self.flute_length.min(self.stickout);
-        let mut layers = Vec::new();
-        let add = |layers: &mut Vec<_>, low, high, small, large| {
-            if high > low {
-                layers.push(Layer::taper(low, high, small, large, Component::Cutter));
-            }
-        };
-        match self.kind {
-            ToolKind::Flat | ToolKind::Tap => add(&mut layers, 0.0, top, radius, radius),
-            ToolKind::Ball => {
-                layers.push(Layer {
-                    low: 0.0,
-                    high: radius.min(top),
-                    radius: Radius::Sphere {
-                        radius,
-                        center: radius,
-                    },
-                    max_radius: radius,
-                    component: Component::Cutter,
-                });
-                add(&mut layers, radius, top, radius, radius);
-            }
-            ToolKind::Bullnose => {
-                let corner = self.corner_radius.clamp(0.0, radius);
-                if corner > 0.0 {
-                    layers.push(
-                        ProfileSlab {
-                            z: [0.0, corner.min(top)],
-                            radius: SlabRadius::Circular {
-                                center_z: corner,
-                                radius: corner,
-                                radius_at_low: radius - corner,
-                            },
-                            component: Component::Cutter,
-                        }
-                        .layer()?,
-                    );
-                }
-                add(&mut layers, corner, top, radius, radius);
-            }
-            ToolKind::Drill | ToolKind::Chamfer => {
-                let tip_radius = (self.tip_diameter / 2.0).clamp(0.0, radius);
-                let slope = (self.tip_angle.to_radians() / 2.0).tan();
-                let cone = (radius - tip_radius) / slope;
-                add(
-                    &mut layers,
-                    0.0,
-                    cone.min(top),
-                    tip_radius,
-                    tip_radius + cone.min(top) * slope,
-                );
-                add(&mut layers, cone, top, radius, radius);
-            }
-            ToolKind::Barrel => {}
-        }
-        let mut shank_start = top;
-        if let Some((diameter, length)) = self.neck_diameter.zip(self.neck_length) {
-            if !diameter.is_finite() || diameter <= 0.0 || !length.is_finite() || length <= 0.0 {
-                return Err(format!("Invalid simulator neck geometry for {}", self.id));
-            }
-            shank_start = self.stickout.min(top + length);
-            if shank_start > top {
-                layers.push(Layer::taper(
-                    top,
-                    shank_start,
-                    diameter / 2.0,
-                    diameter / 2.0,
-                    Component::Shank,
-                ));
-            }
-        }
-        if self.stickout > shank_start {
-            layers.push(Layer::taper(
-                shank_start,
-                self.stickout,
-                self.shank_diameter / 2.0,
-                self.shank_diameter / 2.0,
-                Component::Shank,
-            ));
-        }
-        let mut z = self.stickout;
-        for segment in &self.holder {
-            layers.push(Layer::taper(
-                z,
-                z + segment.length,
-                segment.diameter / 2.0,
-                segment.diameter / 2.0,
-                Component::Holder,
-            ));
-            z += segment.length;
-        }
-        Ok(layers)
+        self.revolved
+            .slabs()
+            .map_err(|error| error.to_string())
+            .and_then(|slabs| slabs.into_iter().map(ProfileSlab::layer).collect())
+            .map_err(|error| format!("Tool {}: {error}", self.id))
     }
 }

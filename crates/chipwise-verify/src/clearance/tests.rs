@@ -600,7 +600,7 @@ fn a_gouge_between_the_stock_rays_is_found_by_the_part_sweep() {
     use chipwise_dexel::{
         part::PartMesh,
         stock::{Settings, StockShape},
-        tool::{Tool, ToolKind},
+        tool::Tool,
     };
     use chipwise_sim::verdict::simulate;
 
@@ -633,23 +633,8 @@ fn a_gouge_between_the_stock_rays_is_found_by_the_part_sweep() {
         .flat_map(|[a, b, c, d]| [[*a, *b, *c], [*a, *c, *d]])
         .collect();
     let part = PartMesh::new((0..8).map(corner).collect(), triangles).unwrap();
-    let cutter = Tool {
-        id: "T1".into(),
-        number: 1,
-        kind: ToolKind::Ball,
-        diameter: 2.0,
-        corner_radius: 1.0,
-        flute_length: 10.0,
-        stickout: 20.0,
-        gauge_length: None,
-        shank_diameter: 2.0,
-        holder: vec![],
-        tip_angle: 118.0,
-        tip_diameter: 0.0,
-        neck_diameter: None,
-        neck_length: None,
-        revolved: None,
-    };
+    let cutter =
+        Tool::from_shape(1, CutterShape::Ball { diameter: 2.0 }, 10.0, 20.0, 2.0, &[]).unwrap();
     let stock = simulate(
         &machine,
         &[movement],

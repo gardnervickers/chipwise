@@ -3,7 +3,7 @@ mod support;
 use chipwise_cutter::CutterShape;
 use chipwise_dexel::{
     stock::{PoseMove, StockShape},
-    tool::{Tool, ToolKind},
+    tool::Tool,
 };
 use chipwise_geom::{Curve3, Point3, Unit3, tolerance::ToleranceBudget};
 use chipwise_sim::verdict::simulate_poses;
@@ -323,23 +323,7 @@ fn tilted_and_simultaneous_lowering_matches_native_replay() {
         },
         &BTreeMap::from([(
             1,
-            Tool {
-                id: "T1".into(),
-                number: 1,
-                kind: ToolKind::Flat,
-                diameter: 1.4,
-                corner_radius: 0.0,
-                flute_length: 2.0,
-                stickout: 4.0,
-                gauge_length: None,
-                shank_diameter: 1.4,
-                holder: vec![],
-                tip_angle: 180.0,
-                tip_diameter: 0.0,
-                neck_diameter: None,
-                neck_length: None,
-                revolved: None,
-            },
+            Tool::from_shape(1, CutterShape::Flat { diameter: 1.4 }, 2.0, 4.0, 1.4, &[]).unwrap(),
         )]),
         None,
         settings,

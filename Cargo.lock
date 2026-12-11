@@ -708,6 +708,7 @@ dependencies = [
 name = "chipwise-sim"
 version = "0.1.0"
 dependencies = [
+ "chipwise-cutter",
  "chipwise-dexel",
  "chipwise-gcode",
  "chipwise-geom",

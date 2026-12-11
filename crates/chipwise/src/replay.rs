@@ -1324,8 +1324,7 @@ pub fn simulation_tools(lowered: &LoweredSetup) -> Result<BTreeMap<u32, Tool>, S
         .map(|(id, definition)| {
             let number = lowered.assignments[id].number;
             let tool =
-                Tool::from_definition(number, definition, lowered.library.holder_for(definition))
-                    .ok_or_else(|| format!("Incomplete simulation geometry for T{number}"))?;
+                Tool::from_definition(number, definition, lowered.library.holder_for(definition))?;
             Ok((number, tool))
         })
         .collect()

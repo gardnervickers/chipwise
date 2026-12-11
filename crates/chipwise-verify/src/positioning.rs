@@ -7,7 +7,7 @@ use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind, Sw
 use chipwise_cutter::{Assembly, Cutter, CutterShape};
 use chipwise_dexel::{
     stock::{Settings, StockShape},
-    tool::{HolderSegment, Tool, ToolKind},
+    tool::Tool,
 };
 use chipwise_finding::{Body, Class, Severity};
 use chipwise_gcode::contract::{MachineConfig, RotaryAxis, Tool as DecoderTool};
@@ -171,26 +171,15 @@ fn with_tcp_and_length_in_one_word_the_turn_is_read_as_the_tip() {
 /// A 6 mm end mill 20 mm out of a 20 mm holder, as the stock sweep and
 /// the contact sweeps model it.
 fn tool() -> (Tool, Assembly) {
-    let tool = Tool {
-        id: "T13".into(),
-        number: 13,
-        kind: ToolKind::Flat,
-        diameter: 6.0,
-        corner_radius: 0.0,
-        flute_length: 10.0,
-        stickout: 20.0,
-        gauge_length: None,
-        shank_diameter: 6.0,
-        holder: vec![HolderSegment {
-            diameter: 20.0,
-            length: 30.0,
-        }],
-        tip_angle: 118.0,
-        tip_diameter: 0.0,
-        neck_diameter: None,
-        neck_length: None,
-        revolved: None,
-    };
+    let tool = Tool::from_shape(
+        13,
+        CutterShape::Flat { diameter: 6.0 },
+        10.0,
+        20.0,
+        6.0,
+        &[(20.0, 30.0)],
+    )
+    .unwrap();
     let assembly = serde_json::from_value(serde_json::json!({
         "cutter": Cutter::new(CutterShape::Flat { diameter: 6.0 }, 10.0).unwrap(),
         "geometry": {

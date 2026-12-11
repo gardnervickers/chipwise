@@ -2,11 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
-use chipwise_dexel::{
-    stock::StockShape,
-    tool::{Tool, ToolKind},
-};
+use chipwise_cutter::{Assembly, AxialCylinder};
+use chipwise_dexel::{stock::StockShape, tool::Tool};
 use chipwise_geom::{
     Aabb3, FaceId, Part, Point3, PointIn, Rigid, TriMesh, Unit3, UnitIn, Vec3, VecIn,
     removal::RemovalVolumes, tolerance::ToleranceBudget,
@@ -14,7 +11,7 @@ use chipwise_geom::{
 use chipwise_toolpath::{
     Clearance, CubicSpline, CycleKind, Pose, Span, Toolpath, ToolpathDocument,
 };
-use chipwise_tools::{Holder, HolderSegment};
+use chipwise_tools::Holder;
 
 use serde::{Deserialize, Serialize};
 
@@ -88,41 +85,15 @@ impl ToolDefinition {
         self.tool_number
     }
 
-    /// Map catalog geometry to the volumetric replay profile.
-    ///
-    /// Tapered endmills have no equivalent simulator profile.
+    /// Map catalog geometry to the volumetric replay profile: the
+    /// clearance assembly, swept by the stock model.
     pub fn simulator(&self) -> Result<Tool, Error> {
-        let tool_error = || Error::Invalid(format!("Unsupported or incomplete tool {}", self.id()));
-        if self.id().is_empty()
-            || self.number() == 0
-            || matches!(
-                self.definition.holder,
-                Some(chipwise_tools::HolderRef::Id(_))
-            ) && self.holder.is_none()
-            || (matches!(
-                self.definition.kind,
-                chipwise_tools::ToolKind::FlatEndmill
-                    | chipwise_tools::ToolKind::BallEndmill
-                    | chipwise_tools::ToolKind::SingleFluteEndmill
-            ) && self
-                .definition
-                .geometry
-                .taper_angle
-                .is_some_and(|a| a != 0.0))
-        {
-            return Err(tool_error());
-        }
-        let mut tool = Tool::from_definition(self.number(), &self.definition, self.holder.as_ref())
-            .ok_or_else(tool_error)?;
+        let mut tool = Tool::from_assembly(self.number(), &self.assembly()?);
         tool.id = self.id().to_owned();
         Ok(tool)
     }
 
-    /// Build the clearance assembly using the same envelopes as stock replay.
-    ///
-    /// Simulator holder segments use their maximum diameter. Match those
-    /// cylinders here. Bullnose corners are analytic in both models.
-    /// Barrel tools share the exact catalog assembly with the stock model.
+    /// Build the clearance assembly. Stock replay sweeps the same assembly.
     pub fn assembly(&self) -> Result<Assembly, Error> {
         self.assembly_with_spindle_nose(None)
     }
@@ -131,83 +102,15 @@ impl ToolDefinition {
         &self,
         spindle_nose: Option<AxialCylinder>,
     ) -> Result<Assembly, Error> {
-        let invalid = |error: chipwise_cutter::CutterError| {
-            Error::Invalid(format!("Tool {}: {error}", self.id()))
-        };
-        if self.definition.kind == chipwise_tools::ToolKind::BarrelEndmill {
-            if self.id().is_empty() || self.number() == 0 {
-                return Err(Error::Invalid(format!(
-                    "Unsupported or incomplete tool {}",
-                    self.id()
-                )));
-            }
-            return Assembly::from_tool_with_spindle(
-                &self.definition,
-                self.holder.as_ref(),
-                spindle_nose,
-            )
-            .map(|mapped| mapped.assembly)
-            .map_err(invalid);
+        if self.id().is_empty() || self.number() == 0 {
+            return Err(Error::Invalid(format!(
+                "Unsupported or incomplete tool {}",
+                self.id()
+            )));
         }
-        let tool = self.simulator()?;
-        let diameter = tool.diameter;
-        let angle = tool.tip_angle.to_radians();
-        let shape = match tool.kind {
-            ToolKind::Flat | ToolKind::Tap => CutterShape::Flat { diameter },
-            ToolKind::Ball => CutterShape::Ball { diameter },
-            ToolKind::Bullnose => CutterShape::Bull {
-                diameter,
-                corner_radius: tool.corner_radius,
-            },
-            ToolKind::Drill | ToolKind::Chamfer if angle == std::f64::consts::PI => {
-                CutterShape::Flat { diameter }
-            }
-            ToolKind::Drill | ToolKind::Chamfer => CutterShape::Chamfer {
-                diameter,
-                tip_diameter: tool.tip_diameter,
-                half_angle: angle / 2.0,
-            },
-            ToolKind::Barrel => {
-                return Err(Error::Invalid(format!(
-                    "Missing barrel assembly for {}",
-                    self.id()
-                )));
-            }
-        };
-        let cutter = if self.definition.kind == chipwise_tools::ToolKind::ThreadMill {
-            // The stock sweep uses the same cylindrical cutting volume.
-            // Keep the thread head's cutting shoulder in contact queries.
-            Cutter::from_tool(&self.definition).map_err(invalid)?.cutter
-        } else {
-            Cutter::new(shape, tool.flute_length.min(tool.stickout)).map_err(invalid)?
-        };
-        let holder = (!tool.holder.is_empty()).then(|| Holder {
-            segments: tool
-                .holder
-                .iter()
-                .map(|segment| HolderSegment {
-                    lower_diameter: segment.diameter,
-                    upper_diameter: segment.diameter,
-                    height: segment.length,
-                })
-                .collect(),
-            ..Holder::default()
-        });
-        Assembly::new(
-            cutter,
-            AssemblyGeometry {
-                stickout: tool.stickout,
-                shank_diameter: tool.shank_diameter,
-                neck: tool
-                    .neck_diameter
-                    .zip(tool.neck_length)
-                    .map(|(diameter, length)| AxialCylinder { diameter, length }),
-                gauge_length: Some(tool.effective_gauge_length()),
-                spindle_nose,
-            },
-            holder.as_ref(),
-        )
-        .map_err(invalid)
+        Assembly::from_tool_with_spindle(&self.definition, self.holder.as_ref(), spindle_nose)
+            .map(|mapped| mapped.assembly)
+            .map_err(|error| Error::Invalid(format!("Tool {}: {error}", self.id())))
     }
 }
 

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chipwise_dexel::{stock::StockTransfer, tool::Tool};
+use chipwise_dexel::stock::StockTransfer;
 use chipwise_gcode::linuxcnc::source_lines;
 use chipwise_geom::removal::RemovalVolumes;
 use chipwise_kinematics::Transform;
@@ -84,7 +84,8 @@ struct Setup {
     stock_size: [f64; 3],
     stl: PathBuf,
     operations: Vec<Operation>,
-    tools: Vec<Tool>,
+    /// Catalog definitions, each with its number and any inline holder.
+    tools: Vec<chipwise_tools::Tool>,
     /// The setup's fixtures in its work frame, the clearance every tool
     /// keeps from them, and the tool assemblies that sweep past them.
     #[serde(default)]

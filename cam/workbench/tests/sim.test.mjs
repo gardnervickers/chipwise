@@ -233,7 +233,7 @@ const headTable = {
   kinematics:{kind:'head-table',workFromPart:identity,rotary:[
     rotary('C',[0,0,1],[1,2,0],1,'table'),rotary('A',[1,0,0],[0,2,5],1,'head'),
   ]},
-  tools:[{id:'T7',number:7,gaugeLength:20,stickout:12,holder:[{length:30}]}],
+  tools:[{id:'T7',number:7,gaugeLength:20}],
 };
 const headTablePartMatrix = [0,-1,0,3, 1,0,0,1, 0,0,1,0, 0,0,0,1];
 const headTableOriginMatrix = [0,1,0,-1, -1,0,0,3, 0,0,1,0, 0,0,0,1];
@@ -254,7 +254,7 @@ test('head-table honors the head pivot and override gauge length in joint mode a
   }
 });
 
-test('head-head applies both pivots using the default gauge length and leaves the table fixed', () => {
+test('head-head applies both pivots using the tool gauge length and leaves the table fixed', () => {
   const axes = [1,2,3,90,90];
   const timeline = timelineFor([
     segment(0,1,axes,axes,{interp:0}),
@@ -264,7 +264,7 @@ test('head-head applies both pivots using the default gauge length and leaves th
     kinematics:{kind:'head-head',workFromPart:identity,rotary:[
       rotary('A',[1,0,0],[0,2,1],1,'head'),rotary('C',[0,0,1],[3,0,4],1,'head'),
     ]},
-    tools:[{id:'T7',number:7,stickout:12,holder:[{length:5},{length:3}]}],
+    tools:[{id:'T7',number:7,gaugeLength:20}],
   });
   for (const view of ['machine','part']) {
     assertPose(sampledPose(timeline,.5,view),{tip:[-19,-1,22],axis:[1,0,0],partMatrix:identity,originMatrix:identity});
