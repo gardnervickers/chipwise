@@ -109,7 +109,7 @@ export const api = {
   events: (id: Id) => new EventSource(url(job(id, '/events'))),
   // A page that has the job on screen says so, so the server plans it
   // ahead of saved jobs that other tabs only resumed.
-  job: (id: Id): Promise<Job> => request(query(job(id), {view: globalThis.document?.visibilityState === 'visible' ? 1 : null})),
+  job: (id: Id, signal?: AbortSignal): Promise<Job> => request(query(job(id), {view: globalThis.document?.visibilityState === 'visible' ? 1 : null}), {signal}),
   mesh: (id: Id, what: string, setup?: string, rev?: number, signal?: AbortSignal, model?: string): Promise<ArrayBuffer> =>
     request(query(job(id, '/mesh'), {what, setup, rev, model}), {format: 'arrayBuffer', signal}),
   features: (id: Id, setup: string, rev?: number, signal?: AbortSignal) => request(query(job(id, '/features'), {setup, rev}), {signal}),

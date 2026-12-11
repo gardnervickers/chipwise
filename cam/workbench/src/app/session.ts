@@ -6,7 +6,7 @@ import { buildDocument } from '../../contracts/document.js';
 import { hasPlan, subscribe } from '../../contracts/status.js';
 import { firstUnzeroed, gateStep } from '../../contracts/route.js';
 import { openWork } from '../../contracts/adder.js';
-import { S, STORE, redraw, startSig, toast, viewport } from './state.ts';
+import { S, STORE, clockSig, jobState, lensSig, litSig, redraw, startSig, tagsSig, toast, viewport } from './state.ts';
 import { beginGen, built, clearPlayback, finished, prefetchPlayback, loadPlan, pauseForEdit, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
 import { checkChainReview } from './chains.ts';
 import { openPanel, syncIssues, syncMark } from './select.ts';
@@ -35,12 +35,18 @@ export async function boot() {
   showStart();
 }
 
+// Closing Open or choosing another job invalidates an outstanding read.
+let opening = 0, attached = 0;
 export function showStart(note = '') {
-  startSig.value = {...startSig.value, open:true, note, progress:false};
+  opening++;
+  startSig.value = {...startSig.value, open:true, note, progress:false, missing:undefined};
   void loadRecent();
 }
 
-export function hideStart() { startSig.value = {...startSig.value, open:false}; }
+export function hideStart() {
+  opening++;
+  startSig.value = {...startSig.value, open:false, progress:false, missing:undefined};
+}
 
 // The jobs to go back to, the open one marked. Opening another part leaves
 // each of them saved as it was.
@@ -51,38 +57,53 @@ export async function loadRecent() {
 }
 
 export async function create(input: string | File) {
+  const request = ++opening;
+  let saved = typeof input === 'string' ? undefined : startSig.value.missing?.saved;
   startSig.value = {...startSig.value, progress:true, note:typeof input === 'string' ? 'Opening the sample…' : `Reading ${input.name}…`};
   try {
-    const created = await api.create(input);
-    await attach(created.jobId);
+    // Save downloads a job document. The server finds its original STEP by
+    // digest, or asks for the matching bytes in a second, multipart request.
+    let file: string | File | null = input;
+    if (typeof input !== 'string' && /\.json$/i.test(input.name)) {
+      const text = await input.text();
+      if (request !== opening) return;
+      try { saved = JSON.parse(text); }
+      catch { throw new Error('Could not read the saved job. Choose a Chipwise JSON file.'); }
+      file = null;
+    }
+    const created = await api.create(file, saved);
+    if (request === opening) await attach(created.jobId, request);
   } catch (error: any) {
-    showStart(error.message);
+    if (request !== opening) return;
+    const name = error.details?.file?.name;
+    if (saved && name && (error.status === 404 || error.status === 422)) {
+      startSig.value = {...startSig.value, open:true, progress:false, note:error.message, missing:{saved, name}};
+    } else showStart(error.message);
   }
 }
 
-export async function attach(id: string) {
-  const job = await api.job(id);
+export async function attach(id: string, request = ++opening) {
+  let job;
+  try { job = await api.job(id); }
+  catch (error) {
+    if (request !== opening) return;
+    throw error;
+  }
+  if (request !== opening) return;
+  const session = ++attached;
   S.unsubscribe?.();
+  clearTimeout(refreshTimer);
+  refreshDue = 0;
+  reading?.controller.abort();
+  reading = null;
+  queue = Promise.resolve();
   clearPlayback();
-  Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
-    gen:null, published:null, anchor:null, mark:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
-    fresh:null, openRequest:null, anglesPending:null, suggestion:null, panel:null, armed:null, pendingX:null, bodies:null, reimport:null, adding:null, menu:null, ostep:null, issues:null});
-  S.orient.clear();
-  S.planned.clear();
+  Object.assign(S, jobState(id));
+  clockSig.value = {t:0, playing:false, label:'', motion:null};
+  lensSig.value = tagsSig.value = null;
+  litSig.value = [];
   viewport.pinned = null;
   viewport.setBodyLook({});
-  S.prints.clear();
-  S.cut = null;
-  S.pending.clear();
-  S.typed.clear();
-  S.typedStock = null;
-  S.typedSetups.clear();
-  S.drafts.clear();
-  S.chainReview = null;
-  S.chainFocus = null;
-  S.chain = null;
-  S.valuePick = S.live = S.orientPick = null;
-  S.features.clear(); S.sims.clear(); S.volumes.clear();
   viewport.clearSetups();
   // Nothing of the last job stays in the view: its tool and its marker.
   viewport.showTool(null);
@@ -90,28 +111,53 @@ export async function attach(id: string) {
   viewport.setMarker(null);
   try { sessionStorage.setItem(STORE, id); } catch { /* storage unavailable */ }
   history.replaceState(null, '', `#job=${encodeURIComponent(id)}`);
-  hideStart();
-  S.unsubscribe = subscribe(api.events(id), (event) => { if (S.jobId === id) onEvent(event); });
+  startSig.value = {...startSig.value, open:false, progress:false, missing:undefined};
+  S.unsubscribe = subscribe(api.events(id), (event) => { if (attached === session) onEvent(event); });
   apply(job);
   void loadBodies();
   // A new job starts with its machine, then its first setup.
   if (!job.settings?.machine?.profileId) openPanel({kind:'machine'});
 }
 
-let refreshTimer = 0;
+// Events are hints. Keep one pending read, never postponing an earlier
+// one, and check back while a plan is outstanding even if the last event
+// or its GET is lost. Only the GET times out, never the machining plan.
+const pollInterval = 3000;
+let refreshTimer = 0, refreshDue = 0;
+let reading: {controller:AbortController, again:boolean} | null = null;
 export function refreshSoon(ms = 120) {
+  const due = Date.now() + ms;
+  if (refreshDue && refreshDue <= due) return;
+  refreshDue = due;
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(refresh, ms) as unknown as number;
 }
 
 export async function refresh() {
   if (!S.jobId) return;
+  clearTimeout(refreshTimer);
+  refreshDue = 0;
+  if (reading) {
+    reading.again = true;
+    return;
+  }
+  const controller = new AbortController();
+  const read = reading = {controller, again:false};
+  const deadline = setTimeout(() => controller.abort(), 15000);
   try {
-    apply(await api.job(S.jobId));
-    S.offline = null;
+    const job = await api.job(S.jobId, controller.signal);
+    if (reading === read) apply(job);
   } catch (error: any) {
-    S.offline = error.status ? null : error.message;
+    if (reading !== read) return;
+    S.offline = controller.signal.aborted ? 'Reading the job timed out. Retrying…' : error.message;
     redraw();
+    if (error.status !== 404) refreshSoon(pollInterval);
+  } finally {
+    clearTimeout(deadline);
+    if (reading === read) {
+      reading = null;
+      if (read.again) refreshSoon(0);
+    }
   }
 }
 
@@ -123,14 +169,24 @@ document.addEventListener('visibilitychange', () => {
 
 export function onEvent(event: any) {
   if (event.type === 'open') { refreshSoon(0); return; }
-  if (event.type === 'phase') { S.phase = event; track(event); redraw(); }
+  if (event.type === 'phase') {
+    if (event.rev < (S.job?.rev ?? 0)) return;
+    S.phase = event;
+    track(event);
+    if (event.rev > (S.job?.rev ?? 0)) refreshSoon();
+    redraw();
+  }
   // The plan is published: fetch it now, and say it is loading meanwhile.
   if (event.type === 'rev' && event.state === 'ready') { S.ready = Math.max(S.ready ?? 0, event.rev); redraw(); refreshSoon(0); }
   // The part, its setups and the toolpaths to come are published once the
   // features are found, long before the toolpaths are made.
-  if (event.type === 'phase' && event.pct >= 100 && event.phase !== 'planning') refreshSoon();
+  if (event.type === 'phase' && event.pct >= 100) refreshSoon();
   if (event.type === 'playback') prefetchPlayback(event);
-  if (event.type === 'built') { finished(event); void built(event); }
+  if (event.type === 'built') {
+    if (event.rev > (S.job?.rev ?? 0)) refreshSoon();
+    finished(event);
+    void built(event);
+  }
   if (event.type === 'verify' && event.pct >= 100) S.issues = null;
   if (event.type === 'rev' && event.state !== 'ready' || event.type === 'verify' && event.pct >= 100) refreshSoon();
   if (event.type === 'verify') redraw();
@@ -142,8 +198,10 @@ export function apply(job: Job) {
   if (!job || job.jobId !== S.jobId || (S.job && job.rev < S.job.rev)) return;
   // A snapshot taken while the plan was still being made, arriving after the
   // plan itself: it would start the sim waiting for a plan that is done.
-  if (S.job?.jobId === job.jobId && S.published! >= job.rev && !hasPlan(job)) return;
+  if (S.published != null && S.published >= job.rev && job.planning) return;
+  S.offline = null;
   S.job = job;
+  if (job.planning || S.ready > job.rev || S.progress?.rev > job.rev || S.gen?.rev > job.rev) refreshSoon(pollInterval);
   // A STEP that could not be read leaves the job without a part for good:
   // say why where the file was opened, once, instead of a read that never ends.
   if (job.readError && S.readError !== job.jobId) {
@@ -160,7 +218,23 @@ export function apply(job: Job) {
   syncIssues();
   if (S.manifest) syncSnaps();
   void syncChecks();
-  if (hasPlan(job) && !(S.progress?.rev > job.rev)) S.progress = null;
+  const failed = job.planError && !job.planning;
+  if ((hasPlan(job) || failed) && !(S.progress?.rev > job.rev)) S.progress = null;
+  if (failed && !(S.gen?.rev > job.rev)) {
+    // A failed revision has no published paths. Late partial results and
+    // delayed planning snapshots must not start it again.
+    S.published = job.rev;
+    clearPlayback();
+    pauseForEdit();
+    S.gen = S.cut = S.planKey = null;
+    S.current = S.hotError = S.pausedAt = null;
+    S.sims.clear();
+    S.volumes.clear();
+    for (const id of viewport.setups.keys()) {
+      viewport.setPaths(id, []);
+      viewport.setTimeline(id, null);
+    }
+  }
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
   // What each toolpath was when last planned, shown on its row while a
@@ -207,20 +281,23 @@ async function loadGeometry(job: Job) {
   viewport.clearSetups(job.setups.map((s) => s.id));
   if (!job.setups.length) { void loadModel(job); return; }
   for (const setup of job.setups) viewport.placeSetup(setup.id, setup);
-  const rev = job.rev;
+  const rev = job.rev, session = attached;
+  const current = () => session === attached && key === S.sceneKey;
   await Promise.all(job.setups.map(async (setup) => {
     try {
       const [part, fixtures, features] = await Promise.all([
         api.mesh(job.jobId, 'part', setup.id), api.mesh(job.jobId, 'fixtures', setup.id).catch(() => null),
         api.features(job.jobId, setup.id)]);
-      if (S.job?.jobId !== job.jobId) return;
+      if (!current()) return;
       await viewport.setPart(setup.id, part);
+      if (!current()) return;
       if (fixtures) await viewport.setFixtures(setup.id, fixtures);
-      S.features.set(setup.id, features);
+      if (current()) S.features.set(setup.id, features);
     } catch (error: any) {
       if (error.status !== 409 && error.status !== 425) console.warn('geometry', setup.id, error);
     }
   }));
+  if (!current()) return;
   // An empty job has nothing to frame yet; its first setup does.
   if (S.firstView !== job.jobId && job.setups.length) { S.firstView = job.jobId; viewport.home(false); }
   viewport.layoutMachine();
@@ -245,6 +322,7 @@ async function loadModel(job: Job) {
       const shown = viewport.setup(MODEL_VIEW);
       if (shown.origin) shown.origin.visible = false;
       await viewport.setPart(MODEL_VIEW, part);
+      if (S.jobId !== job.jobId || S.job?.setups.length) return;
       viewport.activate(MODEL_VIEW, false);
       viewport.home(false);
       return;
@@ -275,26 +353,28 @@ export async function loadBodies() {
 let queue: Promise<any> = Promise.resolve();
 export function enqueue(label: string, run: (id: string) => Promise<any>): Promise<any> {
   pauseForEdit();
-  const job = S.jobId;
+  const job = S.jobId, session = attached;
   queue = queue.then(async () => {
-    if (!job || S.jobId !== job) return;
+    if (!job || attached !== session) return;
     try {
       // An edit that aims at features is checked against the last plan with
       // the same setups; while a change to the setups is being planned the
       // server says "too early", so wait for it and send again.
       let result;
       for (let attempt = 0; ; attempt++) {
-        if (S.jobId !== job) return;
+        if (attached !== session) return;
         try { result = await run(job); break; } catch (error: any) {
           if (error.status !== 425 || attempt >= 3) throw error;
-          await planSettled(job);
+          if (!await planSettled(job, session)) throw error;
         }
       }
+      if (attached !== session) return;
       if (result?.job) apply(result.job);
       else refreshSoon(0);
       return result;
     } catch (error: any) {
-      if (error.status === 409) { await refresh(); toast('The job changed. Showing the latest version.'); }
+      if (attached !== session) return;
+      if (error.status === 409) { await refresh(); if (attached === session) toast('The job changed. Showing the latest version.'); }
       else if (error.status === 425) { refreshSoon(400); toast('Still planning. Try again in a moment.'); }
       else { toast(error.message || `${label} failed`, true); refreshSoon(0); }
     }
@@ -303,14 +383,18 @@ export function enqueue(label: string, run: (id: string) => Promise<any>): Promi
 }
 
 // Resolves once the server has published a plan for the job's revision.
-async function planSettled(id: string, limit = 180000) {
+async function planSettled(id: string, session: number, limit = 180000) {
   const until = Date.now() + limit;
-  while (S.jobId === id && Date.now() < until) {
+  while (attached === session && Date.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, 400));
-    const job = await api.job(id).catch(() => null);
+    if (attached !== session) return false;
+    const job = await api.job(id, AbortSignal.timeout(15000)).catch(() => null);
+    if (attached !== session) return false;
     if (job) apply(job);
-    if (hasPlan(job) || job?.planError) return;
+    if (job?.planError) throw new Error(job.planError.message);
+    if (hasPlan(job)) return true;
   }
+  return false;
 }
 
 export async function undo() {

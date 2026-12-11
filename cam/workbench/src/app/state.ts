@@ -69,23 +69,36 @@ export interface State {
   [key: string]: any;
 }
 
-export const S: State = {
-  manifest:null, jobId:null, job:null, doc:null,
-  features:new Map(), sims:new Map(), volumes:new Map(),
-  timeline:new Timeline(), t:0, playing:false, pausedAt:null,
-  selected:null, current:null, hover:null,
-  sceneKey:null, planKey:null, controller:null,
-  phase:null, offline:null, post:{}, firstPlan:true,
-  gen:null, published:null, prints:new Map(), cut:null, planned:new Map(),
-  anchor:null, mark:null, focus:null, sel:null,
-  pending:new Map(), pointNames:new Map(), typed:new Map(), typedStock:null, typedSetups:new Map(),
-  live:null, rung:null, made:new Map(), grown:null, items:null,
-  stage:null, step:null, routeSetup:null, panel:null,
-  orient:new Map(), armed:null, pendingX:null, bodies:null,
-  // The open toolpath's tabs, and compound entries not yet complete.
-  ostep:null, drafts:new Map(),
-  menu:null, adding:null,
-};
+// Stable setup and operation IDs can appear again in another job. Each
+// attachment gets its own maps, timeline, edit buffers and selection.
+export function jobState(jobId: string | null) {
+  return {
+    jobId, job:null, doc:null,
+    features:new Map(), sims:new Map(), volumes:new Map(),
+    timeline:new Timeline(), t:0, playing:false, pausedAt:null,
+    selected:null, current:null, hover:null,
+    sceneKey:null, planKey:null, controller:null,
+    phase:null, offline:null, post:{}, firstPlan:true,
+    gen:null, published:null, prints:new Map(), cut:null, planned:new Map(),
+    anchor:null, mark:null, focus:null, sel:null,
+    pending:new Map(), pointNames:new Map(), typed:new Map(), typedStock:null, typedSetups:new Map(),
+    live:null, rung:null, made:new Map(), grown:null, items:null,
+    stage:null, step:null, routeSetup:null, panel:null,
+    orient:new Map(), armed:null, pendingX:null, bodies:null,
+    // The open toolpath's tabs, and compound entries not yet complete.
+    ostep:null, drafts:new Map(),
+    menu:null, adding:null, drawer:null,
+    fresh:null, openRequest:null, anglesPending:null, suggestion:null,
+    reimport:null, issues:null, pill:null, progress:null, ready:0,
+    chainReview:null, chainFocus:null, chain:null, valuePick:null, orientPick:null,
+    axisAngles:new Map(), lastAxis:new Map(), pendingAdds:new Set(),
+    firstView:null, outlined:null, hotError:null, stops:null, programError:null,
+    cutLive:null, geometryTab:null, planeTags:null, partNear:null, partShown:null,
+    zeroPick:null, stockDrag:null, bottomDrag:null, snapHot:null, bodyHot:null,
+    stockHot:null, heightGhost:null, heightHover:null, ctxMenu:null,
+  };
+}
+export const S: State = {manifest:null, ...jobState(null)};
 
 // Every pane draws from S; this asks them to draw again. Many calls in one
 // task make one render.
@@ -113,7 +126,7 @@ export function toast(text: string, bad = false, ms = 4500) {
 }
 
 // The start screen.
-export interface Start {open: boolean, note: string, progress: boolean, recent: any[]}
+export interface Start {open: boolean, note: string, progress: boolean, recent: any[], missing?: {name: string, saved: object}}
 export const startSig = signal<Start>({open:false, note:'', progress:false, recent:[]});
 
 // The viewport, made once the page is drawn.
