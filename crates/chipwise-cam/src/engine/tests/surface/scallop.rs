@@ -253,7 +253,8 @@ impl NextPlanner for MoldFloorRemnant {
     ) -> Result<PlannedOperation, NextPlanError> {
         let operation = input.operation;
         let mesh = environment::part_mesh(input.part).unwrap();
-        let library = import_library(&crate::effective_tool_library(input.job).unwrap()).unwrap();
+        let library =
+            import_library(&crate::effective_tool_library(input.job().raw()).unwrap()).unwrap();
         let floor = Aabb3::from_points(
             mesh.face_triangle_ranges(FaceId(8))
                 .iter()
@@ -261,7 +262,7 @@ impl NextPlanner for MoldFloorRemnant {
                 .flat_map(|i| mesh.triangle(i).unwrap()),
         );
         let tolerance = ToleranceBudget::finishing()
-            .scaled_to(input.job.finish_tolerance_mm)
+            .scaled_to(input.job().finish_tolerance_mm())
             .unwrap();
         let stock = AnalyticStock::new(
             StockBlank::Box(Aabb3 {

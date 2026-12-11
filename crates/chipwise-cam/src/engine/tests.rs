@@ -664,7 +664,8 @@ impl NextPlanner for MoldDomeReplay {
 
         let mesh = environment::part_mesh(input.part).unwrap();
         let setup = setup_mount(input.resolved_setup).unwrap();
-        let library = import_library(&crate::effective_tool_library(input.job).unwrap()).unwrap();
+        let library =
+            import_library(&crate::effective_tool_library(input.job().raw()).unwrap()).unwrap();
         let operation = input.operation;
         let mut case = Case::from_mesh(
             "wp26/mold-dome",
@@ -675,7 +676,7 @@ impl NextPlanner for MoldDomeReplay {
                 max: [-21.0, 7.0, 31.25],
             },
         );
-        case.tolerance_mm = input.job.finish_tolerance_mm;
+        case.tolerance_mm = input.job().finish_tolerance_mm();
 
         next_surface::FinishingPlanner.plan(input, &|op, link_options| {
             let Target::Faces(faces) = &op.selection().target else {

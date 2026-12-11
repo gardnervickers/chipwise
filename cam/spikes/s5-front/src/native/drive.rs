@@ -98,7 +98,7 @@ impl Rates {
 
 /// The heights travel may use, in chart depth.
 #[derive(Clone, Copy)]
-pub(super) struct Heights {
+pub(super) struct Heights<'a> {
     /// Top of the blank.
     pub(super) blank_top: f64,
     /// Above the blank by the linking clearance.
@@ -112,9 +112,23 @@ pub(super) struct Heights {
     /// Every transfer lifts; none stays on the floor.
     pub(super) full_retraction: bool,
     pub(super) rates: Rates,
+    /// Where each arrival's choice is kept, for a plan that stands on
+    /// the rates deciding as they did.
+    pub(super) choices: Option<&'a std::sync::Mutex<Vec<Choice>>>,
 }
 
-impl Heights {
+impl Heights<'_> {
+    /// Keep how an arrival came out, for a plan that stands on its choices.
+    fn record(self, mut choice: Choice, order: &[usize], tried: usize) {
+        if let Some(choices) = self.choices {
+            choice.settle(order, tried);
+            choices
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(choice);
+        }
+    }
+
     fn transfer(self, z: f64) -> f64 {
         self.retract.map_or(z, |retract| z.max(retract))
     }
@@ -186,6 +200,7 @@ fn lift(
 }
 
 /// Ways to bring the tool from `from` to `to` at `depth`, cheapest first.
+#[cfg(test)]
 fn arrivals(
     from: Option<PathPoint>,
     to: Point,
@@ -194,12 +209,35 @@ fn arrivals(
     heights: Heights,
     stay_down: Option<&[Point]>,
 ) -> Vec<Vec<PathPoint>> {
+    let choice = choose(from, to, depth, level, heights, stay_down);
+    choice
+        .order(heights.rates)
+        .iter()
+        .map(|&index| choice.candidate(index).to_vec())
+        .collect()
+}
+
+/// The ways to bring the tool from `from` to `to` at `depth`.
+fn choose(
+    from: Option<PathPoint>,
+    to: Point,
+    depth: f64,
+    level: &Level,
+    heights: Heights,
+    stay_down: Option<&[Point]>,
+) -> Choice {
     if from.is_some_and(|from| from.xy() == to && from.z_chart_depth == depth) {
         // Already there: the pass carries straight on.
-        return vec![Vec::new()];
+        return Choice {
+            from,
+            lifts: vec![Vec::new()],
+            retracts: 1,
+            floor: None,
+            refused: Vec::new(),
+            decisive: None,
+        };
     }
     let just_above = level.top + HOP_MARGIN;
-    let seconds = |path: &[PathPoint]| heights.rates.path_seconds(from, path);
     let mut lifts: Vec<Vec<PathPoint>> = Vec::new();
     let mut travels = vec![heights.above_blank];
     if heights.rapid_floor > heights.above_blank {
@@ -217,23 +255,13 @@ fn arrivals(
             ));
         }
     }
-    let retract = lifts
-        .iter()
-        .map(|path| seconds(path))
-        .fold(f64::INFINITY, f64::min);
+    let retracts = lifts.len();
     if from.is_some_and(|from| from.z_chart_depth <= just_above) && !heights.full_retraction {
         // Across just above this level: clear wherever the levels above
         // have been cut away.
         let hop = heights.transfer(just_above);
         lifts.push(lift(from, to, depth, hop, heights.approach(hop), heights));
     }
-    lifts.sort_by(|a, b| seconds(a).total_cmp(&seconds(b)));
-    lifts.dedup_by(|a, b| {
-        a.len() == b.len()
-            && a.iter().zip(b.iter()).all(|(a, b)| {
-                a.xy() == b.xy() && a.z_chart_depth == b.z_chart_depth && a.kind == b.kind
-            })
-    });
     // The floor route is measured against a retract, not against a hop
     // just above the level: staying down is preferred to any lift it is
     // not much slower than.
@@ -258,16 +286,6 @@ fn arrivals(
             }
             path
         });
-    if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
-        eprintln!(
-            "arrival level={} proposed={} floor={} from_depth={:?} floor_s={:?} retract_s={retract:.2}",
-            level.level,
-            stay_down.is_some(),
-            floor.is_some(),
-            from.map(|from| from.z_chart_depth == depth),
-            floor.as_deref().map(seconds),
-        );
-    }
     let length = |route: &[PathPoint]| {
         from.into_iter()
             .chain(route.iter().copied())
@@ -275,17 +293,122 @@ fn arrivals(
             .map(|(a, b)| (b.x - a.x).hypot(b.y - a.y))
             .sum::<f64>()
     };
-    match floor {
-        Some(route)
-            if length(&route) <= HOP_RADII * level.tool_radius
-                || heights.rates.route_seconds(length(&route)) <= STAY_DOWN_BIAS * retract =>
-        {
-            lifts.insert(0, route);
-        }
-        Some(route) => lifts.push(route),
-        None => {}
+    let floor = floor.map(|route| {
+        let length = length(&route);
+        // A route no longer than a hop is tried first whatever the rates.
+        let hop = length <= HOP_RADII * level.tool_radius;
+        (route, length, hop)
+    });
+    let choice = Choice {
+        from,
+        lifts,
+        retracts,
+        floor,
+        refused: Vec::new(),
+        decisive: None,
+    };
+    if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
+        let seconds = |path: &[PathPoint]| heights.rates.path_seconds(from, path);
+        eprintln!(
+            "arrival level={} proposed={} floor={} from_depth={:?} floor_s={:?} retract_s={:.2}",
+            level.level,
+            stay_down.is_some(),
+            choice.floor.is_some(),
+            from.map(|from| from.z_chart_depth == depth),
+            choice.floor.as_ref().map(|(route, ..)| seconds(route)),
+            choice.retract_seconds(heights.rates),
+        );
     }
-    lifts
+    choice
+}
+
+/// The part of an arrival the rates decide: the order its ways are tried
+/// in. Everything else about them is geometry. Once tried, it keeps the
+/// ways the judge refused and the one that decided the arrival.
+pub(super) struct Choice {
+    from: Option<PathPoint>,
+    /// Lifts over the stock, the first `retracts` of them full retracts.
+    lifts: Vec<Vec<PathPoint>>,
+    retracts: usize,
+    /// The route along the floor, its length, and whether it is short
+    /// enough to go first whatever it takes.
+    floor: Option<(Vec<PathPoint>, f64, bool)>,
+    /// The ways tried and refused, and the way the judge accepted or whose
+    /// cut it refused, each by the first index of an equal way.
+    refused: Vec<usize>,
+    decisive: Option<usize>,
+}
+
+impl Choice {
+    /// The first index of a way equal to `index`.
+    fn canonical(&self, index: usize) -> usize {
+        let way = self.candidate(index);
+        (0..index)
+            .find(|&other| same_way(self.candidate(other), way))
+            .unwrap_or(index)
+    }
+
+    /// Keep how trying the ways in `order` came out: the first `tried` were
+    /// refused, and the next, if any, decided the arrival.
+    fn settle(&mut self, order: &[usize], tried: usize) {
+        self.refused = order[..tried]
+            .iter()
+            .map(|&way| self.canonical(way))
+            .collect();
+        self.decisive = order.get(tried).map(|&way| self.canonical(way));
+    }
+
+    /// Whether trying the ways in the order `rates` give comes out the same:
+    /// the first way the judge did not refuse is the one that decided.
+    pub(super) fn holds(&self, rates: Rates) -> bool {
+        self.order(rates)
+            .into_iter()
+            .map(|way| self.canonical(way))
+            .find(|way| !self.refused.contains(way))
+            == self.decisive
+    }
+
+    fn candidate(&self, index: usize) -> &[PathPoint] {
+        match self.lifts.get(index) {
+            Some(lift) => lift,
+            None => &self.floor.as_ref().expect("the floor route").0,
+        }
+    }
+
+    fn retract_seconds(&self, rates: Rates) -> f64 {
+        self.lifts[..self.retracts]
+            .iter()
+            .map(|path| rates.path_seconds(self.from, path))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The ways to try, by index, quickest lift first; the floor route,
+    /// whose index follows the lifts, goes first when it is no slower than
+    /// a retract.
+    pub(super) fn order(&self, rates: Rates) -> Vec<usize> {
+        let seconds = |path: &[PathPoint]| rates.path_seconds(self.from, path);
+        let retract = self.retract_seconds(rates);
+        let mut order: Vec<usize> = (0..self.lifts.len()).collect();
+        order.sort_by(|&a, &b| seconds(&self.lifts[a]).total_cmp(&seconds(&self.lifts[b])));
+        order.dedup_by(|a, b| same_way(&self.lifts[*a], &self.lifts[*b]));
+        if let Some((_, length, hop)) = &self.floor {
+            let floor = self.lifts.len();
+            if *hop || rates.route_seconds(*length) <= STAY_DOWN_BIAS * retract {
+                order.insert(0, floor);
+            } else {
+                order.push(floor);
+            }
+        }
+        order
+    }
+}
+
+/// Whether two ways visit the same points with the same kinds of move.
+fn same_way(a: &[PathPoint], b: &[PathPoint]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(a, b)| {
+            a.xy() == b.xy() && a.z_chart_depth == b.z_chart_depth && a.kind == b.kind
+        })
 }
 
 /// The descent along `orbit` from `top` to the level, within the ramp
@@ -367,24 +490,29 @@ pub(super) fn level(
                 let descent = helix(&entry.orbit, top, depth)?;
                 let start = descent[0];
                 let mut refused_descent = false;
-                for mut path in
-                    arrivals(*tail, start.xy(), start.z_chart_depth, level, heights, None)
-                {
+                let choice = choose(*tail, start.xy(), start.z_chart_depth, level, heights, None);
+                let order = choice.order(heights.rates);
+                let mut tried = order.len();
+                for (attempt, &way) in order.iter().enumerate() {
+                    let mut path = choice.candidate(way).to_vec();
                     let arrival = path.len();
                     path.extend_from_slice(&descent[1..]);
                     match offer(*tail, &path, first_pass + accepted) {
                         Ok(()) => {
                             *tail = path.last().copied();
                             entered = true;
+                            tried = attempt;
                             break;
                         }
                         Err(refused) if refused >= arrival => {
                             refused_descent = true;
+                            tried = attempt;
                             break;
                         }
                         Err(_) => {}
                     }
                 }
+                heights.record(choice, &order, tried);
                 if entered || !refused_descent {
                     break;
                 }
@@ -436,7 +564,11 @@ pub(super) fn level(
             let stay_down = stay_down.filter(|_| whole);
             let mut refused_at = None;
             let mut cut_ok = false;
-            for mut path in arrivals(*tail, piece[0], depth, level, heights, stay_down) {
+            let choice = choose(*tail, piece[0], depth, level, heights, stay_down);
+            let order = choice.order(heights.rates);
+            let mut tried = order.len();
+            for (attempt, &way) in order.iter().enumerate() {
+                let mut path = choice.candidate(way).to_vec();
                 let arrival = path.len();
                 path.extend(
                     piece[1..]
@@ -447,17 +579,20 @@ pub(super) fn level(
                     Ok(()) => {
                         *tail = path.last().copied();
                         cut_ok = true;
+                        tried = attempt;
                         break;
                     }
                     // The cut itself was refused: no other arrival changes
                     // that.
                     Err(refused) if refused >= arrival => {
                         refused_at = Some(refused + 1 - arrival);
+                        tried = attempt;
                         break;
                     }
                     Err(_) => {}
                 }
             }
+            heights.record(choice, &order, tried);
             if cut_ok {
                 accepted += 1;
                 cut_any = true;
@@ -543,7 +678,7 @@ mod tests {
         }
     }
 
-    fn heights() -> Heights {
+    fn heights() -> Heights<'static> {
         Heights {
             blank_top: 0.0,
             above_blank: 3.0,
@@ -558,6 +693,7 @@ mod tests {
                 entry: 300.0,
                 ramp: 500.0,
             },
+            choices: None,
         }
     }
 

@@ -99,7 +99,7 @@ impl NextPlanner for Planner {
         let options = SlotOptions {
             stepdown_mm: positive(&params::STEPDOWN)?,
             stepover_mm: positive(&params::STEPOVER)?,
-            rough_wall_allowance_mm: input.job.prefs.finish_allowance.values().0,
+            rough_wall_allowance_mm: input.job().prefs().finish_allowance.values().0,
             radial_allowance_mm: optional_number(&params::LEAVE_WALLS)?.unwrap_or(0.0),
             bottom_allowance_mm: optional_number(&params::LEAVE_FLOORS)?.unwrap_or(0.0),
             extra_clearance_mm: optional_number(&params::CLEARANCE)?
@@ -147,7 +147,15 @@ impl NextPlanner for Planner {
             Some(_) => positive(&params::RAMP)?,
             None => plunge,
         };
-        let rpm = positive(&params::SPINDLE_RPM)?;
+        // The spindle speed is only written out: a valid one is a placeholder.
+        let rpm = match op.stamp_spindle_speed(std::sync::Arc::new(|op| {
+            parameter(op, &params::SPINDLE_RPM)
+                .and_then(|value| params::SPINDLE_RPM.decode(Some(value)))
+                .filter(|rpm| *rpm > 0.0)
+        })) {
+            Some(rpm) => rpm,
+            None => positive(&params::SPINDLE_RPM)?,
+        };
         let mut planned = chain(
             &OpInput {
                 op: OpId(op.id().to_owned()),

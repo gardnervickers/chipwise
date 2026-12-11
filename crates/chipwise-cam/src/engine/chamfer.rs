@@ -192,7 +192,7 @@ impl NextPlanner for Planner {
         let mesh_reserve = input.part.mesh["deflection_mm"]
             .as_f64()
             .unwrap_or(0.0)
-            .clamp(0.0, input.job.finish_tolerance_mm * 0.4);
+            .clamp(0.0, input.job().finish_tolerance_mm() * 0.4);
         let pattern_settings = Settings {
             width,
             tip_offset,

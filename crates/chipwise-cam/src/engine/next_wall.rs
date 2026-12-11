@@ -97,7 +97,7 @@ impl NextPlanner for Planner {
         let resolved = input.frame.clone().map_err(error)?;
         let frame = resolved.frame;
         let chart = resolved.chart();
-        let tolerance = input.job.finish_tolerance_mm;
+        let tolerance = input.job().finish_tolerance_mm();
         let depth_override = operation
             .overrides()
             .get(FLOOR_Z.key())
@@ -199,7 +199,7 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let wall_stock = input.job.prefs.finish_allowance.values().0;
+        let wall_stock = input.job().prefs().finish_allowance.values().0;
         let max_radial = positive(&STEPOVER)?
             .min(wall_stock.max(0.01))
             .min((cutter_radius - tolerance) / 2.0);
@@ -224,7 +224,10 @@ impl NextPlanner for Planner {
             floor_clearance_mm: floor_clearance,
             flute_length_mm: flute.min(stickout),
             full_depth: !operation.overrides().contains_key(STEPDOWN.key())
-                && input.job.prefs.full_depth_finish(&input.job.material),
+                && input
+                    .job()
+                    .prefs()
+                    .full_depth_finish(input.job().material()),
             spring_pass,
             direction,
             lead_radius_mm: default_lead,
@@ -241,7 +244,8 @@ impl NextPlanner for Planner {
             },
             // Roughing leaves the job's floor allowance, and a floor finish
             // with a larger cutter cannot reach it beside the wall.
-            floor_skin_mm: (input.job.prefs.finish_allowance.values().1 - floor_clearance).max(0.0),
+            floor_skin_mm: (input.job().prefs().finish_allowance.values().1 - floor_clearance)
+                .max(0.0),
         };
         let (Some(lead_in), Some(lead_out)) = (leads.lead_in, leads.lead_out) else {
             return Err(error(

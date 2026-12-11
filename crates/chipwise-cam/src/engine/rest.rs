@@ -110,7 +110,7 @@ impl NextPlanner for RestPlanner {
         let settings = RestSettings {
             source,
             allowance_mm: number(&STOCK_TO_LEAVE)?.unwrap_or(0.0),
-            tolerance_mm: number(&REST_TOLERANCE)?.unwrap_or(input.job.finish_tolerance_mm),
+            tolerance_mm: number(&REST_TOLERANCE)?.unwrap_or(input.job().finish_tolerance_mm()),
             min_volume_mm3: number(&MIN_REST_VOLUME)?.unwrap_or(0.0),
             overlap_mm: number(&REST_OVERLAP)?.unwrap_or(0.0),
         };
@@ -220,7 +220,7 @@ impl NextPlanner for RestPlanner {
             ordering: OrderingMode::ByRegion,
             local_stock_clearance: true,
             allow_reverse: finishing,
-            stock_margin: input.job.finish_tolerance_mm,
+            stock_margin: input.job().finish_tolerance_mm(),
             lead_in: access_leads.clone(),
             lead_out: access_leads,
             prefer_local_link: op.kind() == OpKind::RestRough,
@@ -286,7 +286,21 @@ impl NextPlanner for RestPlanner {
             parameters: Default::default(),
         };
         // Read last, so a bad setting is reported before a missing speed.
-        let rpm = size(&SPINDLE_RPM, f64::NAN)?;
+        // The spindle speed is only written out: a valid one is a placeholder.
+        let rpm = match op.stamp_spindle_speed(std::sync::Arc::new(|op| {
+            match op
+                .overrides()
+                .get(SPINDLE_RPM.key())
+                .filter(|value| !value.is_null())
+            {
+                Some(value) => SPINDLE_RPM.decode(Some(value)),
+                None => SPINDLE_RPM.decode(SPINDLE_RPM.get(op.calculated())),
+            }
+            .filter(|rpm| rpm.is_finite() && *rpm > 0.0)
+        })) {
+            Some(rpm) => rpm,
+            None => size(&SPINDLE_RPM, f64::NAN)?,
+        };
         let result = chain(&job.with_selection(&selection).as_input(), links);
         let readouts = rest_notes(&notes.lock().map_err(|error| invalid(error.to_string()))?);
         if pattern.empty.load(Ordering::Relaxed) {

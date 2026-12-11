@@ -120,7 +120,7 @@ impl NextPlanner for Planner {
                 params::CUT_DIRECTION
                     .decode(params::CUT_DIRECTION.get_resolved(&operation.params()))
             })
-            .or(input.job.prefs.cut_direction.as_deref())
+            .or(input.job().prefs().cut_direction.as_deref())
         {
             None if direction_override.is_none_or(Value::is_null) => Direction::Climb,
             Some("climb") => Direction::Climb,
@@ -185,7 +185,7 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let tolerance = input.job.finish_tolerance_mm;
+        let tolerance = input.job().finish_tolerance_mm();
         let mut boundaries = boundaries(
             input.geometry,
             params::SIDE

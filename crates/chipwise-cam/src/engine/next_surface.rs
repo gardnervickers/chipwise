@@ -871,7 +871,7 @@ pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlan
     let mut selection = selection_for_target(input, target)?;
     if !flat_protection.is_empty() {
         let post_deviation = ToleranceBudget::finishing()
-            .scaled_to(input.job.finish_tolerance_mm)
+            .scaled_to(input.job().finish_tolerance_mm())
             .map_err(|err| input_error(input.operation, err.to_string()))?
             .share(ToleranceStage::Post);
         for zone in &mut flat_protection {

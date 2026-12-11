@@ -109,7 +109,7 @@ impl NextPlanner for Planner {
 
         // The wrap turns about the rotary that carries the part, so the
         // machine model includes it even on a controller without TCP.
-        let machine = crate::catalogs::job_machine_model(input.job).map_err(invalid)?;
+        let machine = input.job().machine_model().map_err(invalid)?;
         let mount = environment::setup_mount(input.resolved_setup).map_err(invalid)?;
         // Arc zero faces the spindle at the setup's home orientation.
         let [x, y, z] = [8, 9, 10].map(|i| mount.work_from_part[i]);

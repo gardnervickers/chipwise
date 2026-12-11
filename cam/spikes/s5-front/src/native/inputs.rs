@@ -1,7 +1,7 @@
 use chipwise_cam::{
     Part,
     engine::{
-        NextPlanInput, OperationFrame,
+        NextPlanInput, OperationFrame, PlanOperation,
         roughing_picks::{
             contained_geometry, extend_open_mouth, keep_out_triangles, min_bore_diameter,
             picked_levels, picked_scope, vise_triangles,
@@ -21,6 +21,7 @@ use chipwise_ops_prismatic::{
 };
 use rayon::prelude::*;
 use serde_json::Value;
+use std::sync::Arc;
 
 use super::region::{BelowJaws, KeepOutShape, KeepOuts, RegionBound};
 use crate::{
@@ -49,6 +50,9 @@ pub(super) struct Recipe<'a> {
     pub entry_feed: f64,
     /// Feed for helix and ramp entries.
     pub ramp_feed: f64,
+    /// The cut, entry and ramp feeds' values, for which the feeds above
+    /// may be placeholders. Links are decided with these.
+    pub real_feeds: [f64; 3],
     part: &'a chipwise_geom::TriMesh,
     floors: Vec<PlanarFloor>,
     bores: Vec<PlanarBore>,
@@ -189,26 +193,27 @@ impl<'a> Recipe<'a> {
                     .map(|diameter| FINE_STEPDOWN_RATIO * diameter)
             })
             .filter(|step| step.is_finite() && *step > 0.0 && *step < params.stepdown);
-        let cut_feed = number("feed_mm_min")?;
-        let entry_feed = number("plunge_mm_min")?;
-        if cut_feed <= 0.0 || entry_feed <= 0.0 {
-            return Err("Cut and entry feed must be positive".into());
+        // The feeds are written into the path from placeholders, and the
+        // links are decided with their values under a question the plan
+        // asks (see `LivePattern`), so the plan is not keyed by them.
+        let operation = input.operation;
+        let machine_feed = input.machine.max_feed_mm_min;
+        if !operation.ask(Arc::new(move |operation| {
+            feeds(operation, machine_feed).is_ok()
+        })) {
+            return Err(feeds(operation, machine_feed).expect_err("the feeds were refused"));
         }
-        // A ramp feed set on the toolpath; without one, the entry ramp
-        // feed every strategy takes from the cutting data's slot feed.
-        let ramp_feed = parameter("ramp_mm_min")
-            .as_f64()
-            .filter(|feed| feed.is_finite() && *feed > 0.0)
-            .unwrap_or_else(|| {
-                chipwise_cam::engine::ramp_feed::entry_ramp_feed(
-                    input.operation.calculated(),
-                    None,
-                    entry_feed,
-                    cut_feed,
-                    input.machine.max_feed_mm_min,
-                    chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE.to_degrees(),
-                )
-            });
+        let real_feeds = feeds(operation.read_for_questions(), machine_feed)?;
+        let stamp = |index: usize| {
+            operation
+                .stamp(Arc::new(move |operation| {
+                    feeds(operation, machine_feed)
+                        .ok()
+                        .map(|feeds| feeds[index])
+                }))
+                .ok_or_else(|| "Cut and entry feed must be positive".to_owned())
+        };
+        let [cut_feed, entry_feed, ramp_feed] = [stamp(0)?, stamp(1)?, stamp(2)?];
         // A picked floor bounds the levels itself, so feature floors and
         // reserved bores apply to whole-blank roughing only. The floors are
         // resolved along the setup's axis, so an indexed operation, which
@@ -336,6 +341,7 @@ impl<'a> Recipe<'a> {
             cut_feed,
             entry_feed,
             ramp_feed,
+            real_feeds,
             part,
             floors,
             bores,
@@ -1090,6 +1096,37 @@ fn reserved_bores(part: &Part, frame: OperationFrame) -> Vec<PlanarBore> {
             .then(b.top.total_cmp(&a.top))
     });
     bores
+}
+
+/// The cut, entry and ramp feeds a roughing operation's settings ask for,
+/// mm/min. A ramp feed not set on the toolpath is the entry ramp feed every
+/// strategy takes from the cutting data's slot feed, within `machine_feed`.
+pub(super) fn feeds(operation: PlanOperation<'_>, machine_feed: f64) -> Result<[f64; 3], String> {
+    let number = |key| {
+        super::resolved(operation, key)
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| format!("Missing finite roughing setting {key}"))
+    };
+    let cut = number("feed_mm_min")?;
+    let entry = number("plunge_mm_min")?;
+    if cut <= 0.0 || entry <= 0.0 {
+        return Err("Cut and entry feed must be positive".into());
+    }
+    let ramp = super::resolved(operation, "ramp_mm_min")
+        .as_f64()
+        .filter(|feed| feed.is_finite() && *feed > 0.0)
+        .unwrap_or_else(|| {
+            chipwise_cam::engine::ramp_feed::entry_ramp_feed(
+                operation.calculated(),
+                None,
+                entry,
+                cut,
+                machine_feed,
+                chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE.to_degrees(),
+            )
+        });
+    Ok([cut, entry, ramp])
 }
 
 /// The step-up levels for each base level: evenly spaced, at most `fine`

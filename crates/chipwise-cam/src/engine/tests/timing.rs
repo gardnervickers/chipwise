@@ -123,8 +123,8 @@ impl NextPlanner for TimedFinishing {
         _: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
         let operation = input.operation;
-        let geometry = ProgramGeometry::new(input.part, input.job).unwrap();
-        let library = import_library(&effective_tool_library(input.job).unwrap()).unwrap();
+        let geometry = ProgramGeometry::new(input.part, input.job().raw()).unwrap();
+        let library = import_library(&effective_tool_library(input.job().raw()).unwrap()).unwrap();
         let setup = setup_mount(input.resolved_setup).unwrap();
         let fixtures = fixture_meshes(input.resolved_setup, &[operation.id()]).unwrap();
         assert_eq!(fixtures.len(), if self.vise { 2 } else { 0 });

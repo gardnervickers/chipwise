@@ -93,7 +93,7 @@ impl NextPlanner for Planner {
         let geometry = input.geometry;
         // The engraving turns about the rotary that carries the part, at the
         // bar's surface unless a radius is given.
-        let machine = crate::catalogs::job_machine_model(input.job).map_err(invalid)?;
+        let machine = input.job().machine_model().map_err(invalid)?;
         let mount = environment::setup_mount(input.resolved_setup).map_err(invalid)?;
         let [x, y, z] = [8, 9, 10].map(|i| mount.work_from_part[i]);
         let seam = Unit3::new(Vec3::new(x, y, z))
