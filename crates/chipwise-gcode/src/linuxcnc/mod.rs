@@ -227,12 +227,13 @@ pub fn interpret_stretch_with_tcp_kinematics(
     machine: &MachineConfig,
     entry: Option<&ControllerState>,
     last: bool,
+    trace: Option<&mut BlockTrace>,
     reframe: impl Fn(Xyz, Xyz, bool, Option<u32>) -> Result<Xyz, String>,
     orient: impl Fn(Xyz, Xyz, Xyz, Xyz, Xyz, Option<u32>) -> Result<Xyz, String>,
 ) -> Stretch {
     let reframe: &Reframe<'_> = &reframe;
     let orient: &Orient<'_> = &orient;
-    let mut interpreter = Interpreter::new(machine, Some(reframe), Some(orient), None);
+    let mut interpreter = Interpreter::new(machine, Some(reframe), Some(orient), trace);
     if let Some(entry) = entry {
         interpreter.restore(entry);
     }
@@ -258,6 +259,15 @@ pub fn interpret_stretch_with_tcp_kinematics(
         ended,
         exit,
     }
+}
+
+/// Total `program`'s motion as interpreting it whole does: for a program
+/// joined from stretches, which carry no totals.
+pub fn summarize(program: &mut InterpretedProgram, machine: &MachineConfig) {
+    let mut interpreter = Interpreter::new(machine, None, None, None);
+    interpreter.report = std::mem::take(program);
+    interpreter.summarize();
+    *program = interpreter.report;
 }
 
 /// Whether [interpret_stretch_with_tcp_kinematics] can interpret stretches

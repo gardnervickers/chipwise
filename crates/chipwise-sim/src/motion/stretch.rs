@@ -161,7 +161,16 @@ pub fn split_by_operation(
             .filter(|line| inside(**line))
             .map(|line| line - offset)
             .collect();
-        let mut body = text[offset..end - 1].join("\n");
+        // A stretch after the first starts at its operation's comment, whose
+        // number is the operation's place in the program. The comment does
+        // not reach the controller, so the stretch is read without the
+        // number: a toolpath inserted before it leaves its text alone.
+        let mut lines = text[offset..end - 1].to_vec();
+        let unnumbered = (index > 0).then(|| unnumbered_comment(lines[0])).flatten();
+        if let Some(comment) = &unnumbered {
+            lines[0] = comment.as_str();
+        }
+        let mut body = lines.join("\n");
         body.push('\n');
         stretches.push(StretchInput {
             text: body,
@@ -183,6 +192,14 @@ pub fn split_by_operation(
     stretches
 }
 
+/// An operation comment `(OP 12: Name)` without its number: `(OP: Name)`.
+fn unnumbered_comment(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix("(OP ")?;
+    let (number, name) = rest.split_once(':')?;
+    number.trim().parse::<usize>().ok()?;
+    Some(format!("(OP:{name}"))
+}
+
 /// Interpret one stretch as [interpret_with_kinematics] interprets it in
 /// the whole program.
 pub fn interpret_stretch(
@@ -196,6 +213,7 @@ pub fn interpret_stretch(
         &input.config,
         entry,
         input.last,
+        None,
         |point, angles, entering, tool| {
             let commanded = joints(point, angles);
             let gauge = gauge_length(gauge_lengths, tool);
@@ -736,5 +754,12 @@ M2
         // A slower spindle is in force when the second operation starts.
         let respun = slower.replace("S8000", "S7000");
         assert_eq!(run(&respun), [1, 2]);
+        // An operation inserted before the drilling renumbers its comment;
+        // the drilling is entered as before and keeps its stretch.
+        let inserted = respun.replace(
+            "(OP 3: Drill)",
+            "(OP 3: Pause)\nG4 P0.1\n(OP 4: Drill)",
+        );
+        assert_eq!(run(&inserted), [3, 1]);
     }
 }
