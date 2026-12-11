@@ -922,7 +922,7 @@ fn floor_calculation_target(regions: &[Value]) -> Option<Value> {
 // for the narrowest seat and its reach for the lowest floor. The actual
 // path keeps the separate diameter and depth of every seat.
 fn counterbore_calculation_target(regions: &[Value]) -> Option<Value> {
-    let mut combined = wall_calculation_target(regions)?;
+    let mut combined = profile_calculation_target(regions, |region| region["floor_z"].as_f64())?;
     let narrowest = regions
         .iter()
         .filter(|region| !region["refusal"].is_string())
@@ -935,15 +935,18 @@ fn counterbore_calculation_target(regions: &[Value]) -> Option<Value> {
     Some(combined)
 }
 
-fn wall_calculation_target(regions: &[Value]) -> Option<Value> {
+// A grouped profile uses one tool and one feed set. Size it for
+// the full depth range and the tightest limit across its selected loops.
+fn profile_calculation_target(
+    regions: &[Value],
+    floor: impl Fn(&Value) -> Option<f64>,
+) -> Option<Value> {
     let eligible = regions
         .iter()
         .filter(|region| !region["refusal"].is_string());
     let mut combined = crate::ties::first_min(
-        eligible
-            .clone()
-            .filter(|region| region["floor_z"].is_number()),
-        |region| region["floor_z"].as_f64().unwrap(),
+        eligible.clone().filter(|region| floor(region).is_some()),
+        |region| floor(region).unwrap(),
     )?
     .clone();
     if let Some(top) = eligible
@@ -1135,32 +1138,6 @@ fn chamfer_calculation_target(regions: &[Value], wanted: &Value, reach: f64) -> 
     Some(combined)
 }
 
-// One contour operation uses one tool, one floor and one feed set for
-// every loop. Size the cutter for the full range of the selected guides.
-fn contour_calculation_target(regions: &[Value]) -> Option<Value> {
-    let eligible = regions
-        .iter()
-        .filter(|region| !region["refusal"].is_string());
-    let floor = |region: &Value| {
-        region["selected_floor_z"]
-            .as_f64()
-            .or_else(|| region["floor_z"].as_f64())
-    };
-    let mut combined = eligible
-        .clone()
-        .filter_map(|region| Some((region, floor(region)?)))
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))?
-        .0
-        .clone();
-    if let Some(top) = eligible
-        .filter_map(|region| region["top_z"].as_f64())
-        .reduce(f64::max)
-    {
-        combined["top_z"] = json!(top);
-    }
-    Some(combined)
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct CutContext<'a> {
     pub tools: &'a Library<'a>,
@@ -1226,8 +1203,14 @@ impl CutContext<'_> {
                     counterbore_calculation_target(regions)
                 }
                 CutModel::FlatFinish => floor_calculation_target(regions),
-                CutModel::WallFinish => wall_calculation_target(regions),
-                CutModel::OutsideProfile => contour_calculation_target(regions),
+                CutModel::WallFinish => {
+                    profile_calculation_target(regions, |region| region["floor_z"].as_f64())
+                }
+                CutModel::OutsideProfile => profile_calculation_target(regions, |region| {
+                    region["selected_floor_z"]
+                        .as_f64()
+                        .or_else(|| region["floor_z"].as_f64())
+                }),
                 _ => None,
             };
             let (results, values) = if let Some(combined) = combined {
@@ -1838,16 +1821,6 @@ impl CutContext<'_> {
         if kind == Drilling && peck_drill {
             settings.resolve("cycle", wanted, &Value::Null, json!("G83"));
         }
-        if kind == Flat {
-            // The visible limit is the same value the stock check uses.
-            // Engagement used for the feeds model may be shallower.
-            settings.resolve(
-                "stepdown_mm",
-                wanted,
-                &Value::Null,
-                json!(cutting::DEFAULT_FLOOR_SKIN_MM),
-            );
-        }
         if let Some(skin) = self.facing_handoff.finish_skin_mm {
             values["floor_skin_mm"] = json!(skin);
         }
@@ -1967,7 +1940,9 @@ mod calculation_target_ties {
             json!({"id":"c","floor_z":-4.0}),
         ];
         assert_eq!(floor_calculation_target(&floors).unwrap()["id"], "a");
-        assert_eq!(wall_calculation_target(&floors).unwrap()["id"], "a");
+        let profile =
+            profile_calculation_target(&floors, |region| region["floor_z"].as_f64()).unwrap();
+        assert_eq!(profile["id"], "a");
         let exact = [
             json!({"id":"a","floor_z":-5.0}),
             json!({"id":"b","floor_z":-5.0}),
@@ -1981,6 +1956,21 @@ mod calculation_target_ties {
         assert_eq!(
             chamfer_calculation_target(&chamfers, &json!({}), 5.0).unwrap()["id"],
             "b"
+        );
+    }
+
+    #[test]
+    fn grouped_profile_calculation_uses_the_tightest_cutter_limit_and_full_depth() {
+        let regions = [
+            json!({"floor_z":-5., "top_z":0., "max_tool_diameter":10.}),
+            json!({"floor_z":-2., "top_z":1., "max_tool_diameter":3.}),
+            json!({"floor_z":-7., "top_z":2., "max_tool_diameter":1., "refusal":"Unreachable"}),
+        ];
+        let sizing =
+            profile_calculation_target(&regions, |region| region["floor_z"].as_f64()).unwrap();
+        assert_eq!(
+            sizing,
+            json!({"floor_z":-5., "top_z":1., "max_tool_diameter":3.})
         );
     }
 
