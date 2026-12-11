@@ -12,7 +12,7 @@ def native(monkeypatch):
     assert binary.is_file(), "Build the source-compatible native backend first"
     monkeypatch.setenv("FUSION_CAM_FEEDS_NATIVE", str(binary))
     monkeypatch.delenv("FUSION_CAM_FEEDS_NATIVE_SHA256", raising=False)
-    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "python")
+    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
 
 
 def plan(diameters, pitch, **more):

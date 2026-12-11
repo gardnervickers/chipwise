@@ -276,8 +276,6 @@ def _tap(data, resolution, percent):
         raise ValueError("Tapping is outside machine limits: " + ", ".join(sorted(tap.violations))
                          + ". Lower RPM does not reduce the required tapping torque; use an appropriate spindle range, pilot or thread-milling process.")
     feed_cap = _fixed_feed_ceiling(data, pitch, "tapping")
-    power = tap.torque_nm * tap.rpm / 9549.296585513721
-    reference_power = reference.torque_nm * reference.rpm / 9549.296585513721
     warnings.extend(tap.warnings)
     warnings.append("Cut load selects tapping RPM within applicable speed data. Pitch-synchronized feed changes with RPM; modeled cutting torque is unchanged at fixed thread and pilot geometry. Only spindle speed is written to the synchronized tapping operation.")
     bounds = {"stock_inferred": False, "engagement_basis": "declared_cutting_tap",
@@ -288,7 +286,7 @@ def _tap(data, resolution, percent):
               "doc": {"role": "none"}, "woc": {"role": "none"}}
     diagnostics = _diagnostics(percent, fraction, "process_specific_tapping_speed", reference_basis="same_thread_and_pilot_full_speed_table_selection")
     diagnostics.update(reference_rpm=reference.rpm, selected_rpm=tap.rpm,
-                       reference_power_kw=reference_power, selected_power_kw=power,
+                       reference_power_kw=reference.power_kw, selected_power_kw=tap.power_kw,
                        reference_torque_nm=reference.torque_nm, selected_torque_nm=tap.torque_nm,
                        force_budget_n=None, reference_force_n=None, selected_force_n=None,
                        torque_reduced_by_speed=False, reference_valid=reference.valid)
@@ -297,7 +295,7 @@ def _tap(data, resolution, percent):
         preset={"spindle_speed_rpm": tap.rpm, "cutting_feedrate_mm_min": tap.feed_mm_min,
                 "plunge_feedrate_mm_min": tap.feed_mm_min, "feed_per_revolution_mm": pitch,
                 "tapping": True, "doc_mm": None, "woc_mm": None},
-        result={**tap.as_dict(), "chipload_mm": pitch, "power_kw": power,
+        result={**tap.as_dict(), "chipload_mm": pitch,
                 "constraint_utilization": {"rpm": tap.rpm / machine.max_rpm,
                     "torque": tap.torque_nm / max(tap.available_torque_nm, 1e-9)}})
     return _reach_metadata(payload, reach)

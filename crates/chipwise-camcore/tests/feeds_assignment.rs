@@ -320,3 +320,145 @@ fn feeds_bad_inputs_are_typed_and_assignment_is_transactional() {
     assert!(matches!(result, Err(FeedsError::InvalidToolpath(_))));
     assert_eq!(original, path);
 }
+
+#[test]
+fn missing_cutting_feeds_follow_the_active_spindle_without_increasing_nominal_rates() {
+    let feeds = simple_feeds();
+    for fraction in [0.5_f64, 1.25] {
+        let mut path = path_with_kinds();
+        let start = |fraction| {
+            Span::Event(MachineEvent::Spindle {
+                rpm: fraction * feeds.spindle_rpm,
+                direction: SpindleDirection::Cw,
+            })
+        };
+        path.spans.insert(0, start(fraction));
+        path.spans.insert(2, start(0.25));
+        let Span::ConstantAxis { moves, .. } = &mut path.spans[1] else {
+            panic!()
+        };
+        moves[0].feed = Feed::PerMinute(123.0);
+        assign_feeds(
+            &mut path,
+            &feeds,
+            AssignmentPolicy {
+                mode: AssignmentMode::FillMissing,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let Span::ConstantAxis { moves, .. } = &path.spans[1] else {
+            panic!()
+        };
+        assert_eq!(moves[0].feed, Feed::PerMinute(123.0));
+        for motion in &moves[1..] {
+            let expected = match feeds.feed(motion.kind) {
+                Feed::PerMinute(f) if motion.kind.is_cutting() => {
+                    Feed::PerMinute(f * fraction.min(1.0))
+                }
+                feed => feed,
+            };
+            assert_eq!(motion.feed, expected);
+        }
+        let Span::Cycle { cycle, .. } = &path.spans[3] else {
+            panic!()
+        };
+        assert_eq!(
+            cycle.feed,
+            Feed::PerMinute(feeds.cutting_feed_mm_min * 0.25)
+        );
+    }
+}
+
+#[test]
+fn thread_assignment_uses_actual_orbit_in_both_modes() {
+    let feeds = calculate_operation(&OperationInput {
+        material: "aluminum",
+        machine: &machine(),
+        tool: &ToolProfile {
+            flute_length_mm: Some(1.0),
+            ..tool()
+        },
+        class: OperationClass::ThreadMilling {
+            major_diameter_mm: 10.0,
+            pitch_mm: 1.5,
+            internal: true,
+        },
+        coolant: CoolantMode::Flood,
+        engagement: EngagementInput::Fixed {
+            doc_mm: 1.0,
+            radial: RadialEngagement::WidthMm(0.2),
+        },
+    })
+    .unwrap();
+    // In an 8.5 mm pilot the first of two radial passes cuts D9.25.
+    let radius = 0.625;
+    let helix = Curve3::helix(
+        Point3::new(radius, 0.0, 0.0),
+        Point3::new(radius, 0.0, 1.5),
+        Point3::ZERO,
+        Unit3::Z,
+        0,
+        1e-6,
+    )
+    .unwrap();
+    let contour_feed = feeds.readouts.chipload_mm * 3.0 * feeds.spindle_rpm;
+    let expected = helix.length() * contour_feed / (std::f64::consts::PI * 9.25);
+    for mode in [AssignmentMode::Overwrite, AssignmentMode::FillMissing] {
+        let mut path = path_with_kinds();
+        path.spans = vec![Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: vec![Move {
+                curve: helix,
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(0.0),
+                tag: Default::default(),
+            }],
+        }];
+        assign_feeds(
+            &mut path,
+            &feeds,
+            AssignmentPolicy {
+                mode,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let Span::ConstantAxis { moves, .. } = &path.spans[1] else {
+            panic!()
+        };
+        let Feed::PerMinute(actual) = moves[0].feed else {
+            panic!()
+        };
+        assert!(
+            (actual - expected).abs() < 1e-8,
+            "{mode:?}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn readouts_keep_command_limits_separate_from_recommendation_ranges() {
+    use chipwise_feeds::CommandStatus;
+    let feeds = simple_feeds();
+    let at = |depth, rpm, feed| {
+        feeds
+            .readouts_at(depth, RadialEngagement::WidthMm(0.2), rpm, feed)
+            .unwrap()
+    };
+    let rpm = feeds.spindle_rpm;
+    let feed = feeds.cutting_feed_mm_min;
+    let lighter = at(0.5, rpm, feed);
+    assert!(lighter.violations.contains_key("doc_mm_min"));
+    assert_eq!(lighter.command_status(), CommandStatus::WithinLimits);
+    assert!(lighter.peak_cutting_force_n > 0.0);
+    assert!(lighter.bending_stress_mpa > 0.0);
+    let fz = lighter.feed_diagnostics.unwrap().feed_per_tooth_mm.unwrap();
+    assert!((fz - feed / (3.0 * rpm)).abs() < 1e-12);
+    let fast = at(1.0, rpm, machine().max_feed_mm_min * 1.1);
+    assert!(fast.violations.contains_key("feed_max"));
+    assert_eq!(fast.command_status(), CommandStatus::ExceedsLimits);
+    let deep = at(13.0, rpm, feed);
+    assert!(deep.violations.contains_key("doc_vs_flute_length"));
+    assert_eq!(deep.command_status(), CommandStatus::ExceedsLimits);
+}

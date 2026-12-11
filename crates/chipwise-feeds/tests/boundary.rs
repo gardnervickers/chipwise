@@ -24,6 +24,7 @@ fn point() -> CutPoint {
 fn raw_snapshot_rejects_bad_calibration_and_range_values() {
     let mutations = [
         ("energy_factors", json!([["aluminum", -1.0]])),
+        ("energy_factors", json!({"aluminum": -1.0})),
         ("holder_compliance_um_per_n", json!(-0.1)),
         ("max_thrust_n", json!(0)),
         ("max_accel_mm_s2", json!(-1)),

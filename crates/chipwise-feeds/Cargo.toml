@@ -5,6 +5,7 @@ edition = "2021"
 description = "Pure feeds and speeds calculations for Chipwise"
 
 [dependencies]
+chipwise-trig = { path = "../chipwise-trig" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 

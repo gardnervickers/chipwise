@@ -22,8 +22,7 @@ def native_profiles(monkeypatch):
     assert BINARY.is_file(), "Build the configured native calculator before profile checks"
     monkeypatch.setenv("FUSION_CAM_FEEDS_NATIVE", str(BINARY))
     monkeypatch.delenv("FUSION_CAM_FEEDS_NATIVE_SHA256", raising=False)
-    # The new facade is native-only even when legacy standalone APIs select Python.
-    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "python")
+    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
     raw = json.loads((ROOT / "tests/fixtures/rust-feeds/calculator.json").read_text())["cases"][0]["input"]["profiles"]
     return tuple(_decode(model, raw[key]) for model, key in (
         (MachineProfile, "machine"), (ToolProfile, "tool"), (MaterialProfile, "material"),
@@ -78,8 +77,8 @@ def test_fixed_assumed_geometry_and_native_errors_cross_facade(native_profiles):
                            operation="unknown", cutting_profile="source_data")
 
 
-def test_profile_facade_requires_native_even_for_legacy_python_backend(monkeypatch):
-    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "python")
+def test_profile_facade_requires_explicit_native_when_configured(monkeypatch):
+    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
     monkeypatch.delenv("FUSION_CAM_FEEDS_NATIVE", raising=False)
     with pytest.raises(NativeBackendError, match="not configured"):
         cut_profile_catalog()

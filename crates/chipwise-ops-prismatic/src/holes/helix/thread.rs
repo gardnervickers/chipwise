@@ -22,12 +22,13 @@ pub(super) fn passes(
     let CutMode::ThreadMill {
         pilot_orbit,
         finish_orbit,
-        pitch,
+        feed,
         settings,
     } = cut.mode
     else {
         return Ok(());
     };
+    let pitch = feed.pitch_mm;
     let bottom = cut.tip_level;
     let top = match settings.form {
         ThreadMillForm::SinglePoint => cut.mouth_level,
@@ -129,6 +130,17 @@ pub(super) fn passes(
             end,
             MoveKind::Lead,
         );
+        let local = feed
+            .at_radius(job.feeds.cut, radius)
+            .map_err(|error| invalid(job, Some(cut.mouth), error.to_string()))?;
+        for intent in &mut path.intents {
+            let rate = if intent.kind == Some(MoveKind::Lead) {
+                job.feeds.lead.min(local)
+            } else {
+                local
+            };
+            intent.feed = Some(chipwise_toolpath::Feed::PerMinute(rate));
+        }
         push_pass(passes, end, path.finish());
     }
     Ok(())

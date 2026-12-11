@@ -71,25 +71,26 @@ pub fn assign_feeds(
     }
     positive(feeds.spindle_rpm, "Spindle RPM must be positive and finite")?;
     let mut candidate = path.clone();
-    let mut active = false;
+    let mut active_rpm = None;
     let mut spans = Vec::new();
     for mut span in candidate.spans {
+        let rpm = active_rpm.unwrap_or(feeds.spindle_rpm);
         let cutting = match &mut span {
             Span::Event(MachineEvent::Spindle { rpm, .. }) => {
                 if policy.mode == AssignmentMode::Overwrite || *rpm == 0.0 {
                     *rpm = feeds.spindle_rpm;
                 }
-                active = true;
+                active_rpm = Some(*rpm);
                 false
             }
             Span::Event(MachineEvent::SpindleStop) => {
-                active = false;
+                active_rpm = None;
                 false
             }
-            Span::ConstantAxis { moves, .. } => assign_moves(moves, feeds, policy),
+            Span::ConstantAxis { moves, .. } => assign_moves(moves, feeds, policy, rpm)?,
             Span::Spline { kind, feed, .. } => {
                 if policy.replace(*feed, kind.is_cutting()) {
-                    *feed = feeds.feed(*kind);
+                    *feed = assigned_feed(feeds, *kind, rpm);
                 }
                 kind.is_cutting()
             }
@@ -98,7 +99,7 @@ pub fn assign_feeds(
                 for sample in samples.iter_mut().skip(1) {
                     cutting |= sample.kind.is_cutting();
                     if policy.replace(sample.feed, sample.kind.is_cutting()) {
-                        sample.feed = feeds.feed(sample.kind);
+                        sample.feed = assigned_feed(feeds, sample.kind, rpm);
                     }
                 }
                 // Sample zero carries the first segment's kind and feed.
@@ -110,7 +111,7 @@ pub fn assign_feeds(
             }
             Span::Cycle { cycle, .. } => {
                 if policy.replace(cycle.feed, true) {
-                    let cutting = feeds.feed(MoveKind::Cut);
+                    let cutting = assigned_feed(feeds, MoveKind::Cut, rpm);
                     let rate = cycle_feed(cycle.kind, cycle.pitch, cutting)?;
                     if cycle.kind == CycleKind::RigidTap && rate != cutting {
                         return Err(FeedsError::InvalidInput(
@@ -123,12 +124,12 @@ pub fn assign_feeds(
             }
             Span::Reposition { .. } | Span::Event(_) => false,
         };
-        if cutting && !active {
+        if cutting && active_rpm.is_none() {
             spans.push(Span::Event(MachineEvent::Spindle {
                 rpm: feeds.spindle_rpm,
                 direction: policy.spindle_direction,
             }));
-            active = true;
+            active_rpm = Some(feeds.spindle_rpm);
         }
         spans.push(span);
     }
@@ -140,13 +141,38 @@ pub fn assign_feeds(
     Ok(())
 }
 
-fn assign_moves(moves: &mut [Move], feeds: &OperationFeeds, policy: AssignmentPolicy) -> bool {
+// Preserve nominal advance per revolution at a slower authored spindle
+// speed. A faster spindle cannot authorize exceeding the nominal feed cap.
+// Pitch-synchronized moves and noncutting moves need no correction.
+fn assigned_feed(feeds: &OperationFeeds, kind: MoveKind, rpm: f64) -> Feed {
+    match feeds.feed(kind) {
+        Feed::PerMinute(feed) if kind.is_cutting() => {
+            Feed::PerMinute(feed * (rpm / feeds.spindle_rpm).min(1.0))
+        }
+        feed => feed,
+    }
+}
+
+fn assign_moves(
+    moves: &mut [Move],
+    feeds: &OperationFeeds,
+    policy: AssignmentPolicy,
+    rpm: f64,
+) -> Result<bool, FeedsError> {
     let mut cutting = false;
     for motion in moves {
         cutting |= motion.kind.is_cutting();
         if policy.replace(motion.feed, motion.kind.is_cutting()) {
-            motion.feed = feeds.feed(motion.kind);
+            motion.feed = assigned_feed(feeds, motion.kind, rpm);
+            if let Some(thread) = feeds.thread_feed
+                && motion.kind == MoveKind::Cut
+                && matches!(motion.curve, chipwise_geom::Curve3::Helix { .. })
+                && let Some(radius) = motion.curve.radius()
+                && let Feed::PerMinute(rate) = motion.feed
+            {
+                motion.feed = Feed::PerMinute(thread.at_radius(rate, radius)?);
+            }
         }
     }
-    cutting
+    Ok(cutting)
 }

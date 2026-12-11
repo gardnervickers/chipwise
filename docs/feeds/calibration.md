@@ -48,10 +48,12 @@ fit of measured against modeled power, so the larger cuts count most. The
 model's energy is taken before its 1.25 tool-wear allowance, so use a sharp
 tool and the allowance still applies on top of the factor.
 
-With three or more cuts whose mean chips are at least 0.02 mm and span 1.5x,
-it also fits the chip-thickness exponent. A fitted exponent far from the
-profile's means the material's `chip_thickness_exponent` is off, not only its
-energy. Ratios that spread by more than 30% are flagged; repeat those cuts.
+The exponent fit uses cuts with mean chips of at least 0.02 mm. The power
+model holds cutting energy constant above 0.1 mm, so the fit treats thicker
+chips as 0.1 mm. It needs three or more readings spanning at least 1.5×
+after that adjustment. A large difference from the profile's
+`chip_thickness_exponent` warrants checking both the measurements and the
+material model. Repeat cuts if the reported ratios spread by more than 30%.
 
 Measure aluminum first, then mild steel and stainless.
 
@@ -77,5 +79,4 @@ tool itself bent against the model; more than 25% off points at the stickout,
 shank diameter or modulus rather than the holder. A tip that moved less than
 the tool alone should bend writes 0 and says to check the setup.
 
-Implementation: `mymill_feeds/calibration.py`; tests in
-`tests/test_calibration.py`.
+The [Rust calibration module](../../crates/chipwise-feeds/src/calibration.rs) owns the fit. [Numerical tests](../../crates/chipwise-feeds/tests/calibration.rs) cover the model. Python handles CLI input and reporting.

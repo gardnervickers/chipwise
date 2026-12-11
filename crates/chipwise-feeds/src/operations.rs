@@ -37,6 +37,8 @@ pub fn dispatch(method: &str, input: &Value) -> Value {
 pub fn dispatch_result(method: &str, input: &Value) -> Result<Value, FeedsError> {
     match method {
         "cut_profile_catalog" => Ok(cut_profile_catalog()),
+        "calibrate_power" => encoded(calibration::calibrate_power(decode(input)?)?),
+        "calibrate_deflection" => encoded(calibration::calibrate_deflection(decode(input)?)?),
         "resolve_cut_profile" => resolve_cut_profile(
             string(input, "operation")?,
             string(input, "cutter_family")?,
@@ -48,6 +50,57 @@ pub fn dispatch_result(method: &str, input: &Value) -> Result<Value, FeedsError>
         "calculate_profiled" => encoded(calculate_profiled(
             &decode(&input["profiles"])?,
             &decode(&input["options"])?,
+        )?),
+        "resolve_surface_speed" => encoded(calculator::resolve_surface_speed(
+            &decode(&input["profiles"])?,
+            &decode(&input["options"]["defaults"])?,
+            decode(&input["options"]["surface_speed"])?,
+        )?),
+        "machine_limited_surface_speed" => encoded(calculator::machine_limited_surface_speed(
+            decode(&input["profile_range"])?,
+            &decode(&input["tool"])?,
+            &decode(&input["machine"])?,
+        )),
+        "slowed_surface_speed" => encoded(calculator::slowed_surface_speed(
+            decode(&input["profile_range"])?,
+            &decode(&input["tool"])?,
+            &decode(&input["machine"])?,
+        )),
+        "slowed_speed_warning" => encoded(calculator::slowed_speed_warning(
+            decode(&input["slowed"])?,
+            &decode(&input["tool"])?,
+            &decode(&input["machine"])?,
+        )),
+        "tapping_alternative" => encoded(holemaking::tapping_alternative(
+            &decode(&input["machine"])?,
+            &decode(&input["tap"])?,
+        )?),
+        "slowed_feed_reason" => {
+            encoded(drill_feeds::slowed_feed_reason(&decode(&input["result"])?))
+        }
+        "minimum_drill_chip_per_lip_mm" => encoded(drill_feeds::MIN_DRILL_CHIP_PER_LIP_MM),
+        "drill_feed_floor" => encoded(drill_feeds::drill_feed_floor(&decode(&input["tool"])?)),
+        "drill_pilot_advice" => encoded(calculator::drill_pilot_advice(
+            &decode(&input["request"])?,
+            decode::<Option<CutResult>>(&input["best"])?.as_ref(),
+        )),
+        "pilot_plan" => encoded(holemaking::pilot_plan(
+            &decode(&input["machine"])?,
+            number(input, "diameter_mm")?,
+            number(input, "torque_nm")?,
+            number(input, "rpm")?,
+            decode(&input["pilot_diameter_mm"])?,
+            decode(&input["max_drills"])?,
+        )),
+        "reaming_ranges" => encoded(holemaking::reaming_ranges(
+            decode(&input["drill_speed"])?,
+            decode(&input["drill_feed_per_rev"])?,
+        )),
+        "circular_engagement_deg" => encoded(holemaking::circular_engagement_deg(
+            number(input, "cut_radius_mm")?,
+            number(input, "wall_radius_mm")?,
+            number(input, "cutter_diameter_mm")?,
+            decode(&input["internal"])?,
         )?),
         "evaluate_cut" => encoded(evaluate_cut(
             &decode(&input["request"])?,

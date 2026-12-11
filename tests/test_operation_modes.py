@@ -1,6 +1,6 @@
 import pytest
 
-from mymill_feeds.operation_modes import resolve_operation_mode, supported_modes, operation_mode_capabilities
+from mymill_feeds.operation_modes import supported_modes, operation_mode_capabilities
 from mymill_feeds.panel_cli import calculate_operation
 
 
@@ -14,54 +14,9 @@ def request(operation="contour2d"):
     }
 
 
-@pytest.mark.parametrize("family", ["flat_endmill", "single_flute_endmill", "bullnose_endmill"])
-def test_choices_are_operation_specific(family):
-    assert supported_modes("adaptive2d", family) == ("default", "roughing", "hsm")
-    assert supported_modes("contour2d", family) == ("default", "roughing", "finishing")
-
-
-@pytest.mark.parametrize("operation", ["face", "bore", "drill", "unknown"])
-@pytest.mark.parametrize("mode", ["roughing", "finishing", "hsm"])
-def test_unsupported_operation_intents_fail(operation, mode):
-    with pytest.raises(ValueError, match="unsupported"):
-        resolve_operation_mode(operation, "flat_endmill", "standard", calculation_mode=mode)
-
-
-@pytest.mark.parametrize("family", ["face_mill", "ball_endmill", "chamfer_mill", "drill"])
-def test_unsupported_geometry_has_no_intent_choices(family):
-    assert supported_modes("adaptive2d", family) == ("default",)
-    with pytest.raises(ValueError, match="unsupported"):
-        resolve_operation_mode("adaptive2d", family, "standard", calculation_mode="hsm")
-
-
-@pytest.mark.parametrize("value", [None, True, 1, "HSM", "chip_thinning", ""])
-def test_bad_modes_rejected(value):
-    with pytest.raises(ValueError, match="calculation_mode"):
-        resolve_operation_mode("adaptive2d", "flat_endmill", "adaptive_roughing", calculation_mode=value)
-
-
-@pytest.mark.parametrize("value", [0, 1, "true", "false"])
-def test_correction_requires_real_boolean(value):
-    with pytest.raises(ValueError, match="boolean"):
-        resolve_operation_mode("contour2d", "flat_endmill", "profile_finishing", radial_chip_thinning=value)
-
-
-def test_correction_is_independent_of_hsm_intent():
-    mode = resolve_operation_mode("adaptive2d", "flat_endmill", "adaptive_roughing",
-                                  calculation_mode="hsm", radial_chip_thinning=False)
-    assert mode.profile == "adaptive_roughing"
-    assert mode.radial_chip_thinning is False
-    assert mode.radial_policy == "disabled_cam_or_user_owned"
-    assert mode.objective == "maximize_mrr"
-    assert not mode.finish_quality_validated
-    assert not mode.transient_engagement_validated
-
-
-@pytest.mark.parametrize("operation", ["face", "bore", "drill"])
-@pytest.mark.parametrize("flag", [True, False])
-def test_explicit_correction_unsupported_for_other_operations(operation, flag):
-    with pytest.raises(ValueError, match="only"):
-        resolve_operation_mode(operation, "flat_endmill", "standard", radial_chip_thinning=flag)
+def test_supported_modes_wraps_native_choices_as_tuple():
+    choices = operation_mode_capabilities("adaptive2d", "flat_endmill")["supported_modes"]
+    assert supported_modes("adaptive2d", "flat_endmill") == tuple(choices)
 
 
 def test_default_request_is_numerically_identical_to_omitted_mode():
@@ -119,21 +74,3 @@ def test_hsm_can_disable_correction_without_losing_intent():
     assert result["calculation_mode"]["profile"] == "adaptive_roughing"
     assert result["calculation_mode"]["radial_chip_thinning_enabled"] is False
     assert result["result"]["valid"]
-
-
-def test_precalculation_capabilities_use_only_native_strategy_names():
-    assert operation_mode_capabilities("contour2d", "flat_endmill") == {
-        "supported_modes": ["default", "roughing", "finishing"],
-        "radial_chip_thinning_supported": True,
-        "radial_chip_thinning_choices": [None, False, True],
-    }
-    for operation in ("face", "bore", "drill", "adaptive_roughing", "roughing"):
-        assert operation_mode_capabilities(operation, "flat_endmill") == {
-            "supported_modes": ["default"], "radial_chip_thinning_supported": False,
-            "radial_chip_thinning_choices": [None],
-        }
-
-
-@pytest.mark.parametrize("family", ["flat_endmill", "bullnose_endmill"])
-def test_3d_adaptive_has_the_same_modes_as_2d(family):
-    assert supported_modes("adaptive", family) == supported_modes("adaptive2d", family)

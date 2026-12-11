@@ -399,6 +399,7 @@ settings! {
     ROUGHING_SPINDLE_RPM = ("roughing_spindle_rpm", "roughing_spindle_rpm", "Roughing spindle speed", Rpm, Positive, None, Hidden, family = SettingFamily::Feeds);
     SLOTTING_SPINDLE_RPM = ("slotting_spindle_rpm", "slotting_spindle_rpm", "Slotting spindle speed", Rpm, Positive, None, Hidden, family = SettingFamily::Feeds);
     SLOTTING_STEPDOWN = ("slotting_stepdown_mm", "slotting_stepdown_mm", "Slotting stepdown", Mm, Positive, None, Hidden);
+    RAMP_CAPABLE = ("ramp_capable", "ramp_capable", "Tool supports ramping", None, ValueKind::Bool("Specify whether the tool supports ramping."), None, Hidden, family = SettingFamily::Feeds);
     SLOTTING_FEED = ("slotting_feed_mm_min", "slotting_feed_mm_min", "Slotting feed", MmPerMin, Positive, None, Hidden, family = SettingFamily::Feeds);
     PROFILE_ENTRY = ("profile_entry", "profile_entry", "Profile entry", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
     PROFILE_ENTRY_START = ("start_xy_mm", "start_xy_mm", "Profile start coordinates", Mm, ValueKind::ProfileStart, None, Hidden, family = SettingFamily::Leads, widget = Some(Widget::Point));

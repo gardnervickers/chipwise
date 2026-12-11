@@ -218,6 +218,34 @@ fn m6_tap_depth_pitch_and_finite_envelope_pass_posted_replay() {
 }
 
 #[test]
+fn m6_thread_feeds_preserve_contour_advance_across_passes_and_allowances() {
+    let (case, stock, _, mut mill) = m6();
+    // The requested 120 mm/min is the 3D center speed on the nominal M6 helix.
+    let nominal_turn_time = (TAU * 1.5).hypot(1.0) / 120.0;
+    let contour_feed = TAU * 3.0 / nominal_turn_time;
+    for allowance in [0.0, 0.1] {
+        mill.holes.radial_stock_mm = allowance;
+        let path = run(&case, &mill, &stock, true);
+        let mut helices = 0;
+        for movement in motions(&path) {
+            if let Curve3::Helix { from, center, .. } = movement.curve {
+                let radius = from.distance(center);
+                let expected_time = TAU * (radius + 1.5) / contour_feed;
+                let chipwise_toolpath::Feed::PerMinute(feed) = movement.feed else {
+                    panic!("expected feed per minute");
+                };
+                assert!(
+                    ((TAU * radius).hypot(1.0) / feed - expected_time).abs() < 1e-10,
+                    "allowance={allowance}, radius={radius}, feed={feed}"
+                );
+                helices += 1;
+            }
+        }
+        assert_eq!(helices, 6); // first, finish, spring, each with a partial final turn
+    }
+}
+
+#[test]
 fn m6_thread_mill_keeps_pitch_and_compensation_through_the_post() {
     let (mut case, stock, _, mill) = m6();
     let no_pilot = plan(&case, &mill, &analytic(&case), Rigid::identity(), true).unwrap_err();

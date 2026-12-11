@@ -1,7 +1,7 @@
 //! High-level policy over explicit snapshots; never resolves a profile by path.
-use crate::cutting_speed::{AutomaticSpeedOptions, resolve_adjusted_automatic_surface_speed};
+use crate::cutting_speed::{resolve_adjusted_automatic_surface_speed, AutomaticSpeedOptions};
 use crate::drill_feeds::{
-    MIN_DRILL_CHIP_PER_LIP_MM, drill_feed_floor, generic_drill_feed, python_g, slowed_feed_reason,
+    drill_feed_floor, generic_drill_feed, python_g, slowed_feed_reason, MIN_DRILL_CHIP_PER_LIP_MM,
 };
 use crate::engine::recommend_cut;
 use crate::holemaking::{deep_hole_derating, pilot_plan};
@@ -679,7 +679,10 @@ pub(crate) fn calculate_adjusted(
         warnings,
     })
 }
-fn drill_pilot_advice(request: &RecommendationRequest, best: Option<&CutResult>) -> String {
+pub(crate) fn drill_pilot_advice(
+    request: &RecommendationRequest,
+    best: Option<&CutResult>,
+) -> String {
     if request.profiles.tool.family != "drill" {
         return String::new();
     }

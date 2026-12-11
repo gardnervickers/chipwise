@@ -11,3 +11,4 @@ recursive-include tests *.py *.cjs *.yaml *.json *.ini *.tbl *.md
 recursive-include docs *.md *.tsv
 recursive-include scripts *.py *.sh
 global-exclude runtime.json .mymill-feeds-session.yaml *.py[cod] .DS_Store
+include nix/feeds.nix

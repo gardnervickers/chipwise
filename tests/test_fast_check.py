@@ -108,9 +108,9 @@ def test_asset_change_selects_reader_tests(path, reader, metadata):
     assert reader in plan_for(path, metadata)["Rust tests"]
 
 
-def test_unrelated_feeds_change_selects_fixtures_and_python_with_native_prerequisite(metadata):
+def test_unrelated_feeds_change_selects_rust_and_python_with_native_prerequisite(metadata):
     plan = plan_for("crates/chipwise-feeds/src/lib.rs", metadata)
-    assert {"Python tests", "Build native feeds executable", "Check frozen feeds fixtures"} <= plan.keys()
+    assert {"Python tests", "Build native feeds executable", "Rust tests"} <= plan.keys()
     assert CAM_FAST_STEP not in plan
 
 

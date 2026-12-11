@@ -32,11 +32,11 @@ fn thread_force_cap_is_rechecked_by_native_geometry_and_feed_search() {
     let selected_force = light.power_kw * 60000.0 / light.surface_speed_m_min;
     assert!(selected_force <= reference_force * 0.35 * (1.0 + 1e-9));
     assert!(light.radial_passes >= reference.radial_passes);
-    // Load control adds no serialized result key to the legacy public API.
-    assert!(serde_json::to_value(&reference)
-        .unwrap()
-        .get("cutting_force_n")
-        .is_none());
+    // Consumers receive the same mean tangential force used by the cap.
+    for (cut, expected) in [(&reference, reference_force), (&light, selected_force)] {
+        let wire = serde_json::to_value(cut).unwrap();
+        assert!((wire["cutting_force_n"].as_f64().unwrap() - expected).abs() < 1e-10);
+    }
 }
 
 #[test]

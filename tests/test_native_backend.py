@@ -1,6 +1,5 @@
 """Exercise the compiled feeds transport and its Python compatibility boundary."""
 from dataclasses import asdict
-import hashlib
 import json
 from pathlib import Path
 import stat
@@ -8,7 +7,7 @@ import sys
 
 import pytest
 
-from mymill_feeds.native_backend import NativeBackendError, NativeCalculator, _decode, source_digest
+from mymill_feeds.native_backend import NativeBackendError, NativeCalculator
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/release/chipwise-feeds-native"
@@ -74,42 +73,6 @@ def test_missing_binary_fails_without_python_calculation(tmp_path):
         client.dispatch("calculate", {})
 
 
-def _equivalent(actual, expected, relative, absolute):
-    if isinstance(expected, bool) or expected is None or isinstance(expected, str):
-        assert actual == expected
-    elif isinstance(expected, (int, float)):
-        assert actual == pytest.approx(expected, rel=relative, abs=absolute)
-    elif isinstance(expected, list):
-        assert len(actual) == len(expected)
-        for left, right in zip(actual, expected):
-            _equivalent(left, right, relative, absolute)
-    else:
-        assert actual.keys() == expected.keys()
-        for key in expected:
-            _equivalent(actual[key], expected[key], relative, absolute)
-
-
-def test_compiled_transport_matches_all_311_frozen_python_cases():
-    assert BINARY.is_file(), "Build with nix develop -c cargo build --locked --release -p chipwise-feeds --bin chipwise-feeds-native"
-    client = NativeCalculator(BINARY, expected_binary_hash=hashlib.sha256(BINARY.read_bytes()).hexdigest())
-    count = 0
-    try:
-        for path in sorted((ROOT / "tests/fixtures/rust-feeds").glob("*.json")):
-            document = json.loads(path.read_text())
-            for case in document["cases"]:
-                answer = client.dispatch(case["kind"], case["input"])
-                answer.pop("id")
-                try:
-                    _equivalent(answer, case["expected"], document["tolerances"]["float_relative"],
-                                document["tolerances"]["float_absolute"])
-                except AssertionError as error:
-                    raise AssertionError(f'{path.name}:{case["id"]}: {error}') from error
-                count += 1
-        assert count == 311
-    finally:
-        client.close()
-
-
 def test_native_facade_restores_nested_dataclasses_and_python_api(monkeypatch):
     from mymill_feeds import native_calculations
     from mymill_feeds.models import CutResult, FeedDiagnostics, Range, ToolProfile
@@ -130,15 +93,11 @@ def test_native_facade_restores_nested_dataclasses_and_python_api(monkeypatch):
 
 
 def test_configured_recipe_runs_actual_native_calculations(monkeypatch):
-    from mymill_feeds import native_calculations, recipe_cli
+    from mymill_feeds import recipe_cli
     from mymill_feeds.profiles import load_machine_profile, load_material_profile, load_strategy_profile
     from mymill_feeds.recipe_cli import _tool_from_record
     monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
     monkeypatch.setenv("FUSION_CAM_FEEDS_NATIVE", str(BINARY))
-    # Exercise recipe orchestration after making Python solver execution fail.
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Python solver called in native recipe route")
-    monkeypatch.setattr(native_calculations.calculate.__wrapped__, "__code__", forbidden.__code__)
     record = {"type":"flat end mill", "BMC":"carbide", "unit":"millimeters",
               "description":"native test", "geometry":{"DC":6.35,"NOF":3,"LCF":18,"LB":25}}
     tool, _ = _tool_from_record(record, index=0, default_tool_material="carbide")
@@ -152,9 +111,6 @@ def test_native_planar_reference_conversion_never_calls_python_math(monkeypatch)
     from mymill_feeds.path_feed import CircularFeedResult
     monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
     monkeypatch.setenv("FUSION_CAM_FEEDS_NATIVE", str(BINARY))
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Python circular-feed math called in native route")
-    monkeypatch.setattr(native_calculations.planar_circular_feed.__wrapped__, "__code__", forbidden.__code__)
     converted = native_calculations.planar_circular_feed(
         feed_mm_min=500, input_reference="contour", contour_diameter_mm=10,
         cutter_diameter_mm=6, side="internal", max_feed_mm_min=600)
@@ -170,10 +126,16 @@ def test_native_planar_missing_binary_refuses_without_reference_fallback(tmp_pat
     from mymill_feeds import native_calculations
     monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
     monkeypatch.setenv("FUSION_CAM_FEEDS_NATIVE", str(tmp_path / "missing-native"))
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Python circular-feed fallback called")
-    monkeypatch.setattr(native_calculations.planar_circular_feed.__wrapped__, "__code__", forbidden.__code__)
     with pytest.raises(NativeBackendError, match="Could not run Rust"):
         native_calculations.planar_circular_feed(
             feed_mm_min=500, input_reference="contour", contour_diameter_mm=10,
             cutter_diameter_mm=6, side="internal", max_feed_mm_min=600)
+
+
+def test_removed_python_backend_cannot_bypass_native_solver(monkeypatch):
+    from mymill_feeds.path_feed import planar_circular_feed
+
+    monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "python")
+    with pytest.raises(NativeBackendError, match="Unknown feeds backend"):
+        planar_circular_feed(feed_mm_min=500, input_reference="contour", contour_diameter_mm=10,
+                             cutter_diameter_mm=6, side="internal", max_feed_mm_min=600)

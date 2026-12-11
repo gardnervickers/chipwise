@@ -39,10 +39,15 @@
         # The OCC bindings import NumPy without declaring it as a propagated dependency.
         trials = shell (ps: [ ps.numpy ps.pythonocc-core ]);
       });
-      packages = each (system: let pkgs = import nixpkgs { inherit system; }; python = environment pkgs (_: [ ]); in
+      packages = each (system: let
+        pkgs = import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; };
+        python = environment pkgs (_: [ ]);
+        feeds = pkgs.callPackage ./nix/feeds.nix { };
+      in
         builtins.mapAttrs (name: module: pkgs.writeShellApplication {
           inherit name;
           text = ''
+            export FUSION_CAM_FEEDS_NATIVE="''${FUSION_CAM_FEEDS_NATIVE-${feeds}/bin/chipwise-feeds-native}"
             export PYTHONSAFEPATH=1
             export PYTHONPATH=${./.}:"''${PYTHONPATH:-}"
             exec ${python}/bin/python -m mymill_feeds.${module} "$@"

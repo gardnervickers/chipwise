@@ -19,11 +19,7 @@ def catalog():
                     record.update(asdict(profile))
                 result[kind].append(record)
             except (ValueError,OSError,KeyError):continue
-    # Older Python callers can still discover their material/machine profiles.
-    # A configured Fusion worker requires the native catalog and propagates a
-    # missing/stale-backend error rather than offering a different calculator.
-    if os.environ.get("FUSION_CAM_FEEDS_BACKEND") == "rust" or os.environ.get("FUSION_CAM_FEEDS_NATIVE"):
-        result["cutting_profiles"]=cut_profile_catalog()
+    result["cutting_profiles"]=cut_profile_catalog()
     return result
 
 

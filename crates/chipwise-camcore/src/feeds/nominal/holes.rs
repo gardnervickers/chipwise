@@ -110,6 +110,7 @@ pub(super) fn tapping(
         woc_mm: None,
         stepover_mm: None,
         thread_radial_passes: None,
+        thread_feed: None,
         readouts: CutReadouts {
             chipload_mm: result.pitch_mm,
             surface_speed_m_min: result.surface_speed_m_min,
@@ -180,13 +181,21 @@ pub(super) fn thread_milling(
         .filter(|(_, fraction)| **fraction >= 0.95)
         .map(|(key, _)| key.clone())
         .collect();
+    let thread = super::super::ThreadFeed {
+        major_diameter_mm,
+        cutter_diameter_mm: snapshot.tool.diameter_mm,
+        pitch_mm,
+        internal,
+    };
+    let feed = thread.nominal(result.contour_feed_mm_min, snapshot.machine.max_feed_mm_min)?;
     Ok(OperationFeeds {
         spindle_rpm: result.rpm,
-        cutting_feed_mm_min: result.tool_center_feed_mm_min,
+        cutting_feed_mm_min: feed,
         doc_mm: snapshot.tool.flute_length_mm,
         woc_mm: Some(result.equivalent_woc_mm),
         stepover_mm: None,
         thread_radial_passes: Some(result.radial_passes),
+        thread_feed: Some(thread),
         readouts: CutReadouts {
             chipload_mm: result.feed_per_tooth_mm,
             surface_speed_m_min: result.surface_speed_m_min,
@@ -205,7 +214,7 @@ pub(super) fn thread_milling(
         explanations,
         warnings: result.warnings,
         model: None,
-        entry_feed_mm_min: result.tool_center_feed_mm_min,
+        entry_feed_mm_min: feed,
         pitch_mm: None,
     })
 }

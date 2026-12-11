@@ -203,6 +203,22 @@ fn check_cut(
     ] {
         compare(&label, name, actual, number(expected));
     }
+    if let OperationClass::ThreadMilling {
+        major_diameter_mm,
+        pitch_mm,
+        internal: true,
+    } = class
+    {
+        let contour_xy =
+            bridge.readouts.chipload_mm * f64::from(profile.flutes) * bridge.spindle_rpm;
+        let center_xy = std::f64::consts::PI * (major_diameter_mm - profile.diameter_mm);
+        compare(
+            &label,
+            "3D nominal thread feed",
+            bridge.cutting_feed_mm_min,
+            contour_xy * center_xy.hypot(pitch_mm) / (std::f64::consts::PI * major_diameter_mm),
+        );
+    }
     family
 }
 

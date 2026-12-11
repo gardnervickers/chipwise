@@ -140,11 +140,29 @@ pub struct MachineProfile {
     pub speed_ranges: Vec<SpindleRange>,
     #[serde(default)]
     pub max_accel_mm_s2: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "energy_factors")]
     pub energy_factors: Vec<(String, f64)>,
     #[serde(default)]
     pub holder_compliance_um_per_n: f64,
 }
+
+// CAM forwards the material map from the machine YAML. Resolved Python
+// snapshots and native serialization carry the ordered pairs directly.
+fn energy_factors<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<(String, f64)>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Factors {
+        Pairs(Vec<(String, f64)>),
+        Map(BTreeMap<String, f64>),
+    }
+    Ok(match Factors::deserialize(deserializer)? {
+        Factors::Pairs(pairs) => pairs,
+        Factors::Map(map) => map.into_iter().collect(),
+    })
+}
+
 impl MachineProfile {
     pub fn energy_factor(&self, material: &str) -> f64 {
         self.energy_factors

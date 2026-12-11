@@ -65,7 +65,9 @@ nix run .#chipwise-agent -- list-tools
 
 That root owns machine profiles, calibration, live tool catalogs, `mymill.ini` and `tool.tbl`. External profiles override built-ins by name. Keep only intended overrides there; a copied built-in profile hides later built-in corrections. Without a configured root, portable profiles remain available and the bundled tool catalog is empty. No sibling checkout is guessed. The catalog editor writes only to the selected configuration root. Frozen test fixtures never read live controller files.
 
-The source distribution includes the Rust workspace and native build inputs. Build the native executable separately when using a Python wheel.
+The [Rust calculator](crates/chipwise-feeds) owns the cutting equations, search and calibration. Python provides catalog access, command-line and UI adapters. The Nix applications include the matching native executable. In a source checkout, build the release executable as shown above. The adapter looks under `$CARGO_TARGET_DIR/release` or `target/release`. For a Python wheel, set `FUSION_CAM_FEEDS_NATIVE` to the executable built from the same sources. The adapter verifies the source fingerprint and rejects stale binaries or a request for the retired Python backend.
+
+See [commanded-cut evaluation and scheduling design](docs/feeds/command-evaluator.md) for the boundary between an operation recommendation, an edited command and a stock-aware schedule.
 
 ## Compatibility
 

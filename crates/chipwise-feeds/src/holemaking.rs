@@ -104,12 +104,21 @@ pub fn pilot_plan(
     if !solid_need.is_finite() || solid_need <= 0.0 || !speed.is_finite() || speed <= 0.0 {
         return None;
     }
+    // Each step runs at its own RPM. A power derating can bind before
+    // the nominal torque curve, including in the constant-torque band.
+    let usable_torque = |rpm: f64| {
+        let (torque, power, _, gap) = spindle_capability(machine, rpm);
+        if gap > 0.0 {
+            return 0.0;
+        }
+        torque.min(power * machine.power_scale * TORQUE_CONSTANT / rpm)
+    };
     let fits = |outer: f64, inner: f64| {
         let outer_rpm = (speed / (PI * outer)).clamp(machine.min_rpm, machine.max_rpm);
         let need = solid_need * (outer.powi(2) - inner.powi(2)) / diameter_mm.powi(2);
-        need.is_finite() && need <= spindle_capability(machine, outer_rpm).0
+        need.is_finite() && need <= usable_torque(outer_rpm)
     };
-    let have = spindle_capability(machine, rpm).0;
+    let have = usable_torque(rpm);
     if have >= solid_need {
         return None;
     }
@@ -272,6 +281,7 @@ fn three_float() -> f64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TappingResult {
     pub rpm: f64,
+    pub power_kw: f64,
     pub feed_mm_min: f64,
     pub pitch_mm: f64,
     pub surface_speed_m_min: f64,
@@ -412,7 +422,7 @@ pub fn calculate_tapping(
     // The volume cut in one revolution times specific energy gives N·mm;
     // dividing by one turn and by 1000 gives N·m.
     let torque = specific * groove * pitch / (2.0 * PI) / 1000.0;
-    let (available, _, spindle_range, gap) = spindle_capability(machine, rpm);
+    let (available, spindle_power, spindle_range, gap) = spindle_capability(machine, rpm);
     finite(&[
         rpm,
         feed,
@@ -437,10 +447,16 @@ pub fn calculate_tapping(
     }
     warnings.push("Rigid tapping or a tension/compression holder is assumed; feed must equal pitch x rpm exactly.".into());
     let surface = PI * diameter * rpm / 1000.0;
-    finite(&[surface])?;
+    let power_kw = torque * rpm / TORQUE_CONSTANT;
+    let power_limit = spindle_power * machine.power_scale;
+    finite(&[surface, power_kw, power_limit])?;
+    if power_kw > power_limit {
+        violations.insert("power_max".into(), (power_kw - power_limit) / power_limit);
+    }
     finite(&violations.values().copied().collect::<Vec<_>>())?;
     Ok(TappingResult {
         rpm,
+        power_kw,
         feed_mm_min: feed,
         pitch_mm: pitch,
         surface_speed_m_min: surface,
@@ -454,6 +470,31 @@ pub fn calculate_tapping(
         reference_url: data["reference"].as_str().unwrap().into(),
         basis: "tap_speed_table_feed_equals_pitch".into(),
     })
+}
+
+/// Find a lower-speed range that can carry this torque and synchronized feed.
+/// Reuse the spindle envelope so overlapping ranges obey both power and torque.
+pub fn tapping_alternative(
+    machine: &MachineProfile,
+    tap: &TappingResult,
+) -> Result<Option<(String, f64, f64)>, FeedsError> {
+    validate_machine(machine)?;
+    let mut best = None;
+    for range in &machine.speed_ranges {
+        let rpm = tap.rpm.min(range.max_rpm).min(machine.max_rpm);
+        if rpm < machine.min_rpm.max(range.min_rpm) || rpm * tap.pitch_mm > machine.max_feed_mm_min
+        {
+            continue;
+        }
+        let (torque, power, name, _) = spindle_capability(machine, rpm);
+        if torque >= tap.torque_nm
+            && power * machine.power_scale >= tap.torque_nm * rpm / TORQUE_CONSTANT
+            && best.as_ref().is_none_or(|&(_, previous, _)| rpm > previous)
+        {
+            best = name.map(|name| (name, rpm, torque));
+        }
+    }
+    Ok(best)
 }
 
 pub const REAMING_RULE:&str="Reaming speed 1/2-2/3 of drilling speed and feed 2-3x drilling feed per revolution (common machining rule of thumb).";
@@ -706,6 +747,7 @@ pub struct ThreadMillResult {
     pub violations: BTreeMap<String, f64>,
     pub warnings: Vec<String>,
     pub constraint_utilization: BTreeMap<String, f64>,
+    pub cutting_force_n: f64,
     pub peak_cutting_force_n: f64,
 }
 pub fn circular_engagement_deg(
@@ -911,6 +953,7 @@ pub fn calculate_thread_milling(
         violations,
         warnings,
         constraint_utilization: cut.constraint_utilization,
+        cutting_force_n: cut.cutting_force_n,
         peak_cutting_force_n: cut.peak_cutting_force_n,
     })
 }

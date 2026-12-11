@@ -78,3 +78,42 @@ fn oversized_frame_is_drained_before_next_request() {
     assert_eq!(messages[2]["id"], 1);
     assert_eq!(messages[2]["ok"], true);
 }
+
+#[test]
+fn native_transport_preserves_every_calculator_case() {
+    // parity.rs checks the numerical expectations. Here the binary must
+    // transport exactly the same successful values and errors as the library.
+    let mut stream = Vec::new();
+    let mut expected = Vec::new();
+    let directory =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rust-feeds");
+    for file in [
+        "calculator",
+        "evaluate_cut",
+        "recommend_cut",
+        "path_feed",
+        "holemaking",
+        "operation_modes",
+        "ramp_feed",
+    ] {
+        let bytes = std::fs::read(directory.join(format!("{file}.json"))).unwrap();
+        let corpus: Value = serde_json::from_slice(&bytes).unwrap();
+        for case in corpus["cases"].as_array().unwrap() {
+            let id = expected.len();
+            let kind = case["kind"].as_str().unwrap();
+            let input = &case["input"];
+            let mut answer = chipwise_feeds::dispatch(kind, input);
+            answer["id"] = json!(id);
+            expected.push((case["id"].clone(), answer));
+            serde_json::to_writer(&mut stream, &json!({"id":id,"kind":kind,"input":input}))
+                .unwrap();
+            stream.push(b'\n');
+        }
+    }
+    assert_eq!(expected.len(), 311);
+    let replies = request_stream(&stream);
+    assert_eq!(replies.len(), expected.len() + 1);
+    for (reply, (case, answer)) in replies[1..].iter().zip(expected) {
+        assert_eq!(reply, &answer, "{case}");
+    }
+}

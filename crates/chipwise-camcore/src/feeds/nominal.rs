@@ -1,16 +1,16 @@
 use super::{FeedsError, positive};
 use chipwise_feeds::{
-    CalculationOptions, CoolantMode, CutPoint, CutResult, EngagementRequest, ExplainRequest,
-    Explanation, IntentOutcome, IntentRequest, LimitKind, MachineProfile, ProfileSnapshot,
-    ProfiledOptions, Range, RecommendationRequest, ToolProfile,
+    CalculationOptions, CommandStatus, CoolantMode, CutPoint, CutResult, EngagementRequest,
+    ExplainRequest, Explanation, IntentOutcome, IntentRequest, LimitKind, MachineProfile,
+    ProfileSnapshot, ProfiledOptions, ProgrammedCut, Range, RecommendationRequest, ToolProfile,
     calculate_profiled_with_cam_defaults, calculate_with_intent,
     calculator::{builtin_material, builtin_strategy, builtin_tool_family},
-    deflection_limited_engagement, evaluate_cut, explain_cut,
+    deflection_limited_engagement, evaluate_cut, evaluate_programmed_cut, explain_cut,
     path_feed::{PlanarFeedInput, PlanarFeedReference, Side, planar_circular_feed},
 };
 use chipwise_toolpath::{Feed, MoveKind};
 use chipwise_tools::ToolKind;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 
 const POWER_FRACTION: f64 = 0.85;
 
@@ -271,6 +271,7 @@ pub struct OperationFeeds {
     pub stepover_mm: Option<f64>,
     /// Required radial passes for thread milling.
     pub thread_radial_passes: Option<usize>,
+    pub(crate) thread_feed: Option<super::ThreadFeed>,
     /// Nominal cutting readouts.
     pub readouts: CutReadouts,
     /// Model constraints limiting the recommendation.
@@ -287,7 +288,6 @@ pub struct OperationFeeds {
 #[derive(Clone, Debug)]
 pub(crate) struct CutModel {
     pub(crate) request: RecommendationRequest,
-    pub(crate) result: CutResult,
     pub(crate) conversion: f64,
 }
 
@@ -317,7 +317,9 @@ impl OperationFeeds {
         }
     }
 
-    /// Re-evaluate milling or drilling loads at fixed geometry, spindle and tip feed.
+    /// Re-evaluate milling or drilling loads at the programmed spindle and tip
+    /// feed. Inspect `command_status()` for modeled limits. The result's `valid`
+    /// flag also checks the original recommendation search ranges.
     /// Specialized thread and tap solvers have no equivalent steady cut.
     pub fn readouts_at(
         &self,
@@ -325,51 +327,27 @@ impl OperationFeeds {
         radial: RadialEngagement,
         rpm: f64,
         feed_mm_min: f64,
-    ) -> Result<CutReadouts, FeedsError> {
+    ) -> Result<CutResult, FeedsError> {
         let model = self.model.as_ref().ok_or(FeedsError::InvalidInput(
             "Fixed-feed readouts require milling or drilling",
         ))?;
         positive(doc_mm, "Axial engagement must be positive and finite")?;
         positive(rpm, "Spindle RPM must be positive and finite")?;
         positive(feed_mm_min, "Programmed feed must be positive and finite")?;
-        let width = radial.width(model.request.profiles.tool.diameter_mm)?;
-        let feed = feed_mm_min / model.conversion;
-        if doc_mm == model.result.doc_mm
-            && width == model.result.woc_mm
-            && rpm == model.result.rpm
-            && feed == model.result.feed_mm_min
-        {
-            return Ok(CutReadouts::milling(
-                &model.result,
-                &model.request.profiles.machine,
-            ));
+        let result = evaluate_programmed_cut(
+            &model.request,
+            ProgrammedCut {
+                doc_mm,
+                woc_mm: radial.width(model.request.profiles.tool.diameter_mm)?,
+                rpm,
+                feed_mm_min,
+                contour_to_center: model.conversion,
+            },
+        );
+        if result.command_status() == CommandStatus::Unmodeled {
+            return Err(FeedsError::InvalidInput("Cannot model programmed cut"));
         }
-        let mut point = CutPoint {
-            doc_mm,
-            woc_mm: width,
-            chipload_mm: model.result.chipload_mm,
-            surface_speed_m_min: model.result.surface_speed_m_min,
-        };
-        let reference = evaluate_cut(&model.request, &point);
-        positive(
-            reference.feed_mm_min,
-            "Fixed-feed reference has no modeled feed",
-        )?;
-        point.surface_speed_m_min = reference.effective_diameter_mm * PI * rpm / 1000.0;
-        point.chipload_mm *= (feed / reference.feed_mm_min) * (reference.rpm / rpm);
-        positive(
-            point.chipload_mm,
-            "Fixed-feed chipload is not representable",
-        )?;
-        positive(
-            point.surface_speed_m_min,
-            "Fixed-feed surface speed is not representable",
-        )?;
-        let result = evaluate_cut(&model.request, &point);
-        Ok(CutReadouts::milling(
-            &result,
-            &model.request.profiles.machine,
-        ))
+        Ok(result)
     }
 }
 
@@ -938,6 +916,7 @@ fn summarize(recommendation: Recommendation, stepover: f64, conversion: f64) -> 
         woc_mm: Some(result.woc_mm),
         stepover_mm: Some(stepover),
         thread_radial_passes: None,
+        thread_feed: None,
         readouts: CutReadouts::milling(&result, &request.profiles.machine),
         limiting_constraints: result.limiting_constraints.clone(),
         explanations,
@@ -946,7 +925,6 @@ fn summarize(recommendation: Recommendation, stepover: f64, conversion: f64) -> 
         pitch_mm: None,
         model: Some(CutModel {
             request,
-            result,
             conversion,
         }),
     }
