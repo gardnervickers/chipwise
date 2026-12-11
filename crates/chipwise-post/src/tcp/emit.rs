@@ -413,12 +413,16 @@ pub(super) fn emit<'a>(
         } else {
             BTreeMap::new()
         };
-    // Blending and native splines rely on the start blocks' exact path.
+    // Blending relies on the start blocks' exact path. Native splines run in
+    // exact path, or with no path mode written in the controller's own, which
+    // rounds only where a spline meets a line (#363).
     let (exact, baseline, _) = start_path_control(desc, options);
     let mut blend_mm = blend_mm;
     if !exact {
-        native_splines.clear();
         blend_mm = 0.0;
+        if baseline != "off" {
+            native_splines.clear();
+        }
     }
     let mut writer = Writer {
         blocks: store.map(|s| super::blocks::Run::new(&request.lowered.ops, s)),
@@ -530,8 +534,8 @@ pub(super) fn start_path_control(
         .filter(|word| matches!(*word, "G61" | "G61.1" | "G64"))
         .collect();
     // Only an explicit path mode is written after the start blocks.
-    let write = matches!(options.path_mode, Some(PathMode::Exact | PathMode::Blend))
-        && controls.is_empty();
+    let write =
+        matches!(options.path_mode, Some(PathMode::Exact | PathMode::Blend)) && controls.is_empty();
     if write {
         controls.push("G61");
     }
@@ -544,7 +548,6 @@ pub(super) fn start_path_control(
 }
 
 type ToolRecords<'a> = (
-
     Vec<&'a ToolAssignment>,
     BTreeMap<u32, Tool>,
     BTreeMap<u32, f64>,
@@ -989,7 +992,6 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-
     fn set_blend(&mut self, blend_mm: f64) -> Result<(), Error> {
         if self.active_blend_mm == blend_mm {
             return Ok(());
@@ -1120,7 +1122,6 @@ impl<'a> Writer<'a> {
                 }
             ),
         ));
-
 
         self.current_tool = Some(index);
         self.wear_checked = false;
