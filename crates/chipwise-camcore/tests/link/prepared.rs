@@ -155,7 +155,21 @@ fn prepared_audit_replays_enabling_cut_before_fed_travel() {
     let (stock, left, right) = lane();
     let cut = leg(left, right, MoveKind::Cut, PreparedIntent::Remove, 1);
     let back = leg(right, left, MoveKind::Link, PreparedIntent::Travel, 2);
-    let path = run(&pattern(vec![cut, back]), &stock, &flat(1.0, 4.0), None).unwrap();
+    let replacement = pattern(vec![cut, back]);
+    let path = run(&replacement, &stock, &flat(1.0, 4.0), None).unwrap();
+    with_job(
+        &pattern(vec![back]),
+        &stock,
+        &flat(1.0, 4.0),
+        None,
+        |job, env| {
+            let swapped = job.with_pattern(&replacement);
+            assert_eq!(
+                plan(&swapped.as_input(), env, &DirectRetractLinker).unwrap(),
+                path
+            );
+        },
+    );
     assert_eq!(path.spans.len(), 2);
     let error = run(&pattern(vec![back]), &stock, &flat(1.0, 4.0), None).unwrap_err();
     assert!(error.message.contains("stock cutter contact"), "{error}");

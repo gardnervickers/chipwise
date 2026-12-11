@@ -14,7 +14,7 @@ use chipwise_geom::{
     Aabb3, Bvh, Point3, TriMesh, Unit3, plane2d::Region2, tolerance::ToleranceBudget,
 };
 use chipwise_stockview::StockView;
-use chipwise_toolpath::{Feed, MoveKind, OpId, ToolId, Toolpath};
+use chipwise_toolpath::{Feed, MoveKind, OpId, ToolId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -342,10 +342,4 @@ pub enum Projection {
     /// be certified for selection and clearance. Other charts or axis policies
     /// use the normal check-only path.
     CheckOnlyAnalytic,
-}
-
-/// A planned operation, typically implemented by selecting shared stages.
-pub trait Strategy: Send + Sync {
-    /// Plan one operation in the part frame.
-    fn plan(&self, job: &OpInput<'_>, env: &mut PlanEnv<'_>) -> Result<Toolpath, PlanError>;
 }

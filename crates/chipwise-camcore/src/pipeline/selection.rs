@@ -1,11 +1,12 @@
-//! Attach selection to an operation while preserving existing input literals.
+//! Keep an operation’s geometry selection when composing pass generators.
 
 use std::sync::LazyLock;
 
 use chipwise_geom::plane2d::{Contour2, Region2};
 
 use crate::{
-    pattern::{Pass, Pattern, PatternCtx},
+    link::{PreparedAudit, PreparedStream},
+    pattern::{Pass, Pattern, PatternCtx, PreparedJudge},
     select::Selection,
 };
 
@@ -16,6 +17,18 @@ impl<'a> OpInput<'a> {
     pub fn selection(&self) -> &Selection {
         static DEFAULT: LazyLock<Selection> = LazyLock::new(Selection::default);
         self.pattern.operation_selection().unwrap_or(&DEFAULT)
+    }
+
+    /// Replace pass generation while keeping the operation's target, boundaries
+    /// and avoid zones. Assigning the pattern field directly loses that selection.
+    pub fn with_pattern<'b>(&'b self, pattern: &'b dyn Pattern) -> SelectedOpInput<'b> {
+        SelectedOpInput {
+            base: self,
+            pattern: SelectedPattern {
+                pattern,
+                selection: self.selection(),
+            },
+        }
     }
 
     /// Attach a selection to this job for strategies, planning and linking.
@@ -58,6 +71,35 @@ impl Pattern for SelectedPattern<'_> {
 
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         self.pattern.generate(ctx)
+    }
+
+    fn authorized_removal(
+        &self,
+        ctx: &PatternCtx<'_>,
+    ) -> Result<chipwise_geom::removal::RemovalVolumes, PlanError> {
+        self.pattern.authorized_removal(ctx)
+    }
+
+    // Preserve the prepared-motion audit. Its own validation rejects selections
+    // it cannot clip, rather than falling back to ordinary pass generation.
+    fn prepared_posted_step(&self) -> Option<f64> {
+        self.pattern.prepared_posted_step()
+    }
+
+    fn generate_prepared(&self, ctx: &PatternCtx<'_>) -> Result<PreparedStream, PlanError> {
+        self.pattern.generate_prepared(ctx)
+    }
+
+    fn generate_prepared_judged(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &mut dyn PreparedJudge,
+    ) -> Result<PreparedStream, PlanError> {
+        self.pattern.generate_prepared_judged(ctx, judge)
+    }
+
+    fn record_prepared_audit(&self, report: &PreparedAudit) -> Result<(), PlanError> {
+        self.pattern.record_prepared_audit(report)
     }
 
     fn generate_scene_poses(

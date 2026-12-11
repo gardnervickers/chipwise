@@ -176,8 +176,7 @@ pub(crate) fn plan_roughing(
         input,
         backend,
         |op, env, linker| {
-            let resolved = pipeline::resolve_with_options(op, env, &options)?;
-            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
+            let (path, resolved) = pipeline::resolve_and_link(op, env, linker, &options)?;
             let mut planned = PlannedOperation::with_path(path, op.allowance);
             planned.fixture_leftovers = resolved.fixture_leftovers;
             planned.avoidance = resolved.avoidance;
@@ -243,11 +242,7 @@ pub(crate) fn plan_finishing(
         operation,
         input,
         backend,
-        |op, env, linker| {
-            let resolved = pipeline::resolve_with_options(op, env, &options)?;
-            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
-            Ok((path, resolved))
-        },
+        |op, env, linker| pipeline::resolve_and_link(op, env, linker, &options),
     )
     .map(|(planned, _)| planned)
     .map_err(|failure| plan_error(operation, failure))
@@ -297,11 +292,7 @@ pub(crate) fn plan_resolved(
         operation,
         input,
         backend,
-        |op, env, linker| {
-            let resolved = pipeline::resolve_with_options(op, env, &options)?;
-            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
-            Ok((path, resolved))
-        },
+        |op, env, linker| pipeline::resolve_and_link(op, env, linker, &options),
     )
     .map(|(planned, _)| planned)
     .map_err(|failure| plan_error(operation, failure))

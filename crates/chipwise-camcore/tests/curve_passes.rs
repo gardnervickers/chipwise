@@ -13,7 +13,7 @@ use chipwise_camcore::{
     pattern::{ContourPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent, Tab, TraceCurve},
     pipeline::{
         CollisionResponse, DirectRetractLinker, Linker, MoveFeeds, OpInput, PlanEnv, PlanError,
-        PlanErrorKind, PlanOptions, Projection, SplitReason, Stage, plan, resolve,
+        PlanErrorKind, PlanOptions, Projection, SplitReason, Stage, link_resolved, plan, resolve,
         resolve_with_options,
     },
 };
@@ -1027,6 +1027,11 @@ fn midpoint_fixture_is_caught_in_resolution_and_in_both_linkers() {
         assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
         assert!(error.location.is_some());
     }
+
+    let error = link_resolved(&job, &mut blocked, &standard, &checked).unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+    assert!(error.location.unwrap().distance(at(0.5).tip) < 0.002);
 
     let trimmable = contour_path(
         vec![

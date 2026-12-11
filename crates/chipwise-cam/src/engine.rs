@@ -698,7 +698,8 @@ impl NextRegistry {
             })
     }
 
-    pub(crate) fn planner(&self, kind: &str) -> Result<&dyn NextPlanner, NextPlanError> {
+    /// Borrow the installed implementation to delegate part of an operation.
+    pub fn planner(&self, kind: &str) -> Result<&dyn NextPlanner, NextPlanError> {
         self.find_planner(kind)
             .ok_or_else(|| NextPlanError::UnsupportedKind { kind: kind.into() })
     }

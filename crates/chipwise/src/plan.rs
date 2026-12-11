@@ -2,13 +2,13 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use chipwise_cam::{Planned, Planner, engine::NextRegistry};
+use chipwise_cam::{Planned, Planner};
 use chipwise_stockview::{StockBuilder, StockView};
 use chipwise_toolpath::Toolpath;
 
 pub use chipwise_cam::CancellationToken;
 
-use crate::{Document, Error, Rev};
+use crate::{Document, Error, Rev, strategy::Registry};
 
 /// What an [Engine] is built with.
 #[derive(Clone, Default)]
@@ -21,6 +21,9 @@ pub struct EngineOptions {
     /// hold. When `None` the engine asks the operating system how much
     /// memory is free and takes a quarter, between 512 MiB and 4 GiB.
     pub stock_cache_bytes: Option<u64>,
+    /// A frozen set of operation planners. Start with [crate::strategy::defaults]
+    /// and replace the kinds the host supplies. None uses the workbench set.
+    pub strategies: Option<Arc<Registry>>,
 }
 
 /// The planners and the caches shared between calls. One engine serves any
@@ -29,6 +32,7 @@ pub struct Engine {
     // The planner's caches are warm across edits of one document. Plans
     // through one engine run one at a time.
     planner: Mutex<Planner>,
+    strategies: Arc<Registry>,
     pub(crate) replay: crate::replay::ReplayMemo,
 }
 
@@ -50,7 +54,8 @@ pub struct Progress<'a> {
 pub struct PlanControl {
     /// Cancel this to stop the plan. It returns [Error::Canceled].
     pub cancel: CancellationToken,
-    /// Called before each operation is planned.
+    /// Called synchronously before each operation while the planner is locked.
+    /// Do not call [Engine::plan] on this engine from the callback.
     pub progress: Option<Arc<dyn Fn(Progress<'_>) + Send + Sync>>,
     /// Keep the stock the last toolpath leaves, for [Plan::final_stock].
     /// It is one more stock snapshot held for as long as the plan is.
@@ -76,6 +81,9 @@ impl Engine {
         }
         Self {
             planner: Mutex::new(planner),
+            strategies: options
+                .strategies
+                .unwrap_or_else(|| Arc::clone(shared_defaults())),
             replay: Default::default(),
         }
     }
@@ -98,9 +106,9 @@ impl Engine {
         planner.set_stock_record(control.record_stock);
         let (part, job) = (document.part().inner(), document.job().clone());
         let planned = if control.keep_final_stock {
-            planner.plan_with_final_stock_with_registry(part, job, registry())
+            planner.plan_with_final_stock_with_registry(part, job, &self.strategies)
         } else {
-            planner.plan_with_stock_checks(part, job, registry())
+            planner.plan_with_stock_checks(part, job, &self.strategies)
         };
         planner.set_progress(None);
         planner.set_stock_record(false);
@@ -208,20 +216,13 @@ impl Plan {
     }
 }
 
-/// The built-in strategies, with Adaptive Wavefront planning every roughing
-/// operation. It reads its settings through the recorded view, so its
-/// plans are keyed by the settings it read.
+/// The workbench and the default engine use the same frozen registry.
 #[doc(hidden)]
-pub fn registry() -> &'static NextRegistry {
-    use chipwise_s5_adapter::{NativeAdapter, PolygonFlow, Settings};
-    static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        let mut registry = NextRegistry::with_builtin_strategies();
-        registry.register_recorded_strategy(
-            chipwise_cam::spec::targets::ROUGHING,
-            NativeAdapter::new(PolygonFlow, Settings::default()),
-            "Wavefront PolygonFlow default settings",
-        );
-        registry
-    })
+pub fn registry() -> &'static Registry {
+    shared_defaults()
+}
+
+fn shared_defaults() -> &'static Arc<Registry> {
+    static REGISTRY: std::sync::OnceLock<Arc<Registry>> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| Arc::new(crate::strategy::defaults()))
 }
