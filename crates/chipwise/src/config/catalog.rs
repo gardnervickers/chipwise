@@ -54,6 +54,7 @@ pub fn libraries() -> &'static Value {
                     "xyz" => "Generic 3-axis mill",
                     "xyz-rigid-tap" => "Generic 3-axis mill with rigid tapping",
                     "xyza-table" => "Generic 4-axis mill, A rotary table",
+                    "xyza-table-tcp" => "Generic 4-axis mill, A rotary table with TCP",
                     "xyzac-table-table" => "Generic 5-axis mill, AC table-table",
                     "xyzac-tight" => "Compact 5-axis mill, AC table-table",
                     "xyzbc-head-table" => "Generic 5-axis mill, BC head-table",

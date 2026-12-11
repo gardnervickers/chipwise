@@ -24,6 +24,8 @@ the part frame and use the same machine, setup and tolerance throughout.
   The results include the ordered `Lowered`, the checked `tcp::Posted` with
   `.text`, and canonical, lowered and posted arc counts. Use `lower` and
   `post` separately to retain the lowered evidence when posting fails.
+  On a machine with one rotary and no TCP, `post` runs the chosen
+  controller's pivot post in place of its TCP post.
 
 `Failure::stage` identifies where the chain stopped. `chipwise_gate::decode_posted`
 independently decodes a posted program for replay. Lowering carries joint

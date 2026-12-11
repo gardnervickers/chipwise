@@ -19,6 +19,10 @@ fn simultaneous_fidelity_with_tilt_translation_work_offsets_and_gauge_on_all_pro
     const GAUGE: f64 = 38.0;
     for profile in chipwise_kinematics::profiles::NAMES {
         let mut job = Job::new(profile, vec![]);
+        // A rotary profile without TCP posts with pivot math (pivot.rs).
+        if !job.machine.rotaries().is_empty() && !job.machine.has_tcp() {
+            continue;
+        }
         job.setup.work_from_part = mount_rx(0.37, [5.5, 12.75, -7.25]);
         job.setup.work_offset = Some(OFFSET);
         job.setup.gauge_lengths.insert("tool".into(), GAUGE);

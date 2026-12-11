@@ -151,17 +151,16 @@ fn edited_pivot_blocks_fail_readback_at_their_line() {
 
 #[test]
 fn a_profile_without_tcp_posts_with_pivot_math_only() {
-    let mut record = chipwise_kinematics::profiles::named("xyza-table")
-        .unwrap()
-        .machine()
-        .clone();
-    record.tcp = None;
-    let mut job = quarter_turn();
-    job.machine = MachineModel::from_machine(&record).unwrap();
+    // The generic fourth axis is a plain table without TCP, like a
+    // LinuxCNC trivkins XYZA machine.
+    let job = quarter_turn();
     assert!(!job.machine.has_tcp());
     let options = Options::default();
-    let plain = job.post(PIVOT, &options);
-    assert_eq!(plain.text, quarter_turn().post(PIVOT, &options).text);
+    let with_tcp = Job {
+        machine: chipwise_kinematics::profiles::named("xyza-table-tcp").unwrap(),
+        ..quarter_turn()
+    };
+    assert!(with_tcp.machine.has_tcp());
     // A TCP post refuses the machine, and each names its controller's
     // pivot post to run instead, which posts and reads back.
     for (dialect, pivot) in [("iso-tcp", "iso-pivot"), ("linuxcnc-tcp", PIVOT)] {
@@ -182,7 +181,7 @@ fn a_profile_without_tcp_posts_with_pivot_math_only() {
         let swapped = super::tcp::pivot_options(&tcp_defaults);
         assert_eq!(job.post(pivot, &swapped).text, posted.text);
         // With TCP declared, the TCP post stays.
-        assert!(super::tcp::pivot_for(chosen.as_ref(), &quarter_turn().machine).is_none());
+        assert!(super::tcp::pivot_for(chosen.as_ref(), &with_tcp.machine).is_none());
     }
     // A pivot post has nothing to fall back to.
     let pivot = super::tcp::lookup(PIVOT).unwrap();

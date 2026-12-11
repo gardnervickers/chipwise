@@ -2309,7 +2309,9 @@ mod tests {
         // A 4th axis without TCP still turns; its post uses pivot math.
         assert_eq!(machine("pm728vt")["rotaryAxes"], json!(["A"]));
         assert_eq!(machine("pm728vt")["tcp"], json!(false));
-        assert_eq!(machine("xyza-table")["tcp"], json!(true));
+        // The generic 4th axis is a plain trivkins table; TCP is its own entry.
+        assert_eq!(machine("xyza-table")["tcp"], json!(false));
+        assert_eq!(machine("xyza-table-tcp")["tcp"], json!(true));
     }
 
     #[test]
