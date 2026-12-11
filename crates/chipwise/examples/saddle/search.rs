@@ -20,7 +20,31 @@ fn estimate(plan: &chipwise::Plan) -> f64 {
     seconds
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Policy {
+    Axial,
+    Geometry,
+    Diverse,
+    Six,
+    Exhaustive,
+}
+
 fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
+    evaluate(
+        part,
+        tool,
+        h,
+        if all {
+            Policy::Exhaustive
+        } else {
+            Policy::Axial
+        },
+        Coupon::Saddle,
+    )
+}
+
+pub(super) fn evaluate(part: &Part, tool: &str, h: f64, policy: Policy, coupon: Coupon) -> Value {
+    let all = policy == Policy::Exhaustive;
     let start = Instant::now();
     let mut attempts = Vec::new();
     let mut planned = 0;
@@ -29,9 +53,21 @@ fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
     let mut winner = None;
     let mut best = f64::INFINITY;
     let mut frames = vec![X, Y, XFromRight, YFromLeft];
-    if all {
+    if all || policy == Policy::Six {
         frames.extend([Rising, Falling]);
     }
+    let geometry_driven = matches!(policy, Policy::Geometry | Policy::Diverse);
+    if geometry_driven {
+        frames = match geometry::candidates(part, coupon) {
+            Ok(v) => v,
+            Err(e) => return json!({"tool":tool,"target_mm":h,"error":e.to_string()}),
+        };
+    }
+    if policy == Policy::Diverse {
+        geometry::diversify(&mut frames);
+    }
+    let proposal: Vec<_> = frames.iter().map(|f| format!("{f:?}")).collect();
+    let leader = frames[0];
     for reserve in [false, true] {
         let mut pool = Vec::new();
         planned += frames.len();
@@ -43,7 +79,7 @@ fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
                     "pm728vt",
                     tool,
                     Directed(frame, reserve),
-                    Coupon::Saddle,
+                    coupon,
                     Some(h),
                 )
                 .map_err(|e| e.to_string());
@@ -61,13 +97,33 @@ fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
         }
         // Preserve frame order on ties regardless of parallel completion.
         // If the first proposal fails the sampled screen, retry the two
-        // cheapest frames with the same spacing reserve as the oracle.
+        // retained frames with the same spacing reserve as the oracle.
         if !all {
             pool.sort_by(|a, b| a.0.total_cmp(&b.0));
             if !reserve {
+                if policy == Policy::Six && pool.len() > 1 {
+                    // Keep an axial fallback if the fastest estimate is diagonal.
+                    if matches!(pool[0].1, Rising | Falling)
+                        && let Some(i) = pool.iter().position(|p| !matches!(p.1, Rising | Falling))
+                    {
+                        pool.swap(1, i);
+                    }
+                }
+                if geometry_driven {
+                    // Check both the geometry leader and the feed-time leader.
+                    // If they agree, retain the next cheapest start.
+                    let other = pool.iter().position(|p| p.1 == leader).unwrap_or(0);
+                    if other > 1 {
+                        pool.swap(1, other);
+                    }
+                }
                 frames = pool.iter().map(|p| p.1).take(2).collect();
             }
-            pool.truncate(if reserve { 2 } else { 1 });
+            pool.truncate(if reserve || geometry_driven || policy == Policy::Six {
+                2
+            } else {
+                1
+            });
         }
         for (score, frame, candidate) in pool {
             let mut entry =
@@ -87,6 +143,9 @@ fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
                 Ok(r) => {
                     entry["machine_s"] = r["machine_s"].clone();
                     entry["peak_mm"] = r["fine"]["relief"]["max_mm"].clone();
+                    entry["bracket_fraction"] = r["fine"]["relief"]["coverage"].clone();
+                    entry["sweep_fraction"] = r["fine"]["relief"]["sweep_coverage"].clone();
+                    entry["grids"] = r["fine"]["grids"].clone();
                     let pass = direction::meets_target(&r["fine"], h);
                     entry["pass"] = json!(pass);
                     if pass
@@ -108,7 +167,7 @@ fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
             break;
         }
     }
-    json!({"tool":tool,"target_mm":h,"planned":planned,"checked":checked,"winner":winner,
+    json!({"proposal":proposal,"tool":tool,"target_mm":h,"planned":planned,"checked":checked,"winner":winner,
         "attempts":attempts,"first_check_ms":preview,"elapsed_ms":start.elapsed().as_secs_f64()*1000.})
 }
 

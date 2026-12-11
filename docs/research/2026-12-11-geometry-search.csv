@@ -1,0 +1,181 @@
+part,tool,target_um,policy,proposed,planned,checked,errors,winner,peak_um,machine_s,penalty_pct,elapsed_ms
+trough,bm3,5.0,axial,X Y XFromRight YFromLeft,4,1,0,Y,4.91936,113.321349,0.0,543.684
+trough,bm3,5.0,slope,Falling X Y XFromRight,4,1,0,Y,4.91936,113.321349,0.0,649.353
+trough,bm3,5.0,diverse,Falling X Y Rising,6,4,0,none,,,,1659.693
+trough,bm3,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,2,0,Y,4.91936,113.321349,0.0,1056.096
+trough,bm3,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,Y,4.91936,113.321349,0.0,4382.084
+trough,bm6,5.0,axial,X Y XFromRight YFromLeft,4,1,0,X,4.80407,36.829765,0.0,453.479
+trough,bm6,5.0,slope,Falling X Y XFromRight,4,1,0,X,4.80407,36.829765,0.0,536.429
+trough,bm6,5.0,diverse,Falling X Y Rising,4,1,0,X,4.80407,36.829765,0.0,524.067
+trough,bm6,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,X,4.80407,36.829765,0.0,882.036
+trough,bm6,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,4.80407,36.829765,0.0,3576.264
+trough,bm3,10.0,axial,X Y XFromRight YFromLeft,4,1,0,XFromRight,9.86718,83.840493,0.0,317.639
+trough,bm3,10.0,slope,Falling X Y XFromRight,4,1,0,XFromRight,9.86718,83.840493,0.0,620.161
+trough,bm3,10.0,diverse,Falling X Y Rising,4,1,0,Y,9.87722,83.840579,0.0001,412.793
+trough,bm3,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,XFromRight,9.86718,83.840493,0.0,650.225
+trough,bm3,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,XFromRight,9.86718,83.840493,0.0,3118.337
+trough,bm6,10.0,axial,X Y XFromRight YFromLeft,4,1,0,YFromLeft,9.25328,28.961482,0.00086,384.524
+trough,bm6,10.0,slope,Falling X Y XFromRight,4,1,0,X,9.21719,28.961234,0.0,634.925
+trough,bm6,10.0,diverse,Falling X Y Rising,4,1,0,X,9.21719,28.961234,0.0,502.276
+trough,bm6,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,YFromLeft,9.25328,28.961482,0.00086,685.182
+trough,bm6,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,9.21719,28.961234,0.0,3776.091
+crown,bm3,5.0,axial,X Y XFromRight YFromLeft,6,3,0,none,,,,1097.211
+crown,bm3,5.0,slope,Rising X Y XFromRight,6,4,0,none,,,,1864.468
+crown,bm3,5.0,diverse,Rising X Y Falling,6,4,0,none,,,,1444.767
+crown,bm3,5.0,six,X Y XFromRight YFromLeft Rising Falling,8,4,0,none,,,,2014.726
+crown,bm3,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,none,,,,5388.122
+crown,bm6,5.0,axial,X Y XFromRight YFromLeft,6,3,0,none,,,,1283.516
+crown,bm6,5.0,slope,Rising X Y XFromRight,6,4,0,none,,,,1963.663
+crown,bm6,5.0,diverse,Rising X Y Falling,6,4,0,none,,,,1509.919
+crown,bm6,5.0,six,X Y XFromRight YFromLeft Rising Falling,8,4,0,none,,,,2923.626
+crown,bm6,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,none,,,,3623.29
+crown,bm3,10.0,axial,X Y XFromRight YFromLeft,6,3,0,none,,,,940.031
+crown,bm3,10.0,slope,Rising X Y XFromRight,6,4,0,none,,,,1103.386
+crown,bm3,10.0,diverse,Rising X Y Falling,6,4,0,none,,,,1095.455
+crown,bm3,10.0,six,X Y XFromRight YFromLeft Rising Falling,8,4,0,none,,,,1742.51
+crown,bm3,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,none,,,,2645.305
+crown,bm6,10.0,axial,X Y XFromRight YFromLeft,6,3,0,none,,,,989.842
+crown,bm6,10.0,slope,Rising X Y XFromRight,6,4,0,none,,,,1247.864
+crown,bm6,10.0,diverse,Rising X Y Falling,6,4,0,none,,,,1167.815
+crown,bm6,10.0,six,X Y XFromRight YFromLeft Rising Falling,8,4,0,none,,,,1502.236
+crown,bm6,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,none,,,,2595.497
+ramp,bm3,5.0,axial,X Y XFromRight YFromLeft,4,1,0,X,4.85002,120.207064,0.0,361.034
+ramp,bm3,5.0,slope,Falling X Y XFromRight,4,1,0,X,4.85002,120.207064,0.0,458.604
+ramp,bm3,5.0,diverse,Falling X Y Rising,4,1,0,X,4.85002,120.207064,0.0,491.949
+ramp,bm3,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,X,4.85002,120.207064,0.0,525.354
+ramp,bm3,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,4.85002,120.207064,0.0,2639.104
+ramp,bm6,5.0,axial,X Y XFromRight YFromLeft,4,1,0,X,4.74634,39.612465,0.0,455.052
+ramp,bm6,5.0,slope,Falling X Y XFromRight,4,1,0,X,4.74634,39.612465,0.0,548.082
+ramp,bm6,5.0,diverse,Falling X Y Rising,4,1,0,X,4.74634,39.612465,0.0,510.428
+ramp,bm6,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,X,4.74634,39.612465,0.0,756.707
+ramp,bm6,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,4.74634,39.612465,0.0,3214.234
+ramp,bm3,10.0,axial,X Y XFromRight YFromLeft,4,1,0,X,9.52363,89.160596,0.0,327.321
+ramp,bm3,10.0,slope,Falling X Y XFromRight,4,1,0,X,9.52363,89.160596,0.0,343.36
+ramp,bm3,10.0,diverse,Falling X Y Rising,4,1,0,X,9.52363,89.160596,0.0,364.281
+ramp,bm3,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,X,9.52363,89.160596,0.0,517.35
+ramp,bm3,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,9.52363,89.160596,0.0,2722.524
+ramp,bm6,10.0,axial,X Y XFromRight YFromLeft,4,1,0,X,9.70001,30.189657,0.0,426.153
+ramp,bm6,10.0,slope,Falling X Y XFromRight,4,1,0,X,9.70001,30.189657,0.0,380.077
+ramp,bm6,10.0,diverse,Falling X Y Rising,4,1,0,X,9.70001,30.189657,0.0,392.278
+ramp,bm6,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,X,9.70001,30.189657,0.0,580.645
+ramp,bm6,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,9.70001,30.189657,0.0,2911.603
+bank,bm3,5.0,axial,X Y XFromRight YFromLeft,4,1,0,XFromRight,4.76687,127.875636,5.72227,334.841
+bank,bm3,5.0,slope,Rising X Y XFromRight,4,1,0,Rising,4.85705,123.162891,1.82597,408.497
+bank,bm3,5.0,diverse,Rising X Y Falling,4,1,0,Falling,4.99757,120.954305,0.0,455.092
+bank,bm3,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,Falling,4.99757,120.954305,0.0,649.851
+bank,bm3,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,Falling,4.99757,120.954305,0.0,2821.253
+bank,bm6,5.0,axial,X Y XFromRight YFromLeft,4,1,0,YFromLeft,4.99665,39.479811,0.0,358.475
+bank,bm6,5.0,slope,Rising X Y XFromRight,4,1,0,Y,4.99634,39.581429,0.25739,503.693
+bank,bm6,5.0,diverse,Rising X Y Falling,4,1,0,Y,4.99634,39.581429,0.25739,429.281
+bank,bm6,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,YFromLeft,4.99665,39.479811,0.0,607.874
+bank,bm6,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,YFromLeft,4.99665,39.479811,0.0,3576.12
+bank,bm3,10.0,axial,X Y XFromRight YFromLeft,4,1,0,XFromRight,9.36166,84.749493,0.0,230.046
+bank,bm3,10.0,slope,Rising X Y XFromRight,4,1,0,XFromRight,9.36166,84.749493,0.0,276.094
+bank,bm3,10.0,diverse,Rising X Y Falling,4,1,0,Y,9.36165,84.749493,0.0,268.592
+bank,bm3,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,XFromRight,9.36166,84.749493,0.0,376.898
+bank,bm3,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,XFromRight,9.36166,84.749493,0.0,3650.509
+bank,bm6,10.0,axial,X Y XFromRight YFromLeft,4,1,0,X,9.52835,30.519093,0.0,288.731
+bank,bm6,10.0,slope,Rising X Y XFromRight,4,1,0,X,9.52835,30.519093,0.0,387.977
+bank,bm6,10.0,diverse,Rising X Y Falling,4,1,0,X,9.52835,30.519093,0.0,361.422
+bank,bm6,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,X,9.52835,30.519093,0.0,484.593
+bank,bm6,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,9.52835,30.519093,0.0,3886.247
+skew,bm3,5.0,axial,X Y XFromRight YFromLeft,4,1,0,YFromLeft,4.96173,124.15544,0.0,388.843
+skew,bm3,5.0,slope,Falling Y X YFromLeft,4,1,0,YFromLeft,4.96173,124.15544,0.0,448.006
+skew,bm3,5.0,diverse,Falling Y X Rising,4,1,0,Y,4.96173,124.595328,0.3543,399.922
+skew,bm3,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,YFromLeft,4.96173,124.15544,0.0,579.815
+skew,bm3,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,YFromLeft,4.96173,124.15544,0.0,3826.889
+skew,bm6,5.0,axial,X Y XFromRight YFromLeft,6,2,0,YFromLeft+,4.47538,45.201038,4.26997,802.107
+skew,bm6,5.0,slope,Falling Y X YFromLeft,6,3,0,YFromLeft+,4.47538,45.201038,4.26997,1315.28
+skew,bm6,5.0,diverse,Falling Y X Rising,6,4,0,Y+,4.47538,45.800449,5.6527,1531.91
+skew,bm6,5.0,six,X Y XFromRight YFromLeft Rising Falling,8,3,0,YFromLeft+,4.47538,45.201038,4.26997,1295.927
+skew,bm6,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,4.99351,43.350005,0.0,3913.314
+skew,bm3,10.0,axial,X Y XFromRight YFromLeft,4,1,0,X,9.6195,92.959477,0.0,295.283
+skew,bm3,10.0,slope,Falling Y X YFromLeft,4,1,0,X,9.6195,92.959477,0.0,297.961
+skew,bm3,10.0,diverse,Falling Y X Rising,4,1,0,X,9.6195,92.959477,0.0,356.853
+skew,bm3,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,X,9.6195,92.959477,0.0,433.943
+skew,bm3,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,9.6195,92.959477,0.0,2550.83
+skew,bm6,10.0,axial,X Y XFromRight YFromLeft,6,2,0,X+,8.47168,34.886048,0.0,659.549
+skew,bm6,10.0,slope,Falling Y X YFromLeft,6,3,0,X+,8.47168,34.886048,0.0,1007.687
+skew,bm6,10.0,diverse,Falling Y X Rising,6,3,0,X+,8.47168,34.886048,0.0,910.939
+skew,bm6,10.0,six,X Y XFromRight YFromLeft Rising Falling,8,3,0,X+,8.47168,34.886048,0.0,1069.26
+skew,bm6,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X+,8.47168,34.886048,0.0,3547.894
+channel,bm3,5.0,axial,X Y XFromRight YFromLeft,4,1,0,YFromLeft,4.8733,114.336118,0.0,296.834
+channel,bm3,5.0,slope,Y X XFromRight YFromLeft,4,1,0,YFromLeft,4.8733,114.336118,0.0,316.075
+channel,bm3,5.0,diverse,Y X XFromRight YFromLeft,4,1,0,YFromLeft,4.8733,114.336118,0.0,233.718
+channel,bm3,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,YFromLeft,4.8733,114.336118,0.0,507.172
+channel,bm3,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,YFromLeft,4.8733,114.336118,0.0,3414.16
+channel,bm6,5.0,axial,X Y XFromRight YFromLeft,4,1,0,XFromRight,4.97117,33.549624,0.0,372.553
+channel,bm6,5.0,slope,Y X XFromRight YFromLeft,4,1,0,XFromRight,4.97117,33.549624,0.0,452.275
+channel,bm6,5.0,diverse,Y X XFromRight YFromLeft,4,1,0,XFromRight,4.97117,33.549624,0.0,334.38
+channel,bm6,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,XFromRight,4.97117,33.549624,0.0,671.931
+channel,bm6,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,XFromRight,4.97117,33.549624,0.0,2432.82
+channel,bm3,10.0,axial,X Y XFromRight YFromLeft,4,1,0,XFromRight,9.96669,82.592157,0.0,240.946
+channel,bm3,10.0,slope,Y X XFromRight YFromLeft,4,1,0,XFromRight,9.96669,82.592157,0.0,250.791
+channel,bm3,10.0,diverse,Y X XFromRight YFromLeft,4,1,0,XFromRight,9.96669,82.592157,0.0,248.22
+channel,bm3,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,XFromRight,9.96669,82.592157,0.0,395.031
+channel,bm3,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,XFromRight,9.96669,82.592157,0.0,1746.685
+channel,bm6,10.0,axial,X Y XFromRight YFromLeft,4,1,0,XFromRight,9.48915,26.638994,0.0,310.287
+channel,bm6,10.0,slope,Y X XFromRight YFromLeft,4,1,0,XFromRight,9.48915,26.638994,0.0,291.311
+channel,bm6,10.0,diverse,Y X XFromRight YFromLeft,4,1,0,XFromRight,9.48915,26.638994,0.0,279.274
+channel,bm6,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,XFromRight,9.48915,26.638994,0.0,535.567
+channel,bm6,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,XFromRight,9.48915,26.638994,0.0,2172.492
+bevel,bm3,5.0,axial,X Y XFromRight YFromLeft,4,1,0,XFromRight,4.75813,133.7932,1.15314,368.485
+bevel,bm3,5.0,slope,Rising Y X YFromLeft,4,1,0,Rising,4.91211,132.267969,0.0,415.664
+bevel,bm3,5.0,diverse,Rising Y X Falling,4,1,0,Rising,4.91211,132.267969,0.0,443.949
+bevel,bm3,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,Rising,4.91211,132.267969,0.0,617.883
+bevel,bm3,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,Rising,4.91211,132.267969,0.0,3293.557
+bevel,bm6,5.0,axial,X Y XFromRight YFromLeft,4,1,0,XFromRight,4.99139,37.592604,0.0,406.302
+bevel,bm6,5.0,slope,Rising Y X YFromLeft,4,1,0,Rising,4.85796,40.215663,6.97759,561.052
+bevel,bm6,5.0,diverse,Rising Y X Falling,4,1,0,Rising,4.85796,40.215663,6.97759,612.385
+bevel,bm6,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,XFromRight,4.99139,37.592604,0.0,626.057
+bevel,bm6,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,XFromRight,4.99139,37.592604,0.0,3902.051
+bevel,bm3,10.0,axial,X Y XFromRight YFromLeft,4,1,0,X,9.34594,89.203841,0.0,276.816
+bevel,bm3,10.0,slope,Rising Y X YFromLeft,4,1,0,X,9.34594,89.203841,0.0,280.608
+bevel,bm3,10.0,diverse,Rising Y X Falling,4,1,0,X,9.34594,89.203841,0.0,278.515
+bevel,bm3,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,X,9.34594,89.203841,0.0,373.198
+bevel,bm3,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,9.34594,89.203841,0.0,2372.773
+bevel,bm6,10.0,axial,X Y XFromRight YFromLeft,4,1,0,XFromRight,9.52712,29.02928,0.0,349.775
+bevel,bm6,10.0,slope,Rising Y X YFromLeft,4,1,0,Y,9.59931,31.136375,7.25851,301.696
+bevel,bm6,10.0,diverse,Rising Y X Falling,4,1,0,Y,9.59931,31.136375,7.25851,355.939
+bevel,bm6,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,XFromRight,9.52712,29.02928,0.0,516.747
+bevel,bm6,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,XFromRight,9.52712,29.02928,0.0,2636.018
+incline,bm3,5.0,axial,X Y XFromRight YFromLeft,4,1,0,Y,4.78636,132.506884,9.78302,333.287
+incline,bm3,5.0,slope,Falling X Y XFromRight,4,1,0,Y,4.78636,132.506884,9.78302,362.135
+incline,bm3,5.0,diverse,Falling X Y Rising,4,1,0,Rising,4.96341,120.698889,0.0,521.342
+incline,bm3,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,Rising,4.96341,120.698889,0.0,685.983
+incline,bm3,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,Rising,4.96341,120.698889,0.0,3468.935
+incline,bm6,5.0,axial,X Y XFromRight YFromLeft,4,1,0,YFromLeft,4.6854,38.959666,0.00436,450.221
+incline,bm6,5.0,slope,Falling X Y XFromRight,4,1,0,X,4.6854,38.957968,0.0,417.174
+incline,bm6,5.0,diverse,Falling X Y Rising,4,1,0,X,4.6854,38.957968,0.0,515.473
+incline,bm6,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,YFromLeft,4.6854,38.959666,0.00436,703.556
+incline,bm6,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,4.6854,38.957968,0.0,3576.594
+incline,bm3,10.0,axial,X Y XFromRight YFromLeft,4,1,0,XFromRight,9.40317,89.170065,0.0,288.617
+incline,bm3,10.0,slope,Falling X Y XFromRight,4,1,0,XFromRight,9.40317,89.170065,0.0,269.124
+incline,bm3,10.0,diverse,Falling X Y Rising,4,1,0,Rising,9.94421,89.435854,0.29807,499.442
+incline,bm3,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,Rising,9.94421,89.435854,0.29807,391.406
+incline,bm3,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,XFromRight,9.40317,89.170065,0.0,2355.352
+incline,bm6,10.0,axial,X Y XFromRight YFromLeft,4,1,0,YFromLeft,9.57511,29.169935,0.0,351.606
+incline,bm6,10.0,slope,Falling X Y XFromRight,4,1,0,X,9.57511,29.192428,0.07711,317.15
+incline,bm6,10.0,diverse,Falling X Y Rising,4,1,0,X,9.57511,29.192428,0.07711,364.924
+incline,bm6,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,YFromLeft,9.57511,29.169935,0.0,489.752
+incline,bm6,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,YFromLeft,9.57511,29.169935,0.0,2844.844
+flute,bm3,5.0,axial,X Y XFromRight YFromLeft,4,1,0,X,4.93037,115.482644,0.0,496.93
+flute,bm3,5.0,slope,Rising Y X YFromLeft,4,1,0,X,4.93037,115.482644,0.0,407.286
+flute,bm3,5.0,diverse,Rising Y X Falling,4,1,0,X,4.93037,115.482644,0.0,456.963
+flute,bm3,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,X,4.93037,115.482644,0.0,626.645
+flute,bm3,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,4.93037,115.482644,0.0,3454.599
+flute,bm6,5.0,axial,X Y XFromRight YFromLeft,4,1,0,Y,4.85666,36.977145,0.0,500.44
+flute,bm6,5.0,slope,Rising Y X YFromLeft,4,1,0,Y,4.85666,36.977145,0.0,460.858
+flute,bm6,5.0,diverse,Rising Y X Falling,4,1,0,Y,4.85666,36.977145,0.0,449.132
+flute,bm6,5.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,Y,4.85666,36.977145,0.0,731.124
+flute,bm6,5.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,Y,4.85666,36.977145,0.0,3583.084
+flute,bm3,10.0,axial,X Y XFromRight YFromLeft,4,1,0,X,9.88268,85.156823,0.0,325.466
+flute,bm3,10.0,slope,Rising Y X YFromLeft,4,1,0,X,9.88268,85.156823,0.0,280.941
+flute,bm3,10.0,diverse,Rising Y X Falling,4,1,0,X,9.88268,85.156823,0.0,380.895
+flute,bm3,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,X,9.88268,85.156823,0.0,430.449
+flute,bm3,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,X,9.88268,85.156823,0.0,2176.137
+flute,bm6,10.0,axial,X Y XFromRight YFromLeft,4,1,0,Y,9.24835,28.811935,0.00206,379.298
+flute,bm6,10.0,slope,Rising Y X YFromLeft,4,1,0,Y,9.24835,28.811935,0.00206,343.231
+flute,bm6,10.0,diverse,Rising Y X Falling,4,1,0,Y,9.24835,28.811935,0.00206,500.226
+flute,bm6,10.0,six,X Y XFromRight YFromLeft Rising Falling,6,1,0,Y,9.24835,28.811935,0.00206,557.552
+flute,bm6,10.0,exhaustive,X Y XFromRight YFromLeft Rising Falling,12,12,0,XFromRight,9.27996,28.811342,0.0,2344.02

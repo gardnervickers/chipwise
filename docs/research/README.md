@@ -4,6 +4,7 @@ Studies and reviews that inform upcoming work. Each is linked from the GitHub is
 
 | Note | Informs |
 | --- | --- |
+| [Geometry-driven feed proposals](2026-12-11-geometry-search.md) (Dec 11 2026) | Diagonal passes, prior art and unseen surfaces (#413, #412) |
 | [Bounded direction search](2026-12-11-direction-search.md) (Dec 11 2026) | Interactive planning latency and exhaustive comparison (#412, #406) |
 | [Saddle feed direction](2026-12-11-saddle-direction.md) (Dec 11 2026) | Feed direction and starting corner (#406, #378) |
 | [Curvature-adaptive ball finishing](2026-12-11-curvature-finishing.md) (Dec 11 2026) | Matched cusp targets (#403), analytic finishing benchmark (#378) |
