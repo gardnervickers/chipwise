@@ -86,8 +86,7 @@ function hydrateTimeline(timeline) {
     sign,
     moves,
   }));
-  const gaugeLengths = timeline.tools.map((tool) => tool.gaugeLength ??
-    ((tool.stickout ?? 0) + (tool.holder ?? []).reduce((length,section) => length + section.length,0)));
+  const gaugeLengths = timeline.tools.map((tool) => tool.gaugeLength);
   return {...timeline,workFromPart,rotary,gaugeLengths};
 }
 
@@ -240,13 +239,6 @@ export function poseAt({ jointIndex, workFromPart, rotary, interp, tool, gaugeLe
   }
   if (tcp) tip.applyMatrix4(part);
   return { tip:tip.toArray(), axis:axis.toArray(), partMatrix:part.transpose().toArray(), originMatrix:identity };
-}
-
-export function cutterProfile(tool) {
-  const radius = (tool?.diameter > 0 ? tool.diameter : 6)/2;
-  const corner = tool?.kind === 'ball' ? radius :
-    tool?.kind === 'bullnose' ? clamp(tool.cornerRadius ?? tool.corner_radius ?? 0, 0, radius) : 0;
-  return { radius, corner };
 }
 
 // Sample the exact exported meridian for display. Stock removal uses the

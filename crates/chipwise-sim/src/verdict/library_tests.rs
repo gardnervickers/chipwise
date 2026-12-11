@@ -7,9 +7,10 @@ use chipwise_tools::{
 };
 
 use super::*;
+use chipwise_cutter::CutterShape;
 use chipwise_dexel::{
     stock::{CylinderGrid, PlaneGrid, planning},
-    tool::{Component, ToolKind},
+    tool::Component,
 };
 
 const SHAPE: StockShape = StockShape::Box {
@@ -39,23 +40,7 @@ fn cut(tool_axis: Point, from: Point, to: Point, op: usize, t0: f64) -> PoseMove
 fn tools() -> BTreeMap<u32, Tool> {
     BTreeMap::from([(
         1,
-        Tool {
-            id: "T1".into(),
-            number: 1,
-            kind: ToolKind::Flat,
-            diameter: 1.0,
-            corner_radius: 0.0,
-            flute_length: 6.0,
-            stickout: 6.0,
-            gauge_length: None,
-            shank_diameter: 1.0,
-            holder: vec![],
-            tip_angle: 118.0,
-            tip_diameter: 0.0,
-            neck_diameter: None,
-            neck_length: None,
-            revolved: None,
-        },
+        Tool::from_shape(1, CutterShape::Flat { diameter: 1.0 }, 6.0, 6.0, 1.0, &[]).unwrap(),
     )])
 }
 
@@ -137,8 +122,7 @@ fn barrel() -> Tool {
         ..Holder::default()
     };
     let tool = Tool::from_definition(1, &definition, Some(&holder)).unwrap();
-    // The replay wire profile contains the neck even though legacy metadata
-    // intentionally omits it from the serialized stock-view tool.
+    // The replay wire profile carries the whole assembly, neck included.
     serde_json::from_str(&serde_json::to_string(&tool).unwrap()).unwrap()
 }
 

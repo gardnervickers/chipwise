@@ -96,9 +96,10 @@ pub fn threads_not_cut(
 mod tests {
     use std::collections::BTreeMap;
 
+    use chipwise_cutter::CutterShape;
     use chipwise_dexel::{
         stock::{PoseMove, Settings, StockShape},
-        tool::{Tool, ToolKind},
+        tool::Tool,
     };
     use chipwise_kinematics::Pose;
     use chipwise_sim::verdict::simulate_poses;
@@ -113,23 +114,7 @@ mod tests {
     fn plunged() -> Simulation {
         let tools = BTreeMap::from([(
             1,
-            Tool {
-                id: "T1".into(),
-                number: 1,
-                kind: ToolKind::Flat,
-                diameter: 2.0,
-                corner_radius: 0.0,
-                flute_length: 10.0,
-                stickout: 20.0,
-                gauge_length: None,
-                shank_diameter: 2.0,
-                holder: vec![],
-                tip_angle: 118.0,
-                tip_diameter: 0.0,
-                neck_diameter: None,
-                neck_length: None,
-                revolved: None,
-            },
+            Tool::from_shape(1, CutterShape::Flat { diameter: 2.0 }, 10.0, 20.0, 2.0, &[]).unwrap(),
         )]);
         let plunge = PoseMove {
             from: Pose {

@@ -68,7 +68,6 @@
   "crates/chipwise-dexel/src/stock/planning/engagement.rs": 2,
   "crates/chipwise-dexel/src/stock/pose.rs": 1,
   "crates/chipwise-dexel/src/sweep/circular.rs": 1,
-  "crates/chipwise-dexel/src/tool.rs": 1,
   "crates/chipwise-feeds/src/cycle_time.rs": 11,
   "crates/chipwise-feeds/src/cycle_time/jerk.rs": 1,
   "crates/chipwise-feeds/src/drill_feeds.rs": 1,

@@ -8,13 +8,24 @@
     {
       "id": "T1",
       "number": 1,
-      "kind": "flat",
-      "diameter": 6,
-      "cornerRadius": 0,
-      "fluteLength": 12,
+      "name": "T1",
+      "kind": "flat_endmill",
+      "material": "carbide",
+      "units": "mm",
+      "geometry": {
+        "diameter": 6,
+        "flute_length": 12,
+        "shank_diameter": 6
+      },
       "stickout": 20,
-      "shankDiameter": 6,
-      "holder": [{ "diameter": 20, "length": 22 }]
+      "holder": {
+        "id": "holder",
+        "name": "Holder",
+        "segments": [
+          { "lower_diameter": 20, "upper_diameter": 20, "height": 22 }
+        ]
+      },
+      "source": { "format": "chipwise" }
     }
   ]
 }

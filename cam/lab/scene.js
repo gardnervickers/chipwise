@@ -76,59 +76,13 @@ function machineBody({mesh:bodyMesh,shape,size,diameter,length,axis,center}, col
 }
 
 function toolModel(tool) {
-  if (tool.revolved) {
-    const model = new THREE.Group();
-    const colors = {cutter:0xe9d6ad, neck:0xa8bdc5, shank:0xa8bdc5, holder:0x8797af};
-    for (const {kind, points} of revolvedSections(tool)) {
-      const profile = points.map((p) => new THREE.Vector2(...p));
-      const mesh = new THREE.Mesh(new THREE.LatheGeometry(profile,32),shaded(colors[kind] ?? colors.holder));
-      mesh.rotation.x = Math.PI/2;
-      model.add(mesh);
-    }
-    return model;
-  }
-  const radius = tool.diameter/2;
-  const height = Math.min(tool.fluteLength,tool.stickout);
-  const corner = tool.kind === 'ball' ? radius : tool.kind === 'bullnose'
-    ? Math.max(0,Math.min(radius,tool.cornerRadius)) : 0;
-  const profile = [new THREE.Vector2(0,0)];
-  if (corner > 0) {
-    const endAngle = Math.acos(1-Math.min(height,corner)/corner);
-    for (let i = 0; i <= 32; i++) {
-      const angle = i*endAngle/32;
-      profile.push(new THREE.Vector2(radius-corner+corner*Math.sin(angle),corner*(1-Math.cos(angle))));
-    }
-  } else if (tool.kind === 'drill' || tool.kind === 'chamfer') {
-    const tipRadius = Math.min(radius,tool.tipDiameter/2);
-    const slope = Math.tan(tool.tipAngle*Math.PI/360);
-    const tipHeight = Math.min(height,(radius-tipRadius)/slope);
-    profile.push(new THREE.Vector2(tipRadius,0),new THREE.Vector2(tipRadius+tipHeight*slope,tipHeight));
-  } else {
-    profile.push(new THREE.Vector2(radius,0));
-  }
-  if (profile.at(-1).y < height) profile.push(new THREE.Vector2(radius,height));
-  profile.push(new THREE.Vector2(0,height));
-  const cutter = new THREE.Mesh(new THREE.LatheGeometry(profile,32),shaded(0xe9d6ad));
-  cutter.rotation.x = Math.PI/2;
   const model = new THREE.Group();
-  model.add(cutter);
-  const addCylinder = (diameter, bottom, top, color) => {
-    if (top <= bottom) return;
-    const cylinder = new THREE.Mesh(new THREE.CylinderGeometry(diameter/2,diameter/2,top-bottom,32),shaded(color));
-    cylinder.rotation.x = Math.PI/2;
-    cylinder.position.z = (bottom+top)/2;
-    model.add(cylinder);
-  };
-  let shank = height;
-  if (tool.neckDiameter && tool.neckLength) {
-    shank = Math.min(height+tool.neckLength,tool.stickout);
-    addCylinder(tool.neckDiameter,height,shank,0xa8bdc5);
-  }
-  addCylinder(tool.shankDiameter,shank,tool.stickout,0xa8bdc5);
-  let bottom = tool.stickout;
-  for (const {diameter,length} of tool.holder) {
-    addCylinder(diameter,bottom,bottom+length,0x8797af);
-    bottom += length;
+  const colors = {cutter:0xe9d6ad, neck:0xa8bdc5, shank:0xa8bdc5, holder:0x8797af};
+  for (const {kind, points} of revolvedSections(tool)) {
+    const profile = points.map((p) => new THREE.Vector2(...p));
+    const mesh = new THREE.Mesh(new THREE.LatheGeometry(profile,32),shaded(colors[kind] ?? colors.holder));
+    mesh.rotation.x = Math.PI/2;
+    model.add(mesh);
   }
   return model;
 }

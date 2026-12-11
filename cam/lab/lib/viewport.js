@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
 import { drawPanelPreview } from './selection-preview.js';
-import { cutterProfile, jointsAt, poseAt, revolvedSections, sweepAt, volumeBrickSize } from './simulation.js';
+import { jointsAt, poseAt, revolvedSections, sweepAt, volumeBrickSize } from './simulation.js';
 
 const axes = {
   Iso: [1, -1.35, 1.05], Top: [0, 0, 1], Front: [0, -1, 0], Right: [1, 0, 0],
@@ -41,65 +41,22 @@ function offsetPartDepth(material, bias) {
 }
 
 function toolModel(tool) {
-  if (tool.revolved) {
-    const model = new THREE.Group();
-    const colors = {cutter:0xc8d9eb, neck:0xacbaca, shank:0xacbaca, holder:0x78899c};
-    let radius = 0, length = 0;
-    for (const {kind, points} of revolvedSections(tool)) {
-      const profile = points.map((p) => new THREE.Vector2(...p));
-      const mesh = new THREE.Mesh(
-        new THREE.LatheGeometry(profile,24),
-        new THREE.MeshStandardMaterial({color:colors[kind] ?? colors.holder,metalness:.24,roughness:.43}),
-      );
-      mesh.rotation.x = Math.PI/2;
-      model.add(mesh);
-      radius = points.reduce((maximum, [r]) => Math.max(maximum,r), radius);
-      length = Math.max(length,points.at(-1)[1]);
-    }
-    model.userData.radius = radius;
-    model.userData.length = length;
-    return model;
-  }
-  const { radius, corner } = cutterProfile(tool);
-  const length = tool.fluteLength;
-  const points = [new THREE.Vector2(0,0)];
-  if (corner) {
-    for (let i = 0; i <= 8; i++) {
-      const angle = i*Math.PI/16;
-      const rise = corner*(1-Math.cos(angle));
-      if (rise >= length) break;
-      points.push(new THREE.Vector2(radius-corner+corner*Math.sin(angle),rise));
-    }
-  } else {
-    const tipLength = tool.kind === 'drill' ? radius/Math.tan(59*Math.PI/180)
-      : tool.kind === 'chamfer' ? radius : 0;
-    points.push(new THREE.Vector2(radius,Math.min(length,tipLength)));
-  }
-  points.push(new THREE.Vector2(radius,length),new THREE.Vector2(0,length));
-  const cutter = new THREE.Mesh(
-    new THREE.LatheGeometry(points,24),new THREE.MeshStandardMaterial({color:0xc8d9eb,metalness:.24,roughness:.43}),
-  );
-  cutter.rotation.x = Math.PI/2;
   const model = new THREE.Group();
-  model.add(cutter);
-  const cylinder = (diameter, bottom, height, color) => {
-    if (diameter <= 0 || height <= 0) return;
+  const colors = {cutter:0xc8d9eb, neck:0xacbaca, shank:0xacbaca, holder:0x78899c};
+  let radius = 0, length = 0;
+  for (const {kind, points} of revolvedSections(tool)) {
+    const profile = points.map((p) => new THREE.Vector2(...p));
     const mesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(diameter/2,diameter/2,height,24),
-      new THREE.MeshStandardMaterial({color,metalness:.2,roughness:.5}),
+      new THREE.LatheGeometry(profile,24),
+      new THREE.MeshStandardMaterial({color:colors[kind] ?? colors.holder,metalness:.24,roughness:.43}),
     );
-    mesh.position.z = bottom+height/2;
     mesh.rotation.x = Math.PI/2;
     model.add(mesh);
-  };
-  cylinder(tool.shankDiameter,length,tool.stickout-length,0xacbaca);
-  let bottom = tool.stickout;
-  for (const { diameter, length:height } of tool.holder) {
-    cylinder(diameter,bottom,height,0x78899c);
-    bottom += height;
+    radius = points.reduce((maximum, [r]) => Math.max(maximum,r), radius);
+    length = Math.max(length,points.at(-1)[1]);
   }
-  model.userData.length = bottom;
-  model.userData.radius = Math.max(radius,tool.shankDiameter/2,...tool.holder.map(({diameter}) => diameter/2));
+  model.userData.radius = radius;
+  model.userData.length = length;
   return model;
 }
 

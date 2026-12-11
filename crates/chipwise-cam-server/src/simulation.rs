@@ -21,7 +21,6 @@ use std::{
 };
 
 use axum::body::Bytes;
-pub(crate) use chipwise::replay::simulation_tools;
 use chipwise::replay::{
     Handover, Playback, PlaybackInput, Previous, Replay, ReplayError, ReplayInput, ReplayMemo,
 };

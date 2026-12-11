@@ -78,7 +78,7 @@ pub struct CaseBundle {
     face_sets: BTreeMap<String, BTreeSet<chipwise_geom::FaceId>>,
     stock: StockShape,
     fixtures: BTreeMap<String, Mesh>,
-    tools: Vec<ToolEnvelope>,
+    tools: Vec<Tool>,
     timeline: Timeline,
     #[serde(skip_serializing_if = "Option::is_none")]
     machine: Option<machine::Replay>,
@@ -107,31 +107,6 @@ impl From<&TriMesh> for Mesh {
                 .collect(),
             triangles: mesh.triangles().iter().flatten().copied().collect(),
             face_ids: mesh.face_of().to_vec(),
-        }
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ToolEnvelope {
-    #[serde(flatten)]
-    resolved: Tool,
-    tip_angle: f64,
-    tip_diameter: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    neck_diameter: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    neck_length: Option<f64>,
-}
-
-impl From<Tool> for ToolEnvelope {
-    fn from(resolved: Tool) -> Self {
-        Self {
-            tip_angle: resolved.tip_angle,
-            tip_diameter: resolved.tip_diameter,
-            neck_diameter: resolved.neck_diameter,
-            neck_length: resolved.neck_length,
-            resolved,
         }
     }
 }
@@ -224,7 +199,7 @@ fn bundle_from(case: &Case, motion: Motion) -> Result<CaseBundle, Error> {
     let tools = case
         .tools
         .iter()
-        .map(|tool| tool.simulator().map(ToolEnvelope::from))
+        .map(crate::case::ToolDefinition::simulator)
         .collect::<Result<_, _>>()?;
     Ok(CaseBundle {
         schema_version: VERSION,
@@ -586,12 +561,11 @@ mod tests {
             };
             let assembly = definition.assembly().unwrap();
             let tool = definition.simulator().unwrap();
-            let wire = serde_json::to_value(ToolEnvelope::from(tool)).unwrap();
-            assert_eq!(wire["kind"], "barrel");
+            let wire = serde_json::to_value(tool).unwrap();
             let profile = &wire["revolved"]["profile"];
             assert_eq!(profile, &serde_json::to_value(assembly.profile()).unwrap());
             let rebuilt: Tool = serde_json::from_value(wire).unwrap();
-            assert_eq!(rebuilt.revolved.unwrap().profile(), assembly.profile());
+            assert_eq!(rebuilt.revolved.profile(), assembly.profile());
 
             let with_spindle = definition
                 .assembly_with_spindle_nose(Some(chipwise_cutter::AxialCylinder {

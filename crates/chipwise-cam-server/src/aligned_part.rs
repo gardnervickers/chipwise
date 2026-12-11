@@ -12,7 +12,6 @@ use crate::{
     presentation::DiagnosticLabels,
     read_job_with_draft,
     setup_context::SetupContext,
-    simulation::simulation_tools,
     work_frame_mesh,
 };
 
@@ -121,17 +120,18 @@ fn write_alignment(
         if operations.is_empty() {
             return Err(format!("No posted operation comments in setup {id}").into());
         }
-        let tools: Vec<_> = simulation_tools(&lowered)?
-            .into_values()
-            .map(|tool| {
-                let mut input = json!(tool);
-                // The playback view omits these fields. Keep the complete tool
-                // input for stock replay, including fallback profile geometry.
-                input["tipAngle"] = json!(tool.tip_angle);
-                input["tipDiameter"] = json!(tool.tip_diameter);
-                input["neckDiameter"] = json!(tool.neck_diameter);
-                input["neckLength"] = json!(tool.neck_length);
-                input
+        // Catalog definitions with their numbers and resolved holders inline,
+        // which the standalone replay maps through the shared cutter model.
+        let tools: Vec<_> = lowered
+            .definitions
+            .iter()
+            .map(|(id, definition)| {
+                let mut definition = definition.clone();
+                definition.number = Some(lowered.assignments[id].number);
+                if let Some(holder) = lowered.library.holder_for(&definition) {
+                    definition.holder = Some(chipwise_tools::HolderRef::Inline(holder.clone()));
+                }
+                definition
             })
             .collect();
         let offset = output::post_work_offset(planned, program)?;

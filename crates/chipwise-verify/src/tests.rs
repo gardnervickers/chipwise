@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
+use chipwise_cutter::CutterShape;
 use chipwise_dexel::{
     part::PartMesh,
     stock::{PoseMove, Settings, StockShape},
-    tool::{Tool, ToolKind},
+    tool::Tool,
 };
 use chipwise_finding::{Body, Class, Frame, Severity, ToolPart, code};
 use chipwise_gcode::contract::Severity as DecoderSeverity;
@@ -53,23 +54,7 @@ fn part() -> PartMesh {
 fn tool() -> BTreeMap<u32, Tool> {
     BTreeMap::from([(
         1,
-        Tool {
-            id: "T1".into(),
-            number: 1,
-            kind: ToolKind::Flat,
-            diameter: 1.0,
-            corner_radius: 0.0,
-            flute_length: 6.0,
-            stickout: 6.0,
-            gauge_length: None,
-            shank_diameter: 1.0,
-            holder: vec![],
-            tip_angle: 118.0,
-            tip_diameter: 0.0,
-            neck_diameter: None,
-            neck_length: None,
-            revolved: None,
-        },
+        Tool::from_shape(1, CutterShape::Flat { diameter: 1.0 }, 6.0, 6.0, 1.0, &[]).unwrap(),
     )])
 }
 
@@ -386,14 +371,18 @@ fn a_rapid_back_up_a_drilled_hole_is_not_contact() {
         min: [0.0, 0.0, -10.0],
         max: [40.0, 30.0, 0.0],
     };
-    let drill = Tool {
-        kind: ToolKind::Drill,
-        diameter: 5.0,
-        flute_length: 32.0,
-        stickout: 32.0,
-        shank_diameter: 5.0,
-        ..tool().remove(&1).unwrap()
-    };
+    let drill = Tool::from_shape(
+        1,
+        CutterShape::Drill {
+            diameter: 5.0,
+            point_angle: 118f64.to_radians(),
+        },
+        32.0,
+        32.0,
+        5.0,
+        &[],
+    )
+    .unwrap();
     let mut moves = Vec::new();
     let mut clock = 0.0;
     for [x, y] in [[35.0, 17.0], [9.0, 9.0], [9.0, 25.0]] {

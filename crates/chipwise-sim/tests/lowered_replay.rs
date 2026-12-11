@@ -1,6 +1,7 @@
+use chipwise_cutter::CutterShape;
 use chipwise_dexel::{
     stock::{Settings, StockShape},
-    tool::{Tool, ToolKind},
+    tool::Tool,
 };
 use chipwise_kinematics::{
     Kinematics, LowerOptions, LoweredItem, Setup, lower,
@@ -643,23 +644,9 @@ fn analytic_helix_and_fed_link_keep_geometry_and_semantics_in_replay() {
         min: [-2.9, -2.9, -2.0],
         max: [2.9, 2.9, 2.0],
     };
-    let tool = Tool {
-        id: "ball".into(),
-        number: 1,
-        kind: ToolKind::Ball,
-        diameter: 2.0,
-        corner_radius: 1.0,
-        flute_length: 4.0,
-        stickout: 6.0,
-        gauge_length: None,
-        shank_diameter: 2.0,
-        holder: Vec::new(),
-        tip_angle: 118.0,
-        tip_diameter: 0.0,
-        neck_diameter: None,
-        neck_length: None,
-        revolved: None,
-    };
+    let mut tool =
+        Tool::from_shape(1, CutterShape::Ball { diameter: 2.0 }, 4.0, 6.0, 2.0, &[]).unwrap();
+    tool.id = "ball".into();
     let result = simulate(
         kinematics.as_ref(),
         &motions,

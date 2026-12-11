@@ -3,7 +3,7 @@
 // (meshes, segments, volumes) and never what kind of toolpath it draws.
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
-import { atTime, cutterProfile, heldCut, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js';
+import { atTime, heldCut, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js';
 import { StockVolume } from './volume.js';
 import { PathLayer } from './paths.js';
 
@@ -65,44 +65,13 @@ function toolModel(tool) {
   const model = new THREE.Group();
   const metal = (color, opacity = 1) => new THREE.MeshStandardMaterial({color,metalness:.3,roughness:.35,
     transparent:opacity < 1,opacity,depthWrite:opacity >= 1});
-  if (tool?.revolved) {
-    for (const {kind, points} of revolvedSections(tool)) {
-      const mesh = new THREE.Mesh(new THREE.LatheGeometry(points.map((p) => new THREE.Vector2(...p)),32),
-        kind === 'cutter' ? metal(0xf2f6fb) : metal(0x9db8e0,.32));
-      mesh.rotation.x = Math.PI/2;
-      mesh.userData.holder = kind !== 'cutter';
-      model.add(mesh);
-    }
-    return model;
-  }
-  const {radius, corner} = cutterProfile(tool);
-  const length = tool?.fluteLength || radius*4;
-  const points = [new THREE.Vector2(0,0)];
-  if (corner) {
-    for (let i = 0; i <= 8; i++) {
-      const a = i*Math.PI/16;
-      points.push(new THREE.Vector2(radius-corner+corner*Math.sin(a),corner*(1-Math.cos(a))));
-    }
-  } else points.push(new THREE.Vector2(radius,0));
-  points.push(new THREE.Vector2(radius,length),new THREE.Vector2(0,length));
-  const cutter = new THREE.Mesh(new THREE.LatheGeometry(points,32),metal(0xf2f6fb));
-  cutter.rotation.x = Math.PI/2;
-  model.add(cutter);
-  const cylinder = (d, z0, h, material, holder = false) => {
-    if (!(d > 0 && h > 0)) return;
-    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(d/2,d/2,h,32),material);
+  if (!tool?.revolved) return model;
+  for (const {kind, points} of revolvedSections(tool)) {
+    const mesh = new THREE.Mesh(new THREE.LatheGeometry(points.map((p) => new THREE.Vector2(...p)),32),
+      kind === 'cutter' ? metal(0xf2f6fb) : metal(0x9db8e0,.32));
     mesh.rotation.x = Math.PI/2;
-    mesh.position.z = z0+h/2;
-    mesh.renderOrder = 7;
-    mesh.userData.holder = holder;
+    mesh.userData.holder = kind !== 'cutter';
     model.add(mesh);
-  };
-  const stickout = tool?.stickout ?? length;
-  cylinder(tool?.shankDiameter ?? radius*2,length,stickout-length,metal(0xdfe8f3));
-  let z = stickout;
-  for (const {diameter, length:h} of tool?.holder ?? []) {
-    cylinder(diameter,z,h,metal(0x9db8e0,.28),true);
-    z += h;
   }
   return model;
 }

@@ -4,7 +4,8 @@ use chipwise_gcode::contract::MachineConfig;
 use chipwise_kinematics::{IDENTITY, Xyz};
 
 use super::*;
-use chipwise_dexel::tool::{Component, HolderSegment, ToolKind};
+use chipwise_cutter::CutterShape;
+use chipwise_dexel::tool::Component;
 
 use crate::{
     motion::{MoveKind, MoveSemantic, MoveSource, decode},
@@ -22,23 +23,7 @@ const SHAPE: StockShape = StockShape::Box {
 fn tools() -> BTreeMap<u32, Tool> {
     BTreeMap::from([(
         1,
-        Tool {
-            id: "T1".into(),
-            number: 1,
-            kind: ToolKind::Flat,
-            diameter: 1.0,
-            corner_radius: 0.0,
-            flute_length: 6.0,
-            stickout: 6.0,
-            gauge_length: None,
-            shank_diameter: 1.0,
-            holder: vec![],
-            tip_angle: 118.0,
-            tip_diameter: 0.0,
-            neck_diameter: None,
-            neck_length: None,
-            revolved: None,
-        },
+        Tool::from_shape(1, CutterShape::Flat { diameter: 1.0 }, 6.0, 6.0, 1.0, &[]).unwrap(),
     )])
 }
 
@@ -104,23 +89,8 @@ fn analytic_slot_is_continuous_and_inherits_across_a_flip() {
         &[],
         None,
     );
-    let tools = [Tool {
-        id: "T1".to_owned(),
-        number: 1,
-        kind: ToolKind::Flat,
-        diameter: 2.0,
-        corner_radius: 0.0,
-        flute_length: 3.0,
-        stickout: 4.0,
-        gauge_length: None,
-        shank_diameter: 2.0,
-        holder: vec![],
-        tip_angle: 118.,
-        tip_diameter: 0.0,
-        neck_diameter: None,
-        neck_length: None,
-        revolved: None,
-    }];
+    let tools =
+        [Tool::from_shape(1, CutterShape::Flat { diameter: 2.0 }, 3.0, 4.0, 2.0, &[]).unwrap()];
     let shape = StockShape::Box {
         min: [0.0; 3],
         max: [8.0, 8.0, 4.0],
@@ -173,13 +143,8 @@ fn a_stock_swept_for_a_view_shows_the_judged_volume() {
         &[],
         None,
     );
-    let tools = [Tool {
-        diameter: 2.0,
-        flute_length: 3.0,
-        stickout: 4.0,
-        shank_diameter: 2.0,
-        ..tools().remove(&1).unwrap()
-    }];
+    let tools =
+        [Tool::from_shape(1, CutterShape::Flat { diameter: 2.0 }, 3.0, 4.0, 2.0, &[]).unwrap()];
     let shape = StockShape::Box {
         min: [0.0; 3],
         max: [8.0, 8.0, 4.0],
@@ -283,26 +248,15 @@ fn an_upward_feed_cannot_hide_earlier_holder_contact() {
         ..MachineConfig::default()
     };
     let motion = decode("G90 G94\nG1 Z3 F120\nM2\n", &config, &machine, &[], None);
-    let tools = [Tool {
-        id: "T1".to_owned(),
-        number: 1,
-        kind: ToolKind::Flat,
-        diameter: 2.0,
-        corner_radius: 0.0,
-        flute_length: 1.0,
-        stickout: 3.0,
-        gauge_length: None,
-        shank_diameter: 2.0,
-        holder: vec![HolderSegment {
-            diameter: 2.0,
-            length: 1.0,
-        }],
-        tip_angle: 118.0,
-        tip_diameter: 0.0,
-        neck_diameter: None,
-        neck_length: None,
-        revolved: None,
-    }];
+    let tools = [Tool::from_shape(
+        1,
+        CutterShape::Flat { diameter: 2.0 },
+        1.0,
+        3.0,
+        2.0,
+        &[(2.0, 1.0)],
+    )
+    .unwrap()];
     let shape = StockShape::Box {
         min: [0.0; 3],
         max: [4.0, 4.0, 1.0],
@@ -445,26 +399,15 @@ fn a_turn_sweeps_each_layer_only_as_finely_as_its_reach() {
         rotary_a: Some(chipwise_gcode::contract::RotaryAxis::default()),
         ..MachineConfig::default()
     };
-    let tools = [Tool {
-        id: "T1".to_owned(),
-        number: 1,
-        kind: ToolKind::Flat,
-        diameter: 2.0,
-        corner_radius: 0.0,
-        flute_length: 2.0,
-        stickout: 6.0,
-        gauge_length: None,
-        shank_diameter: 2.0,
-        holder: vec![HolderSegment {
-            diameter: 10.0,
-            length: 30.0,
-        }],
-        tip_angle: 118.0,
-        tip_diameter: 0.0,
-        neck_diameter: None,
-        neck_length: None,
-        revolved: None,
-    }];
+    let tools = [Tool::from_shape(
+        1,
+        CutterShape::Flat { diameter: 2.0 },
+        2.0,
+        6.0,
+        2.0,
+        &[(10.0, 30.0)],
+    )
+    .unwrap()];
     // Stock within 5.7 mm of the axis: the shank, 6 mm out, never meets it.
     let shape = StockShape::Box {
         min: [0.0, -4.0, 16.0],
