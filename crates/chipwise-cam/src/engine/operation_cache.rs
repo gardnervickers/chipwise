@@ -1,10 +1,12 @@
 //! Cache canonical operation results separately from stock replays. Path
-//! entries use the resolved input key, including incoming stock. Replays use
-//! the successor stock key, so edits that generate identical paths and tool
-//! assemblies reuse the same sweep.
+//! entries use the resolved input key, including the incoming stock's
+//! content, and keep the cutting history or commit record their planner
+//! read beyond it. Replays use the successor stock key, so edits that
+//! generate identical path geometry and tool assemblies reuse the same
+//! sweep.
 
 use crate::{
-    spec::{OpKind, targets},
+    spec::OpKind,
     traces::{Trace, TraceStore},
 };
 use std::{
@@ -22,8 +24,8 @@ use super::{
     JobInputs, NextPlanError, NextPlanner, OperationPathStore, PlannedOperation, prepare_sweep,
     run,
     spec::params::{LEAD_IN_LINE, LEAD_IN_PERPENDICULAR, LEAD_IN_RADIUS},
-    stock::{Committed, JobStock, StockKey, Sweep, SweepFailure},
-    stock_reads::{ReadLog, Reads},
+    stock::{self, Committed, JobStock, StockKey, Sweep, SweepFailure},
+    stock_reads::{Observed, ReadLog, Reads},
 };
 use crate::{Job, Operation, OperationPlanning};
 
@@ -31,11 +33,10 @@ mod stock_cache_limit;
 
 pub(crate) type Key = [u8; 32];
 
-// Keep paths from the original plan and intervening revisions of the same part.
-const MAX_PATH_ENTRIES: usize = 48;
 const MAX_COMMIT_ENTRIES: usize = 96;
-// Keep both complete setups of the default manifold's paths resident.
-// Accounting charges paths at twice their encoded size.
+// Paths are kept by size, not by count, so the revisions of a large job
+// stay resident: this holds several revisions of both setups of the
+// default manifold. Accounting charges paths at twice their encoded size.
 const MAX_PATH_BYTES: usize = 192 * 1024 * 1024;
 
 pub(super) fn digest(value: impl Serialize) -> Option<Key> {
@@ -94,23 +95,56 @@ pub(crate) fn scope(
 
 type CachedResult = Result<CachedOperation, NextPlanError>;
 
+/// What a plan read of its incoming stock beyond the content key: the
+/// cutting history and the commit record, each named when it was read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Beyond {
+    cutting: Option<Key>,
+    history: Option<Key>,
+}
+
+impl Beyond {
+    /// `None` when the stock cannot name something the plan read.
+    fn of(observed: Observed, stock: &JobStock) -> Option<Self> {
+        let named = |read: bool, key: &dyn Fn() -> Option<Key>| {
+            if read { key().map(Some) } else { Some(None) }
+        };
+        Some(Self {
+            cutting: named(observed.cutting, &|| stock.cutting_key())?,
+            history: named(observed.history, &|| stock.history_key())?,
+        })
+    }
+
+    fn holds(&self, stock: &JobStock) -> bool {
+        self.cutting
+            .is_none_or(|key| stock.cutting_key() == Some(key))
+            && self
+                .history
+                .is_none_or(|key| stock.history_key() == Some(key))
+    }
+}
+
 pub(crate) struct OperationCache {
-    paths: TraceStore<Key, (), CachedResult>,
+    paths: TraceStore<Key, Beyond, CachedResult>,
     /// Results keyed without incoming stock, with the stock questions their
     /// planner asked. A result is reused when the incoming stock answers
     /// them all as before.
-    reads: TraceStore<Key, ReadLog, CachedResult>,
+    reads: TraceStore<Key, (ReadLog, Observed), CachedResult>,
     path_store: Option<Arc<dyn OperationPathStore>>,
     pub(crate) commits: CommitCache,
+    /// The inputs and incoming stock content each operation was last
+    /// planned with, to say in the timing log why a plan ran again.
+    last_planned: HashMap<String, [Option<Key>; 2]>,
 }
 
 impl Default for OperationCache {
     fn default() -> Self {
         Self {
-            paths: TraceStore::new(MAX_PATH_ENTRIES, MAX_PATH_BYTES),
-            reads: TraceStore::new(MAX_PATH_ENTRIES, MAX_PATH_BYTES),
+            paths: TraceStore::new(usize::MAX, MAX_PATH_BYTES),
+            reads: TraceStore::new(usize::MAX, MAX_PATH_BYTES),
             path_store: None,
             commits: CommitCache::default(),
+            last_planned: HashMap::new(),
         }
     }
 }
@@ -168,6 +202,21 @@ impl CommitCache {
             #[cfg(test)]
             {
                 self.hits += 1;
+            }
+            if VERIFY_READ_REUSE.load(std::sync::atomic::Ordering::Relaxed) {
+                let identity = |result: &Result<Committed, SweepFailure>| {
+                    result.as_ref().ok().map(|state| {
+                        (
+                            state.stock.material_fingerprint(),
+                            state.stock.cutting_fingerprint(),
+                            state.stock.clock_s().map(f64::to_bits),
+                        )
+                    })
+                };
+                assert!(
+                    identity(&result) == identity(&commit()),
+                    "{operation}: a reused stock commit differs from a fresh one"
+                );
             }
             return result;
         }
@@ -290,7 +339,8 @@ struct CachedOperation {
     planned: PlannedOperation,
     fingerprint: Option<Key>,
     sweep: Option<Arc<Sweep>>,
-    /// Digest of canonical motion, including feed, for the timed successor.
+    /// Digest of the canonical motion's geometry, which alone names the
+    /// stock it leaves.
     path_digest: Option<Key>,
 }
 
@@ -342,25 +392,37 @@ impl OperationCache {
             cache_scope: scope,
             ..inputs
         };
-        let key = operation_key(
-            &inputs,
-            &setup,
-            operation,
-            target,
-            stock,
-            registration.reuse,
-        );
+        let key = operation_key(&inputs, &setup, operation, target, stock);
         let valid = |result: &CachedResult| result.as_ref().map_or(true, CachedOperation::valid);
         if let Some(key) = key
-            && let Some(result) = self.paths.get(&key, |_, result| valid(result)).cloned()
+            && let Some(result) = self
+                .paths
+                .get(&key, |beyond, result| valid(result) && beyond.holds(stock))
+                .cloned()
         {
+            verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
             return (publish(result, stock), OperationPlanning::REUSED);
+        }
+        if crate::timing::enabled() && key.is_some() {
+            let now = [
+                operation_inputs_key(&inputs, &setup, operation, target, None),
+                stock.content_key(),
+            ];
+            let why = match self.last_planned.insert(operation.id.clone(), now) {
+                None => "first plan",
+                Some([inputs, _]) if inputs != now[0] => "its settings or geometry changed",
+                Some([_, content]) if content != now[1] => "its incoming material changed",
+                Some(_) => {
+                    "the cutting history or commit record it read changed, or it was evicted"
+                }
+            };
+            eprintln!("chipwise-cam timing: {} rerun: {why}", operation.id);
         }
         // Cuts elsewhere changed the stock. Reuse the result if the stock
         // still answers every question its planner asked.
         let local = key.and_then(|_| local_key(&inputs, &setup, operation, target));
         if let Some(local) = local
-            && let Some(trace) = self.reads.verified(&local, |log, result| {
+            && let Some(trace) = self.reads.verified(&local, |(log, _), result| {
                 let label =
                     crate::timing::enabled().then(|| format!("{} reuse check", operation.id));
                 let _timing = label.as_deref().map(crate::timing::stage);
@@ -372,12 +434,14 @@ impl OperationCache {
         {
             let result = trace.value.clone();
             verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
-            if let Some(key) = key {
+            if let Some(key) = key
+                && let Some(beyond) = Beyond::of(trace.reads.1, stock)
+            {
                 self.paths.insert(
                     key,
-                    (),
+                    beyond,
                     result.clone(),
-                    trace.bytes - trace.reads.retained_bytes(),
+                    trace.bytes - trace.reads.0.retained_bytes(),
                 );
             }
             return (publish(result, stock), OperationPlanning::REUSED);
@@ -386,12 +450,14 @@ impl OperationCache {
             setup: &setup,
             ..inputs
         };
+        // A persisted path keeps no record of what its plan read, so it is
+        // keyed by everything a plan can read of the stock.
         let store = self
             .path_store
             .as_deref()
             // Chamfer skip notes are kept only in the in-memory result.
             .filter(|_| inputs.production && operation.kind != OpKind::EdgeChamfer)
-            .zip(key);
+            .zip(key.and_then(|key| digest((key, stock.cutting_key()?, stock.history_key()?))));
         let persisted = store.and_then(|(store, key)| {
             let planned = store.load(key)?;
             let cached = CachedOperation::new(planned, &inputs, operation).ok()?;
@@ -494,12 +560,16 @@ impl OperationCache {
                 }),
                 Err(error) => Some(error.to_string().len()),
             };
+            let observed = reads.observed();
             if let Some(payload_bytes) = payload_bytes {
-                let bytes = size_of::<(Key, CachedResult, usize)>() + payload_bytes;
-                self.paths.insert(key, (), result.clone(), bytes);
+                let bytes = size_of::<(Key, Beyond, CachedResult, usize)>() + payload_bytes;
+                if let Some(beyond) = Beyond::of(observed, stock) {
+                    self.paths.insert(key, beyond, result.clone(), bytes);
+                }
                 if let (Some(local), Some(log)) = (local, reads.finish()) {
                     let charge = bytes.saturating_add(log.retained_bytes());
-                    self.reads.insert(local, log, result.clone(), charge);
+                    self.reads
+                        .insert(local, (log, observed), result.clone(), charge);
                 }
             }
         }
@@ -540,7 +610,10 @@ impl CachedOperation {
             .map(|path| prepare_sweep(inputs, operation, path).map(Arc::new))
             .transpose()?;
         let fingerprint = digest(&planned);
-        let path_digest = planned.path.as_ref().and_then(digest);
+        let path_digest = planned
+            .path
+            .as_ref()
+            .and_then(|path| digest(stock::untimed(path)));
         Ok(Self {
             planned,
             fingerprint,
@@ -554,8 +627,9 @@ impl CachedOperation {
     }
 }
 
-/// Replan every result reused for a changed stock and require the same
-/// bytes, so a stock read missing from the record fails a test.
+/// Replan every reused result and commit every reused stock again, and
+/// require the same bytes and stock, so an input missing from a key or a
+/// stock read missing from the record fails a test.
 pub(super) static VERIFY_READ_REUSE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -624,16 +698,11 @@ fn operation_key(
     operation: &Operation,
     target: &Value,
     stock: &JobStock,
-    reuse: super::ProviderReuse,
 ) -> Option<Key> {
     inputs.cache_scope?;
-    // A refusal or trial commit can expose the replay clock as well as
-    // current material. Only the exact timed history can skip verification.
-    // All changed histories must go through the operation's read trace.
-    let checks_cutting = !matches!(reuse, super::ProviderReuse::Builtin)
-        || targets::owns_flat_faces(operation.kind)
-        || targets::is_wall_finish(operation.kind);
-    let stock_key = stock.planning_key(checks_cutting)?;
+    // The stock's history and cutting evidence are checked on the entry,
+    // and only when its plan read them.
+    let stock_key = stock.content_key()?;
     operation_inputs_key(inputs, setup, operation, target, Some(stock_key))
 }
 

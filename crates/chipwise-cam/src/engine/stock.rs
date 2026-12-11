@@ -8,8 +8,9 @@
 //! leave the state untouched.
 //! A failed replay or collision retains the last good stock. A confirmed
 //! contact keeps the producer visible with a located posting blocker.
-//! The cache chains the canonical path bytes, with a parallel assembly
+//! The cache chains the canonical path geometry, with a parallel assembly
 //! fingerprint because the same tool ID and path can sweep a changed cutter.
+//! Commits run at fixed feeds (see [untimed]), so feeds are not part of it.
 
 use std::{cell::OnceCell, sync::Arc};
 
@@ -20,7 +21,7 @@ use chipwise_stockview::{
     AnalyticStock, Built, CommitOptions, Component, CutterColumnVerdict, DexelSettings, DexelStock,
     FlatCutterSweep, StockBlank, StockBuilder, StockContact, StockModel, StockSnapshot, ToolTable,
 };
-use chipwise_toolpath::{Span, Toolpath, ValidateOptions};
+use chipwise_toolpath::{Feed, MachineEvent, Span, Toolpath, ValidateOptions};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -88,6 +89,52 @@ const MAX_COARSENING: f64 = 2.0;
 /// were. A fixture needs no finer placement.
 const EXTENT_GRID: f64 = 0.01;
 
+/// The feed, spindle speed and dwell every planning commit runs at. The
+/// planning stock is cut by a path's geometry alone, so its clock is a
+/// function of that geometry and a feed edit leaves every later stock, and
+/// every plan made on it, as it was.
+const UNTIMED_MM_MIN: f64 = 1000.0;
+const UNTIMED_RPM: f64 = 1000.0;
+const UNTIMED_DWELL_S: f64 = 1.0;
+/// Each planning commit starts on the next whole multiple of this many
+/// seconds, with [UNTIMED_RPM] in force, so the clock a stock hands on
+/// depends on how many commits made it, not on how long they ran.
+const CLOCK_EPOCH_S: f64 = (1 << 20) as f64;
+
+/// `path` with its feeds, spindle speeds and dwells replaced by fixed
+/// values. Every span and item stays where it was, so a contact reported on
+/// it is a contact on `path`.
+pub(super) fn untimed(path: &Toolpath) -> Toolpath {
+    let feed = |feed: Feed| match feed {
+        Feed::Rapid => Feed::Rapid,
+        Feed::PerMinute(_) | Feed::PerRevolution(_) => Feed::PerMinute(UNTIMED_MM_MIN),
+    };
+    let mut path = path.clone();
+    for span in &mut path.spans {
+        match span {
+            Span::ConstantAxis { moves, .. } => {
+                for motion in moves {
+                    motion.feed = feed(motion.feed);
+                }
+            }
+            Span::Spline { feed: spline, .. } => *spline = feed(*spline),
+            Span::Simultaneous { samples, .. } => {
+                for sample in samples {
+                    sample.feed = feed(sample.feed);
+                }
+            }
+            Span::Cycle { cycle, .. } => {
+                cycle.feed = feed(cycle.feed);
+                cycle.dwell_s = cycle.dwell_s.map(|_| UNTIMED_DWELL_S);
+            }
+            Span::Event(MachineEvent::Spindle { rpm, .. }) => *rpm = UNTIMED_RPM,
+            Span::Event(MachineEvent::Dwell { seconds }) => *seconds = UNTIMED_DWELL_S,
+            Span::Reposition { .. } | Span::Event(_) => {}
+        }
+    }
+    path
+}
+
 /// `extents` rounded to [EXTENT_GRID].
 fn rounded(extents: Aabb3) -> ([f64; 3], [f64; 3]) {
     let round = |value: f64| (value / EXTENT_GRID).round() * EXTENT_GRID;
@@ -120,6 +167,10 @@ pub(crate) struct JobStock {
 pub(super) struct Committed {
     pub(super) key: Option<StockKey>,
     pub(super) stock: Arc<dyn StockSnapshot>,
+    /// How many commits made this stock.
+    commits: usize,
+    /// [JobStock::content_key], computed once per stock.
+    content: Arc<std::sync::OnceLock<Option<Key>>>,
     /// Carried from the blank this stock was cut from.
     coarse: Option<Arc<Finding>>,
     /// The view whose clearance caches every plan that reaches this stock
@@ -213,24 +264,38 @@ impl JobStock {
         }
     }
 
-    /// A commit can be reused by its exact history even when its model
-    /// declines to identify the stock for reuse by subsequent planners.
-    pub(super) fn planning_key(&self, checks_cutting: bool) -> Option<Key> {
-        let history = self.key()?;
-        if let Some(state) = &self.committed
-            && !state.stock.identified_by_exact_replay()
-        {
-            let material = state.stock.material_fingerprint()?;
-            let cutting = if checks_cutting {
-                Some(state.stock.cutting_fingerprint()?)
-            } else {
-                None
-            };
-            return digest((history, material, cutting));
+    /// The stock by what a planner can read of it: the blank, the material,
+    /// the clock and the number of commits. Two stocks with one content key
+    /// answer every question a planner asks through its view the same,
+    /// except the two below. `None` when the model cannot name its
+    /// material, and nothing planned on it is reused.
+    pub(super) fn content_key(&self) -> Option<Key> {
+        let blank = self.blank_key?;
+        let Some(state) = &self.committed else {
+            return digest(blank);
+        };
+        *state.content.get_or_init(|| {
+            digest((
+                blank,
+                state.stock.material_fingerprint()?,
+                state.stock.clock_s().map(f64::to_bits),
+                state.commits,
+            ))
+        })
+    }
+
+    /// The cutting history behind the material, for a plan that read it.
+    pub(super) fn cutting_key(&self) -> Option<Key> {
+        match &self.committed {
+            Some(state) => state.stock.cutting_fingerprint(),
+            None => self.blank_key.and_then(digest),
         }
-        // The initial key names the builder, shape and tolerance. Every
-        // subsequent key also includes the exact ordered commit history.
-        digest(history)
+    }
+
+    /// The ordered commits that made the stock, for a plan that read the
+    /// record of the last one.
+    pub(super) fn history_key(&self) -> Option<Key> {
+        self.key().and_then(digest)
     }
 
     /// Stage a path to commit before the next operation reads the stock,
@@ -245,16 +310,19 @@ impl JobStock {
             return Ok(());
         };
         let key = self.key().and_then(|before| {
-            let path_digest = path_digest.or_else(|| digest(&path))?;
+            let path_digest = path_digest.or_else(|| digest(untimed(&path)))?;
             Some(StockKey {
                 paths: combine(before.paths, path_digest),
                 assemblies: combine(before.assemblies, sweep.sweep_key?),
             })
         });
+        let commits = self.committed.as_ref().map_or(0, |state| state.commits) + 1;
         let run = || {
             self.commit(&path, &sweep).map(|(stock, coarse)| Committed {
                 key,
                 stock,
+                commits,
+                content: Arc::default(),
                 coarse,
                 view: Arc::default(),
             })
@@ -308,6 +376,8 @@ impl JobStock {
         stock.committed = Some(Committed {
             key: None,
             stock: Arc::new(dexels),
+            commits: 1,
+            content: Arc::default(),
             coarse: None,
             view: Arc::default(),
         });
@@ -467,7 +537,7 @@ impl JobStock {
         tools.insert(path.tool.clone(), sweep.assembly.clone());
         let (next, contacts) = incoming
             .commit_with_contacts(
-                path,
+                &untimed(path),
                 &tools,
                 CommitOptions {
                     budget: sweep.budget,
@@ -485,6 +555,13 @@ impl JobStock {
         if !contacts.is_empty() {
             return Err(SweepFailure::Contacts(contacts));
         }
+        let next = next
+            .clock_s()
+            .and_then(|now| {
+                let start = ((now / CLOCK_EPOCH_S).floor() + 1.0) * CLOCK_EPOCH_S;
+                next.restarted(start, Some(UNTIMED_RPM))
+            })
+            .unwrap_or(next);
         Ok((next, coarse))
     }
 }

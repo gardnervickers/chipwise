@@ -11,7 +11,10 @@
 //! whose arguments cannot be kept make the record opaque, and the operation
 //! keeps the whole-stock key.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::traces::input_key;
 
@@ -58,6 +61,25 @@ enum PendingCheck {
 pub(crate) struct Reads {
     recording: Mutex<Option<Recording>>,
     full_record: bool,
+    /// Kept whether or not the questions are, and shared with the reads of
+    /// trial successors.
+    seen: Arc<Seen>,
+}
+
+/// What a plan read beyond the material, which every stock with the same
+/// content key answers the same.
+#[derive(Default)]
+struct Seen {
+    cutting: AtomicBool,
+    history: AtomicBool,
+}
+
+/// Whether a plan read the cutting history, or the record of the commit
+/// that made its incoming stock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Observed {
+    pub(crate) cutting: bool,
+    pub(crate) history: bool,
 }
 
 #[derive(Default)]
@@ -81,6 +103,22 @@ impl Reads {
         Self {
             recording: Mutex::new(Some(Recording::default())),
             full_record,
+            seen: Arc::default(),
+        }
+    }
+
+    /// Reads of a trial successor, which count as this plan's.
+    fn successor(&self) -> Self {
+        Self {
+            seen: self.seen.clone(),
+            ..Self::with_full_record(self.full_record)
+        }
+    }
+
+    pub(crate) fn observed(&self) -> Observed {
+        Observed {
+            cutting: self.seen.cutting.load(Ordering::Relaxed),
+            history: self.seen.history.load(Ordering::Relaxed),
         }
     }
 
@@ -308,7 +346,7 @@ impl Recorder<'_> {
             self.reads().opaque();
             return result;
         };
-        let after = Arc::new(Reads::with_full_record(self.reads().full_record));
+        let after = Arc::new(self.reads().successor());
         let expected_error = result.as_ref().err().map(input_key);
         let child = after.clone();
         let heap = inputs.retained_bytes();
@@ -681,6 +719,7 @@ impl StockView for Recorder<'_> {
     }
 
     fn cutting_history_covers_box(&self, bounds: Aabb3) -> bool {
+        self.reads().seen.cutting.store(true, Ordering::Relaxed);
         self.ask(move |stock| stock.cutting_history_covers_box(bounds))
     }
 
@@ -703,6 +742,10 @@ impl StockView for Recorder<'_> {
     }
 
     fn last_commit(&self) -> Option<&CommitRecord> {
+        // A trial successor's last record is the trial's own.
+        if matches!(self.inner, View::Borrowed(_)) {
+            self.reads().seen.history.store(true, Ordering::Relaxed);
+        }
         let record = self.inner().last_commit();
         let full = self.reads().full_record;
         let expected = record.map(|value| commit_answer(value, full));
