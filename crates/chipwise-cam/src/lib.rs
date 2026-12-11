@@ -1765,6 +1765,9 @@ fn plan_job(
                                         outcome["wall_leftovers"] = json!(left_out);
                                     }
                                 }
+                                if let Some(diagnostic) = &result.preview_diagnostic {
+                                    outcome["diagnostic"] = diagnostic.clone();
+                                }
                                 if !result.collisions.is_empty() {
                                     let to_setup = plan::setup_transform(setup)?;
                                     let contacts = result

@@ -491,6 +491,7 @@ impl NextPlanner for Planner {
         } else {
             None
         };
+        let mut blocked = Vec::new();
         let planned = input.chain.with_input(&op, link_options, |env_input| {
             let fixtures;
             let env_input = if let Some(support) = &support {
@@ -509,7 +510,7 @@ impl NextPlanner for Planner {
                 input.contact_backend,
                 |op, env, linker| {
                     let _timer = timing::stage("hole strategy");
-                    strategy.plan(op, env, linker)
+                    strategy.preview(op, env, linker, &mut blocked)
                 },
             )
             .map(|(planned, _)| planned)
@@ -537,7 +538,28 @@ impl NextPlanner for Planner {
                     "leftovers": leftovers}}),
                 notes: Vec::new(),
             });
+        let preview_diagnostic = blocked.iter().find_map(|(_, _, error)| {
+            breakthrough_refusal(error, &strategy, &input, support.as_ref())
+                .map(|error| error.diagnostic(input.resolved_setup))
+        });
+        let mut collisions = Vec::new();
+        for (span, item, error) in blocked {
+            let (PlanErrorKind::HoleFixtureCollision { fixture, .. }, Some(at)) =
+                (&error.kind, error.location)
+            else {
+                return Err(to_next_error(error));
+            };
+            collisions.push(chipwise_camcore::pipeline::PathCollision {
+                span,
+                item,
+                at,
+                fraction: 1.0,
+                text: format!("The tool contacts fixture {fixture}."),
+            });
+        }
         Ok(PlannedOperation {
+            collisions,
+            preview_diagnostic,
             path: planned.path,
             hole_notes: planned.notes,
             authorized_removal,

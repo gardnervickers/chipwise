@@ -380,6 +380,28 @@ impl Holes {
         env: &mut PlanEnv<'_>,
         linker: &StandardLinker<'_>,
     ) -> Result<HolePlan, PlanError> {
+        self.plan_impl(job, env, linker, None)
+    }
+
+    /// Inspect a complete cycle even when one or more plunges meet a fixture.
+    /// The caller must block posting if there is any returned contact.
+    pub fn preview(
+        &self,
+        job: &OpInput<'_>,
+        env: &mut PlanEnv<'_>,
+        linker: &StandardLinker<'_>,
+        blocked: &mut Vec<(usize, usize, PlanError)>,
+    ) -> Result<HolePlan, PlanError> {
+        self.plan_impl(job, env, linker, Some(blocked))
+    }
+
+    fn plan_impl(
+        &self,
+        job: &OpInput<'_>,
+        env: &mut PlanEnv<'_>,
+        linker: &StandardLinker<'_>,
+        blocked: Option<&mut Vec<(usize, usize, PlanError)>>,
+    ) -> Result<HolePlan, PlanError> {
         env.cancellation.check(&job.op, Stage::Pattern)?;
         let mut result = HolePlan {
             path: None,
@@ -698,7 +720,12 @@ impl Holes {
                 .map_or(Ok(()), |hit| {
                     Err(PlanError::machine(&job.op, Stage::Linking, hit))
                 })
-                .and_then(|()| linker.link_cycles(self.axis, &targets, finish_at, job, env));
+                .and_then(|()| match blocked {
+                    Some(contacts) => {
+                        linker.preview_cycles(self.axis, &targets, finish_at, job, env, contacts)
+                    }
+                    None => linker.link_cycles(self.axis, &targets, finish_at, job, env),
+                });
             env.pose_obstacles = machine;
             Toolpath {
                 op: job.op.clone(),

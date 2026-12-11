@@ -775,7 +775,7 @@ static SPECS: &[StrategySpec] = &[
         ..StrategySpec::new(
             ui_kinds!("3D parallel finishing", Finishing, targets::PARALLEL_FINISH.as_str()),
             fields!(
-                &[&STAY_DOWN],
+                &[&STAY_DOWN, &WHEN_BLOCKED],
                 COMMON_CUT,
                 TOOL_PLUNGE,
                 &[&STEPOVER, &PASS_ANGLE, &LINKING, &LINK_ORDER, &RAMP_ANGLE],
@@ -803,7 +803,7 @@ static SPECS: &[StrategySpec] = &[
                 targets::WATERLINE_FINISH.as_str()
             ),
             fields!(
-                &[&STAY_DOWN],
+                &[&STAY_DOWN, &WHEN_BLOCKED],
                 COMMON_CUT,
                 TOOL_PLUNGE,
                 &[&STEPDOWN, &LINK_ORDER, &RAMP_ANGLE],
@@ -866,7 +866,7 @@ static SPECS: &[StrategySpec] = &[
                 targets::STEEP_SHALLOW_FINISH.as_str()
             ),
             fields!(
-                &[&STAY_DOWN],
+                &[&STAY_DOWN, &WHEN_BLOCKED],
                 COMMON_CUT,
                 TOOL_PLUNGE,
                 &[
@@ -902,7 +902,7 @@ static SPECS: &[StrategySpec] = &[
                 OpKind::ScallopFinish.as_str()
             ),
             fields!(
-                &[&STAY_DOWN],
+                &[&STAY_DOWN, &WHEN_BLOCKED],
                 COMMON_CUT,
                 TOOL_PLUNGE,
                 &[&STEPOVER, &RAMP_ANGLE],

@@ -124,6 +124,7 @@ settings! {
     PLUNGE = ("plunge", "plunge_mm_min", "Plunge / ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     RAMP = ("ramp", "ramp_mm_min", "Ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     RAMP_ANGLE = ("rampAngle", "ramp_angle_deg", "Ramp angle", Deg, Positive, None, Standard, family = SettingFamily::Leads);
+    WHEN_BLOCKED = ("whenBlocked", "when_blocked", "When blocked", None, Choice(&["auto", "refuse", "trim", "pullAway"]), Some(Text("auto")), Standard, choices = options!("auto" => "Automatic", "refuse" => "Refuse posting", "trim" => "Trim", "pullAway" => "Pull away, then trim"), family = SettingFamily::Links);
     STAY_DOWN = ("stayDown", "max_stay_down_mm", "Stay down within", Mm, NonNegative, None, Standard, family = SettingFamily::Links);
     CLEARANCE = ("clearance", "clearance_z_mm", "Clearance Z", Mm, Signed, None, Standard, family = SettingFamily::Heights);
     HEIGHTS = ("heights", "heights", "Heights", None, ValueKind::Heights, None, Panel, compound = true, family = SettingFamily::Heights, widget = Some(Widget::Heights));

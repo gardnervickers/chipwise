@@ -971,8 +971,8 @@ fn a_trimmed_straight_pass_keeps_both_sides_of_a_post_it_crosses() {
         0.05,
     );
     let post = box_mesh(
-        Point3::new(-0.25, -0.25, 0.0),
-        Point3::new(0.25, 0.25, 3.0),
+        Point3::new(-0.31, -0.25, 0.0),
+        Point3::new(0.31, 0.25, 3.0),
         DQuat::IDENTITY,
     );
     let bvh = Bvh::new(&coupon.floor);
@@ -990,11 +990,14 @@ fn a_trimmed_straight_pass_keeps_both_sides_of_a_post_it_crosses() {
     let [before, after] = result.passes.as_slice() else {
         panic!("one piece each side of the post, got {:?}", result.passes);
     };
-    // The ball's 0.5 mm radius stays off the post's 0.25 mm half width.
+    // The 0.7 mm shank radius touches the 0.31 mm half width at 1.01,
+    // deliberately between the trim search stations.
     let end = before.samples.last().unwrap().tip.x;
     let start = after.samples[0].tip.x;
-    assert!((-1.1..=-0.75).contains(&end), "{end}");
-    assert!((0.75..=1.1).contains(&start), "{start}");
+    let tolerance = env.tolerance.total();
+    assert!((end + 1.01).abs() <= tolerance, "{end} {tolerance}");
+    assert!((start - 1.01).abs() <= tolerance, "{start} {tolerance}");
+    assert!(!result.avoidance.is_empty());
     assert!(before.split_after.is_some_and(SplitReason::at_obstacle));
     assert!(after.split_before.is_some_and(SplitReason::at_obstacle));
     assert_eq!(before.samples[0].tip.x, -4.0);
