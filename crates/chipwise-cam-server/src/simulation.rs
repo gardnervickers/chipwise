@@ -21,8 +21,9 @@ use chipwise_cam::{
     engine::environment::ProgramGeometry,
 };
 use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind, SweepOptions};
-use chipwise_finding::{Body, Class, Finding, Frame, Severity, code};
+use chipwise_finding::{At, Body, Class, Code, Finding, Frame, Severity, code};
 use chipwise_kinematics::{Kinematics, LoweringError, MachineBodyChecker, Pose, Setup};
+use chipwise_post::tcp;
 use chipwise_sim::{
     lowered,
     motion::{MotionProgram, MoveKind, MoveSource, OperationLines, Timing, decode_with_tools},
@@ -367,6 +368,12 @@ impl SetupSimulation {
             failure.t = time_of(&motion, &op_ids, &failure);
             issues.push(issue(&failure));
         }
+        if let Some(lowering) = &lowering {
+            for mut finding in blend_findings(setup_id, &lowering.certified().unchecked_blends) {
+                finding.t = time_of(&motion, &op_ids, &finding);
+                issues.push(issue(&finding));
+            }
+        }
         // The problem list carries what blocks the program; the decoder's
         // warnings stay in the replay's own report.
         issues.extend(
@@ -586,6 +593,43 @@ impl SetupSimulation {
 }
 
 /// The planned motion in the setup work frame, for a setup the post refused.
+/// Warnings where the post leaves corner rounding to the controller and it
+/// could not be shown clear: each located operation on its own line, and one
+/// line for a cause no operation locates.
+fn blend_findings(setup: &str, unchecked: &[tcp::UncheckedBlend]) -> Vec<Finding> {
+    let finding = |op: Option<&str>, at: Option<[f64; 3]>, reason: &str| Finding {
+        setup: Some(setup.to_owned()),
+        op: op.map(str::to_owned),
+        at: at.map(|xyz| At {
+            frame: Frame::Part,
+            xyz,
+        }),
+        detail: Some(format!("Controller corner blending is unchecked: {reason}")),
+        ..Finding::new(
+            Code::scoped(code::POST, "blend_unchecked"),
+            Class::Unsupported,
+            Severity::Warning,
+        )
+    };
+    let mut findings: Vec<_> = unchecked
+        .iter()
+        .filter(|blend| blend.at.is_some())
+        .map(|blend| finding(Some(&blend.operation), blend.at, &blend.reason))
+        .collect();
+    let mut reasons: Vec<&str> = unchecked
+        .iter()
+        .filter(|blend| blend.at.is_none())
+        .map(|blend| blend.reason.as_str())
+        .collect();
+    reasons.dedup();
+    findings.extend(
+        reasons
+            .into_iter()
+            .map(|reason| finding(None, None, reason)),
+    );
+    findings
+}
+
 fn lowered_motion(lowered: &LoweredSetup, frame: &geometry::Frame) -> MotionProgram {
     let moves = lowered::joint_moves(&lowered.lowering.lowered)
         .into_iter()
@@ -967,6 +1011,48 @@ mod tests {
     use chipwise_finding::{At, Body, Bounds, Frame, ToolPart};
 
     use super::*;
+
+    #[test]
+    fn unchecked_blends_are_one_line_per_located_operation_and_per_cause() {
+        let unchecked = |operation: &str, at, reason: &str| tcp::UncheckedBlend {
+            operation: operation.into(),
+            at,
+            reason: reason.into(),
+        };
+        let findings = blend_findings(
+            "top",
+            &[
+                unchecked(
+                    "op-a",
+                    Some([1.0, 2.0, 3.0]),
+                    "corners could reach the part",
+                ),
+                unchecked(
+                    "op-b",
+                    None,
+                    "the controller blends without a path tolerance",
+                ),
+                unchecked(
+                    "op-c",
+                    None,
+                    "the controller blends without a path tolerance",
+                ),
+            ],
+        );
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[0].op.as_deref(), Some("op-a"));
+        assert_eq!(findings[0].at.unwrap().xyz, [1.0, 2.0, 3.0]);
+        assert_eq!(findings[0].severity, Severity::Warning);
+        assert_eq!(findings[0].code.as_str(), "post.blend_unchecked");
+        assert_eq!((findings[1].op.as_deref(), findings[1].at), (None, None));
+        assert!(
+            findings[1]
+                .detail
+                .as_deref()
+                .unwrap()
+                .ends_with("without a path tolerance")
+        );
+    }
 
     /// From #116: the product replay checks the posted program against the
     /// setup's fixtures. The Bracket's own program stays clear of its vise,

@@ -264,7 +264,7 @@ impl<'a> Timing<'a> {
             curvature_per_mm: geometry.curvature,
             curvature_vector_rate_per_mm2: geometry.curvature_rate,
         });
-        if !deviation_mm.is_finite() || deviation_mm < 0.0 {
+        if deviation_mm.is_nan() || deviation_mm < 0.0 {
             return Err(FeedsError::new("Expected nonnegative blend tolerance"));
         }
         self.owners.push((index, deviation_mm));

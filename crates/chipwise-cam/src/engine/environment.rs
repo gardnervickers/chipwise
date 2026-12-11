@@ -72,7 +72,7 @@ pub(crate) fn machine_model(definition: &chipwise_tools::Machine) -> Result<Mach
     // Feeds-only and offline rotary profiles retain the existing XYZ
     // lowering defaults. These profiles supply no machine collision model.
     static FALLBACK: OnceLock<Result<MachineModel, String>> = OnceLock::new();
-    FALLBACK
+    let fallback = FALLBACK
         .get_or_init(|| {
             let mut source = chipwise_kinematics::profiles::named("xyz")
                 .map_err(|error| error.to_string())?
@@ -83,7 +83,14 @@ pub(crate) fn machine_model(definition: &chipwise_tools::Machine) -> Result<Mach
             source.additional_fields.remove("body_collision_exclusions");
             MachineModel::from_machine(&source).map_err(|error| error.to_string())
         })
-        .clone()
+        .clone()?;
+    // The controller's corner blending is the profile's own.
+    if fallback.machine().controller_blend == definition.controller_blend {
+        return Ok(fallback);
+    }
+    let mut source = fallback.machine().clone();
+    source.controller_blend = definition.controller_blend;
+    MachineModel::from_machine(&source).map_err(|error| error.to_string())
 }
 
 pub fn setup_mount(setup: &Value) -> Result<Setup, String> {

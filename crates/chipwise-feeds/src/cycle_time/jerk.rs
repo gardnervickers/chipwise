@@ -147,7 +147,8 @@ pub fn estimate(segments: &[Segment], limits: Limits) -> Result<f64, FeedsError>
 /// Seconds spent on each block of one run, with zero speed at both ends.
 ///
 /// `deviation_after(i)` is the corner rounding allowed where block `i` ends,
-/// like a controller's path mode in force when that block is queued.
+/// like a controller's path mode in force when that block is queued, and
+/// may be infinite.
 /// [Limits::deviation_mm] is not used.
 pub fn durations(
     segments: &[Segment],
@@ -179,8 +180,10 @@ pub fn durations(
         .collect();
     let mut speeds = vec![0.0; segments.len() + 1];
     for (i, pair) in segments.windows(2).enumerate() {
+        // An infinite deviation leaves only the blocks' lengths to bound
+        // the corner, like a controller blending without a tolerance.
         let deviation_mm = deviation_after(i);
-        if !deviation_mm.is_finite() || deviation_mm < 0.0 {
+        if deviation_mm.is_nan() || deviation_mm < 0.0 {
             return Err(FeedsError::new("Expected nonnegative deviation"));
         }
         speeds[i + 1] = Limits {

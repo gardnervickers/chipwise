@@ -258,17 +258,28 @@ impl LoweredSetup {
                 lowering.require_xyz_rapid_clearance(operation, requested);
             }
             if let Some(post) = post
-                && post.path_mode == Some(PathMode::Blend)
-                && env.machine.rotaries().is_empty()
+                && (post.path_mode == Some(PathMode::Blend) || chain::controller_blends(post))
             {
-                chain::certify_blending(
-                    &lowering,
-                    &program.toolpaths,
-                    scene,
-                    &env.stock,
-                    &tools,
-                    post,
-                );
+                if !env.machine.rotaries().is_empty() {
+                    // The emitter never blends rotary motion; the
+                    // controller's own rounding is not swept.
+                    if chain::controller_blends(post) {
+                        chain::leave_blending_unchecked(
+                            &program.toolpaths,
+                            post,
+                            "rotary moves are not swept with corner rounding",
+                        );
+                    }
+                } else {
+                    chain::certify_blending(
+                        &lowering,
+                        &program.toolpaths,
+                        scene,
+                        &env.stock,
+                        &tools,
+                        post,
+                    );
+                }
             }
             lowering
         };

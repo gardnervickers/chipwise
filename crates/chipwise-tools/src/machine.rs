@@ -33,6 +33,12 @@ pub struct Machine {
     /// Optional Cartesian path jerk for cycle-time estimates, in mm/s³.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_jerk_mm_s3: Option<f64>,
+    /// The path tolerance the controller blends corners with when a program
+    /// sets none, as configured at controller startup: LinuxCNC's
+    /// `RS274NGC_STARTUP_CODE` `G64 P`, or `unbounded` for a bare `G64`.
+    /// Absent means unknown, read as LinuxCNC's own default, a bare `G64`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub controller_blend: Option<ControllerBlend>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub linear_motion: Option<LinearMotion>,
     /// Declared joint names in XYZABC order. Existing profiles infer this list.
@@ -71,6 +77,34 @@ pub struct Machine {
 
 fn one() -> f64 {
     1.0
+}
+
+/// How far a controller may round a corner between blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ControllerBlend {
+    /// At most this many mm from the programmed corner, like `G64 P`.
+    Tolerance(f64),
+    /// No path tolerance, like a bare `G64`: the controller rounds corners
+    /// as far as speed requires.
+    Unbounded(Unbounded),
+}
+
+/// The `unbounded` keyword of [ControllerBlend].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unbounded {
+    Unbounded,
+}
+
+impl Machine {
+    /// The controller's corner tolerance in mm, `None` when unbounded.
+    pub fn controller_blend_mm(&self) -> Option<f64> {
+        match self.controller_blend {
+            Some(ControllerBlend::Tolerance(mm)) => Some(mm),
+            Some(ControllerBlend::Unbounded(_)) | None => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

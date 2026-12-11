@@ -24,8 +24,8 @@ use chipwise_geom::{
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{
-    Joints, LowerOptions, Lowered, LoweredItem, LoweringError, MachineGeometry, MachineModel,
-    PoseClearance, Setup,
+    Joints, LowerOptions, Lowered, LoweringError, MachineGeometry, MachineModel, PoseClearance,
+    Setup, TcpMotion,
     lower::{LowerControl, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
@@ -634,8 +634,34 @@ pub fn controller_times(
     .map_err(|error| error.to_string())
 }
 
+/// Whether the post leaves corner blending to the controller's own mode.
+pub fn controller_blends(options: &tcp::Options) -> bool {
+    !matches!(
+        options.path_mode,
+        Some(chipwise_post::PathMode::Exact | chipwise_post::PathMode::Blend)
+    )
+}
+
+/// Record that no operation's controller blending could be checked.
+pub fn leave_blending_unchecked(paths: &[Toolpath], options: &mut tcp::Options, reason: &str) {
+    options
+        .unchecked_blends
+        .extend(paths.iter().map(|path| tcp::UncheckedBlend {
+            operation: path.op.0.clone(),
+            at: None,
+            reason: reason.into(),
+        }));
+}
+
 /// Bound per-operation blending against the setup's clearance scene.
 /// The caller includes the original stock as a non-cutting assembly obstacle.
+///
+/// With [PathMode::Blend](chipwise_post::PathMode::Blend), each operation's
+/// G64 P cap is certified on its cut runs, or zero. When the post sets no
+/// path mode, the machine profile's controller blend rounds every block:
+/// each operation's lines and rapids are checked with it, and an operation
+/// that cannot be shown clear is recorded in
+/// [tcp::Options::unchecked_blends].
 pub fn certify_blending<'scene>(
     lowering: &LowerOutput,
     paths: &[Toolpath],
@@ -644,6 +670,7 @@ pub fn certify_blending<'scene>(
     tools: &BTreeMap<String, LowerTool<'_>>,
     options: &mut tcp::Options,
 ) {
+    let controller = controller_blends(options);
     let stock = stock.distance_source();
     if !lowering.machine.bodies().is_empty()
         || !stock.is_ok_and(|source| {
@@ -652,7 +679,24 @@ pub fn certify_blending<'scene>(
                 .is_ok()
         })
     {
-        options.path_mode = Some(chipwise_post::PathMode::Exact);
+        if controller {
+            leave_blending_unchecked(
+                paths,
+                options,
+                "the machine bodies or the stock cannot be swept",
+            );
+        } else {
+            options.path_mode = Some(chipwise_post::PathMode::Exact);
+        }
+        return;
+    }
+    let controller_mm = lowering.machine.machine().controller_blend_mm();
+    if controller && controller_mm.is_none() {
+        leave_blending_unchecked(
+            paths,
+            options,
+            "the controller blends without a path tolerance (bare G64)",
+        );
         return;
     }
     let mut target = ClearanceScene::with_backend(scene.backend());
@@ -668,24 +712,34 @@ pub fn certify_blending<'scene>(
     let rounding_mm = budget.share(ToleranceStage::Post) * 0.5;
     let cap = options.blend_tolerance_mm.unwrap_or(0.01);
     let mut runs = vec![Vec::new(); lowering.lowered.ops.len()];
-    for item in &lowering.lowered.items {
-        if let LoweredItem::Move(motion) = item
-            && tcp::blend_candidate(motion)
-        {
+    for motion in lowering.lowered.moves() {
+        let line = if controller {
+            matches!(motion.motion, TcpMotion::Linear | TcpMotion::Rapid)
+                && motion.from[..3] != motion.to[..3]
+        } else {
+            tcp::blend_candidate(motion)
+        };
+        if line {
             runs[motion.op].push(motion);
         }
     }
     for (path, moves) in paths.iter().zip(runs) {
-        if options.exact_operations.contains(&path.op.0) || moves.is_empty() {
+        // The controller rounds an operation that needs exact path too, since
+        // the post no longer sets G61 for it.
+        if (!controller && options.exact_operations.contains(&path.op.0)) || moves.is_empty() {
             continue;
         }
-        let extra_stage_use: f64 = ToleranceStage::ALL
-            .into_iter()
-            .filter(|&stage| stage != ToleranceStage::Post)
-            .map(|stage| (path.tolerance.used(stage) - budget.share(stage)).max(0.0))
-            .sum();
-        let cap = cap.min(rounding_mm - extra_stage_use);
-        let blend_mm = tcp::blend_tolerance_mm(budget, cap);
+        let blend_mm = match controller_mm.filter(|_| controller) {
+            Some(controller_mm) => controller_mm,
+            None => {
+                let extra_stage_use: f64 = ToleranceStage::ALL
+                    .into_iter()
+                    .filter(|&stage| stage != ToleranceStage::Post)
+                    .map(|stage| (path.tolerance.used(stage) - budget.share(stage)).max(0.0))
+                    .sum();
+                tcp::blend_tolerance_mm(budget, cap.min(rounding_mm - extra_stage_use))
+            }
+        };
         let margin = blend_mm + rounding_mm;
         let mesh_share = budget
             .share(ToleranceStage::Tessellation)
@@ -701,15 +755,20 @@ pub fn certify_blending<'scene>(
             ))
             .expect("validated rigid setup"),
         };
-        let clear = blend_mm > 0.0
-            && mesh_tolerance > margin
-            && moves.chunks(256).all(|chunk| {
-                let curves = chunk
-                    .iter()
-                    .map(|motion| LinearMove::new(pose(motion.from), pose(motion.to), assembly))
-                    .collect::<Result<Vec<_>, _>>();
-                curves.is_ok_and(|curves| {
-                    swept_clearance_batch(
+        // The first move whose rounded corners could reach the part or stock.
+        let blocked = if blend_mm > 0.0 && mesh_tolerance > margin {
+            moves
+                .chunks(256)
+                .enumerate()
+                .find_map(|(chunk_index, chunk)| {
+                    let Ok(curves) = chunk
+                        .iter()
+                        .map(|motion| LinearMove::new(pose(motion.from), pose(motion.to), assembly))
+                        .collect::<Result<Vec<_>, _>>()
+                    else {
+                        return Some(chunk_index * 256);
+                    };
+                    let clearance = swept_clearance_batch(
                         &scene,
                         assembly,
                         &curves,
@@ -718,11 +777,8 @@ pub fn certify_blending<'scene>(
                             required_margin: margin,
                             ..SweepOptions::default()
                         },
-                    )
-                    .into_iter()
-                    .all(|result| {
-                        result.is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
-                    }) && swept_gouge_batch(
+                    );
+                    let gouge = swept_gouge_batch(
                         &target,
                         assembly,
                         &curves,
@@ -731,16 +787,38 @@ pub fn certify_blending<'scene>(
                             required_margin: margin,
                             ..SweepOptions::default()
                         },
-                    )
-                    .into_iter()
-                    .all(|result| {
-                        result.is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
-                    })
+                    );
+                    clearance
+                        .into_iter()
+                        .zip(gouge)
+                        .position(|(clearance, gouge)| {
+                            !clearance
+                                .is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
+                                || !gouge
+                                    .is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
+                        })
+                        .map(|index| chunk_index * 256 + index)
                 })
-            });
-        options
-            .operation_blend_caps_mm
-            .insert(path.op.0.clone(), if clear { blend_mm } else { 0.0 });
+        } else {
+            Some(0)
+        };
+        if controller {
+            if let Some(index) = blocked {
+                let [x, y, z, ..] = moves[index].from;
+                options.unchecked_blends.push(tcp::UncheckedBlend {
+                    operation: path.op.0.clone(),
+                    at: (blend_mm > 0.0 && mesh_tolerance > margin).then_some([x, y, z]),
+                    reason: format!(
+                        "corners rounded by {blend_mm} mm could reach the part or stock"
+                    ),
+                });
+            }
+        } else {
+            options.operation_blend_caps_mm.insert(
+                path.op.0.clone(),
+                if blocked.is_none() { blend_mm } else { 0.0 },
+            );
+        }
     }
 }
 

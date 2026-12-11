@@ -440,9 +440,17 @@ reports the same codes.
 
 A posted LinuxCNC wear contour stops before compensation if the tool-table diameter entry is outside the allowed wear range.
 
-LinuxCNC export accepts `options.path_mode` with `blend`, `exact`,
-and `off`. The default `blend` spends part of the operation's tolerance
-budget on eligible cuts, subject to `options.blend_tolerance_mm` as a
-cap. `exact` selects G61 and `off` retains the dialect's G61 preamble.
+LinuxCNC export accepts `options.path_mode` with `off`, `blend` and
+`exact`. The default `off`, like Fusion's LinuxCNC post, writes no G64 or
+G61: the controller's startup mode applies, given by the machine
+profile's `controller_blend` (mm, or `unbounded` for a bare G64, which is
+also what an absent value means). Its rounded corners are swept against
+the part and stock with that tolerance, and an operation that cannot be
+shown clear gets a `post.blend_unchecked` warning in the replay. `blend`
+spends part of the operation's tolerance budget on eligible cuts with
+G64 P, subject to `options.blend_tolerance_mm` as a cap, and G61
+elsewhere. `exact` selects G61. Native splines need `exact` or `blend`.
 Posted sections include the applied `pathControl`. Files include
-`cycleTimeJerkS` when the machine profile provides jerk and acceleration.
+`cycleTimeJerkS` when the machine profile provides jerk and acceleration,
+timed with the path mode the program runs in; the replay manifest gives
+the same model as `machineTotal` and per-operation `machineTime`.

@@ -11,8 +11,8 @@ mod pivot;
 mod readback;
 
 pub use dialect::{
-    AngularFeed, Descriptor, Dialect, FeedLimit, Options, Orientation, Switch, lookup, pivot_for,
-    registry,
+    AngularFeed, Descriptor, Dialect, FeedLimit, Options, Orientation, Switch, UncheckedBlend,
+    lookup, pivot_for, registry,
 };
 pub use emit::{blend_candidate, blend_tolerance_mm};
 
@@ -334,9 +334,12 @@ pub fn post(
     Ok(plan.posted)
 }
 
-/// The G64 P, in mm, in force where each flattened move ends; zero for G61.
+/// The corner tolerance, in mm, in force where each flattened move ends:
+/// zero for G61 and infinite for a bare G64.
 ///
-/// Follows the emitter without emitting: a run blends only XYZ cut lines of
+/// With no path mode written, the machine profile's controller blend applies
+/// to every block. Otherwise follows the emitter without emitting: a run
+/// blends only XYZ cut lines of
 /// one operation and tool that continue into another such line, within the
 /// operation's certified cap. Links, retracts and each run's last cut end
 /// in exact path, as do native splines and wear-compensated moves.
@@ -345,6 +348,16 @@ pub fn controller_blend_mm(
     dialect: &dyn Dialect,
     options: &Options,
 ) -> Vec<f64> {
+    if !matches!(options.path_mode, Some(PathMode::Exact | PathMode::Blend)) {
+        // No path control is written: every block ends in the controller's
+        // own mode, infinite for a bare G64.
+        let controller = request
+            .machine
+            .machine()
+            .controller_blend_mm()
+            .unwrap_or(f64::INFINITY);
+        return vec![controller; request.lowered.moves().count()];
+    }
     let budget = request
         .lowering_options
         .map_or_else(ToleranceBudget::finishing, |o| o.tolerance);

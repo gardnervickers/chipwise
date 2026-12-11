@@ -43,8 +43,25 @@ fn budgeted_blends_are_modal_and_shorten_segmented_timing() {
         operation_blend_caps_mm: [("fine".into(), 0.0005)].into(),
         ..Options::default()
     };
-    let exact = job.post("linuxcnc-tcp", &Options::default());
+    let exact = job.post(
+        "linuxcnc-tcp",
+        &Options {
+            path_mode: Some(PathMode::Exact),
+            ..Options::default()
+        },
+    );
     let blend = job.post("linuxcnc-tcp", &options);
+    // By default the post sets no path mode, like Fusion's: the controller's
+    // own blending, unbounded for this profile, applies to every block.
+    let controller = job.post("linuxcnc-tcp", &Options::default());
+    assert!(!controller.text.contains("G61") && !controller.text.contains("G64"));
+    assert!(
+        controller
+            .path_control
+            .iter()
+            .all(|control| control.mode == "off")
+    );
+    assert!(controller.cycle_time_jerk_s.unwrap() < blend.cycle_time_jerk_s.unwrap());
     assert_eq!(blend.text.matches("G64 ").count(), 2);
     assert!(blend.text.contains("G64 P0.0025 Q0\n"));
     assert!(blend.text.contains("G64 P0.0005 Q0\n"));
