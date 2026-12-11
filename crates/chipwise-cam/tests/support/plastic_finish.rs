@@ -63,6 +63,7 @@ fn outside_profile(material: &str, prefs: &JobPreferences, wanted: Value) -> Out
         finish_tolerance_mm: defaults.finish_tolerance_mm,
         roughing_full_depth: false,
         facing_handoff: FacingHandoff::default(),
+        previous_finish: None,
     };
     let result = context.calculate(&operation, target, &wanted);
     context.update_operation(&mut operation, target);

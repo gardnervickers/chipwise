@@ -449,6 +449,7 @@ fn cutting_matches_the_golden() {
                     finish_tolerance_mm: defaults.finish_tolerance_mm,
                     roughing_full_depth: false,
                     facing_handoff: FacingHandoff::default(),
+                    previous_finish: None,
                 };
                 let prefix = format!("{sample}/{setup_id}/{material}/{machine_id}");
                 for op in &operations {

@@ -2,6 +2,7 @@
 
 use crate::engine::spec::settings as setting;
 use crate::spec::OpKind;
+use chipwise_ops_surface::rest::ReferenceTool;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
@@ -148,6 +149,37 @@ impl<'a> Library<'a> {
     pub(crate) fn with_max_shank(mut self, limit: Option<f64>) -> Self {
         self.max_shank = limit;
         self
+    }
+
+    pub(crate) fn finish_reference(
+        &self,
+        kind: OpKind,
+        tool_id: &str,
+        allowance_mm: f64,
+    ) -> Option<ReferenceTool> {
+        if !matches!(
+            kind,
+            OpKind::ParallelFinish
+                | OpKind::SteepShallowFinish
+                | OpKind::ScallopFinish
+                | OpKind::WaterlineFinish
+                | OpKind::Rest
+        ) {
+            return None;
+        }
+        let tool = self.tools.iter().copied().find(|t| id(t) == tool_id)?;
+        let diameter_mm = diameter(tool);
+        let corner_radius_mm = match tool["type"].as_str()? {
+            "ball_mill" => diameter_mm / 2.0,
+            "bull_mill" => tool["corner_radius"].as_f64()?,
+            "end_mill" => 0.0,
+            _ => return None,
+        };
+        Some(ReferenceTool {
+            diameter_mm,
+            corner_radius_mm,
+            allowance_mm,
+        })
     }
 
     /// Whether the machine's spindle can hold the tool's shank.
@@ -1145,6 +1177,44 @@ fn chamfer_calculation_target(regions: &[Value], wanted: &Value, reach: f64) -> 
     Some(combined)
 }
 
+/// The last actual finish at one fixed orientation. A nominal cutter
+/// envelope assumes it could reach to the bottom of the rest operation.
+pub(crate) struct FinishedSurface {
+    orientation: Option<crate::Orientation>,
+    floor: Option<f64>,
+    tool: ReferenceTool,
+}
+
+impl FinishedSurface {
+    fn limit(op: &Operation) -> Option<f64> {
+        op.overrides
+            .get(setting::FLOOR_Z.native)
+            .and_then(Value::as_f64)
+    }
+
+    pub(crate) fn new(op: &Operation, tool: ReferenceTool) -> Self {
+        Self {
+            orientation: op.orientation,
+            floor: Self::limit(op),
+            tool,
+        }
+    }
+
+    pub(crate) fn reference(history: &[Self], op: &Operation) -> Option<ReferenceTool> {
+        if op.kind != OpKind::Rest {
+            return None;
+        }
+        let last = history
+            .iter()
+            .rev()
+            .find(|s| s.orientation == op.orientation)?;
+        // Below an earlier finish's explicit depth limit, use the actual stock.
+        last.floor
+            .is_none_or(|z| Self::limit(op).is_some_and(|limit| limit >= z))
+            .then_some(last.tool)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct CutContext<'a> {
     pub tools: &'a Library<'a>,
@@ -1162,6 +1232,7 @@ pub(crate) struct CutContext<'a> {
     pub finish_tolerance_mm: f64,
     pub roughing_full_depth: bool,
     pub facing_handoff: FacingHandoff,
+    pub previous_finish: Option<ReferenceTool>,
 }
 
 impl CutContext<'_> {
@@ -1591,7 +1662,12 @@ impl CutContext<'_> {
             }
         }
         if crate::operation_targets::rest_kind(operation.kind.as_str()) {
-            operation_settings::resolve_rest(&mut settings, wanted, operation.kind);
+            operation_settings::resolve_rest(
+                &mut settings,
+                wanted,
+                operation.kind,
+                self.previous_finish,
+            );
         }
         if matches!(kind, Facing | Flat) {
             // Recessed floors can need an in-floor ramp through the skin
