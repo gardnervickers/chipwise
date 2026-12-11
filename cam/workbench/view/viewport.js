@@ -866,7 +866,7 @@ export class Viewport extends EventTarget {
     } else this.stage.position.set(0,0,0);
     this.tool.position.copy(tip);
     this.tool.quaternion.setFromUnitVectors(new V3(0,0,1),axis.normalize());
-    this.tool.visible = this.layers.paths && !this.toolQuiet() && this.toolKey !== undefined && this.toolKey !== '';
+    this.tool.visible = !this.angleTool && this.layers.paths && !this.toolQuiet() && this.toolKey !== undefined && this.toolKey !== '';
     this.head.position.set(0,90,tip.z+120);
   }
 
@@ -1169,12 +1169,63 @@ export class Viewport extends EventTarget {
     return !hit || hit.distance >= far - Math.max(.3, far*1e-3);
   }
 
+  // Intersect the pointer with a plane in the setup's zero-angle frame.
+  pickRestingPlane(x, y, point, direction) {
+    this.raycaster.setFromCamera(this.ndc(x, y), this.camera);
+    const ray = this.raycaster.ray.clone().applyMatrix4(this.zeroAngleWorld().invert());
+    const normal = new V3(...direction);
+    if (Math.abs(ray.direction.dot(normal)) < .08) return null;
+    return ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(normal, new V3(...point)), new V3())?.toArray();
+  }
+
+  zeroAngleWorld() {
+    const matrix = this.work.matrixWorld.clone();
+    return this.turn ? matrix.multiply(this.turn.clone().invert()) : matrix;
+  }
+
+  // The dial has its own tool at the ring, away from any previous cut.
+  setAngleTool(tip, direction, tool) {
+    if (!tip) {
+      if (this.angleTool) { this.work.remove(this.angleTool); dispose(this.angleTool); this.angleTool = null; }
+      this.placeTool();
+      this.dirty();
+      return;
+    }
+    const key = tool?.revolved ?? tool;
+    if (!this.angleTool || this.angleToolKey !== key) {
+      if (this.angleTool) { this.work.remove(this.angleTool); dispose(this.angleTool); }
+      this.angleTool = tool?.revolved ? toolModel(tool) : new THREE.Group();
+      if (!tool?.revolved && tool?.diameter > 0) {
+        const cutter = new THREE.MeshStandardMaterial({color:0xf2f6fb});
+        const holder = new THREE.MeshStandardMaterial({color:0x9db8e0,transparent:true,opacity:.55});
+        const flute = Math.min(tool.stickout, tool.flute_length ?? tool.stickout);
+        for (const [material, diameter, bottom, length] of [
+          [cutter,tool.diameter,0,flute],
+          [cutter,tool.shank_diameter ?? tool.diameter,flute,tool.stickout-flute],
+          [holder,tool.holder_diameter,tool.stickout,tool.holder_length],
+        ]) {
+          if (!(diameter > 0 && length > 0)) continue;
+          const mesh = new THREE.Mesh(new THREE.CylinderGeometry(diameter/2,diameter/2,length,24), material);
+          mesh.rotation.x = Math.PI/2;
+          mesh.position.z = bottom + length/2;
+          this.angleTool.add(mesh);
+        }
+      }
+      this.angleToolKey = key;
+      this.work.add(this.angleTool);
+    }
+    this.angleTool.position.fromArray(tip);
+    this.angleTool.quaternion.setFromUnitVectors(new V3(0,0,1),new V3(...direction));
+    this.tool.visible = false;
+    this.dirty();
+  }
+
   // Screen positions of setup-frame points given as arrays.
   projectAll(points) { return points.map((p) => this.project(new V3(...p))); }
 
   // Screen position of a setup-frame point, in CSS pixels relative to the canvas.
-  project(point) {
-    const p = (Array.isArray(point) ? new V3(...point) : point.clone()).applyMatrix4(this.work.matrixWorld).project(this.camera);
+  project(point, zeroAngle = false) {
+    const p = (Array.isArray(point) ? new V3(...point) : point.clone()).applyMatrix4(zeroAngle ? this.zeroAngleWorld() : this.work.matrixWorld).project(this.camera);
     const r = this.canvas.getBoundingClientRect();
     return {x:(p.x+1)/2*r.width, y:(1-p.y)/2*r.height, behind:p.z > 1};
   }

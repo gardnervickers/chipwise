@@ -11,6 +11,7 @@ import { opAct } from './edits.ts';
 import { openTabAt } from './inspect.ts';
 import { closeDrawer, hideShop } from './shop.ts';
 import { update } from './view.ts';
+import { closeDial } from './angle.ts';
 
 export function deletesToolpath(target: Element | null) {
   return Boolean(S.doc?.ops.has(S.selected) && !pickBox(openOp()) && !S.sel && !S.panel && target?.closest?.('.left'));
@@ -20,6 +21,7 @@ export function onKey(e: KeyboardEvent) {
   if (S.shop.open) { if (e.key === 'Escape') hideShop(); return; }
   if (e.key === 'Escape' && S.drawer?.open) { closeDrawer(); return; }
   if (S.ctxMenu && e.key === 'Escape') { S.ctxMenu = null; redraw(); return; }
+  if (e.key === 'Escape' && closeDial()) { e.preventDefault(); return; }
   const target = e.target as HTMLElement;
   if (target.closest?.('input,select,textarea,[role="slider"]')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void saveJob(); return; }

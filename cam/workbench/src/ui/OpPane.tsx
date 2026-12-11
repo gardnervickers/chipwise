@@ -12,6 +12,7 @@ import { changedFrom, problemStep, stepLine } from '../../contracts/opsteps.js';
 import { depthLine } from '../../contracts/planes.js';
 import { S, litSig, version, viewport } from '../app/state.ts';
 import { updating } from '../app/plan.ts';
+import { activeDial, closeDial, commitAngle, dial, toggleDialTurn } from '../app/angle.ts';
 import { cutData, indexes, needsTargets, openStep, openTab, targetSpec, opGroups } from '../app/inspect.ts';
 import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
@@ -183,6 +184,9 @@ const boundsOf = (op: any) => S.job!.setups?.find((s) => s.ops?.some((o) => o.id
 // or edge picked on the part (kept linked to it, and flippable), or typed
 // rotary angles. Under it, the rotary position the plan used.
 function Direction({op}: {op: any}) {
+  dial.value;
+  const current = activeDial();
+  const ring = current?.op === op.id ? current : null;
   const o = op.orientation;
   const picking = S.orientPick === op.id;
   const pending = S.anglesPending === op.id;
@@ -204,9 +208,14 @@ function Direction({op}: {op: any}) {
   } else if (mode === 'angles') {
     const lower = Object.fromEntries(Object.entries(index ?? {}).map(([axis, v]) => [axis.toLowerCase(), v]));
     detail = <div class="fields">{(S.job!.rotaryAxes ?? []).map((axis: string) => {
-      const value = o?.kind === 'rotary' ? o[axis.toLowerCase()] ?? 0 : lower[axis.toLowerCase()] ?? 0;
+      const value = ring && axis === 'A' ? ring.angle
+        : o?.kind === 'rotary' ? o[axis.toLowerCase()] ?? 0 : lower[axis.toLowerCase()] ?? 0;
+      const setAngle = (text: string) => {
+        if (ring && axis === 'A') commitAngle(Number(text.replace(',', '.').trim()));
+        else opAction(op, 'direction-angle', {axis, value:text});
+      };
       return <div key={axis} class="fld"><label for={`dir-${axis}`}>{axis}</label><div class="box unit" style={{'--unit-w':'26px'} as any}>
-        <Input id={`dir-${axis}`} class="num" inputMode="decimal" value={num(value, 3)} onCommit={(v) => opAction(op, 'direction-angle', {axis, value:v})} /><span class="u">°</span></div></div>;
+        <Input id={`dir-${axis}`} class="num" inputMode="decimal" value={num(value, 3)} disabled={!!ring?.pending} onCommit={setAngle} /><span class="u">°</span></div></div>;
     })}</div>;
     at = '';
   }
@@ -217,6 +226,11 @@ function Direction({op}: {op: any}) {
         <button key={value} aria-pressed={mode === value} onClick={() => opAction(op, 'direction', {value})}>{label}</button>)}
     </div>
     {detail}
+    {ring && <div class="acts">
+      {ring.physical?.table && <button class="btn small" aria-pressed={ring.turn} onClick={toggleDialTurn}>Rotate part</button>}
+      <button class="btn small quiet" onClick={closeDial}>Close dial</button>
+    </div>}
+    {ring && !ring.physical && <p class={cx('note', ring.error && 'warn')} role="status">{ring.error || 'Loading the A-axis dial…'}</p>}
     {at && <p class="note num">{at}</p>}
   </div>;
 }

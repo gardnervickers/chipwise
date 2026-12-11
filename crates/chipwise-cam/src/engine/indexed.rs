@@ -2,8 +2,9 @@
 
 use crate::spec::OpKind;
 use chipwise_geom::{Point3, PointIn, Unit3};
-use chipwise_kinematics::{Joints, MachineModel, Setup};
+use chipwise_kinematics::{JointName, Joints, MachineModel, RotaryTravel, Setup};
 use chipwise_ops_rotary::indexed::{self, Index};
+use chipwise_tools::RotarySide;
 use serde_json::{Value, json};
 
 use super::{ChainGeometry, NextPlanError, environment, input_error};
@@ -89,8 +90,33 @@ impl Planned {
             "orientation": orientation, "axis": axis.get().to_array(),
             "nearestAxis": index.axis.get().to_array(), "angles": words(&machine, index.joints),
             "previousAngles": current, "inTravel": codes.is_empty(), "errorDeg": error, "codes": codes,
+            "dial": single_a_dial(&machine),
         }))
     }
+}
+
+// The dial works in the zero-angle work frame, where the spindle is +Z.
+// Its positive direction follows the physical sign, including inverse table motion.
+fn single_a_dial(machine: &MachineModel) -> Option<Value> {
+    let [rotary] = machine.rotaries() else {
+        return None;
+    };
+    if rotary.name != JointName::A {
+        return None;
+    }
+    let direction = rotary.direction.get();
+    let table = rotary.side == RotarySide::Table;
+    let travel = match rotary.travel {
+        RotaryTravel::Continuous => None,
+        RotaryTravel::Limited { min, max } => Some([min, max]),
+    };
+    Some(json!({
+        "direction": direction.to_array(),
+        "point": rotary.pivot,
+        "sign": rotary.sign,
+        "table": table,
+        "travel": travel,
+    }))
 }
 
 // Geometry explicitly drawn for an index uses that chart. Generated planar

@@ -14,6 +14,7 @@ import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { chartToModel, dragLevel, movedBottom, heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from '../../contracts/planes.js';
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../contracts/snaps.js';
 import { toModel, toWork } from '../../contracts/items.js';
+import { activeDial, pickDialFace, syncDial } from './angle.ts';
 import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
 import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
@@ -339,6 +340,13 @@ export function hover(detail: any) {
     viewport.canvas.style.cursor = 'crosshair';
     return;
   }
+  if (activeDial()) {
+    const face = viewport.pick(detail.x, detail.y)?.face;
+    hideLens();
+    viewport.setHighlight(selectionFaces(), face ? [face] : []);
+    viewport.canvas.style.cursor = face ? 'crosshair' : 'grab';
+    return;
+  }
   // Picking a tool direction: any face or edge will do, so no feature tags.
   if (S.orientPick) { hideLens(); S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
   if (S.armed && S.panel?.kind === 'setup') { axisHover(detail); return; }
@@ -384,6 +392,11 @@ export function click(detail: any) {
   if (S.doc?.ops.has(S.selected) && !openOp()) return;
   if (S.armed && S.panel?.kind === 'setup') { pickSetupAxis(aimAtCursor(detail)); return; }
   if (S.valuePick && S.valuePick.op === openOp()?.id) { pickValue(S.valuePick, detail); return; }
+  if (activeDial()) {
+    const face = viewport.pick(detail.x, detail.y)?.face;
+    if (face) pickDialFace(face);
+    return;
+  }
   if (S.orientPick) { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
   // With a toolpath open, the part takes clicks only while one of its
@@ -968,6 +981,12 @@ export function syncPlanes() {
   const op = S.doc && S.selected && !S.panel && !S.adding && S.doc.ops.get(S.selected);
   const info = op && S.doc.opSetup.get(op.id) === viewport.active && heightsOf(withPending(op));
   const limits = rectanglePlane(op);
+  if (syncDial()) {
+    viewport.setPlanes([]);
+    S.planeTags = [];
+    placeTags();
+    return;
+  }
   const chart = info && stepOpen(info.field.step) && info.readout?.chart;
   if (!chart) {
     viewport.setPlanes(limits);
