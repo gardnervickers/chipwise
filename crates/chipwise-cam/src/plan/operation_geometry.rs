@@ -644,7 +644,10 @@ pub(super) fn spots(holes: &[Value]) -> Vec<Value> {
     holes
         .iter()
         .filter_map(|hole| {
-            let z = hole["top_z"].as_f64()?;
+            // The pilot's mouth is the seat floor in a stepped hole.
+            let z = hole["bore_top_z"]
+                .as_f64()
+                .or_else(|| hole["top_z"].as_f64())?;
             let diameter = hole["diameter"].as_f64()?;
             let depth = (diameter * 0.1).clamp(0.1, 0.8);
             let mut spot = json!({

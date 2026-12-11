@@ -321,6 +321,8 @@ pub(super) const DRILL_FIELDS: &[&Setting] = &[
 pub(super) const TAP_FIELDS: &[&Setting] = &[&THREAD, &DEPTH, &TOOL];
 pub(super) const THREAD_FIELDS: &[&Setting] = &[
     &THREAD,
+    &THREAD_MAJOR,
+    &PITCH,
     &DEPTH,
     &THREAD_DIRECTION,
     &RADIAL_PASSES,

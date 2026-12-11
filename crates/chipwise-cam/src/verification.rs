@@ -61,13 +61,22 @@ pub fn threaded_holes(part: &crate::Part) -> Vec<ThreadedHole> {
             let id = feature["id"].as_str()?;
             let record = &feature["record"];
             let (diameter, depth) = (record["diameter"].as_f64()?, record["depth"].as_f64()?);
+            if record["interrupted"] == true {
+                return None;
+            }
             let guess = part.analysis["recognized_threads"]
                 .get(id)
                 .and_then(|guess| serde_json::from_value::<ThreadGuess>(guess.clone()).ok())
                 .or_else(|| {
                     recognize_thread_diameter(diameter, depth, record["bottom"] == "through")
                 })?;
-            if guess.basis == ThreadBasis::NominalMajorDiameter {
+            // A standard pilot can itself be a nominal bore size (e.g.
+            // Ø12 for M14×2). Keep it pickable but require explicit intent
+            // to report a missing thread on such an ambiguous diameter.
+            if guess.basis == ThreadBasis::NominalMajorDiameter
+                || (guess.basis == ThreadBasis::TapDrillDiameter
+                    && chipwise_part_insight::near_nominal_metric(diameter))
+            {
                 return None;
             }
             let axis = point(&record["axis"])?;

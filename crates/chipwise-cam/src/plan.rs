@@ -9,7 +9,9 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 
 mod operation_geometry;
+mod prongs;
 pub(crate) use operation_geometry::chamfer_edge_data;
+pub(crate) use prongs::join_prongs;
 
 pub const PLAN_FORMAT: &str = "specify-cam-plan";
 
@@ -550,6 +552,9 @@ pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<
         .collect();
     let mut drills = Vec::new();
     let mut seats = Vec::new();
+    let mut warnings = Vec::new();
+    let requested = threads(&part.analysis, &mut warnings);
+    let mut thread_targets = Vec::new();
     for feature in part.analysis["features"]
         .as_array()
         .into_iter()
@@ -599,7 +604,37 @@ pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<
                 "cbore",
             ))?);
         }
-        drills.push(place(template(strategy_targets::HOLES, "hole"))?);
+        let mut drill = place(template(strategy_targets::HOLES, "hole"))?;
+        if let Some(thread) = requested.get(id) {
+            // Use the same pilot and usable length as a conventional setup,
+            // with depths and centres expressed in this operation's chart.
+            let mut hole = Hole {
+                feature: id.to_owned(),
+                center: drill["centers"][0].clone(),
+                top_z: f(&drill, "top_z")?,
+                bore_top_z: f(&drill, "bore_top_z")?,
+                bottom_z: f(&drill, "bottom_z")?,
+                tip_limit_z: None,
+                diameter: f(&drill, "diameter")?,
+                bottom: record["bottom"].as_str().unwrap_or_default().into(),
+                exit_clear: None,
+                enlargements: Vec::new(),
+                csink: false,
+                thread: None,
+            };
+            attach_thread(&mut hole, Some(thread), &mut warnings);
+            if let Some(mut target) = thread_operations(std::slice::from_ref(&hole)).pop() {
+                drill["thread"] = hole.thread.unwrap();
+                if target["optional_thread"] != true && target["finished_thread_diameter"] == true {
+                    drill["diameter"] = target["start_diameter"].clone();
+                }
+                target["target_key"] = json!(format!("axis-thread-{id}"));
+                target["index_chart"] = json!(true);
+                target["hole_faces"] = drill["hole_faces"].clone();
+                thread_targets.push(target);
+            }
+        }
+        drills.push(drill);
     }
     let mut templates = operation_geometry::spots(&drills);
     for (spot, drill) in templates.iter_mut().zip(&drills) {
@@ -613,6 +648,7 @@ pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<
     }
     templates.extend(drills);
     templates.extend(seats);
+    templates.extend(thread_targets);
     Ok(templates)
 }
 
@@ -1072,6 +1108,9 @@ fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thre
             continue;
         };
         let record = &hole["record"];
+        if record["interrupted"] == true {
+            continue;
+        }
         let guess = analysis["recognized_threads"]
             .get(id)
             .and_then(|guess| serde_json::from_value::<ThreadGuess>(guess.clone()).ok())
@@ -1336,6 +1375,13 @@ fn hole_geometry<'a>(
             ));
         }
     }
+    attach_thread(&mut hole, thread, &mut warnings);
+    hole.csink = truthy(record.get("csink")) && !chosen.reversed;
+    Ok(Ok((name, hole, warnings)))
+}
+
+fn attach_thread(hole: &mut Hole, thread: Option<&Thread>, warnings: &mut Vec<String>) {
+    let id = &hole.feature;
     if let Some(thread) = thread {
         let top = hole.bore_top_z;
         let length = top - hole.bottom_z;
@@ -1391,8 +1437,6 @@ fn hole_geometry<'a>(
             ));
         }
     }
-    hole.csink = truthy(record.get("csink")) && !chosen.reversed;
-    Ok(Ok((name, hole, warnings)))
 }
 
 /// Holes of one diameter, depth and ending as one operation over their centres, in the order of
@@ -2746,9 +2790,10 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             continue;
         }
         let drill_ops = hole_operations(holes);
-        let mut hole_ops = operation_geometry::spots(&drill_ops);
+        // Clear a seat before spotting the narrower pilot on its floor.
+        let mut hole_ops = counterbore_operations(holes);
+        hole_ops.extend(operation_geometry::spots(&drill_ops));
         hole_ops.extend(drill_ops);
-        hole_ops.extend(counterbore_operations(holes));
         let mut thread_ops = thread_operations(holes);
         for thread in &mut thread_ops {
             if options.tap_threads && thread["left_hand"] != true {
@@ -3096,4 +3141,48 @@ mod finish_surface_tests {
         assert_eq!(fillet([0., 0., 1.], "concave"), None);
         assert_eq!(fillet([1., 0., 0.], "convex"), None);
     }
+}
+
+#[test]
+fn radial_thread_uses_the_pilot_in_the_index_chart() {
+    let mut part =
+        crate::analyse_step(include_bytes!("../../../cam/fixtures/coupons/holes.step")).unwrap();
+    let feature = part.analysis["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == "holes:7")
+        .unwrap();
+    feature["record"]["axis"] = json!([-1., 0., 0.]);
+    feature["record"]["location"] = json!([10., 0., 0.]);
+    let setup = json!({"rotation":[[0.,1.,0.],[0.,0.,1.],[1.,0.,0.]], "origin_model":[11.,0.,0.]});
+    let templates = holes_along_axis(&part, &setup).unwrap();
+    let target = templates
+        .iter()
+        .find(|target| target["kind"] == strategy_targets::THREAD)
+        .unwrap();
+    assert_eq!(target["features"], json!(["holes:7"]));
+    assert_eq!(target["major"], 5.);
+    assert_eq!(target["start_diameter"], 4.2);
+    assert_eq!(target["pitch"], 0.8);
+    assert_eq!(target["top_z"], -1.);
+    assert_eq!(target["index_chart"], true);
+
+    let mut plain = part.analysis["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "holes:7")
+        .unwrap()
+        .clone();
+    plain["id"] = json!("holes:plain");
+    plain["record"]["diameter"] = json!(12.);
+    plain["record"]["depth"] = json!(25.);
+    part.analysis["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(plain);
+    let threads = crate::verification::threaded_holes(&part);
+    assert!(threads.iter().any(|t| t.feature == "holes:7"));
+    assert!(!threads.iter().any(|t| t.feature == "holes:plain"));
 }

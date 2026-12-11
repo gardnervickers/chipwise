@@ -364,6 +364,15 @@ fn items(row: &Value) -> Vec<Value> {
 /// toolpath, or a fix a verification finding names.
 fn fixes_from_row(row: &Value, op: Option<Op>) -> Vec<Value> {
     let mut fixes = Vec::new();
+    if let Some(op) = op
+        && row["source"] == "planner"
+    {
+        fixes.extend(
+            rows(&op.view["refusal"]["actions"])
+                .filter(|action| action["commands"].is_array())
+                .cloned(),
+        );
+    }
     for fix in [&row["fix"], &row["target"]["fix"]] {
         if let Some(settings) = fix["settings"].as_object()
             && fix["patch"].is_null()

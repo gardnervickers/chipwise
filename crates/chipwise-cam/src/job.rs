@@ -353,13 +353,17 @@ impl<'a> Library<'a> {
                 .is_some_and(|pilot| (pilot - diameter(target)).abs() < 1e-6);
         let drill = |tool: &Value| {
             let gap = diameter(target) - diameter(tool);
+            // A fixed-size counterbore cannot cut a second diameter.
+            if model == CutModel::Bore && target["requires_interpolation"] == true {
+                return false;
+            }
+            if model == CutModel::Drilling
+                && let Some(pilot) = wanted[setting::PILOT_DIAMETER.native].as_f64()
+            {
+                return gap >= -1e-9 && (pilot - diameter(tool)).abs() <= 1e-6;
+            }
             (-1e-9..=self.drill_tolerance).contains(&gap)
                 || thread_pilot && gap.abs() <= self.drill_tolerance.min(0.035)
-                || model == CutModel::Drilling
-                    && gap > 0.0
-                    && wanted[setting::PILOT_DIAMETER.native]
-                        .as_f64()
-                        .is_some_and(|pilot| (pilot - diameter(tool)).abs() <= 1e-6)
         };
         let bore_diameter = diameter(target) - 2.0 * bore_wall_stock(wanted);
         let bore = |tool: &Value| diameter(tool) < bore_diameter - 0.05;
@@ -422,28 +426,7 @@ impl<'a> Library<'a> {
                         .zip(target["pitch"].as_f64())
                         .is_some_and(|(tool, thread)| (tool - thread).abs() <= 1e-6))
         };
-        let thread_diameter = |tool: &Value| {
-            let major = target["major"].as_f64().unwrap_or(0.);
-            target["start_diameter"].as_f64().is_some_and(|start| {
-                diameter(tool) < start - 0.05
-                    && tool["neck_diameter"].as_f64().is_some_and(|neck| {
-                        neck / 2. < (start - major + diameter(tool)) / 2. - 0.01
-                    })
-            })
-        };
-        let thread = |tool: &Value| {
-            let pitch = target["pitch"].as_f64().unwrap_or(0.);
-            let minimum = tool["min_pitch_mm"].as_f64().unwrap_or(0.);
-            let maximum = tool["max_pitch_mm"].as_f64().unwrap_or(f64::INFINITY);
-            let fixed_pitch = if tool["thread_form"] == "single_point" {
-                None
-            } else {
-                tool["pitch_mm"].as_f64()
-            };
-            thread_diameter(tool)
-                && (minimum..=maximum).contains(&pitch)
-                && fixed_pitch.is_none_or(|tool_pitch| (tool_pitch - pitch).abs() <= 1e-6)
-        };
+        let thread = |tool: &Value| thread_mill_fit(tool, target).is_ok();
         let finish = |tool: &Value| {
             target["max_tool_diameter"]
                 .as_f64()
@@ -525,11 +508,11 @@ impl<'a> Library<'a> {
                 CutModel::Tapping
                     if shape == "thread_mill"
                         && wanted[setting::TAP_MODE.native] == TAP_THREAD_MILL
-                        && thread_diameter(tool) =>
+                        && thread(tool) =>
                 {
                     Some(CutKind::ThreadMill)
                 }
-                CutModel::ThreadMill if preferred_shape && thread_diameter(tool) => {
+                CutModel::ThreadMill if preferred_shape && thread(tool) => {
                     Some(CutKind::ThreadMill)
                 }
                 _ => None,
@@ -799,12 +782,74 @@ impl<'a> Library<'a> {
         } else {
             auto
         };
-        let tool = selected
-            .ok_or_else(|| format!("No compatible tool in the effective catalog for {kind}"))?;
-        let cut_kind =
-            tool_kind(tool).ok_or_else(|| format!("Tool {} is unsuitable for {kind}", id(tool)))?;
+        let tool = selected.ok_or_else(|| {
+            if model == CutModel::ThreadMill {
+                if target["start_diameter"].is_null() {
+                    return "Pick a reachable threaded hole with a pilot diameter.".to_owned();
+                }
+                return format!("No thread mill fits the Ø{} mm pilot and {} mm pitch. Check the cutter and neck diameters and pitch range.",
+                    target["start_diameter"],target["pitch"]);
+            }
+            format!("No compatible tool in the effective catalog for {kind}")
+        })?;
+        let cut_kind = tool_kind(tool).ok_or_else(|| {
+            if model == CutModel::ThreadMill
+                && let Err(reason) = thread_mill_fit(tool, target)
+            {
+                return reason;
+            }
+            format!("Tool {} is unsuitable for {kind}", id(tool))
+        })?;
         Ok((tool, cut_kind, model))
     }
+}
+
+/// A single-point cutter can follow several pitches, but at full thread
+/// depth its neck still has to fit inside the pilot on the entire orbit.
+fn thread_mill_fit(tool: &Value, target: &Value) -> Result<(), String> {
+    if tool["type"] != "thread_mill" {
+        return Err("Select a thread mill for this toolpath.".into());
+    }
+    let pilot = target["start_diameter"]
+        .as_f64()
+        .ok_or("Pick a reachable threaded hole with a pilot diameter.")?;
+    let major = target["major"]
+        .as_f64()
+        .ok_or("Set the thread major diameter.")?;
+    let cutter = diameter(tool);
+    if cutter >= pilot - 0.05 {
+        return Err(format!(
+            "The Ø{cutter} mm cutter needs more than 0.05 mm clearance inside the Ø{pilot} mm pilot."
+        ));
+    }
+    let neck = tool["neck_diameter"]
+        .as_f64()
+        .ok_or("Set the thread mill's neck diameter.")?;
+    let limit = crate::plan::r(pilot - major + cutter - 0.02);
+    if neck >= pilot - major + cutter - 0.02 {
+        return Err(format!(
+            "The Ø{neck} mm neck cannot clear the Ø{pilot} mm pilot at full thread depth. This cutter needs a neck smaller than {limit} mm."
+        ));
+    }
+    let pitch = target["pitch"].as_f64().ok_or("Set the thread pitch.")?;
+    if tool["min_pitch_mm"].as_f64().is_some_and(|low| pitch < low)
+        || tool["max_pitch_mm"]
+            .as_f64()
+            .is_some_and(|high| pitch > high)
+    {
+        return Err(format!(
+            "The {pitch} mm thread pitch is outside this cutter’s pitch range."
+        ));
+    }
+    if tool["thread_form"] != "single_point"
+        && let Some(fixed) = tool["pitch_mm"].as_f64()
+        && (fixed - pitch).abs() > 1e-6
+    {
+        return Err(format!(
+            "The cutter has a fixed {fixed} mm pitch. Select a cutter for {pitch} mm pitch."
+        ));
+    }
+    Ok(())
 }
 
 fn is_tap(tool: &Value) -> bool {
@@ -870,6 +915,23 @@ fn floor_calculation_target(regions: &[Value]) -> Option<Value> {
     if let Some(limit) = eligible.filter_map(flat_tool_limit).reduce(f64::min) {
         combined["channel_tool_diameter"] = json!(limit);
     }
+    Some(combined)
+}
+
+// One counterbore toolpath posts one tool and feed. Size its orbit
+// for the narrowest seat and its reach for the lowest floor. The actual
+// path keeps the separate diameter and depth of every seat.
+fn counterbore_calculation_target(regions: &[Value]) -> Option<Value> {
+    let mut combined = wall_calculation_target(regions)?;
+    let narrowest = regions
+        .iter()
+        .filter(|region| !region["refusal"].is_string())
+        .filter_map(|region| region["diameter"].as_f64())
+        .reduce(f64::min)?;
+    combined["diameter"] = json!(narrowest);
+    combined["requires_interpolation"] = json!(regions.iter().any(|region| {
+        !region["refusal"].is_string() && region["diameter"].as_f64() != Some(narrowest)
+    }));
     Some(combined)
 }
 
@@ -1147,7 +1209,9 @@ impl CutContext<'_> {
                     values
                 }
                 Err(message) => {
-                    notes.push(message.clone());
+                    if !notes.contains(&message) {
+                        notes.push(message.clone());
+                    }
                     json!({"notes":[message]})
                 }
             }
@@ -1157,6 +1221,9 @@ impl CutContext<'_> {
             let combined = match CuttingSpec::for_operation(operation.kind).model {
                 CutModel::Chamfer => {
                     chamfer_calculation_target(regions, &wanted, self.tools.chamfer_reach())
+                }
+                CutModel::Bore if operation.kind == OpKind::Counterbore => {
+                    counterbore_calculation_target(regions)
                 }
                 CutModel::FlatFinish => floor_calculation_target(regions),
                 CutModel::WallFinish => wall_calculation_target(regions),
@@ -2180,4 +2247,29 @@ mod shank_tests {
             "{said}"
         );
     }
+}
+
+#[test]
+fn single_form_thread_mill_explains_clearance_and_pitch_failures() {
+    let mut tool = json!({"type":"thread_mill","thread_form":"single_point","diameter":3.0,"neck_diameter":2.0,"min_pitch_mm":0.5,"max_pitch_mm":1.0});
+    let mut target = json!({"start_diameter":4.2,"major":5.0,"pitch":0.8});
+    thread_mill_fit(&tool, &target).unwrap();
+    target["pitch"] = json!(1.25);
+    assert!(
+        thread_mill_fit(&tool, &target)
+            .unwrap_err()
+            .contains("pitch range")
+    );
+    tool["neck_diameter"] = json!(2.2);
+    assert!(
+        thread_mill_fit(&tool, &target)
+            .unwrap_err()
+            .contains("neck")
+    );
+    tool["diameter"] = json!(4.2);
+    assert!(
+        thread_mill_fit(&tool, &target)
+            .unwrap_err()
+            .contains("cutter")
+    );
 }

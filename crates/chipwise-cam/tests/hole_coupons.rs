@@ -243,3 +243,135 @@ fn a_hole_below_a_deep_step_takes_the_long_spot_drill_and_each_size_its_drill() 
         assert_eq!(holes[drill]["top_z"], top, "{}", holes[drill]);
     }
 }
+
+#[test]
+fn prongs_have_one_drilling_cycle() {
+    let coupon = Coupon::open(include_bytes!("../../../cam/fixtures/coupons/prongs.step"));
+    let holes: Vec<_> = coupon.part.analysis["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["family"] == "holes")
+        .collect();
+    assert_eq!(holes.len(), 1);
+    assert!(
+        !coupon.part.analysis["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["family"] == "hole_patterns")
+    );
+    assert_eq!(holes[0]["faces"].as_array().unwrap().len(), 3);
+    assert_eq!(holes[0]["record"]["depth"], 15.);
+    for kind in [OpKind::Holes, OpKind::Spot] {
+        assert_eq!(
+            coupon
+                .suggested
+                .operations
+                .iter()
+                .filter(|op| op.kind == kind)
+                .count(),
+            1,
+            "{kind:?}"
+        );
+    }
+    let drill = Operation {
+        id: TAP.into(),
+        setup: "top".into(),
+        targets: Some(serde_json::from_value(json!({"faces":[15]})).unwrap()),
+        ..Operation::new(OpKind::Drilling)
+    };
+    let planned = coupon.plan(vec![suggested(&coupon.suggestion("top", "facing")), drill]);
+    let result = outcome(&planned, TAP);
+    assert_eq!(result["status"], "planned", "{result}");
+    let program = planned.programs.iter().find(|p| p.setup == "top").unwrap();
+    let targets: Vec<_> = program
+        .toolpaths
+        .iter()
+        .filter(|path| path.op.0 == TAP)
+        .flat_map(|path| &path.spans)
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::Cycle { holes, .. } => Some(holes),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(targets.len(), 1);
+    assert!(targets[0].top.z - targets[0].depth < 0.);
+    let walls = serde_json::to_value(&program.authorized_removal[TAP]).unwrap();
+    assert_eq!(walls.as_array().unwrap().len(), 3, "{walls}");
+    assert!(
+        walls
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|wall| wall["depth_mm"] == 3.)
+    );
+}
+
+#[test]
+fn spot_enters_the_pilot_below_the_counterbore() {
+    let coupon = Coupon::open(BORES);
+    let seat = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.kind == OpKind::Counterbore)
+        .unwrap();
+    let spot = Operation {
+        id: TAP.into(),
+        setup: "top".into(),
+        targets: Some(serde_json::from_value(json!({"features":["holes:7.8"]})).unwrap()),
+        ..Operation::new(OpKind::Spot)
+    };
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        suggested(&seat.id),
+        spot,
+    ]);
+    for id in [seat.id.as_str(), TAP] {
+        let result = outcome(&planned, id);
+        assert_eq!(result["status"], "planned", "{result}");
+    }
+    let geometry = coupon::geometry(&planned, TAP);
+    assert_eq!(geometry["top_z"], -5., "{geometry}");
+    assert!(geometry["depth_z"].as_f64().unwrap() < -5.);
+}
+
+#[test]
+fn mixed_counterbore_sizes_have_one_tool_and_cut_all_five_seats() {
+    let coupon = Coupon::open(include_bytes!(
+        "../../../cam/fixtures/coupons/motor-seats.step"
+    ));
+    let features: Vec<_> = coupon.part.analysis["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["family"] == "holes" && f["record"]["cbore"].is_object())
+        .map(|f| &f["id"])
+        .collect();
+    assert_eq!(features.len(), 5);
+    let seats = Operation {
+        id: TAP.into(),
+        setup: "top".into(),
+        targets: Some(serde_json::from_value(json!({"features":features})).unwrap()),
+        ..Operation::new(OpKind::Counterbore)
+    };
+    let planned = coupon.plan(vec![suggested(&coupon.suggestion("top", "facing")), seats]);
+    let result = outcome(&planned, TAP);
+    assert_eq!(result["status"], "planned", "{result}");
+    let program = planned.programs.iter().find(|p| p.setup == "top").unwrap();
+    let walls = serde_json::to_value(&program.authorized_removal[TAP]).unwrap();
+    let walls = walls.as_array().unwrap();
+    for (radius, depth, count) in [(3.25, 3.3, 4), (11.25, 2.5, 1)] {
+        assert_eq!(
+            walls
+                .iter()
+                .filter(|wall| wall["radius_mm"] == radius
+                    && (wall["depth_mm"].as_f64().unwrap() - depth).abs() < 1e-6)
+                .count(),
+            count,
+            "{walls:?}"
+        );
+    }
+}

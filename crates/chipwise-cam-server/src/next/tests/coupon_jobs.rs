@@ -832,3 +832,63 @@ async fn coupon_drill_added_to_a_fresh_job_seats_the_stock_on_parallels() {
     );
     assert!(assessment["supportPercent"].as_f64().unwrap() >= 8.);
 }
+
+#[tokio::test]
+async fn coupon_thread_mill_adds_a_pilot_before_the_m5_thread() {
+    let draft = draft_running("holes.step", HOLES, |op| {
+        op["id"].as_str().unwrap().starts_with("top-facing-")
+    })
+    .await;
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (job, snapshot) = upload(&app, "holes.step", HOLES, Some(&draft)).await;
+    let edit = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({
+            "rev":snapshot["rev"], "kind":"threadMill", "setup":"top", "toolId":"tm3",
+            "targets":{"features":["holes:7"]}
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let blocked = settled(&app, &job, edit["rev"].as_u64().unwrap()).await;
+    let thread = ops(&blocked).find(|op| op["kind"] == "threadMill").unwrap();
+    assert_eq!(
+        thread["refusal"]["code"], "thread_pilot_missing",
+        "{thread}"
+    );
+    assert_eq!(thread["params"]["pitch"]["value"], 0.8);
+    assert_eq!(thread["params"]["threadMajor"]["value"], 5.0);
+    assert!(
+        thread["refusal"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("setup X"),
+        "{thread}"
+    );
+    let fix = &thread["refusal"]["actions"][0];
+    assert_eq!(fix["commands"][0]["body"]["before"], thread["id"]);
+    assert_eq!(
+        fix["commands"][0]["body"]["targets"]["features"],
+        json!(["holes:7"])
+    );
+    let edit = call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        json!({
+            "rev":blocked["rev"],"commands":fix["commands"]
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let updated = settled(&app, &job, edit["rev"].as_u64().unwrap()).await;
+    let running = ops(&updated)
+        .filter(|op| op["enabled"] == true)
+        .collect::<Vec<_>>();
+    assert_eq!(running.len(), 3);
+    assert_eq!(running[2]["id"], thread["id"]);
+    assert_eq!(running[1]["status"], "generated", "{}", running[1]);
+    assert_eq!(running[2]["status"], "generated", "{}", running[2]);
+}

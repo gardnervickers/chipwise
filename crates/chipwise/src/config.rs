@@ -689,6 +689,7 @@ impl Draft {
                 }
                 let setup = self.setup(string(&body["setup"], "setup")?)?.id.clone();
                 let after = optional_text(body, "after")?;
+                let before = optional_text(body, "before")?;
                 let id = Uuid::new_v4().to_string();
                 let base = catalog::operation_name(kind, &Value::Null);
                 let existing: BTreeSet<_> = self
@@ -726,6 +727,7 @@ impl Draft {
                     },
                     edit,
                     after,
+                    before,
                 )?;
                 self.edit_op(Some(part), &id, body)?;
                 // Automatic filters remain authorable and resolve with the plan.
@@ -818,7 +820,7 @@ impl Draft {
                 op.reason = None;
                 op.regions.clear();
                 let new_id = op.id.clone();
-                self.insert(op, edit, Some(id))?;
+                self.insert(op, edit, Some(id), None)?;
                 json!({"opId":new_id})
             }
             "reorder" => {
@@ -980,15 +982,28 @@ impl Draft {
         }
     }
 
-    fn insert(&mut self, op: Operation, edit: OpEdit, after: Option<&str>) -> Result<(), String> {
+    fn insert(
+        &mut self,
+        op: Operation,
+        edit: OpEdit,
+        after: Option<&str>,
+        before: Option<&str>,
+    ) -> Result<(), String> {
         let mut order = self.visible_in_setup(&op.setup);
-        let index = match after {
-            Some(after) => order
+        let index = match (after, before) {
+            (Some(_), Some(_)) => {
+                return Err("Choose either before or after for the new toolpath.".into());
+            }
+            (None, Some(before)) => order
+                .iter()
+                .position(|id| id == before)
+                .ok_or("before must refer to an operation in the same setup")?,
+            (Some(after), None) => order
                 .iter()
                 .position(|id| id == after)
                 .map(|index| index + 1)
                 .ok_or("after must refer to an operation in the same setup")?,
-            None => order.len(),
+            (None, None) => order.len(),
         };
         order.insert(index, op.id.clone());
         self.ops.insert(op.id.clone(), edit);
