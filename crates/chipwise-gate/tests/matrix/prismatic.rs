@@ -24,7 +24,13 @@ use chipwise_ops_prismatic::{
 
 use super::{Observation, Probe, Strategy};
 
-const FLAT: CutterShape = CutterShape::Flat { diameter: 0.8 };
+#[path = "slot.rs"]
+pub(super) mod slot;
+
+const FLAT_DIAMETER: f64 = 0.8;
+const FLAT: CutterShape = CutterShape::Flat {
+    diameter: FLAT_DIAMETER,
+};
 const BALL: CutterShape = CutterShape::Ball { diameter: 0.8 };
 const FEED: f64 = 120.0;
 const BEVEL_WIDTH: f64 = 0.24;
@@ -39,6 +45,7 @@ pub(super) fn run(strategy: Strategy, probe: &Probe<'_>) -> Observation {
         Strategy::Floor => floor(probe),
         Strategy::Wall => wall(probe),
         Strategy::Chamfer => chamfer(probe),
+        Strategy::Slot => slot::run(probe),
         _ => unreachable!("non-prismatic strategy {strategy:?}"),
     }
 }

@@ -9,7 +9,7 @@ use chipwise_cam::spec::{
     Machine::{self, Xyz, XyzaTable, XyzacTableTable},
     OpKind, Strategy, specs,
 };
-use chipwise_chain::capabilities::Expect;
+use chipwise_chain::capabilities::{Claim, Expect};
 
 type Cell = (ChartKind, AxisMode, Machine);
 
@@ -23,6 +23,7 @@ fn library(kind: OpKind) -> Option<Strategy> {
         OpKind::ScallopFinish => Strategy::Scallop,
         OpKind::FlatFinish => Strategy::Floor,
         OpKind::OutsideProfile => Strategy::Contour,
+        OpKind::Slot => Strategy::Slot,
         OpKind::Spot
         | OpKind::Tap
         | OpKind::Drilling
@@ -38,7 +39,6 @@ fn library(kind: OpKind) -> Option<Strategy> {
         OpKind::Pencil => Strategy::Pencil,
         OpKind::Trace => Strategy::Trace,
         OpKind::Roughing
-        | OpKind::Slot
         | OpKind::WrappedPocket
         | OpKind::RotaryFinish
         | OpKind::RotaryRough
@@ -104,18 +104,39 @@ fn app_cells(kind: OpKind) -> &'static [Cell] {
     }
 }
 
-fn passes(strategy: Strategy) -> Vec<Cell> {
-    strategy
-        .claims()
+fn passes(claims: &[Claim]) -> Vec<Cell> {
+    claims
         .iter()
         .filter(|&&(.., expect)| expect == Expect::Pass)
         .map(|&(chart, axis, machine, _)| (chart, axis, machine))
         .collect()
 }
 
+/// Check a library row against the claims of the strategy it names. A
+/// mapped strategy needs evidence, but refusals alone are enough: the gate
+/// matrix verifies each typed code.
+fn library_row(
+    library: Option<&str>,
+    supported: &[Cell],
+    name: &str,
+    claims: &[Claim],
+) -> Result<(), String> {
+    if claims.is_empty() {
+        return Err(format!("{name} has no claims"));
+    }
+    if library != Some(name) {
+        return Err(format!("library {library:?}, expected {name}"));
+    }
+    if supported != passes(claims) {
+        return Err(format!("supported is not the pass projection of {name}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn specs_take_their_library_rows_from_the_shared_claims() {
     let mut represented = HashSet::new();
+    let mut failures = Vec::new();
     for spec in specs() {
         let kind = spec.native_kind;
         let capabilities = &spec.capabilities;
@@ -125,9 +146,16 @@ fn specs_take_their_library_rows_from_the_shared_claims() {
             continue;
         };
         represented.insert(strategy);
-        assert_eq!(capabilities.library, Some(strategy.name()), "{kind}");
-        assert_eq!(capabilities.supported, passes(strategy), "{kind}");
+        if let Err(error) = library_row(
+            capabilities.library,
+            capabilities.supported,
+            strategy.name(),
+            strategy.claims(),
+        ) {
+            failures.push(format!("{kind}: {error}"));
+        }
     }
+    assert!(failures.is_empty(), "{failures:#?}");
     // Solved axes reach the app only through a library spec.
     for &strategy in Strategy::ALL {
         for &(chart, axis, machine, expect) in strategy.claims() {
@@ -140,6 +168,26 @@ fn specs_take_their_library_rows_from_the_shared_claims() {
             }
         }
     }
+}
+
+#[test]
+fn library_rows_need_evidence_but_not_a_pass() {
+    let refused: &[Claim] = &[
+        (Plane, Fixed, Xyz, Expect::RefuseCode("plan.unreachable")),
+        (
+            Tilted,
+            Fixed,
+            XyzaTable,
+            Expect::RefuseCode("lower.singular"),
+        ),
+    ];
+    assert_eq!(
+        library_row(Some("Refused"), &[], "Refused", refused),
+        Ok(())
+    );
+    assert!(library_row(Some("Bare"), &[], "Bare", &[]).is_err());
+    // A refused cell is still not a supported one.
+    assert!(library_row(Some("Refused"), &[(Plane, Fixed, Xyz)], "Refused", refused).is_err());
 }
 
 #[test]
@@ -156,7 +204,7 @@ fn supported_is_the_ordered_pass_projection_of_every_strategy() {
             claims.len(),
             "{strategy:?} claims a cell twice"
         );
-        let expected = passes(strategy);
+        let expected = passes(claims);
         assert_eq!(strategy.supported(), expected, "{strategy:?}");
         // A refusal before a pass rules out deriving the row by prefix.
         let first_refusal = claims.iter().position(|claim| claim.3 != Expect::Pass);

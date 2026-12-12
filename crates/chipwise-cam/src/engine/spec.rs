@@ -1199,7 +1199,7 @@ static SPECS: &[StrategySpec] = &[
                 ],
                 CLEARANCE_LAST,
             ),
-            capabilities::UNMAPPED,
+            capabilities::SLOT,
             || Box::new(next_slot::Planner),
         )
     },
