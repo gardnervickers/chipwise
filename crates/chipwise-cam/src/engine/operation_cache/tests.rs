@@ -5,7 +5,7 @@ use std::{
 
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
 use chipwise_stockview::{AnalyticStock, Built, StockBlank, StockBuilder};
-use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+use chipwise_toolpath::{Feed, MachineEvent, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::json;
 
 use super::*;
@@ -575,6 +575,298 @@ fn a_stamp_used_beyond_writing_it_out_plans_with_the_value() {
     let warm = test.plan_final(&mut cache, &job);
     assert_eq!(replanned(&warm), [first]);
     assert!(bytes(&warm) == bytes(&test.plan_final(&mut uncached(), &job)));
+}
+
+/// The coupon spindle speed, from `test_rpm`.
+fn test_rpm(operation: crate::engine::PlanOperation<'_>) -> Option<f64> {
+    Some(
+        operation
+            .overrides()
+            .get("test_rpm")
+            .and_then(Value::as_f64)
+            .unwrap_or(10_000.0),
+    )
+}
+
+/// Plans like [`Stamping`] at a stamped spindle speed. `test_gap` adds a
+/// cut back that starts a millimetre from where the first ends, and
+/// `test_empty` plans no motion at all.
+struct Published;
+
+impl NextPlanner for Published {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let op = input.operation;
+        let rpm = op.stamp_spindle_speed(Arc::new(test_rpm)).unwrap();
+        let flag = |key| op.overrides().get(key) == Some(&json!(true));
+        let (gap, empty) = (flag("test_gap"), flag("test_empty"));
+        let mut planned = Stamping { leak: false }
+            .plan(input, chain)?
+            .with_spindle_rpm(rpm);
+        let spans = &mut planned.path.as_mut().unwrap().spans;
+        if empty {
+            spans.clear();
+        } else if gap && let Span::ConstantAxis { moves, .. } = &mut spans[0] {
+            let mut back = moves[0].clone();
+            let (from, to) = (back.curve.start(), back.curve.end());
+            back.curve = Curve3::line(to + Point3::Y, from + Point3::Y).unwrap();
+            moves.push(back);
+        }
+        Ok(planned)
+    }
+}
+
+/// A plan is validated each time it is published, after its stamped feed
+/// and spindle speed are written in, whether planned fresh or reused. A
+/// feed or speed that is not positive refuses the reused plan without
+/// planning it again, any positive one publishes, and one that is not a
+/// number stamps the default. A path planned invalid, or with no motion
+/// behind its spindle start, is refused on every reuse too. A refused path
+/// cuts none of the stock later toolpaths plan on, and undoing the edit
+/// reuses the first plan.
+#[test]
+fn a_final_path_is_validated_each_time_a_plan_is_published() {
+    let test = Coupon::recorded(Published);
+    let [first, second, third] = test.ids.each_ref().map(String::as_str);
+    let mut cache = Planner::default();
+    // Plan the later toolpaths on the blank a refused first one leaves them.
+    let mut job = test.job.clone();
+    operation(&mut job, first).enabled = false;
+    test.plan_final(&mut cache, &job);
+    let cold = test.plan_final(&mut cache, &test.job);
+    for (key, value, replans, publishes) in [
+        // Written in as the reused plan is published.
+        ("test_rpm", json!(0.0), false, false),
+        ("test_rpm", json!(-10_000.0), false, false),
+        ("test_rpm", json!(1.0), false, true),
+        ("test_rpm", json!("fast"), false, true),
+        ("test_feed", json!(0.0), false, false),
+        ("test_feed", json!(-120.0), false, false),
+        ("test_feed", json!(0.001), false, true),
+        ("test_feed", json!("fast"), false, true),
+        // Planned that way.
+        ("test_gap", json!(true), true, false),
+        ("test_empty", json!(true), true, false),
+    ] {
+        let case = format!("{key} {value}");
+        let mut job = test.job.clone();
+        operation(&mut job, first)
+            .overrides
+            .insert(key.into(), value.clone());
+        let warm = test.plan_final(&mut cache, &job);
+        let expected: &[&str] = if replans { &[first] } else { &[] };
+        assert_eq!(replanned(&warm), expected, "{case}");
+        let again = test.plan_final(&mut cache, &job);
+        assert!(replanned(&again).is_empty(), "{case}");
+        let fresh = bytes(&test.plan_final(&mut uncached(), &job));
+        assert!(bytes(&warm) == fresh, "{case}: differs from a fresh plan");
+        assert!(bytes(&again) == fresh, "{case}: a reuse differs");
+        let (status, kept) = if publishes {
+            ("planned", &[first, second, third][..])
+        } else {
+            ("refused", &[second, third][..])
+        };
+        let outcome = warm
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["id"] == first)
+            .unwrap();
+        assert_eq!(outcome["status"], status, "{case}: {:?}", outcome["reason"]);
+        test.assert_paths(&warm, kept);
+        let stock = dexel(warm.committed_stock().unwrap());
+        let cuts: Vec<_> = stock
+            .history()
+            .iter()
+            .map(|cut| cut.op.0.as_str())
+            .collect();
+        assert_eq!(cuts, kept, "{case}");
+        if publishes {
+            let stamped = |name, default| {
+                if key == name {
+                    value.as_f64().unwrap_or(default)
+                } else {
+                    default
+                }
+            };
+            let path = warm.programs[0]
+                .toolpaths
+                .iter()
+                .find(|path| path.op.0 == first)
+                .unwrap();
+            assert!(matches!(
+                path.spans[0],
+                Span::Event(MachineEvent::Spindle { rpm, .. }) if rpm == stamped("test_rpm", 10_000.0)
+            ));
+            let feed = Feed::PerMinute(stamped("test_feed", 120.0));
+            let cuts = path.spans.iter().filter_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            });
+            assert!(cuts.flatten().all(|cut| cut.feed == feed), "{case}");
+        }
+    }
+    let restored = test.plan_final(&mut cache, &test.job);
+    assert!(replanned(&restored).is_empty());
+    assert!(bytes(&restored) == bytes(&cold));
+}
+
+/// Paths kept as a workspace keeps them: written out and read back.
+#[derive(Default)]
+struct StoredPaths {
+    entries: Mutex<HashMap<Key, Value>>,
+    writes: Mutex<Vec<String>>,
+}
+
+impl OperationPathStore for StoredPaths {
+    fn load(&self, key: Key) -> Option<PlannedOperation> {
+        serde_json::from_value(self.entries.lock().unwrap().get(&key)?.clone()).ok()
+    }
+
+    fn store(&self, key: Key, operation: &PlannedOperation) {
+        let op = &operation.path.as_ref().unwrap().op.0;
+        self.writes.lock().unwrap().push(op.clone());
+        let value = serde_json::to_value(operation).unwrap();
+        self.entries.lock().unwrap().insert(key, value);
+    }
+}
+
+impl StoredPaths {
+    /// Rewrite the one stored path of operation `op`.
+    fn edit(&self, op: &str, edit: impl Fn(&mut PlannedOperation)) {
+        let mut edited = 0;
+        for value in self.entries.lock().unwrap().values_mut() {
+            let mut planned: PlannedOperation = serde_json::from_value(value.clone()).unwrap();
+            if planned.path.as_ref().unwrap().op.0 == op {
+                edit(&mut planned);
+                *value = serde_json::to_value(&planned).unwrap();
+                edited += 1;
+            }
+        }
+        assert_eq!(edited, 1, "{op}");
+    }
+}
+
+/// Every cutting feed of a planned path, whatever its span.
+fn cut_feeds(planned: &mut PlannedOperation) -> Vec<&mut Feed> {
+    let mut feeds = Vec::new();
+    for span in &mut planned.path.as_mut().unwrap().spans {
+        match span {
+            Span::ConstantAxis { moves, .. } => feeds.extend(
+                moves
+                    .iter_mut()
+                    .filter(|m| m.kind.is_cutting())
+                    .map(|m| &mut m.feed),
+            ),
+            Span::Spline { kind, feed, .. } if kind.is_cutting() => feeds.push(feed),
+            Span::Simultaneous { samples, .. } => feeds.extend(
+                samples
+                    .iter_mut()
+                    .filter(|s| s.kind.is_cutting())
+                    .map(|s| &mut s.feed),
+            ),
+            _ => {}
+        }
+    }
+    feeds
+}
+
+/// A stored path is used only if it would publish, as a fresh plan must.
+/// One that cuts with no spindle speed, at a speed or feed that is not
+/// positive, or names a collision on a span it lacks, is planned again
+/// and stored over, giving the plan a cold start gave. A stored path that
+/// never cuts needs no speed and is used as stored, with no start.
+#[test]
+fn a_stored_path_that_would_not_publish_is_planned_again() {
+    let test = Coupon::new();
+    // The coupon's facing alone, planned by the production registry: a
+    // cutting operation whose path is stored, and the last cut, so a stored
+    // path that cuts nothing leaves no later operation on other stock.
+    let op = test.ids[0].clone();
+    let mut job = test.job.clone();
+    for operation in &mut job.operations {
+        operation.enabled = operation.id == op;
+    }
+    let job = Planner::default()
+        .with_suggested_setups(&test.part, job)
+        .unwrap();
+    let store = Arc::new(StoredPaths::default());
+    // A new planner each time, as after a restart: only the store remains.
+    let restart = || {
+        let plan = Planner::with_operation_paths(store.clone())
+            .plan_preview_with_registry(&test.part, job.clone(), NextRegistry::production())
+            .unwrap();
+        (plan, std::mem::take(&mut *store.writes.lock().unwrap()))
+    };
+    let (cold, writes) = restart();
+    assert_eq!(replanned(&cold), [op.clone()]);
+    assert_eq!(writes, [op.clone()]);
+    test.assert_paths(&cold, &[op.as_str()]);
+    let stored = store.entries.lock().unwrap().clone();
+    assert_eq!(stored.len(), 1);
+    let (warm, writes) = restart();
+    assert!(replanned(&warm).is_empty() && writes.is_empty());
+    assert!(bytes(&warm) == bytes(&cold));
+    assert!(*store.entries.lock().unwrap() == stored);
+
+    let cases: [(&str, fn(&mut PlannedOperation)); 4] = [
+        ("no spindle speed", |planned| planned.spindle_rpm = None),
+        ("a spindle speed of zero", |planned| {
+            planned.spindle_rpm = Some(0.0)
+        }),
+        ("a negative feed", |planned| {
+            let feeds = cut_feeds(planned);
+            assert!(!feeds.is_empty(), "the stored path has no cutting feed");
+            for feed in feeds {
+                *feed = Feed::PerMinute(-1.0);
+            }
+        }),
+        ("a collision past the last span", |planned| {
+            let span = planned.path.as_ref().unwrap().spans.len();
+            planned
+                .collisions
+                .push(chipwise_camcore::pipeline::PathCollision {
+                    span,
+                    item: 0,
+                    fraction: 0.0,
+                    at: Point3::ZERO,
+                    text: "stored".into(),
+                });
+        }),
+    ];
+    for (case, edit) in cases {
+        *store.entries.lock().unwrap() = stored.clone();
+        store.edit(&op, edit);
+        assert!(
+            *store.entries.lock().unwrap() != stored,
+            "{case}: edited nothing"
+        );
+        let (repaired, writes) = restart();
+        assert_eq!(replanned(&repaired), [op.clone()], "{case}");
+        assert_eq!(writes, [op.clone()], "{case}");
+        assert!(
+            bytes(&repaired) == bytes(&cold),
+            "{case}: differs from cold"
+        );
+        assert!(
+            *store.entries.lock().unwrap() == stored,
+            "{case}: not repaired"
+        );
+    }
+
+    let comment = Span::Event(MachineEvent::Comment("stored".into()));
+    *store.entries.lock().unwrap() = stored.clone();
+    store.edit(&op, |planned| {
+        planned.spindle_rpm = None;
+        planned.path.as_mut().unwrap().spans = vec![comment.clone()];
+    });
+    let (reused, writes) = restart();
+    assert!(replanned(&reused).is_empty() && writes.is_empty());
+    test.assert_paths(&reused, &[op.as_str()]);
+    let path = &reused.programs[0].toolpaths[0];
+    assert_eq!(path.spans, [comment]);
 }
 
 /// A planner reaches the job's operations, and so its own settings, only

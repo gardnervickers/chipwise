@@ -15,7 +15,10 @@ use std::{
     time::Instant,
 };
 
+use chipwise_camcore::pipeline::{PlanError, PlanErrorKind::Validation, Stage};
+use chipwise_chain::ValidatedToolpath;
 use chipwise_stockview::{CutTiles, StockSnapshot};
+use chipwise_toolpath::OpId;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -514,7 +517,8 @@ impl OperationCache {
                     .cloned()
             {
                 verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
-                return (publish(result, operation, stock), OperationPlanning::REUSED);
+                let prepared = prepare(result, operation, None);
+                return (publish(prepared, stock), OperationPlanning::REUSED);
             }
         }
         if crate::timing::enabled() && key.is_some() {
@@ -592,7 +596,8 @@ impl OperationCache {
                     trace.bytes - trace.reads.0.retained_bytes(),
                 );
             }
-            return (publish(result, operation, stock), OperationPlanning::REUSED);
+            let prepared = prepare(result, operation, None);
+            return (publish(prepared, stock), OperationPlanning::REUSED);
         }
         if costly && let Some(local) = local {
             self.costly_checks.insert(local);
@@ -616,23 +621,28 @@ impl OperationCache {
                     digest((key, stock.cutting_key()?, stock.history_key()?))?,
                 ))
             });
+        // A stored entry skipped the checks a fresh plan passes in `run`: it
+        // is used only if it would publish, else planned and stored again.
+        // The cache keeps it unstarted; its publication is kept, not redone.
         let persisted = store.and_then(|(store, key)| {
             let planned = store.load(key)?;
             let cached = CachedOperation::new(planned, &inputs, plan_operation).ok()?;
-            let path = cached.planned.path.as_ref()?;
-            (cached.planned.allowance.is_finite() && cached.sweep.as_ref()?.validates(path))
-                .then_some(cached)
+            if !restorable(&cached.planned) {
+                return None;
+            }
+            let prepared = prepare(Ok(cached.clone()), operation, None).ok()?;
+            Some((cached, prepared))
         });
         let reads = match (local, registration.reuse) {
             (None, _) => Reads::default(),
             (_, super::ProviderReuse::Builtin) => Reads::new(),
             _ => Reads::exact(),
         };
-        let (result, activity) = if let Some(cached) = persisted {
+        let (result, restored, activity) = if let Some((cached, prepared)) = persisted {
             // A persisted path carries no record of its stock or setting reads.
             reads.opaque();
             settings.read_everything();
-            (Ok(cached), OperationPlanning::REUSED)
+            (Ok(cached), Some(prepared), OperationPlanning::REUSED)
         } else {
             let start = Instant::now();
             if crate::timing::enabled() {
@@ -727,17 +737,7 @@ impl OperationCache {
             });
             drop(timing);
             let activity = OperationPlanning::planned(start.elapsed());
-            if let (Some((store, key)), Ok(cached)) = (store, &result)
-                && cached.sweep.is_some()
-                // The in-memory refusal carries the witness used to retry with a longer stickout.
-                && cached.planned.collision_refusal.is_none()
-            {
-                // A stored path is keyed by every setting: it keeps the values.
-                let mut planned = cached.planned.clone();
-                cached.stamped.apply(operation, &mut planned);
-                store.store(key, &planned);
-            }
-            (result, activity)
+            (result, None, activity)
         };
         let shape = settings.shape();
         if let Some(key) = keyed(key, &shape) {
@@ -771,18 +771,49 @@ impl OperationCache {
                 self.shapes.remember(index, Arc::new(shape));
             }
         }
-        (publish(result, operation, stock), activity)
+        // Preparing reads no stock, so it runs once here and stages last.
+        // The caches keep their result unstarted, refused or not: a later
+        // edit of a stamped value may make it publish.
+        let prepared = restored.map_or_else(|| prepare(result, operation, store), Ok);
+        // Staged only now, after every read of the incoming stock above.
+        (publish(prepared, stock), activity)
     }
 }
 
-/// Hand a plan on, with the spindle and coolant events the operation's
-/// current settings ask for: coolant is read here, after reuse, so a
-/// coolant edit replans nothing.
-fn publish(
-    result: Result<CachedOperation, NextPlanError>,
+/// A plan as it publishes: stamped values written in and its path
+/// finalized. The path stays a `ValidatedToolpath` until it is staged.
+struct Prepared {
+    /// The plan with its path taken out.
+    planned: PlannedOperation,
+    /// `None` for a plan without a path.
+    path: Option<(ValidatedToolpath, Arc<Sweep>)>,
+    path_digest: Option<Key>,
+}
+
+/// Whether a stored copy of a draft is used when loaded, provided it
+/// prepares: it has a path to publish and leaves a finite allowance.
+/// Stamps and finalizing change neither.
+fn restorable(draft: &PlannedOperation) -> bool {
+    draft.path.is_some() && draft.allowance.is_finite()
+}
+
+/// Write a result's stamped values in and finalize it by the chain with
+/// the start the operation's current settings ask for: coolant is read
+/// here, after reuse, so a coolant edit replans nothing. The result is
+/// consumed; the cache keeps its own copy, unstamped and unstarted.
+///
+/// A result that does not validate, cuts without a spindle speed or names
+/// a span its path lacks, is refused as validation of the operation, as
+/// camcore refuses its own paths, and stages no stock. A cached entry is no
+/// exception; a stored one that would be refused is a miss instead.
+///
+/// A fresh plan passes the `store` its draft is written to, stamped values
+/// in, once it prepares. Reuse passes `None`.
+fn prepare(
+    result: CachedResult,
     operation: &Operation,
-    stock: &mut JobStock,
-) -> Result<PlannedOperation, NextPlanError> {
+    store: Option<(&dyn OperationPathStore, Key)>,
+) -> Result<Prepared, NextPlanError> {
     let CachedOperation {
         mut planned,
         sweep,
@@ -791,15 +822,96 @@ fn publish(
         ..
     } = result?;
     stamped.apply(operation, &mut planned);
-    super::spindle::emit(operation, &mut planned);
+    // The in-memory refusal carries the witness used to retry with a longer stickout.
+    let draft = store
+        .filter(|_| restorable(&planned) && planned.collision_refusal.is_none())
+        .map(|(store, key)| (store, key, planned.clone()));
+    let path = finalize(&mut planned, sweep, operation)?;
+    if let Some((store, key, draft)) = draft {
+        store.store(key, &draft);
+    }
+    Ok(Prepared {
+        planned,
+        path,
+        path_digest,
+    })
+}
+
+/// Hand a prepared plan on, staging its path as the incoming stock of the
+/// next operation. Called once the plan has read all it will of the stock.
+fn publish(
+    prepared: Result<Prepared, NextPlanError>,
+    stock: &mut JobStock,
+) -> Result<PlannedOperation, NextPlanError> {
+    let Prepared {
+        mut planned,
+        path,
+        path_digest,
+    } = prepared?;
+    // A plan without a path is skipped: it has no motion to start.
+    let Some((path, sweep)) = path else {
+        return Ok(planned);
+    };
     // Only a path without known contacts can supply stock for a later operation.
-    if planned.collisions.is_empty()
-        && !planned.collisions_kept
-        && let (Some(path), Some(sweep)) = (&planned.path, sweep)
-    {
+    if planned.collisions.is_empty() && !planned.collisions_kept {
         stock.stage(path.clone(), sweep, path_digest);
     }
+    planned.path = Some(path.into_unvalidated());
     Ok(planned)
+}
+
+/// Take the plan's path and finalize it with the start the operation asks
+/// for, renumbering its collisions to the published spans, or give the
+/// refusal publishing it would. `None` for a plan without a path.
+fn finalize(
+    planned: &mut PlannedOperation,
+    sweep: Option<Arc<Sweep>>,
+    operation: &Operation,
+) -> Result<Option<(ValidatedToolpath, Arc<Sweep>)>, NextPlanError> {
+    let op = OpId(operation.id.clone());
+    let refusal = |location, message: String| {
+        PlanError::new(&op, Stage::Validation, location, Validation, message)
+    };
+    let start = super::spindle::start(operation, planned);
+    if super::spindle::unstarted(planned) {
+        return Err(refusal(None, super::spindle::NO_SPEED.into()).into());
+    }
+    let Some(path) = planned.path.take() else {
+        return Ok(None);
+    };
+    let Some(sweep) = sweep else {
+        let message = "The toolpath has no sweep to validate it against.";
+        return Err(refusal(None, message.into()).into());
+    };
+    let spans = path.spans.len();
+    // The first problem gives both the place and the message; its span
+    // numbers count the start, as in the published path.
+    let path = chipwise_chain::finalize_operation(path, start, &sweep.validate_options()).map_err(
+        |errors| {
+            let first = errors.first();
+            refusal(
+                first.and_then(|error| error.location),
+                first.map_or_else(
+                    || "Canonical toolpath validation failed.".into(),
+                    ToString::to_string,
+                ),
+            )
+        },
+    )?;
+    // Contacts name spans of the planned path; they move past the start.
+    for collision in &mut planned.collisions {
+        let span = collision.span;
+        collision.span = path.published_span(span).ok_or_else(|| {
+            refusal(
+                Some(collision.at),
+                format!(
+                    "A collision names span {} of a toolpath with {spans} spans.",
+                    span.saturating_add(1)
+                ),
+            )
+        })?;
+    }
+    Ok(Some((path, sweep)))
 }
 
 impl CachedOperation {
@@ -808,11 +920,11 @@ impl CachedOperation {
         inputs: &JobInputs<'_>,
         operation: PlanOperation<'_>,
     ) -> Result<Self, NextPlanError> {
-        // Publishing adds the spindle start to a path with a speed.
+        // Every path has a sweep: publishing validates it to the sweep's
+        // limits, an empty one included.
         let sweep = planned
             .path
             .as_ref()
-            .filter(|path| !path.spans.is_empty() || planned.spindle_rpm.is_some())
             .map(|path| prepare_sweep(inputs, operation, path).map(Arc::new))
             .transpose()?;
         let fingerprint = digest(&planned);
