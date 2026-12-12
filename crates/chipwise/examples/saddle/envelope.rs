@@ -1,9 +1,15 @@
 //! Bound the swept ball from below before testing individual decoded chords.
+#[cfg(test)]
 use super::reference::height;
+use super::reference::lowest;
 type Segment = ([f64; 3], [f64; 3]);
+
+/// A segment index and the parameter along it of the lowest ball pose.
+pub(super) type Pose = (usize, f64);
 
 pub(super) struct Envelope<'a> {
     segments: &'a [Segment],
+    first: usize,
     lo: [f64; 3],
     hi: [f64; 3],
     children: Option<Box<[Envelope<'a>; 2]>>,
@@ -11,6 +17,9 @@ pub(super) struct Envelope<'a> {
 
 impl<'a> Envelope<'a> {
     pub fn new(segments: &'a [Segment]) -> Self {
+        Self::at(segments, 0)
+    }
+    fn at(segments: &'a [Segment], first: usize) -> Self {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         for &(a, b) in segments {
@@ -23,10 +32,11 @@ impl<'a> Envelope<'a> {
         // usually occupy a much smaller box than the whole pass.
         let children = (segments.len() > 6).then(|| {
             let (a, b) = segments.split_at(segments.len() / 2);
-            Box::new([Self::new(a), Self::new(b)])
+            Box::new([Self::at(a, first), Self::at(b, first + a.len())])
         });
         Self {
             segments,
+            first,
             lo,
             hi,
             children,
@@ -42,21 +52,49 @@ impl<'a> Envelope<'a> {
             self.lo[2] + d2 / (2. * r) - 1e-10
         }
     }
-    pub fn probe(&self, xy: [f64; 2], r: f64, mut best: f64) -> f64 {
+    pub fn probe(&self, xy: [f64; 2], r: f64, best: f64) -> f64 {
+        self.excluding(xy, r, best, &|_| false).0
+    }
+    /// The lowest height and the ball pose that cuts it.
+    pub fn owner(&self, xy: [f64; 2], r: f64) -> (f64, Option<Pose>) {
+        self.excluding(xy, r, f64::INFINITY, &|_| false)
+    }
+    /// The lowest height left by the poses that `skip` rejects.
+    pub fn excluding(
+        &self,
+        xy: [f64; 2],
+        r: f64,
+        best: f64,
+        skip: &dyn Fn(Pose) -> bool,
+    ) -> (f64, Option<Pose>) {
+        let mut found = (best, None);
+        self.search(xy, r, skip, &mut found);
+        found
+    }
+    fn search(
+        &self,
+        xy: [f64; 2],
+        r: f64,
+        skip: &dyn Fn(Pose) -> bool,
+        best: &mut (f64, Option<Pose>),
+    ) {
         if let Some(children) = &self.children {
             let bounds = children.each_ref().map(|c| c.bound(xy, r));
             let first = usize::from(bounds[1] < bounds[0]);
             for i in [first, 1 - first] {
-                if bounds[i] < best {
-                    best = children[i].probe(xy, r, best);
+                if bounds[i] < best.0 {
+                    children[i].search(xy, r, skip, best);
                 }
             }
         } else {
-            for &(a, b) in self.segments {
-                best = best.min(height(xy, a, b, r));
+            for (k, &(a, b)) in self.segments.iter().enumerate() {
+                let (h, t) = lowest(xy, a, b, r);
+                let pose = (self.first + k, t);
+                if h < best.0 && !skip(pose) {
+                    *best = (h, Some(pose));
+                }
             }
         }
-        best
     }
 }
 
@@ -81,6 +119,13 @@ fn bounds_match_direct_chord_evaluation() {
                     .map(|&(a, b)| height(xy, a, b, r))
                     .fold(f64::INFINITY, f64::min);
                 assert_eq!(tree.probe(xy, r, f64::INFINITY), direct);
+                let (h, pose) = tree.owner(xy, r);
+                assert_eq!(h, direct);
+                if let Some((i, t)) = pose {
+                    assert_eq!(height(xy, segments[i].0, segments[i].1, r), direct);
+                    assert!(tree.excluding(xy, r, f64::INFINITY, &|p| p.0 == i).0 >= h);
+                    assert!((0.0..=1.0).contains(&t));
+                }
             }
         }
     }
