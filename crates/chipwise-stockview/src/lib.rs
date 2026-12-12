@@ -283,16 +283,6 @@ pub trait StockView: Send + Sync {
     fn sampling_pitch(&self) -> Option<f64> {
         None
     }
-    /// Sample stock at the cell centres of a chart level in its own coordinates.
-    /// Rows wrap when the domain spans exactly one Y period.
-    fn section_on(
-        &self,
-        chart: &dyn ChartGeometry,
-        depth: f64,
-        domain: Aabb2,
-        pitch: f64,
-    ) -> Result<Arc<Bitmap>>;
-
     /// Sample stock along chart Y at fixed chart X. Adjacent occupied cells form
     /// ordered intervals clipped to the supplied range. The parameter stays
     /// unwrapped across a periodic seam. A feature smaller than the cell pitch
@@ -852,16 +842,6 @@ impl<M: StockModel> StockView for M {
 
     fn sampling_pitch(&self) -> Option<f64> {
         (StockModel::sampling_error(self) > 0.0).then(|| StockModel::pitch(self))
-    }
-
-    fn section_on(
-        &self,
-        chart: &dyn ChartGeometry,
-        depth: f64,
-        domain: Aabb2,
-        pitch: f64,
-    ) -> Result<Arc<Bitmap>> {
-        section::chart_bitmap(self, chart, depth, domain, pitch)
     }
 
     fn rest_regions_in(

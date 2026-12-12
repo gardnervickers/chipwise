@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use chipwise_cutter::Profile;
-use chipwise_geom::{Aabb2, TriMesh, Unit3};
+use chipwise_geom::{Aabb2, ChartGeometry, TriMesh, Unit3};
 
 use crate::{
     Bitmap, CylinderChart, CylinderSection, DropField, Engagement, EngagementDensity,
@@ -32,6 +32,19 @@ pub fn section_raster(
     pitch: f64,
 ) -> Result<Arc<Bitmap>> {
     section::plane_bitmap(model, frame, domain, pitch)
+}
+
+/// Occupancy at the cell centres of a chart level in its own coordinates.
+/// Rows wrap when the domain spans exactly one Y period. Planners sample
+/// individual fibres with [StockView::material_intervals_on].
+pub fn section_on(
+    model: &impl StockModel,
+    chart: &dyn ChartGeometry,
+    depth: f64,
+    domain: Aabb2,
+    pitch: f64,
+) -> Result<Arc<Bitmap>> {
+    section::chart_bitmap(model, chart, depth, domain, pitch)
 }
 
 /// The stock's section on a cylinder, as loops in unrolled coordinates.

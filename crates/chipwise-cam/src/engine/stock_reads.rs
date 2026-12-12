@@ -21,10 +21,10 @@ use crate::traces::input_key;
 use chipwise_contact::ContactBackend;
 use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point2, Point3, TriMesh, Unit3};
 use chipwise_stockview::{
-    Bitmap, CommitOptions, CommitRecord, ContactHeights, Engagement, EngagementBand,
-    EngagementDensity, Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Presence,
-    ProbeResult, Profile, Region, RestRegion, RoundFootprint, SourceLog, StockDistance, StockError,
-    StockReadTiles, StockScenes, StockSnapshot, StockView, ToolTable, Toolpath,
+    CommitOptions, CommitRecord, ContactHeights, Engagement, EngagementBand, EngagementDensity,
+    Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Presence, ProbeResult, Profile,
+    Region, RestRegion, RoundFootprint, SourceLog, StockDistance, StockError, StockReadTiles,
+    StockScenes, StockSnapshot, StockView, ToolTable, Toolpath,
 };
 
 mod inputs;
@@ -774,16 +774,6 @@ impl StockView for Recorder<'_> {
 
     fn sampling_pitch(&self) -> Option<f64> {
         self.ask_local(|stock| stock.sampling_pitch(), |_| true)
-    }
-
-    fn section_on(
-        &self,
-        chart: &dyn ChartGeometry,
-        depth: f64,
-        domain: Aabb2,
-        pitch: f64,
-    ) -> Answer<Arc<Bitmap>> {
-        self.opaque().section_on(chart, depth, domain, pitch)
     }
 
     fn material_intervals_on(
