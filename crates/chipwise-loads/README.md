@@ -18,6 +18,14 @@ setup. Hover the value for all three pitches. The drawn volume is capped
 at 384 cells on its longest axis. This display cap does not limit the
 grid used for replay. Finer grids cost more memory and sampling time.
 
+With a fixed tool axis, replay checks for stock transitions along straight
+cutting edges and can split a strip at a machined floor. A one-cell skim
+can have enough support even when the region above the floor is clear.
+Genuinely unsupported contact stays partial in the display. For arcs and
+helices the timeline groups short playback chords by distance traveled and
+probes the original chord containing the group midpoint. Short events may
+still fall between probes.
+
 ## Use from a planner or simulator
 
 Prepare one calculator from the selected machine, range, cutter and material.

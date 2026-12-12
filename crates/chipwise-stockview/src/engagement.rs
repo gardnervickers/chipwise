@@ -15,6 +15,7 @@ use std::{
 
 mod adaptive;
 mod probes;
+mod refinement;
 mod replay;
 pub use replay::{ReplayBandSample, ReplayEngagement, ReplayEngagementSample};
 mod summary;
@@ -183,6 +184,7 @@ struct Ring {
     z: f64,
     r: f64,
     surface: RingKind,
+    straight_edge: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Copy)]
@@ -273,6 +275,7 @@ impl Prepared {
                 )
             }),
             Probes {
+                prior: None,
                 point: |point| model.contains(point),
                 batch: BATCH.then_some(|points: &[Point3], inside: &mut [bool]| {
                     model.contains_batch(points, inside);
@@ -405,10 +408,36 @@ impl Prepared {
             Vec::new()
         };
         let mut ring_scratch = (BATCH && analytic.is_none()).then(probes::Scratch::default);
-        for &ring in &self.rings {
+        let mut splits = self.extra_rings();
+        let mut pending = self.rings.iter().copied();
+        let mut upper = None;
+        loop {
+            let child = upper.is_some();
+            let Some(mut ring) = upper.take().or_else(|| pending.next()) else {
+                break;
+            };
             if flank_height.is_some_and(|height| ring.z <= height || ring.axial[0] >= ring.axial[1])
             {
                 continue;
+            }
+            if splits > 0
+                && probes.prior.is_some()
+                && axis_velocity == Vec3::ZERO
+                && let RingKind::Side(slope) = ring.surface
+                && !child
+                && ring.straight_edge.is_some()
+                && let Some([low, high]) = ring.split_at_transition(
+                    &self.angles,
+                    |sin, cos| {
+                        let radial = cos * u + sin * v;
+                        (lateral.dot(radial) - slope * axial > threshold).then_some(radial)
+                    },
+                    |r, z, radial| occupied(pose.tip + axis * z + radial * r),
+                )
+            {
+                splits -= 1;
+                ring = low;
+                upper = Some(high);
             }
             let center = pose.tip + axis * ring.z;
             // Normal of r(z) is (radial - r'(z)*axis). Rotation also
@@ -538,9 +567,45 @@ impl Prepared {
                             return false;
                         }
                         let support = support_center + radius * (cos * u + sin * v);
-                        // Only a lateral wall above the tip may take the
-                        // known original blank boundary exemption.
-                        (require_support || inside_blank(support)) && !occupied(support)
+                        if (!require_support && !inside_blank(support)) || occupied(support) {
+                            return false;
+                        }
+                        // A fixed-axis lateral pass may meet a prior floor
+                        // from below. Only material on the flute counts.
+                        if let Some(prior) = probes.prior
+                            && axis_velocity == Vec3::ZERO
+                            && axial.abs() <= threshold
+                            && let RingKind::Side(slope) = ring.surface
+                        {
+                            let radial = cos * u + sin * v;
+                            if slope == 0.
+                                && let Some([low, high]) = ring.straight_edge
+                            {
+                                // Fit a full uncertainty span on the same flute.
+                                // A skim can support this span from its base
+                                // even when a span above its midpoint cannot.
+                                let base = (ring.z - error).max(low + error * 1e-6);
+                                if base <= ring.z
+                                    && base + error <= high
+                                    && (0..=4).all(|i| {
+                                        let z = base + error * (i as f64 / 4.);
+                                        occupied(pose.tip + axis * z + radial * ring.r)
+                                    })
+                                {
+                                    return false;
+                                }
+                            }
+                            // A widening edge can exit sideways even though
+                            // there is ample axial stock. At fixed radius the
+                            // cutter itself may already have swept the point.
+                            if slope > 0.
+                                && !inside_blank(support)
+                                && prior(support_center + ring.r * radial)
+                            {
+                                return false;
+                            }
+                        }
+                        true
                     });
                     resolution = if unsupported {
                         BandResolution::Unresolved
@@ -682,6 +747,7 @@ fn rings(profile: &Profile, step: f64) -> Result<Vec<Ring>> {
                     z,
                     r,
                     surface: RingKind::Face(sign),
+                    straight_edge: None,
                 });
             }
             continue;
@@ -739,6 +805,11 @@ fn rings(profile: &Profile, step: f64) -> Result<Vec<Ring>> {
                     z,
                     r,
                     surface: RingKind::Side(slope),
+                    straight_edge: matches!(
+                        band.surface,
+                        BandSurface::Cylinder { .. } | BandSurface::Cone { .. }
+                    )
+                    .then_some([low, high]),
                 });
             }
         }
@@ -868,7 +939,7 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
     sample: impl Fn(&Motion, usize, f64, Pose, Evaluated, [f64; 2]) -> T + Sync,
 ) -> Result<Vec<T>> {
     let prepared = Prepared::new(profile, density, false)?;
-    let per_pose = prepared.rings.len().max(1) * density.angular_samples;
+    let per_pose = prepared.pose_budget();
     let limit = 1_000_000.min(32_000_000 / per_pose);
     let mut series = Vec::new();
     let mut count = 0usize;
@@ -947,6 +1018,10 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
                         None,
                         Some((axial_resolution, &inside_blank)),
                         Probes {
+                            prior: Some(&|point: Point3| {
+                                inside_blank(point)
+                                    && !replay.removed_before(point.to_array(), m.t0)
+                            }),
                             point: |point: Point3| {
                                 inside_blank(point)
                                     && !replay.removed_before(point.to_array(), time_s)

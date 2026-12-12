@@ -170,6 +170,7 @@ fn independent_full_bands_follow_the_line_clock_and_previous_removal() {
         &AtomicBool::new(false),
     )
     .unwrap();
+    let index = stock.engagement_index();
     let probe = ReplayEngagement::new(flat(1., 3.).profile(), DENSITY).unwrap();
     // A pitch-sized axial step places the lowest side sample below the
     // nominal tip error. It is nevertheless fully supported in the slot.
@@ -181,7 +182,7 @@ fn independent_full_bands_follow_the_line_clock_and_previous_removal() {
         },
     )
     .unwrap();
-    let slot = fine.sample_move_full(&stock, &moves[0], None).unwrap();
+    let slot = fine.sample_move_full(&index, &moves[0], None).unwrap();
     let active = slot[5]
         .engagement
         .bands
@@ -195,15 +196,15 @@ fn independent_full_bands_follow_the_line_clock_and_previous_removal() {
             .all(|b| b.resolution == BandResolution::Resolved)
     );
     for movement in &moves {
-        let summary = probe.sample_move(&stock, movement).unwrap();
-        let fixed = probe.sample_move_full(&stock, movement, None).unwrap();
+        let summary = probe.sample_move(&index, movement).unwrap();
+        let fixed = probe.sample_move_full(&index, movement, None).unwrap();
         assert_eq!(summary.len(), fixed.len());
         for (s, f) in summary.iter().zip(&fixed) {
             assert_eq!(s.engagement, EngagementSummary::from(&f.engagement));
             assert_eq!((s.pose, s.time_s), (f.pose, f.time_s));
             check(f.end_s - f.start_s, s.duration_s, 1e-12);
         }
-        let samples = probe.sample_move_full(&stock, movement, Some(0.2)).unwrap();
+        let samples = probe.sample_move_full(&index, movement, Some(0.2)).unwrap();
         assert_eq!(samples[0].start_s, movement.t0);
         assert_eq!(samples.last().unwrap().end_s, movement.t1);
         assert!(samples.windows(2).all(|p| p[0].end_s == p[1].start_s));
@@ -247,7 +248,7 @@ fn independent_full_bands_follow_the_line_clock_and_previous_removal() {
             }
         }
     }
-    assert!(probe.sample_move_full(&stock, &moves[0], Some(2.)).is_err());
+    assert!(probe.sample_move_full(&index, &moves[0], Some(2.)).is_err());
 }
 
 #[test]
@@ -419,8 +420,9 @@ fn independent_plunge_is_resolved_only_on_the_first_pass() {
         &AtomicBool::new(false),
     )
     .unwrap();
+    let index = stock.engagement_index();
     let probe = ReplayEngagement::new(flat(1., 4.).profile(), DENSITY).unwrap();
-    let first = probe.sample_move_full(&stock, &moves[0], None).unwrap();
+    let first = probe.sample_move_full(&index, &moves[0], None).unwrap();
     assert!(first[0].engagement.axial_extent_mm.is_none());
     for s in &first[1..] {
         check(s.engagement.max_angle_rad, 2. * PI, 1e-12);
@@ -428,7 +430,7 @@ fn independent_plunge_is_resolved_only_on_the_first_pass() {
     }
     assert!(
         probe
-            .sample_move_full(&stock, &moves[1], None)
+            .sample_move_full(&index, &moves[1], None)
             .unwrap()
             .iter()
             .all(|s| s.engagement.axial_extent_mm.is_none())

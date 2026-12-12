@@ -1,6 +1,6 @@
 //! Midpoint probes of an already swept independent replay.
 
-use chipwise_dexel::stock::{PoseMove, SweptStock};
+use chipwise_dexel::stock::{EngagementIndex, PoseMove};
 use chipwise_geom::{Point3, Unit3, Vec3, glam::DQuat};
 
 use super::{
@@ -50,7 +50,7 @@ impl ReplayEngagement {
 
     /// Angular and axial probe grid size for one pose, for replay budgets.
     pub fn probes_per_pose(&self) -> usize {
-        self.cutter.rings.len().max(1) * self.density.angular_samples
+        self.cutter.pose_budget()
     }
 
     /// Sample signed contact using the simulator's pre-contact material
@@ -58,7 +58,7 @@ impl ReplayEngagement {
     /// refine changes down to a step no larger than the base path spacing.
     pub fn sample_move_full(
         &self,
-        stock: &SweptStock,
+        index: &EngagementIndex<'_>,
         movement: &PoseMove,
         adaptive_step_mm: Option<f64>,
     ) -> Result<Vec<ReplayBandSample>> {
@@ -67,7 +67,7 @@ impl ReplayEngagement {
             .transpose()?
             .flatten();
         self.samples::<true, _>(
-            stock,
+            index,
             movement,
             step,
             |(time_s, pose, result), interval, _| {
@@ -89,11 +89,11 @@ impl ReplayEngagement {
     /// weighted by the corresponding interval of the segment's clock.
     pub fn sample_move(
         &self,
-        stock: &SweptStock,
+        index: &EngagementIndex<'_>,
         movement: &PoseMove,
     ) -> Result<Vec<ReplayEngagementSample>> {
         self.samples::<false, _>(
-            stock,
+            index,
             movement,
             None,
             |(time_s, pose, result), _, duration_s| ReplayEngagementSample {
@@ -107,7 +107,7 @@ impl ReplayEngagement {
 
     fn samples<const BANDS: bool, T>(
         &self,
-        stock: &SweptStock,
+        index: &EngagementIndex<'_>,
         movement: &PoseMove,
         adaptive_step_mm: Option<f64>,
         emit: impl Fn(adaptive::Probe, [f64; 2], f64) -> T,
@@ -144,6 +144,7 @@ impl ReplayEngagement {
             ));
         }
         let duration_s = (movement.t1 - movement.t0) / count as f64;
+        let stock = index.stock();
         let inside_blank = |point: Point3| stock.contains(point.to_array(), f64::NEG_INFINITY);
         let probe = |f: f64, time_s: f64| {
             let axis = Unit3::new(
@@ -157,7 +158,7 @@ impl ReplayEngagement {
                 axis,
             };
             let occupied = |point: Point3| {
-                stock.contains_before_contact(point.to_array(), time_s, movement.line)
+                index.contains_before_contact(point.to_array(), time_s, movement.line)
             };
             let engagement = self.cutter.evaluate::<false, BANDS>(
                 pose,
@@ -167,6 +168,9 @@ impl ReplayEngagement {
                 None,
                 Some((stock.resolution_mm() / 2.0_f64.sqrt(), &inside_blank)),
                 Probes {
+                    prior: Some(&|point: Point3| {
+                        index.contains_before_contact(point.to_array(), movement.t0, movement.line)
+                    }),
                     point: occupied,
                     batch: None::<fn(&[Point3], &mut [bool])>,
                 },

@@ -2085,19 +2085,9 @@ impl SweptStock {
         }
     }
 
+    /// Playback occupancy using the projected dexel witness. For a probe
+    /// on a moving cutting surface use [Self::engagement_index] instead.
     pub fn contains(&self, point: Point, time: f64) -> bool {
-        self.contains_at(point, time, None)
-    }
-
-    /// Stock at a leading-surface probe immediately before its replay time.
-    /// If the indexed move owns the first removal, use the probe itself for
-    /// contact timing. The transverse ray projection may be up to half a cell
-    /// ahead of the probe and would otherwise erase the moving cutting front.
-    pub fn contains_before_contact(&self, point: Point, time: f64, line: usize) -> bool {
-        self.contains_at(point, time, Some(line))
-    }
-
-    fn contains_at(&self, point: Point, time: f64, contact_line: Option<usize>) -> bool {
         if (0..3).any(|axis| {
             !point[axis].is_finite()
                 || point[axis] < self.grid.min[axis]
@@ -2114,15 +2104,7 @@ impl SweptStock {
             } => {
                 let record = &self.sweeps[source as usize];
                 let movement = &self.moves[record.motion];
-                if contact_line == Some(movement.line) {
-                    return record.sweep.first_contact(point).is_none_or(|fraction| {
-                        // Include tangency at the sample despite floating-point roundoff.
-                        let progress = record.f0 + fraction * (record.f1 - record.f0);
-                        time <= movement.time_at((progress + 1e-9).min(1.0))
-                    });
-                }
-                let removal_time = contact_time(record, movement, witness);
-                time < removal_time || (contact_line.is_some() && time == removal_time)
+                time < contact_time(record, movement, witness)
             }
         }
     }
@@ -2311,12 +2293,14 @@ mod archive;
 mod tiles;
 use tiles::TileName;
 pub use tiles::{Checkpoint, CheckpointStore, ReplayNames, ReplayTile, ReplayTileStore};
+mod engagement;
 mod machine;
 pub mod mesh;
 pub mod planning;
 mod pose;
 mod query;
 mod replay_vec;
+pub use engagement::EngagementIndex;
 pub use machine::{
     CompiledPath, CompiledStore, MachineMoves, MoveClock, MoveRecord, MoveSource, SweepCompiler,
     SweepSpan,

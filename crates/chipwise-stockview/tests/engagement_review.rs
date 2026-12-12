@@ -630,22 +630,26 @@ fn grazing_bands_cannot_mask_the_wall_or_erase_a_thin_cut() {
         let (_, samples) = elevated
             .commit_with_engagement(&wall, &tools, CommitOptions::default(), dense)
             .unwrap();
-        for (result, projection) in [(&result, spacing), (&samples[0].engagement, 0.0)] {
-            assert!(
-                result.bands.iter().any(|band| {
-                    (band.sample_z_mm - old_floor).abs() < dense.axial_step_mm + projection
-                        && band.resolution == BandResolution::Unresolved
-                        && !band.angles.is_empty()
-                }),
-                "pitch={pitch}, projection={projection}, bands={:?}",
-                result
-                    .bands
-                    .iter()
-                    .filter(|b| !b.angles.is_empty())
-                    .map(|b| (b.sample_z_mm, b.resolution))
-                    .collect::<Vec<_>>()
-            );
-        }
+        assert!(result.bands.iter().any(|band| {
+            (band.sample_z_mm - old_floor).abs() < dense.axial_step_mm + spacing
+                && band.resolution == BandResolution::Unresolved
+                && !band.angles.is_empty()
+        }));
+        let bands = &samples[0].engagement.bands;
+        let span = |z: f64| {
+            let band = bands
+                .iter()
+                .find(|band| (band.sample_z_mm - z).abs() < 1e-6)
+                .unwrap();
+            assert_eq!(band.resolution, BandResolution::Resolved);
+            band.angles
+                .iter()
+                .map(|a| a.end_rad - a.start_rad)
+                .sum::<f64>()
+        };
+        let half_step = dense.axial_step_mm / 2.;
+        assert!(span(old_floor - half_step) > PI - 0.05);
+        assert!((0.0..PI - 0.05).contains(&span(old_floor + half_step)));
         // Force a real cut to fit under the uncertainty height, but leave at
         // least one axial sample inside it even at the finest tested dexel pitch.
         let thin = DexelStock::new(
