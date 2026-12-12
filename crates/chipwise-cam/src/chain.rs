@@ -1,35 +1,30 @@
 //! The app's plan, lower and post chain.
 //!
-//! Planning and linking call `chipwise_chain` so the app and the gate share one
-//! pipeline. Lowering and posting mirror that chain with the cancellation control,
-//! dialect options and operation labels the workbench needs; move them onto
-//! `chipwise_chain::lower` and `post` once those accept the same inputs.
+//! The host supplies scene identity and execution services to the same
+//! kernel used by the acceptance gate.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+pub use chipwise_chain::{
+    ChainError, ClearanceMemo, ControllerPost as PostInput, LowerOutput, LowerTool,
+    post_program as post, post_with_blocks, xyz_setup_top,
 };
+use chipwise_chain::{ClearancePolicy, RunMode};
 
-use chipwise_camcore::{
-    link::{ContactPoseClearance, lowering_clearance},
-    pipeline::{self, OpInput},
-};
-use chipwise_contact::{ClearanceScene, ContactBackend, DistanceSource, ObstacleKind};
+use std::{collections::BTreeMap, sync::Arc};
+
+use chipwise_camcore::pipeline::{self, OpInput};
+use chipwise_contact::{ClearanceScene, ContactBackend, ObstacleKind};
 use chipwise_contact::{
     ToolPose,
     clearance::{LinearMove, SweepOptions, SweepStatus, swept_clearance_batch, swept_gouge_batch},
 };
-use chipwise_cutter::Assembly;
-use chipwise_finding::{Class, Finding, Severity, code};
 use chipwise_geom::{
-    Aabb3, Point2, Point3, TriMesh, Unit3, Vec3,
+    Point2, Point3, TriMesh, Unit3, Vec3,
     glam::DMat4,
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{
-    Joints, LowerOptions, Lowered, LoweringError, MachineGeometry, MachineModel, PoseClearance,
-    Setup, TcpMotion, TcpMove,
-    lower::{LowerControl, OperationStore, lower_reusing, lower_with_control},
+    Joints, MachineModel, Setup, TcpMotion, TcpMove,
+    lower::{LowerControl, OperationStore},
 };
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::{AnalyticStock, StockBlank, StockSnapshot, StockView};
@@ -317,89 +312,6 @@ fn plan_error(operation: &OpInput<'_>, failure: chipwise_chain::Failure) -> Next
     }
 }
 
-/// Why a setup's toolpaths could not be lowered or posted.
-#[derive(Debug)]
-pub enum ChainError {
-    /// Lowering refused the motion.
-    Lowering(LoweringError),
-    /// The post refused the motion, or its readback differed.
-    Post(tcp::Error),
-    /// The inputs to lowering or posting could not be prepared.
-    Input(String),
-}
-
-impl ChainError {
-    /// This failure as an error finding, located when the layer that failed
-    /// knows the operation and the place. The setup is the caller's to fill in.
-    pub fn finding(&self) -> Finding {
-        match self {
-            Self::Lowering(error) => error.finding(),
-            Self::Post(error) => error.finding(),
-            Self::Input(reason) => Finding {
-                detail: Some(reason.clone()),
-                ..Finding::new(code::NOT_POSTED, Class::Unsupported, Severity::Error)
-            },
-        }
-    }
-}
-
-impl ChainError {
-    /// One plain line that says why, without the layer's provenance dump.
-    pub fn line(&self) -> String {
-        match self {
-            Self::Input(reason) => reason.clone(),
-            located => located.finding().text(),
-        }
-    }
-}
-
-impl std::fmt::Display for ChainError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Lowering(error) => error.fmt(formatter),
-            Self::Post(error) => error.fmt(formatter),
-            Self::Input(reason) => formatter.write_str(reason),
-        }
-    }
-}
-
-impl std::error::Error for ChainError {}
-
-impl From<LoweringError> for ChainError {
-    fn from(error: LoweringError) -> Self {
-        Self::Lowering(error)
-    }
-}
-
-impl From<tcp::Error> for ChainError {
-    fn from(error: tcp::Error) -> Self {
-        Self::Post(error)
-    }
-}
-
-impl From<String> for ChainError {
-    fn from(reason: String) -> Self {
-        Self::Input(reason)
-    }
-}
-
-impl From<&str> for ChainError {
-    fn from(reason: &str) -> Self {
-        Self::Input(reason.into())
-    }
-}
-
-impl From<ChainError> for String {
-    fn from(error: ChainError) -> Self {
-        error.to_string()
-    }
-}
-
-pub struct LowerTool<'a> {
-    pub assembly: &'a Assembly,
-    pub axis_lever_mm: Option<f64>,
-}
-
 pub struct LowerInput<'a> {
     pub paths: &'a [Toolpath],
     pub machine: &'a MachineModel,
@@ -414,36 +326,14 @@ pub struct LowerInput<'a> {
     pub remember: Option<(&'a ClearanceMemo, &'a BlendScene<'a>)>,
 }
 
-#[derive(Clone)]
-pub struct LowerOutput {
-    pub lowered: Lowered,
-    pub machine: MachineModel,
-    setup: Setup,
-    options: LowerOptions,
-    collision_preview: bool,
-}
-
-impl LowerOutput {
-    /// The mounting the motion was lowered for, seated on the machine's
-    /// table when the setup fits it.
-    pub fn setup(&self) -> &Setup {
-        &self.setup
-    }
-
-    /// Request the XYZ readback gate for a stock-aware operation.
-    pub fn require_xyz_rapid_clearance(&mut self, operation: &str, requested: Option<f64>) {
-        if let Some(setup_clearance) = self.options.xyz_entry_clearance_z {
-            self.options.xyz_rapid_clearance_by_op.insert(
-                operation.into(),
-                requested.map_or(setup_clearance, |z| z.max(setup_clearance)),
-            );
-        }
-    }
-}
-
 /// Carry state across operations. Each reposition must clear all used tools.
 pub fn lower(input: LowerInput<'_>, control: &LowerControl<'_>) -> Result<LowerOutput, ChainError> {
-    lower_program(input, control, None, false, None)
+    lower_program(
+        input,
+        control,
+        ClearancePolicy::AllTools,
+        RunMode::Checked(None),
+    )
 }
 
 /// Lower a rotary setup using the operation's physical index, active
@@ -454,7 +344,15 @@ pub fn lower_indexed(
     indexes: &BTreeMap<String, Joints>,
     stock: &BTreeMap<String, Arc<dyn StockSnapshot>>,
 ) -> Result<LowerOutput, ChainError> {
-    lower_program(input, control, Some((indexes, stock)), false, None)
+    lower_program(
+        input,
+        control,
+        ClearancePolicy::Indexed {
+            indexes,
+            incoming: stock,
+        },
+        RunMode::Checked(None),
+    )
 }
 
 /// Lower a path with diagnosed contacts for playback on its canonical clock.
@@ -464,8 +362,8 @@ pub fn lower_collision_preview(
     indexes: &BTreeMap<String, Joints>,
     stock: &BTreeMap<String, Arc<dyn StockSnapshot>>,
 ) -> Result<LowerOutput, ChainError> {
-    let indexed = (!indexes.is_empty()).then_some((indexes, stock));
-    lower_program(input, control, indexed, true, None)
+    let indexed = clearance_policy(indexes, stock);
+    lower_program(input, control, indexed, RunMode::CollisionPreview)
 }
 
 /// [lower] or [lower_indexed], taking each operation's lowering from
@@ -482,282 +380,46 @@ pub fn lower_operations(
     lower_program(
         input,
         control,
-        (!indexes.is_empty()).then_some((indexes, stock)),
-        false,
-        Some(store),
+        clearance_policy(indexes, stock),
+        RunMode::Checked(Some(store)),
     )
+}
+
+fn clearance_policy<'a>(
+    indexes: &'a BTreeMap<String, Joints>,
+    incoming: &'a BTreeMap<String, Arc<dyn StockSnapshot>>,
+) -> ClearancePolicy<'a> {
+    if indexes.is_empty() {
+        ClearancePolicy::AllTools
+    } else {
+        ClearancePolicy::Indexed { indexes, incoming }
+    }
 }
 
 fn lower_program(
     input: LowerInput<'_>,
     control: &LowerControl<'_>,
-    indexed: Option<(
-        &BTreeMap<String, Joints>,
-        &BTreeMap<String, Arc<dyn StockSnapshot>>,
-    )>,
-    collision_preview: bool,
-    store: Option<&dyn OperationStore>,
+    policy: ClearancePolicy<'_>,
+    mode: RunMode<'_>,
 ) -> Result<LowerOutput, ChainError> {
-    let mut clearances = Vec::new();
-    let mut by_op = BTreeMap::new();
-    let mut levers = BTreeMap::new();
-    let mut radius = 0.0_f64;
     let scene = input
         .remember
         .and_then(|(memo, scene)| Some((memo, scene.identity()?)));
-    // An answer depends on the scene, the authored blank or the operation's
-    // incoming material, and the assembly.
-    let remembered = |clearance, assembly: &Assembly, stock: Option<Option<[u8; 32]>>| {
-        let memo = scene.and_then(|(memo, scene)| {
-            let mut hash = Sha256::new();
-            hash.update(scene);
-            hash.update(serde_json::to_vec(assembly).ok()?);
-            match stock {
-                None => hash.update(b"blank"),
-                Some(material) => {
-                    hash.update(b"stock");
-                    hash.update(material?);
-                }
-            }
-            Some((memo, digest(hash)))
-        });
-        Remembered { clearance, memo }
-    };
-    let tool_ids: BTreeSet<_> = input.paths.iter().map(|path| &path.tool.0).collect();
-    for id in tool_ids {
-        let tool = input
-            .tools
-            .get(id)
-            .ok_or_else(|| format!("Missing assembly for tool {id}"))?;
-        let clearance = lowering_clearance(input.scene, tool.assembly, Some(input.stock))
-            .map_err(|e| e.to_string())?;
-        radius = radius.max(clearance.clearance_radius_mm());
-        clearances.push((id.as_str(), remembered(clearance, tool.assembly, None)));
-        levers.insert(
-            id.clone(),
-            tool.axis_lever_mm.unwrap_or_else(|| tool.assembly.reach()),
-        );
-    }
-    if let Some((_, stocks)) = indexed {
-        for path in input.paths {
-            let assembly = input.tools[&path.tool.0].assembly;
-            let incoming = stocks.get(&path.op.0);
-            let stock = incoming.map_or(input.stock, |stock| stock.as_ref() as &dyn StockView);
-            let clearance = lowering_clearance(input.scene, assembly, Some(stock))
-                .map_err(|e| e.to_string())?;
-            let material = incoming.map(|stock| stock.material_fingerprint());
-            by_op.insert(path.op.0.clone(), remembered(clearance, assembly, material));
-        }
-    }
-    let mut options = LowerOptions {
-        tolerance: input.tolerance,
-        tool_axis_levers: levers,
-        clearance_radius_mm: radius,
-        indexed_rotaries: indexed
-            .map(|(indexes, _)| indexes.clone())
-            .unwrap_or_default(),
-        ..LowerOptions::default()
-    };
-    let axes = input.machine.rotaries();
-    if input.setup.start_joints.is_none()
-        && axes
-            .iter()
-            .all(|axis| axis.side == chipwise_tools::RotarySide::Table)
-    {
-        // The distance source's box is the material box when its boundary
-        // stays inside it, so only a boundary that may reach past it is built.
-        let stock = if input.stock.boundary_within_bounds() {
-            input.stock.material_bounds()
-        } else {
-            let source = input.stock.distance_source().map_err(|e| e.to_string())?;
-            source.bounds()
-        }
-        .ok_or("Missing stock clearance bounds")?;
-        let obstacles = input
-            .scene
-            .obstacles()
-            .map(|obstacle| {
-                let bounds = obstacle
-                    .source
-                    .bounds()
-                    .ok_or_else(|| format!("Missing clearance bounds for {}", obstacle.name))?;
-                Ok((
-                    bounds,
-                    obstacle.required_clearance + obstacle.allowance.max(0.0),
-                ))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        if axes.is_empty() {
-            options.xyz_entry_clearance_z =
-                Some(xyz_setup_top(input.setup, stock, obstacles) + options.rewind_distance_mm);
-        } else {
-            options.table_clearance_z = Some(
-                table_sweep_top(input.machine, input.setup, stock, obstacles)
-                    + options.rewind_distance_mm,
-            );
-        }
-    }
-    let all = AssemblyClearance {
-        tools: &clearances,
-        by_op,
-    };
-    let clearance: &dyn PoseClearance = match (indexed, clearances.as_slice()) {
-        (None, [(_, only)]) => only,
-        _ => &all,
-    };
-    let lowered = lower_reusing(
-        input.paths,
-        input.machine,
-        input.setup,
-        &options,
-        Some(clearance),
+    chipwise_chain::lower_program(
+        chipwise_chain::LowerInput {
+            paths: input.paths,
+            machine: input.machine,
+            setup: input.setup,
+            tolerance: input.tolerance,
+            scene: input.scene,
+            stock: input.stock,
+            tools: input.tools,
+        },
         control,
-        store,
-    );
-    // A retained path can also hit a machine body or block a transfer during
-    // lowering. In that case replay its nominal motion with physical kinematics.
-    let lowered = match lowered {
-        Err(LoweringError::MachineCollision { .. } | LoweringError::RepositionBlocked { .. })
-            if collision_preview =>
-        {
-            options.xyz_entry_clearance_z = None;
-            options.table_clearance_z = None;
-            lower_with_control(
-                input.paths,
-                &input.machine.without_bodies(),
-                input.setup,
-                &options,
-                None,
-                control,
-            )
-        }
-        result => result,
-    }?;
-    Ok(LowerOutput {
-        lowered,
-        machine: input.machine.clone(),
-        setup: input.setup.clone(),
-        options,
-        collision_preview,
-    })
-}
-
-/// Upper bound on the machine-aligned work Z of the mounted material
-/// through every table turn. A single axis sweeps circles. For a trunnion,
-/// bound the inner sweep by a sphere and move its centre about the outer
-/// pivot. Maxima of this convex bound occur at corners of the source box.
-fn table_sweep_top(
-    machine: &MachineModel,
-    setup: &Setup,
-    stock: Aabb3,
-    obstacles: impl IntoIterator<Item = (Aabb3, f64)>,
-) -> f64 {
-    let axes = machine.rotaries();
-    let inner = &axes[0];
-    let pivot = Vec3::from_array(inner.pivot);
-    let m = setup.work_from_part;
-    let height = |point: Vec3| {
-        let work = Vec3::from_array(std::array::from_fn(|i| {
-            let row = &m[4 * i..];
-            Vec3::new(row[0], row[1], row[2]).dot(point) + row[3]
-        }));
-        let delta = work - pivot;
-        let direction = inner.direction.get();
-        let centre = pivot + direction * direction.dot(delta);
-        let radius = delta.cross(direction).length();
-        if let Some(outer) = axes.get(1) {
-            let base = Vec3::from_array(outer.pivot);
-            base.z + centre.distance(base) + radius
-        } else {
-            centre.z + radius * direction.cross(Vec3::Z).length()
-        }
-    };
-    std::iter::once((stock, 0.))
-        .chain(obstacles)
-        .flat_map(|(bounds, margin)| {
-            (0..8).map(move |corner| {
-                let point = std::array::from_fn(|i| {
-                    if corner & (1 << i) == 0 {
-                        bounds.min[i]
-                    } else {
-                        bounds.max[i]
-                    }
-                });
-                height(Vec3::from_array(point)) + margin
-            })
-        })
-        .fold(f64::NEG_INFINITY, f64::max)
-}
-
-pub(crate) fn xyz_setup_top(
-    setup: &Setup,
-    stock: Aabb3,
-    obstacles: impl IntoIterator<Item = (Aabb3, f64)>,
-) -> f64 {
-    let [x, y, z, offset] = setup.work_from_part[8..12].try_into().unwrap();
-    let normal = Vec3::new(x, y, z);
-    let support = |bounds: Aabb3| {
-        normal.dot(Vec3::new(
-            if x < 0.0 { bounds.min.x } else { bounds.max.x },
-            if y < 0.0 { bounds.min.y } else { bounds.max.y },
-            if z < 0.0 { bounds.min.z } else { bounds.max.z },
-        ))
-    };
-    obstacles
-        .into_iter()
-        .fold(support(stock), |top, (bounds, margin)| {
-            top.max(support(bounds) + margin)
-        })
-        + offset
-}
-
-pub struct PostInput<'a> {
-    pub dialect: &'a dyn tcp::Dialect,
-    pub options: &'a tcp::Options,
-    pub assignments: &'a BTreeMap<String, tcp::ToolAssignment>,
-    pub operation_names: &'a BTreeMap<String, String>,
-    pub work_offset: WorkOffset,
-    pub header_comments: &'a [String],
-}
-
-/// Emit and independently read back TCP G-code using the lowering configuration.
-pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted, ChainError> {
-    post_with_blocks(lowering, input, None, None)
-}
-
-/// Post with optional verified formatter candidates and posted operations,
-/// using the same readback checks. The result is the same without them.
-pub fn post_with_blocks(
-    lowering: &LowerOutput,
-    input: PostInput<'_>,
-    store: Option<&dyn tcp::BlockStore>,
-    stretches: Option<&dyn tcp::StretchStore>,
-) -> Result<tcp::Posted, ChainError> {
-    if lowering.collision_preview {
-        return Err("Resolve the toolpath collision before posting.".into());
-    }
-    let request = tcp::Request {
-        lowered: &lowering.lowered,
-        machine: &lowering.machine,
-        setup: &lowering.setup,
-        tools: input.assignments,
-        operation_names: input.operation_names,
-        work_offset: input.work_offset,
-        header_comments: input.header_comments,
-        lowering_options: Some(&lowering.options),
-    };
-    // A rotary machine whose controller has no TCP cannot run a TCP
-    // program. Post the same motion with that controller's pivot post.
-    let pivot = tcp::pivot_for(input.dialect, &lowering.machine);
-    let dialect = pivot.as_deref().unwrap_or(input.dialect);
-    let options = pivot.as_ref().map(|_| tcp::pivot_options(input.options));
-    Ok(tcp::post_with_stretches(
-        &request,
-        dialect,
-        options.as_ref().unwrap_or(input.options),
-        store,
-        stretches,
-    )?)
+        policy,
+        mode,
+        scene,
+    )
 }
 
 /// Jerk-limited seconds for each lowered move as the controller would run
@@ -771,12 +433,12 @@ pub fn controller_times(
     let request = tcp::Request {
         lowered: &lowering.lowered,
         machine: &lowering.machine,
-        setup: &lowering.setup,
+        setup: lowering.setup(),
         tools: &BTreeMap::new(),
         operation_names: &BTreeMap::new(),
         work_offset: WorkOffset::G54,
         header_comments: &[],
-        lowering_options: Some(&lowering.options),
+        lowering_options: Some(lowering.options()),
     };
     let blends = tcp::controller_blend_mm(&request, dialect, options);
     chipwise_kinematics::jerk_time::move_times(
@@ -1022,7 +684,7 @@ fn certify<'scene>(
             .add_source(part.name, part.kind, part.source, 0.0, 0.0)
             .expect("zero clearance and allowance are valid for the target");
     }
-    let budget = lowering.options.tolerance;
+    let budget = lowering.options().tolerance;
     let rounding_mm = budget.share(ToleranceStage::Post) * 0.5;
     let cap = options.blend_tolerance_mm.unwrap_or(0.01);
     let mut runs = vec![Vec::new(); lowering.lowered.ops.len()];
@@ -1091,14 +753,14 @@ fn certify<'scene>(
         let pose = |joints: Joints| ToolPose {
             tip: Point3::new(joints[0], joints[1], joints[2]),
             axis: Unit3::new(Vec3::new(
-                lowering.setup.work_from_part[8],
-                lowering.setup.work_from_part[9],
-                lowering.setup.work_from_part[10],
+                lowering.setup().work_from_part[8],
+                lowering.setup().work_from_part[9],
+                lowering.setup().work_from_part[10],
             ))
             .expect("validated rigid setup"),
         };
         let contact_tolerance = budget.share(ToleranceStage::Contact).min(0.003);
-        let axis = [8, 9, 10].map(|index| lowering.setup.work_from_part[index]);
+        let axis = [8, 9, 10].map(|index| lowering.setup().work_from_part[index]);
         // Everything the sweeps below read, and nothing else.
         let key = memo.and_then(|(_, scene)| {
             let assembly = serde_json::to_vec(assembly).ok()?;
@@ -1278,159 +940,6 @@ fn corner_chord(
     ])
 }
 
-struct AssemblyClearance<'a> {
-    tools: &'a [(&'a str, Remembered<'a>)],
-    by_op: BTreeMap<String, Remembered<'a>>,
-}
-
-/// Answers to lowering's reposition clearance questions, kept by what was
-/// asked.
-///
-/// An answer depends only on the clearance scene, the stock it was checked
-/// against, the tool assembly and the poses and travel bounds of the
-/// question. The key is a hash of exactly those, so an answer taken from the
-/// memo is the one checking again would give. Like [BlendMemo] it holds no
-/// reference to a job and can serve every lowering in a process: the motion
-/// summary, the posting for the simulation and later revisions.
-#[derive(Default)]
-pub struct ClearanceMemo {
-    answers: std::sync::Mutex<std::collections::HashMap<Digest, Result<(), usize>>>,
-    reused: std::sync::atomic::AtomicUsize,
-    checked: std::sync::atomic::AtomicUsize,
-}
-
-impl ClearanceMemo {
-    /// Past this many answers the memo starts again from empty.
-    const LIMIT: usize = 1 << 18;
-
-    /// Questions answered from the memo, and questions checked, since it
-    /// was made.
-    pub fn counts(&self) -> (usize, usize) {
-        use std::sync::atomic::Ordering;
-        (
-            self.reused.load(Ordering::Relaxed),
-            self.checked.load(Ordering::Relaxed),
-        )
-    }
-
-    fn answer(&self, key: Digest, check: impl FnOnce() -> Result<(), usize>) -> Result<(), usize> {
-        use std::sync::atomic::Ordering;
-        if let Some(&known) = self.answers.lock().expect("clearance memo").get(&key) {
-            self.reused.fetch_add(1, Ordering::Relaxed);
-            return known;
-        }
-        let answer = check();
-        self.checked.fetch_add(1, Ordering::Relaxed);
-        let mut answers = self.answers.lock().expect("clearance memo");
-        if answers.len() >= Self::LIMIT {
-            answers.clear();
-        }
-        answers.insert(key, answer);
-        answer
-    }
-}
-
-/// A tool's reposition clearance whose path answers go through a memo
-/// under the key that names its scene, stock and assembly.
-struct Remembered<'a> {
-    clearance: ContactPoseClearance<'a>,
-    memo: Option<(&'a ClearanceMemo, Digest)>,
-}
-
-impl PoseClearance for Remembered<'_> {
-    fn machine_geometry(&self, id: &str) -> Option<MachineGeometry<'_>> {
-        self.clearance.machine_geometry(id)
-    }
-
-    fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
-        self.clearance.pose_margin(tip, axis)
-    }
-
-    fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
-        self.clearance.translation_is_clear(from, to, axis)
-    }
-
-    fn rotation_is_clear(
-        &self,
-        center: Point3,
-        direction: Unit3,
-        tip: Point3,
-        axis: Unit3,
-        travel: f64,
-    ) -> bool {
-        self.clearance
-            .rotation_is_clear(center, direction, tip, axis, travel)
-    }
-
-    fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
-        let Some((memo, key)) = self.memo else {
-            return self.clearance.path_clear(poses, bounds);
-        };
-        let mut hash = Sha256::new();
-        hash.update(key);
-        hash.update((poses.len() as u64).to_le_bytes());
-        for (tip, axis) in poses {
-            for value in tip.to_array().into_iter().chain(axis.get().to_array()) {
-                hash.update(value.to_bits().to_le_bytes());
-            }
-        }
-        for bound in bounds {
-            hash.update(bound.to_bits().to_le_bytes());
-        }
-        memo.answer(digest(hash), || self.clearance.path_clear(poses, bounds))
-    }
-}
-
-impl PoseClearance for AssemblyClearance<'_> {
-    fn machine_geometry(&self, id: &str) -> Option<MachineGeometry<'_>> {
-        self.tools
-            .iter()
-            .find(|(tool, _)| *tool == id)?
-            .1
-            .machine_geometry(id)
-    }
-
-    fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
-        self.tools
-            .iter()
-            .map(|(_, tool)| tool.pose_margin(tip, axis))
-            .fold(f64::INFINITY, f64::min)
-    }
-
-    fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
-        self.tools
-            .iter()
-            .all(|(_, tool)| tool.translation_is_clear(from, to, axis))
-    }
-
-    fn rotation_is_clear(
-        &self,
-        center: Point3,
-        direction: Unit3,
-        tip: Point3,
-        axis: Unit3,
-        travel: f64,
-    ) -> bool {
-        self.tools
-            .iter()
-            .all(|(_, tool)| tool.rotation_is_clear(center, direction, tip, axis, travel))
-    }
-
-    fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
-        self.tools
-            .iter()
-            .filter_map(|(_, tool)| tool.path_clear(poses, bounds).err())
-            .min()
-            .map_or(Ok(()), Err)
-    }
-
-    fn for_operation(&self, operation: &str) -> Option<&dyn PoseClearance> {
-        self.by_op
-            .get(operation)
-            .map(|tool| tool as &dyn PoseClearance)
-    }
-}
-
 /// Plan rotary roughing, merging runs of samples that lie on a line within
 /// the fitting budget before linking. Contact sampling resolves each ring
 /// at micron steps where a flat cutter's rim rides the part; the merged
@@ -1573,22 +1082,6 @@ mod machine_scene_tests {
     use chipwise_stockview::{AnalyticStock, StockBlank};
 
     use super::machine_scene;
-
-    #[test]
-    fn table_clearance_covers_stock_and_fixtures_through_a_full_turn() {
-        let mut machine = chipwise_kinematics::profiles::named("xyza-table").unwrap();
-        machine.zero_on_a_axis();
-        let stock = Aabb3 {
-            min: Point3::new(-100., -3., -4.),
-            max: Point3::new(100., 3., 4.),
-        };
-        let jaw = Aabb3 {
-            min: Point3::new(0., -12., -5.),
-            max: Point3::new(5., 0., 0.),
-        };
-        let top = super::table_sweep_top(&machine, &Default::default(), stock, [(jaw, 2.)]);
-        assert_eq!(top, 15.);
-    }
 
     /// From #154: the machine bodies clear the original blank. A round
     /// blank's tessellated boundary sits inside the true cylinder, so it is

@@ -413,11 +413,15 @@ dependencies = [
  "chipwise-camcore",
  "chipwise-contact",
  "chipwise-cutter",
+ "chipwise-finding",
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-post",
  "chipwise-stockview",
  "chipwise-toolpath",
+ "chipwise-tools",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

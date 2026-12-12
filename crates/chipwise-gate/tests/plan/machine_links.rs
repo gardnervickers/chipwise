@@ -53,7 +53,7 @@ impl Pattern for Rows {
 
 /// Plan the two rows and lower them. Returns the lowest tip height of the
 /// transfer that crosses y = 0, between the rows.
-fn crossing_height(machine: &str, setup: Setup) -> f64 {
+fn crossing_height(machine: &str, setup: Setup) -> Result<f64, chipwise_chain::Failure> {
     let part = Fixture::box_from_bounds(
         "bar",
         Point3::new(27.0, -40.0, -10.0),
@@ -161,9 +161,8 @@ fn crossing_height(machine: &str, setup: Setup) -> f64 {
                 axis_lever_mm: None,
             },
         )]),
-    })
-    .unwrap_or_else(|error| panic!("{machine} lower failed: {error:?}"));
-    crossing(&plan.path)
+    })?;
+    Ok(crossing(&plan.path))
 }
 
 fn crossing(path: &Toolpath) -> f64 {
@@ -188,9 +187,9 @@ fn a_link_goes_over_the_cradle_cheek_it_would_hit() {
     // Without machine bodies the transfer is a minimum lift just over the
     // stock. On the cradle, the holder must pass over the cheek top (z 18):
     // its face is 10 mm above the tip.
-    let open = crossing_height("xyz", Setup::default());
+    let open = crossing_height("xyz", Setup::default()).unwrap();
     assert!(open < 3.0, "{open}");
-    let cradle = crossing_height("xyzac-table-table", Setup::default());
+    let cradle = crossing_height("xyzac-table-table", Setup::default()).unwrap();
     assert!(cradle >= 8.0, "{cradle}");
 }
 
@@ -205,6 +204,19 @@ fn a_link_climbs_to_the_machine_safe_height_when_the_ladder_cannot_clear() {
         gauge_lengths: BTreeMap::from([("cutter".into(), 100.0)]),
         ..Setup::default()
     };
-    let cradle = crossing_height("xyzac-table-table", setup);
+    // A full table sweep would park above the available travel. Keep
+    // that rejection separate from the local transfer between rows.
+    let failure = crossing_height("xyzac-table-table", setup.clone()).unwrap_err();
+    let finding = failure.finding.unwrap();
+    assert_eq!(finding.op.as_deref(), Some("rows"));
+    assert_eq!(finding.code.as_str(), "lower.travel_exceeded");
+    let cradle = crossing_height(
+        "xyzac-table-table",
+        Setup {
+            start_joints: Some([ROW_X[0], -ROW_Y, 20.0, 0.0, 0.0, 0.0]),
+            ..setup
+        },
+    )
+    .unwrap();
     assert!((8.0..=40.0).contains(&cradle), "{cradle}");
 }
