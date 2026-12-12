@@ -192,7 +192,9 @@ impl NextPlanner for Planner {
             stock_to_leave: stock_to_leave + mesh_reserve,
         };
         let policy = resolved.policy();
-        let run = |pattern: &Chamfer| -> Result<PlannedOperation, NextPlanError> {
+        let run_as = |pattern: &Chamfer,
+                      collision_response: CollisionResponse<'static>|
+         -> Result<PlannedOperation, NextPlanError> {
             let mut planned = chain(
                 &OpInput {
                     op: OpId(operation.id().to_owned()),
@@ -203,7 +205,7 @@ impl NextPlanner for Planner {
                     policy: &policy,
                     projection: Projection::CheckOnly,
                     fit_located_arcs: false,
-                    collision_response: CollisionResponse::Trim,
+                    collision_response,
                     allowance: 0.0,
                     depth: stock.max[2],
                     feeds: MoveFeeds {
@@ -278,6 +280,15 @@ impl NextPlanner for Planner {
             }
             Ok(planned)
         };
+        let run = |pattern: &Chamfer| run_as(pattern, CollisionResponse::Trim);
+        // A chamfer that collisions leave with nothing to cut keeps its whole
+        // path instead, each collision located, and posting stays blocked.
+        // `None` when no collision reproduces on a complete route.
+        let preview = |pattern: &Chamfer| match run_as(pattern, CollisionResponse::Fail) {
+            Err(error) if input.chain.inputs.cancellation.is_cancelled() => Err(error),
+            Ok(kept) if kept.path.is_some() && kept.collision_refusal.is_some() => Ok(Some(kept)),
+            _ => Ok(None),
+        };
         let build = |settings: Settings| {
             let mut settings = settings;
             if let Some(count) = count {
@@ -289,7 +300,11 @@ impl NextPlanner for Planner {
                 .protect_sharp_caps()
                 .with_guide_edges(guide_edges.clone())
         };
-        let mut planned = run(&build(pattern_settings.clone()))?;
+        let authored = build(pattern_settings.clone());
+        let mut planned = match run(&authored) {
+            Err(error) if collision_refusal(&error) => preview(&authored)?.ok_or(error)?,
+            result => result?,
+        };
         if crate::chamfer_surface::interior(input.part, input.geometry)
             && planned
                 .chamfer_notes
@@ -322,12 +337,22 @@ impl NextPlanner for Planner {
                 tip_offset: Some(0.0),
                 ..pattern_settings
             });
-            let alternate = run(&shallower)?;
-            if alternate.path.is_some()
-                || alternate.chamfer_notes.len() < planned.chamfer_notes.len()
-            {
+            let alternate = match run(&shallower) {
+                Err(error) if collision_refusal(&error) => None,
+                result => Some(result?),
+            };
+            if let Some(alternate) = alternate.filter(|alternate| {
+                alternate.path.is_some()
+                    || alternate.chamfer_notes.len() < planned.chamfer_notes.len()
+            }) {
                 planned = alternate;
             }
+        }
+        // The preview itself confirms a collision on a complete route.
+        if planned.path.is_none()
+            && let Some(kept) = preview(&authored)?
+        {
+            planned = kept;
         }
         planned.spindle_rpm = Some(rpm);
         Ok(planned)
@@ -340,10 +365,7 @@ pub(super) fn checked_path(
     backend: chipwise_contact::ContactBackend,
 ) -> Result<PlannedOperation, NextPlanError> {
     let mut error = None;
-    let chord_bound = input
-        .tolerance
-        .share(chipwise_geom::tolerance::ToleranceStage::Tessellation)
-        / 4.0;
+    let chord_bound = chord_bound(&input);
     let result = chipwise_chain::with_authorized_removal_with_backend(
         op,
         input,
@@ -359,6 +381,11 @@ pub(super) fn checked_path(
                 message: failure.detail,
             };
         };
+        // A collision refusal stays typed, so the chain can preview the
+        // whole path with each collision located.
+        if error.kind == PlanErrorKind::CollisionUnresolved {
+            return error.into();
+        }
         NextPlanError::Strategy {
             operation: error.op.0,
             stage: format!("{:?}", error.stage),
@@ -366,8 +393,41 @@ pub(super) fn checked_path(
             message: error.message,
         }
     })?;
+    if planned.path.is_some() {
+        planned.authorized_removal = removal;
+    }
+    record_chords(op, &mut planned, chord_bound)?;
+    Ok(planned)
+}
+
+/// [checked_path] keeping the cuts a collision refuses, each collision
+/// located, on the same authorized bevel.
+pub(super) fn preview_path(
+    op: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: chipwise_contact::ContactBackend,
+) -> Result<PlannedOperation, NextPlanError> {
+    let chord_bound = chord_bound(&input);
+    let mut planned = crate::chain::preview_authorized_cuts(op, input, backend)?;
+    record_chords(op, &mut planned, chord_bound)?;
+    Ok(planned)
+}
+
+/// Chordal error of the tessellated bevel an authorized path cuts to.
+fn chord_bound(input: &PlanInput<'_, '_>) -> f64 {
+    input
+        .tolerance
+        .share(chipwise_geom::tolerance::ToleranceStage::Tessellation)
+        / 4.0
+}
+
+fn record_chords(
+    op: &OpInput<'_>,
+    planned: &mut PlannedOperation,
+    chord_bound: f64,
+) -> Result<(), NextPlanError> {
     if let Some(path) = &mut planned.path
-        && !removal.is_empty()
+        && !planned.authorized_removal.is_empty()
     {
         path.tolerance
             .record(
@@ -380,9 +440,13 @@ pub(super) fn checked_path(
                 location: None,
                 message: error.to_string(),
             })?;
-        planned.authorized_removal = removal;
     }
-    Ok(planned)
+    Ok(())
+}
+
+fn collision_refusal(error: &NextPlanError) -> bool {
+    matches!(error, NextPlanError::Pipeline { source, .. }
+        if source.kind == PlanErrorKind::CollisionUnresolved)
 }
 
 fn plan(
@@ -463,8 +527,10 @@ fn plan(
                     ..Default::default()
                 });
             }
+            // Only a trimming chamfer leaves out a piece it cannot link.
             Err(error)
                 if resolved.fixture_leftovers.is_empty()
+                    && job.collision_response != CollisionResponse::Fail
                     && matches!(
                         error.kind,
                         PlanErrorKind::NoAdmissibleEntry | PlanErrorKind::CollisionUnresolved

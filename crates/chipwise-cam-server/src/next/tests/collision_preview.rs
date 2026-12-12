@@ -1,4 +1,4 @@
-use chipwise_cam::engine::spec::targets::FACING;
+use chipwise_cam::engine::spec::targets::{EDGE_CHAMFER, FACING};
 use chipwise_camcore::{
     link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream},
     pattern::{Pass, Pattern, PatternCtx},
@@ -200,6 +200,191 @@ async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_
             .any(|b| b["kind"] == "collision" && b["target"]["op"] == id)
     );
     wait_for_current_verification(&app, &job).await;
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["export"]["eligible"], false);
+    assert!(posted["files"].as_array().unwrap().is_empty(), "{posted}");
+}
+
+// A straight cut along X a little below the cube's top, from air beyond
+// the blank on one side to air on the other: the cutter runs through the
+// part. Each custom chain crosses on its own line and level.
+struct Gouge;
+
+const TRACE: &str = "trace";
+const TRACE_CUT: (f64, f64) = (12.7, 22.);
+const CHAMFER_CUT: (f64, f64) = (6., 24.);
+
+impl NextPlanner for Gouge {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let (y, depth) = if input.operation.kind() == EDGE_CHAMFER {
+            CHAMFER_CUT
+        } else {
+            TRACE_CUT
+        };
+        let pattern = TraceCurve::new(
+            Polyline2::new(vec![Point2::new(-40., y), Point2::new(65., y)]).unwrap(),
+            depth,
+        );
+        chain(
+            &OpInput {
+                op: OpId(input.operation.id().to_owned()),
+                tool: ToolId(input.tool.unwrap()["id"].as_str().unwrap().into()),
+                chart: &PlaneChart::new(
+                    Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+                ),
+                region: None,
+                pattern: &pattern,
+                policy: &Fixed(Unit3::Z),
+                projection: Projection::CheckOnly,
+                fit_located_arcs: false,
+                collision_response: CollisionResponse::Fail,
+                allowance: 0.,
+                depth,
+                feeds: MoveFeeds {
+                    cut: 600.,
+                    lead: 600.,
+                    plunge: 300.,
+                    ramp: 300.,
+                    link: 600.,
+                    retract: 600.,
+                    rapid: None,
+                },
+                clearance_margin: 4.,
+                parameters: Default::default(),
+            },
+            LinkOptions::default(),
+        )
+        .map(|planned| planned.with_spindle_rpm(3000.))
+    }
+}
+
+/// #77 for the chains a strategy brings of its own: a trace's, which
+/// authorizes its groove, and a chamfer's, which authorizes its bevel. A
+/// cut through the part keeps its whole path with each collision located
+/// and timed, plays back, and blocks only posting.
+#[tokio::test]
+async fn custom_chains_keep_a_colliding_cut_for_playback_and_block_posting() {
+    let mut registry = NextRegistry::default();
+    registry.register(TRACE, Gouge);
+    registry.register(EDGE_CHAMFER, Gouge);
+    let server = App::open_with_registry(None, Some(registry)).unwrap();
+    let app = crate::api::router_for(server.clone());
+    let (job, snapshot) = create_job(&app, "cube.step", CUBE).await;
+    let setup_id = snapshot["setups"][0]["id"].clone();
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    // The strategies ignore their picks, which only have to be reachable.
+    let top_edge = {
+        let part = session.lock().unwrap().part.clone().unwrap();
+        let top = part.bbox.max[2];
+        let at_top = |edge: &Value| {
+            let points: Vec<f64> = serde_json::from_value(edge.clone()).unwrap_or_default();
+            !points.is_empty() && points.chunks(3).all(|p| (p[2] - top).abs() < 1e-6)
+        };
+        let id = part.mesh["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(at_top)
+            .expect("an edge on the cube's top");
+        format!("edge-{id}")
+    };
+    let mut rev = snapshot["rev"].clone();
+    let mut ids = Vec::new();
+    for (kind, tool) in [(TRACE, "em6"), (EDGE_CHAMFER.as_str(), "cm10")] {
+        let added = call(
+            &app,
+            "POST",
+            &format!("{job}/ops"),
+            json!({"kind":kind,"setup":setup_id,"toolId":tool,"rev":rev,
+                   "targets":{"edges":[top_edge]}}),
+            StatusCode::OK,
+        )
+        .await;
+        ids.push(added["op"]["id"].as_str().unwrap().to_owned());
+        rev = added["rev"].clone();
+    }
+    // Posting needs the verification of the plan with both cuts.
+    super::coupon_jobs::verified(&app, &job, rev.as_u64().unwrap()).await;
+    let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+    assert_eq!(snapshot["planRevision"], rev, "{snapshot}");
+
+    let planned = session.lock().unwrap().require_plan().unwrap();
+    let sim = call(
+        &app,
+        "GET",
+        &format!("{job}/sim?setup={}&resolution=32", setup_id.as_str().unwrap()),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    for (id, (y, depth)) in ids.iter().zip([TRACE_CUT, CHAMFER_CUT]) {
+        let op = super::coupon_jobs::op(&snapshot, id);
+        assert_eq!(op["status"], "generated", "{op}");
+        let errors = op["errors"].as_array().unwrap_or_else(|| panic!("{op}"));
+        assert!(!errors.is_empty(), "{op}");
+        let playback = op["playbackTime"].as_f64().unwrap();
+        for error in errors {
+            assert_eq!(error["code"], "collision", "{error}");
+            assert_eq!(error["text"].as_str().unwrap().lines().count(), 1);
+            assert_eq!(error["at"]["frame"], "setup");
+            let t = error["t"].as_f64().unwrap();
+            assert!(0. < t && t < playback, "{error} {op}");
+        }
+        // The whole cut is kept: it runs from air to air at its level.
+        let path = planned
+            .programs
+            .iter()
+            .flat_map(|setup| &setup.toolpaths)
+            .find(|path| path.op.0 == *id)
+            .unwrap();
+        let cut: Vec<_> = path
+            .spans
+            .iter()
+            .filter_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter(|m| m.kind == MoveKind::Cut)
+            .map(|m| (m.curve.start(), m.curve.end()))
+            .collect();
+        assert!(
+            cut.iter().flat_map(|(a, b)| [a, b]).all(|p| (p.y - y).abs() < 1e-6
+                && (p.z - depth).abs() < 1e-6),
+            "{cut:?}"
+        );
+        // Nothing is trimmed out where the cutter meets the part.
+        let length: f64 = cut.iter().map(|(a, b)| a.distance(*b)).sum();
+        assert!((length - 105.).abs() < 1e-6, "{length} {cut:?}");
+        assert!(
+            sim["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|played| played["id"] == *id),
+            "{sim}"
+        );
+        assert!(
+            snapshot["readiness"]["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["kind"] == "collision" && b["target"]["op"] == *id),
+            "{}",
+            snapshot["readiness"]
+        );
+    }
     let posted = call(
         &app,
         "POST",
