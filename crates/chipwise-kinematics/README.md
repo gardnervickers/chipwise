@@ -22,6 +22,15 @@ winding. The older `continuous_rotaries` list still declares continuous
 axes. Other joints use inclusive `min` and `max`. Controller address
 wrapping is a separate setting.
 
+All rotary profiles, including a single A table, use `RotaryChain`.
+For direct construction, replace `XyzA::with_joints(frame, linear, axis)`
+with `RotaryChain::with_work_limits(frame, linear, vec![axis])` when the
+bounds already describe work coordinates. Use `RotaryChain::new` for
+carriage bounds and supply machine offsets to `inverse_with_machine_offsets`.
+If a rotary is free to turn, a linear travel limit can divide the allowed
+angles into disconnected intervals. The solver retains the nearest angle
+in each interval even when the incoming angle fits.
+
 Lowering iterates the installed joints. The current `Machine` and simulator
 contract exposes three Cartesian coordinates and up to two installed
 rotaries through the shared XYZABC layout. Additional independent linear
