@@ -2107,6 +2107,8 @@ impl Session {
                             | "machine_collision"
                             | "machine_travel"
                             | "empty_region"
+                            | "cutter_too_large"
+                            | "motion_removed"
                             | "unreachable"),
                         ) => code,
                         _ => "unspecified",

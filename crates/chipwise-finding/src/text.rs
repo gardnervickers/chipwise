@@ -45,6 +45,9 @@ pub(crate) fn line(finding: &Finding) -> String {
                 None => "The setup program could not be posted".into(),
             };
         }
+        known if *known == code::STOCK_TOO_LARGE && detail.is_none() => {
+            "The stock is too large to model at this tolerance"
+        }
         known if *known == code::UNAVAILABLE => {
             return match detail {
                 Some(reason) => format!("Simulation unavailable: {reason}"),

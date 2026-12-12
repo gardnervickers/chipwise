@@ -56,6 +56,12 @@ pub enum PlanErrorKind {
     },
     /// The requested region has no usable motion.
     RegionEmpty,
+    /// The cutter does not fit any part of the selected geometry: every
+    /// offset, band or level it would cut collapsed at its size.
+    CutterTooLarge,
+    /// The pattern made motion, but resolution removed all of it: no piece
+    /// could be certified clear of the part, fixtures or stock.
+    MotionRemoved,
     /// Keep-outs cover all stock this roughing operation would cut.
     RoughingKeepOutsCoverStock,
     /// The cutter cannot reach the picked roughing floor within its allowances.
@@ -249,6 +255,8 @@ impl PlanError {
             K::ThreadPilotMissing => ("thread_pilot_missing", Class::Unsupported),
             K::ThreadPitchMismatch { .. } => ("thread_pitch_mismatch", Class::Unsupported),
             K::RegionEmpty => ("empty_region", Class::Skipped),
+            K::CutterTooLarge => ("cutter_too_large", Class::Unreachable),
+            K::MotionRemoved => ("motion_removed", Class::Skipped),
             K::RoughingKeepOutsCoverStock => ("roughing_keep_outs_cover_stock", Class::Skipped),
             K::PickedRoughingFloorUnreachable => {
                 ("picked_roughing_floor_unreachable", Class::Skipped)

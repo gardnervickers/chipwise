@@ -134,7 +134,8 @@ fn the_engine_plans_on_the_stock_model_the_host_gives_it() {
         atomic::{AtomicUsize, Ordering},
     };
 
-    use chipwise::stock::{Built, StockBlank, StockBuilder};
+    use chipwise::Finding;
+    use chipwise::stock::{Built, StockBlank, StockBuilder, stock_refusal};
 
     /// A host model that cannot hold any blank.
     struct Refusing(AtomicUsize);
@@ -142,9 +143,9 @@ fn the_engine_plans_on_the_stock_model_the_host_gives_it() {
         fn identity(&self) -> [u8; 32] {
             [7; 32]
         }
-        fn build(&self, _: StockBlank, _: f64) -> Result<Built, String> {
+        fn build(&self, _: StockBlank, _: f64) -> Result<Built, Finding> {
             self.0.fetch_add(1, Ordering::Relaxed);
-            Err("this host has no stock".into())
+            Err(stock_refusal("no_stock", "this host has no stock"))
         }
     }
 

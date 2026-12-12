@@ -13,6 +13,12 @@ impl NextPlanError {
         use chipwise_finding::{At, Body, Class, Code, Finding, Frame, Severity};
         let (code, class) = match self {
             Self::Pipeline { source, .. } => return source.finding(),
+            Self::Stock { operation, refusal } => {
+                return Finding {
+                    op: Some(operation.clone()),
+                    ..refusal.as_ref().clone()
+                };
+            }
             Self::OperationNotFound { .. } => ("operation_not_found", Class::Unsupported),
             Self::UnsupportedKind { .. } => ("no_strategy", Class::Unsupported),
             Self::NoTool { .. } => ("no_tool", Class::Unsupported),
@@ -196,15 +202,9 @@ impl NextPlanError {
                         ("picked_roughing_floor_unreachable", message.to_owned())
                     }
                     PlanErrorKind::InsufficientFluteLength => ("flute_length", message.to_owned()),
-                    PlanErrorKind::RegionEmpty
-                        if message.starts_with("No part of the selected wall is reachable") =>
-                    {
-                        ("wall_corner_fit", message.to_owned())
-                    }
-                    PlanErrorKind::RegionEmpty | PlanErrorKind::NoMaterialRemaining
-                        if message
-                            != "No continuous cutting motion remains in the selected region." =>
-                    {
+                    PlanErrorKind::CutterTooLarge => ("cutter_too_large", message.to_owned()),
+                    PlanErrorKind::MotionRemoved => ("motion_removed", message.to_owned()),
+                    PlanErrorKind::RegionEmpty | PlanErrorKind::NoMaterialRemaining => {
                         ("empty_region", message.to_owned())
                     }
                     PlanErrorKind::UnreachableOrientation { error_rad } => (
@@ -263,9 +263,27 @@ impl NextPlanError {
                 self.to_string(),
                 None,
             ),
+            Self::Stock { refusal, .. } => {
+                let (code, detail) = if refusal.code == chipwise_finding::code::STOCK_TOO_LARGE {
+                    ("stock_too_large", refusal.text())
+                } else if stock_boundary_unit(refusal).is_some() {
+                    (
+                        "stock_too_large",
+                        "The stock is too large to check at this tolerance.".into(),
+                    )
+                } else {
+                    ("unspecified", String::new())
+                };
+                (code, "Stock".into(), detail, None)
+            }
             _ => ("unspecified", "Setup".into(), String::new(), None),
         };
         let mut diagnostic = json!({"code":code, "stage":stage, "detail":detail});
+        if let Self::Stock { refusal, .. } = self
+            && let (Some(unit), Some(limit)) = (stock_boundary_unit(refusal), refusal.limit)
+        {
+            diagnostic["boundaryBudget"] = json!({"unit":unit, "limit":limit as usize});
+        }
         if let Self::Pipeline { source, .. } = self
             && let Some(stock) = source.finish_stock
         {
@@ -428,19 +446,12 @@ fn machine_name(name: &str) -> String {
     }
 }
 
-pub(crate) fn stock_diagnostic(reason: &str) -> Value {
-    let size_limit = reason.contains("Stock resolution exceeds the simulator grid budget")
-        || reason.contains(" cells per axis budget")
-        || reason.contains(" byte dexel archive budget")
-        || reason.contains("exceeds the planning budget of ") && reason.contains(" dexel rays");
-    if let Some(at) = reason.find(super::stock::STOCK_TOO_LARGE) {
-        // Carries the tolerance at which the stock would fit.
-        json!({"code":"stock_too_large", "stage":"Stock", "detail":&reason[at..]})
-    } else if size_limit {
-        json!({"code":"stock_too_large", "stage":"Stock", "detail":"The stock is too large to check at this tolerance."})
-    } else {
-        json!({"code":"unspecified", "stage":"Stock", "detail":""})
-    }
+/// The unit of the boundary budget a stock model ran out of, from the code
+/// [chipwise_stockview::StockError::finding] gives it.
+fn stock_boundary_unit(refusal: &chipwise_finding::Finding) -> Option<&str> {
+    (refusal.code.scope() == chipwise_finding::code::STOCK)
+        .then(|| refusal.code.name().strip_prefix("boundary_"))
+        .flatten()
 }
 
 #[cfg(test)]
@@ -481,6 +492,114 @@ mod tests {
             assert_eq!(finding.class, Class::Skipped);
             assert_eq!(revised.diagnostic(&Value::Null)["code"], code);
             assert_eq!(revised.diagnostic(&Value::Null)["detail"], "New wording.");
+        }
+    }
+
+    /// A stock model's refusal is read by its code: a blank too large at
+    /// this tolerance, or a boundary over its budget, is `stock_too_large`
+    /// whatever it says; another budget or a model's own words are not.
+    #[test]
+    fn stock_refusals_are_classified_by_code_not_words() {
+        use chipwise_finding::{Class, Finding, Severity, code};
+        use chipwise_stockview::StockError;
+
+        let refused = |refusal: Finding| NextPlanError::Stock {
+            operation: "face".into(),
+            refusal: Box::new(refusal),
+        };
+        let too_large = |detail: &str| Finding {
+            observed: Some(0.36),
+            limit: Some(0.28),
+            detail: Some(detail.into()),
+            ..Finding::new(code::STOCK_TOO_LARGE, Class::Inconclusive, Severity::Error)
+        };
+        let first = refused(too_large("It fits at a tolerance of 0.18 mm or coarser."));
+        let reworded = refused(too_large("Use 0.18 mm."));
+        for error in [&first, &reworded] {
+            let diagnostic = error.diagnostic(&Value::Null);
+            assert_eq!(diagnostic["code"], "stock_too_large");
+            assert_eq!(diagnostic["stage"], "Stock");
+            assert!(diagnostic.get("boundaryBudget").is_none());
+            let finding = error.finding();
+            assert_eq!(finding.code, code::STOCK_TOO_LARGE);
+            assert_eq!(finding.op.as_deref(), Some("face"));
+            assert_eq!((finding.observed, finding.limit), (Some(0.36), Some(0.28)));
+        }
+        assert_eq!(
+            first.diagnostic(&Value::Null)["detail"],
+            "It fits at a tolerance of 0.18 mm or coarser."
+        );
+        assert_eq!(first.finding().id(), reworded.finding().id());
+        assert_eq!(
+            first.to_string(),
+            "face: Could not model stock for this operation. It fits at a tolerance of 0.18 mm or coarser. Later operations use the last good stock."
+        );
+
+        let boundary = refused(
+            StockError::BoundaryBudget(chipwise_geom::BoundaryBudget::Triangles { limit: 7 })
+                .finding(),
+        );
+        assert_eq!(boundary.finding().code.as_str(), "stock.boundary_triangles");
+        let diagnostic = boundary.diagnostic(&Value::Null);
+        assert_eq!(diagnostic["code"], "stock_too_large");
+        assert_eq!(
+            diagnostic["boundaryBudget"],
+            json!({"unit":"triangles","limit":7})
+        );
+
+        // A motion budget is not the stock's size, and a model's words are
+        // never read for one.
+        for error in [
+            StockError::LimitExceeded("Stock motion budget exceeded"),
+            StockError::Simulation(
+                "Stock needs at least 9 bytes, exceeding the 8 byte dexel archive budget".into(),
+            ),
+        ] {
+            let refusal = refused(error.finding());
+            assert_eq!(refusal.diagnostic(&Value::Null)["code"], "unspecified");
+            assert_eq!(refusal.finding().class, Class::Inconclusive);
+        }
+    }
+
+    /// Why a region has no motion is the kind the producer gave it, not its
+    /// sentence: the sentences that once picked a code are now just words.
+    #[test]
+    fn empty_motion_is_classified_by_kind_not_words() {
+        use chipwise_camcore::pipeline::{PlanError, Stage};
+        use chipwise_finding::Class;
+        use chipwise_toolpath::OpId;
+
+        let wall = "No part of the selected wall is reachable with this cutter. Select a smaller cutter.";
+        let resolved = "No continuous cutting motion remains in the selected region.";
+        for (kind, code, class) in [
+            (
+                PlanErrorKind::CutterTooLarge,
+                "cutter_too_large",
+                Class::Unreachable,
+            ),
+            (
+                PlanErrorKind::MotionRemoved,
+                "motion_removed",
+                Class::Skipped,
+            ),
+            (PlanErrorKind::RegionEmpty, "empty_region", Class::Skipped),
+        ] {
+            let failures = [wall, resolved, "Other words."].map(|message| {
+                NextPlanError::from(PlanError::new(
+                    &OpId("finish".into()),
+                    Stage::Pattern,
+                    None,
+                    kind.clone(),
+                    message,
+                ))
+            });
+            for failure in &failures {
+                assert_eq!(failure.diagnostic(&Value::Null)["code"], code, "{failure}");
+                let finding = failure.finding();
+                assert_eq!(finding.code.as_str(), format!("plan.{code}"));
+                assert_eq!(finding.class, class);
+                assert_eq!(finding.id(), failures[0].finding().id());
+            }
         }
     }
 

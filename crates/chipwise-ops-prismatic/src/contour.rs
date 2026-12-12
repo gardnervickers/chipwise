@@ -439,7 +439,7 @@ impl Contour {
         if passes.is_empty() {
             return Err(self.error(
                 ctx,
-                PlanErrorKind::RegionEmpty,
+                PlanErrorKind::CutterTooLarge,
                 "Every contour offset collapsed. Choose a smaller cutter or less radial stock.",
             ));
         }
