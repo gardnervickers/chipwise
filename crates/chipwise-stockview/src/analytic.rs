@@ -26,6 +26,14 @@ pub enum StockBlank {
 impl StockBlank {
     /// The greatest `axis · p` over the blank.
     pub fn support_height(self, axis: Unit3) -> f64 {
+        self.support_from(Point3::ZERO, axis)
+    }
+
+    /// The greatest `axis · (p - origin)` over the blank, taken from the
+    /// blank's extreme point less `origin`. A box's is its farthest corner,
+    /// so any other list of that corner measured the same way agrees to the
+    /// bit, wherever `origin` and the blank stand.
+    pub fn support_from(self, origin: Point3, axis: Unit3) -> f64 {
         let axis = axis.get();
         match self {
             Self::Box(bounds) => {
@@ -36,11 +44,12 @@ impl StockBlank {
                         bounds.max[i]
                     }
                 }));
-                axis.dot(support)
+                (support - origin).dot(axis)
             }
             Self::Cylinder { start, end, radius } => {
                 let normal = (end - start).normalize();
-                axis.dot(start).max(axis.dot(end)) + radius * axis.cross(normal).length()
+                (start - origin).dot(axis).max((end - origin).dot(axis))
+                    + radius * axis.cross(normal).length()
             }
         }
     }
@@ -601,5 +610,107 @@ fn polynomial_roots(coeffs: &[f64], roots: &mut Vec<f64>) {
             }
         }
         roots.push(lo.midpoint(hi));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rims of a cylinder, densely sampled, with a box's corners: the
+    /// points whose greatest projection a blank's support is.
+    fn outline(blank: StockBlank) -> Vec<Point3> {
+        match blank {
+            StockBlank::Box(bounds) => (0..8)
+                .map(|i| {
+                    Point3::from_array(std::array::from_fn(|axis| {
+                        if (i >> axis) & 1 == 0 {
+                            bounds.min[axis]
+                        } else {
+                            bounds.max[axis]
+                        }
+                    }))
+                })
+                .collect(),
+            StockBlank::Cylinder { start, end, radius } => {
+                let (u, v) = Unit3::new(end - start).unwrap().any_orthonormal_pair();
+                (0..4096)
+                    .flat_map(|i| {
+                        let (sin, cos) = chipwise_trig::sin_cos(TAU * f64::from(i) / 4096.0);
+                        let rim = (u.get() * cos + v.get() * sin) * radius;
+                        [start + rim, end + rim]
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    #[test]
+    fn a_blanks_support_from_any_origin_is_its_farthest_point_and_moves_with_it() {
+        let shift = Vec3::new(-731.25, 402.5, 88.125);
+        let blanks = [
+            StockBlank::Box(Aabb3 {
+                min: Point3::new(1.0, -3.0, -1.5),
+                max: Point3::new(5.0, 4.5, 0.0),
+            }),
+            StockBlank::Cylinder {
+                start: Point3::new(4.0, -1.0, -1.5),
+                end: Point3::new(2.5, 3.0, 0.6),
+                radius: 3.1,
+            },
+        ];
+        let axes = [
+            Vec3::Z,
+            -Vec3::X,
+            Vec3::new(0.3, -0.4, 0.86),
+            Vec3::new(-0.7, 0.1, -0.2),
+            Vec3::new(1.0, 1.0, 1e-9),
+        ]
+        .map(|axis| Unit3::new(axis).unwrap());
+        let origins = [
+            Point3::ZERO,
+            Point3::new(2.0, 1.5, -0.25),
+            Point3::splat(-1.0e4),
+        ];
+        for blank in blanks {
+            let points = outline(blank);
+            let moved = match blank {
+                StockBlank::Box(bounds) => StockBlank::Box(Aabb3 {
+                    min: bounds.min + shift,
+                    max: bounds.max + shift,
+                }),
+                StockBlank::Cylinder { start, end, radius } => StockBlank::Cylinder {
+                    start: start + shift,
+                    end: end + shift,
+                    radius,
+                },
+            };
+            for axis in axes {
+                assert_eq!(
+                    blank.support_height(axis).to_bits(),
+                    blank.support_from(Point3::ZERO, axis).to_bits()
+                );
+                for origin in origins {
+                    let support = blank.support_from(origin, axis);
+                    let farthest = points
+                        .iter()
+                        .map(|point| (*point - origin).dot(axis.get()))
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let scale = 1.0 + origin.abs().max_element();
+                    match blank {
+                        // A box's support is its farthest corner's, exactly.
+                        StockBlank::Box(_) => assert_eq!(support, farthest),
+                        // No rim point stands above it, and the sampled
+                        // rim falls short by at most its sagitta.
+                        StockBlank::Cylinder { radius, .. } => {
+                            assert!(farthest <= support + 1e-12 * scale);
+                            assert!(support - farthest <= radius * 1e-6 + 1e-12 * scale);
+                        }
+                    }
+                    let carried = moved.support_from(origin + shift, axis);
+                    assert!((carried - support).abs() <= 1e-12 * (scale + shift.length()));
+                }
+            }
+        }
     }
 }

@@ -498,10 +498,10 @@ pub trait StockView: Send + Sync {
         None
     }
 
-    /// Project the initial blank onto this part-frame axis to propose entry
+    /// Project the initial blank relative to the given origin to propose entry
     /// heights. The linker independently checks the resulting motion against
     /// the current stock. An unsupported estimate falls back to the enclosure.
-    fn entry_support_height(&self, _axis: Unit3) -> Option<f64> {
+    fn entry_support_height(&self, _origin: Point3, _axis: Unit3) -> Option<f64> {
         None
     }
 
@@ -1062,14 +1062,14 @@ impl<M: StockModel> StockView for M {
         self.analytic().map(AnalyticStock::blank)
     }
 
-    fn entry_support_height(&self, axis: Unit3) -> Option<f64> {
+    fn entry_support_height(&self, origin: Point3, axis: Unit3) -> Option<f64> {
         if let Some(analytic) = self.analytic() {
-            return Some(analytic.blank().support_height(axis));
+            return Some(analytic.blank().support_from(origin, axis));
         }
         // A ray can represent points up to half of a transverse cell diagonal
         // away from its centre. Account for that displacement in the estimate.
         self.dexel_blank()
-            .map(|blank| blank.support_height(axis) + self.pitch() / 2.0_f64.sqrt())
+            .map(|blank| blank.support_from(origin, axis) + self.pitch() / 2.0_f64.sqrt())
     }
 
     fn commit(

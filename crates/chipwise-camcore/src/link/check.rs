@@ -178,24 +178,30 @@ pub(super) fn raised(mut pose: ToolPose, height: f64) -> ToolPose {
     pose
 }
 
+/// The extreme point of a support list along each tool axis. A height is
+/// measured from that point to the tip, as [StockBlank::support_from]
+/// measures a blank, so the same point gives the same height either way.
 #[derive(Default)]
-pub(super) struct SupportCache(Mutex<BTreeMap<[u64; 3], f64>>);
+pub(super) struct SupportCache(Mutex<BTreeMap<[u64; 3], Point3>>);
 
 impl SupportCache {
     fn height(&self, points: &[Point3], pose: ToolPose) -> f64 {
-        let Some(&anchor) = points.first() else {
+        let Some(&first) = points.first() else {
             return f64::NEG_INFINITY;
         };
         let direction = pose.axis.get();
         let key = direction.to_array().map(f64::to_bits);
-        let mut projections = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let height = *projections.entry(key).or_insert_with(|| {
-            points
-                .iter()
-                .map(|point| (*point - anchor).dot(direction))
-                .fold(f64::NEG_INFINITY, f64::max)
+        let mut extremes = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let extreme = *extremes.entry(key).or_insert_with(|| {
+            points.iter().copied().fold(first, |extreme, point| {
+                if (point - extreme).dot(direction) > 0.0 {
+                    point
+                } else {
+                    extreme
+                }
+            })
         });
-        height - (pose.tip - anchor).dot(direction)
+        (extreme - pose.tip).dot(direction)
     }
 }
 
@@ -1109,15 +1115,16 @@ impl<'a> Checks<'a, '_, '_> {
             })
     }
 
-    /// The greatest `axis · p` over the incoming stock rapids keep out of.
-    fn stock_reach(&self, axis: Unit3) -> Option<f64> {
+    /// The greatest `axis · (p - origin)` over the incoming stock rapids
+    /// keep out of.
+    fn stock_reach(&self, origin: Point3, axis: Unit3) -> Option<f64> {
         let corner = corners(self.stock_bounds?)
             .into_iter()
-            .map(|corner| corner.dot(axis.get()))
+            .map(|corner| (corner - origin).dot(axis.get()))
             .fold(f64::NEG_INFINITY, f64::max);
         Some(
             self.stock_blank
-                .map_or(corner, |blank| corner.min(blank.support_height(axis))),
+                .map_or(corner, |blank| corner.min(blank.support_from(origin, axis))),
         )
     }
 
@@ -1189,7 +1196,7 @@ impl<'a> Checks<'a, '_, '_> {
             .unwrap_or_else(|| {
                 let corner = self.support_cache.height(self.stock_support, pose);
                 self.stock_blank.map_or(corner, |blank| {
-                    corner.min(blank.support_height(pose.axis) - pose.tip.dot(pose.axis.get()))
+                    corner.min(blank.support_from(pose.tip, pose.axis))
                 })
             })
     }
@@ -1197,16 +1204,16 @@ impl<'a> Checks<'a, '_, '_> {
     pub(super) fn entry_stock_top(&self, pose: ToolPose) -> f64 {
         let box_height = self.stock_top(pose);
         self.scoped_stock()
-            .and_then(|stock| stock.entry_support_height(pose.axis))
+            .and_then(|stock| stock.entry_support_height(pose.tip, pose.axis))
             .or_else(|| {
                 self.incoming_stock
-                    .and_then(|stock| stock.entry_support_height(pose.axis))
+                    .and_then(|stock| stock.entry_support_height(pose.tip, pose.axis))
             })
             .map_or(box_height, |support| {
                 // The lower proposal lies close to the stock boundary. Give
                 // the existing air-station certificate a contact-scale reserve.
                 let reserve = self.env.tolerance.share(ToleranceStage::Contact);
-                box_height.min(support - pose.tip.dot(pose.axis.get()) + reserve)
+                box_height.min(support + reserve)
             })
     }
 
@@ -2453,9 +2460,9 @@ impl<'a> Checks<'a, '_, '_> {
             // the margin behind that plane, the rest of the move is clear
             // without a sweep.
             let rest = length - distance;
-            let separated = self.stock_reach(near.axis).map_or(rest, |reach| {
-                reach - trial.tip.dot(near.axis.get()) + margin
-            });
+            let separated = self
+                .stock_reach(trial.tip, near.axis)
+                .map_or(rest, |reach| reach + margin);
             let swept = separated.min(rest);
             Ok(swept <= 0.0
                 || self
@@ -3138,6 +3145,55 @@ mod tests {
             },
             StockBlank::Cylinder { start, end, radius },
         )
+    }
+
+    #[test]
+    fn a_box_and_its_blank_give_one_stock_support_from_any_tip() {
+        let steps = [-1.0, -0.37, 0.0, 0.21, 1.0];
+        let axes: Vec<_> = steps
+            .iter()
+            .flat_map(|&x| steps.iter().flat_map(move |&y| steps.map(|z| [x, y, z])))
+            .filter_map(|v| Unit3::new(Vec3::from_array(v)))
+            .collect();
+        let aabb = |min: [f64; 3], max: [f64; 3]| Aabb3 {
+            min: Point3::from_array(min),
+            max: Point3::from_array(max),
+        };
+        // Near the origin, far from it, and thin along two axes.
+        let boxes = [
+            aabb([1.0e12; 3], [1.0e12 + 0.125, 1.0e12 + 0.25, 1.0e12 + 0.5]),
+            aabb([1.0, -3.0, -1.5], [5.0, 4.5, 0.0]),
+            aabb([-1234.567, 890.125, -45.3], [-1180.01, 905.7, 12.9]),
+            aabb([0.1, 0.2, 0.3], [0.10001, 70.0, 0.3000001]),
+        ];
+        let grow = 0.25;
+        for bounds in boxes {
+            let blank = StockBlank::Box(bounds);
+            let [exact, grown] = [SupportCache::default(), SupportCache::default()];
+            let points = corners(bounds);
+            let sampled = corners(bounds.expanded(grow));
+            let tips = [Vec3::ZERO, Vec3::new(3.7, -11.2, 0.4), Vec3::splat(-2.0e4)]
+                .map(|offset| bounds.center() + offset);
+            for axis in &axes {
+                // Each tip reads the corner cached for the axis by the first.
+                for tip in tips {
+                    let pose = ToolPose { tip, axis: *axis };
+                    let height = exact.height(&points, pose);
+                    let farthest = points
+                        .iter()
+                        .map(|corner| (*corner - tip).dot(axis.get()))
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    assert_eq!(height, farthest);
+                    assert_eq!(height, blank.support_from(tip, *axis));
+                    // A box sampled wider stands that much higher, which
+                    // the blank still bounds.
+                    let wider = grown.height(&sampled, pose) - height;
+                    let reach = grow * axis.get().abs().element_sum();
+                    assert!(wider > 0.0);
+                    assert!((wider - reach).abs() < 1e-9 * (1.0 + tip.abs().max_element()));
+                }
+            }
+        }
     }
 
     #[test]

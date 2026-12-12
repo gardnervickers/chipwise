@@ -611,12 +611,19 @@ fn tilted_cylinder_entry_height_uses_the_shape_and_native_grid_allowance() {
         radius: 5.0,
     };
     let original = AnalyticStock::new(blank, 0.05).unwrap();
-    let mesh_free = original.entry_support_height(axis).unwrap();
+    let mesh_free = original.entry_support_height(Point3::ZERO, axis).unwrap();
     assert!((mesh_free - 0.5).abs() <= 1e-12);
     let stock = DexelStock::new(blank, settings(0.08)).unwrap();
-    let sampled = stock.entry_support_height(axis).unwrap();
+    let sampled = stock.entry_support_height(Point3::ZERO, axis).unwrap();
     let pitch = stock.spacing().into_iter().fold(0.0, f64::max);
     assert!((sampled - mesh_free - pitch / 2.0_f64.sqrt()).abs() <= 1e-12);
+    let tip = p(3.25, -1.0, 0.25);
+    let relative = original.entry_support_height(tip, axis).unwrap();
+    assert!((relative - (end - tip).dot(axis.get())).abs() <= 1e-12);
+    assert_eq!(
+        stock.entry_support_height(tip, axis),
+        Some(relative + pitch / 2.0_f64.sqrt())
+    );
 }
 
 #[test]

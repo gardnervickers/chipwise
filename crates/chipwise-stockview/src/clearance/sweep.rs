@@ -76,8 +76,8 @@ impl<'a> LocalStockClearance<'a> {
     }
 
     /// Initial-blank height for proposing an entry before checking its sweep.
-    pub fn entry_support_height(&self, axis: Unit3) -> Option<f64> {
-        self.stock.entry_support_height(axis)
+    pub fn entry_support_height(&self, origin: Point3, axis: Unit3) -> Option<f64> {
+        self.stock.entry_support_height(origin, axis)
     }
 
     /// Test occupancy at a single point in this snapshot.

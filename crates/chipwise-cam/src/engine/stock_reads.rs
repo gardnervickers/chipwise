@@ -1058,8 +1058,8 @@ impl StockView for Recorder<'_> {
         self.ask(|stock| stock.boundary_within_bounds())
     }
 
-    fn entry_support_height(&self, axis: Unit3) -> Option<f64> {
-        self.ask(move |stock| stock.entry_support_height(axis))
+    fn entry_support_height(&self, origin: Point3, axis: Unit3) -> Option<f64> {
+        self.ask(move |stock| stock.entry_support_height(origin, axis))
     }
 
     fn commit(
