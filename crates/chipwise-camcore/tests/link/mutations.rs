@@ -4,10 +4,12 @@ mod audit;
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{
-    Aabb3, Bvh, FaceId, FaceInfo, Point3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
+    Aabb3, Bvh, Chart, FaceId, FaceInfo, Part, Point3, PointIn, Rigid, SurfaceHint, TriMesh, Unit3,
+    UnitIn, Vec3,
+    glam::{DMat3, DQuat},
 };
 use chipwise_stockview::{AnalyticStock, DexelSettings, DexelStock, StockBlank, StockView};
-use chipwise_toolpath::{Feed, MoveKind, OpId, PoseSample, ToolId, Toolpath};
+use chipwise_toolpath::{Feed, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath};
 use rayon::ThreadPoolBuilder;
 
 use crate::{
@@ -21,8 +23,8 @@ use crate::{
 };
 
 use super::{
-    Between, EntryStyle, FinishStockLimits, LeadSelection, LeadStyle, LinkKind, LinkOptions,
-    LinkReport, StandardLinker, StockLinking, TestFault,
+    Between, EntrySelection, EntryStyle, FinishStockLimits, LeadSelection, LeadStyle, LinkKind,
+    LinkOptions, LinkReport, StandardLinker, StockLinking, TestFault,
 };
 
 struct Rows(Vec<Pass>);
@@ -59,6 +61,8 @@ struct Coupon {
     rapid: Option<f64>,
     /// A block the user placed in the setup, which no tool may touch.
     keep_out: Option<TriMesh>,
+    /// Where the plane chart lies in the part frame.
+    chart: Rigid<Chart, Part>,
 }
 
 impl Coupon {
@@ -84,6 +88,7 @@ impl Coupon {
             rows: Rows(rows),
             rapid: None,
             keep_out: None,
+            chart: Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap(),
         }
     }
 
@@ -126,8 +131,7 @@ impl Coupon {
         options: LinkOptions,
         fault: Option<TestFault>,
     ) -> Result<(Toolpath, LinkReport), PlanError> {
-        let chart =
-            PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+        let chart = PlaneChart::new(self.chart);
         let job = OpInput {
             op: OpId("stock connector witness".into()),
             tool: ToolId("endmill".into()),
@@ -1210,6 +1214,165 @@ fn links_clear_a_finished_top_that_is_the_stock_top() {
                     !over(point) || point.z >= options.stock.margin - 1e-6,
                     "{length} {depth}: {:?} {a} -> {b}",
                     motion.kind
+                );
+            }
+        }
+    }
+}
+
+/// #546: two rows across the top of a round bar, linked with the bar along
+/// the part's X and again in part frames turned about the bar, with the
+/// axes permuted, and turned obliquely and shifted. The stock lies in its
+/// round blank whatever box holds it, so every frame enters, links and
+/// leaves the same way: each twin's moves are the reference's moved.
+#[test]
+fn a_round_bar_links_the_same_in_any_part_frame() {
+    let tilt =
+        |axis: Vec3, degrees: f64| DQuat::from_axis_angle(axis.normalize(), degrees.to_radians());
+    let twins = [
+        ("reference", DQuat::IDENTITY, Vec3::ZERO),
+        ("clocked", tilt(Vec3::X, 50.0), Vec3::ZERO),
+        (
+            "cyclic",
+            DQuat::from_mat3(&DMat3::from_cols(Vec3::Y, Vec3::Z, Vec3::X)),
+            Vec3::ZERO,
+        ),
+        (
+            "oblique",
+            tilt(Vec3::new(1.0, 2.0, 3.0), 40.0),
+            Vec3::new(12.5, -7.25, 3.0),
+        ),
+    ];
+    // The finish's policy: incoming stock through the local box cache.
+    let options = LinkOptions {
+        stock: crate::link::StockOptions {
+            linking: StockLinking::Incoming,
+            local_clearance: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // Rows 0.2 mm under the top of a bar 6 mm across, back and forth.
+    let p = |x, y| Point3::new(x, y, 2.8);
+    let rows = [
+        row(1, p(-1.0, 0.0), p(1.0, 0.0)),
+        row(2, p(1.0, 0.6), p(-1.0, 0.6)),
+    ];
+    let plan = |rotation: DQuat, shift: Vec3| {
+        let twin = Rigid::<Part, Part>::from_rotation_translation(rotation, shift).unwrap();
+        let point = |p| twin.apply_point(PointIn::new(p)).into_inner();
+        let rows = rows
+            .iter()
+            .map(|pass| {
+                let Pass::Poses { info, samples } = pass else {
+                    unreachable!("rows are poses")
+                };
+                let samples = samples
+                    .iter()
+                    .map(|sample| PoseSample {
+                        tip: point(sample.tip),
+                        axis: twin.apply_unit(UnitIn::new(sample.axis)).into_inner(),
+                        ..sample.clone()
+                    })
+                    .collect();
+                Pass::Poses {
+                    info: info.clone(),
+                    samples,
+                }
+            })
+            .collect();
+        let blank = StockBlank::Cylinder {
+            start: point(Point3::new(-2.0, 0.0, 0.0)),
+            end: point(Point3::new(2.0, 0.0, 0.0)),
+            radius: 3.0,
+        };
+        let mut coupon = Coupon::new(Aabb3::from_points([Point3::ZERO]), rows);
+        coupon.part = block(Point3::new(-1.5, -1.0, -1.0), Point3::new(1.5, 1.0, 1.0))
+            .transformed(&twin)
+            .unwrap();
+        coupon.chart = Rigid::from_rotation_translation(rotation, shift).unwrap();
+        let stock = AnalyticStock::new(blank, audit::BUDGET.total()).unwrap();
+        let (path, report) = coupon.plan(&stock, options.clone(), None);
+        (twin, path, report)
+    };
+    let (_, reference, chosen) = plan(DQuat::IDENTITY, Vec3::ZERO);
+    // The stock top over the first row is 0.2 mm: the first entry helixes
+    // down from just over it, as the bar's own frame reads it.
+    assert_eq!(
+        chosen.pieces[0].entry,
+        Some(EntrySelection::Style { index: 0 })
+    );
+    let decisions = |report: &LinkReport| -> Vec<_> {
+        report
+            .pieces
+            .iter()
+            .map(|piece| (piece.incoming, piece.entry, piece.lead_in, piece.lead_out))
+            .collect()
+    };
+    let moves = |path: &Toolpath| -> Vec<chipwise_toolpath::Move> {
+        path.spans
+            .iter()
+            .flat_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => moves.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
+    let expected = moves(&reference);
+    for (name, rotation, shift) in &twins[1..] {
+        let (twin, path, report) = plan(*rotation, *shift);
+        assert_eq!(decisions(&report), decisions(&chosen), "{name}");
+        assert_eq!(path.spans.len(), reference.spans.len(), "{name}");
+        for (a, b) in reference.spans.iter().zip(&path.spans) {
+            assert_eq!(
+                std::mem::discriminant(a),
+                std::mem::discriminant(b),
+                "{name}"
+            );
+        }
+        let found = moves(&path);
+        assert_eq!(found.len(), expected.len(), "{name}");
+        let moved = |p| twin.apply_point(PointIn::new(p)).into_inner();
+        let roundoff = |v: Point3| 1e-9 * (1.0 + v.abs().max_element());
+        for (index, (m, n)) in expected.iter().zip(&found).enumerate() {
+            assert_eq!((m.kind, m.feed), (n.kind, n.feed), "{name} move {index}");
+            for (u, v, at_start) in [
+                (m.curve.start(), n.curve.start(), true),
+                (m.curve.end(), n.curve.end(), false),
+            ] {
+                let u = moved(u);
+                if u.distance(v) <= roundoff(v) {
+                    continue;
+                }
+                // Without a setup the live height field lies on the part
+                // frame's own lattice, and it proposes where an axial
+                // approach or withdrawal changes between rapid and feed.
+                // That one point may slide along the same line, by up to
+                // the field's pitch.
+                let pair = if at_start {
+                    index.checked_sub(1)
+                } else {
+                    Some(index)
+                };
+                let line = pair
+                    .filter(|&i| i + 1 < expected.len())
+                    .map(|i| (&expected[i], &expected[i + 1]))
+                    .filter(|(a, b)| (a.kind == MoveKind::Rapid) != (b.kind == MoveKind::Rapid))
+                    .map(|(a, b)| (moved(a.curve.start()), moved(b.curve.end())));
+                let on_line = line.is_some_and(|(top, bottom)| {
+                    let along = (bottom - top).normalize();
+                    let off = (v - top) - along * (v - top).dot(along);
+                    off.length() <= roundoff(v) && u.distance(v) <= 0.5
+                });
+                assert!(
+                    on_line,
+                    "{name} move {index} {:?} {}: {u} vs {v}; reference {:?}",
+                    m.kind,
+                    if at_start { "start" } else { "end" },
+                    expected
+                        .iter()
+                        .map(|m| (m.kind, m.curve.start(), m.curve.end()))
+                        .collect::<Vec<_>>()
                 );
             }
         }

@@ -1179,10 +1179,19 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(true)
     }
 
+    /// Height along the tool axis above `pose` of a plane all the stock
+    /// lies under. The stock lies in its box and in its proven blank, as
+    /// [Self::stock_reach] takes it, so turning the part does not raise
+    /// the box's corners over a round blank.
     pub(super) fn stock_top(&self, pose: ToolPose) -> f64 {
         self.stock
             .and_then(|stock| stock.source.cylinder_support(pose.tip, pose.axis))
-            .unwrap_or_else(|| self.support_cache.height(self.stock_support, pose))
+            .unwrap_or_else(|| {
+                let corner = self.support_cache.height(self.stock_support, pose);
+                self.stock_blank.map_or(corner, |blank| {
+                    corner.min(blank.support_height(pose.axis) - pose.tip.dot(pose.axis.get()))
+                })
+            })
     }
 
     pub(super) fn entry_stock_top(&self, pose: ToolPose) -> f64 {

@@ -14,7 +14,7 @@ use chipwise_geom::{Aabb3, Point2, Point3, Unit2, Unit3, Vec2, Vec3};
 use chipwise_kinematics::{
     LowerOptions, Lowered, LoweringError, MachineGeometry, MachineModel, PoseClearance, Setup,
 };
-use chipwise_stockview::StockView;
+use chipwise_stockview::{StockBlank, StockView};
 use chipwise_toolpath::{Clearance, Toolpath, ValidateOptions};
 
 use super::{ClearanceChoice, LinkOptions};
@@ -290,7 +290,8 @@ pub(super) fn assembly_radius(assembly: &Assembly) -> f64 {
 /// The automatic surface encloses the scene and stock. On a
 /// cylindrical chart the stock's corners, `vertices[stock]`, may give way to
 /// `round`, the ends of an axis and a radius holding all the stock, asked
-/// for only there.
+/// for only there. Under a fixed tool axis they are cut down to the
+/// incoming stock's proven `blank`.
 pub(super) fn clearance_surface(
     passes: &[ResolvedPass],
     job: &OpInput<'_>,
@@ -298,6 +299,7 @@ pub(super) fn clearance_surface(
     vertices: &[Point3],
     stock: Range<usize>,
     round: impl FnOnce() -> Option<(Point3, Point3, f64)>,
+    blank: Option<StockBlank>,
     options: &LinkOptions,
 ) -> Result<Clearance, PlanError> {
     let first = passes.iter().flat_map(|pass| &pass.samples).next();
@@ -373,10 +375,24 @@ pub(super) fn clearance_surface(
                     .all(|sample| first.axis.angle_to(&sample.axis) <= 1.0e-12);
                 if fixed {
                     let normal = Unit3::new(first.axis.get()).ok_or_else(error)?;
-                    let along = vertices
+                    let height = |vertex: Point3| (vertex - first.tip).dot(normal.get());
+                    // The stock lies within its box and its proven blank,
+                    // whose support turns with the part frame where the
+                    // box's corners do not.
+                    let corners = vertices[stock.clone()]
                         .iter()
-                        .map(|vertex| (*vertex - first.tip).dot(normal.get()))
+                        .copied()
+                        .map(height)
                         .fold(f64::NEG_INFINITY, f64::max);
+                    let stock_along = blank.map_or(corners, |blank| {
+                        corners.min(blank.support_height(normal) - first.tip.dot(normal.get()))
+                    });
+                    let along = vertices[..stock.start]
+                        .iter()
+                        .chain(&vertices[stock.end..])
+                        .copied()
+                        .map(height)
+                        .fold(stock_along, f64::max);
                     Clearance::Plane {
                         point: first.tip + normal.get() * (along + margin),
                         normal,

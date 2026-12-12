@@ -631,6 +631,7 @@ impl<'a> StandardLinker<'a> {
             &support,
             stock_range,
             round,
+            stock_blank,
             &self.options,
         )?;
         let bands = env.assembly.bounding_cylinders();

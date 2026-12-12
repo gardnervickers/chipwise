@@ -115,9 +115,12 @@ impl EndFrame {
             LeadSide::Left => [Some(left), None],
             LeadSide::Right => [Some(-left), None],
             LeadSide::Auto => {
+                // A normal square to the side, as at the start of a pass
+                // on a symmetric profile, prefers neither. The roundoff of
+                // the frame it was found in must not pick one.
                 if sample
                     .contact
-                    .is_some_and(|c| c.normal.get().dot(left) < 0.0)
+                    .is_some_and(|c| c.normal.get().dot(left) < -ANGULAR_EPS)
                 {
                     [Some(-left), Some(left)]
                 } else {
@@ -1589,6 +1592,44 @@ mod tests {
         assert!(!rides_over(&tabbed, 0.2));
         // Without the tab nothing stands in the way.
         assert!(!rides_over(&loop_of(0.0), 4.0));
+    }
+
+    #[test]
+    fn a_normal_square_to_the_side_prefers_neither_in_any_frame() {
+        // A pass along +X whose tool points up +Z has its left along +Y.
+        let frame = EndFrame {
+            pose: ToolPose {
+                tip: Point3::ZERO,
+                axis: Unit3::Z,
+            },
+            tangent: Unit3::X,
+            side: Unit3::Y,
+        };
+        let sides = |normal: Vec3| {
+            let sample = PoseSample {
+                tip: Point3::ZERO,
+                axis: Unit3::Z,
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(100.0),
+                tag: Default::default(),
+                contact: Some(chipwise_toolpath::Contact {
+                    point: Point3::ZERO,
+                    normal: Unit3::new(normal).unwrap(),
+                }),
+            };
+            frame.sides(&sample, LeadSide::Auto)
+        };
+        let (left, right) = (Some(Vec3::Y), Some(-Vec3::Y));
+        // Straight up, or off it by the roundoff of a turned part frame
+        // either way, the normal leaves the default order.
+        for lean in [0.0, 5e-16, -5e-16, -1e-13] {
+            assert_eq!(sides(Vec3::new(0.0, lean, 1.0)), [left, right], "{lean}");
+        }
+        // A wall that faces right is entered from the right first.
+        for lean in [-1e-9, -0.2, -1.0] {
+            assert_eq!(sides(Vec3::new(0.0, lean, 1.0)), [right, left], "{lean}");
+        }
+        assert_eq!(sides(Vec3::new(0.0, 0.2, 1.0)), [left, right]);
     }
 
     #[test]
