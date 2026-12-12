@@ -16,6 +16,17 @@ pub(crate) fn resolve(
     operation: &Operation,
     near: Joints,
 ) -> Result<Index, NextPlanError> {
+    // Setup-only adapters would otherwise ignore the selected angle. Both
+    // target resolution and planning must agree with the workbench dial.
+    if operation.orientation.is_some()
+        && !super::spec::turns_during_cut(operation.kind)
+        && !operation.kind.spec().indexes()
+    {
+        return Err(input_error(
+            operation,
+            "This toolpath cuts only along the setup Z axis. Set its tool direction to Setup Z.",
+        ));
+    }
     indexed::resolve(machine, mount, operation.orientation, near).map_err(|error| {
         NextPlanError::Index {
             operation: operation.id.clone(),
