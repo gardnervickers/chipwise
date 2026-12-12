@@ -177,7 +177,7 @@ impl Planner<'_> {
                 clearance_mm: 0.0,
             })
             .collect::<Vec<_>>();
-        let result = chain::plan_and_link(
+        let result = chain::draft_and_link(
             &op,
             PlanInput {
                 part: &self.case.part,

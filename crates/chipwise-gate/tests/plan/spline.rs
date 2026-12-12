@@ -93,7 +93,7 @@ fn spline_link_posts_and_replays_with_lower_jerk_time_than_its_chords() {
         clearance_mm: 0.0,
     }];
     let plan = |spline_stay_down, blocked| {
-        chain::plan_and_link(
+        chain::draft_and_link(
             &job,
             PlanInput {
                 part: &case.part,

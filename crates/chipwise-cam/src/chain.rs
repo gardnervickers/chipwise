@@ -33,7 +33,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::engine::{NextPlanError, OperationExecution, PlannedOperation};
 
-pub use chipwise_chain::{FixtureMesh, PlanInput, Planned};
+pub use chipwise_chain::{Draft, FixtureMesh, OperationStart, PlanInput, Planned};
 
 pub fn clearance_scene<'scene>(
     part: &'scene TriMesh,
@@ -97,20 +97,25 @@ pub fn machine_scene<'scene>(
     Ok(scene)
 }
 
-/// Generate passes, resolve contact and axes, then link and validate with the gate's chain.
+/// Generate passes, resolve contact and axes, then link, validate and finish
+/// with `start` through the gate's chain.
 pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
+    start: Option<OperationStart>,
 ) -> Result<Planned<'scene>, NextPlanError> {
-    plan_and_link_with_backend(operation, input, ContactBackend::default())
+    chipwise_chain::plan_and_link(operation, input, start)
+        .map_err(|failure| plan_error(operation, failure))
 }
 
-pub(crate) fn plan_and_link_with_backend<'scene>(
+/// Plan and link a draft through the gate's chain. The app finishes it
+/// once, on publish, when its spindle and coolant are known.
+pub(crate) fn draft_and_link_with_backend<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
-) -> Result<Planned<'scene>, NextPlanError> {
-    chipwise_chain::plan_and_link_with_backend(operation, input, backend)
+) -> Result<Draft<'scene>, NextPlanError> {
+    chipwise_chain::draft_and_link_with_backend(operation, input, backend)
         .map_err(|failure| plan_error(operation, failure))
 }
 

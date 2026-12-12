@@ -200,7 +200,8 @@ fn plan<'scene>(
                 ..job.clone()
             };
             let selected = band.with_selection(selection);
-            chain::plan_and_link(
+            // Each band is a draft: only the joined operation is finished.
+            chain::draft_and_link(
                 &selected.as_input(),
                 PlanInput {
                     part: input.part,
@@ -214,9 +215,9 @@ fn plan<'scene>(
                     cancellation: input.cancellation.clone(),
                 },
             )
-            .map(|planned| {
-                scene = Some(planned.scene);
-                planned.path
+            .map(|draft| {
+                scene = Some(draft.scene);
+                draft.path
             })
         },
         |failure: &Failure| failure.plan_error.as_deref(),

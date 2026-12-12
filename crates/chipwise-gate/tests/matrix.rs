@@ -622,11 +622,12 @@ fn in_process_stock(
     DexelStock::from_blank(stock.blank(), None, settings).map_err(configure)
 }
 
+/// The operation's draft: the probe validates and lowers it as planned.
 fn plan_and_link<'scene>(
     job: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<(Option<Toolpath>, ClearanceScene<'scene>), Failure> {
-    chain::plan_and_link(job, input).map(|planned| (Some(planned.path), planned.scene))
+    chain::draft_and_link(job, input).map(|draft| (Some(draft.path), draft.scene))
 }
 
 fn has_cuts(path: &Toolpath) -> bool {

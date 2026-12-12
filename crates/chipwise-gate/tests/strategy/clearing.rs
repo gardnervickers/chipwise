@@ -158,8 +158,9 @@ fn second_clearing_level_reads_the_first_levels_committed_stock() -> Result<(), 
             link_options: link_options(),
             cancellation: Default::default(),
         },
+        None,
     )?;
-    let second = commit_level(&case, &first, &planned.path);
+    let second = commit_level(&case, &first, planned.path());
     assert!(first.occupied(LEVEL_TWO_MATERIAL)?.inside);
     assert!(!second.occupied(LEVEL_TWO_MATERIAL)?.inside);
     Ok(())

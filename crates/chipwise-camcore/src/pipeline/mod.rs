@@ -309,12 +309,21 @@ fn measure_stage<T>(
     result
 }
 
-pub(crate) fn validation_options(env: &PlanEnv<'_>) -> ValidateOptions {
+/// The structural limits for one operation, shared by planning and
+/// publication. Angular errors are measured at the assembly's full reach.
+pub fn operation_limits(
+    budget: chipwise_geom::tolerance::ToleranceBudget,
+    assembly: &chipwise_cutter::Assembly,
+) -> ValidateOptions {
     ValidateOptions {
-        budget: env.tolerance,
-        axis_lever: env.assembly.reach(),
+        budget,
+        axis_lever: assembly.reach(),
         ..ValidateOptions::default()
     }
+}
+
+pub(crate) fn validation_options(env: &PlanEnv<'_>) -> ValidateOptions {
+    operation_limits(env.tolerance, env.assembly)
 }
 
 pub(crate) use linker::{

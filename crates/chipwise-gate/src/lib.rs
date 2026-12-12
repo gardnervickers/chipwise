@@ -283,6 +283,7 @@ impl GateRun {
                 clearance_mm: 0.0,
             })
             .collect();
+        // A case carries no cutting data, so the gate posts no startup.
         let planned = chain::plan_and_link(
             job,
             PlanInput {
@@ -296,6 +297,7 @@ impl GateRun {
                 link_options: slice.link_options.clone(),
                 cancellation: Default::default(),
             },
+            None,
         );
         self.stages.extend(
             [Stage::Configure, Stage::Plan, Stage::Link, Stage::Validate]
@@ -307,31 +309,27 @@ impl GateRun {
                         .is_none_or(|error| *stage < error.stage)
                 }),
         );
-        let chain::Planned {
-            path,
-            fixture_leftovers,
-            avoidance,
-            scene,
-        } = planned?;
+        let planned = planned?;
+        let path: &Toolpath = planned.path();
         for &dialect in dialects {
             let mut run = Self {
                 stages: self.stages.clone(),
                 canonical: Some(path.clone()),
-                fixture_leftovers: fixture_leftovers.clone(),
-                avoidance: avoidance.clone(),
+                fixture_leftovers: planned.fixture_leftovers().to_vec(),
+                avoidance: planned.avoidance().to_vec(),
                 ..Self::default()
             };
-            run.arcs.canonical = chain::canonical_arcs(&path);
+            run.arcs.canonical = chain::canonical_arcs(path);
             run.failure = run
                 .post_and_replay(
                     slice,
                     dialect,
                     &Linked {
-                        path: &path,
+                        path,
                         machine: &machine,
                         setup: &setup,
                         tolerance,
-                        scene: &scene,
+                        scene: planned.scene(),
                         stock,
                         assembly,
                         tool_number: tool.number(),

@@ -348,14 +348,15 @@ fn path(strategy: Strategy, rotation: DQuat, coupon: Coupon) -> TwinPath {
             link_options: links,
             cancellation: Default::default(),
         },
+        None,
     )
     .unwrap_or_else(|error| panic!("{strategy:?} {frame} plan failed: {error:?}"));
     let lowered = lower(LowerInput {
-        paths: std::slice::from_ref(&plan.path),
+        paths: std::slice::from_ref(plan.path().as_ref()),
         machine: &machine,
         setup: &setup,
         tolerance,
-        scene: &plan.scene,
+        scene: plan.scene(),
         stock: &stock,
         tools: &BTreeMap::from([(
             operation.tool.0.clone(),
@@ -378,7 +379,7 @@ fn path(strategy: Strategy, rotation: DQuat, coupon: Coupon) -> TwinPath {
             .into_inner()
     };
     let canonical =
-        plan.path
+        plan.path()
             .spans
             .iter()
             .flat_map(|span| {

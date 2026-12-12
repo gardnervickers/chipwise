@@ -277,7 +277,7 @@ impl NextPlanner for MoldFloorRemnant {
         let planned = next_surface::FinishingPlanner.plan(input, &|op, link_options| {
             let tool = environment::tool_definition(&library, operation.raw(), &op.tool.0).unwrap();
             let assembly = assembly(&library, &tool).unwrap();
-            let planned = plan_and_link(
+            let planned = draft_and_link(
                 op,
                 PlanInput {
                     part: &mesh,
@@ -370,7 +370,7 @@ fn scallop_mold_preview_plan_budget() {
     )
     .unwrap();
     let started = Instant::now();
-    let planned = plan_and_link(
+    let planned = draft_and_link(
         &op,
         PlanInput {
             part: &case.part,

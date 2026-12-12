@@ -1284,12 +1284,12 @@ pub(crate) fn run(
                         })
                     }
                     Chain::Standard => {
-                        let planned =
-                            chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
+                        let draft =
+                            chain::draft_and_link_with_backend(op, input, inputs.contact_backend)?;
                         Ok(PlannedOperation {
-                            fixture_leftovers: planned.fixture_leftovers,
-                            avoidance: planned.avoidance,
-                            ..PlannedOperation::with_path(planned.path, op.allowance)
+                            fixture_leftovers: draft.fixture_leftovers,
+                            avoidance: draft.avoidance,
+                            ..PlannedOperation::with_path(draft.path, op.allowance)
                         })
                     }
                 }
