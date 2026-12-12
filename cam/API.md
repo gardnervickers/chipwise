@@ -419,12 +419,20 @@ move that hits a machine body keeps its nominal motion and is marked. Only a
 setup with nothing left to replay reports `replay.unavailable`; a program
 that needs more sweeps than the simulator runs reports `replay.sweep_budget`
 at the move where it stopped. A superseded replay reports nothing. Each
-export decision lists its `holds`, each with its line and its cause: a
-planner or host `blocker` by `kind`, or a `finding` with its id and place
-(a blocking replay finding, the post's own refusal, also on that setup's
-`-post` check, `release.verification_pending` or `release.program_differs`).
-`reasons` are their distinct lines. `blockedReasons` gathers every
-decision's lines, each prefixed with its setup when the job posts several.
+export decision lists its `holds` in order. A planner or host `blocker`
+carries its `kind` and the affected operation, fixture or report problem
+in `target` when known. Problem numbers belong to that revision only.
+A `finding` carries its id and original location. Findings include blocking
+replay results, post refusals, `release.verification_pending` and
+`release.program_differs`. A pending replay alone means `checking`.
+Any other hold means `blocked`, even when another setup can be released.
+
+Each decision's `reasons` lists distinct messages for display.
+`export.blockedReasons` keeps one line per hold in decision order and adds
+the setup name for multi-setup decisions. Equal lines may refer to different
+entities. The corresponding `export.heldBy` entries retain the typed cause,
+setup and selectable target. Each withheld file in `export.held` lists
+only its own setup's entries in `holds` and names the first in `heldBy`.
 When nothing is released, `chipwise-cam post` and the library's
 `Error::Blocked` list every hold of every held setup with its setup and,
 for a finding, its toolpath, program line and witness point. Each

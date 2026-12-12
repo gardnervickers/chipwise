@@ -139,9 +139,9 @@ fn hosts_agree_on_the_setup_held_by_an_overlapping_fixture() {
     // of its holds apart.
     for held in [&ids[..1], &ids[..]] {
         job.fixtures = serde_json::from_value(json!({"items":[
-            {"kind":"box", "id":"interference", "setup":held, "frame":"model",
+            {"kind":"box", "id":"interference", "name":"Clamp", "setup":held, "frame":"model",
              "center":[x+1.5,y+1.5], "size":[1.,1.], "zMin":z+1., "zMax":z+2.},
-            {"kind":"box", "id":"second", "setup":held, "frame":"model",
+            {"kind":"box", "id":"second", "name":"Clamp", "setup":held, "frame":"model",
              "center":[x+3.5,y+3.5], "size":[1.,1.], "zMin":z+1., "zMax":z+2.}
         ]}))
         .unwrap();
@@ -185,16 +185,29 @@ fn hosts_agree_on_the_setup_held_by_an_overlapping_fixture() {
         );
         assert_eq!(web.decisions, library.decisions);
         // The planner's blocker holds by its kind, and holds nothing else.
-        let fixture = chipwise::release::HoldCause::Blocker {
-            kind: "fixture".into(),
+        let fixture = |by: &chipwise::release::HeldBy| {
+            matches!(
+                &by.cause, chipwise::release::HoldCause::Blocker { kind, .. } if kind == "fixture"
+            )
         };
         for decision in &library.decisions {
             let is_held = held.contains(&decision.setup);
-            assert_eq!(
-                decision.holds.iter().any(|by| by.cause == fixture),
-                is_held,
-                "{decision:?}"
-            );
+            assert_eq!(decision.holds.iter().any(fixture), is_held, "{decision:?}");
+            let fixture_rows: Vec<_> = decision.holds.iter().filter(|by| fixture(by)).collect();
+            if is_held {
+                assert_eq!(fixture_rows.len(), 2, "{fixture_rows:?}");
+                assert_eq!(fixture_rows[0].text, fixture_rows[1].text);
+                let targets: std::collections::BTreeSet<_> = fixture_rows
+                    .iter()
+                    .filter_map(|by| {
+                        let chipwise::release::HoldCause::Blocker { target, .. } = &by.cause else {
+                            return None;
+                        };
+                        target.fixture.as_deref()
+                    })
+                    .collect();
+                assert_eq!(targets, ["interference", "second"].into_iter().collect());
+            }
             assert_eq!(decision.held_for_cause(), is_held, "{decision:?}");
             assert!(!decision.awaits_verification(), "{decision:?}");
             assert_eq!(decision.eligible, !is_held, "{decision:?}");
@@ -231,6 +244,31 @@ fn hosts_agree_on_the_setup_held_by_an_overlapping_fixture() {
         }
         assert!(lines.len() >= held.len(), "{lines:?}");
         let named: Vec<_> = lines.iter().map(|line| labels.text(line)).collect();
+        let export = &web.response["export"];
+        assert_eq!(export["blockedReasons"], json!(named));
+        let rows = export["heldBy"].as_array().unwrap();
+        assert_eq!(rows.len(), named.len());
+        for file in export["held"].as_array().unwrap() {
+            let expected: Vec<_> = rows
+                .iter()
+                .filter(|row| row["setup"]["id"] == file["setup"])
+                .collect();
+            assert!(!expected.is_empty());
+            assert_eq!(file["holds"], json!(expected));
+            assert_eq!(&file["heldBy"], expected[0]);
+        }
+        for setup in held {
+            let targets: std::collections::BTreeSet<_> = rows
+                .iter()
+                .filter(|row| row["target"]["setup"] == *setup)
+                .filter_map(|row| row["target"]["fixture"].as_str())
+                .collect();
+            assert_eq!(
+                targets,
+                ["interference", "second"].into_iter().collect(),
+                "{rows:?}"
+            );
+        }
         let released = release(part, planned, &draft);
         if free == 0 {
             let Err(chipwise::Error::Blocked(blocked)) =
@@ -253,7 +291,7 @@ fn hosts_agree_on_the_setup_held_by_an_overlapping_fixture() {
             // among them, under one file name that was not released.
             let holds = &library.held[0].holds;
             assert!(
-                holds.iter().filter(|by| by.cause == fixture).count() >= 2,
+                holds.iter().filter(|by| fixture(by)).count() >= 2,
                 "{holds:?}"
             );
             assert_eq!(released.held.len(), holds.len(), "{:?}", released.held);

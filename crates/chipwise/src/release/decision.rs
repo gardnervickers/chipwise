@@ -104,7 +104,10 @@ pub struct HeldBy {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum HoldCause {
     /// A blocker the planner or the host reports, by its kind ([Hold]).
-    Blocker { kind: String },
+    Blocker {
+        kind: String,
+        target: super::HoldTarget,
+    },
     /// A finding: a blocking replay finding nobody accepted, the post's
     /// refusal, or a missing or different replay.
     Finding { finding: FindingEvidence },
@@ -222,7 +225,6 @@ pub fn decide(
 ) -> SetupDecision {
     let mut holds = Vec::<HeldBy>::new();
     let mut hold = |cause, text| add_hold(&mut holds, cause, text);
-    let blocker = |kind: &str| HoldCause::Blocker { kind: kind.into() };
     let finding = |finding: &Finding| HoldCause::Finding {
         finding: finding.into(),
     };
@@ -231,7 +233,13 @@ pub fn decide(
         .chain(extra)
         .filter(|h| h.holds(&setup.setup))
     {
-        hold(blocker(&reason.kind), reason.text.clone());
+        hold(
+            HoldCause::Blocker {
+                kind: reason.kind.clone(),
+                target: reason.target.clone(),
+            },
+            reason.text.clone(),
+        );
     }
     let mut emitted = BTreeSet::new();
     let program_identity = match candidate {
@@ -253,7 +261,10 @@ pub fn decide(
     };
     if has_collision(planned, &setup.setup) {
         hold(
-            blocker("collision"),
+            HoldCause::Blocker {
+                kind: "collision".into(),
+                target: Default::default(),
+            },
             "Resolve the toolpath collision before posting.".into(),
         );
     }
@@ -363,6 +374,7 @@ mod tests {
 
         let blocker = HoldCause::Blocker {
             kind: "fixture".into(),
+            target: Default::default(),
         };
         add_hold(&mut holds, blocker, line.clone());
         let both = decision(holds);

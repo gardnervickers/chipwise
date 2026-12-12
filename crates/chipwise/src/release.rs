@@ -95,6 +95,28 @@ pub fn plan_blocker_holds(kind: &str) -> bool {
     matches!(kind, "fixture" | "collision")
 }
 
+/// The affected entities within a setup. A host problem number is local
+/// to its report. It is never used as a cross-revision finding identity.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct HoldTarget {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<u64>,
+}
+
+impl From<&serde_json::Value> for HoldTarget {
+    fn from(target: &serde_json::Value) -> Self {
+        Self {
+            op: target["op"].as_str().map(str::to_owned),
+            fixture: target["fixture"].as_str().map(str::to_owned),
+            problem: target["problem"].as_u64(),
+        }
+    }
+}
+
 /// A blocker that holds posting, as the planner or the host reports it:
 /// its kind, one line, and the setup whose program it holds (`None` holds
 /// every setup). Decisions read the kind; the line is only shown.
@@ -103,6 +125,7 @@ pub fn plan_blocker_holds(kind: &str) -> bool {
 pub struct Hold {
     pub setup: Option<String>,
     pub kind: String,
+    pub target: HoldTarget,
     pub text: String,
 }
 
@@ -114,8 +137,15 @@ impl Hold {
         Self {
             setup,
             kind: kind.into(),
+            target: HoldTarget::default(),
             text: text.into(),
         }
+    }
+
+    /// Attach the affected entities before repeated holds are merged.
+    pub fn with_target(mut self, target: HoldTarget) -> Self {
+        self.target = target;
+        self
     }
 
     /// Whether this holds the program of `setup`.
@@ -147,11 +177,10 @@ pub fn plan_holds(planned: &Planned) -> Vec<Hold> {
                     .find(|operation| operation.id == op)
                     .map(|operation| operation.setup.clone())
             });
-            Some(Hold::new(
-                setup,
-                kind,
-                blocker["text"].as_str().unwrap_or_default(),
-            ))
+            Some(
+                Hold::new(setup, kind, blocker["text"].as_str().unwrap_or_default())
+                    .with_target(target.into()),
+            )
         })
         .collect()
 }

@@ -249,6 +249,7 @@ mod tests {
         let fixture = HeldBy {
             cause: HoldCause::Blocker {
                 kind: "fixture".into(),
+                target: Default::default(),
             },
             text: "A fixture overlaps the stock".into(),
         };
