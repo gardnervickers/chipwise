@@ -1,4 +1,4 @@
-//! Commanded lateral milling loads against the playback's immutable swept stock.
+//! Commanded fixed-axis cutting loads against the playback's immutable swept stock.
 //! CAM starts its milling operations clockwise (engine/spindle.rs). Posted
 //! programs can reverse the spindle and must not use this playback adapter.
 
@@ -7,12 +7,15 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use chipwise_cam::{Planned, cutting::load_profile};
+use chipwise_cam::{
+    Planned,
+    cutting::{LoadGeometry, load_profile},
+};
 use chipwise_dexel::{stock::PoseMove, tool::Tool};
 use chipwise_feeds::physics::Motion;
-use chipwise_kinematics::{dot, norm, sub};
-use chipwise_loads::{Calculator, Policy, Reading};
-use chipwise_sim::motion::{Feed, JointMove, MoveKind};
+use chipwise_kinematics::{Kinematics, norm, sub};
+use chipwise_loads::{Calculator, Policy, Preview};
+use chipwise_sim::motion::{Feed, JointMove, MoveKind, Sample};
 use chipwise_stockview::{EngagementDensity, ReplayEngagement};
 use serde_json::{Value, json};
 
@@ -34,7 +37,7 @@ struct Model {
 
 impl Model {
     fn new(planned: &Planned, tool: &Tool, resolution: f64) -> Result<Self, String> {
-        let mut profile = load_profile(&planned.job, tool.number)?;
+        let (mut profile, geometry) = load_profile(&planned.job, tool.number)?;
         // Lowering can override the catalog stickout for this assembly.
         profile.tool.stickout_mm = tool.stickout;
         if (profile.tool.diameter_mm - tool.diameter).abs() > 1e-6 {
@@ -42,8 +45,11 @@ impl Model {
         }
         // The playback has no spindle range command. Calculator rejects
         // ambiguous profiles instead of silently selecting a belt setting.
-        let calculator =
-            Calculator::new(&profile, None, Policy::default()).map_err(|error| error.message)?;
+        let calculator = match geometry {
+            LoadGeometry::Analytic => Calculator::new(&profile, None, Policy::default()),
+            LoadGeometry::Sampled => Calculator::from_profile(&profile, None, Policy::default()),
+        }
+        .map_err(|error| error.message)?;
         let step_mm = (tool.diameter / 4.0).min(1.0).max(resolution);
         let density = EngagementDensity {
             axial_step_mm: resolution.max(0.1),
@@ -64,8 +70,11 @@ fn command(movement: &JointMove) -> Result<Motion, &'static str> {
     if movement.is_non_cutting() {
         return Err("Non-cutting move");
     }
-    if movement.kind != MoveKind::Linear || movement.has_rotary_motion() {
-        return Err("Requires a straight move with fixed tool orientation");
+    if movement.has_rotary_motion() {
+        return Err("Load estimation requires fixed tool orientation");
+    }
+    if !matches!(movement.kind, MoveKind::Linear | MoveKind::Arc { .. }) {
+        return Err("Unsupported cutting motion");
     }
     let rpm = movement
         .spindle_rpm
@@ -84,10 +93,10 @@ fn command(movement: &JointMove) -> Result<Motion, &'static str> {
 }
 
 fn gap(start_s: f64, end_s: f64, reason: &str) -> Value {
-    json!({ "start_s":start_s, "end_s":end_s, "force_n":null, "spindle_pct":null, "reason":reason })
+    json!({ "start_s":start_s, "end_s":end_s, "force_n":null, "thrust_n":null, "spindle_pct":null, "reason":reason })
 }
 
-fn interval(start_s: f64, end_s: f64, result: Result<Reading, String>) -> Value {
+fn interval(start_s: f64, end_s: f64, result: Result<Preview, String>) -> Value {
     let reading = match result {
         Ok(reading) => reading,
         Err(error) => return gap(start_s, end_s, &error),
@@ -96,13 +105,13 @@ fn interval(start_s: f64, end_s: f64, result: Result<Reading, String>) -> Value 
         return gap(
             start_s,
             end_s,
-            reading.reason.as_deref().unwrap_or(reading.coverage),
+            reading.reason.as_deref().unwrap_or("No load estimate"),
         );
     };
-    let spindle_pct = reading.spindle_utilization().map(|ratio| 100.0 * ratio);
+    let spindle_pct = reading.spindle_utilization.map(|ratio| 100.0 * ratio);
     json!({
         "start_s":start_s, "end_s":end_s, "force_n":loads.peak_resultant_force_n,
-        "spindle_pct":spindle_pct, "reason":reading.reason,
+        "thrust_n":loads.thrust_force_n, "spindle_pct":spindle_pct, "reason":reading.reason, "partial":reading.partial,
     })
 }
 
@@ -119,13 +128,42 @@ fn span(previous_end: f64, start: f64, end: f64) -> Option<[f64; 2]> {
     (end > start).then_some([start, end])
 }
 
-struct Trace {
+// Match chipwise_sim::joint's stock sweep, including full circles and
+// helices. For fixed orientation the extent term in its subdivision bound
+// vanishes, so every layer follows the same chords. Keep the original
+// fractions to query the correct stock instant on every chord.
+fn sweep_samples(
+    movement: &JointMove,
+    machine: &dyn Kinematics,
+    pitch: [f64; 3],
+    canceled: &AtomicBool,
+) -> Result<Vec<Sample>, String> {
+    if movement.is_constant_axis_linear() {
+        return Ok([0.0, 1.0]
+            .map(|f| Sample {
+                f,
+                time: movement.time_at(f),
+                pose: movement.pose(machine, f),
+            })
+            .to_vec());
+    }
+    let spacing = pitch.into_iter().fold(f64::INFINITY, f64::min);
+    if movement.tip_speed_bound(machine) > MAX_INTERVALS as f64 * spacing * 0.5 {
+        return Err(BUDGET.into());
+    }
+    movement
+        .samples_with_extent_until(machine, spacing, 0.0, canceled)
+        .map_err(|error| error.to_string())
+}
+
+struct Trace<'a> {
+    canceled: &'a AtomicBool,
     models: HashMap<usize, Result<Model, String>>,
     probes_left: usize,
     samples: Vec<Value>,
 }
 
-impl Trace {
+impl Trace<'_> {
     fn sample_move(
         &mut self,
         playback: &SetupPlayback,
@@ -143,20 +181,27 @@ impl Trace {
             .tools
             .get(index_in_table)
             .ok_or("Missing playback tool")?;
-        let from = movement.pose(playback.machine.as_ref(), 0.0);
-        let to = movement.pose(playback.machine.as_ref(), 1.0);
-        let delta = sub(to.tip, from.tip);
-        let length = norm(delta);
-        if length == 0.0 || dot(delta, from.axis).abs() > 1e-12 * length {
-            return Err("Requires lateral tool motion".into());
-        }
         let model = self
             .models
             .entry(index_in_table)
             .or_insert_with(|| Model::new(planned, tool, stock.resolution_mm()))
             .as_ref()
             .map_err(Clone::clone)?;
-        let count = (length / model.step_mm).ceil() as usize;
+        let points = sweep_samples(
+            movement,
+            playback.machine.as_ref(),
+            stock.grid().pitch,
+            self.canceled,
+        )?;
+        let count = points
+            .array_windows()
+            .try_fold(0usize, |count, [from, to]| {
+                let length = norm(sub(to.pose.tip, from.pose.tip));
+                if length <= 0.0 {
+                    return Err("No tool travel");
+                }
+                Ok(count.saturating_add((length / model.step_mm).ceil() as usize))
+            })?;
         let probes = count.saturating_mul(model.probe.probes_per_pose());
         if probes > self.probes_left.min(MAX_MOVE_PROBES)
             || count >= MAX_INTERVALS - self.samples.len()
@@ -164,39 +209,44 @@ impl Trace {
             return Err(BUDGET.into());
         }
         self.probes_left -= probes;
-        let path = PoseMove {
-            from,
-            to,
-            rapid: false,
-            tool: Some(tool.number),
-            op: movement.op,
-            line: chipwise::replay::Playback::contact_line(index),
-            t0: index as f64,
-            t1: (index + 1) as f64,
-        };
-        let bands = model
-            .probe
-            .sample_move_full(stock, &path, None)
-            .map_err(|error| error.to_string())?;
-        if bands.is_empty() {
-            return Err("No engagement evidence".into());
-        }
-        for band in bands {
-            let Some([start, end]) = span(
-                cursor,
-                elapsed(movement, index, band.start_s),
-                elapsed(movement, index, band.end_s),
-            ) else {
-                continue;
+        for [from, to] in points.array_windows() {
+            if self.canceled.load(Ordering::Relaxed) {
+                return Err("Playback load analysis canceled".into());
+            }
+            let path = PoseMove {
+                from: from.pose,
+                to: to.pose,
+                rapid: false,
+                tool: Some(tool.number),
+                op: movement.op,
+                line: chipwise::replay::Playback::contact_line(index),
+                t0: index as f64 + from.f,
+                t1: index as f64 + to.f,
             };
-            cursor = end;
-            self.samples.push(interval(
-                start,
-                end,
-                model
-                    .calculator
-                    .evaluate_engagement(&band.engagement, motion),
-            ));
+            let bands = model
+                .probe
+                .sample_move_full(stock, &path, None)
+                .map_err(|error| error.to_string())?;
+            if bands.is_empty() {
+                return Err("No engagement evidence".into());
+            }
+            for band in bands {
+                let Some([start, end]) = span(
+                    cursor,
+                    elapsed(movement, index, band.start_s),
+                    elapsed(movement, index, band.end_s),
+                ) else {
+                    continue;
+                };
+                cursor = end;
+                self.samples.push(interval(
+                    start,
+                    end,
+                    model
+                        .calculator
+                        .preview_engagement(&band.engagement, motion),
+                ));
+            }
         }
         Ok(())
     }
@@ -208,6 +258,7 @@ pub(crate) fn loads(
     canceled: &AtomicBool,
 ) -> Result<Value, SimulationError> {
     let mut trace = Trace {
+        canceled,
         models: HashMap::new(),
         probes_left: MAX_PROBES,
         samples: Vec::new(),
@@ -232,7 +283,11 @@ pub(crate) fn loads(
         if start > cursor {
             trace.samples.push(gap(cursor, start, "Pause"));
         }
+        let before = trace.samples.len();
         if let Err(reason) = trace.sample_move(playback, planned, index, movement, start) {
+            // A failed chord invalidates this move. Never overlap a partial
+            // response with a second interval spanning the complete move.
+            trace.samples.truncate(before);
             trace.samples.push(gap(start, end, &reason));
         }
         cursor = end;
@@ -274,6 +329,39 @@ mod tests {
     }
 
     #[test]
+    fn a_full_helix_uses_the_same_chords_and_fractions_as_swept_stock() {
+        let machine = chipwise_kinematics::Xyz::default();
+        let mut movement = JointMove::new_tcp(
+            MoveKind::Arc {
+                center: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                sweep: std::f64::consts::TAU,
+            },
+            [2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [2.0, 0.0, -1.0, 0.0, 0.0, 0.0],
+            2.0,
+            6.0,
+        );
+        movement.feed = Some(Feed::PerMin(300.0));
+        movement.spindle_rpm = Some(2000.0);
+        assert!(command(&movement).is_ok());
+        let points = sweep_samples(
+            &movement,
+            &machine,
+            [0.4, 0.2, 0.5],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let swept = movement.samples_with_extent(&machine, 0.2, 25.0).unwrap();
+        assert_eq!(points.len(), swept.len());
+        assert!(points.iter().any(|point| point.pose.tip[0] < -1.9));
+        for (point, witness) in points.iter().zip(swept) {
+            assert_eq!(point.pose.tip, witness.pose.tip);
+            assert_eq!(elapsed(&movement, 7, 7.0 + point.f), witness.time);
+        }
+    }
+
+    #[test]
     fn rounded_boundaries_remain_disjoint_and_nonempty() {
         let previous = 0.1 + 0.2;
         assert_eq!(span(previous, 0.3, 0.5), Some([previous, 0.5]));
@@ -287,13 +375,15 @@ mod tests {
         assert_eq!(missing["reason"], "no model");
         assert!(missing["force_n"].is_null());
         assert!(missing["spindle_pct"].is_null());
-        let reading = Reading {
+        assert_eq!(missing.get("thrust_n"), Some(&Value::Null));
+        let reading = chipwise_loads::Reading {
             coverage: "resolved",
             status: "exceeds_limits",
             reason: None,
             advance_per_tooth_mm: None,
             loads: Some(Loads {
                 peak_resultant_force_n: 23.0,
+                thrust_force_n: 7.0,
                 ..Default::default()
             }),
             controlling: Some(LimitId::TorqueNm),
@@ -312,8 +402,9 @@ mod tests {
             suggested_feed_mm_min: None,
             suggested_limit: None,
         };
-        let loaded = interval(5.0, 6.0, Ok(reading));
+        let loaded = interval(5.0, 6.0, Ok(reading.into()));
         assert_eq!(loaded["force_n"], 23.0);
+        assert_eq!(loaded["thrust_n"], 7.0);
         assert_eq!(loaded["spindle_pct"], 125.0);
     }
 }

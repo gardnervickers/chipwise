@@ -1,14 +1,16 @@
 //! Replay the nominal part-frame path on a single evolving stock snapshot.
 //! StockView owns the lowering, sampling clock and material removal.
 use crate::{Analysis, Calculator, Policy, Report};
-use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
+use chipwise_cutter::{
+    Assembly, AssemblyGeometry, AxialCylinder, ComponentKind, Cutter, CutterShape, SegmentRole,
+};
 use chipwise_feeds::{ProfileSnapshot, physics::MillingEdge};
 use chipwise_geom::{Aabb3, Curve3, Point3};
 use chipwise_stockview::{
     CommitOptions, EngagementDensity, StockSnapshot, ToolTable, box_snapshot,
 };
 use chipwise_toolpath::{
-    CompensationSide, Feed, MachineEvent, MoveKind, Span, SpindleDirection, Toolpath,
+    CompensationSide, CycleKind, Feed, MachineEvent, Span, SpindleDirection, Toolpath,
     ToolpathDocument,
 };
 use serde::{Deserialize, Serialize};
@@ -45,6 +47,22 @@ fn assembly(calc: &Calculator) -> Result<Assembly, String> {
         .min(tool.stickout_mm);
     let diameter = tool.diameter_mm;
     let shape = match calc.model.edge() {
+        MillingEdge::Profile => return Err("profile replay requires a tool table".into()),
+        MillingEdge::Drill {
+            point_angle_rad,
+            tip_diameter_mm,
+        } if tip_diameter_mm == 0.0 => CutterShape::Drill {
+            diameter,
+            point_angle: point_angle_rad,
+        },
+        MillingEdge::Drill {
+            point_angle_rad,
+            tip_diameter_mm,
+        } => CutterShape::Chamfer {
+            diameter,
+            tip_diameter: tip_diameter_mm,
+            half_angle: point_angle_rad / 2.0,
+        },
         MillingEdge::Cylinder => CutterShape::Flat { diameter },
         MillingEdge::Round { corner_mm } if corner_mm == diameter / 2.0 => {
             CutterShape::Ball { diameter }
@@ -86,23 +104,51 @@ fn agrees(a: f64, b: f64) -> bool {
 
 // Check even an air pass. There may be no engaged rings to reveal a
 // different cutter or an incorrect radius at the nose.
-fn matches_edge(shape: &CutterShape, expected_diameter: f64, edge: MillingEdge) -> bool {
-    let (diameter, corner) = match *shape {
+fn matches_edge(tool: &Assembly, expected_diameter: f64, edge: MillingEdge) -> bool {
+    // An externally supplied profile can have a larger non-cutting tail.
+    if edge == MillingEdge::Profile {
+        let cutting_radius = tool
+            .bounding_cylinders()
+            .iter()
+            .filter(|band| band.role == SegmentRole::Cutting)
+            .map(|band| band.r_max)
+            .fold(0.0, f64::max);
+        return agrees(2.0 * cutting_radius, expected_diameter);
+    }
+    let (diameter, corner) = match *tool.cutter().shape() {
         CutterShape::Flat { diameter } => (diameter, 0.0),
         CutterShape::Ball { diameter } => (diameter, diameter / 2.0),
         CutterShape::Bull {
             diameter,
             corner_radius,
         } => (diameter, corner_radius),
+        CutterShape::Drill {
+            diameter,
+            point_angle,
+        } => {
+            return matches!(edge, MillingEdge::Drill { point_angle_rad, tip_diameter_mm }
+                if tip_diameter_mm == 0.0 && agrees(diameter, expected_diameter)
+                    && agrees(point_angle, point_angle_rad));
+        }
         CutterShape::Chamfer {
             diameter,
             tip_diameter,
             half_angle,
         } => {
-            return matches!(edge, MillingEdge::Cone {tip_diameter_mm, half_angle_rad}
-                if agrees(diameter, expected_diameter)
-                    && agrees(tip_diameter, tip_diameter_mm)
-                    && agrees(half_angle, half_angle_rad));
+            let (tip, angle) = match edge {
+                MillingEdge::Cone {
+                    tip_diameter_mm,
+                    half_angle_rad,
+                } => (tip_diameter_mm, half_angle_rad),
+                MillingEdge::Drill {
+                    tip_diameter_mm,
+                    point_angle_rad,
+                } => (tip_diameter_mm, point_angle_rad / 2.0),
+                _ => return false,
+            };
+            return agrees(diameter, expected_diameter)
+                && agrees(tip_diameter, tip)
+                && agrees(half_angle, angle);
         }
         _ => return false,
     };
@@ -110,7 +156,7 @@ fn matches_edge(shape: &CutterShape, expected_diameter: f64, edge: MillingEdge) 
         && match edge {
             MillingEdge::Cylinder => corner == 0.0,
             MillingEdge::Round { corner_mm } => agrees(corner, corner_mm),
-            MillingEdge::Cone { .. } => false,
+            _ => false,
         }
 }
 
@@ -124,8 +170,8 @@ fn source(span: &Span, item: usize) -> Result<(Feed, Option<&'static str>), Stri
                 Some("controller compensation")
             } else if !matches!(m.curve, Curve3::Line { .. }) {
                 Some("curved motion")
-            } else if !matches!(m.kind, MoveKind::Cut | MoveKind::Lead) {
-                Some("non-lateral move kind")
+            } else if !m.kind.is_cutting() {
+                Some("non-cutting move")
             } else {
                 None
             };
@@ -133,7 +179,11 @@ fn source(span: &Span, item: usize) -> Result<(Feed, Option<&'static str>), Stri
         }
         Span::Simultaneous { samples, .. } => (samples[item].feed, Some("simultaneous motion")),
         Span::Spline { feed, .. } => (*feed, Some("spline motion")),
-        Span::Cycle { cycle, .. } => (cycle.feed, Some("hole cycle")),
+        Span::Cycle { cycle, .. } => {
+            // These two cycles lower to exactly one cutting stroke per hole.
+            let supported = matches!(cycle.kind, CycleKind::Drill | CycleKind::Dwell);
+            (cycle.feed, (!supported).then_some("unsupported hole cycle"))
+        }
         Span::Reposition { .. } | Span::Event(_) => {
             return Err("unexpected sample on non-cutting span".into());
         }
@@ -171,7 +221,30 @@ pub fn analyze(
     doc: &ToolpathDocument,
     config: ReplayConfig,
 ) -> Result<Analysis, String> {
-    let calc = Calculator::new(profiles, range, policy).map_err(|e| e.message)?;
+    analyze_box(profiles, range, policy, doc, config, None)
+}
+
+/// Replay a box blank with real assemblies. StockView supplies all cutting
+/// surfaces, including discs, tapered flanks and arbitrary revolved profiles.
+pub fn analyze_with_tools(
+    profiles: &ProfileSnapshot,
+    range: Option<&str>,
+    policy: Policy,
+    doc: &ToolpathDocument,
+    config: ReplayConfig,
+    tools: &ToolTable,
+) -> Result<Analysis, String> {
+    analyze_box(profiles, range, policy, doc, config, Some(tools))
+}
+
+fn analyze_box(
+    profiles: &ProfileSnapshot,
+    range: Option<&str>,
+    policy: Policy,
+    doc: &ToolpathDocument,
+    config: ReplayConfig,
+    tools: Option<&ToolTable>,
+) -> Result<Analysis, String> {
     let id = &doc.toolpaths.first().ok_or("empty toolpath document")?.tool;
     if profiles
         .tool
@@ -181,8 +254,17 @@ pub fn analyze(
     {
         return Err("expected tool ID matching the supplied profile".into());
     }
-    let mut tools = ToolTable::new();
-    tools.insert(id.clone(), assembly(&calc)?);
+    let mut inferred = ToolTable::new();
+    let (calc, tools) = if let Some(tools) = tools {
+        (
+            Calculator::from_profile(profiles, range, policy).map_err(|e| e.message)?,
+            tools,
+        )
+    } else {
+        let calc = Calculator::new(profiles, range, policy).map_err(|e| e.message)?;
+        inferred.insert(id.clone(), assembly(&calc)?);
+        (calc, &inferred)
+    };
     let stock = box_snapshot(
         Aabb3 {
             min: Point3::from_array(config.min_mm),
@@ -205,7 +287,7 @@ pub fn analyze(
         suggest_feeds: true,
         ..Default::default()
     };
-    let mut analysis = calc.analyze_paths(&doc.toolpaths, &tools, stock, options)?;
+    let mut analysis = calc.analyze_paths(&doc.toolpaths, tools, stock, options)?;
     analysis.report.min_mm = Some(config.min_mm);
     analysis.report.max_mm = Some(config.max_mm);
     analysis.report.pitch_mm = Some(config.pitch_mm);
@@ -242,8 +324,18 @@ impl Calculator {
             .get(id)
             .ok_or_else(|| format!("missing assembly for {}", id.0))?;
         let cutter = tool.cutter();
-        if !matches_edge(cutter.shape(), self.tool.diameter_mm, self.model.edge())
+        let exposed_shank = tool
+            .components()
+            .iter()
+            .filter(|component| component.kind == ComponentKind::Shank)
+            .flat_map(|component| &component.segments)
+            .find(|segment| segment.start().z < segment.end().z)
+            .map(|segment| 2.0 * segment.start().r);
+        if !matches_edge(tool, self.tool.diameter_mm, self.model.edge())
             || !agrees(tool.stickout(), self.tool.stickout_mm)
+            || exposed_shank
+                .zip(self.tool.shank_diameter_mm)
+                .is_some_and(|(actual, expected)| !agrees(actual, expected))
             || self.tool.flute_length_mm.is_some_and(|flute| {
                 !agrees(
                     cutter.flute_length().min(tool.stickout()),
@@ -251,7 +343,7 @@ impl Calculator {
                 )
             })
         {
-            return Err("assembly cutter or stickout differs from the load profile".into());
+            return Err("assembly dimensions or cutter shape differ from the load profile".into());
         }
         let initial_rpm = options.commit.spindle_rpm.or_else(|| stock.spindle_rpm());
         let mut rpm = initial_rpm;
@@ -316,6 +408,9 @@ impl Calculator {
                         Span::ConstantAxis { moves, .. } if unsupported.is_none() => {
                             Some(moves[sample.item].curve.length())
                         }
+                        Span::Cycle { holes, .. } if unsupported.is_none() => {
+                            Some(holes[sample.item].depth)
+                        }
                         _ => None,
                     };
                     for s in group {
@@ -325,7 +420,11 @@ impl Calculator {
                             rpm,
                             rate,
                             unsupported,
-                            options.suggest_feeds,
+                            if options.suggest_feeds {
+                                crate::Mode::Suggest
+                            } else {
+                                crate::Mode::Strict
+                            },
                         )
                         .map_err(|e| {
                             format!("{op} span {} item {} at {}s: {e}", s.span, s.item, s.time_s)

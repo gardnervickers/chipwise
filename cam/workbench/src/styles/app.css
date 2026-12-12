@@ -509,6 +509,7 @@ details > summary:hover { color: var(--text); }
 .load-readings .failed { color: var(--bad); }
 .load-meter { color: var(--accent); display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px; }
 .load-meter:nth-child(2) { color: var(--lab); }
+.load-thrust { grid-column: 1 / -1; display: flex; justify-content: space-between; color: var(--text-2); }
 .load-meter b { color: var(--text); font-weight: 500; }
 .load-meter i { height: 5px; background: var(--bg-3); border-radius: 2px; overflow: hidden; }
 .load-meter i span { display: block; height: 100%; background: currentColor; }

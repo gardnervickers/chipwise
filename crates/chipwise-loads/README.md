@@ -2,6 +2,13 @@
 
 Run either command from the repository root. Both print JSON and use the same [Rust physics model](../../docs/feeds/command-evaluator.md). The example uses frozen profiles, a synthetic path and illustrative process limits. These numbers have no machine qualification.
 
+For display only, `Calculator::preview_engagement` includes all observed
+strips at their sampled widths when some engaged strips are resolved and
+others are uncertain. The simulator marks these readings as partial. The
+estimate can err in either direction. Wholly unresolved samples remain gaps.
+The preview exposes no limit assessment or rate advice. Strict queries and
+reports continue to reject any unresolved contribution.
+
 ## Use from a planner or simulator
 
 Prepare one calculator from the selected machine, range, cutter and material.
@@ -15,22 +22,36 @@ For a candidate path, pass the planner's `ToolTable` and an
 `Arc<dyn StockSnapshot>` in the same part frame. Clone the Arc for each
 alternative starting at that stock. The caller associates the profile with
 the table's tool ID, including material, flutes, helix and beam properties.
-Replay checks the cutter shape, diameter, stickout and any specified exposed
-flute length and uses the supplied assembly for the sweep.
+Replay checks the cutting diameter, stickout and any specified exposed
+shank diameter and flute length and uses the supplied assembly for the sweep.
 
-For straight lateral cuts, the profile can describe a flat, ball, bullnose,
-chamfer or face mill. A ball has a hemispherical end. A bullnose needs a
+`Calculator::new` checks the assembly against the shape in the feed
+profile. It supports a flat, ball, bullnose, chamfer or face mill and drills. A ball has a hemispherical end. A bullnose needs a
 positive corner radius. Specify both tip diameter and full included angle
 for a chamfer. A face mill uses a square shoulder by default, a rounded
 corner when given a radius, or a conical rim with explicit tip diameter
-and included angle. These are surfaces of revolution. They omit individual
-insert geometry and bottom-edge cutting.
+and included angle. Drilling requires a full included point angle and
+accepts a specified tip diameter. The default is a sharp point.
 
-StockView samples signed angular contact at the midpoint of each axial band.
-The calculator checks the sampled radius against the profile and integrates
-the changing edge radius over that band. Refine the axial step where contact
-changes rapidly along a curved nose. A mismatched radius or an unresolved
-engaged band leaves the entire sample without a load estimate.
+Use `Calculator::from_profile` to evaluate the supplied assembly's cutting
+surfaces directly, including barrels, tapers, reduced-neck thread heads
+and custom revolved profiles. For thread mills this measures the head
+envelope, which omits individual thread teeth.
+The feed profile still supplies nominal dimensions, tooth count, helix,
+material and machine data. The caller is responsible for the correspondence
+between those properties and the mounted cutter.
+
+StockView samples signed angular contact on axial bands along the flank
+and radial bands across a face. Lateral cuts with standard milling shapes
+integrate the modeled edge radius analytically. Plunges, straight ramps,
+drilling and supplied profiles use sampled strips with midpoint phase.
+Refine the step where contact changes rapidly along the nose. A mismatched
+radius or an unresolved engaged band leaves the entire sample without a
+load estimate. The model omits individual insert and chisel-edge geometry.
+
+`Metric::ThrustForceN` reports estimated mean axial force magnitude. The
+calculator checks it against `machine.max_thrust_n` when supplied. A
+nominal plunge estimate cannot establish that a cutter is center-cutting.
 
 ```rust
 use chipwise_loads::{Calculator, Metric, Policy, ReplayOptions};
@@ -89,8 +110,8 @@ the prediction. These estimates do not include controller acceleration,
 measured motor current or machine calibration beyond the supplied profile.
 They have no effect on verification, posting or feed commands.
 
-Coverage requires a straight lateral move with a fixed axis and a matching
-milling profile. Unsupported motion, unresolved profiles and limits on sampling
+Playback uses fixed-axis lines and the replay chords for arcs and helices.
+Coverage requires a matching cutting profile. Unsupported motion, unresolved profiles and limits on sampling
 work leave gaps with a reason at the cursor. The UI uses fixed spacing
 (one quarter diameter capped at 1 mm, at least the stock resolution) and
 limits each setup to 32,768 intervals and 64 million stock probes, with up
@@ -123,15 +144,16 @@ nix develop -c cargo run --locked --profile quick -p chipwise-loads -- path \
 Open the new HTML file locally. It embeds the samples and works offline. The cursor starts at peak force. Hover or use the slider to inspect the original time, operation, zero-based span, item, lowered move, tip position, RPM, limits and advisory feed. Omit `--plot` for JSON only. Use a fresh output filename each time.
 
 - Input is a native `ToolpathDocument`, one tool across ordered operations, plus a box in the same part coordinate system. The profile supplies the cutter and exposed flute length. If `tool_id` is absent the caller is responsible for matching the single tool. The stock file can set initial clockwise RPM. Spindle events take precedence, including across operations. Feed per revolution requires an active spindle.
+- Add `--tools FILE` to use an explicit assembly. The file contains a serialized `chipwise_stockview::ToolTable`, a JSON object keyed by tool ID with an assembly as each value. This selects the supplied-profile calculation just like `analyze_with_tools` in Rust.
 - StockView lowers the original moves and samples the leading surface at subdivision midpoints against the stock at that time. The clock uses commanded speeds and StockView defaults for travel. It excludes machine acceleration. Travel affects stock but produces no load samples. The library returns the final `StockSnapshot` alongside the report.
-- Only uncompensated clockwise, fixed-axis, straight lateral cuts and leads with a matching milling profile get load estimates. Curves, axial motion, missing RPM, and unresolved engagement have no suggested rates. Blank portions of the plot are not evidence of clearance. Air means the sampled rings found no contact. Stock pitch, axial and path steps are in mm. Choose a stock pitch fine enough to resolve the axial rings, and repeat at finer spacing to check convergence.
+- Replay estimates loads for uncompensated clockwise, fixed-axis straight cuts, leads, ramps and plunges. Drill and dwell cycles use the cutting stroke of each hole. Drill tools require feed into stock along the axis. Other cycles, curved moves, missing RPM and unresolved engagement have gaps. Blank portions of the plot are not evidence of clearance. Air means the sampled rings found no contact. Stock pitch, axial and path steps are in mm. Choose a stock pitch fine enough to resolve the axial rings, and repeat at finer spacing to check convergence.
 - When every motion has modeled samples, the report compares the integral of projected area over travel with removal from StockView's sweep. The fixture's slot and two side passes span 24 × (6.35 + 1.5 + 3) × 2 = 520.8 mm³. The last pass retraces cleared stock. A close volume match checks the sampled geometry, not the force calibration.
 
 ## Rate advice
 
 Both commands always check machine limits and default to the tool's deflection limit. Set process limits with `--min-chip` and `--max-chip` (peak thickness in mm), `--max-force` (peak resultant N), `--max-stress` (MPa) and `--max-deflection` (mm). These are explicit bounds, independent of recommendation search settings.
 
-By default the search can only hold or reduce feed. Allow increases by supplying both `--feed-cap` (mm/min) and `--max-chip`. At fixed RPM the calculator bisects on upper bounds for chip exponents from zero to one and rechecks the chip floor separately. A missing suggestion can mean a conflict, unsupported motion, unknown contact or air. The controlling margin is measured at the commanded feed. A user feed cap may bind before any modeled limit.
+Feed suggestions are limited to standard lateral milling. Axial, mixed and supplied-profile samples provide loads only. By default the search can only hold or reduce feed. Allow increases by supplying both `--feed-cap` (mm/min) and `--max-chip`. At fixed RPM the calculator bisects on upper bounds for chip exponents from zero to one and rechecks the chip floor separately. A missing suggestion can mean a conflict, unsupported motion, unknown contact or air. The controlling margin is measured at the commanded feed. A user feed cap may bind before any modeled limit.
 
 These are pointwise estimates. They do not account for unsampled peaks, braking, controller blending, chatter, holder collisions or actual machine response. No posted code is generated or modified.
 

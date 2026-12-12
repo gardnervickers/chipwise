@@ -119,6 +119,8 @@ fn bits(engagement: &Engagement) -> Vec<u64> {
     let mut emit = |value: f64| result.push(value.to_bits());
     for band in &engagement.bands {
         band.axial_mm.into_iter().for_each(&mut emit);
+        band.radial_mm.into_iter().for_each(&mut emit);
+        band.slope.into_iter().for_each(&mut emit);
         emit(band.sample_z_mm);
         emit(band.radius_mm);
         for interval in &band.angles {
@@ -183,6 +185,8 @@ fn full_engagement_matches_original_intervals_and_summary() {
         .unwrap();
     let side = EngagementBand {
         axial_mm: [0.0, 1.0],
+        radial_mm: [1.0, 1.0],
+        slope: Some(0.0),
         sample_z_mm: 0.5,
         radius_mm: 1.0,
         resolution: BandResolution::Resolved,
@@ -200,6 +204,8 @@ fn full_engagement_matches_original_intervals_and_summary() {
         bands: vec![
             EngagementBand {
                 axial_mm: [0.0, 0.0],
+                radial_mm: [0.0, 1.0],
+                slope: None,
                 sample_z_mm: 0.0,
                 radius_mm: 0.5,
                 resolution: BandResolution::Unresolved,
@@ -208,6 +214,8 @@ fn full_engagement_matches_original_intervals_and_summary() {
             side,
             EngagementBand {
                 axial_mm: [1.0, 2.0],
+                radial_mm: [1.0, 1.0],
+                slope: Some(0.0),
                 sample_z_mm: 1.5,
                 radius_mm: 1.0,
                 resolution: BandResolution::Resolved,
@@ -740,4 +748,33 @@ fn tip_support_requires_stock_above_each_engaged_sector() {
     let thin = engagement(0.0, 0.08);
     assert_eq!(engaged(&thin), vec![BandResolution::Unresolved]);
     assert!(thin.summary_uses_unresolved);
+}
+
+#[test]
+fn meridian_endpoints_follow_the_directed_profile_and_midpoint_slope() {
+    let slot = chipwise_cutter::CutterShape::TSlot {
+        diameter: 4.,
+        width: 1.,
+        neck_diameter: 2.,
+    }
+    .profile(3.)
+    .unwrap();
+    let bands = rings(&slot, 0.5).unwrap();
+    assert_eq!(bands[0].radial, [0., 0.5]);
+    assert_eq!(bands[4].radial, [2., 2.]);
+    assert_eq!(bands[6].radial, [2., 1.5]);
+    assert_eq!(bands[7].radial, [1.5, 1.]);
+    assert!(matches!(bands[0].surface, RingKind::Face(-1.)));
+    assert!(matches!(bands[7].surface, RingKind::Face(1.)));
+    let ball = chipwise_cutter::CutterShape::Ball { diameter: 4. }
+        .profile(3.)
+        .unwrap();
+    let first = rings(&ball, 1.).unwrap()[0];
+    check(first.radial[0], 0., 1e-12);
+    check(first.radial[1], 3.0_f64.sqrt(), 1e-12);
+    let RingKind::Side(slope) = first.surface else {
+        panic!("expected a spherical band")
+    };
+    // dr/dz = (2-z)/sqrt(4-(2-z)^2) evaluated at z=0.5.
+    check(slope, 1.5 / 1.75_f64.sqrt(), 1e-12);
 }

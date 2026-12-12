@@ -46,6 +46,7 @@ impl Reading {
 }
 
 pub struct Calculator {
+    pub(crate) drill: bool,
     pub(crate) tool: ToolProfile,
     pub(crate) machine: String,
     pub(crate) material: String,
@@ -59,9 +60,32 @@ impl Calculator {
     pub fn new(
         profiles: &ProfileSnapshot,
         range: Option<&str>,
-        mut policy: Policy,
+        policy: Policy,
     ) -> Result<Self, FeedsError> {
-        let model = PreparedCut::new(profiles, range)?;
+        Self::prepare(profiles, range, policy, PreparedCut::new(profiles, range)?)
+    }
+
+    /// Use the actual sampled cutter profile for all loads. The profile
+    /// snapshot still supplies nominal tool, material and machine properties.
+    pub fn from_profile(
+        profiles: &ProfileSnapshot,
+        range: Option<&str>,
+        policy: Policy,
+    ) -> Result<Self, FeedsError> {
+        Self::prepare(
+            profiles,
+            range,
+            policy,
+            PreparedCut::from_profile(profiles, range)?,
+        )
+    }
+
+    fn prepare(
+        profiles: &ProfileSnapshot,
+        range: Option<&str>,
+        mut policy: Policy,
+        model: PreparedCut,
+    ) -> Result<Self, FeedsError> {
         policy
             .limits
             .max_deflection_mm
@@ -84,6 +108,7 @@ impl Calculator {
             )?
             .assess(&policy.limits)?;
         Ok(Self {
+            drill: profiles.family.geometry == "drill",
             tool: profiles.tool.clone(),
             machine: profiles.machine.name.clone(),
             material: profiles.material.name.clone(),
@@ -137,7 +162,15 @@ impl Calculator {
             suggested_feed_mm_min: None,
             suggested_limit: None,
         };
-        if !suggest_feeds || p.coverage != Coverage::Resolved {
+        // The feed-search argument below covers only lateral milling.
+        if !suggest_feeds
+            || p.coverage != Coverage::Resolved
+            || matches!(contact, Contact::Surface { .. })
+            || matches!(
+                self.model.edge(),
+                MillingEdge::Drill { .. } | MillingEdge::Profile
+            )
+        {
             return Ok(result);
         }
         if motion.rpm < p.capacity.min_rpm || motion.rpm > p.capacity.max_rpm {

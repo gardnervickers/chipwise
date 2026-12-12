@@ -5,6 +5,8 @@ export interface LoadSample {
   end_s: number;
   spindle_pct: number | null;
   force_n: number | null;
+  partial?: boolean;
+  thrust_n?: number | null;
   reason?: string | null;
 }
 
@@ -40,7 +42,9 @@ function validate({setup, rev, built}: Target, data: any): LoadSample[] {
   const valid = (n: number | null) => n === null || (Number.isFinite(n) && n >= 0);
   for (const s of data.samples) {
     if (!(s?.start_s >= end && Number.isFinite(s.start_s) && s.end_s > s.start_s && Number.isFinite(s.end_s)
-      && valid(s.spindle_pct) && valid(s.force_n) && (s.reason == null || typeof s.reason === 'string'))) throw new Error('Invalid load samples.');
+      && valid(s.spindle_pct) && valid(s.force_n) && valid(s.thrust_n ?? null)
+      && (s.partial === undefined || typeof s.partial === 'boolean')
+      && (s.reason == null || typeof s.reason === 'string'))) throw new Error('Invalid load samples.');
     end = s.end_s;
   }
   return data.samples;
@@ -102,6 +106,13 @@ export function reading(samples: LoadSample[] | undefined, span: Span, t: number
   const local = ending ? span.local1 : span.local0 + (t - span.t0);
   const s = samples[first(samples, local, ending)];
   if (s && s.start_s <= local && s.start_s < span.local1) return s;
+}
+
+const thrustNumber = new Intl.NumberFormat('en-US', {maximumFractionDigits:1});
+export function thrustText(sample?: LoadSample) {
+  const thrust = sample?.thrust_n;
+  if (thrust == null || thrust === 0) return null;
+  return (thrust < 0.1 ? '<0.1' : thrustNumber.format(thrust)) + ' N';
 }
 
 // The two traces use independent scales. Keep peaks, including those much
