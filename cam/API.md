@@ -423,7 +423,11 @@ export decision lists its `holds`, each with its line and its cause: a
 planner or host `blocker` by `kind`, or a `finding` with its id and place
 (a blocking replay finding, the post's own refusal, also on that setup's
 `-post` check, `release.verification_pending` or `release.program_differs`).
-`reasons` are their distinct lines. Each
+`reasons` are their distinct lines. `blockedReasons` gathers every
+decision's lines, each prefixed with its setup when the job posts several.
+When nothing is released, `chipwise-cam post` and the library's
+`Error::Blocked` list every hold of every held setup with its setup and,
+for a finding, its toolpath, program line and witness point. Each
 verification report lists `programs`: the identity of every replayed setup
 program, a SHA-256 of its NC without comments. `POST /post` returns each
 file's `programIdentity` and blocks a file whose identity differs from the

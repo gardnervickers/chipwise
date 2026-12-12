@@ -131,65 +131,154 @@ fn hosts_agree_on_the_setup_held_by_an_overlapping_fixture() {
         op.enabled = op.kind == chipwise_cam::spec::targets::FACING;
     }
     let [x, y, z] = part.inner().bbox.min;
-    job.fixtures = serde_json::from_value(json!({"items":[{
-        "kind":"box", "id":"interference", "setup":job.setups[0].id, "frame":"model",
-        "center":[x+1.5,y+1.5], "size":[1.,1.], "zMin":z+1., "zMax":z+2.
-    }]}))
-    .unwrap();
+    let ids: Vec<_> = job.setups.iter().map(|setup| setup.id.clone()).collect();
+    assert_eq!(ids.len(), 2, "two setups");
     let engine = Engine::new(EngineOptions::default());
-    let document = Document::new(part, job);
-    let plan = engine.plan(&document, &Default::default()).unwrap();
-    let verification = engine
-        .verify(&document, &plan, &Default::default())
+    // Two fixtures inside the part, in the first setup and then in both: the
+    // same words hold each setup they are in, and each held setup keeps both
+    // of its holds apart.
+    for held in [&ids[..1], &ids[..]] {
+        job.fixtures = serde_json::from_value(json!({"items":[
+            {"kind":"box", "id":"interference", "setup":held, "frame":"model",
+             "center":[x+1.5,y+1.5], "size":[1.,1.], "zMin":z+1., "zMax":z+2.},
+            {"kind":"box", "id":"second", "setup":held, "frame":"model",
+             "center":[x+3.5,y+3.5], "size":[1.,1.], "zMin":z+1., "zMax":z+2.}
+        ]}))
         .unwrap();
-    let library = engine
-        .evaluate_post(&document, &plan, &verification, &Default::default())
+        let document = Document::new(part.clone(), job.clone());
+        let plan = engine.plan(&document, &Default::default()).unwrap();
+        let verification = engine
+            .verify(&document, &plan, &Default::default())
+            .unwrap();
+        let library = engine
+            .evaluate_post(&document, &plan, &verification, &Default::default())
+            .unwrap();
+        let planned = plan.planned();
+        let part = document.part().inner();
+        draft.engine = planned.job.clone();
+        let simulations = Simulations::default();
+        let report = verify(
+            part,
+            planned,
+            &draft,
+            &simulations,
+            ONE_SHOT_REV,
+            "",
+            |_| {},
+        )
         .unwrap();
-    let planned = plan.planned();
-    let part = document.part().inner();
-    draft.engine = planned.job.clone();
-    let simulations = Simulations::default();
-    let report = verify(
-        part,
-        planned,
-        &draft,
-        &simulations,
-        ONE_SHOT_REV,
-        "",
-        |_| {},
-    )
-    .unwrap();
-    let snapshot = snapshot(part, planned, &draft, &report, ONE_SHOT_REV);
-    let web = output::post(
-        part,
-        planned,
-        &snapshot,
-        &json!({"fileName":"flip"}),
-        ONE_SHOT_REV,
-        "",
-        Some(&report),
-        &|setup| simulations.completed(setup)?.lowering.clone(),
-    )
-    .unwrap();
-    assert_eq!(
-        web.response["export"]["decisions"],
-        json!(library.decisions)
-    );
-    let [top, bottom] = library.decisions.as_slice() else {
-        panic!("two setups")
-    };
-    assert!(
-        top.reasons.iter().any(|s| s.contains("overlaps the stock")),
-        "{top:?}"
-    );
-    // The planner's blocker holds by its kind, and holds nothing else.
-    let fixture = chipwise::release::HoldCause::Blocker {
-        kind: "fixture".into(),
-    };
-    assert!(top.holds.iter().any(|held| held.cause == fixture), "{top:?}");
-    assert!(top.held_for_cause() && !top.awaits_verification());
-    assert!(bottom.holds.is_empty(), "{bottom:?}");
-    assert!(!top.eligible && bottom.eligible, "{top:?} {bottom:?}");
-    assert_eq!(web.files.len(), 1);
-    assert_eq!(web.files[0].1, library.files[0].text);
+        let snapshot = snapshot(part, planned, &draft, &report, ONE_SHOT_REV);
+        let web = output::post(
+            part,
+            planned,
+            &snapshot,
+            &json!({"fileName":"flip"}),
+            ONE_SHOT_REV,
+            "",
+            Some(&report),
+            &|setup| simulations.completed(setup)?.lowering.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            web.response["export"]["decisions"],
+            json!(library.decisions)
+        );
+        assert_eq!(web.decisions, library.decisions);
+        // The planner's blocker holds by its kind, and holds nothing else.
+        let fixture = chipwise::release::HoldCause::Blocker {
+            kind: "fixture".into(),
+        };
+        for decision in &library.decisions {
+            let is_held = held.contains(&decision.setup);
+            assert_eq!(
+                decision.holds.iter().any(|by| by.cause == fixture),
+                is_held,
+                "{decision:?}"
+            );
+            assert_eq!(decision.held_for_cause(), is_held, "{decision:?}");
+            assert!(!decision.awaits_verification(), "{decision:?}");
+            assert_eq!(decision.eligible, !is_held, "{decision:?}");
+        }
+        let held_setups: Vec<_> = library
+            .held
+            .iter()
+            .map(|setup| setup.setup.as_str())
+            .collect();
+        assert_eq!(held_setups, held);
+        let free = ids.len() - held.len();
+        assert_eq!(web.files.len(), free);
+        assert_eq!(library.files.len(), free);
+        if let (Some(web), Some(library)) = (web.files.first(), library.files.first()) {
+            assert_eq!(web.1, library.text);
+        }
+
+        // Every host names each hold of each held setup, from the same
+        // typed holds: the library's post error, the one-shot release
+        // and its warnings.
+        let labels = DiagnosticLabels::from_snapshot(&snapshot, planned);
+        let lines: Vec<String> = library
+            .held
+            .iter()
+            .flat_map(chipwise::HeldSetup::lines)
+            .collect();
+        for (setup, held) in library.held.iter().zip(held) {
+            let prefix = format!("Setup {held}: ");
+            assert_eq!(&setup.setup, held);
+            assert!(
+                setup.lines().all(|line| line.starts_with(&prefix)),
+                "{lines:?}"
+            );
+        }
+        assert!(lines.len() >= held.len(), "{lines:?}");
+        let named: Vec<_> = lines.iter().map(|line| labels.text(line)).collect();
+        let released = release(part, planned, &draft);
+        if free == 0 {
+            let Err(chipwise::Error::Blocked(blocked)) =
+                engine.post(&document, &plan, &verification, &Default::default())
+            else {
+                panic!("every setup is held")
+            };
+            assert_eq!(blocked, library.held);
+            let Err(error) = released else {
+                panic!("every setup is held")
+            };
+            assert_eq!(
+                error,
+                format!("Export is blocked by verification\n{}", named.join("\n"))
+            );
+        } else {
+            let released = released.unwrap_or_else(|error| panic!("{error}"));
+            assert_eq!(released.decisions, library.decisions);
+            // The held file lists each of its setup's holds, both fixtures
+            // among them, under one file name that was not released.
+            let holds = &library.held[0].holds;
+            assert!(
+                holds.iter().filter(|by| by.cause == fixture).count() >= 2,
+                "{holds:?}"
+            );
+            assert_eq!(released.held.len(), holds.len(), "{:?}", released.held);
+            let mut files = std::collections::BTreeSet::new();
+            for (line, by) in released.held.iter().zip(holds) {
+                let (file, rest) = line.split_once(" is held by ").unwrap();
+                assert_eq!(rest, labels.text(&by.located()));
+                files.insert(file);
+            }
+            let files: Vec<_> = files.into_iter().collect();
+            let [file] = files[..] else {
+                panic!("one held file: {:?}", released.held)
+            };
+            assert!(released.files.iter().all(|(name, _)| name != file));
+            // With several setups, each line of the export says which.
+            let blocked = &released.response["export"]["blockedReasons"];
+            let blocked: Vec<_> = blocked.as_array().unwrap().iter().collect();
+            assert!(!blocked.is_empty());
+            for line in blocked {
+                assert!(
+                    line.as_str()
+                        .is_some_and(|line| line.starts_with(&format!("Setup {}: ", ids[0]))),
+                    "{line}"
+                );
+            }
+        }
+    }
 }

@@ -8,7 +8,7 @@ use crate::{
         PostHeader, clean_stem, failure_finding, lookup, post_setup_reusing, program_file_name,
         program_number, resolved_options, setup_index,
     },
-    release::{self, Candidate, ReplayEvidence, SetupDecision},
+    release::{self, Candidate, HeldBy, ReplayEvidence, SetupDecision},
     verify::Verification,
 };
 
@@ -34,12 +34,31 @@ pub struct ProgramFile {
     pub text: String,
 }
 
-/// A setup whose program is held, and what holds it, one line each.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A setup whose program is held, and everything that holds it, each by its
+/// own cause.
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct HeldSetup {
     pub setup: String,
-    pub reasons: Vec<String>,
+    pub holds: Vec<HeldBy>,
+}
+
+impl HeldSetup {
+    /// The setup a decision holds, or `None` when nothing holds it.
+    pub fn of(decision: &SetupDecision) -> Option<Self> {
+        (!decision.holds.is_empty()).then(|| Self {
+            setup: decision.setup.clone(),
+            holds: decision.holds.clone(),
+        })
+    }
+
+    /// One line for each hold, naming the setup and, for a finding, where
+    /// it is. Holds worded alike stay separate lines.
+    pub fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.holds
+            .iter()
+            .map(|held| format!("Setup {}: {}", self.setup, held.located()))
+    }
 }
 
 /// What a post released, and the setups it held.
@@ -57,8 +76,8 @@ impl Engine {
     /// Verification must cover this plan for this document snapshot. Each
     /// released program must match the one replay decoded for its setup.
     /// Posts the setups that pass the [release] checks and includes only
-    /// toolpaths from the plan. Returns [Error::Blocked] when every setup
-    /// is held.
+    /// toolpaths from the plan. Returns [Error::Blocked] with every held
+    /// setup when no program is released.
     pub fn post(
         &self,
         document: &Document,
@@ -68,16 +87,9 @@ impl Engine {
     ) -> Result<Posted, Error> {
         let posted = self.evaluate_post(document, plan, verification, request)?;
         if posted.files.is_empty() {
-            let mut reasons = posted
-                .held
-                .into_iter()
-                .flat_map(|held| held.reasons)
-                .collect::<Vec<_>>();
-            reasons.dedup();
-            if reasons.is_empty() {
-                reasons.push(chipwise_cam::NO_TOOLPATHS.to_owned());
-            }
-            return Err(Error::Blocked(reasons));
+            return Err(Error::Blocked(
+                posted.decisions.iter().filter_map(HeldSetup::of).collect(),
+            ));
         }
         Ok(posted)
     }
@@ -136,10 +148,7 @@ impl Engine {
             {
                 let decision = assess(Candidate::NoMotion);
                 if !program.toolpaths.is_empty() {
-                    held.push(HeldSetup {
-                        setup: program.setup.clone(),
-                        reasons: decision.reasons.clone(),
-                    });
+                    held.extend(HeldSetup::of(&decision));
                 }
                 decisions.push(decision);
                 continue;
@@ -176,10 +185,7 @@ impl Engine {
                     text: posted.expect("eligible program").text,
                 });
             } else {
-                held.push(HeldSetup {
-                    setup: program.setup.clone(),
-                    reasons: decision.reasons.clone(),
-                });
+                held.extend(HeldSetup::of(&decision));
             }
             decisions.push(decision);
         }
@@ -196,5 +202,99 @@ fn stem_of(filename: &str) -> &str {
         Some((stem, _)) if !stem.is_empty() => stem,
         _ if filename.is_empty() => "program",
         _ => filename,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_finding::{At, Class, Finding, Frame, Severity, code};
+
+    use super::*;
+    use crate::release::HoldCause;
+
+    fn decision(setup: &str, holds: Vec<HeldBy>) -> SetupDecision {
+        SetupDecision {
+            setup: setup.into(),
+            operations: Vec::new(),
+            replayed_identity: None,
+            program_identity: None,
+            coverage: None,
+            reasons: Vec::new(),
+            eligible: holds.is_empty(),
+            holds,
+        }
+    }
+
+    /// A blocked post keeps every hold of every setup with its own cause
+    /// and place. Holds worded alike, in one setup or in two, in either
+    /// frame, or by a blocker with no place, are never merged by their words.
+    #[test]
+    fn a_blocked_post_keeps_each_hold_apart_when_the_words_match() {
+        let gouge = |setup: &str, frame, z| Finding {
+            setup: Some(setup.into()),
+            op: Some(format!("{setup}-finish")),
+            line: Some(12),
+            at: Some(At {
+                frame,
+                xyz: [1.0, 2.0, z],
+            }),
+            ..Finding::new(code::GOUGE, Class::Gouge, Severity::Error)
+        };
+        let held = |finding: &Finding| HeldBy {
+            cause: HoldCause::Finding {
+                finding: finding.into(),
+            },
+            text: finding.text(),
+        };
+        let fixture = HeldBy {
+            cause: HoldCause::Blocker {
+                kind: "fixture".into(),
+            },
+            text: "A fixture overlaps the stock".into(),
+        };
+        let high = gouge("top", Frame::Setup, -1.0);
+        let low = gouge("top", Frame::Setup, -4.0);
+        let under = gouge("bottom", Frame::Part, -1.0);
+        assert!(high.text() == low.text() && low.text() == under.text());
+        let decisions = [
+            decision("top", vec![held(&high), held(&low), fixture.clone()]),
+            decision("bottom", vec![held(&under), fixture.clone()]),
+            decision("side", Vec::new()),
+        ];
+        let error = Error::Blocked(decisions.iter().filter_map(HeldSetup::of).collect());
+        let Error::Blocked(blocked) = &error else {
+            unreachable!()
+        };
+        let setups: Vec<_> = blocked.iter().map(|held| held.setup.as_str()).collect();
+        assert_eq!(setups, ["top", "bottom"]);
+        assert_eq!(blocked[0].holds, decisions[0].holds);
+        assert_eq!(blocked[1].holds, decisions[1].holds);
+        let lines: Vec<_> = blocked.iter().flat_map(HeldSetup::lines).collect();
+        let cut = high.text();
+        assert_eq!(
+            lines,
+            [
+                format!(
+                    "Setup top: {cut} in top-finish on line 12 at X 1.000, Y 2.000, Z -1.000 mm"
+                ),
+                format!(
+                    "Setup top: {cut} in top-finish on line 12 at X 1.000, Y 2.000, Z -4.000 mm"
+                ),
+                "Setup top: A fixture overlaps the stock".into(),
+                format!(
+                    "Setup bottom: {cut} in bottom-finish on line 12 at X 1.000, Y 2.000, Z -1.000 mm in part coordinates"
+                ),
+                "Setup bottom: A fixture overlaps the stock".into(),
+            ]
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("Posting is blocked: {}", lines.join("; "))
+        );
+        assert_eq!(error.code(), "blocked");
+        assert_eq!(
+            Error::Blocked(Vec::new()).to_string(),
+            format!("Posting is blocked: {}", chipwise_cam::NO_TOOLPATHS)
+        );
     }
 }
