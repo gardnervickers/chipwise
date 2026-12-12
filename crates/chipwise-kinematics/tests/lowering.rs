@@ -686,6 +686,64 @@ fn constant_axis(axis: Unit3, curve: Curve3) -> Toolpath {
 }
 
 #[test]
+fn mounted_plane_controls_arc_and_helix_retention() {
+    let setup = Setup {
+        work_from_part: [
+            0.8, 0., 0.6, 7., 0., 1., 0., -3., -0.6, 0., 0.8, 4., 0., 0., 0., 1.,
+        ],
+        ..Setup::default()
+    };
+    let options = LowerOptions::default();
+    let center = Point3::new(3., 2., 1.);
+    for (machine, axis, retain) in [
+        ("xyz", mounted_axis(&setup, Unit3::Z), true),
+        ("xyzbc-head-head", Unit3::Z, false),
+    ] {
+        let model = profiles::named(machine).unwrap().without_bodies();
+        let (u, v) = axis.any_orthonormal_pair();
+        let start = center + 5. * u.get();
+        let end = center + 5. * v.get();
+        for curve in [
+            Curve3::arc_from_center(start, end, center, axis, 1e-9).unwrap(),
+            Curve3::helix(start, end + 3. * axis.get(), center, axis, 2, 1e-9).unwrap(),
+        ] {
+            let lowered = lower(
+                &[constant_axis(axis, curve)],
+                &model,
+                &setup,
+                &options,
+                None,
+            )
+            .unwrap();
+            let moves: Vec<_> = motion(&lowered.items).collect();
+            assert!(tip(moves[0].from).distance(start) < POSITION_EPS);
+            assert!(tip(moves.last().unwrap().to).distance(curve.end()) < POSITION_EPS);
+            if retain {
+                assert_eq!(moves.len(), 1);
+                let TcpMotion::Arc {
+                    center: actual,
+                    normal,
+                    sweep,
+                } = moves[0].motion
+                else {
+                    panic!("mounted principal plane was lost");
+                };
+                assert_eq!(actual, center.to_array());
+                assert_eq!(normal, axis.get().to_array());
+                assert_eq!(sweep, curve.sweep().unwrap());
+            } else {
+                assert!(moves.len() > 1);
+                assert!(moves.iter().all(|m| matches!(m.motion, TcpMotion::Linear)));
+                assert!(
+                    lowered.max_tessellation_deviation_mm
+                        <= options.tolerance.share(ToleranceStage::Tessellation)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn principal_arcs_keep_exact_geometry_and_the_three_axis_timing() {
     for (name, axis, end_direction, a) in [
         ("xyz", Unit3::Z, Vec3::Y, 0.0),

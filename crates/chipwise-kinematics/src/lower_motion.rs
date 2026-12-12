@@ -76,9 +76,10 @@ impl Context<'_> {
         let curve = movement.curve;
         let principal = match curve {
             Curve3::Arc { normal, .. } | Curve3::Helix { normal, .. } => {
-                // TCP program coordinates are part-frame coordinates; the
-                // pre-rotary work mounting does not rotate the controller plane.
-                let n = normal.get().abs();
+                // A retained curve stays in part coordinates. The post
+                // selects the controller plane after mounting it in work.
+                let n =
+                    Vec3::from_array(self.timing_frame.work_vector(normal.get().to_array())).abs();
                 let transverse = chipwise_trig::hypot(n.x.min(n.y), n.z.min(n.x.max(n.y)));
                 transverse <= 1e-10
             }
