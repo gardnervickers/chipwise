@@ -25,7 +25,7 @@
 
 use chipwise_dexel::{stock::Collision, tool::Component};
 use chipwise_finding::{
-    At, Body, Bounds, Class, Code, Finding, Frame, Severity, Span, ToolPart, code,
+    At, Body, Bounds, Class, Code, Finding, FindingEvidence, Frame, Severity, Span, ToolPart, code,
 };
 use chipwise_gcode::contract::Severity as DecoderSeverity;
 use chipwise_sim::{
@@ -281,6 +281,31 @@ fn region_finding(
         fingerprint: Some(region.fingerprint.clone()),
         ..finding
     }
+}
+
+/// The shared fields of a replay problem. Hosts supply the display text and
+/// may transform the display coordinates and time. The nested evidence keeps
+/// the producer's coordinates, time and measurements.
+pub fn problem_fields(finding: &Finding) -> serde_json::Value {
+    use serde_json::json;
+
+    let evidence = FindingEvidence::from(finding);
+    let mut problem = json!({
+        "kind":kind(finding), "severity":finding.severity,
+        "code":finding.code, "class":finding.class,
+        "finding":evidence.id, "findingEvidence":evidence,
+        "line":finding.line, "op":finding.op, "t":finding.t,
+    });
+    if let Some(source) = finding.source {
+        problem["source"] = json!(source);
+    }
+    if let Some(volume) = finding.volume_mm3 {
+        problem["volumeMm3"] = json!(volume);
+    }
+    if let Some(observed) = finding.observed {
+        problem["depth"] = json!(observed);
+    }
+    problem
 }
 
 /// The category the hosts' problem lists group a replay finding under:

@@ -255,6 +255,25 @@ pub struct Finding {
     pub caused_by: Option<String>,
 }
 
+/// A producer's finding with the identity it had before host presentation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FindingEvidence {
+    /// Stable identity of the finding.
+    pub id: String,
+    /// Original frame, witness, measurements, and replay time.
+    #[serde(flatten)]
+    pub finding: Finding,
+}
+
+impl From<&Finding> for FindingEvidence {
+    fn from(finding: &Finding) -> Self {
+        Self {
+            id: finding.id(),
+            finding: finding.clone(),
+        }
+    }
+}
+
 impl Finding {
     /// A finding with no location or measurement yet.
     pub fn new(code: Code, class: Class, severity: Severity) -> Self {

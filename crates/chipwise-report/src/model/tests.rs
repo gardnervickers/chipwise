@@ -24,6 +24,35 @@ fn ready() -> Value {
     })
 }
 
+#[test]
+fn setup_sheet_preserves_typed_evidence_for_the_verified_revision() {
+    use chipwise_finding::{At, Class, Finding, FindingEvidence, Frame, Severity, code};
+
+    let evidence = FindingEvidence::from(&Finding {
+        setup: Some("top".into()),
+        line: Some(48),
+        at: Some(At {
+            frame: Frame::Part,
+            xyz: [5., 10., 2.],
+        }),
+        observed: Some(0.2),
+        limit: Some(0.05),
+        resolution: Some(0.1),
+        ..Finding::new(code::GOUGE, Class::Gouge, Severity::Error)
+    });
+    let mut input = ready();
+    input["verify"] = json!({
+        "rev":14, "current":true,
+        "problems":[{"kind":"gouge", "severity":"error", "findingEvidence":evidence}],
+    });
+    assert_eq!(build(input.clone()).findings, vec![evidence]);
+    input["verify"]["current"] = json!(false);
+    assert!(build(input.clone()).findings.is_empty());
+    input["verify"]["current"] = json!(true);
+    input["verify"]["rev"] = json!(13);
+    assert!(build(input).findings.is_empty());
+}
+
 fn manifold() -> Value {
     json!({
         "job": serde_json::from_str::<Value>(include_str!("../../tests/fixtures/manifold/job.json")).unwrap(),

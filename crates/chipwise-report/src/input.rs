@@ -912,6 +912,7 @@ pub struct Verification {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Problem {
+    pub finding_evidence: Option<chipwise_finding::FindingEvidence>,
     #[serde(deserialize_with = "identifier")]
     pub id: String,
     pub kind: String,

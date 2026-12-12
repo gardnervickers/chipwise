@@ -671,14 +671,8 @@ impl SetupPlayback {
 /// A finding as a row of the setup's problem list. Its text and its place
 /// in the list derive from the finding's typed fields.
 pub(crate) fn issue(finding: &Finding) -> Value {
-    let mut issue = json!({
-        "kind":chipwise_verify::kind(finding), "severity":finding.severity,
-        "code":finding.code, "class":finding.class, "message":finding.text(),
-        "line":finding.line, "t":finding.t, "op":finding.op,
-        // What an acceptance is recorded under: the finding's code and
-        // place, whatever its wording, line or time.
-        "finding":finding.id(),
-    });
+    let mut issue = chipwise_verify::problem_fields(finding);
+    issue["message"] = json!(finding.text());
     // A place in the part's own frame is shown through the model frame.
     if let Some(at) = finding.at {
         let key = match at.frame {
@@ -703,18 +697,9 @@ pub(crate) fn issue(finding: &Finding) -> Value {
     if let Some(part) = finding.tool_part {
         issue["tool_part"] = json!(part);
     }
-    if let Some(volume) = finding.volume_mm3 {
-        issue["volumeMm3"] = json!(volume);
-    }
-    if let Some(source) = finding.source {
-        issue["source"] = json!(source);
-    }
     // The `finding` of the row this one follows from.
     if let Some(cause) = &finding.caused_by {
         issue["causedByFinding"] = json!(cause);
-    }
-    if let Some(depth) = finding.observed {
-        issue["depth"] = json!(depth);
     }
     if let Some(bounds) = finding.bounds {
         let size: [f64; 3] = std::array::from_fn(|i| bounds.max[i] - bounds.min[i]);
@@ -1196,21 +1181,28 @@ mod tests {
                 max: [2., 4., 3.],
             }),
             line: Some(40),
+            source: Some(chipwise_finding::Span { span: 2, index: 7 }),
             t: Some(7.5),
             observed: Some(0.2),
             limit: Some(0.05),
+            resolution: Some(0.1),
             tool_part: Some(ToolPart::Cutter),
             body: Some(Body::Part),
             fingerprint: Some("cells".into()),
             ..Finding::new(code::GOUGE, Class::Gouge, Severity::Error)
         };
-        let row = issue(&gouge);
+        let mut row = issue(&gouge);
+        let evidence: chipwise_finding::FindingEvidence =
+            serde_json::from_value(row.as_object_mut().unwrap().remove("findingEvidence").unwrap())
+                .unwrap();
+        assert_eq!(evidence.id, gouge.id());
+        assert_eq!(evidence.finding, gouge);
         assert_eq!(
             row,
             json!({
                 "kind":"gouge", "severity":"error", "code":"replay.gouge", "class":"gouge",
                 "message":"Cutter removes material inside the part",
-                "line":40, "t":7.5, "xyz":[1., 2., 3.], "op":"op-3",
+                "line":40, "source":{"span":2,"index":7}, "t":7.5, "xyz":[1., 2., 3.], "op":"op-3",
                 "contact_body":"part", "tool_part":"cutter",
                 "bounds":{"min":[0., 1., 2.], "max":[2., 4., 3.]},
                 "regionSize":[2., 3., 1.], "depth":0.2, "regionFingerprint":"cells",
