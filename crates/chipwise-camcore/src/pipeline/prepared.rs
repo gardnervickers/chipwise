@@ -8,10 +8,10 @@ use std::{
 
 use chipwise_contact::{
     ClearanceChecker, ClearanceScene, Contact, LevelCertificate, ObstacleKind, PoseCurve,
-    SweepOptions, SweepStatus,
+    SweepOptions, SweepStatus, ToolPose,
 };
 use chipwise_cutter::{Assembly, CutterShape};
-use chipwise_geom::{Point3, Unit3};
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
 use chipwise_stockview::{
     CommitOptions, Presence, Region, StockTimingSummary, StockView, ToolTable, swept_stock_probe,
 };
@@ -561,6 +561,7 @@ impl Walk<'_> {
                     // The swept reports alone give a verdict and a witness;
                     // a move the level certificate clears does not need one.
                     if !certified || cross_check {
+                        let cancellation = scope.cancellation;
                         let swept = certify_clearance(
                             leg,
                             &curve,
@@ -568,9 +569,10 @@ impl Walk<'_> {
                             sweep,
                             "fixed scene assembly contact",
                             status_only,
+                            cancellation,
                         )
                         .and_then(|()| {
-                            certify_gouge(leg, &curve, checker, sweep, "part gouge")
+                            certify_gouge(leg, &curve, checker, sweep, "part gouge", cancellation)
                         });
                         if certified && swept.is_err() {
                             // Diagnostic only: the certificate disagrees.
@@ -603,6 +605,8 @@ impl Walk<'_> {
                     Ok(findings)
                 })
                 .collect();
+            // A sweep that cancellation stopped part-way reports no verdict.
+            scope.cancellation.check(scope.op, Stage::Linking)?;
             let mut fixed = fixed.into_iter();
             let mut rest = chunk;
             while let Some((leg, tail)) = rest.split_first() {
@@ -652,6 +656,7 @@ impl Walk<'_> {
                 let (next, findings) = match result {
                     Ok(result) => result,
                     Err(witness) => {
+                        scope.cancellation.check(scope.op, Stage::Linking)?;
                         if witness.depth.is_some() {
                             row.contacts += 1;
                         } else {
@@ -770,6 +775,7 @@ impl Walk<'_> {
                     self.sweep,
                     "stock assembly contact",
                     false,
+                    scope.cancellation,
                 ))?;
             }
             let travel = leg.intent == PreparedIntent::Travel;
@@ -983,6 +989,40 @@ impl Witness {
     }
 }
 
+/// A move abandoned once the operation is cancelled. A swept report asks
+/// before every pose, so a cancelled audit stops each running sweep at its
+/// next pose, unresolved, instead of resolving it to the end (#460).
+struct Cancellable<'a> {
+    curve: &'a dyn PoseCurve,
+    cancellation: &'a CancellationToken,
+}
+
+impl PoseCurve for Cancellable<'_> {
+    fn pose(&self, s: f64) -> ToolPose {
+        self.curve.pose(s)
+    }
+
+    fn abandoned(&self) -> bool {
+        self.cancellation.is_cancelled() || self.curve.abandoned()
+    }
+
+    fn displacement_bound(&self, s0: f64, s1: f64) -> f64 {
+        self.curve.displacement_bound(s0, s1)
+    }
+
+    fn covered_radius(&self) -> Option<f64> {
+        self.curve.covered_radius()
+    }
+
+    fn fixed_curve(&self) -> Option<(Curve3, Unit3)> {
+        self.curve.fixed_curve()
+    }
+
+    fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
+        self.curve.fixed_axis_bounds()
+    }
+}
+
 fn certify_clearance(
     leg: &PreparedLeg,
     curve: &dyn PoseCurve,
@@ -990,11 +1030,16 @@ fn certify_clearance(
     sweep: SweepOptions,
     label: &str,
     status_only: bool,
+    cancellation: &CancellationToken,
 ) -> Result<(), Witness> {
+    let swept = Cancellable {
+        curve,
+        cancellation,
+    };
     let result = if status_only {
-        checker.swept_clearance_status(curve, sweep)
+        checker.swept_clearance_status(&swept, sweep)
     } else {
-        checker.swept_clearance(curve, sweep)
+        checker.swept_clearance(&swept, sweep)
     }
     .map_err(|e| Witness::unknown(leg.from, e))?;
     Witness::report(curve, label, result.status, |report| {
@@ -1008,9 +1053,14 @@ fn certify_gouge(
     checker: &ClearanceChecker<'_>,
     sweep: SweepOptions,
     label: &str,
+    cancellation: &CancellationToken,
 ) -> Result<(), Witness> {
+    let swept = Cancellable {
+        curve,
+        cancellation,
+    };
     let result = checker
-        .swept_gouge(curve, sweep)
+        .swept_gouge(&swept, sweep)
         .map_err(|e| Witness::unknown(leg.from, e))?;
     Witness::report(curve, label, result.status, |report| (report.depth, None))
 }
@@ -1035,5 +1085,124 @@ mod tests {
             Some(key)
         );
         assert_eq!(level_key(axis, point(0.0), point(1.0) + higher), None);
+    }
+
+    /// Cancellation reaches a sweep the audit is already running: the sweep
+    /// stops at its next pose, unresolved. Left alone, the same sweeps
+    /// resolve the move clear. Tilted as at A28 and upright alike (#460).
+    #[test]
+    fn cancellation_stops_a_running_sweep_at_its_next_pose() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use chipwise_cutter::{AssemblyGeometry, Cutter};
+        use chipwise_geom::{FaceId, FaceInfo, SurfaceHint, TriMesh, Vec3};
+
+        /// The move without its fixed-axis shortcuts, so each sweep samples
+        /// poses, counting the poses asked for.
+        struct Counted<'a>(&'a dyn PoseCurve, AtomicUsize);
+
+        impl PoseCurve for Counted<'_> {
+            fn pose(&self, s: f64) -> ToolPose {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                self.0.pose(s)
+            }
+
+            fn displacement_bound(&self, s0: f64, s1: f64) -> f64 {
+                self.0.displacement_bound(s0, s1)
+            }
+        }
+
+        let corner = |i: usize| {
+            Point3::new(
+                if i & 1 == 0 { -10.0 } else { 10.0 },
+                if i & 2 == 0 { -10.0 } else { 10.0 },
+                if i & 4 == 0 { -10.0 } else { 0.0 },
+            )
+        };
+        let faces = vec![
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 6],
+            [5, 7, 6],
+            [0, 1, 4],
+            [1, 5, 4],
+            [2, 6, 3],
+            [3, 6, 7],
+            [0, 4, 2],
+            [2, 4, 6],
+            [1, 3, 5],
+            [3, 7, 5],
+        ];
+        let face_of = vec![FaceId(0); faces.len()];
+        let info = vec![FaceInfo {
+            id: FaceId(0),
+            hint: SurfaceHint::Freeform,
+        }];
+        let block = TriMesh::new(
+            (0..8).map(corner).collect(),
+            faces,
+            face_of,
+            info,
+            Default::default(),
+        )
+        .unwrap();
+        let mut scene = ClearanceScene::new();
+        scene.add_part("block", &block, 0.0, 0.0).unwrap();
+        let assembly = Assembly::new(
+            Cutter::new(CutterShape::Flat { diameter: 2.0 }, 4.0).unwrap(),
+            AssemblyGeometry {
+                stickout: 10.0,
+                shank_diameter: 2.0,
+                neck: None,
+                gauge_length: None,
+                spindle_nose: None,
+            },
+            None,
+        )
+        .unwrap();
+        // The posted step the Wavefront audit sweeps at.
+        let sweep = SweepOptions {
+            tolerance: 1e-4,
+            ..SweepOptions::default()
+        };
+        let checker = ClearanceChecker::new(&scene, &assembly, sweep).unwrap();
+        let (sin, cos) = 28f64.to_radians().sin_cos();
+        // A 10 mm move beside the block's +Y wall, the tip 0.5 mm off it
+        // and the tool leaning away from it.
+        for axis in [Vec3::new(0.0, sin, cos), Vec3::Z] {
+            let axis = Unit3::new(axis).unwrap();
+            let line = Curve3::Line {
+                from: Point3::new(-5.0, 11.5, -5.0),
+                to: Point3::new(5.0, 11.5, -5.0),
+            };
+            let fixed = FixedAxisCurve::new(line, axis);
+            let run = |cancelled: bool| {
+                let cancellation = CancellationToken::default();
+                if cancelled {
+                    cancellation.cancel();
+                }
+                let counted = Counted(&fixed, AtomicUsize::new(0));
+                let curve = Cancellable {
+                    curve: &counted,
+                    cancellation: &cancellation,
+                };
+                fn status<R>(status: SweepStatus<R>) -> &'static str {
+                    match status {
+                        SweepStatus::Clear => "clear",
+                        SweepStatus::Violation { .. } => "violation",
+                        SweepStatus::Unknown { .. } => "unknown",
+                    }
+                }
+                let gouge = status(checker.swept_gouge(&curve, sweep).unwrap().status);
+                let clearance = status(checker.swept_clearance(&curve, sweep).unwrap().status);
+                (gouge, clearance, counted.1.into_inner())
+            };
+            let (gouge, clearance, poses) = run(false);
+            assert_eq!((gouge, clearance), ("clear", "clear"), "{axis:?}");
+            assert!(poses > 4, "{axis:?}: {poses} poses");
+            let (gouge, clearance, poses) = run(true);
+            assert_eq!((gouge, clearance), ("unknown", "unknown"), "{axis:?}");
+            assert_eq!(poses, 0, "{axis:?}");
+        }
     }
 }
