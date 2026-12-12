@@ -2,12 +2,16 @@
 
 #[path = "matrix/claims.rs"]
 mod claims;
+#[path = "matrix/compare.rs"]
+mod compare;
 #[path = "matrix/coupon.rs"]
 mod coupon;
 #[path = "matrix/prismatic.rs"]
 mod prismatic;
 #[path = "matrix/surface.rs"]
 mod surface;
+#[path = "matrix/twins.rs"]
+mod twins;
 
 use std::{
     any::Any,
@@ -27,7 +31,9 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
     select::Selection,
 };
-use chipwise_chain::{self as chain, Failure, LowerInput, LowerTool, PlanInput, Stage};
+use chipwise_chain::{
+    self as chain, Failure, FixtureMesh, LowerInput, LowerTool, PlanInput, Stage,
+};
 use chipwise_contact::ClearanceScene;
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{Bvh, Region2, TriMesh, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
@@ -145,7 +151,8 @@ impl AxisPolicy for ObservedLeadLean {
 
 #[derive(Debug)]
 enum Observation {
-    Pass,
+    /// Carries the lowered program for twin comparison.
+    Pass(Box<Lowered>),
     Refuse(Failure),
     Gap(&'static str),
     Invalid(Vec<ValidationError>),
@@ -156,7 +163,7 @@ enum Observation {
 impl Observation {
     fn matches(&self, claim: Expect) -> bool {
         match (self, claim) {
-            (Self::Pass, Expect::Pass) | (Self::Refuse(_), Expect::Refuse) => true,
+            (Self::Pass(_), Expect::Pass) | (Self::Refuse(_), Expect::Refuse) => true,
             (Self::Refuse(error), Expect::RefuseCode(expected)) => error
                 .finding
                 .as_ref()
@@ -167,7 +174,7 @@ impl Observation {
 
     fn detail(&self) -> String {
         match self {
-            Self::Pass => "pass".into(),
+            Self::Pass(_) => "pass".into(),
             Self::Refuse(error) | Self::Configure(error) => error.to_string(),
             Self::Gap(reason) => (*reason).into(),
             Self::Invalid(errors) => format!("canonical validation errors: {errors:?}"),
@@ -177,7 +184,7 @@ impl Observation {
 
     fn symbol(&self) -> char {
         match self {
-            Self::Pass => 'P',
+            Self::Pass(_) => 'P',
             Self::Refuse(_) => 'R',
             Self::Gap(FIXED_AXIS_IGNORED) => 'F',
             Self::Gap(LEAD_LEAN_IGNORED) => 'L',
@@ -196,6 +203,7 @@ struct Probe<'scene> {
     policy: &'scene dyn AxisPolicy,
     part: &'scene TriMesh,
     bvh: &'scene Bvh<'scene>,
+    fixtures: &'scene [FixtureMesh<'scene>],
     stock: &'scene dyn StockView,
     region: &'scene Region2,
     rotation: DQuat,
@@ -280,7 +288,7 @@ impl<'scene> Probe<'scene> {
         configure(&mut job);
         let input = PlanInput {
             part: self.part,
-            fixtures: &[],
+            fixtures: self.fixtures,
             assembly: &assembly,
             machine: self.machine,
             setup: self.setup,
@@ -340,20 +348,17 @@ impl<'scene> Probe<'scene> {
             tools: &tools,
         }) {
             Ok(lowered) => {
-                if !lowered
-                    .lowered
-                    .moves()
-                    .any(|motion| motion.semantic == lowered_cut)
-                {
+                let lowered = lowered.lowered;
+                if !lowered.moves().any(|motion| motion.semantic == lowered_cut) {
                     Observation::Gap(LOST_CUTS)
                 } else if let Some(gap) = axis_gap {
                     Observation::Gap(gap)
                 } else if self.axis_case == Axis::SolverOwned
-                    && !self.has_lowered_solver_axes(&lowered.lowered)
+                    && !self.has_lowered_solver_axes(&lowered)
                 {
                     Observation::Gap(LOWERED_SOLVER_AXES_LOST)
                 } else {
-                    Observation::Pass
+                    Observation::Pass(Box::new(lowered))
                 }
             }
             Err(error) => Observation::Refuse(error),
@@ -539,6 +544,7 @@ fn strategy_capability_matrix() {
                         policy,
                         part: &coupon.part,
                         bvh: &bvh,
+                        fixtures: &[],
                         stock: &coupon.stock,
                         region: &coupon.region,
                         rotation: coupon.rotation,
@@ -549,7 +555,7 @@ fn strategy_capability_matrix() {
                     let actual = std::panic::catch_unwind(AssertUnwindSafe(|| probe.run()))
                         .unwrap_or_else(|payload| Observation::Panic(panic_message(payload)));
                     let actual = if axis == Axis::LeadLean
-                        && matches!(actual, Observation::Pass)
+                        && matches!(actual, Observation::Pass(_))
                         && !lead_lean.evaluated.load(Ordering::Relaxed)
                     {
                         Observation::Gap(LEAD_LEAN_IGNORED)

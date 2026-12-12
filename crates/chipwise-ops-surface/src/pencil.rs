@@ -15,7 +15,8 @@ use chipwise_geom::{
 use chipwise_toolpath::{Contact, Feed, MoveKind, MoveTag, PoseSample};
 
 use crate::rest::{
-    Residue, RestNote, RestNoteKind, RestSettings, RestSource, chosen_face, contact_error, invalid,
+    Residue, RestFrame, RestNote, RestNoteKind, RestSettings, RestSource, chosen_face,
+    contact_error, invalid,
 };
 
 /// Fixed-axis pencil finishing with a ball-end cutter.
@@ -227,7 +228,7 @@ impl Pattern for Pencil<'_> {
                             if let Some(normal) = hit.cc_normal
                                 && hit.touched
                                 && selected
-                                && residue.frame.local(hit.tip).z >= ctx.depth
+                                && reaches_floor(&residue, hit.tip, radius)
                                 && component
                                     .bounds
                                     .expanded(radius)
@@ -530,7 +531,7 @@ impl Pencil<'_> {
             let midpoint = first.point.midpoint(second.point);
             let preferred =
                 (residue.frame.local(centre) - residue.frame.local(midpoint)).truncate();
-            if residue.frame.local(low.1.tip).z < residue.ctx.depth
+            if !reaches_floor(residue, low.1.tip, radius)
                 || residue
                     .ctx
                     .region
@@ -614,7 +615,7 @@ impl Pencil<'_> {
         if self.part.mesh().face_of()[triangle as usize] != fillet.face
             || located.tip.distance(expected_tip) > tolerance
             || located.cc_point.distance(fillet.point) > (cutter.radius * 0.1).max(tolerance)
-            || frame.local(located.tip).z < residue.ctx.depth
+            || !reaches_floor(residue, located.tip, cutter.radius)
             || residue.ctx.stock.is_some() && !bounds.contains_point(frame.local(excess_probe))
             || !residue.excess_at(located.cc_point, normal)?
         {
@@ -633,6 +634,25 @@ impl Pencil<'_> {
     }
 }
 
+/// Whether a located tip lies on or above the cutting floor. The reach
+/// covers the axial travel from the lower guide height and the ball centre
+/// above the tip, both of which enter the contact solve.
+fn reaches_floor(residue: &Residue<'_>, tip: Point3, radius: f64) -> bool {
+    let reach = residue.heights[0].abs().max(residue.heights[1].abs()) + radius;
+    at_or_above(residue.frame, residue.ctx.depth, tip, reach)
+}
+
+/// A tip resting on the floor matches it in exact arithmetic, but lifting
+/// the guide, adding the axial travel and mapping back to the chart each
+/// round. Allow only that roundoff, scaled by the coordinates involved;
+/// any lower or nonfinite tip is rejected.
+fn at_or_above(frame: RestFrame, depth: f64, tip: Point3, reach: f64) -> bool {
+    let local = frame.local(tip);
+    let scale = tip.abs().max_element() + local.abs().max_element() + depth.abs() + reach;
+    let roundoff = 64.0 * f64::EPSILON * scale;
+    tip.is_finite() && local.is_finite() && roundoff.is_finite() && local.z >= depth - roundoff
+}
+
 fn connect(adjacent: &mut [BTreeSet<usize>], a: usize, b: usize) {
     adjacent[a].insert(b);
     adjacent[b].insert(a);
@@ -648,4 +668,77 @@ fn signed_offset(trace: &[Node], offset: f64) -> Vec<Point2> {
             node.q + (next - prior).normalize_or_zero().perp() * offset
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_geom::{Chart, Part, Rigid, glam::DQuat};
+
+    use super::*;
+
+    fn frame(rotation: DQuat, translation: Point3) -> RestFrame {
+        let chart_to_part =
+            Rigid::<Chart, Part>::from_rotation_translation(rotation, translation).unwrap();
+        RestFrame {
+            chart_to_part,
+            axis: chart_to_part.apply_unit(UnitIn::new(Unit3::Z)).into_inner(),
+        }
+    }
+
+    #[test]
+    fn tips_located_on_a_rotated_floor_reach_it_and_lower_tips_do_not() {
+        for (frame, depth) in [
+            (
+                frame(
+                    DQuat::from_rotation_z(0.7) * DQuat::from_rotation_x(0.45),
+                    Point3::new(-41.7, 18.3, 7.9),
+                ),
+                -3.7,
+            ),
+            (
+                frame(
+                    DQuat::from_rotation_y(-1.1) * DQuat::from_rotation_z(2.3),
+                    Point3::new(250.0, -125.5, 63.25),
+                ),
+                12.25,
+            ),
+        ] {
+            let heights: [f64; 2] = [depth - 10.0, depth + 20.0];
+            let reach = heights[0].abs().max(heights[1].abs()) + 0.7;
+            let axis = frame.axis.get();
+            let mut rounded_low = 0;
+            for i in 0..400 {
+                let q = Point2::new(
+                    f64::from(i % 20) * 0.37 - 3.1,
+                    f64::from(i / 20) * 0.29 - 2.9,
+                );
+                // The locator's tip: guide at the lower height plus axial
+                // travel that is exactly the floor in exact arithmetic.
+                let tip = frame.point(q, heights[0]) + axis * (depth - heights[0]);
+                rounded_low += usize::from(frame.local(tip).z < depth);
+                assert!(at_or_above(frame, depth, tip, reach), "{q:?} {tip:?}");
+                assert!(!at_or_above(frame, depth, tip - axis * 1e-9, reach));
+                assert!(at_or_above(frame, depth, tip + axis * 1e-9, reach));
+            }
+            // The exact comparison would have dropped these floor tips.
+            assert!(rounded_low > 0);
+        }
+    }
+
+    #[test]
+    fn nonfinite_tips_and_floors_never_reach() {
+        let frame = frame(DQuat::from_rotation_x(0.3), Point3::new(1.0, 2.0, 3.0));
+        for tip in [
+            Point3::new(f64::NAN, 0.0, 0.0),
+            Point3::new(0.0, f64::INFINITY, 0.0),
+            Point3::new(0.0, 0.0, f64::INFINITY),
+        ] {
+            assert!(!at_or_above(frame, 0.0, tip, 1.0), "{tip:?}");
+        }
+        let tip = frame.point(Point2::ZERO, 1.0);
+        for depth in [f64::NAN, f64::NEG_INFINITY] {
+            assert!(!at_or_above(frame, depth, tip, 1.0), "{depth}");
+        }
+        assert!(!at_or_above(frame, 0.0, tip, f64::INFINITY));
+    }
 }

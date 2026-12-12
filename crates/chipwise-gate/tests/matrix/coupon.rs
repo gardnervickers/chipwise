@@ -4,7 +4,9 @@ use chipwise_camcheck::{Fixture, coupon::rest};
 use chipwise_camcore::chart::{Chart, CylinderChart, PlaneChart};
 use chipwise_geom::{
     Aabb2, Aabb3, FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, Region2, Rigid, SurfaceHint,
-    TriMesh, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget,
+    TriMesh, Unit3, Vec3,
+    glam::{DMat3, DQuat},
+    tolerance::ToleranceBudget,
 };
 use chipwise_stockview::{AnalyticStock, StockBlank};
 
@@ -24,12 +26,48 @@ pub(super) struct Coupon {
     pub(super) rotation: DQuat,
 }
 
+/// How the stock blank's points are turned into the part frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Blank {
+    /// Exact under a signed axis permutation, see `turn`.
+    Exact,
+    /// The plain quaternion product, which rounds by ulps even under a
+    /// signed axis permutation.
+    Rounded,
+}
+
 impl Coupon {
     pub(super) fn new(strategy: Strategy, kind: ChartKind, tolerance: ToleranceBudget) -> Self {
         let rotation = match kind {
             ChartKind::Tilted => DQuat::from_rotation_x(18.0_f64.to_radians()),
             ChartKind::Plane | ChartKind::Cylinder => DQuat::IDENTITY,
         };
+        Self::build(strategy, kind, tolerance, rotation, Blank::Exact)
+    }
+
+    /// The Plane coupon with its part frame turned by `turn`, a proper
+    /// rotation that maps each part axis onto a signed part axis, such as a
+    /// 120 degree cyclic permutation. `Blank::Exact` keeps the stock box exact.
+    pub(super) fn plane_permuted(
+        strategy: Strategy,
+        tolerance: ToleranceBudget,
+        turn: DQuat,
+        blank: Blank,
+    ) -> Self {
+        assert!(
+            signed_permutation(turn).is_some(),
+            "{turn:?} is not a signed axis permutation"
+        );
+        Self::build(strategy, ChartKind::Plane, tolerance, turn, blank)
+    }
+
+    fn build(
+        strategy: Strategy,
+        kind: ChartKind,
+        tolerance: ToleranceBudget,
+        rotation: DQuat,
+        turn: Blank,
+    ) -> Self {
         let (chart, part, blank): (Box<dyn Chart>, _, _) = match kind {
             ChartKind::Cylinder => (
                 Box::new(
@@ -75,12 +113,12 @@ impl Coupon {
                 };
                 let blank = if strategy == Strategy::Floor {
                     StockBlank::Cylinder {
-                        start: rotation * Vec3::new(0.0, 0.0, -0.8),
-                        end: rotation * Vec3::Z * SKIN,
+                        start: turn.apply(rotation, Vec3::new(0.0, 0.0, -0.8)),
+                        end: turn.apply(rotation, Vec3::Z * SKIN),
                         radius: 1.5,
                     }
                 } else {
-                    StockBlank::Box(rotated_bounds(stock_bottom, stock_top, rotation))
+                    StockBlank::Box(rotated_bounds(stock_bottom, stock_top, rotation, turn))
                 };
                 (Box::new(chart), part, blank)
             }
@@ -125,16 +163,80 @@ fn puck() -> TriMesh {
     cylinder(0.4, 1.5).transformed(&mount).unwrap()
 }
 
-fn rotated_bounds(min: Point3, max: Point3, rotation: DQuat) -> Aabb3 {
+fn rotated_bounds(min: Point3, max: Point3, rotation: DQuat, turn: Blank) -> Aabb3 {
     let mut bounds = Aabb3::empty();
     for x in [min.x, max.x] {
         for y in [min.y, max.y] {
             for z in [min.z, max.z] {
-                bounds.include_point(rotation * Point3::new(x, y, z));
+                bounds.include_point(turn.apply(rotation, Point3::new(x, y, z)));
             }
         }
     }
     bounds
+}
+
+impl Blank {
+    fn apply(self, rotation: DQuat, point: Vec3) -> Vec3 {
+        match self {
+            Self::Exact => turn(rotation, point),
+            Self::Rounded => rotation * point,
+        }
+    }
+}
+
+/// `rotation` applied to `point`, exactly when it is a signed axis
+/// permutation: the quaternion product rounds even then, moving the blank.
+fn turn(rotation: DQuat, point: Vec3) -> Vec3 {
+    signed_permutation(rotation).map_or(rotation * point, |exact| exact * point)
+}
+
+/// The exact matrix of `rotation` when it maps each axis onto a signed axis.
+fn signed_permutation(rotation: DQuat) -> Option<DMat3> {
+    let matrix = DMat3::from_quat(rotation);
+    let exact = DMat3::from_cols_array(&matrix.to_cols_array().map(f64::round));
+    let unit_columns = [exact.x_axis, exact.y_axis, exact.z_axis]
+        .iter()
+        .all(|column| column.length_squared() == 1.0);
+    (unit_columns && exact.determinant() == 1.0 && matrix.abs_diff_eq(exact, 1e-12))
+        .then_some(exact)
+}
+
+#[test]
+fn signed_permutations_keep_stock_extrema_exact() {
+    // Non-dyadic and asymmetric, so any roundoff or misplaced sign shows.
+    let (min, max) = (Point3::new(-0.3, -1.7, 0.1), Point3::new(2.9, 0.7, 1.3));
+    let cyclic = DQuat::from_xyzw(0.5, 0.5, 0.5, 0.5);
+    let cases = [
+        (
+            cyclic,
+            Point3::new(0.1, -0.3, -1.7),
+            Point3::new(1.3, 2.9, 0.7),
+        ),
+        (
+            cyclic.conjugate(),
+            Point3::new(-1.7, 0.1, -0.3),
+            Point3::new(0.7, 1.3, 2.9),
+        ),
+        // A quarter turn about Y, whose quaternion is irrational: x' = -z, z' = x.
+        (
+            DQuat::from_rotation_y(-std::f64::consts::FRAC_PI_2),
+            Point3::new(-1.3, -1.7, -0.3),
+            Point3::new(-0.1, 0.7, 2.9),
+        ),
+    ];
+    for (rotation, expected_min, expected_max) in cases {
+        let bounds = rotated_bounds(min, max, rotation, Blank::Exact);
+        assert_eq!(
+            (bounds.min, bounds.max),
+            (expected_min, expected_max),
+            "{rotation:?}"
+        );
+    }
+    assert_eq!(
+        turn(cases[2].0, Vec3::new(0.0, 0.0, -0.8)),
+        Vec3::new(0.8, 0.0, 0.0)
+    );
+    assert!(signed_permutation(DQuat::from_rotation_x(18.0_f64.to_radians())).is_none());
 }
 
 fn cylinder(half_length: f64, radius: f64) -> TriMesh {
