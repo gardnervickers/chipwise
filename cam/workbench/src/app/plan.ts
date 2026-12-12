@@ -610,6 +610,7 @@ export function showCollision(stop: any) {
     seek(stop.t, false, false);
     S.pausedAt = stop;
   }
+  syncPlanes();
   renderErrors();
   redraw();
 }

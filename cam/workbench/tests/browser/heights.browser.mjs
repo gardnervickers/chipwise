@@ -53,6 +53,22 @@ test('scrubbing across toolpaths clears the previous height planes', {skip:!url 
     assert.deepEqual(await tags.allTextContents(), []);
     await heights.click();
     await tags.first().waitFor();
+
+    // A warning selects its own operation without following the clock.
+    // Inject a marker so this UI check needs no failing machining plan.
+    await page.evaluate(() => {
+      const {S, redraw} = window.__workbench;
+      const {op, setup, t0, t1} = S.timeline.spans[0];
+      const marker = {key:'test', text:'First face warning', op, setup, t:(t0 + t1) / 2};
+      S.stops = {timeline:S.timeline, doc:S.doc, list:[marker]};
+      redraw();
+    });
+    await track.getByRole('button', {name:'First face warning'}).click();
+    await page.waitForFunction(() => {
+      const {S} = window.__workbench;
+      return S.doc.ops.get(S.selected)?.name === 'First face';
+    });
+    assert.deepEqual(await tags.allTextContents(), []);
   } finally {
     await browser.close();
   }
