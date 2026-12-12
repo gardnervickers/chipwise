@@ -4,13 +4,16 @@ use chipwise_contact::{
     ClearanceScene, LinearMove, PoseCurve, SweepOptions, ToolPose, swept_clearance, swept_gouge,
 };
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceBudget};
+use chipwise_geom::{Aabb3, Curve3, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_toolpath::{
     Clearance, InterpRule, Move, MoveKind, MoveTag, Pose, PoseSample, RepositionReason, Span,
     Toolpath, ValidationCode,
 };
 
-use crate::select::obstacles::{AvoidMeshes, AvoidScenes};
+use crate::select::{
+    Avoid,
+    obstacles::{AvoidMeshes, AvoidScenes},
+};
 
 use super::{
     OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork, ResolvedPass, Stage,
@@ -45,8 +48,9 @@ pub trait Linker: Send + Sync {
     }
 
     /// Link passes whose every cutting move the pipeline checked against
-    /// this environment's fixed scene. The evidence names no job, so a
-    /// linker still checks the avoid zones of the job it is given.
+    /// this environment's fixed scene and the avoid zones of the job it
+    /// planned. A linker given a job with other avoid zones, or another part
+    /// whose faces make them, checks those.
     fn link_resolved(
         &self,
         passes: ResolvedPasses<'_, '_>,
@@ -58,22 +62,36 @@ pub trait Linker: Send + Sync {
 }
 
 /// Passes whose cutting moves, straight or curved, the pipeline checked in
-/// one fixed scene: by resolution, or by [check_supplied_cuts] for supplied
-/// passes.
+/// one fixed scene and one job's avoid zones on one part: by resolution, or
+/// by [check_supplied_cuts] for supplied passes.
 pub struct ResolvedPasses<'passes, 'scene> {
     passes: &'passes [ResolvedPass],
+    avoid: &'passes [Avoid],
     scene: &'scene ClearanceScene<'scene>,
+    /// Face avoid zones are built from this part's faces, not the scene's.
+    part: &'scene TriMesh,
     assembly: &'scene Assembly,
     tolerance: ToleranceBudget,
+    /// Whether linking may also lean on that check to screen entries and
+    /// to skip sweeping a link that retraces a cut in the fixed scene.
+    shortcuts: bool,
 }
 
 impl<'passes, 'scene> ResolvedPasses<'passes, 'scene> {
-    pub(super) fn new(passes: &'passes [ResolvedPass], env: &PlanEnv<'scene>) -> Self {
+    pub(super) fn new(
+        passes: &'passes [ResolvedPass],
+        job: &'passes OpInput<'_>,
+        env: &PlanEnv<'scene>,
+        shortcuts: bool,
+    ) -> Self {
         Self {
             passes,
+            avoid: &job.selection().avoid,
             scene: env.scene,
+            part: env.part,
             assembly: env.assembly,
             tolerance: env.tolerance,
+            shortcuts,
         }
     }
 
@@ -82,12 +100,83 @@ impl<'passes, 'scene> ResolvedPasses<'passes, 'scene> {
         self.passes
     }
 
-    /// Whether the cutting moves were swept in `env`'s fixed scene, assembly
-    /// and tolerance. Avoid zones belong to a job and are not covered.
-    pub(crate) fn verified_in(&self, env: &PlanEnv<'_>) -> bool {
-        std::ptr::eq(self.scene, env.scene)
+    /// The sweeps a cutting move emitted exactly as supplied still needs
+    /// for `job` in `env`. The fixed scene is proven for the same scene,
+    /// assembly and tolerance, and the avoid zones in it only for the same
+    /// zones on the same part, whose faces a face zone is made of.
+    pub(crate) fn owed(&self, job: &OpInput<'_>, env: &PlanEnv<'_>) -> Owed {
+        let scene = std::ptr::eq(self.scene, env.scene)
             && std::ptr::eq(self.assembly, env.assembly)
-            && self.tolerance == env.tolerance
+            && self.tolerance == env.tolerance;
+        Owed {
+            scene: !scene,
+            avoid: !scene
+                || !std::ptr::eq(self.part, env.part)
+                || self.avoid != job.selection().avoid.as_slice(),
+        }
+    }
+
+    /// Whether linking `job` in `env` may screen entries and skip the
+    /// fixed-scene sweep of a retraced cut on the strength of the
+    /// pipeline's check. The cut audit itself follows [Self::owed].
+    pub(crate) fn shortcuts(&self, job: &OpInput<'_>, env: &PlanEnv<'_>) -> bool {
+        self.shortcuts && !self.owed(job, env).scene
+    }
+}
+
+/// Sweeps a cutting move still needs before it is emitted: in the fixed
+/// scene, and against the avoid zones of the job it is emitted for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Owed {
+    pub(crate) scene: bool,
+    pub(crate) avoid: bool,
+}
+
+impl Owed {
+    pub(crate) const ALL: Self = Self {
+        scene: true,
+        avoid: true,
+    };
+
+    /// Whether any sweep is owed, for a job that has avoid zones when
+    /// `avoid` holds.
+    pub(crate) fn any(self, avoid: bool) -> bool {
+        self.scene || self.avoid && avoid
+    }
+}
+
+/// What each emitted cutting move needs: `supplied` for one emitted exactly
+/// as supplied, `changed` for one emitted at another axis or, for an arc or
+/// helix, reversed. Reversing a line moves the tool through the same poses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CutAudit {
+    pub(crate) supplied: Owed,
+    pub(crate) changed: Owed,
+}
+
+impl CutAudit {
+    pub(crate) const ALL: Self = Self {
+        supplied: Owed::ALL,
+        changed: Owed::ALL,
+    };
+
+    /// Proof for moves emitted as supplied, none for any other.
+    pub(crate) fn proven(supplied: Owed) -> Self {
+        Self {
+            supplied,
+            changed: Owed::ALL,
+        }
+    }
+
+    /// What a cutting move along `curve` owes, emitted at its supplied axes
+    /// when `axes` holds, in a pass `reversed` from how it was supplied.
+    fn owed(self, curve: &Curve3, reversed: bool, axes: bool) -> Owed {
+        let exact = matches!(curve, Curve3::Line { .. }) || !reversed;
+        if exact && axes {
+            self.supplied
+        } else {
+            self.changed
+        }
     }
 }
 
@@ -208,7 +297,7 @@ impl Linker for DirectRetractLinker {
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError> {
-        link_direct(passes, job, env, false)
+        link_direct(passes, job, env, CutAudit::ALL)
     }
 
     fn link_resolved(
@@ -217,8 +306,8 @@ impl Linker for DirectRetractLinker {
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError> {
-        let verified = passes.verified_in(env);
-        link_direct(passes.as_slice(), job, env, verified)
+        let audit = CutAudit::proven(passes.owed(job, env));
+        link_direct(passes.as_slice(), job, env, audit)
     }
 }
 
@@ -231,12 +320,46 @@ pub(super) fn check_supplied_cuts(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
 ) -> Result<(), PlanError> {
+    let pieces: Vec<_> = passes.iter().map(|pass| (pass, false)).collect();
+    sweep_cuts(&pieces, job, env, CutAudit::ALL)
+}
+
+/// Sweep the cutting moves of validated `pieces`, each flagged when
+/// reversed from how it was supplied, for whatever `audit` says they still
+/// need. Nothing is built when no move needs anything.
+pub(crate) fn audit_cuts(
+    pieces: &[(&ResolvedPass, bool)],
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    audit: CutAudit,
+) -> Result<(), PlanError> {
+    let avoid = !job.selection().avoid.is_empty();
+    let owes = |&(pass, reversed): &(&ResolvedPass, bool)| {
+        pass.samples.windows(2).enumerate().any(|(index, pair)| {
+            pair[1].kind.is_cutting()
+                && audit
+                    .owed(&resolved_curve(pass, index, pair), reversed, true)
+                    .any(avoid)
+        })
+    };
+    if !pieces.iter().any(owes) {
+        return Ok(());
+    }
+    sweep_cuts(pieces, job, env, audit)
+}
+
+fn sweep_cuts(
+    pieces: &[(&ResolvedPass, bool)],
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    audit: CutAudit,
+) -> Result<(), PlanError> {
     with_direct(job, env, None, false, |mut checker| {
-        for pass in passes {
+        for &(pass, reversed) in pieces {
             env.cancellation.check(&job.op, Stage::Linking)?;
             checker.pass = Some(pass.info.id);
             checker.ends(pass)?;
-            checker.checked_cuts(pass, None, false)?;
+            checker.checked_cuts(pass, None, reversed, audit)?;
         }
         Ok(())
     })
@@ -266,14 +389,13 @@ fn with_direct<T>(
     })
 }
 
-/// Link with direct retracts. With `verified`, the pipeline already checked
-/// each supplied cutting move in this scene, so without avoid zones only
-/// moves emitted at another axis are swept again.
+/// Link with direct retracts, sweeping each cutting move for what `audit`
+/// says it still needs.
 fn link_direct(
     passes: &[ResolvedPass],
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
-    verified: bool,
+    audit: CutAudit,
 ) -> Result<Vec<Span>, PlanError> {
     let include_fixture_support = passes.iter().any(ResolvedPass::has_fixture_split);
     with_direct(
@@ -309,7 +431,7 @@ fn link_direct(
                     tip: last.tip,
                     axis: fixed.unwrap_or(last.axis),
                 };
-                linker.checked_cuts(pass, fixed, verified)?;
+                linker.checked_cuts(pass, fixed, false, audit)?;
                 let top = linker.retract(start)?;
                 let tag = MoveTag {
                     pass: Some(pass.info.id),
@@ -383,18 +505,21 @@ impl Direct<'_, '_, '_> {
     }
 
     /// Sweep each cutting move of a pass as it is emitted: at `fixed` when
-    /// one axis is emitted for the pass, otherwise at the supplied axes.
-    /// With `verified`, moves emitted exactly as supplied were already swept
-    /// in the fixed scene. That evidence is bound to no job, so moves are
-    /// swept again whenever this job has avoid zones.
+    /// one axis is emitted for the pass, otherwise at the supplied axes,
+    /// for what `audit` says it still needs. A `reversed` pass was supplied
+    /// the other way round.
     fn checked_cuts(
         &self,
         pass: &ResolvedPass,
         fixed: Option<Unit3>,
-        verified: bool,
+        reversed: bool,
+        audit: CutAudit,
     ) -> Result<(), PlanError> {
         let (job, env) = (self.job, self.env);
-        let verified = verified && self.avoids.is_none();
+        let avoid = self.avoids.is_some();
+        if !audit.supplied.any(avoid) && !audit.changed.any(avoid) {
+            return Ok(());
+        }
         let checks = pass
             .samples
             .windows(2)
@@ -405,19 +530,25 @@ impl Direct<'_, '_, '_> {
                     axis: fixed.unwrap_or(sample.axis),
                     ..pose(sample)
                 });
-                if verified && from.axis == pair[0].axis && to.axis == pair[1].axis {
+                let curve = resolved_curve(pass, index, pair);
+                let line = matches!(curve, Curve3::Line { .. });
+                let axes = from.axis == pair[0].axis && to.axis == pair[1].axis;
+                let owed = audit.owed(&curve, reversed, axes);
+                let owed = Owed {
+                    avoid: owed.avoid && self.avoids.is_some(),
+                    ..owed
+                };
+                if !owed.scene && !owed.avoid {
                     return None;
                 }
                 let check = env.cancellation.check(&job.op, Stage::Linking);
                 Some(check.and_then(|()| {
-                    match resolved_curve(pass, index, pair) {
-                        Curve3::Line { .. } => linear_move(job, env, Stage::Linking, from, to)
-                            .map(|motion| (KnownMotion::Linear(motion), from.tip)),
-                        curve => Ok((
-                            KnownMotion::Fixed(FixedAxisCurve::new(curve, from.axis)),
-                            from.tip,
-                        )),
-                    }
+                    let motion = if line {
+                        KnownMotion::Linear(linear_move(job, env, Stage::Linking, from, to)?)
+                    } else {
+                        KnownMotion::Fixed(FixedAxisCurve::new(curve, from.axis))
+                    };
+                    Ok((motion, from.tip, owed))
                 }))
             });
         const MOTIONS_PER_BATCH: usize = 64;
@@ -434,7 +565,7 @@ impl Direct<'_, '_, '_> {
 
     fn checked(&self, from: ToolPose, to: ToolPose) -> Result<(), PlanError> {
         let motion = linear_move(self.job, self.env, Stage::Linking, from, to)?;
-        self.checked_path(&motion, from.tip, false)
+        self.checked_path(&motion, from.tip, false, Owed::ALL)
     }
 
     fn checked_path(
@@ -442,15 +573,19 @@ impl Direct<'_, '_, '_> {
         motion: &dyn PoseCurve,
         start: Point3,
         cut: bool,
+        owed: Owed,
     ) -> Result<(), PlanError> {
         let options = sweep_options(self.env);
         let map = |error| PlanError::contact(&self.job.op, Stage::Linking, Some(start), error);
-        if let Some(avoids) = self.avoids
+        if let Some(avoids) = self.avoids.filter(|_| owed.avoid)
             && let Some(hit) = avoids
                 .sweep_hit(self.env.assembly, motion, options)
                 .map_err(map)?
         {
             return Err(hit.error(self.job, Stage::Linking, self.pass));
+        }
+        if !owed.scene {
+            return Ok(());
         }
         let report =
             swept_clearance(self.env.scene, self.env.assembly, motion, options).map_err(map)?;
@@ -475,14 +610,15 @@ impl Direct<'_, '_, '_> {
         Ok(())
     }
 
-    /// Sweep a batch of cutting moves, reporting the first failure in order.
+    /// Sweep a batch of cutting moves, each for what it still needs,
+    /// reporting the first failure in order.
     fn checked_paths(
         &self,
-        checks: &[Result<(KnownMotion, Point3), PlanError>],
+        checks: &[Result<(KnownMotion, Point3, Owed), PlanError>],
     ) -> Result<(), PlanError> {
         if let [check] = checks {
-            let (motion, start) = check.as_ref().map_err(Clone::clone)?;
-            return self.checked_path(motion.curve(), *start, true);
+            let (motion, start, owed) = check.as_ref().map_err(Clone::clone)?;
+            return self.checked_path(motion.curve(), *start, true, *owed);
         }
         let options = sweep_options(self.env);
         let mut results: Vec<_> = checks
@@ -498,16 +634,17 @@ impl Direct<'_, '_, '_> {
             .iter()
             .enumerate()
             .filter_map(|(i, check)| {
-                let (motion, start) = check.as_ref().ok()?;
-                Some((i, motion.curve(), *start))
+                let (motion, start, owed) = check.as_ref().ok()?;
+                Some((i, motion.curve(), *start, *owed))
             })
             .collect();
         let map =
             |start, error| PlanError::contact(&self.job.op, Stage::Linking, Some(start), error);
         if let Some(avoid) = self.avoids {
-            let curves: Vec<_> = pending.iter().map(|&(_, curve, _)| curve).collect();
+            let avoiding: Vec<_> = pending.iter().filter(|check| check.3.avoid).collect();
+            let curves: Vec<_> = avoiding.iter().map(|check| check.1).collect();
             let hits = avoid.sweep_hits(self.env.assembly, &curves, options);
-            for (&(i, _, start), (hit, work)) in pending.iter().zip(hits) {
+            for (&&(i, _, start, _), (hit, work)) in avoiding.iter().zip(hits) {
                 results[i].1.merge(work);
                 results[i].0 = match hit {
                     Err(error) => Err(map(start, error)),
@@ -515,8 +652,12 @@ impl Direct<'_, '_, '_> {
                     Ok(None) => Ok(()),
                 };
             }
-            pending.retain(|&(i, _, _)| results[i].0.is_ok());
         }
+        pending.retain(|&(i, _, _, owed)| owed.scene && results[i].0.is_ok());
+        let pending: Vec<_> = pending
+            .into_iter()
+            .map(|(i, curve, start, _)| (i, curve, start))
+            .collect();
         let curves: Vec<_> = pending.iter().map(|&(_, curve, _)| curve).collect();
         let reports = scene_sweeps(
             self.env.scene,

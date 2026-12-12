@@ -1,10 +1,11 @@
 use chipwise_camcore::{
     axis::{Admissible, SolverAxes},
     chart::PlaneChart,
+    link::{LinkOptions, StandardLinker},
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
         CollisionResponse, DirectRetractLinker, Linker, MoveFeeds, OpInput, PlanEnv, PlanError,
-        PlanErrorKind, ResolvedPass, Stage, plan, resolve,
+        PlanErrorKind, ResolvedOperation, ResolvedPass, Stage, link_resolved, plan, resolve,
     },
 };
 use chipwise_contact::{
@@ -350,6 +351,253 @@ fn stock_view_excludes_the_blocked_rapid_and_accepts_the_raised_traverse() {
         SweepStatus::Violation { .. }
     ));
     assert!(matches!(sweep(clear_from, clear_to), SweepStatus::Clear));
+}
+
+// A supplied piece of two cuts joined by its own non-cutting link. The
+// standard linker sweeps the cuts on every route and certifies the link
+// itself, refusing whichever crosses a post between clear ends.
+#[test]
+fn standard_linker_refuses_a_supplied_cut_or_link_through_a_post() {
+    let (chart, assembly) = (chart(), assembly(CutterShape::Ball { diameter: 1.0 }));
+    let part = box_mesh(Point3::new(-4.0, -4.0, -3.0), Point3::new(4.0, 4.0, -2.0));
+    let post = box_mesh(Point3::new(-0.2, -0.2, -2.0), Point3::new(0.2, 0.2, 1.0));
+    let bvh = Bvh::new(&part);
+    let mut scene = scene(&part);
+    scene
+        .add_mesh("post", ObstacleKind::Fixture, &post, 0.0)
+        .unwrap();
+    let mut env = env(&bvh, &scene, &assembly);
+    let at = |x, y| Point3::new(x, y, 0.0);
+    let pattern = Rows(vec![row(0, [at(-2.0, -1.5), at(2.0, -1.5)], Unit3::Z)]);
+    let job = job(&chart, &pattern);
+    let resolved = resolve(&job, &env).unwrap();
+    // Cut `a`, link from its end to the start of `b`, then cut `b`.
+    let piece = |a: [Point3; 2], b: [Point3; 2]| {
+        let mut supplied = resolved.clone();
+        let pass = &mut supplied.passes[0];
+        let template = pass.samples[1].clone();
+        pass.samples = [
+            (a[0], MoveKind::Cut),
+            (a[1], MoveKind::Cut),
+            (b[0], MoveKind::Link),
+            (b[1], MoveKind::Cut),
+        ]
+        .map(|(tip, kind)| PoseSample {
+            tip,
+            kind,
+            ..template.clone()
+        })
+        .to_vec();
+        pass.curves.clear();
+        pass.guide_parameters = None;
+        pass.axis_decisions.clear();
+        pass.off_contact.clear();
+        supplied
+    };
+    let standard = StandardLinker::new(LinkOptions::default(), None);
+    let routes = |env: &mut PlanEnv<'_>, supplied: &ResolvedOperation| {
+        [
+            (
+                "raw standard",
+                standard.link(&supplied.passes, &job, env).map(drop),
+            ),
+            (
+                "standard with report",
+                standard
+                    .link_with_report(&supplied.passes, &job, env)
+                    .map(drop),
+            ),
+            (
+                "link_resolved standard",
+                link_resolved(&job, env, &standard, supplied).map(drop),
+            ),
+        ]
+    };
+
+    // Two rows either side of the post, linked beside it.
+    let clear = piece(
+        [at(-2.0, -1.5), at(2.0, -1.5)],
+        [at(2.0, 1.5), at(-2.0, 1.5)],
+    );
+    for (route, result) in routes(&mut env, &clear) {
+        result.unwrap_or_else(|error| panic!("{route}: {error:?}"));
+    }
+    // The second row runs through the post.
+    let cut = piece(
+        [at(-2.0, -1.5), at(2.0, -1.5)],
+        [at(2.0, 0.0), at(-2.0, 0.0)],
+    );
+    for (route, result) in routes(&mut env, &cut) {
+        let error = result.expect_err(route);
+        assert_eq!(error.stage, Stage::Linking, "{route}: {error:?}");
+        assert_eq!(
+            error.kind,
+            PlanErrorKind::CollisionUnresolved,
+            "{route}: {error:?}"
+        );
+        let location = error.location.unwrap();
+        assert!(location.y.abs() < 1e-9, "{route}: {error:?}");
+        assert!(location.x.abs() < 1.0, "{route}: {error:?}");
+    }
+    // Rows clear of the post, with the link between them through it.
+    let link = piece([at(0.0, -3.0), at(0.0, -1.5)], [at(0.0, 1.5), at(0.0, 3.0)]);
+    for (route, result) in routes(&mut env, &link) {
+        let error = result.expect_err(route);
+        assert_eq!(
+            error.kind,
+            PlanErrorKind::CollisionUnresolved,
+            "{route}: {error:?}"
+        );
+        assert!(error.message.contains("non-cutting"), "{route}: {error:?}");
+    }
+}
+
+// A supplied piece clears two overlapping rows in stock with a flat cutter,
+// then feeds diagonally back across them. The link retraces no cut, but the
+// rows' footprint covers its sweep, so it may stay down in stock. That
+// footprint says nothing of fixed obstacles: the narrow shank still has to
+// clear a fixture over the rows.
+#[test]
+fn a_cleared_footprint_certifies_stock_but_not_a_fixture_over_it() {
+    let (chart, assembly) = (chart(), assembly(CutterShape::Flat { diameter: 1.0 }));
+    let part = box_mesh(Point3::new(-4.0, -4.0, -4.0), Point3::new(8.0, 4.0, -3.0));
+    let stock = AnalyticStock::new(
+        StockBlank::Box(Aabb3::from_points([
+            Point3::new(0.0, -2.0, -1.0),
+            Point3::new(4.0, 2.0, 0.5),
+        ])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let at = |x, y| Point3::new(x, y, 0.0);
+    let pattern = Rows(vec![row(0, [at(-1.0, -0.25), at(5.0, -0.25)], Unit3::Z)]);
+    let job = job(&chart, &pattern);
+    let bvh = Bvh::new(&part);
+    let open = scene(&part);
+    let mut supplied = resolve(&job, &env(&bvh, &open, &assembly)).unwrap();
+    let pass = &mut supplied.passes[0];
+    let template = pass.samples[1].clone();
+    let (cut, link) = (MoveKind::Cut, MoveKind::Link);
+    pass.samples = [
+        (at(-1.0, -0.25), cut),
+        (at(5.0, -0.25), cut),
+        (at(5.0, 0.25), cut),
+        (at(-1.0, 0.25), cut),
+        // Through the middle of both rows, crossing y = 0 at x = 2.
+        (at(5.0, -0.25), link),
+        (at(5.0, 0.25), cut),
+    ]
+    .map(|(tip, kind)| PoseSample {
+        tip,
+        kind,
+        ..template.clone()
+    })
+    .to_vec();
+    pass.curves.clear();
+    pass.guide_parameters = None;
+    pass.axis_decisions.clear();
+    pass.off_contact.clear();
+    let [from, to] = [at(-1.0, 0.25), at(5.0, -0.25)];
+    assert!(stock.occupied(from.lerp(to, 0.5)).unwrap().inside);
+
+    // Fixtures above the 1.3 mm flutes, so only the 0.2 mm shank can meet
+    // them: one over the link's crossing, 0.07 mm clear of either row's
+    // shank, and one over the upper row that the link's shank clears.
+    let over_link = box_mesh(Point3::new(1.9, -0.08, 2.0), Point3::new(2.1, 0.08, 3.0));
+    let over_row = box_mesh(Point3::new(1.9, 0.17, 2.0), Point3::new(2.1, 0.33, 3.0));
+    let (mut link_blocked, mut row_blocked) = (scene(&part), scene(&part));
+    for (scene, fixture) in [
+        (&mut link_blocked, &over_link),
+        (&mut row_blocked, &over_row),
+    ] {
+        scene
+            .add_mesh("fixture over the rows", ObstacleKind::Fixture, fixture, 0.0)
+            .unwrap();
+    }
+    // Independently: each fixture meets the shank of only the move it is
+    // over, and the open scene clears the link.
+    let hits = |scene: &ClearanceScene<'_>, [from, to]: [Point3; 2]| {
+        let pose = |tip| ToolPose {
+            tip,
+            axis: Unit3::Z,
+        };
+        let motion = LinearMove::new(pose(from), pose(to), &assembly).unwrap();
+        let status = swept_clearance(scene, &assembly, &motion, SweepOptions::default())
+            .unwrap()
+            .status;
+        matches!(status, SweepStatus::Violation { .. })
+    };
+    let rows = [
+        [at(-1.0, -0.25), at(5.0, -0.25)],
+        [at(5.0, 0.25), at(-1.0, 0.25)],
+    ];
+    assert!(!hits(&open, [from, to]));
+    assert!(hits(&link_blocked, [from, to]));
+    assert!(rows.iter().all(|&row| !hits(&link_blocked, row)));
+    assert!(!hits(&row_blocked, [from, to]));
+    assert!(hits(&row_blocked, rows[1]));
+
+    let linked = |scene: &ClearanceScene<'_>, stock_margin| {
+        let options = LinkOptions {
+            stock_margin,
+            ..LinkOptions::default()
+        };
+        let standard = StandardLinker::new(options, Some(&stock));
+        let mut env = env(&bvh, scene, &assembly);
+        env.stock = Some(&stock);
+        [
+            (
+                "raw standard",
+                standard.link(&supplied.passes, &job, &mut env).map(drop),
+            ),
+            (
+                "link_resolved standard",
+                link_resolved(&job, &mut env, &standard, &supplied).map(|path| {
+                    let stays_down = path.spans.iter().any(|span| {
+                        matches!(span, Span::ConstantAxis { moves, .. } if moves.iter().any(
+                            |motion| motion.kind == MoveKind::Link
+                                && motion.curve == (Curve3::Line { from, to })
+                        ))
+                    });
+                    assert!(stays_down, "the link stays down through cleared stock");
+                }),
+            ),
+        ]
+    };
+    for (route, result) in linked(&open, 0.0) {
+        result.unwrap_or_else(|error| panic!("{route}: {error:?}"));
+    }
+    // A stock margin denies the footprint, so the snapshot's stock refuses
+    // the link; a fixture over it refuses it with the footprint allowed.
+    for (case, scene, margin) in [
+        ("stock margin", &open, 0.05),
+        ("fixture over the link", &link_blocked, 0.0),
+    ] {
+        for (route, result) in linked(scene, margin) {
+            let error = result.expect_err(&format!("{case}, {route}"));
+            assert_eq!(error.stage, Stage::Linking, "{case}, {route}: {error:?}");
+            assert_eq!(
+                error.kind,
+                PlanErrorKind::CollisionUnresolved,
+                "{case}, {route}: {error:?}"
+            );
+            assert!(
+                error.message.contains("non-cutting"),
+                "{case}, {route}: {error:?}"
+            );
+        }
+    }
+    // A fixture over a row refuses that cut, not the link.
+    for (route, result) in linked(&row_blocked, 0.0) {
+        let error = result.expect_err(route);
+        assert_eq!(error.stage, Stage::Linking, "{route}: {error:?}");
+        assert_eq!(
+            error.kind,
+            PlanErrorKind::CollisionUnresolved,
+            "{route}: {error:?}"
+        );
+        assert!(!error.message.contains("non-cutting"), "{route}: {error:?}");
+    }
 }
 
 struct InvalidFeedLinker;
