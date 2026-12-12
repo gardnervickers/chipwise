@@ -25,9 +25,20 @@ impl OperationFrame {
     }
 }
 
+/// Which coordinate definition a strategy uses for its nominal frame.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum FrameBasis {
+    #[default]
+    Operation,
+    Mounted,
+    WorkOrigin,
+    ResolvedRotation,
+    JobSetup,
+}
+
 /// Setup data a frame is derived from.
 pub(crate) struct FrameSources<'a> {
-    pub kind: &'a str,
+    pub basis: FrameBasis,
     pub operation_setup: &'a Value,
     pub resolved_setup: &'a Value,
     pub setup: &'a Setup,
@@ -39,13 +50,12 @@ pub(crate) struct FrameSources<'a> {
 /// here. A failure is kept as the strategy's message so the strategy reports
 /// it with its own error kind and location.
 pub(crate) fn resolve(sources: &FrameSources<'_>) -> Result<OperationFrame, String> {
-    match sources.kind {
-        // The variants below preserve each strategy's historical derivation.
-        "edge_chamfer" => mounted(sources.resolved_setup),
-        "roughing" => work_origin(sources.operation_setup),
-        "swarf_finish" => resolved_rotation(sources.resolved_setup),
-        "rest" | "rest_rough" | "pencil" => recomputed(sources.setup, sources.part, sources.stock),
-        _ => environment::operation_frame(sources.operation_setup)
+    match sources.basis {
+        FrameBasis::Mounted => mounted(sources.resolved_setup),
+        FrameBasis::WorkOrigin => work_origin(sources.operation_setup),
+        FrameBasis::ResolvedRotation => resolved_rotation(sources.resolved_setup),
+        FrameBasis::JobSetup => recomputed(sources.setup, sources.part, sources.stock),
+        FrameBasis::Operation => environment::operation_frame(sources.operation_setup)
             .map(|(frame, axis)| OperationFrame { frame, axis }),
     }
 }
@@ -125,7 +135,7 @@ mod tests {
     fn resolve_kind(kind: &str, operation_setup: &Value, resolved_setup: &Value) -> OperationFrame {
         let job = Job::default();
         resolve(&FrameSources {
-            kind,
+            basis: super::super::spec::spec(kind).unwrap().frame_basis,
             operation_setup,
             resolved_setup,
             setup: &Setup::default(),
