@@ -63,7 +63,7 @@ pub struct Counts {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Detached {
-    /// `setup` or `operation`.
+    /// `setup`, `operation`, or `body` (the ID is the role).
     pub kind: &'static str,
     pub id: String,
     /// The old picks with no match, such as `face-3`.

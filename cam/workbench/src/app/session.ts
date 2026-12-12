@@ -82,14 +82,14 @@ export async function create(input: string | File) {
   }
 }
 
-export async function attach(id: string, request = ++opening) {
+export async function attach(id: string, request = ++opening, model?: object) {
   let job;
   try { job = await api.job(id); }
   catch (error) {
     if (request !== opening) return;
     throw error;
   }
-  if (request !== opening) return;
+  if (request !== opening || (model && S.reimport !== model)) return;
   const session = ++attached;
   S.unsubscribe?.();
   clearTimeout(refreshTimer);
@@ -441,11 +441,18 @@ export async function compareModel(file: File | undefined) {
 }
 
 // Another product of the job's STEP picked as the part is a new model too.
-// A job with no setup or toolpath to keep moves onto it at once.
+// A job with no setup, toolpath or body picks to keep moves at once.
 export async function pickProduct(product: number, name: string) {
-  if (S.job?.setups.length || S.doc?.ops.size) { await compare({product, name}); return; }
+  const picks = S.bodies?.selection;
+  if (S.job?.setups.length || S.doc?.ops.size || picks?.part || picks?.stock || picks?.fixture) {
+    await compare({product, name});
+    return;
+  }
   S.reimport = {product, name, report:{}};
-  if (!await useModel()) { toast(S.reimport?.error ?? 'The part could not be read', true); S.reimport = null; redraw(); return; }
+  if (!await useModel()) {
+    if (S.reimport?.error) { toast(S.reimport.error, true); S.reimport = null; redraw(); }
+    return;
+  }
   if (S.job?.settings?.machine?.profileId) openPanel({kind:'bodies', role:'part'});
 }
 
@@ -453,24 +460,26 @@ async function compare(model: {file?: File, product?: number, name: string}) {
   const id = S.jobId;
   if (!id) return;
   if (S.panel?.kind !== 'model') openPanel({kind:'model'});
-  S.reimport = {...model};
+  // The same product can be picked twice with another request in between.
+  // Only the currently open comparison owns its highlights and report.
+  const request = S.reimport = {...model};
   redraw();
-  const current = () => S.jobId === id && S.reimport?.file === model.file && S.reimport?.product === model.product;
+  const current = () => S.reimport === request;
   try {
     const result = await api.reimport(id, model, false);
     const {report, preview} = result;
     if (!current()) return;
-    S.reimport = {...model, report};
+    Object.assign(request, {report});
     // The faces the new version changes, lit on the part as it is now, and
     // the new version drawn see-through over it.
     viewport.setHighlight(selectionFaces(), [...(report?.faces?.movedIds ?? []), ...(report?.faces?.lostIds ?? [])]);
     if (preview?.model) {
-      const setup = viewport.active || undefined;
-      api.mesh(id, 'part', setup, undefined, undefined, preview.model)
-        .then((bytes) => { if (current()) viewport.setModelGhost(viewport.active, bytes); }).catch(() => {});
+      const setup = viewport.active;
+      api.mesh(id, 'part', setup || undefined, undefined, undefined, preview.model)
+        .then((bytes) => { if (current() && viewport.active === setup) viewport.setModelGhost(setup, bytes); }).catch(() => {});
     }
   } catch (error: any) {
-    if (S.jobId !== id) return;
+    if (!current()) return;
     S.reimport = {error:error.message};
   }
   redraw();
@@ -479,23 +488,28 @@ async function compare(model: {file?: File, product?: number, name: string}) {
 export async function useModel() {
   const r = S.reimport;
   if (!r?.report || r.applying) return false;
-  S.reimport = {...r, applying:true};
+  const pending = S.reimport = {...r, applying:true};
+  let request = opening;
   redraw();
   try {
     const before = {id:S.jobId, name:S.job?.file?.name ?? 'the previous version'};
     const {jobId} = await api.reimport(S.jobId!, {file:r.file, product:r.product}, true);
+    if (request !== opening || pending !== S.reimport) return false;
     // The toolpaths keep their ids on the new model, so a marked issue is
     // looked for again in its plan.
     const mark = S.mark;
     // The new version is a new job; undo in it goes back to the old one
     // until it has edits of its own.
+    request = ++opening;
+    await attach(jobId, request, pending);
+    if (request !== opening || S.jobId !== jobId) return false;
     S.swapBack = {from:jobId, to:before.id, name:before.name};
-    await attach(jobId);
     S.mark = mark;
     syncMark();
     toast(`The job is on ${r.name} now`);
     return true;
   } catch (error: any) {
+    if (request !== opening || pending !== S.reimport) return false;
     S.reimport = {error:error.message};
     redraw();
     return false;
