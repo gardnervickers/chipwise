@@ -591,6 +591,7 @@ pub(crate) fn format_verification(
         problems.push(json!({
             "id":problems.len() + 1, "kind":finding["kind"], "severity":finding["severity"], "source":"postCapability",
             "setup":target["setup"], "op":op, "text":labels.for_operation(op, text), "accepted":false,
+            "coolantCause":finding["coolantCause"],
         }));
     }
     let mut report = json!({

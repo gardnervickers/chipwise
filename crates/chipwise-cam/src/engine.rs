@@ -471,10 +471,11 @@ pub struct PlannedOperation {
     /// Where planning did something other than what the settings asked for.
     #[serde(default, skip_serializing_if = "PlanningRecord::is_empty")]
     pub(crate) record: PlanningRecord,
-    /// Why a coolant it asked for is posted off, written as it is
-    /// published. A plan as kept or stored has none.
+    /// The coolant it asked for that is posted off and what does not
+    /// declare it, written as it is published. A plan as kept or stored
+    /// has none.
     #[serde(skip)]
-    pub(crate) coolant_off: Option<String>,
+    pub(crate) coolant_off: Option<spindle::Missing>,
 }
 
 /// What planning decided that differs from what a toolpath's settings asked

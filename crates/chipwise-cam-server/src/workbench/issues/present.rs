@@ -4,10 +4,13 @@
 //! belongs to, duplicates merged, numbers rounded, and one-click fixes where
 //! the edit is known.
 //!
-//! Only `serde_json` is used here, so the rules stay easy to test.
+//! Only `serde_json` and the planner's typed coolant cause are used here, so
+//! the rules stay easy to test.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chipwise_cam::{CoolantCause, CoolantMissing, coolant_name};
+use chipwise_toolpath::CoolantMode;
 use serde_json::{Map, Value, json};
 
 /// The machine profile a 3-axis job falls back to. Matches
@@ -177,7 +180,10 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
     }
     // One coolant the machine or post lacks is one row for every toolpath
     // posted without it.
-    for issue in out.iter_mut().filter(|issue| issue["coolantOff"] == true) {
+    for issue in out
+        .iter_mut()
+        .filter(|issue| issue["coolantOff"].is_object())
+    {
         let n = rows(&issue["items"]).count();
         issue["count"] = json!(n);
         issue["detail"] = json!(if n == 1 {
@@ -240,11 +246,16 @@ fn sentence(text: &str) -> String {
 
 /// Rows about one toolpath merge when they say the same thing; a planner
 /// refusal and the readiness blocker for the same toolpath are one problem.
+/// Coolant posted off merges by its typed cause, whatever its words.
 fn merge_key(issue: &Value) -> (String, String, String) {
     let op = issue["op"]["id"].as_str().unwrap_or_default().to_owned();
     let setup = issue["setup"]["id"].as_str().unwrap_or_default().to_owned();
     let topic = if !op.is_empty() && issue["mergeOp"] == true {
         "op-failure".to_owned()
+    } else if issue["coolantCause"].is_object() {
+        format!("coolantFallback:{}", issue["coolantCause"])
+    } else if issue["coolantOff"].is_object() {
+        format!("coolantOff:{}", issue["coolantOff"])
     } else {
         issue["title"].as_str().unwrap_or_default().to_owned()
     };
@@ -409,6 +420,11 @@ fn fixes_from_row(row: &Value, op: Option<Op>) -> Vec<Value> {
         }
     }
     fixes
+}
+
+/// Why a row's coolant is not the one asked for, as the planner typed it.
+fn coolant_cause(row: &Value) -> Option<CoolantCause> {
+    serde_json::from_value(row["coolantCause"].clone()).ok()
 }
 
 fn number_after<'t>(text: &'t str, marker: &str) -> Option<&'t str> {
@@ -739,15 +755,17 @@ fn explain(
     }
     // A coolant the machine or post cannot give: the cause is the machine or
     // post, so the toolpaths it applies to are items of one row.
-    if row["kind"] == "unsupported_coolant" {
-        let reason = text
-            .strip_suffix(", so it is posted with the coolant off.")
-            .unwrap_or(text);
+    if row["kind"] == "unsupported_coolant"
+        && let Some(cause) = coolant_cause(row)
+    {
         issue["items"] = json!([{"text":op_name.unwrap_or("Toolpath"), "target":issue["target"]}]);
         issue["op"] = Value::Null;
         issue["setup"] = Value::Null;
-        issue["coolantOff"] = json!(true);
-        return (reason.to_owned(), String::new());
+        // Toolpaths group by what the title names, whether their setting or
+        // their path asked for the coolant.
+        issue["coolantOff"] = json!({"selected":cause.selected, "actual":cause.actual,
+            "missing":cause.missing, "machine":cause.machine, "post":cause.post});
+        return (cause.reason(), String::new());
     }
     // Toolpaths the vise holds above the part's bottom: one row with each
     // toolpath as an item when there are several; one toolpath reads as its
@@ -780,24 +798,25 @@ fn explain(
             "The simulation shows them on the part.".into(),
         );
     }
-    if text.contains("machine profile does not declare") {
-        let coolant = text
-            .split_once("recommends ")
-            .and_then(|(_, rest)| rest.split_once('.'))
-            .map_or("coolant", |(name, _)| name);
-        let machine = job.machine_name.as_deref().unwrap_or("selected");
+    // The machine, post and combined cases all carry their own cause.
+    if row["kind"] == "coolant_fallback"
+        && let Some(cause) = coolant_cause(row)
+    {
+        let coolant = coolant_name(cause.selected);
         let material = job.material_name.as_deref().unwrap_or("This material");
-        let fallback = text
-            .split_once("Automatic coolant uses ")
-            .map(|(_, rest)| rest.trim_end_matches('.'))
-            .map_or("other coolant", |used| {
-                if used == "off" { "no coolant" } else { used }
-            });
+        let fallback = match cause.actual {
+            CoolantMode::Off => "no coolant",
+            actual => coolant_name(actual),
+        };
+        let title = match cause.missing {
+            CoolantMissing::Machine => format!("No {coolant} coolant on this machine"),
+            CoolantMissing::Post | CoolantMissing::Both => cause.reason(),
+        };
+        issue["coolantCause"] = json!(cause);
         return (
-            format!("No {coolant} coolant on this machine"),
+            title,
             format!(
-                "{} usually runs with {coolant}, but the {machine} machine has none listed, so the program uses {fallback}. \
-                 If your machine has {coolant}, add it to the machine in the Shop.",
+                "{} usually runs with {coolant}. The program uses {fallback}.",
                 capitalise(material)
             ),
         );
@@ -1291,7 +1310,8 @@ mod tests {
             json!({"id":"blocker:2","severity":"blocks-post","source":"readiness","code":"lower.machine_collision","machinePart":"Right bearing stand","text":"Right bearing stand would hit target","target":{"op":"op1","problem":7}}),
             json!({"id":"blocker:3","severity":"blocks-post","source":"readiness","code":"plan.entry_blocked","text":link,"target":{"op":"op3"}}),
             json!({"id":"refusal:op3","severity":"warn","source":"planner","text":"Mill outside profile: No clear approach to the cut","target":{"op":"op3","setup":"top"}}),
-            json!({"id":"note:5","severity":"info","source":"plan","kind":"coolant_fallback","text":"The aluminum material profile recommends flood. The xyzac-table-table machine profile does not declare flood. Automatic coolant uses off.","target":{"field":"coolant"}}),
+            json!({"id":"note:5","severity":"info","source":"plan","kind":"coolant_fallback","text":"The aluminum material profile recommends flood. The xyzac-table-table machine profile does not declare flood. Automatic coolant uses off.","target":{"field":"coolant"},
+                "coolantCause":{"request":"automatic","selected":"flood","actual":"off","missing":"machine","machine":"xyzac-table-table","post":"LinuxCNC"}}),
             json!({"id":"note:6","severity":"info","source":"plan","kind":"rubbing","text":"Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.","target":{"op":"op2","setup":"top"}}),
             json!({"id":"note:7","severity":"info","source":"plan","kind":"switchedOff","count":2,"text":"2 operations switched off: Finish floor Z-11, Finish floor Z-18",
                 "target":{"op":"ff1","name":"Finish floor Z-11"},
@@ -1564,32 +1584,176 @@ mod tests {
         );
     }
 
-    /// A coolant the machine lacks is one warning for every toolpath posted
-    /// without it.
+    /// A planner's typed coolant cause for a toolpath, or for the job's
+    /// automatic coolant when `op` is `None`.
+    fn coolant(
+        request: chipwise_cam::CoolantRequest,
+        selected: CoolantMode,
+        actual: CoolantMode,
+        missing: CoolantMissing,
+        op: Option<&str>,
+    ) -> CoolantCause {
+        CoolantCause {
+            request,
+            selected,
+            actual,
+            missing,
+            machine: "Cube mill".into(),
+            post: "LinuxCNC".into(),
+            operation: op.map(str::to_owned),
+            setup: op.map(|_| "top".to_owned()),
+        }
+    }
+
+    /// A coolant posted off is one warning for every toolpath with the same
+    /// cause, whether its setting or its path asked for it, and whatever the
+    /// row's words say. A machine, a post, or both missing it, or another
+    /// coolant, is a row of its own even in identical words.
     #[test]
-    fn a_missing_coolant_is_one_warning_for_its_toolpaths() {
+    fn coolant_posted_off_is_one_warning_per_typed_cause() {
+        use CoolantMissing::{Both, Machine, Post};
+        use CoolantMode::{Air, Off, ThroughTool};
+        use chipwise_cam::CoolantRequest::{Path, Setting};
         let snapshot = json!({"setups":[{"id":"top","name":"Top","ops":[
             {"id":"op-1","n":1,"name":"Face stock"},
             {"id":"op-2","n":2,"name":"Rough stock"},
+            {"id":"op-3","n":3,"name":"Finish walls"},
+            {"id":"op-4","n":4,"name":"Drill"},
+            {"id":"op-5","n":5,"name":"Chamfer"},
         ]}]});
-        let row = |n: u64, op: &str, name: &str| {
+        let same = "The Cube mill machine profile does not declare air blast, so it is posted with the coolant off.";
+        let row = |n: u64, op: &str, text: &str, cause: CoolantCause| {
             json!({"id":format!("problem:{n}"),"severity":"warn","source":"verification","kind":"unsupported_coolant",
-                "text":format!("{name}: The Cube mill machine profile does not declare air, so it is posted with the coolant off."),
-                "target":{"problem":n,"op":op,"setup":"top"}})
+                "text":text, "target":{"problem":n,"op":op,"setup":"top"}, "coolantCause":cause})
         };
-        let issues = present(
-            &Job::new(&snapshot),
-            vec![row(1, "op-1", "Face stock"), row(2, "op-2", "Rough stock")],
-        );
-        assert_eq!(issues.len(), 1, "{issues:#?}");
-        let coolant = &issues[0];
-        assert_eq!(coolant["severity"], "warn");
+        let raw = vec![
+            row(
+                1,
+                "op-1",
+                &format!("Face stock: {same}"),
+                coolant(Setting, Air, Off, Machine, Some("op-1")),
+            ),
+            // The same cause from the path, reworded: the same row.
+            row(
+                2,
+                "op-2",
+                "Rough stock: reworded",
+                coolant(Path, Air, Off, Machine, Some("op-2")),
+            ),
+            // The post, not the machine, in the first row's words.
+            row(
+                3,
+                "op-3",
+                &format!("Finish walls: {same}"),
+                coolant(Setting, Air, Off, Post, Some("op-3")),
+            ),
+            row(
+                4,
+                "op-4",
+                &format!("Drill: {same}"),
+                coolant(Path, Air, Off, Both, Some("op-4")),
+            ),
+            row(
+                5,
+                "op-5",
+                &format!("Chamfer: {same}"),
+                coolant(Setting, ThroughTool, Off, Machine, Some("op-5")),
+            ),
+        ];
+        let issues = present(&Job::new(&snapshot), raw);
+        let texts: Vec<_> = issues
+            .iter()
+            .map(|issue| issue["text"].as_str().unwrap())
+            .collect();
         assert_eq!(
-            coolant["text"],
-            "The Cube mill machine profile does not declare air. These 2 toolpaths are posted with the coolant off."
+            texts,
+            [
+                "The Cube mill machine profile does not declare air blast. These 2 toolpaths are posted with the coolant off.",
+                "The LinuxCNC post does not declare air blast. That toolpath is posted with the coolant off.",
+                "Neither the Cube mill machine profile nor the LinuxCNC post declares air blast. That toolpath is posted with the coolant off.",
+                "The Cube mill machine profile does not declare through-tool coolant. That toolpath is posted with the coolant off.",
+            ],
+            "{issues:#?}"
         );
-        assert_eq!(coolant["items"][1]["text"], "Rough stock");
-        assert_eq!(coolant["items"][1]["target"]["op"], "op-2");
+        let items: Vec<_> = issues
+            .iter()
+            .map(|issue| {
+                rows(&issue["items"])
+                    .map(|item| item["target"]["op"].as_str().unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                vec!["op-1", "op-2"],
+                vec!["op-3"],
+                vec!["op-4"],
+                vec!["op-5"]
+            ]
+        );
+        for issue in &issues {
+            assert_eq!(issue["severity"], "warn");
+            assert!(issue["op"].is_null() && issue["setup"].is_null(), "{issue}");
+            assert!(issue.get("coolantOff").is_none(), "{issue}");
+        }
+        assert_eq!(issues[0]["count"], 2);
+    }
+
+    /// Changing the sentence cannot change which capability is missing
+    /// or the coolant selected in its place.
+    #[test]
+    fn automatic_coolant_fallback_reads_its_typed_cause() {
+        use CoolantMissing::{Both, Machine, Post};
+        use CoolantMode::{Air, Flood, Mist, Off};
+        use chipwise_cam::CoolantRequest::Automatic;
+        let snapshot = json!({"setups":[]});
+        let machine_line = "The acetal material profile recommends air blast. The Cube mill machine profile does not declare air blast. Automatic coolant uses off.";
+        let present_note = |text: &str, cause: Option<CoolantCause>| {
+            let note = json!({"id":"note:0","severity":"info","source":"plan","kind":"coolant_fallback",
+                "text":text,"target":{"field":"coolant"},"coolantCause":cause});
+            let issues = present(&Job::new(&snapshot), vec![note]);
+            let [issue] = issues.as_slice() else {
+                panic!("{issues:#?}");
+            };
+            (
+                issue["title"].as_str().unwrap().to_owned(),
+                issue["detail"].as_str().unwrap_or_default().to_owned(),
+            )
+        };
+        let (title, detail) = present_note(
+            "reworded",
+            Some(coolant(Automatic, Air, Off, Machine, None)),
+        );
+        assert_eq!(title, "No air blast coolant on this machine");
+        assert!(
+            detail.contains("runs with air blast") && detail.contains("program uses no coolant."),
+            "{detail}"
+        );
+        let (title, detail) = present_note(
+            machine_line,
+            Some(coolant(Automatic, Flood, Mist, Machine, None)),
+        );
+        assert_eq!(title, "No flood coolant on this machine");
+        assert!(detail.contains("program uses mist."), "{detail}");
+        for (missing, title) in [
+            (Post, "The LinuxCNC post does not declare air blast"),
+            (
+                Both,
+                "Neither the Cube mill machine profile nor the LinuxCNC post declares air blast",
+            ),
+        ] {
+            let cause = coolant(Automatic, Air, Off, missing, None);
+            let actual = present_note(machine_line, Some(cause.clone()));
+            assert_eq!(actual, present_note("unrelated wording", Some(cause)));
+            assert_eq!(actual.0, title);
+            assert!(actual.1.contains("program uses no coolant."));
+        }
+        // A plain note is never classified by a familiar sentence.
+        assert_eq!(
+            present_note(machine_line, None).0,
+            "The acetal material profile recommends air blast"
+        );
     }
 
     /// A through hole a limited drill leaves short is its own warning; the

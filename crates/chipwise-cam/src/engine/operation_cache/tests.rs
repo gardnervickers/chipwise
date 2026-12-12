@@ -910,8 +910,8 @@ fn posted_coolant(
 }
 
 /// Each `unsupported_coolant` warning's text, by operation, after checking
-/// there is one an operation at most, naming its setup, and that none
-/// holds the post.
+/// there is one an operation at most, naming its setup, that none holds the
+/// post, and that its typed cause names the same toolpath and gives its line.
 fn coolant_warnings(plan: &Planned) -> HashMap<String, String> {
     let mut warnings = HashMap::new();
     for blocker in plan.readiness["blockers"].as_array().unwrap() {
@@ -930,6 +930,13 @@ fn coolant_warnings(plan: &Planned) -> HashMap<String, String> {
         assert_eq!(blocker["target"]["setup"], **setup, "{op}");
         let text = blocker["text"].as_str().unwrap().to_owned();
         assert!(!plan.export.blocking_reasons.contains(&text), "{text}");
+        let cause: crate::CoolantCause =
+            serde_json::from_value(blocker["coolantCause"].clone()).unwrap();
+        assert_eq!(cause.operation.as_deref(), Some(op), "{text}");
+        assert_eq!(cause.setup.as_deref(), Some(setup.as_str()), "{text}");
+        assert_eq!(cause.actual, CoolantMode::Off, "{text}");
+        assert_ne!(cause.request, crate::CoolantRequest::Automatic, "{text}");
+        assert_eq!(text, posted_off(&cause.reason()));
         assert!(
             warnings.insert(op.to_owned(), text).is_none(),
             "{op}: twice"

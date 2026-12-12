@@ -180,6 +180,7 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "target": note["target"],
             "workholdingFindings": note["workholdingFindings"],
             "overhangMm": note["overhangMm"],
+            "coolantCause": note["coolantCause"],
             "at": Value::Null,
             "acceptable": false,
         }));
@@ -201,6 +202,7 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "reason": problem["reason"],
             "finding": problem["finding"],
             "causedByFinding": problem["causedByFinding"],
+            "coolantCause": problem["coolantCause"],
             "text": problem["text"],
             "gap": problem["gapReason"],
             // The faces a stock-left row is about are outlined on the part.

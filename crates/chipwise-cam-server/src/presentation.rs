@@ -832,7 +832,14 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
             let mut note = json!({"kind":kind, "text":text, "target":first["target"], "count":count, "targets":targets,
                 "severity":first["severity"],
                 "detail":(same_reason && text != first_text).then_some(first_text)});
-            for key in ["diagnostic", "reason", "fix", "workholdingFindings", "overhangMm"] {
+            for key in [
+                "diagnostic",
+                "reason",
+                "fix",
+                "workholdingFindings",
+                "overhangMm",
+                "coolantCause",
+            ] {
                 if let Some(value) = first.get(key) {
                     note[key] = value.clone();
                 }
