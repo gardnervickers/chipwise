@@ -3026,6 +3026,11 @@ fn normalize_geometry(
                 let target_id = operation_id(&id, "roughing-rest", &geometry);
                 let saved = authored.remove(&target_id);
                 if saved.is_none() {
+                    // A rest cut is a suggestion too. Replan a saved one, but
+                    // do not recreate a deleted cut in a manual setup.
+                    if !setup.suggest {
+                        continue;
+                    }
                     suggestions.insert(target_id.clone());
                 }
                 let mut operation = saved.unwrap_or_else(|| Operation::new(spec::OpKind::Roughing));
@@ -3311,8 +3316,7 @@ fn automatic_floor_rest(
             // Adaptive Wavefront leaves a pocket its tool has too little
             // room in. Where the bulk tool will leave a patch of this floor
             // that a smaller tool can enter, the rest tool is preferably
-            // sized to the narrowest such patch. A patch no sensible tool
-            // enters is left to be reported.
+            // sized to the narrowest such patch.
             let patch_limit = operation_targets::roughing::floor_patch_spans(target)
                 .into_iter()
                 .map(|span| spec::adaptive::largest_tool_for(span, allowance))

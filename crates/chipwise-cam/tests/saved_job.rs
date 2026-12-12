@@ -65,3 +65,48 @@ fn a_switched_off_wall_finish_still_shapes_the_floor_rest_and_order() {
     assert_eq!(listed(&disabled), listed(&initial));
     assert_ne!(rest_tool(&disabled), "em6");
 }
+
+/// A floor rest cut belongs to the requested suggestions. In manual mode
+/// it survives a save, but deleting it is final until the next request.
+#[test]
+fn floor_rest_is_added_only_when_suggestions_are_requested() {
+    let part = analyse_step(POCKET).unwrap();
+    let mut planner = Planner::default();
+    let registry = NextRegistry::production();
+    let suggested = planner
+        .with_suggested_setups(&part, Job::default())
+        .unwrap();
+    let mut job = planner.outline(&part, suggested, registry).unwrap().job;
+    assert_eq!(rest_tool(&job), "em6");
+    let rest_id = job
+        .operations
+        .iter()
+        .find(|op| op.id.starts_with("top-roughing-rest-"))
+        .unwrap()
+        .id
+        .clone();
+    for setup in &mut job.setups {
+        setup.suggest = false;
+    }
+    let mut saved = planner.outline(&part, job, registry).unwrap().job;
+    assert_eq!(rest_tool(&saved), "em6");
+    saved.operations.retain(|op| op.id != rest_id);
+    let mut manual = planner.outline(&part, saved, registry).unwrap().job;
+    assert!(manual.operations.iter().all(|op| op.id != rest_id));
+    manual
+        .setups
+        .iter_mut()
+        .find(|s| s.id == "top")
+        .unwrap()
+        .suggest = true;
+    let again = planner.outline(&part, manual, registry).unwrap().job;
+    assert_eq!(rest_tool(&again), "em6");
+    assert_eq!(
+        again
+            .operations
+            .iter()
+            .filter(|op| op.id == rest_id)
+            .count(),
+        1
+    );
+}
