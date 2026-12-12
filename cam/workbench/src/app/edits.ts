@@ -11,7 +11,7 @@ import { enqueue } from './session.ts';
 import { collisionStops, seek, showCollision, stockAfterSpan } from './plan.ts';
 import { selectionFaces, setTargets, syncPlanes, syncSnaps, targetsOf } from './picking.ts';
 import { chainAction, pauseChain } from './chains.ts';
-import { enqueueAdded } from './select.ts';
+import { enqueueAdded, select } from './select.ts';
 import { openDrawer, showShop } from './shop.ts';
 import { list, set } from '../lib/format.ts';
 import { update } from './view.ts';
