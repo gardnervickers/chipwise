@@ -1320,8 +1320,25 @@ fn travel_over_uncut_stock_clears_the_stock_models_sampling_error() {
     // stock margin a 0.2 mm local lift crosses 0.1 mm above the blank top.
     // A coarse sampled model cannot see stock thinner than about its own
     // cell, so over it the crossing keeps that and the tolerance clear.
+    // The second blank stands elsewhere, with its top off the origin, and
+    // still fills whole cells, so neither model reaches past the other.
+    for blank in [
+        bounds([1.0, -3.0, -1.5], [5.0, 4.5, 0.0]),
+        bounds([1.5, -2.5, -1.125], [5.5, 4.0, 0.375]),
+    ] {
+        sampled_crossing_over(blank, blank);
+    }
+    // The dexel endpoint rounds outward for this top. Compare against
+    // the same physical envelope while keeping the programmed depth.
+    let blank = bounds([1.5, -2.5, -1.13], [5.5, 4.0, 0.37]);
+    let mut envelope = blank;
+    envelope.max.z = f64::from(blank.max.z as f32);
+    assert!(envelope.max.z > blank.max.z);
+    sampled_crossing_over(blank, envelope);
+}
+
+fn sampled_crossing_over(blank: Aabb3, envelope: Aabb3) {
     let tool = tool(CutterShape::Flat { diameter: 0.8 });
-    let blank = bounds([1.0, -3.0, -1.5], [5.0, 4.5, 0.0]);
     let coarse = DexelStock::new(
         StockBlank::Box(blank),
         DexelSettings {
@@ -1330,9 +1347,13 @@ fn travel_over_uncut_stock_clears_the_stock_models_sampling_error() {
         },
     )
     .unwrap();
-    let exact = AnalyticStock::new(StockBlank::Box(blank), BUDGET.total()).unwrap();
-    let at = |y: f64| [Point3::new(0.0, y, -0.1), Point3::new(6.0, y, -0.1)];
-    let rows = Rows(vec![Row::new(at(0.0), Unit3::Z), Row::new(at(1.5), Unit3::Z)]);
+    let exact = AnalyticStock::new(StockBlank::Box(envelope), BUDGET.total()).unwrap();
+    let depth = blank.max.z - 0.1;
+    let at = |y: f64| [Point3::new(0.0, y, depth), Point3::new(6.0, y, depth)];
+    let rows = Rows(vec![
+        Row::new(at(0.0), Unit3::Z),
+        Row::new(at(1.5), Unit3::Z),
+    ]);
     // The lowest the tool is above the blank top while a move that is not
     // a cut carries it across the middle of the uncut strip.
     let crossing = |stock: &dyn StockView, stock_margin: f64| {

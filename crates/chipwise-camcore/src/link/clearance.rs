@@ -385,7 +385,7 @@ pub(super) fn clearance_surface(
                         .map(height)
                         .fold(f64::NEG_INFINITY, f64::max);
                     let stock_along = blank.map_or(corners, |blank| {
-                        corners.min(blank.support_height(normal) - first.tip.dot(normal.get()))
+                        corners.min(blank.support_from(first.tip, normal))
                     });
                     let along = vertices[..stock.start]
                         .iter()
