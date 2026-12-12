@@ -16,4 +16,5 @@ chipwise-camcore = { path = "../../../crates/chipwise-camcore" }
 chipwise-cutter = { path = "../../../crates/chipwise-cutter" }
 chipwise-geom = { path = "../../../crates/chipwise-geom" }
 chipwise-ops-prismatic = { path = "../../../crates/chipwise-ops-prismatic" }
+chipwise-stockview = { path = "../../../crates/chipwise-stockview" }
 chipwise-toolpath = { path = "../../../crates/chipwise-toolpath" }

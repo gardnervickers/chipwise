@@ -867,8 +867,7 @@ impl<'a> Recipe<'a> {
                 max: centre,
             }
             .expanded(level.tool_radius + 2.0 * pitch);
-            let height = point.z_chart_depth + crate::tolerance::POSTED_TOLERANCE_MM;
-            let Ok(frame) = section_frame(ctx, height) else {
+            let Ok(frame) = landing_frame(ctx, point.z_chart_depth) else {
                 return false;
             };
             let Ok(projection) = stock.section_above(&frame, Some(clip), pitch) else {
@@ -1180,11 +1179,6 @@ fn roughing_boundary(
     Ok(area)
 }
 
-/// The pitch the footprint of stock standing above a level is read at,
-/// for a stock model with this sampling error (half the diagonal of its
-/// cell). Sideways the model resolves nothing finer than its pitch, so
-/// a finer read samples the same cells over and over: at a finishing
-/// tolerance that is millions of reads a level for no added detail.
 /// The parts of a tool that do not cut, as the height above the tip each
 /// starts at and its radius: the shank above the flutes and the holder at
 /// the stickout.
@@ -1217,6 +1211,15 @@ fn stock_above(
             .map_err(|err| err.to_string())?
             .region,
     )
+}
+
+/// Use the same cut plane, allowing one output step, for the proposed
+/// rim entry and the independent below-axis drop check.
+pub(super) fn landing_frame(
+    ctx: &PatternCtx<'_>,
+    depth: f64,
+) -> Result<Rigid<chipwise_geom::Chart, chipwise_geom::Part>, String> {
+    section_frame(ctx, depth + crate::tolerance::POSTED_TOLERANCE_MM)
 }
 
 fn section_frame(
@@ -1256,11 +1259,16 @@ fn check_drops(
 }
 
 // Reserve one sampling cell at the side of the cutter for the sampled rim.
-fn landing_clear(standing: &Region2, centre: Point2, radius: f64, pitch: f64) -> bool {
+pub(super) fn landing_clear(standing: &Region2, centre: Point2, radius: f64, pitch: f64) -> bool {
     standing.signed_clearance(centre) < -(radius + pitch)
 }
 
-fn standing_pitch(ctx: &PatternCtx<'_>, sampling_error: f64) -> f64 {
+/// The pitch the footprint of stock standing above a level is read at,
+/// for a stock model with this sampling error (half the diagonal of its
+/// cell). Sideways the model resolves nothing finer than its pitch, so
+/// a finer read samples the same cells over and over: at a finishing
+/// tolerance that is millions of reads a level for no added detail.
+pub(super) fn standing_pitch(ctx: &PatternCtx<'_>, sampling_error: f64) -> f64 {
     ctx.tolerance
         .total()
         .min(0.1)
