@@ -66,15 +66,49 @@ pub trait Linker: Send + Sync {
 /// by [check_supplied_cuts] for supplied passes.
 pub struct ResolvedPasses<'passes, 'scene> {
     passes: &'passes [ResolvedPass],
-    avoid: &'passes [Avoid],
+    context: CutContext<'passes, 'scene>,
+    /// Whether linking may also lean on that check to screen entries and
+    /// to skip sweeping a link that retraces a cut in the fixed scene.
+    shortcuts: bool,
+}
+
+/// Inputs to the cutting sweeps. The borrows keep their identities live.
+/// This describes a check's scope, never evidence that a pass was checked.
+#[derive(Clone, Copy)]
+pub(super) struct CutContext<'job, 'scene> {
+    avoid: &'job [Avoid],
     scene: &'scene ClearanceScene<'scene>,
     /// Face avoid zones are built from this part's faces, not the scene's.
     part: &'scene TriMesh,
     assembly: &'scene Assembly,
     tolerance: ToleranceBudget,
-    /// Whether linking may also lean on that check to screen entries and
-    /// to skip sweeping a link that retraces a cut in the fixed scene.
-    shortcuts: bool,
+}
+
+impl<'job, 'scene> CutContext<'job, 'scene> {
+    pub(super) fn of(job: &OpInput<'job>, env: &PlanEnv<'scene>) -> Self {
+        Self {
+            avoid: &job.selection().avoid,
+            scene: env.scene,
+            part: env.part,
+            assembly: env.assembly,
+            tolerance: env.tolerance,
+        }
+    }
+
+    /// A new fixed fixture need not invalidate an unchanged keep-out. Both
+    /// kinds of check depend on the assembly, tolerance and contact backend.
+    pub(super) fn owed(&self, live: CutContext<'_, '_>) -> Owed {
+        let common = std::ptr::eq(self.assembly, live.assembly)
+            && self.tolerance == live.tolerance
+            && self.scene.backend() == live.scene.backend();
+        Owed {
+            scene: !common || !std::ptr::eq(self.scene, live.scene),
+            avoid: !live.avoid.is_empty()
+                && (!common
+                    || !std::ptr::eq(self.part, live.part)
+                    || !(std::ptr::eq(self.avoid, live.avoid) || self.avoid == live.avoid)),
+        }
+    }
 }
 
 impl<'passes, 'scene> ResolvedPasses<'passes, 'scene> {
@@ -86,11 +120,7 @@ impl<'passes, 'scene> ResolvedPasses<'passes, 'scene> {
     ) -> Self {
         Self {
             passes,
-            avoid: &job.selection().avoid,
-            scene: env.scene,
-            part: env.part,
-            assembly: env.assembly,
-            tolerance: env.tolerance,
+            context: CutContext::of(job, env),
             shortcuts,
         }
     }
@@ -105,15 +135,7 @@ impl<'passes, 'scene> ResolvedPasses<'passes, 'scene> {
     /// assembly and tolerance, and the avoid zones in it only for the same
     /// zones on the same part, whose faces a face zone is made of.
     pub(crate) fn owed(&self, job: &OpInput<'_>, env: &PlanEnv<'_>) -> Owed {
-        let scene = std::ptr::eq(self.scene, env.scene)
-            && std::ptr::eq(self.assembly, env.assembly)
-            && self.tolerance == env.tolerance;
-        Owed {
-            scene: !scene,
-            avoid: !scene
-                || !std::ptr::eq(self.part, env.part)
-                || self.avoid != job.selection().avoid.as_slice(),
-        }
+        self.context.owed(CutContext::of(job, env))
     }
 
     /// Whether linking `job` in `env` may screen entries and skip the
@@ -324,6 +346,33 @@ pub(super) fn check_supplied_cuts(
     sweep_cuts(&pieces, job, env, CutAudit::ALL)
 }
 
+/// Audit edited pieces in execution order. Changed moves owe both checks.
+/// Every other move owes just the checks invalidated by the new context.
+/// The caller commits the new evidence only after the entire audit succeeds.
+pub(super) fn check_edits<'a>(
+    pieces: impl Iterator<Item = (&'a ResolvedPass, Owed, &'a [usize])>,
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+) -> Result<(), PlanError> {
+    let mut pending = pieces
+        .filter(|(_, owed, changed)| {
+            owed.any(!job.selection().avoid.is_empty()) || !changed.is_empty()
+        })
+        .peekable();
+    if pending.peek().is_none() {
+        return Ok(());
+    }
+    with_direct(job, env, None, false, |mut checker| {
+        for (pass, owed, changed) in pending {
+            env.cancellation.check(&job.op, Stage::Linking)?;
+            checker.pass = Some(pass.info.id);
+            checker.ends(pass)?;
+            checker.checked_cuts(pass, None, false, CutAudit::proven(owed), changed)?;
+        }
+        Ok(())
+    })
+}
+
 /// Sweep the cutting moves of validated `pieces`, each flagged when
 /// reversed from how it was supplied, for whatever `audit` says they still
 /// need. Nothing is built when no move needs anything.
@@ -359,7 +408,7 @@ fn sweep_cuts(
             env.cancellation.check(&job.op, Stage::Linking)?;
             checker.pass = Some(pass.info.id);
             checker.ends(pass)?;
-            checker.checked_cuts(pass, None, reversed, audit)?;
+            checker.checked_cuts(pass, None, reversed, audit, &[])?;
         }
         Ok(())
     })
@@ -431,7 +480,7 @@ fn link_direct(
                     tip: last.tip,
                     axis: fixed.unwrap_or(last.axis),
                 };
-                linker.checked_cuts(pass, fixed, false, audit)?;
+                linker.checked_cuts(pass, fixed, false, audit, &[])?;
                 let top = linker.retract(start)?;
                 let tag = MoveTag {
                     pass: Some(pass.info.id),
@@ -514,10 +563,11 @@ impl Direct<'_, '_, '_> {
         fixed: Option<Unit3>,
         reversed: bool,
         audit: CutAudit,
+        changed: &[usize],
     ) -> Result<(), PlanError> {
         let (job, env) = (self.job, self.env);
         let avoid = self.avoids.is_some();
-        if !audit.supplied.any(avoid) && !audit.changed.any(avoid) {
+        if changed.is_empty() && !audit.supplied.any(avoid) && !audit.changed.any(avoid) {
             return Ok(());
         }
         let checks = pass
@@ -533,7 +583,11 @@ impl Direct<'_, '_, '_> {
                 let curve = resolved_curve(pass, index, pair);
                 let line = matches!(curve, Curve3::Line { .. });
                 let axes = from.axis == pair[0].axis && to.axis == pair[1].axis;
-                let owed = audit.owed(&curve, reversed, axes);
+                let owed = if changed.binary_search(&index).is_ok() {
+                    Owed::ALL
+                } else {
+                    audit.owed(&curve, reversed, axes)
+                };
                 let owed = Owed {
                     avoid: owed.avoid && self.avoids.is_some(),
                     ..owed

@@ -2049,3 +2049,88 @@ fn chart_normal_projection_uses_the_chart_frame_with_a_distinct_axis() {
         }
     }
 }
+
+/// A new scene invalidates its own sweeps. An unchanged keep-out on the
+/// same part and backend remains checked, even across a linker extension.
+#[test]
+fn pass_evidence_checks_only_the_changed_scene_on_forwarding() {
+    struct InScene<'a>(&'a ClearanceScene<'a>, &'a dyn Linker);
+    impl Linker for InScene<'_> {
+        fn link(
+            &self,
+            _: &[ResolvedPass],
+            _: &OpInput<'_>,
+            _: &mut PlanEnv<'_>,
+        ) -> Result<Vec<Span>, PlanError> {
+            panic!("expected checked pieces")
+        }
+
+        fn link_resolved(
+            &self,
+            passes: chipwise_camcore::pipeline::ResolvedPasses<'_, '_>,
+            job: &OpInput<'_>,
+            env: &mut PlanEnv<'_>,
+        ) -> Result<Vec<Span>, PlanError> {
+            let mut next = PlanEnv {
+                scene: self.0,
+                part: env.part,
+                part_bvh: env.part_bvh,
+                assembly: env.assembly,
+                pose_obstacles: env.pose_obstacles,
+                admissible: env.admissible,
+                tolerance: env.tolerance,
+                stock: env.stock,
+                cancellation: env.cancellation.clone(),
+                progress: env.progress,
+            };
+            self.1.link_resolved(passes, job, &mut next)
+        }
+    }
+    let chart = upright();
+    let part = under_work();
+    let assembly = ball();
+    let bvh = Bvh::new(&part);
+    let clear = scene(&part, None);
+    let rebuilt = scene(&part, None);
+    let post = cuboid(Point3::new(-0.2, -1.2, 0.6), Point3::new(0.2, -0.8, 1.5));
+    let blocked = scene(&part, Some(&post));
+    let mut env = env(&part, &bvh, &clear, &assembly);
+    let pattern = TraceCurve::new(
+        Polyline2::new(vec![Point2::new(-1.5, -1.0), Point2::new(1.5, -1.0)]).unwrap(),
+        0.0,
+    );
+    let base = job(&chart, &pattern, &Fixed(Unit3::Z), Projection::CheckOnly);
+    let selection = Selection {
+        avoid: vec![Avoid {
+            name: "unchanged".into(),
+            geometry: AvoidGeometry::Volume(cuboid(
+                Point3::new(-0.2, 0.8, 0.6),
+                Point3::new(0.2, 1.2, 1.5),
+            )),
+            clearance: 0.05,
+        }],
+        ..Default::default()
+    };
+    let selected = base.with_selection(&selection);
+    let job = selected.as_input();
+    let standard = StandardLinker::new(LinkOptions::default(), None);
+    for inner in [&DirectRetractLinker as &dyn Linker, &standard] {
+        let mut run = |scene| {
+            plan_with_stats(
+                &job,
+                &mut env,
+                &InScene(scene, inner),
+                &PlanOptions::default(),
+            )
+        };
+        let (reference, warm) = run(&clear).unwrap();
+        let (next, fresh) = run(&rebuilt).unwrap();
+        assert_eq!(reference, next);
+        assert!(fresh.work.swept_checks > warm.work.swept_checks);
+        assert!(warm.work.avoid_swept_checks > 0);
+        assert_eq!(fresh.work.avoid_swept_checks, warm.work.avoid_swept_checks);
+        let error = run(&blocked).unwrap_err();
+        assert_eq!(error.stage, Stage::Linking);
+        assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+    }
+}

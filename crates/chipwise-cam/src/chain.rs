@@ -1017,13 +1017,16 @@ pub(crate) fn plan_rotary_rough(
         input,
         backend,
         |op, env, linker| {
-            let mut resolved = pipeline::resolve_with_options(op, env, &options)?;
+            let (mut passes, mut resolved) = pipeline::CheckedPasses::resolve(op, env, &options)?;
             let fitting = env.tolerance.share(ToleranceStage::Fitting)
                 - resolved.tolerance.used(ToleranceStage::Fitting);
             let gauge = env.assembly.reach().max(1.0);
             if fitting > 0.0 {
-                for pass in &mut resolved.passes {
-                    merge_collinear(pass, fitting, gauge);
+                // Only the merged chords are new; linking sweeps just them.
+                for index in 0..passes.len() {
+                    if let Some(keep) = merge_collinear(&passes.as_slice()[index], fitting, gauge) {
+                        passes.keep_samples(index, &keep);
+                    }
                 }
                 resolved
                     .tolerance
@@ -1041,7 +1044,7 @@ pub(crate) fn plan_rotary_rough(
                         )
                     })?;
             }
-            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
+            let path = passes.link(op, env, linker, resolved.tolerance)?;
             let mut planned = PlannedOperation::with_path(path, op.allowance);
             planned.fixture_leftovers = resolved.fixture_leftovers;
             planned.avoidance = resolved.avoidance;
@@ -1055,11 +1058,16 @@ pub(crate) fn plan_rotary_rough(
 /// Largest run of samples merged into one chord, which bounds the work.
 const MERGE_WINDOW: usize = 256;
 
-/// Drop the interior samples of runs that a single chord follows within
-/// `tolerance` mm at the tip and, for the axis, at `gauge` mm up the tool.
-/// A run shares one move kind, feed and tag and stays on contact; a pass
-/// with explicit curves is left as it is.
-fn merge_collinear(pass: &mut pipeline::ResolvedPass, tolerance: f64, gauge: f64) {
+/// The samples left when the interior samples of runs that a single chord
+/// follows within `tolerance` mm at the tip and, for the axis, at `gauge` mm
+/// up the tool are dropped, or `None` when none is. A run shares one move
+/// kind, feed and tag and stays on contact; a pass with explicit curves is
+/// left as it is.
+fn merge_collinear(
+    pass: &pipeline::ResolvedPass,
+    tolerance: f64,
+    gauge: f64,
+) -> Option<Vec<usize>> {
     let samples = &pass.samples;
     let n = samples.len();
     let parallel = |len: usize| len == 0 || len == n;
@@ -1069,7 +1077,7 @@ fn merge_collinear(pass: &mut pipeline::ResolvedPass, tolerance: f64, gauge: f64
         || !parallel(pass.off_contact.len())
         || pass.guide_parameters.as_ref().is_some_and(|g| g.len() != n)
     {
-        return;
+        return None;
     }
     let lifted = |i: usize| pass.off_contact.get(i).is_some_and(Option::is_some);
     let same = |a: usize, b: usize| {
@@ -1113,27 +1121,7 @@ fn merge_collinear(pass: &mut pipeline::ResolvedPass, tolerance: f64, gauge: f64
             end += 1;
         }
     }
-    if keep.len() == n {
-        return;
-    }
-    pick(&mut pass.samples, &keep, n);
-    pick(&mut pass.axis_decisions, &keep, n);
-    pick(&mut pass.off_contact, &keep, n);
-    if let Some(parameters) = pass.guide_parameters.as_mut() {
-        pick(parameters, &keep, n);
-    }
-}
-
-/// Keep the listed indices of a per-sample vector of `n` entries.
-fn pick<T>(items: &mut Vec<T>, keep: &[usize], n: usize) {
-    if items.len() == n {
-        let mut index = 0;
-        items.retain(|_| {
-            let kept = keep.binary_search(&index).is_ok();
-            index += 1;
-            kept
-        });
-    }
+    (keep.len() < n).then_some(keep)
 }
 
 #[cfg(test)]

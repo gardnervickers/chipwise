@@ -9,8 +9,8 @@ use chipwise_stockview::{CommitOptions, StockView, ToolTable};
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
 
 use super::{
-    Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions, ResolvedOperation,
-    ResolvedPass, SplitReason, Stage, link_resolved, resolve::resolve_passes,
+    CheckedPasses, Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
+    ResolvedOperation, ResolvedPass, SplitReason, Stage, resolve::resolve_passes,
 };
 
 /// Canonical paths and the immutable stock state after their replay.
@@ -100,14 +100,15 @@ impl ResolvedOperation {
     /// curved one is kept whole or not at all. Refuses, located, when the
     /// tool axis varies, a cut changes level along its move, the authored
     /// cuts cannot account for every kept cut or the linker orders a kept
-    /// pass too soon.
+    /// pass too soon. The kept cuts lie along the resolved ones, which the
+    /// linker sweeps no cut of again.
     pub fn carried(
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
         linker: &dyn Linker,
         options: &PlanOptions,
     ) -> Result<(Toolpath, Self), PlanError> {
-        let trimmed = resolve_passes(job, env, options, false, None)?;
+        let (mut passes, trimmed) = CheckedPasses::resolve(job, env, options)?;
         // Fixture clipping leaves stretches out too; the authored cuts keep
         // it. What even they leave out is unknown, and trimmed.
         let authoring = PlanOptions {
@@ -121,7 +122,7 @@ impl ResolvedOperation {
         let authored = resolve_passes(&authoring_job, env, &authoring, true, None)?;
         // The order the linker cuts the trimmed passes in is the one their
         // engagement is planned for.
-        let reference = link_resolved(job, env, linker, &trimmed)?;
+        let reference = passes.link(job, env, linker, trimmed.tolerance)?;
         let rank: HashMap<u32, usize> = cuts_by_pass(&reference)
             .into_iter()
             .map(|(pass, (first, _, _))| (pass, first))
@@ -138,25 +139,52 @@ impl ResolvedOperation {
         };
         let check = || env.cancellation.check(&job.op, Stage::Clearance);
         let carry =
-            carry(&authored.passes, &trimmed.passes, &rank, radius, &check).map_err(|stop| {
+            carry(&authored.passes, passes.as_slice(), &rank, radius, &check).map_err(|stop| {
                 match stop {
                     Stop::Unknown { at, why } => refuse(at, why),
                     Stop::Cancelled(error) => *error,
                 }
             })?;
-        let resolved = Self {
-            passes: carry.passes,
-            ..trimmed
-        };
-        let path = link_resolved(job, env, linker, &resolved)?;
+        keep_carried(&mut passes, &carry.ends);
+        let path = passes.link(job, env, linker, trimmed.tolerance)?;
         if let Some(late) = cut_too_soon(&path, &carry.relies) {
             return Err(refuse(
                 late,
                 "The linker cuts a pass before a pass it relies on.",
             ));
         }
+        let resolved = Self {
+            passes: passes.into_passes(),
+            ..trimmed
+        };
         Ok((path, resolved))
     }
+}
+
+/// Cut each piece short where `ends` says, and leave out one that ends
+/// before it cuts or moves.
+fn keep_carried(passes: &mut CheckedPasses<'_>, ends: &[Option<(usize, f64)>]) {
+    let mut kept = Vec::with_capacity(ends.len());
+    for (index, end) in ends.iter().enumerate() {
+        let Some((last, at)) = *end else {
+            continue;
+        };
+        passes.stop_within(index, last, if at < 1.0 - PARAMETER { at } else { 1.0 });
+        let piece = &passes.as_slice()[index];
+        let cuts = piece
+            .samples
+            .iter()
+            .skip(1)
+            .any(|sample| sample.kind.is_cutting());
+        let moves = piece
+            .samples
+            .windows(2)
+            .any(|pair| pair[0].tip != pair[1].tip);
+        if cuts && moves {
+            kept.push(index);
+        }
+    }
+    passes.arrange(&kept);
 }
 
 /// Why no carried pieces were made.
@@ -170,11 +198,13 @@ enum Stop {
     Cancelled(Box<PlanError>),
 }
 
-/// The kept pieces, and each pair of kept passes `(earlier, later)` where
-/// the later relies on the earlier and their cutters overlap.
+/// Where each trimmed piece is kept to, as its last kept move and how far
+/// along it, or `None` when none of it is, and each pair of kept passes
+/// `(earlier, later)` where the later relies on the earlier and their
+/// cutters overlap.
 #[derive(Debug)]
 struct Carry {
-    passes: Vec<ResolvedPass>,
+    ends: Vec<Option<(usize, f64)>>,
     relies: Vec<(u32, u32)>,
 }
 
@@ -270,7 +300,7 @@ fn carry(
         .flat_map(|piece| &piece.samples);
     let Some(axis) = samples.next().map(|sample| sample.axis.get()) else {
         return Ok(Carry {
-            passes: Vec::new(),
+            ends: vec![None; trimmed.len()],
             relies: Vec::new(),
         });
     };
@@ -547,8 +577,8 @@ fn carry(
         withheld.push(Footprint::new(pass.id, after));
     }
 
-    let mut kept_pieces = Vec::with_capacity(trimmed.len());
-    for (piece, (pass, mapped)) in trimmed.iter().zip(&stretches) {
+    let mut ends = Vec::with_capacity(trimmed.len());
+    for (pass, mapped) in &stretches {
         let until = kept_until[*pass];
         // The moves of the piece kept, and how far along the last one. A
         // pass is kept to the start of a curved chord or past its end, so a
@@ -578,52 +608,9 @@ fn carry(
                 break;
             }
         }
-        if let Some((last, at)) = end {
-            kept_pieces.extend(prefix(piece, last, at));
-        }
+        ends.push(end);
     }
-    Ok(Carry {
-        passes: kept_pieces,
-        relies,
-    })
-}
-
-/// The part of `piece` up to parameter `at` of its chord `last`, or `None`
-/// when it does not cut. A new end lies on a straight chord.
-fn prefix(piece: &ResolvedPass, last: usize, at: f64) -> Option<ResolvedPass> {
-    let mut kept = piece.slice(0..last + 2);
-    if at < 1.0 - PARAMETER {
-        let [from, to] = [&piece.samples[last], &piece.samples[last + 1]];
-        let end = kept.samples.last_mut()?;
-        end.tip = from.tip.lerp(to.tip, at);
-        end.contact = None;
-        let tip = end.tip;
-        if let (Some(values), Some(original)) =
-            (&mut kept.guide_parameters, &piece.guide_parameters)
-        {
-            values[last + 1] = original[last] + (original[last + 1] - original[last]) * at;
-        }
-        if let Some(lift) = kept.off_contact.last_mut() {
-            *lift = None;
-        }
-        if let Some(curve) = kept.curves.last_mut() {
-            *curve = Curve3::Line {
-                from: from.tip,
-                to: tip,
-            };
-        }
-        kept.split_after = Some(SplitReason::PoseCollision);
-    }
-    let cuts = kept
-        .samples
-        .iter()
-        .skip(1)
-        .any(|sample| sample.kind.is_cutting());
-    let moves = kept
-        .samples
-        .windows(2)
-        .any(|pair| pair[0].tip != pair[1].tip);
-    (cuts && moves).then_some(kept)
+    Ok(Carry { ends, relies })
 }
 
 /// Where the path first cuts a pass before one it relies on, if it does or
@@ -883,11 +870,33 @@ mod tests {
         Feed, Move, MoveKind, MoveTag, OpId, PoseSample, Span, ToolId, Toolpath,
     };
 
-    use super::{Carry, PlanError, PlanErrorKind, ResolvedPass, SplitReason, Stage, Stop};
+    use super::{CheckedPasses, PlanError, PlanErrorKind, ResolvedPass, SplitReason, Stage, Stop};
     use crate::pattern::PassInfo;
 
-    fn carry(authored: &[ResolvedPass], trimmed: &[ResolvedPass]) -> Result<Carry, Stop> {
-        super::carry(authored, trimmed, &HashMap::new(), RADIUS, &|| Ok(()))
+    /// The kept pieces, and the pairs of kept passes that rely on each other.
+    #[derive(Debug)]
+    struct Carried {
+        passes: Vec<ResolvedPass>,
+        relies: Vec<(u32, u32)>,
+    }
+
+    /// Carry `trimmed` with the linker's order `rank`, keeping the pieces.
+    fn carry_ranked(
+        authored: &[ResolvedPass],
+        trimmed: &[ResolvedPass],
+        rank: &HashMap<u32, usize>,
+    ) -> Result<Carried, Stop> {
+        let carry = super::carry(authored, trimmed, rank, RADIUS, &|| Ok(()))?;
+        let mut passes = CheckedPasses::unchecked(trimmed.to_vec());
+        super::keep_carried(&mut passes, &carry.ends);
+        Ok(Carried {
+            passes: passes.into_passes(),
+            relies: carry.relies,
+        })
+    }
+
+    fn carry(authored: &[ResolvedPass], trimmed: &[ResolvedPass]) -> Result<Carried, Stop> {
+        carry_ranked(authored, trimmed, &HashMap::new())
     }
 
     const RADIUS: f64 = 1.0;
@@ -940,7 +949,7 @@ mod tests {
     }
 
     /// The x extent of each kept piece of `id`.
-    fn extents(carry: &Carry, id: u32) -> Vec<[f64; 2]> {
+    fn extents(carry: &Carried, id: u32) -> Vec<[f64; 2]> {
         carry
             .passes
             .iter()
@@ -955,7 +964,7 @@ mod tests {
             .collect()
     }
 
-    fn assert_extents(carry: &Carry, id: u32, expected: &[[f64; 2]]) {
+    fn assert_extents(carry: &Carried, id: u32, expected: &[[f64; 2]]) {
         let found = extents(carry, id);
         assert_eq!(found.len(), expected.len(), "pass {id}: {found:?}");
         for (found, expected) in found.iter().zip(expected) {
@@ -1080,7 +1089,7 @@ mod tests {
         let trimmed = [left, right, authored[1].clone()];
         let rank = HashMap::from([(2, 0), (1, 5)]);
 
-        let carried = super::carry(&authored, &trimmed, &rank, RADIUS, &|| Ok(())).unwrap();
+        let carried = carry_ranked(&authored, &trimmed, &rank).unwrap();
 
         assert_extents(&carried, 1, &[[0.0, 8.0]]);
         assert_extents(&carried, 2, &[[0.0, 20.0]]);
@@ -1098,7 +1107,7 @@ mod tests {
         let trimmed = [left, right, authored[1].clone()];
         let rank = HashMap::from([(1, 0), (0, 5)]);
 
-        let carried = super::carry(&authored, &trimmed, &rank, RADIUS, &|| Ok(())).unwrap();
+        let carried = carry_ranked(&authored, &trimmed, &rank).unwrap();
 
         assert_extents(&carried, 1, &[[0.0, 20.0]]);
         assert_extents(&carried, 0, &[[0.0, 8.0]]);
@@ -1117,7 +1126,7 @@ mod tests {
         left.split_after = Some(SplitReason::SweepCollision);
         let authored = [row(0, &XS, 50.0, 2.0), left, right, row(2, &XS, 100.0, 0.0)];
         let trimmed = [authored[0].clone(), authored[3].clone()];
-        let carry = |rank| super::carry(&authored, &trimmed, &rank, RADIUS, &|| Ok(())).unwrap();
+        let carry = |rank| carry_ranked(&authored, &trimmed, &rank).unwrap();
 
         let in_order = carry(HashMap::from([(0, 0), (2, 1)]));
         assert_extents(&in_order, 0, &[[0.0, 20.0]]);
@@ -1171,7 +1180,7 @@ mod tests {
     #[test]
     fn cuts_whose_reliance_is_unknown_are_refused() {
         let authored = [row(0, &XS, 0.0, 1.0), row(1, &XS, 0.0, 0.0)];
-        let unknown = |result: Result<Carry, Stop>| match result {
+        let unknown = |result: Result<Carried, Stop>| match result {
             Err(Stop::Unknown { at, .. }) => at,
             other => panic!("{other:?}"),
         };
