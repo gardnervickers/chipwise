@@ -494,7 +494,7 @@ fn a_short_bore_cutter_reports_the_required_and_available_reach() {
     assert_eq!(error.kind, PlanErrorKind::InsufficientFluteLength);
     assert!(error.message.contains("1.25 mm"), "{error}");
     assert!(error.message.contains("1.00 mm"), "{error}");
-    assert!(error.message.contains("smaller end mill"), "{error}");
+    assert!(error.message.contains("longer flutes"), "{error}");
 }
 
 #[test]

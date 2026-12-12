@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn a_short_cutter_shows_the_reach_on_the_operation() {
-        let detail = "This hole needs 22.50 mm of axial cutting reach. The tool has 22.00 mm. Try a smaller end mill with sufficient flute length.";
+        let detail = "This hole needs 22.50 mm of axial cutting reach. The tool has 22.00 mm. Choose an end mill with longer flutes that fits the bore.";
         let info = refusal(
             &json!({"status":"refused","diagnostic":{"code":"flute_length","detail":detail}}),
             "bore",

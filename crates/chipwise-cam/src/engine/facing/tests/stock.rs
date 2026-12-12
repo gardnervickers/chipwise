@@ -5,6 +5,43 @@ use super::*;
 use crate::{Origin, OriginZ, Stock, Workholding, engine::stock::dexel};
 
 #[test]
+fn face_mill_rechecks_shank_clearance_after_earlier_levels() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let mut planner = Planner::default();
+    let mut job = Job {
+        setups: vec![JobSetup::default()],
+        stock: Stock::grown([2.5, 2.5, 1.0], [2.5, 2.5, 5.0]),
+        workholding: Some(Workholding::None),
+        ..Job::default()
+    };
+    job.tools.shortest_stickout = Some(true);
+    let mut job = planner
+        .outline(&part, job, NextRegistry::production())
+        .unwrap()
+        .job;
+    for op in &mut job.operations {
+        op.enabled = op.kind == OpKind::Facing;
+    }
+    let planned = planner.plan_with_final_stock(&part, job).unwrap();
+    let op = planned.job.operations.iter().find(|op| op.enabled).unwrap();
+    assert_eq!(op.calculated.as_ref().unwrap()["tool"], "fm25");
+    assert_eq!(
+        op.calculated.as_ref().unwrap()["stickout_mm"],
+        6.0,
+        "{:?}",
+        planned.operation_outcomes
+    );
+    let [path] = planned.programs[0].toolpaths.as_slice() else {
+        panic!("Expected one facing path: {:?}", planned.operation_outcomes);
+    };
+    let levels = cut_levels(path);
+    assert!(levels.len() >= 4, "{levels:?}");
+    assert!(levels.iter().any(|z| (z - part.bbox.max[2]).abs() < 1e-8));
+    let stock = dexel(planned.committed_stock().unwrap());
+    assert!(stock.history().last().unwrap().collisions.is_empty());
+}
+
+#[test]
 fn facing_one_way_returns_above_oversize_stock() {
     let part = analyse_step(SAMPLE).unwrap();
     let job = Job {

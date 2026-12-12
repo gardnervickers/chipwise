@@ -624,15 +624,65 @@ impl DexelStock {
         self.apply_with_replay(path, tools, options, true, None)
     }
 
-    /// Whether a tool shoulder of this radius, this far above the tip,
-    /// stays out of the stock over a move. Proved on the box round the
-    /// swept disc in the part's frame, or failing that, when the tool axis
-    /// is fixed, on the thin box square to the tool: round a tilted disc
-    /// the first reaches into stock the disc never meets.
-    fn shoulder_clear(&self, movement: &PoseMove, height: f64, radius: f64) -> bool {
-        self.excludes_box(shoulder_bounds(movement, height, radius))
-            || shoulder_plate(movement, height, radius)
-                .is_some_and(|plate| self.state.sim.excludes_oriented_box(plate))
+    /// A shoulder whose role differs from its adjacent side must stay
+    /// clear. Only replay a prefix if the incoming snapshot cannot prove
+    /// this. Each motion must pass before it can contribute any removal.
+    fn check_shoulders(
+        &self,
+        path: &Toolpath,
+        assembly: &Assembly,
+        poses: &[PoseMove],
+        tools: &BTreeMap<u32, Vec<ProfileSlab>>,
+        cutting_inset: Option<f64>,
+    ) -> Result<()> {
+        let shoulders = ambiguous_shoulders(assembly);
+        if shoulders.is_empty() {
+            return Ok(());
+        }
+        let blocked = || StockError::UnsupportedProfile {
+            tool: path.tool.clone(),
+            detail: concat!(
+                "A tool shoulder may touch stock and the simulator cannot ",
+                "distinguish its cutting role from the adjacent side"
+            )
+            .into(),
+        };
+        let mut previous = None;
+        let mut first = 0;
+        for (index, pose) in poses.iter().enumerate() {
+            let clear = |stock: &PlanningStock| {
+                shoulders.iter().all(|&(height, radius)| {
+                    let bounds = shoulder_bounds(pose, height, radius);
+                    stock.excludes_box(bounds.min.to_array(), bounds.max.to_array())
+                        || shoulder_plate(pose, height, radius)
+                            .is_some_and(|plate| stock.excludes_oriented_box(plate))
+                })
+            };
+            let stock = previous.as_ref().unwrap_or(&self.state.sim);
+            if clear(stock) {
+                continue;
+            }
+            if index == first {
+                return Err(blocked());
+            }
+            // Keep this proof private. The authoritative sweep below still
+            // replays every move once and reports contacts on original items.
+            let prefix = planning::sweep_prepared_with_cutting_inset(
+                &poses[first..index],
+                shape(self.state.blank),
+                tools,
+                self.state.settings,
+                stock,
+                cutting_inset,
+            )
+            .map_err(StockError::Simulation)?;
+            if !prefix.collisions.is_empty() || !clear(&prefix.stock) {
+                return Err(blocked());
+            }
+            previous = Some(prefix.stock);
+            first = index;
+        }
+        Ok(())
     }
 
     fn apply_with_replay(
@@ -668,12 +718,6 @@ impl DexelStock {
                     (options.budget.share(ToleranceStage::Tessellation)
                         - path.tolerance.used(ToleranceStage::Tessellation))
                     .max(0.0),
-                    |height, radius| {
-                        replay
-                            .moves
-                            .iter()
-                            .all(|motion| self.shoulder_clear(&motion.pose, height, radius))
-                    },
                 )
             })
             .map_err(|detail| StockError::UnsupportedProfile {
@@ -691,10 +735,11 @@ impl DexelStock {
             {
                 self.state.sim.track_plane_tiles();
             }
+            let poses = replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>();
+            let slabs = BTreeMap::from([(1, slabs)]);
+            self.check_shoulders(path, assembly, &poses, &slabs, cutting_inset)?;
             let result = timed("sweep", || {
-                let poses = replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>();
                 let shape = shape(self.state.blank);
-                let slabs = BTreeMap::from([(1, slabs)]);
                 if let Some(tiles) = tiles {
                     planning::sweep_prepared_reusing(
                         &poses,
@@ -1345,11 +1390,8 @@ impl Lowering {
     }
 }
 
-fn slabs(
-    assembly: &Assembly,
-    tolerance: f64,
-    shoulder_clear: impl Fn(f64, f64) -> bool,
-) -> std::result::Result<(Vec<ProfileSlab>, f64), String> {
+fn ambiguous_shoulders(assembly: &Assembly) -> Vec<(f64, f64)> {
+    let mut shoulders = Vec::new();
     let segments = assembly.profile().segments();
     for (i, disc) in segments.iter().enumerate() {
         let start = disc.start();
@@ -1362,12 +1404,17 @@ fn slabs(
         } else {
             segments[..i].iter().rev().find(|s| s.start().z < s.end().z)
         };
-        if side.is_none_or(|s| s.role() != disc.role())
-            && !shoulder_clear(start.z, start.r.max(end.r))
-        {
-            return Err("A tool shoulder may touch stock and the simulator cannot distinguish its cutting role from the adjacent side".into());
+        if side.is_none_or(|s| s.role() != disc.role()) {
+            shoulders.push((start.z, start.r.max(end.r)));
         }
     }
+    shoulders
+}
+
+fn slabs(
+    assembly: &Assembly,
+    tolerance: f64,
+) -> std::result::Result<(Vec<ProfileSlab>, f64), String> {
     let (slabs, bound) = RevolvedTool::from(assembly)
         .slabs_with_bound()
         .map_err(|error| error.to_string())?;
@@ -1410,7 +1457,7 @@ fn shoulder_plate(movement: &PoseMove, height: f64, radius: f64) -> Option<Orien
 }
 
 // A radial face with a different role from its supporting slab can be
-// omitted only when it cannot touch incoming stock during any replay move.
+// omitted only when it cannot touch stock at the start of each replay move.
 fn shoulder_bounds(movement: &PoseMove, height: f64, radius: f64) -> Aabb3 {
     let from = Point3::from_array(movement.from.tip);
     let to = Point3::from_array(movement.to.tip);

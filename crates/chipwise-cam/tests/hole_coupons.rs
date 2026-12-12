@@ -138,6 +138,47 @@ fn multiple_indexed_holes_spot_and_drill_at_the_selected_angle() {
 }
 
 #[test]
+fn a_pilot_before_its_seat_clears_stock_to_the_back_of_the_blank() {
+    let coupon = Coupon::open(STEP_HOLES);
+    // Cut a Ø6.6 pilot inside the Ø9 through hole. The last 10 mm
+    // below the future seat plus 0.5 mm backing would fit the Ø4
+    // cutter. The full 20.5 mm in this blank takes the Ø6 instead.
+    let mut setup = chipwise_cam::Setup::default();
+    setup.origin.xy = chipwise_cam::OriginXY::Center;
+    setup.suggest = false;
+    let mut job = chipwise_cam::Job {
+        stock: chipwise_cam::Stock::grown([0., 0., 0.5], [0., 0., 0.]),
+        workholding: Some(chipwise_cam::Workholding::None),
+        operations: vec![Operation {
+            id: TAP.into(),
+            setup: setup.id.clone(),
+            geometry: Some(json!({"centers":[[-10.,-7.]], "diameter":6.6,
+                "top_z":0., "bore_top_z":-10., "bottom_z":-20., "bottom":"through"})),
+            ..Operation::new(OpKind::Holes)
+        }],
+        setups: vec![setup],
+        ..Default::default()
+    };
+    let mut planner = Planner::default();
+    let planned = coupon.plan_with(&mut planner, job.clone());
+    let result = outcome(&planned, TAP);
+    assert_eq!(result["status"], "planned", "{result}");
+    assert_eq!(planned.programs[0].toolpaths[0].tool.0, "em6");
+
+    job.operations[0]
+        .overrides
+        .insert("tool".into(), json!("em4"));
+    let refused = coupon.plan_with(&mut planner, job);
+    let result = outcome(&refused, TAP);
+    assert_eq!(result["diagnostic"]["code"], "flute_length", "{result}");
+    let detail = result["diagnostic"]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("20.50 mm") && detail.contains("12.00 mm"),
+        "{detail}"
+    );
+}
+
+#[test]
 fn picked_reaming_pilot_prepares_both_holes_for_the_reamer() {
     let coupon = Coupon::open(HOLES);
     let targets = Some(paired_holes(&coupon));

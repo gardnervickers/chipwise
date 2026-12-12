@@ -332,9 +332,11 @@ Run the full versus compact snapshot comparison with
   allowance and contributes to the cutting inset. A profile that
   cannot meet the bound returns `UnsupportedProfile`, as does a
   shoulder that may touch stock when the disc and its supporting slab
-  have different roles. The simulator records feed collisions on
-  non-cutting layers and any
-  collisions on traverses. A finding is data on the candidate. The
+  have different roles. When the incoming stock cannot rule out shoulder
+  contact, the check replays only earlier moves in private. Those moves
+  must clear all shoulders and have no collisions. The full sweep still
+  records feed collisions on non-cutting layers and any collisions on
+  traverses. A finding is data on the candidate. The
   simulator subtracts the intersecting envelope, including a collision
   envelope, so reject the candidate before publishing it if the
   findings violate the operation's rules.
