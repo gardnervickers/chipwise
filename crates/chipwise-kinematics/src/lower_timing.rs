@@ -399,17 +399,20 @@ impl Rates {
             self.max_fraction_velocity = self.max_fraction_velocity.min(limit / speed);
         }
         if let Some(acceleration) = joint.max_acceleration {
-            // The progression ramp and the path's own curvature both
-            // accelerate this joint. Reserve half for each when both contribute.
-            let budget = if curvature > 0.0 {
-                acceleration * 0.5
-            } else {
-                acceleration
-            };
-            self.max_fraction_acceleration = self.max_fraction_acceleration.min(budget / speed);
+            // For unit progress, peak² <= ramp acceleration (both ramps
+            // together cover at most one block). Joint acceleration is
+            // bounded by speed * ramp + curvature * peak². Thus a ramp
+            // of limit / (speed + curvature) suffices, continuously down
+            // to a straight path. For curvature above speed the separate
+            // peak cap below already pays for half the limit, leaving
+            // the other half for the ramp.
+            let ramp = acceleration / (speed + curvature.min(speed));
+            self.max_fraction_acceleration = self.max_fraction_acceleration.min(ramp);
             if curvature > 0.0 {
-                self.max_fraction_velocity =
-                    self.max_fraction_velocity.min((budget / curvature).sqrt());
+                // Also applies when another joint lacks acceleration
+                // data and the block falls back to a linear profile.
+                let peak = (0.5 * acceleration / curvature).sqrt();
+                self.max_fraction_velocity = self.max_fraction_velocity.min(peak);
             }
         } else {
             self.accel_known = false;
@@ -732,5 +735,69 @@ impl ArcGeometry {
             }
         }
         Some((lo, hi))
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+
+    fn joint(name: JointName, limit: f64) -> Joint {
+        Joint {
+            max_acceleration: Some(limit),
+            ..Joint::new(name)
+        }
+    }
+
+    #[test]
+    fn exact_stop_is_continuous_at_zero_curvature_and_the_budget_transition() {
+        let duration = |curvature| {
+            let mut rates = Rates::default();
+            rates.constrain(joint(JointName::Z, 1000.0), 0.006, curvature);
+            rates.profile(f64::INFINITY).duration()
+        };
+        let straight = duration(0.0);
+        assert!((straight - 2.0 * (0.006_f64 / 1000.0).sqrt()).abs() < 1e-14);
+        for boundary in [0.0, 0.006] {
+            let left = duration((boundary - 1e-15_f64).max(0.0));
+            let right = duration(boundary + 1e-15);
+            assert!((right - left).abs() < 1e-14, "{left} vs {right}");
+        }
+    }
+
+    #[test]
+    fn mixed_axes_respect_combined_ramp_and_curvature_at_any_feed() {
+        for bend in [0.0, 1e-12, 0.2, 0.99, 1.0, 1.01, 4.0, 1e6] {
+            let axes = [
+                (joint(JointName::X, 300.0), 12.0, 12.0 * bend),
+                (joint(JointName::A, 900.0), 24.0, 8.0),
+            ];
+            let mut rates = Rates::default();
+            for (axis, speed, curvature) in axes {
+                rates.constrain(axis, speed, curvature);
+            }
+            for feed in [0.01, 3.0, f64::INFINITY] {
+                let profile = rates.profile(feed);
+                let Profile::Trapezoid { acceleration, .. } = profile else {
+                    panic!("expected exact stop");
+                };
+                let peak = profile.peak_speed();
+                assert!(peak <= feed);
+                for (axis, speed, curvature) in axes {
+                    let demand = speed * acceleration + curvature * peak * peak;
+                    assert!(demand <= axis.max_acceleration.unwrap() + 1e-10);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_acceleration_retains_the_curved_joint_speed_limit() {
+        let mut rates = Rates::default();
+        rates.constrain(joint(JointName::A, 800.0), 12.0, 100.0);
+        rates.constrain(Joint::new(JointName::Y), 1.0, 0.0);
+        let profile = rates.profile(f64::INFINITY);
+        assert!(matches!(profile, Profile::Linear { .. }));
+        assert_eq!(profile.peak_speed(), 2.0);
     }
 }
