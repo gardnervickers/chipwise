@@ -75,6 +75,12 @@ pub struct MachineConfig {
     /// controller-managed tool-change route, whose endpoint is modeled at M6.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub tool_change_retract_lines: BTreeSet<usize>,
+    /// In-process CAM replay supplies the lowered intent of each physical
+    /// line, starting at line 1. With this evidence, comments cannot change
+    /// cutting or wear semantics. Include it in stretch keys, but never
+    /// accept an override from an external machine profile.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub motion_intent: Option<Vec<Option<MoveSemantic>>>,
 }
 
 impl Default for MachineConfig {
@@ -98,6 +104,7 @@ impl Default for MachineConfig {
             initial_tool: None,
             tool_change_xyz_by_line: BTreeMap::new(),
             tool_change_retract_lines: BTreeSet::new(),
+            motion_intent: None,
         }
     }
 }

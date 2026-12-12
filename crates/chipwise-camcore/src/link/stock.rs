@@ -19,20 +19,21 @@ pub(super) fn stock_height(stock: &dyn StockView, point: Point3, axis: Unit3) ->
     stock.heightfield(&frame, cell).ok()?.heights_mm[0]
 }
 
-/// The least clearance travel keeps from stock the operation has not cut
-/// itself: the stock model's sampling error plus the tolerance. Zero for
-/// exact stock or none.
-///
-/// A sampled model reconstructs each cell from its samples, so the true
-/// surface can stand anywhere in a cell the model reads as air: up to half
-/// the cell's diagonal, √3/2 of the pitch, from where the model puts it.
-/// The half diagonal of a face, the bound for one family of exact rays,
-/// is not enough: the checks read the reconstructed cells, and a replay
-/// samples the same stock along other rays.
-pub(super) fn travel_clearance(stock: Option<&dyn StockView>, tolerance: f64) -> f64 {
-    stock
-        .and_then(StockView::sampling_pitch)
-        .map_or(0.0, |pitch| 0.5 * 3.0_f64.sqrt() * pitch + tolerance)
+/// Minimum travel margin over stock that the operation has not cut, in mm.
+/// A grazing contact can fall between sampled rays, and replay may use
+/// another sampling grid. Reserve at least half a cell's space diagonal
+/// at the coarsest pitch, or the model's declared error if larger, plus
+/// tolerance. This accounts for sampling near a resolved boundary, not a
+/// feature absent from the stock model. Exact stock needs no such reserve.
+pub fn travel_clearance(stock: Option<&dyn StockView>, tolerance: f64) -> f64 {
+    let Some(stock) = stock else {
+        return 0.0;
+    };
+    let diagonal = stock
+        .sampling_pitch()
+        .map_or(0.0, |pitch| 0.5 * 3.0_f64.sqrt() * pitch);
+    let error = stock.sampling_error().max(diagonal);
+    if error > 0.0 { error + tolerance } else { 0.0 }
 }
 
 /// Stock at a fixed-axis operation boundary, with an optional lazy mesh

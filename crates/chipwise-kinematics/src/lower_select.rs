@@ -7,8 +7,8 @@ use chipwise_geom::{Unit3, Vec3};
 use chipwise_toolpath::{Clearance, MoveKind, Pose};
 
 use crate::{
-    JointName, Joints, Kinematics, OrientationBranch, RotaryTravel,
-    inverse::{Principal, fit_angle, nearest_equivalent},
+    JointName, Joints, Kinematics, OrientationBranch, RotaryTravel, Winding,
+    inverse::{Principal, fit_angle, nearest_equivalent, winding_range},
 };
 
 use super::{Context, Location, LowerStage, LoweringError};
@@ -520,8 +520,17 @@ fn nearest_turn(ctx: &Context<'_>, initial: Option<&State>, mut index: Joints) -
             continue;
         }
         let slot = rotary.name.index();
-        let turns = ((initial.joints[slot] - index[slot]) / 360.0).round();
-        let nearest = index[slot] + 360.0 * turns;
+        // The nearest unconstrained turn can lie beyond a winding limit.
+        // Choose among the legal equivalents before comparing distances.
+        let winding = Winding {
+            joint: rotary.name,
+            degrees: index[slot],
+            turns: match rotary.travel {
+                RotaryTravel::Continuous => None,
+                RotaryTravel::Limited { min, max } => Some(winding_range(index[slot], min, max)),
+            },
+        };
+        let nearest = fit_angle(rotary.travel, winding.nearest(initial.joints[slot]));
         // Half a turn either way is as far: keep the given angle.
         let shorter = (initial.joints[slot] - nearest).abs()
             < (initial.joints[slot] - index[slot]).abs() - ANGULAR_EPS;

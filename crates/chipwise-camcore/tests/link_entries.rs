@@ -1202,6 +1202,45 @@ fn a_link_that_would_sit_in_the_part_goes_over_it() {
 }
 
 #[test]
+fn travel_reserve_catches_a_corner_graze_between_the_planning_rays() {
+    use chipwise_stockview::{Presence, Region};
+    let blank = StockBlank::Box(bounds([0.0; 3], [4.0; 3]));
+    let sampled = |pitch| {
+        DexelStock::new(
+            blank,
+            DexelSettings {
+                spacing: Some(pitch),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    // R1 crosses the corner by 1 - sqrt(2)*0.65 mm. The closest X and
+    // Y ray lines are 1.15 mm from the axis on a 1 mm grid. The nearest
+    // Z ray is farther still. A finer replay grid sees the crescent.
+    let check = |stock: &dyn StockView, margin: f64| {
+        stock.probe(
+            &Region::FlatCutterSweep {
+                from: Point3::new(-0.65, -0.65, 1.0 - margin),
+                to: Point3::new(-0.65, -0.65, 2.0 - margin),
+                axis: Unit3::Z,
+                radius: 1.0 + margin,
+                flute: 2.0 + 2.0 * margin,
+            },
+            1e-6,
+        )
+    };
+    let planning = sampled(1.0);
+    let replay = sampled(0.05);
+    let reserve = chipwise_camcore::link::travel_clearance(Some(&planning), BUDGET.total());
+    assert!(matches!(check(&replay, 0.0), Presence::Material { .. }));
+    assert!(matches!(
+        check(&planning, reserve),
+        Presence::Material { .. }
+    ));
+}
+
+#[test]
 fn travel_over_uncut_stock_clears_the_stock_models_sampling_error() {
     // Two rows cut 0.1 mm into a blank, both from x = 0 to 6, with uncut
     // stock between them. The tool leaves the first row's end in air and

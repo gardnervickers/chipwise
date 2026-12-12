@@ -46,6 +46,21 @@ pub(super) fn measure(
     design: impl Fn(f64, f64) -> (f64, f64),
     step: f64,
 ) -> Value {
+    measure_axes(segments, radius, pitch, target, design, step, 0..2)
+}
+
+// A feed-aligned profile can contain large brackets unrelated to pass spacing.
+// For an axial raster also report only the perpendicular traces. Keep the
+// original pooled statistic and selection rules intact.
+pub(super) fn measure_axes(
+    segments: &[Segment],
+    radius: f64,
+    pitch: f64,
+    target: f64,
+    design: impl Fn(f64, f64) -> (f64, f64),
+    step: f64,
+    axes: std::ops::Range<usize>,
+) -> Value {
     let tree = Envelope::new(segments);
     let mut observations = Observations::default();
     let valid = [radius, pitch, target, step]
@@ -59,7 +74,7 @@ pub(super) fn measure(
         let step = 2.0 * TRACE_EXTENT_MM / intervals as f64;
         actual_step = Some(step);
         samples_per_trace = intervals + 1;
-        for across in 0..2 {
+        for across in axes {
             for station in 0..STATIONS {
                 let fixed = -STATION_EXTENT_MM
                     + 2.0 * STATION_EXTENT_MM * station as f64 / (STATIONS - 1) as f64;
@@ -222,6 +237,30 @@ mod tests {
         assert_eq!(missing["gap_count"], STATIONS);
         assert!(missing["coverage"].as_f64().unwrap() < 1.0);
         assert_eq!(missing["max_mm"], baseline["max_mm"]);
+    }
+
+    #[test]
+    fn only_cross_feed_traces_measure_the_crest_of_parallel_rows() {
+        let rows: Vec<_> = (-14..=14)
+            .map(|row| {
+                let x = f64::from(row) * PITCH;
+                ([x, -5., 0.], [x, 5., 0.])
+            })
+            .collect();
+        let trace = |axis| {
+            measure_axes(
+                &rows,
+                RADIUS,
+                PITCH,
+                0.01,
+                |_, _| (0., 1.),
+                0.005,
+                axis..axis + 1,
+            )
+        };
+        assert_eq!(trace(0)["bracketed_transects"], STATIONS);
+        assert_eq!(trace(1)["count"], 0);
+        assert_eq!(trace(0)["max_mm"], plane(0., false)["max_mm"]);
     }
 
     #[test]
