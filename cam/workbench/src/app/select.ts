@@ -8,7 +8,7 @@ import { fitSentence, pickerName } from '../../contracts/adder.js';
 import { suggestedOption } from '../../contracts/options.js';
 import { S, redraw, startSig, toast, viewport } from './state.ts';
 import { enqueue, loadRecent, refreshSoon } from './session.ts';
-import { pauseForEdit, rebuildTimeline, seek } from './plan.ts';
+import { collisionStops, pauseForEdit, rebuildTimeline, seek, showCollision } from './plan.ts';
 import { featureById, selectionFaces, setupOfFeature, syncSnaps } from './picking.ts';
 import { pauseChain } from './chains.ts';
 import { disarm } from './setup.ts';
@@ -490,6 +490,17 @@ export function showIssue(issue: any, item: any = null) {
   if (t.op && S.doc.ops.has(t.op)) select(t.op);
   else if (t.entity) select(t.entity);
   else if (t.setup) select(`setup:${t.setup}`);
+  // Problem IDs belong to one verification. A previous plan can still be
+  // playing while its replacement loads. Only seek a current replay marker.
+  const setup = t.setup ?? S.doc.opSetup.get(t.op);
+  const rev = S.job?.rev;
+  if (t.problem != null && rev != null && S.issues?.rev === rev && S.sims.get(setup)?.rev === rev) {
+    const stop = collisionStops().find((s) => s.problem === t.problem && s.setup === setup && (!t.op || s.op === t.op));
+    if (stop) {
+      pauseForEdit();
+      showCollision(stop);
+    }
+  }
   const at = issue.at;
   if (at?.xyz) {
     if (at.setup && at.setup !== viewport.active) viewport.activate(at.setup, true);

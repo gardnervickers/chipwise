@@ -158,7 +158,7 @@ export class Timeline {
         // A finding during a tool change sits at the start of the next toolpath.
         const span = spans.find((s) => problem.t <= s.local1 + 1e-9);
         if (!span) return;
-        out.push({key:`sim:${setup.id}:${index}`, setup:setup.id, op:problem.op ?? span.op, kind:problem.kind,
+        out.push({key:`sim:${setup.id}:${index}`, setup:setup.id, op:problem.op ?? span.op, kind:problem.kind, problem:problem.id,
           t:span.t0 + Math.max(0, problem.t - span.local0), at:problem.xyz ? {xyz:problem.xyz} : null, text:problem.text ?? ''});
       });
     }

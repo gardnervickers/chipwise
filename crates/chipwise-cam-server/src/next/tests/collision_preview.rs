@@ -311,6 +311,19 @@ async fn final_operation_stock_replay_blocks_posting_its_colliding_rapid() {
         .iter()
         .find(|problem| problem["kind"] == "rapid_into_stock" && problem["t"].is_number())
         .unwrap_or_else(|| panic!("the rapid the check found is on the playback: {sim}"));
+    // Show and the replay marker must refer to the same timed problem.
+    let issues = call(
+        &app,
+        "GET",
+        &format!("{job}/issues"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(found["id"].is_number());
+    assert!(issues["issues"].as_array().unwrap().iter().any(|issue| {
+        issue["target"]["problem"] == found["id"] && issue["target"]["op"] == *id
+    }), "{issues}");
     let t = found["t"].as_f64().unwrap();
     assert!(
         played["t0"].as_f64().unwrap() < t && t <= played["t1"].as_f64().unwrap(),
