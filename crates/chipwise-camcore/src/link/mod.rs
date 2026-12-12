@@ -747,7 +747,14 @@ impl<'a> StandardLinker<'a> {
                     .or(self.stock)
                     .zip(stock_bounds)
                     .map(|(stock, bounds)| {
-                        LiveStock::new(stock, bounds, env.assembly.cutter().profile().max_radius())
+                        LiveStock::new(
+                            stock,
+                            bounds,
+                            env.assembly.cutter().profile().max_radius(),
+                            env.admissible
+                                .machine()
+                                .map(|machine| &machine.setup.work_from_part),
+                        )
                     });
                 let probe_scenes;
                 let local = local_view.map(|stock| {
