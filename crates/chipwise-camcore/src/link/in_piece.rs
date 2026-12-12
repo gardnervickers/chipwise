@@ -4,7 +4,11 @@ use std::collections::HashSet;
 
 use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Curve3, Vec3};
+use chipwise_geom::{
+    Curve3, Vec3,
+    tolerance::{ToleranceBudget, ToleranceStage},
+};
+use chipwise_kinematics::{Transform, WorkFrame, precision::PostPrecision};
 use chipwise_toolpath::{Clearance, CompensationSide, Feed, Move, MoveKind, Span};
 
 use crate::{
@@ -137,19 +141,10 @@ pub(super) fn air_transfers(
         }
         start += 1;
     }
-    let aligned = machine.map_or([false; 3], |machine| {
-        let transform = machine.setup.work_from_part;
-        std::array::from_fn(|axis| {
-            [transform[axis], transform[axis + 4], transform[axis + 8]]
-                .into_iter()
-                .filter(|&coefficient| coefficient != 0.0)
-                .count()
-                == 1
-        })
-    });
+    let posted = machine.map(|machine| machine.setup.work_from_part);
     Ok(Some(Span::ConstantAxis {
         axis,
-        moves: compact_straight_moves(moves, aligned),
+        moves: compact_straight_moves(moves, posted, axis.get(), checks.env.tolerance),
     }))
 }
 
@@ -215,50 +210,71 @@ fn chip_clearance(
     Ok(Some([motion_move(up, checks.job, tag), back]))
 }
 
-/// Coalesce axis-aligned feed moves after clearance checks. Coordinates
-/// transverse to the line stay identical after posting, so a later link can
-/// still reuse the cutter sweep through an omitted station.
-fn compact_straight_moves(moves: Vec<Move>, aligned: [bool; 3]) -> Vec<Move> {
+/// Coalesce feed moves that post along one work axis, after clearance
+/// checks. Every other work coordinate posts as the same word at each
+/// precision the post rounding share admits, so the
+/// posted line still passes through each omitted station and a later link
+/// can reuse the cutter sweep through it. A cut also keeps its posted
+/// coordinate along the tool axis. Without a machine frame nothing is
+/// known about posting, and every move is kept.
+fn compact_straight_moves(
+    moves: Vec<Move>,
+    work_from_part: Option<Transform>,
+    axis: Vec3,
+    tolerance: ToleranceBudget,
+) -> Vec<Move> {
+    let Some(frame) = work_from_part.and_then(|m| WorkFrame::new(m).ok()) else {
+        return moves;
+    };
+    let precision = PostPrecision::new(tolerance.share(ToleranceStage::Post));
+    let posts_alike = |values: &[f64]| precision.same_linear_word(values);
+    let posted = |point: Vec3| Vec3::from_array(frame.work_point(point.to_array()));
+    let spindle = Vec3::from_array(frame.work_vector(axis.to_array()))
+        .abs()
+        .max_position();
     let mut compact: Vec<Move> = Vec::with_capacity(moves.len());
     let mut moves = moves.into_iter().peekable();
     let straight = |motion: &Move| match motion.curve {
         Curve3::Line { from, to }
-            if motion.kind == MoveKind::Cut && from.z == to.z
+            if motion.kind == MoveKind::Cut
                 || motion.kind == MoveKind::Link && motion.feed != Feed::Rapid =>
         {
-            Some((from, to))
+            let ends = [from, to].map(posted);
+            (motion.kind == MoveKind::Link || posts_alike(&ends.map(|end| end[spindle])))
+                .then_some((from, to, ends))
         }
         _ => None,
     };
     // At a non-obtuse join, increasing either adjacent chord length cannot
     // decrease the three-point radius. Keep the original cuts at other joins.
-    let can_extend = |neighbor: &Move, direction: Vec3| {
+    let can_extend = |neighbor: &Move, along: usize, sign: f64| {
         neighbor.kind != MoveKind::Cut
-            || straight(neighbor).is_some_and(|(a, b)| (b - a).dot(direction) >= 0.0)
+            || straight(neighbor).is_some_and(|(_, _, [a, b])| {
+                posts_alike(&[a[along], b[along]]) || (b[along] - a[along]) * sign > 0.0
+            })
     };
     while let Some(next) = moves.next() {
-        if let (Some(previous), Some((middle, to))) = (compact.last(), straight(&next))
-            && let Some((from, last)) = straight(previous)
+        if let (Some(previous), Some((middle, to, [_, c]))) = (compact.last(), straight(&next))
+            && let Some((from, last, [a, b])) = straight(previous)
             && last == middle
             && previous.kind == next.kind
             && previous.feed == next.feed
             && previous.tag == next.tag
         {
-            let first = middle - from;
-            let second = to - middle;
-            let axis = first.abs().max_position();
-            let basis = Vec3::AXES[axis];
-            if aligned[axis]
-                && first == basis * first[axis]
-                && second == basis * second[axis]
-                && first[axis] * second[axis] > 0.0
+            let along = (b - a).abs().max_position();
+            let sign = b[along] - a[along];
+            if (0..3)
+                .filter(|&i| i != along)
+                .all(|i| posts_alike(&[a[i], b[i], c[i]]))
+                && sign * (c[along] - b[along]) > 0.0
                 && (next.kind == MoveKind::Link
-                    || compact
-                        .iter()
-                        .rev()
-                        .nth(1)
-                        .is_none_or(|m| can_extend(m, first))
-                        && moves.peek().is_none_or(|m| can_extend(m, second)))
+                    || along != spindle
+                        && compact
+                            .iter()
+                            .rev()
+                            .nth(1)
+                            .is_none_or(|m| can_extend(m, along, sign))
+                        && moves.peek().is_none_or(|m| can_extend(m, along, sign)))
             {
                 compact.last_mut().unwrap().curve = Curve3::Line { from, to };
                 continue;
@@ -458,7 +474,12 @@ fn transfer(
 
 #[cfg(test)]
 mod tests {
+    use chipwise_geom::glam::{DMat4, DQuat};
+    use chipwise_kinematics::IDENTITY;
+
     use super::*;
+
+    const FINISHING: ToleranceBudget = ToleranceBudget::finishing();
 
     #[test]
     fn transfer_time_respects_the_controller_and_exact_link_override() {
@@ -504,7 +525,9 @@ mod tests {
                 link.clone(),
                 cut.clone(),
             ],
-            [true; 3],
+            Some(IDENTITY),
+            Vec3::Z,
+            FINISHING,
         );
         assert_eq!(compact, [motion(a, c, MoveKind::Cut), link, cut]);
     }
@@ -519,7 +542,10 @@ mod tests {
         };
         let direction = Vec3::new(1.0, 0.123456, 0.0);
         let moves = vec![cut(Vec3::ZERO, direction), cut(direction, 2.0 * direction)];
-        assert_eq!(compact_straight_moves(moves.clone(), [true; 3]), moves);
+        assert_eq!(
+            compact_straight_moves(moves.clone(), Some(IDENTITY), Vec3::Z, FINISHING),
+            moves
+        );
     }
 
     #[test]
@@ -533,9 +559,167 @@ mod tests {
         let [a, b, c] = [Vec3::ZERO, Vec3::X, 2.0 * Vec3::X];
         let moves = vec![link(a, b), link(b, c), link(c, b)];
         assert_eq!(
-            compact_straight_moves(moves.clone(), [true; 3]),
+            compact_straight_moves(moves.clone(), Some(IDENTITY), Vec3::Z, FINISHING),
             [link(a, c), link(c, b)]
         );
-        assert_eq!(compact_straight_moves(moves.clone(), [false; 3]), moves);
+        assert_eq!(
+            compact_straight_moves(moves.clone(), None, Vec3::Z, FINISHING),
+            moves
+        );
+    }
+
+    fn line(kind: MoveKind, from: Vec3, to: Vec3) -> Move {
+        Move {
+            curve: Curve3::Line { from, to },
+            kind,
+            feed: Feed::PerMinute(5000.0),
+            tag: Default::default(),
+        }
+    }
+
+    /// The part placed past a right angle about an oblique axis and away
+    /// from the work origin, so no part axis lies along a work axis. Gives
+    /// the row-major transform and the part point posted at a work point.
+    fn turned() -> (Transform, impl Fn([f64; 3]) -> Vec3) {
+        let rotation = DQuat::from_axis_angle(Vec3::new(-0.4, 0.7, 0.3).normalize(), 2.0);
+        let work = DMat4::from_rotation_translation(rotation, Vec3::new(12.3, -4.56, 7.0));
+        let part = work.inverse();
+        (work.transpose().to_cols_array(), move |point| {
+            part.transform_point3(Vec3::from_array(point))
+        })
+    }
+
+    /// Compact a run written in work coordinates through the part frame.
+    fn compact_in(
+        frame: (Transform, impl Fn([f64; 3]) -> Vec3),
+        run: &[(MoveKind, [f64; 3], [f64; 3])],
+    ) -> (Vec<Move>, Vec<Move>) {
+        let (transform, part) = frame;
+        let moves: Vec<_> = run
+            .iter()
+            .map(|&(kind, from, to)| line(kind, part(from), part(to)))
+            .collect();
+        let axis = part([0.0, 0.0, 1.0]) - part([0.0; 3]);
+        let compact = compact_straight_moves(moves.clone(), Some(transform), axis, FINISHING);
+        (compact, moves)
+    }
+
+    fn identity() -> (Transform, impl Fn([f64; 3]) -> Vec3) {
+        (IDENTITY, Vec3::from_array)
+    }
+
+    /// Rows along work X and Y and a fed rise along the tool axis compact
+    /// alike in an upright mount and in a turned, offset mount whose part
+    /// coordinates carry rounding noise in every component.
+    #[test]
+    fn coalescing_follows_the_posted_work_axes_in_any_mount() {
+        use MoveKind::{Cut, Link};
+        let run = [
+            (Cut, [-2.4, 0.44, 0.14], [0.0, 0.44, 0.14]),
+            (Cut, [0.0, 0.44, 0.14], [2.4, 0.44, 0.14]),
+            (Cut, [2.4, 0.44, 0.14], [2.4, -0.5, 0.14]),
+            (Cut, [2.4, -0.5, 0.14], [2.4, -1.5, 0.14]),
+            (Link, [2.4, -1.5, 0.14], [2.4, -1.5, 1.0]),
+            (Link, [2.4, -1.5, 1.0], [2.4, -1.5, 2.0]),
+        ];
+        let expected = |moves: &[Move]| {
+            let join = |a: &Move, b: &Move| line(a.kind, a.curve.start(), b.curve.end());
+            vec![
+                join(&moves[0], &moves[1]),
+                join(&moves[2], &moves[3]),
+                join(&moves[4], &moves[5]),
+            ]
+        };
+        let (upright, moves) = compact_in(identity(), &run);
+        assert_eq!(upright, expected(&moves));
+        let (turned, moves) = compact_in(turned(), &run);
+        assert!(moves.iter().all(|m| {
+            let delta = m.curve.end() - m.curve.start();
+            (0..3).filter(|&i| delta[i] != 0.0).count() == 3
+        }));
+        assert_eq!(turned, expected(&moves));
+    }
+
+    /// Stations off the posted line, a cut down the tool axis and a cut
+    /// that the next one retraces stay in every mount.
+    #[test]
+    fn coalescing_keeps_stations_the_posted_line_would_miss() {
+        use MoveKind::{Cut, Link};
+        let oblique = [
+            (Cut, [0.0, 0.0, 0.0], [1.0, 0.123456, 0.0]),
+            (Cut, [1.0, 0.123456, 0.0], [2.0, 0.246912, 0.0]),
+        ];
+        let axial = [
+            (Cut, [1.0, 2.0, 0.5], [1.0, 2.0, 0.25]),
+            (Cut, [1.0, 2.0, 0.25], [1.0, 2.0, 0.0]),
+        ];
+        let reversed = [
+            (Cut, [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]),
+            (Cut, [1.0, 1.0, 0.0], [2.0, 1.0, 0.0]),
+            (Cut, [2.0, 1.0, 0.0], [1.5, 1.0, 0.0]),
+        ];
+        for run in [&oblique[..], &axial, &reversed] {
+            for (compact, moves) in [compact_in(identity(), run), compact_in(turned(), run)] {
+                assert_eq!(compact, moves);
+            }
+        }
+        // A fed link may run along the tool axis.
+        let lift = axial.map(|(_, from, to)| (Link, from, to));
+        for (compact, _) in [compact_in(identity(), &lift), compact_in(turned(), &lift)] {
+            assert_eq!(compact.len(), 1);
+        }
+    }
+
+    /// The post rounding share admits four to nine decimals when
+    /// finishing and three to nine when roughing, as the post decides.
+    #[test]
+    fn the_post_rounding_share_bounds_the_coarsest_precision() {
+        for (budget, minimum) in [(FINISHING, 4), (ToleranceBudget::roughing(), 3)] {
+            let precision = PostPrecision::new(budget.share(ToleranceStage::Post));
+            for digits in 0..=10 {
+                assert_eq!(
+                    precision.allows_linear(digits),
+                    (minimum..=9).contains(&digits)
+                );
+            }
+        }
+    }
+
+    /// A station whose cross coordinate rounds to another word than the
+    /// row's ends at a precision the post may use stays. One that rounds
+    /// alike at all of them, or matches exactly on a boundary, goes.
+    #[test]
+    fn coalescing_respects_every_post_rounding_of_the_cross_coordinates() {
+        let compact = |y: [f64; 3], tolerance| {
+            let row = [
+                line(
+                    MoveKind::Cut,
+                    Vec3::new(0.0, y[0], 0.0),
+                    Vec3::new(1.0, y[1], 0.0),
+                ),
+                line(
+                    MoveKind::Cut,
+                    Vec3::new(1.0, y[1], 0.0),
+                    Vec3::new(2.0, y[2], 0.0),
+                ),
+            ];
+            compact_straight_moves(row.to_vec(), Some(IDENTITY), Vec3::Z, tolerance).len()
+        };
+        let roughing = ToleranceBudget::roughing();
+        let across = |boundary: f64| [boundary - 1e-12, boundary + 1e-12, boundary - 1e-12];
+        // The fourth decimal's boundary splits words in both budgets.
+        assert_eq!(compact(across(0.00005), FINISHING), 2);
+        assert_eq!(compact(across(0.00005), roughing), 2);
+        // The third decimal's only in a roughing post.
+        assert_eq!(compact(across(0.0005), FINISHING), 1);
+        assert_eq!(compact(across(0.0005), roughing), 2);
+        // The ninth decimal's in every post.
+        assert_eq!(
+            compact([0.44 + 4.9e-10, 0.44 + 5.1e-10, 0.44 + 4.9e-10], FINISHING),
+            2
+        );
+        assert_eq!(compact([0.44 - 1e-12, 0.44 + 1e-12, 0.44], FINISHING), 1);
+        assert_eq!(compact([0.00005; 3], FINISHING), 1);
+        assert_eq!(compact([-1e-17, 1e-17, 0.0], FINISHING), 1);
     }
 }

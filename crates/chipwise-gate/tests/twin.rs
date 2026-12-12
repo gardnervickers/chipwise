@@ -37,13 +37,6 @@ enum Strategy {
     Contour,
 }
 
-const KNOWN_GAPS: &[(Strategy, &str)] = &[
-    (
-        Strategy::ToyClearing,
-        "In-piece compaction requires a one-component mounting column and part-axis-aligned moves (chipwise-camcore/src/link/in_piece.rs:99,148).",
-    ),
-];
-
 #[derive(Debug)]
 struct Motion {
     kind: MoveKind,
@@ -126,6 +119,8 @@ struct Coupon {
     angle: f64,
     stepover: f64,
     cut_direction: CutDirection,
+    /// Direction of the clearing rows from the upright X axis.
+    row_angle: f64,
 }
 
 const COUPON: Coupon = Coupon {
@@ -136,6 +131,7 @@ const COUPON: Coupon = Coupon {
     angle: 0.23,
     stepover: 0.50,
     cut_direction: CutDirection::Climb,
+    row_angle: 0.0,
 };
 
 struct ClearingRows(ParallelLines);
@@ -261,7 +257,7 @@ fn path(strategy: Strategy, rotation: DQuat, coupon: Coupon) -> TwinPath {
         }],
     };
     let rows = ClearingRows(ParallelLines {
-        angle: 0.0,
+        angle: coupon.row_angle,
         stepover: 0.44,
         direction: LineDirection::OneWay,
         extend: 0.20,
@@ -490,6 +486,10 @@ fn first_divergence(a: &[Motion], b: &[Motion]) -> Option<String> {
 fn twin_divergence(strategy: Strategy, tilt: DQuat, coupon: Coupon) -> Option<String> {
     let a = path(strategy, DQuat::IDENTITY, coupon);
     let b = path(strategy, tilt, coupon);
+    compare_paths(&a, &b)
+}
+
+fn compare_paths(a: &TwinPath, b: &TwinPath) -> Option<String> {
     first_divergence(&a.canonical, &b.canonical)
         .map(|first| format!("canonical {first}"))
         .or_else(|| {
@@ -497,27 +497,38 @@ fn twin_divergence(strategy: Strategy, tilt: DQuat, coupon: Coupon) -> Option<St
         })
 }
 
+/// Joins where one cut continues straight on as another.
+fn split_cuts(moves: &[Motion]) -> usize {
+    moves
+        .windows(2)
+        .filter(|pair| {
+            let [a, b] = pair else { unreachable!() };
+            let (first, second) = (a.tips[1] - a.tips[0], b.tips[1] - b.tips[0]);
+            a.kind == MoveKind::Cut
+                && b.kind == MoveKind::Cut
+                && a.tips[1].distance(b.tips[0]) <= POSITION_TOLERANCE_MM
+                && first.dot(second) > 0.0
+                && first.cross(second).length() <= 1e-9 * first.length() * second.length()
+        })
+        .count()
+}
+
 #[test]
 fn end_to_end_rotated_twins() {
     let tilt =
         DQuat::from_rotation_z(40_f64.to_radians()) * DQuat::from_rotation_x(25_f64.to_radians());
-    let mut unexpected = Vec::new();
-    for strategy in [
+    let divergences: Vec<_> = [
         Strategy::Facing,
         Strategy::ToyContour,
         Strategy::ToyClearing,
         Strategy::Contour,
-    ] {
-        let divergence = twin_divergence(strategy, tilt, COUPON);
-        let gap = KNOWN_GAPS.iter().find(|(name, _)| *name == strategy);
-        match (gap, divergence) {
-            (Some((_, reason)), Some(first)) => eprintln!("{strategy:?}: {reason}\n  {first}"),
-            (Some(_), None) => unexpected.push(format!("{strategy:?}: remove from KNOWN_GAPS")),
-            (None, Some(first)) => unexpected.push(format!("{strategy:?}: {first}")),
-            (None, None) => {}
-        }
-    }
-    assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+    ]
+    .into_iter()
+    .filter_map(|strategy| {
+        twin_divergence(strategy, tilt, COUPON).map(|first| format!("{strategy:?}: {first}"))
+    })
+    .collect();
+    assert!(divergences.is_empty(), "{}", divergences.join("\n"));
 }
 
 /// Facing a smaller off-centre blank with two levels, a narrower cutter
@@ -534,8 +545,53 @@ fn facing_twins_on_an_off_centre_blank_under_an_oblique_turn() {
         angle: -0.9,
         stepover: 0.35,
         cut_direction: CutDirection::Conventional,
+        row_angle: 0.0,
     };
     if let Some(first) = twin_divergence(Strategy::Facing, tilt, coupon) {
         panic!("Facing: {first}");
+    }
+}
+
+/// Clearing rows split at their midpoints post as one cut each along
+/// whichever work axis they follow, upright or turned, and keep their
+/// midpoints in both mounts when they run obliquely to the work axes.
+/// Here also on another blank and cutter, turned about an oblique axis
+/// past a right angle. Compare the whole route, including outside-stock
+/// entry choice and where the feed changes on the way into the cut.
+#[test]
+fn clearing_rows_compact_along_work_axes_in_any_mount() {
+    let tilt =
+        DQuat::from_rotation_z(40_f64.to_radians()) * DQuat::from_rotation_x(25_f64.to_radians());
+    let oblique = DQuat::from_axis_angle(Vec3::new(0.6, -0.2, 0.75).normalize(), 2.4);
+    let other = Coupon {
+        center: [0.1, 0.05],
+        radius: 1.3,
+        top: 0.40,
+        diameter: 0.45,
+        ..COUPON
+    };
+    for (tilt, coupon, row_angle, compact) in [
+        (tilt, COUPON, 0.0, true),
+        (tilt, COUPON, std::f64::consts::FRAC_PI_2, true),
+        (tilt, COUPON, 0.3, false),
+        (oblique, other, std::f64::consts::FRAC_PI_2, true),
+        (oblique, other, 0.3, false),
+    ] {
+        let coupon = Coupon {
+            row_angle,
+            ..coupon
+        };
+        let upright = path(Strategy::ToyClearing, DQuat::IDENTITY, coupon);
+        let turned = path(Strategy::ToyClearing, tilt, coupon);
+        if let Some(first) = compare_paths(&upright, &turned) {
+            panic!("rows at {row_angle} under {tilt:?}: {first}");
+        }
+        for (rotation, path) in [(DQuat::IDENTITY, upright), (tilt, turned)] {
+            let split = [&path.canonical, &path.lowered].map(|moves| split_cuts(moves));
+            assert!(
+                split[0] == split[1] && (split[0] == 0) == compact,
+                "rows at {row_angle} under {rotation:?}: split cuts {split:?}"
+            );
+        }
     }
 }

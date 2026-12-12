@@ -11,6 +11,7 @@ pub mod jerk_time;
 pub mod lower;
 mod machine_clearance;
 mod pose_clearance;
+pub mod precision;
 pub mod profile;
 pub mod profiles;
 pub mod table_seat;
@@ -37,6 +38,7 @@ mod chain;
 mod math;
 pub use chain::RotaryChain;
 use math::Frame;
+pub use math::Frame as WorkFrame;
 pub use math::{IDENTITY, Point, Transform, add, cross, dot, norm, normalize, rotate, scale, sub};
 
 /// Canonical XYZABC slots, in millimeters and degrees.

@@ -477,6 +477,57 @@ pub(super) fn through_air(
     Ok(out)
 }
 
+/// A circumscribed cylinder mesh has arbitrary angular phase. Promote a
+/// straight prefix over intact round stock only when the same promotion
+/// works for *every* phase. For each band, try the end caps and a radial
+/// separating plane at the closest point of its swept centre line. The
+/// actual sweep is still required. Other models keep their own stock proof.
+fn phase_independent_air(
+    checks: &Checks<'_, '_, '_>,
+    curve: Curve3,
+    tool: Unit3,
+    margin: f64,
+) -> bool {
+    let (
+        Some(stock),
+        Some(chipwise_stockview::StockBlank::Cylinder { start, end, .. }),
+        Curve3::Line { from, to },
+    ) = (checks.stock, checks.stock_blank, curve)
+    else {
+        return true;
+    };
+    let Some(axis) = Unit3::new(end - start) else {
+        return false;
+    };
+    let support = |n| stock.source.cylinder_support(from, n);
+    let Some(cap) = support(axis) else {
+        return true;
+    };
+    let travel = to - from;
+    let radial = |v: Vec3| v - axis.get() * v.dot(axis.get());
+    let delta = radial(travel);
+    checks.bands.iter().all(|band| {
+        let clears = |n: Unit3, height: f64| {
+            let along = tool.get().dot(n.get());
+            let bottom = (along * band.z_low).min(along * band.z_high)
+                + travel.dot(n.get()).min(0.0)
+                - band.r_max * tool.get().cross(n.get()).length();
+            bottom > height + margin
+        };
+        if clears(axis, cap) || support(-axis).is_some_and(|height| clears(-axis, height)) {
+            return true;
+        }
+        let at = radial(from - start + tool.get() * band.z_low.midpoint(band.z_high));
+        let t = if delta.length_squared() > 0.0 {
+            (-at.dot(delta) / delta.length_squared()).clamp(0., 1.)
+        } else {
+            0.
+        };
+        Unit3::new(at + delta * t)
+            .is_some_and(|n| support(n).is_some_and(|height| clears(n, height)))
+    })
+}
+
 /// Length of the start of a fed move proved clear of the stock by the
 /// stock margin. The live height field proposes it; a stock sweep proves it.
 fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanError> {
@@ -545,7 +596,11 @@ fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanEr
     // stock proves each trial, and from wherever the height field's guess
     // starts the search ends on the fewest proved steps, so the answer
     // does not depend on how the field's grid lies under the move.
-    let last = ((length - margin) / AIR_STEP_MM).floor();
+    // A rigid transform can round a whole number of steps down by
+    // an ulp. Include a boundary trial in either frame. The swept proof
+    // below still applies the full physical margin at the actual station.
+    let steps = (length - margin) / AIR_STEP_MM;
+    let last = (steps + 32.0 * f64::EPSILON * steps.abs().max(1.0)).floor();
     if last < 0.0 {
         return Ok(0.0);
     }
@@ -558,6 +613,7 @@ fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanEr
             split(motion.curve, air(step)).map(|(above, _)| above)
         };
         match above {
+            Some(curve) if !phase_independent_air(checks, curve, motion.axis, margin) => Ok(false),
             Some(curve) => checks.stock_clear(
                 Motion {
                     curve,
@@ -1148,14 +1204,9 @@ pub(super) fn candidates(
                     }
                 }
             }
-            if checks.options.stock.linking == super::StockLinking::Incoming {
-                // Try the shortest station provably outside the enclosure
-                // before spending a sweep on ambiguous stations near stock.
-                // The ramp and its approach still get their normal checks.
-                choices.sort_by_key(|choice| {
-                    !checks.station_outside_bound(choice.start, checks.options.stock.margin)
-                });
-            }
+            // Keep extensions shortest first. The enclosure can prove
+            // a station clear cheaply, but a rotated box alone must never
+            // give a longer extension priority over a shorter safe one.
         }
         EntryStyle::Predrilled { points } => {
             for &point in points {
