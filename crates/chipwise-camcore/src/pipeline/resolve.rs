@@ -641,12 +641,12 @@ pub(super) fn resolve_passes(
         |times| &mut times.axis_ms,
         |pass| context.orient(pass, locator.as_ref()),
     );
-    let work: Vec<_> = work
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect();
+    let work = work.into_iter().collect::<Result<Vec<_>, _>>()?;
+    // Whether every generated pass is measured outside the selection, so
+    // the operation had nothing to cut. A pass orientation dropped whole is
+    // not.
+    let mut outside_selection = work.iter().all(|pieces| !pieces.is_empty());
+    let work: Vec<_> = work.into_iter().flatten().collect();
     env.progress(0.4, Stage::Admissibility);
     env.progress(0.5, Stage::Contact);
     let located = collect_stage(
@@ -791,6 +791,7 @@ pub(super) fn resolve_passes(
     let mut trimmed = SelectionTrim::default();
     for item in checked {
         let (work, mut checked) = item?;
+        outside_selection &= checked.outside_selection;
         trimmed.boundary += checked.trimmed.boundary;
         trimmed.avoid += checked.trimmed.avoid;
         trimmed.faces += checked.trimmed.faces;
@@ -859,6 +860,9 @@ pub(super) fn resolve_passes(
             ));
         }
         let mut error = empty(job, PlanErrorKind::MotionRemoved);
+        if outside_selection && avoidance.is_empty() {
+            error.outside_selection = Some(trimmed);
+        }
         if let Some(witness) = avoidance.first() {
             error.location = Some(witness.start);
             let component = witness
@@ -1194,6 +1198,9 @@ fn chart_curve(
 }
 
 struct Checked {
+    /// Every sample of the pass was measured outside the selection, and
+    /// nothing else split it or kept a piece of it.
+    outside_selection: bool,
     trimmed: SelectionTrim,
     passes: Vec<CheckedPass>,
     tolerance: ToleranceUse,

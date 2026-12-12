@@ -42,7 +42,8 @@ fn library(kind: OpKind) -> Option<Strategy> {
         OpKind::WrappedTrace => Strategy::WrappedTrace,
         OpKind::RotaryRough => Strategy::RotaryRough,
         OpKind::RotaryFinish => Strategy::RotaryFinish,
-        OpKind::Roughing | OpKind::SteepShallowFinish => return None,
+        OpKind::SteepShallowFinish => Strategy::SteepShallow,
+        OpKind::Roughing => return None,
     })
 }
 
@@ -242,6 +243,27 @@ fn app_cells_stay_declared_apart_from_the_claims() {
         differs.contains(&OpKind::SwarfFinish),
         "SwarfFinish app cells follow its claims"
     );
+}
+
+/// Steep and shallow keeps its own app cells, the setup's axis, and each is
+/// a cell the composed library finish passed, while the library also passes
+/// cells the app does not expose.
+#[test]
+fn steep_shallow_exposes_only_cells_its_library_passed() {
+    let spec = specs()
+        .iter()
+        .find(|spec| spec.native_kind == OpKind::SteepShallowFinish)
+        .unwrap();
+    assert_eq!(spec.capabilities.library, Some("SteepShallow"));
+    assert_eq!(spec.app_supported, SETUP_FIXED);
+    for cell in SETUP_FIXED {
+        assert_eq!(
+            Strategy::SteepShallow.lookup(*cell),
+            Some(Expect::Pass),
+            "{cell:?}"
+        );
+    }
+    assert!(spec.capabilities.supported.len() > SETUP_FIXED.len());
 }
 
 /// The rotary specs take their rows from the gate's rotary domain: only

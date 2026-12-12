@@ -219,6 +219,12 @@ pub struct PlanError {
     /// Every piece `skip_unlinkable` left out, when it left out all of
     /// them; this error is the first. Empty otherwise.
     pub left_out: Box<[PlanError]>,
+    /// Resolution's proof that the operation had nothing to cut: every
+    /// sample of every generated pass was measured outside the selection,
+    /// counted here by the limit that excluded it, and nothing else split,
+    /// dropped or blocked any of its motion. `None` whenever any motion was
+    /// removed for another reason or a value it was judged on was missing.
+    pub outside_selection: Option<super::SelectionTrim>,
 }
 
 impl PlanError {
@@ -410,6 +416,7 @@ impl PlanError {
             pose_hit: None,
             message: message.into(),
             left_out: Box::default(),
+            outside_selection: None,
         }
     }
 

@@ -155,6 +155,19 @@ impl PassResolver<'_, '_, '_> {
         } else {
             fixtures::TrimResult::default()
         };
+        // The pass lies wholly outside the selection only where each of its
+        // samples is measured outside it and nothing else split or shortened
+        // it: no fixture, contact, orientation or accessibility break.
+        let sample_count = located.samples.len();
+        let unbroken = sample_count > 0
+            && trim.leftovers.is_empty()
+            && trim.before.is_none()
+            && trim.after.is_none()
+            && work.split_before.is_none()
+            && work.split_after.is_none()
+            && located.access.is_none()
+            && located.splits.iter().all(Option::is_none);
+        let mut measured_out = 0;
         let mut pieces = Pieces {
             trimmed: SelectionTrim::default(),
             info: work.info,
@@ -347,10 +360,11 @@ impl PassResolver<'_, '_, '_> {
             }
             let tip_only = FILTER && (check_only || (located.explicit && sample.contact.is_none()));
             if FILTER
-                && let Some(reason) =
-                    self.selection_reason(&sample, work.info.depth, tip_only, located.explicit)
+                && let Some(excluded) =
+                    self.excluded(&sample, work.info.depth, tip_only, located.explicit)
             {
-                pieces.split(reason);
+                measured_out += usize::from(excluded.measured);
+                pieces.split(excluded.reason);
                 continue;
             }
             let previous_axis = pieces.samples.last().map(|previous| previous.axis);
@@ -843,6 +857,7 @@ impl PassResolver<'_, '_, '_> {
             return Err(orientation_budget_error(job, at));
         }
         Ok(Checked {
+            outside_selection: unbroken && measured_out == sample_count && pieces.passes.is_empty(),
             trimmed: pieces.trimmed,
             passes: pieces.passes,
             tolerance: located.tolerance,

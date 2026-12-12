@@ -21,6 +21,7 @@ const fn library(strategy: Strategy) -> Capabilities {
 pub(super) const FACING: Capabilities = library(Strategy::Facing);
 pub(super) const PARALLEL: Capabilities = library(Strategy::Parallel);
 pub(super) const WATERLINE: Capabilities = library(Strategy::Waterline);
+pub(super) const STEEP_SHALLOW: Capabilities = library(Strategy::SteepShallow);
 pub(super) const SWARF: Capabilities = library(Strategy::Swarf);
 pub(super) const SCALLOP: Capabilities = library(Strategy::Scallop);
 pub(super) const FLOOR: Capabilities = library(Strategy::Floor);

@@ -1,4 +1,4 @@
-//! Adaptive 3D, parallel, waterline, scallop, pencil, and rest.
+//! Adaptive 3D, parallel, waterline, steep and shallow, scallop, pencil, and rest.
 //!
 //! Owned by WP-25 through WP-28.
 
@@ -12,4 +12,5 @@ pub mod rest_rough;
 pub mod ridge;
 pub mod scallop;
 mod smooth_guide;
+pub mod steep_shallow;
 pub mod waterline;

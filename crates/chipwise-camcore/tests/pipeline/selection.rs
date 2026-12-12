@@ -403,6 +403,97 @@ fn selection_splits_a_chord_crossing_a_notch_between_retained_poses() {
     );
 }
 
+/// Resolution proves an operation had nothing to cut only where it measured
+/// every sample of every pass outside the selection, by whichever limits
+/// excluded them and in either pass order. A sample with no contact to
+/// judge, or one the selection keeps that is then dropped as a sliver,
+/// leaves the same refusal, with no witness, and without the proof.
+#[test]
+fn only_motion_measured_outside_the_selection_proves_nothing_to_cut() {
+    use chipwise_camcore::pipeline::SelectionTrim;
+    let part = flat_part();
+    let (bvh, scene, assembly) = (Bvh::new(&part), scene(&part), ball());
+    let admissible = Admissible::Single(Unit3::Z);
+    let env = env(&bvh, &scene, &assembly, &admissible);
+    let chart = chart();
+    // Slopes from 0.5 to 1 radian, touching 0.5 to 1 mm below the top.
+    let selection = Selection {
+        slope: Some((0.5, 1.0)),
+        height: Some((-1.0, -0.5)),
+        ..Selection::default()
+    };
+    let leaned = Unit3::new(Vec3::new(0.7_f64.sin(), 0.0, 0.7_f64.cos())).unwrap();
+    let flat = Some((Unit3::Z, -0.75));
+    let high = Some((leaned, -0.25));
+    let kept = Some((leaned, -0.75));
+    let line = |contacts: &[Option<(Unit3, f64)>]| {
+        contacts
+            .iter()
+            .zip(-2..)
+            .map(|(contact, x)| {
+                let x = f64::from(x);
+                PoseSample {
+                    contact: contact.map(|(normal, z)| Contact {
+                        point: Point3::new(x, 0.0, z),
+                        normal,
+                    }),
+                    ..explicit(Point3::new(x, 0.0, 0.0))
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let resolved = |lines: &[Vec<PoseSample>]| {
+        let pattern = Passes(
+            lines
+                .iter()
+                .zip(0..)
+                .map(|(samples, id)| Pass::Poses {
+                    info: PassInfo::cut(id, 0.0),
+                    samples: samples.clone(),
+                })
+                .collect(),
+        );
+        let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+        resolve(&job.with_selection(&selection).as_input(), &env)
+    };
+    let bare = |error: &PlanError| {
+        (error.kind.clone(), error.stage, error.location)
+            == (PlanErrorKind::MotionRemoved, Stage::Pattern, None)
+    };
+    assert_eq!(resolved(&[line(&[kept; 5])]).unwrap().passes.len(), 1);
+
+    // Too shallow, and steep enough but too high: two limits, both measured.
+    let shallow = line(&[flat; 5]);
+    let raised = line(&[high; 5]);
+    for lines in [
+        [shallow.clone(), raised.clone()],
+        [raised.clone(), shallow.clone()],
+    ] {
+        let error = resolved(&lines).unwrap_err();
+        assert!(bare(&error), "{error}");
+        assert_eq!(
+            error.outside_selection,
+            Some(SelectionTrim {
+                slope: 5,
+                height: 5,
+                ..SelectionTrim::default()
+            })
+        );
+    }
+    let blind = line(&[flat, flat, None, flat, flat]);
+    let sliver = line(&[flat, flat, kept, flat, flat]);
+    for unproven in [blind, sliver] {
+        for lines in [
+            [shallow.clone(), unproven.clone()],
+            [unproven.clone(), raised.clone()],
+        ] {
+            let error = resolved(&lines).unwrap_err();
+            assert!(bare(&error), "{error}");
+            assert_eq!(error.outside_selection, None);
+        }
+    }
+}
+
 #[test]
 fn check_only_trims_by_tip_depth_even_when_both_original_vertices_are_outside() {
     let part = flat_part();
