@@ -71,7 +71,13 @@ pub fn timed_joint_move(
         span: motion.source.span,
         index: motion.source.index,
     });
-    replay.semantic = Some(match motion.semantic {
+    replay.semantic = Some(move_semantic(motion.semantic));
+    replay
+}
+
+/// The intent of a canonical move in either playback or posted replay.
+pub fn move_semantic(kind: CanonicalKind) -> MoveSemantic {
+    match kind {
         CanonicalKind::Rapid => MoveSemantic::Rapid,
         CanonicalKind::Lead => MoveSemantic::Lead,
         CanonicalKind::Plunge => MoveSemantic::Plunge,
@@ -79,6 +85,5 @@ pub fn timed_joint_move(
         CanonicalKind::Cut => MoveSemantic::Cut,
         CanonicalKind::Link => MoveSemantic::Link,
         CanonicalKind::Retract => MoveSemantic::Retract,
-    });
-    replay
+    }
 }
