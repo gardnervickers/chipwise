@@ -128,6 +128,91 @@ pub struct PlanError {
 }
 
 impl PlanError {
+    /// The failure at its original part-frame witness. The host supplies
+    /// the setup and decides whether an omitted operation is a warning.
+    pub fn finding(&self) -> chipwise_finding::Finding {
+        use super::PoseHitKind;
+        use PlanErrorKind as K;
+        use chipwise_contact::ObstacleKind;
+        use chipwise_cutter::ComponentKind;
+        use chipwise_finding::{At, Body, Class, Code, Finding, Frame, Severity, ToolPart};
+        let (name, class) = match &self.kind {
+            K::InvalidInput => ("invalid_input", Class::Unsupported),
+            K::ThreadPilotMissing => ("thread_pilot_missing", Class::Unsupported),
+            K::ThreadPitchMismatch { .. } => ("thread_pitch_mismatch", Class::Unsupported),
+            K::RegionEmpty => ("empty_region", Class::Skipped),
+            K::NoMaterialRemaining => ("no_material", Class::Skipped),
+            K::InsufficientFluteLength => ("flute_length", Class::Unreachable),
+            K::ToleranceNotAchievable => ("tolerance", Class::Inconclusive),
+            K::HoldingTabPlacement => ("tab_placement", Class::Unsupported),
+            K::StockSectionLimit => ("stock_section_limit", Class::Inconclusive),
+            K::Cancelled => ("cancelled", Class::Inconclusive),
+            K::UnreachableOrientation { .. } => ("unreachable", Class::Unreachable),
+            K::AccessiblePath(_) => ("accessible_path", Class::Unreachable),
+            K::CollisionUnresolved => match self.pose_hit.as_deref() {
+                Some(hit) if hit.kind == PoseHitKind::Travel => {
+                    ("machine_travel", Class::Unreachable)
+                }
+                Some(hit) if hit.unresolved => ("machine_clearance", Class::Inconclusive),
+                Some(_) => ("machine_collision", Class::Collision),
+                None if self.assembly_contact.is_some() => ("assembly_contact", Class::Collision),
+                None => ("clearance", Class::Inconclusive),
+            },
+            K::HolePartCollision => ("hole_part_collision", Class::Gouge),
+            K::HoleFixtureCollision { .. } => ("hole_fixture_collision", Class::Collision),
+            K::NoAdmissibleEntry => ("entry_blocked", Class::Unreachable),
+            K::ExcessFinishStock => ("finish_stock", Class::Excess),
+            K::Contact(_) => ("contact_query", Class::Inconclusive),
+            K::Validation => ("validation", Class::Unsupported),
+        };
+        let mut finding = Finding::new(Code::scoped("plan", name), class, Severity::Error);
+        finding.op = Some(self.op.0.clone());
+        finding.detail = Some(self.message.clone());
+        finding.at = self.location.map(|point| At {
+            frame: Frame::Part,
+            xyz: point.to_array(),
+        });
+        if let Some(hit) = self.pose_hit.as_deref() {
+            finding.machine_part = Some(hit.first.clone());
+            if hit.kind == PoseHitKind::Body {
+                finding.body = Some(match hit.second.as_str() {
+                    "target" => Body::Part,
+                    "in-process stock" => Body::Stock,
+                    _ => Body::Machine(hit.second.clone()),
+                });
+            }
+        } else if let Some(hit) = self.assembly_contact.as_deref() {
+            finding.body = Some(match hit.obstacle_kind {
+                ObstacleKind::Part => Body::Part,
+                ObstacleKind::Stock => Body::Stock,
+                ObstacleKind::Fixture => Body::Fixture(hit.obstacle_name.clone()),
+                ObstacleKind::Machine => Body::Machine(hit.obstacle_name.clone()),
+            });
+            finding.tool_part = match hit.tool_component {
+                ComponentKind::Cutter => Some(ToolPart::Cutter),
+                ComponentKind::Neck | ComponentKind::Shank => Some(ToolPart::Shank),
+                ComponentKind::Holder => Some(ToolPart::Holder),
+                ComponentKind::SpindleNose => {
+                    finding.machine_part = Some("spindle_nose".into());
+                    None
+                }
+            };
+            finding.observed = Some(hit.distance);
+        } else if let K::HoleFixtureCollision {
+            fixture,
+            contact_at,
+            ..
+        } = &self.kind
+        {
+            finding.body = Some(Body::Fixture(fixture.clone()));
+            finding.at.get_or_insert(At {
+                frame: Frame::Part,
+                xyz: contact_at.to_array(),
+            });
+        }
+        finding
+    }
+
     /// Build an error in the context of an operation.
     pub fn new(
         op: &OpId,
@@ -231,6 +316,32 @@ impl std::error::Error for PlanError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planning_identity_depends_on_the_witness_and_condition_not_wording() {
+        use chipwise_finding::{Body, Class, Frame};
+        let mut error = PlanError::machine(
+            &OpId("finish".into()),
+            Stage::Clearance,
+            PoseHit {
+                kind: super::super::PoseHitKind::Body,
+                first: "nose".into(),
+                second: "lug".into(),
+                location: Point3::new(2., 3., 4.),
+                unresolved: false,
+            },
+        );
+        let hit = error.finding();
+        assert_eq!(hit.class, Class::Collision);
+        assert_eq!(hit.at.unwrap().frame, Frame::Part);
+        assert_eq!(hit.body, Some(Body::Machine("lug".into())));
+        assert_eq!(hit.op.as_deref(), Some("finish"));
+        error.message = "Updated presentation".into();
+        assert_eq!(hit.id(), error.finding().id());
+        error.pose_hit.as_mut().unwrap().unresolved = true;
+        assert_eq!(error.finding().class, Class::Inconclusive);
+        assert_ne!(hit.id(), error.finding().id());
+    }
 
     /// A refusal names its place to 0.01 mm, not as raw floats.
     #[test]

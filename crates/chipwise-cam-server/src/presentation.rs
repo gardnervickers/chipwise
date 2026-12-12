@@ -148,6 +148,15 @@ pub(crate) fn snapshot(
                         Some((store, key)) => store.row(&input, &context, key),
                         None => render_row(&input, &context),
                     };
+                    // Attach evidence after rendering so cached wording cannot carry
+                    // a previous revision's witness into the current operation.
+                    if !stale && view["refusal"].is_object()
+                        && let Some(finding) = outcome.and_then(|row| row.planning_finding.as_ref())
+                    {
+                        view["refusal"]["finding"] = json!(finding.id());
+                        view["refusal"]["findingCode"] = json!(finding.code);
+                        view["refusal"]["class"] = json!(finding.class);
+                    }
                     notes.extend(row_notes);
                     view["n"] = json!(n);
                     view["time"] = json!(seconds);

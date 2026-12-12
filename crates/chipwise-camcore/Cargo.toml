@@ -6,6 +6,7 @@ publish = false
 description = "Operation framework for charts, patterns, axis policies, linking, and ordering"
 
 [dependencies]
+chipwise-finding = { path = "../chipwise-finding" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }

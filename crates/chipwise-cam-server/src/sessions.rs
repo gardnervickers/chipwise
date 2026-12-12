@@ -1883,7 +1883,8 @@ pub(crate) fn apply_acceptances(draft: &Draft, verification: &mut Value) {
                 problem["stockReviewChanged"] = json!(true);
             }
         } else if draft.accepted.contains(&problem_key(problem))
-            || draft.accepted.contains(&legacy_note_key(problem))
+            || (problem["finding"].as_str().is_none()
+                && draft.accepted.contains(&legacy_note_key(problem)))
         {
             problem["accepted"] = json!(true);
         }
@@ -3456,6 +3457,11 @@ mod tests {
         // Accepted once, it stays accepted in the next report, reworded and
         // all; the gouge beside it cannot be accepted whatever is recorded.
         let mut draft = Draft::new("cube.step", "");
+        draft.accepted.insert(legacy_note_key(&reworded));
+        let mut old_report = json!({"problems":[reworded.clone()]});
+        apply_acceptances(&draft, &mut old_report);
+        assert_ne!(old_report["problems"][0]["accepted"], true);
+
         draft.accepted.insert(problem_key(&row));
         let gouge = crate::simulation::issue(&Finding {
             setup: Some("top".into()),

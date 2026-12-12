@@ -199,6 +199,16 @@ impl Plan {
         &self.planned.job
     }
 
+    /// Located planner refusals and omissions in operation order.
+    /// These describe work that could not be planned. Verification covers
+    /// the program actually produced and its replay.
+    pub fn planning_findings(&self) -> impl Iterator<Item = &crate::Finding> {
+        self.planned
+            .operation_outcomes
+            .iter()
+            .filter_map(|outcome| outcome.planning_finding.as_ref())
+    }
+
     /// Plan-wide notes for the operator.
     pub fn warnings(&self) -> &[String] {
         &self.planned.warnings

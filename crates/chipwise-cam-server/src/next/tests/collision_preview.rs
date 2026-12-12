@@ -316,6 +316,29 @@ async fn final_operation_stock_replay_blocks_posting_its_colliding_rapid() {
         played["t0"].as_f64().unwrap() < t && t <= played["t1"].as_f64().unwrap(),
         "{found} {played}"
     );
+    let report = call(
+        &app,
+        "GET",
+        &format!("{job}/verify"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let problem = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["kind"] == "rapid_into_stock" && problem["severity"] == "error")
+        .unwrap_or_else(|| panic!("missing rapid finding: {report}"));
+    let key = problem["finding"].as_str().expect("rapid finding ID");
+    call(
+        &app,
+        "POST",
+        &format!("{job}/verify/problems/{key}/accept"),
+        json!({"rev":report["rev"]}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
     let post = call(
         &app,
         "POST",

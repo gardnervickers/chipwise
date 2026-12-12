@@ -290,7 +290,8 @@ async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
         ops(&snapshot).all(|op| !matches!(op["kind"].as_str(), Some("tap" | "threadMill"))),
         "the suggested job has no thread toolpath"
     );
-    verified(&app, &job, snapshot["rev"].as_u64().unwrap()).await;
+    let revision = snapshot["rev"].as_u64().unwrap();
+    let report = verified(&app, &job, revision).await;
     let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
     let readiness = &snapshot["readiness"];
     assert_eq!(readiness["state"], "ready", "{readiness}");
@@ -323,6 +324,53 @@ async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
     );
     assert!(readiness.get("stockLeft").is_none(), "{readiness}");
     assert_eq!(readiness["unfinished"], json!([]), "{readiness}");
+
+    let finding = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["code"] == chipwise_finding::code::THREAD_NOT_CUT.as_str())
+        .expect("thread finding in verification");
+    let key = finding["finding"].as_str().expect("thread finding ID");
+    assert_eq!(thread["acceptable"], true, "{thread}");
+    assert_eq!(thread["accept"], key, "{thread}");
+    let accept = format!("{job}/verify/problems/{key}/accept");
+    let edit = call(
+        &app,
+        "POST",
+        &accept,
+        json!({"rev":revision}),
+        StatusCode::OK,
+    )
+    .await;
+    let next_revision = edit["rev"].as_u64().unwrap();
+    assert_eq!(next_revision, revision + 1);
+    let saved = call(
+        &app,
+        "GET",
+        &format!("{job}/file"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(saved["accepted"], json!([key]));
+    let updated = verified(&app, &job, next_revision).await;
+    assert!(
+        updated["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem["finding"] == key && problem["accepted"] == true),
+        "{updated}"
+    );
+    call(
+        &app,
+        "POST",
+        &accept,
+        json!({"rev":revision}),
+        StatusCode::CONFLICT,
+    )
+    .await;
 }
 
 // A through drill breaks out under the stock, into the gap the parallels
@@ -937,6 +985,13 @@ async fn coupon_thread_mill_adds_a_pilot_before_the_m5_thread() {
         thread["refusal"]["code"], "thread_pilot_missing",
         "{thread}"
     );
+    let refusal = &thread["refusal"];
+    assert!(refusal["finding"].is_string());
+    assert_eq!(refusal["findingCode"], "plan.thread_pilot_missing");
+    let issues = crate::api::workbench::collect_issues(&blocked, None);
+    assert!(issues.iter().any(|row| {
+        row["code"] == refusal["findingCode"] && row["target"]["op"] == thread["id"]
+    }));
     assert_eq!(thread["params"]["pitch"]["value"], 0.8);
     assert_eq!(thread["params"]["threadMajor"]["value"], 5.0);
     assert!(
