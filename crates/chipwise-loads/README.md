@@ -2,12 +2,21 @@
 
 Run either command from the repository root. Both print JSON and use the same [Rust physics model](../../docs/feeds/command-evaluator.md). The example uses frozen profiles, a synthetic path and illustrative process limits. These numbers have no machine qualification.
 
-For display only, `Calculator::preview_engagement` includes all observed
-strips at their sampled widths when some engaged strips are resolved and
-others are uncertain. The simulator marks these readings as partial. The
-estimate can err in either direction. Wholly unresolved samples remain gaps.
-The preview exposes no limit assessment or rate advice. Strict queries and
-reports continue to reject any unresolved contribution.
+For display only, `Calculator::preview_engagement` includes every observed
+contact strip at its sampled width. The simulator marks the estimate as
+partial if even one engaged strip is unresolved, including when all of them
+are unresolved. It can err in either direction. Missing ring evidence,
+unsupported motion and mismatched geometry still leave gaps. The preview
+exposes no limit assessment or rate advice. Strict queries and reports
+withhold loads and suggestions for any unresolved contribution.
+
+The workbench **Stock accuracy** setting changes the replay grid without
+replanning toolpaths. Custom spacing is a maximum in millimeters. The grid
+fits whole cells on each axis, so actual spacing can be slightly finer.
+The sidebar and load sampler use the largest actual pitch for the current
+setup. Hover the value for all three pitches. The drawn volume is capped
+at 384 cells on its longest axis. This display cap does not limit the
+grid used for replay. Finer grids cost more memory and sampling time.
 
 ## Use from a planner or simulator
 
@@ -45,9 +54,9 @@ StockView samples signed angular contact on axial bands along the flank
 and radial bands across a face. Lateral cuts with standard milling shapes
 integrate the modeled edge radius analytically. Plunges, straight ramps,
 drilling and supplied profiles use sampled strips with midpoint phase.
-Refine the step where contact changes rapidly along the nose. A mismatched
-radius or an unresolved engaged band leaves the entire sample without a
-load estimate. The model omits individual insert and chisel-edge geometry.
+Refine the step where contact changes rapidly along the nose. In strict
+reports a mismatched radius or an unresolved engaged band leaves the
+entire sample without a load estimate. The model omits individual insert and chisel-edge geometry.
 
 `Metric::ThrustForceN` reports estimated mean axial force magnitude. The
 calculator checks it against `machine.max_thrust_n` when supplied. A

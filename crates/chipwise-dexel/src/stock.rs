@@ -321,7 +321,8 @@ impl<'a> StockTransfer<'a> {
         })
     }
 
-    fn bounds(&self) -> (Point, Point) {
+    /// Full transferred replay grid bounds in the new setup frame.
+    pub fn bounds(&self) -> (Point, Point) {
         let old = self.previous.grid;
         self.remount_bounds(old.min, old.max)
     }

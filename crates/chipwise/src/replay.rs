@@ -956,16 +956,28 @@ impl StockSweep<'_> {
         Ok((tools, removal, stock_shape))
     }
 
-    /// A finer stock accuracy refines the blank's grid. A transferred stock
-    /// keeps the grid the setup before it was swept on.
+    /// Presets inherit transferred grids. An explicit pitch also applies
+    /// when the new setup rotates the grid off its original axes.
     fn settings(&self, shape: StockShape) -> Result<Settings, String> {
-        let refinement = self.planned.job.stock_accuracy.refinement();
-        let spacing = if self.transfer.is_none() && refinement > 1.0 {
-            let (min, max) = shape.bounds()?;
-            let longest = (0..3).map(|i| max[i] - min[i]).fold(0.0, f64::max);
-            Some(chipwise_dexel::stock::default_spacing(longest) / refinement)
-        } else {
-            None
+        use chipwise_cam::StockAccuracy;
+        use chipwise_dexel::stock::{Grid, default_spacing};
+        let spacing = match self.planned.job.stock_accuracy {
+            StockAccuracy::Custom(mm) => {
+                let (min, max) = match &self.transfer {
+                    Some(transfer) => transfer.bounds(),
+                    None => shape.bounds()?,
+                };
+                // Reject impractical requests before allocating rays or sweeping.
+                Grid::new(min, max, mm)?;
+                Some(mm)
+            }
+            StockAccuracy::Normal => None,
+            _ if self.transfer.is_some() => None,
+            accuracy => {
+                let (min, max) = shape.bounds()?;
+                let longest = (0..3).map(|i| max[i] - min[i]).fold(0.0, f64::max);
+                Some(accuracy.spacing_mm(default_spacing(longest)))
+            }
         };
         Ok(Settings {
             spacing,
