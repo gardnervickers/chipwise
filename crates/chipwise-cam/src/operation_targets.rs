@@ -43,6 +43,7 @@ impl Operation {
             self.geometry_frame = None;
         } else if targets.faces.is_empty()
             && targets.edges.is_empty()
+            && !targets.has_geometry_references()
             && targets.chains.is_empty()
             && targets.stock_chains.is_empty()
             && targets.chain_source.is_none()
@@ -225,6 +226,17 @@ pub(crate) fn geometry(
     templates: &[Value],
     surface: &SurfaceTargets<'_>,
 ) -> Result<Value, String> {
+    let resolved_operation;
+    let operation = if let Some(targets) = operation.targets.as_ref()
+        && targets.has_geometry_references()
+    {
+        let mut scoped = operation.clone();
+        scoped.targets = Some(targets.resolve_geometry_references(surface.part)?);
+        resolved_operation = scoped;
+        &resolved_operation
+    } else {
+        operation
+    };
     let mut result = resolve_geometry(operation, templates, surface)?;
     if operation.kind == OpKind::Thread {
         if let Some(groups) = result.get_mut("regions").and_then(Value::as_array_mut) {

@@ -559,6 +559,8 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
                 .get_or_insert_with(OperationTargets::default);
             entry.faces.extend(unresolved.faces);
             entry.edges.extend(unresolved.edges);
+            entry.face_references.extend(unresolved.face_references);
+            entry.edge_references.extend(unresolved.edge_references);
             entry.chains.extend(unresolved.chains);
             if unresolved.chain_source.is_some() {
                 entry.chain_source = unresolved.chain_source;
@@ -597,6 +599,8 @@ fn split_targets(
     let mut moved = OperationTargets::default();
     (if faces { &mut kept } else { &mut moved }).faces = targets.faces;
     (if edges { &mut kept } else { &mut moved }).edges = targets.edges;
+    (if faces { &mut kept } else { &mut moved }).face_references = targets.face_references;
+    (if edges { &mut kept } else { &mut moved }).edge_references = targets.edge_references;
     (if features { &mut kept } else { &mut moved }).features = targets.features;
     (if filters { &mut kept } else { &mut moved }).filter = targets.filter;
     let kind = kind.parse::<spec::OpKind>().ok();
@@ -639,6 +643,7 @@ fn split_targets(
         && moved.stock_chains.is_empty()
         && moved.faces.is_empty()
         && moved.edges.is_empty()
+        && !moved.has_geometry_references()
         && moved.features.is_empty()
         && moved.filter.is_none();
     (kept, (!empty).then_some(moved))

@@ -16,6 +16,7 @@ use linked_chains::normalize_operations;
 pub mod finish_selection;
 pub mod fixtures;
 pub mod freeform;
+pub mod geometry_identity;
 pub mod job;
 mod job_policy;
 mod model;
@@ -189,7 +190,8 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
     };
     let _timing = timing::stage("STEP mesh");
     let mut mesh = stitched_mesh(&loaded)?;
-    plan::chamfer_edge_data(&loaded, &mut mesh);
+    let edge_entities = plan::chamfer_edge_data(&loaded, &mut mesh);
+    geometry_identity::GeometryIdentity::record(&loaded, &mesh, edge_entities, &mut analysis)?;
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
@@ -3550,6 +3552,7 @@ fn bind_operation(geometry: &mut Value, operation: &Operation) {
         if chains
             || !parked.faces.is_empty()
             || !parked.edges.is_empty()
+            || parked.has_geometry_references()
             || !parked.features.is_empty()
             || parked.filter.is_some()
         {
