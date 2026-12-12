@@ -20,7 +20,7 @@ const ENVELOPE: f64 = RADIUS + ECCENTRICITY;
 
 /// Rough the lobe out of a bar of this radius with a flat end mill, in levels
 /// of this stepdown over this axial reach, through the gate.
-fn rough_lobe(
+pub(super) fn rough_lobe(
     bar_radius: f64,
     reach: f64,
     stepdown: f64,
