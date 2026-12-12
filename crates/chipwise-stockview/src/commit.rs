@@ -1389,7 +1389,12 @@ impl Lowering {
             0.0
         };
         let duration = 60.0 * (length / speed).max(angular);
-        let end = replay.time + duration;
+        let mut end = replay.time + duration;
+        if duration > 0.0 && end == replay.time {
+            // A positive interval shorter than half an ulp of the elapsed time
+            // still has to order this move after the one before it.
+            end = replay.time.next_up();
+        }
         if !end.is_finite() || end <= replay.time || !from.tip.is_finite() || !to.tip.is_finite() {
             return Err(StockError::InvalidInput(
                 "Stock move or duration is not representable",
