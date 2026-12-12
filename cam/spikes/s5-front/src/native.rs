@@ -86,15 +86,8 @@ impl NextPlanner for NativeAdapter {
             })?;
         let recipe = inputs::Recipe::resolve(&input).map_err(invalid)?;
         // Leave one output step for work-frame transformation and NC rounding.
-        // The setup's clearance is a height along the setup's axis. An
-        // indexed operation travels along its own, above the stock there.
-        let rapid_floor = match op.orientation() {
-            Some(_) => None,
-            None => Some(
-                input.roughing_work_clearance_z().map_err(invalid)?
-                    + crate::tolerance::POSTED_TOLERANCE_MM,
-            ),
-        };
+        let rapid_floor =
+            input.roughing_clearance().map_err(invalid)? + crate::tolerance::POSTED_TOLERANCE_MM;
         let chart = recipe.frame.chart();
         let axis = recipe.frame.policy();
         let mut options = link_options();
@@ -205,7 +198,7 @@ struct LivePattern<'a> {
     tool: ToolId,
     clearance_margin: f64,
     /// `None` for travel just above the stock along the operation's axis.
-    rapid_floor: Option<f64>,
+    rapid_floor: f64,
     heights: chipwise_cam::engine::AuthoredHeights,
     /// The machine's top feed and rapid rate, mm/min.
     machine_rates: (f64, f64),
@@ -370,7 +363,7 @@ impl LivePattern<'_> {
         let heights = drive::Heights {
             blank_top: model.blank_max[2],
             above_blank,
-            rapid_floor: self.rapid_floor.unwrap_or(above_blank),
+            rapid_floor: self.rapid_floor,
             travel_clearance,
             retract: self.heights.retract,
             feed: self.heights.feed,

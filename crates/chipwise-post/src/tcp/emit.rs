@@ -271,6 +271,43 @@ pub(super) fn shop_units(value: f64) -> f64 {
     (value * scale).round() / scale
 }
 
+// At a decimal boundary transform roundoff can put a stationary axis
+// one word either side of a tie. Leave that axis modal across any number
+// of rapid blocks. Re-rounding even the *start* risks moving the axis if
+// a previous block already held it. All other words stay explicit.
+fn held_axes(from: Point, to: Point, format: NumberFormat) -> [bool; 3] {
+    let scale = from.into_iter().chain(to).map(f64::abs).fold(1.0, f64::max);
+    let quantum = format.quantum();
+    let noise = (32.0 * f64::EPSILON * scale).min(quantum * 1e-5);
+    std::array::from_fn(|i| {
+        (from[i] - to[i]).abs() <= noise
+            && ((to[i] / quantum).fract().abs() - 0.5).abs() * quantum <= noise
+    })
+}
+
+#[test]
+fn stationary_rapid_words_survive_half_quantum_roundoff() {
+    for digits in [3, 4, 6] {
+        let format = num(digits);
+        for sign in [-1., 1.] {
+            let middle = sign * 12345.5 * format.quantum();
+            let start = [middle.next_down(), -5., 1.];
+            let end = [middle.next_up(), -5. + format.quantum(), 15.];
+            assert_ne!(
+                format.rounded(start[0]).unwrap(),
+                format.rounded(end[0]).unwrap()
+            );
+            assert_eq!(held_axes(start, end, format), [true, false, false]);
+            // The second block starts and ends on the opposite side of
+            // the tie from the last emitted word.
+            let next = [end[0], end[1], 20.];
+            assert!(held_axes(end, next, format)[0]);
+            let step = [end[0] + format.quantum(), end[1], 25.];
+            assert!(!held_axes(next, step, format)[0]);
+        }
+    }
+}
+
 impl Plan<'_> {
     pub(super) fn spindle_speed(&self, rpm: f64) -> f64 {
         if self.precise_spindle {
@@ -1945,8 +1982,14 @@ impl<'a> Writer<'a> {
         if self.plan.pivot {
             return self.pivot_line(motion, from, to, fraction);
         }
-        let still_tip = grid(self.linear, from).map_err(|e| self.bad(e))?
-            == grid(self.linear, to).map_err(|e| self.bad(e))?;
+        let held = if motion.motion == TcpMotion::Rapid && abc(motion.from) == abc(motion.to) {
+            held_axes(from, to, self.linear)
+        } else {
+            [false; 3]
+        };
+        let start = grid(self.linear, from).map_err(|e| self.bad(e))?;
+        let end = grid(self.linear, to).map_err(|e| self.bad(e))?;
+        let still_tip = (0..3).all(|i| held[i] || start[i] == end[i]);
         let a = grid(self.rotary, abc(motion.from)).map_err(|e| self.bad(e))?;
         let b = grid(self.rotary, abc(motion.to)).map_err(|e| self.bad(e))?;
         let delta = sub(b, a);
@@ -1979,7 +2022,7 @@ impl<'a> Writer<'a> {
             None => {}
         }
         if !still_tip {
-            self.coordinates(&mut words, XYZ, to, self.linear)?;
+            self.linear_words(&mut words, to, held)?;
         }
         if self.plan.vector && delta != [0.0; 3] {
             let axis = self
@@ -2076,20 +2119,26 @@ impl<'a> Writer<'a> {
             .ok_or_else(|| self.bad("A turning move exceeds the post linearization work limit"))?;
         let turning = grid(self.rotary, abc(motion.from)).map_err(|e| self.bad(e))?
             != grid(self.rotary, abc(motion.to)).map_err(|e| self.bad(e))?;
-        let kin = self.plan.kin.as_ref();
-        let mut previous = grid(self.linear, pivot::carriage(kin, from, angles(0.0), gauge))
-            .map_err(|e| self.bad(e))?;
+        let start = pivot::carriage(self.plan.kin.as_ref(), from, angles(0.0), gauge);
+        let mut previous = grid(self.linear, start).map_err(|e| self.bad(e))?;
         for piece in 1..=count {
             let local = [
                 (piece - 1) as f64 / count as f64,
                 piece as f64 / count as f64,
             ];
             let tip = add(from, scale(sub(to, from), local[1]));
-            let target = grid(
-                self.linear,
-                pivot::carriage(self.plan.kin.as_ref(), tip, angles(local[1]), gauge),
-            )
-            .map_err(|e| self.bad(e))?;
+            let target = pivot::carriage(self.plan.kin.as_ref(), tip, angles(local[1]), gauge);
+            let held = if rapid && abc(motion.from) == abc(motion.to) {
+                held_axes(start, target, self.linear)
+            } else {
+                [false; 3]
+            };
+            let mut target = grid(self.linear, target).map_err(|e| self.bad(e))?;
+            for i in 0..3 {
+                if held[i] {
+                    target[i] = previous[i];
+                }
+            }
             let rotary = grid(self.rotary, angles(local[1])).map_err(|e| self.bad(e))?;
             let still = target == previous;
             if still && rotary == self.angles {
@@ -2097,7 +2146,7 @@ impl<'a> Writer<'a> {
             }
             let mut words = vec![if rapid { "G0" } else { "G1" }.to_string()];
             if !still {
-                self.coordinates(&mut words, XYZ, target, self.linear)?;
+                self.linear_words(&mut words, target, held)?;
             }
             for axis in self.request.machine.rotaries() {
                 let i = axis.name.index() - 3;
@@ -2213,6 +2262,24 @@ impl<'a> Writer<'a> {
         }
         words.push(mode.into());
         words.push(self.feed.word('F', feed).map_err(|e| self.bad(e))?);
+        Ok(())
+    }
+
+    fn linear_words(
+        &self,
+        words: &mut Vec<String>,
+        target: Point,
+        held: [bool; 3],
+    ) -> Result<(), Error> {
+        for i in 0..3 {
+            if !held[i] {
+                words.push(
+                    self.linear
+                        .word(XYZ[i].into(), target[i])
+                        .map_err(|e| self.bad(e))?,
+                );
+            }
+        }
         Ok(())
     }
 

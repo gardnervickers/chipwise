@@ -1,17 +1,58 @@
 //! Multi-tool sequencing and readback failures for authored modal events.
 
 use chipwise_gcode::contract::{EventKind, Severity};
-use chipwise_geom::{Curve3, Point3, Unit3};
-use chipwise_kinematics::{LoweredTool, LoweringError, PoseClearance, Setup, TcpMotion, lower};
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3};
+use chipwise_kinematics::{
+    IDENTITY, Joints, LoweredReposition, LoweredTool, LoweringError, PoseClearance, Setup,
+    TcpMotion, lower,
+    lower::{Floor, SetupEnvelope},
+};
 use chipwise_sim::motion::{decode_with_tools, interpret_with_kinematics};
 use chipwise_toolpath::{
-    CoolantMode, Feed, MachineEvent, Move, MoveKind, Span, SpindleDirection, Toolpath,
+    Clearance, CoolantMode, Feed, MachineEvent, Move, MoveKind, MoveTag, RepositionReason, Span,
+    SpindleDirection, Toolpath,
 };
 
 use super::{
-    ErrorKind, Job, LoweredItem, OpId, Options, ToolAssignment, ToolId, WorkOffset, movement,
-    mutate,
+    ErrorKind, Job, LoweredItem, OpId, Options, ToolAssignment, ToolId, WorkOffset, mount_rx,
+    movement, mutate,
 };
+
+/// A table with one rotary, through TCP in both dialects and through the
+/// pivot post.
+const TABLES: [(&str, &str); 3] = [
+    ("xyza-table-tcp", "linuxcnc-tcp"),
+    ("xyza-table-tcp", "iso-tcp"),
+    ("xyza-table", "linuxcnc-pivot"),
+];
+
+/// Hold the fixture operation's rapids to a part-frame plane.
+fn hold(job: &mut Job, normal: Unit3, height: f64) {
+    job.options
+        .rapid_clearance_by_op
+        .insert("fixture-op".into(), Some(Floor { normal, height }));
+}
+
+/// Mark a lowered rapid as checked by the linker.
+fn certify(job: &mut Job, item: usize) {
+    let LoweredItem::Move(rapid) = &mut job.lowered.items[item] else {
+        unreachable!();
+    };
+    rapid.tag = Some(MoveTag {
+        rapid_clearance_certified: true,
+        ..Default::default()
+    });
+}
+
+/// The readback's refusal of the program the post writes for `job`.
+fn refused(job: &Job, dialect: &str) -> chipwise_post::tcp::Error {
+    chipwise_post::tcp::post(
+        &job.request(),
+        chipwise_post::tcp::lookup(dialect).unwrap().as_ref(),
+        &Options::default(),
+    )
+    .unwrap_err()
+}
 
 #[test]
 fn xyz_readback_requires_a_certificate_for_low_lateral_rapid() {
@@ -33,22 +74,270 @@ fn xyz_readback_requires_a_certificate_for_low_lateral_rapid() {
         .position(|block| block == "G0 X-4.3688 Y9.9998 Z0.0797")
         .unwrap()
         + 1;
-    job.options
-        .xyz_rapid_clearance_by_op
-        .insert("fixture-op".into(), 15.0);
+    hold(&mut job, Unit3::Z, 15.0);
     let error = job.verify("linuxcnc-tcp", &options, &historical.text);
     assert_eq!(error.kind, ErrorKind::Readback);
     assert_eq!(error.line, Some(line));
     assert!(error.message.contains("has no clearance certificate"));
 
-    let LoweredItem::Move(rapid) = &mut job.lowered.items[1] else {
-        unreachable!();
-    };
-    rapid.tag = Some(chipwise_toolpath::MoveTag {
-        rapid_clearance_certified: true,
-        ..Default::default()
-    });
+    certify(&mut job, 1);
     assert_eq!(job.post("linuxcnc-tcp", &options).text, historical.text);
+}
+
+/// The same low rapid across the tool axis with a table locked at its
+/// zero index, where the tool moves over the part as on a fixed-axis
+/// machine: with TCP on, and through the pivot post.
+#[test]
+fn locked_rotary_readback_requires_a_certificate_for_low_lateral_rapid() {
+    let from = [-4.365, 9.7804, 0.0797, 0.0, 0.0, 0.0];
+    let to = [-4.3688, 9.9998, 0.0797, 0.0, 0.0, 0.0];
+    for (profile, dialect) in TABLES {
+        let mut job = Job::new(
+            profile,
+            vec![
+                super::line([from[0], from[1], -19.8, 0.0, 0.0, 0.0], from),
+                LoweredItem::Move(movement(TcpMotion::Rapid, from, to)),
+            ],
+        );
+        let options = Options::default();
+        let historical = job.post(dialect, &options);
+        let line = historical.move_lines[1].lines.unwrap().first;
+        hold(&mut job, Unit3::Z, 15.0);
+        let error = job.verify(dialect, &options, &historical.text);
+        assert_eq!(error.kind, ErrorKind::Readback, "{profile} {dialect}");
+        assert_eq!(error.line, Some(line), "{profile} {dialect}");
+        assert!(
+            error.message.contains("has no clearance certificate"),
+            "{profile} {dialect}: {error}"
+        );
+        // Held to a clearance with no level and no setup bounds, nothing
+        // says where the rapid is clear: it is refused, not passed.
+        job.options
+            .rapid_clearance_by_op
+            .insert("fixture-op".into(), None);
+        let error = job.verify(dialect, &options, &historical.text);
+        assert_eq!(error.line, Some(line), "{profile} {dialect}");
+        assert!(
+            error.message.contains("does not bound"),
+            "{profile} {dialect}: {error}"
+        );
+
+        hold(&mut job, Unit3::Z, 15.0);
+        certify(&mut job, 1);
+        assert_eq!(job.post(dialect, &options).text, historical.text);
+    }
+}
+
+/// A 40 x 20 x 20 mm block about the part origin, and a jaw at its end
+/// that tools keep 2 mm from.
+fn block_and_jaw() -> SetupEnvelope {
+    SetupEnvelope {
+        stock: Aabb3 {
+            min: Point3::new(-20., -10., -10.),
+            max: Point3::new(20., 10., 10.),
+        },
+        bar: None,
+        obstacles: vec![(
+            Aabb3 {
+                min: Point3::new(-26., -14., -12.),
+                max: Point3::new(-20., 14., 6.),
+            },
+            2.,
+        )],
+    }
+}
+
+/// The greatest height along `axis` of every corner of the envelope, with
+/// the distance kept from the jaw.
+fn highest_corner(envelope: &SetupEnvelope, axis: Unit3) -> f64 {
+    let corners = |bounds: Aabb3| {
+        (0..8).map(move |corner| {
+            let pick = |bit: usize, low: f64, high: f64| {
+                if corner & (1 << bit) == 0 { low } else { high }
+            };
+            axis.get().dot(Point3::new(
+                pick(0, bounds.min.x, bounds.max.x),
+                pick(1, bounds.min.y, bounds.max.y),
+                pick(2, bounds.min.z, bounds.max.z),
+            ))
+        })
+    };
+    envelope
+        .obstacles
+        .iter()
+        .flat_map(|&(bounds, margin)| corners(bounds).map(move |height| height + margin))
+        .chain(corners(envelope.stock))
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// Feed down the tool axis to 6 mm under `floor`, cross the axis there,
+/// rise along the axis to the floor and cross back on it. Heights are
+/// along `axis` from the part origin.
+fn crossings(axis: Unit3, rotary: [f64; 3], floor: f64) -> Vec<LoweredItem> {
+    let across = axis.any_orthonormal_pair().0.get();
+    let at = |along: f64, height: f64| -> Joints {
+        let tip = across * along + axis.get() * height;
+        [tip.x, tip.y, tip.z, rotary[0], rotary[1], rotary[2]]
+    };
+    let rapid = |from, to| LoweredItem::Move(movement(TcpMotion::Rapid, from, to));
+    vec![
+        super::line(at(-5., floor + 2.), at(-5., floor - 6.)),
+        rapid(at(-5., floor - 6.), at(5., floor - 6.)),
+        rapid(at(5., floor - 6.), at(5., floor)),
+        rapid(at(5., floor), at(-5., floor)),
+    ]
+}
+
+/// The same four moves over the same block: with a table locked at an
+/// index, under an upright and a tilted mounting, and on a fixed-axis
+/// machine mounted so that its Z is that index's tool axis. Every post
+/// states them in its own words, and every readback holds them to the same
+/// part-frame planes: the crossing 6 mm under the setup's clearance needs
+/// the linker's certificate, the rapid along the axis and the crossing on
+/// the clearance need none, and a level the operation asks for 5 mm
+/// higher takes the second crossing too.
+#[test]
+fn indexed_and_fixed_axis_readbacks_hold_a_rapid_to_the_same_clearance() {
+    let envelope = block_and_jaw();
+    let tilted = mount_rx(0.2, [3., -2., 4.]);
+    for (profile, dialect) in TABLES {
+        for (mounting, angle) in [
+            (IDENTITY, 28.),
+            (IDENTITY, 90.),
+            (IDENTITY, 200.),
+            (tilted, 28.),
+            (tilted, 90.),
+        ] {
+            let mut indexed = Job::new(profile, Vec::new());
+            indexed.setup.work_from_part = mounting;
+            let kin = indexed.machine.kinematics(&indexed.setup).unwrap();
+            let axis = kin.forward([0., 0., 0., angle, 0., 0.]).axis;
+            let axis = Unit3::new(Vec3::from_array(axis)).unwrap();
+            let top = highest_corner(&envelope, axis);
+            assert!((envelope.top(axis) - top).abs() < 1e-12);
+            // The withdrawal distance of the default lowering options.
+            let floor = top + 10.;
+            indexed.lowered.items = crossings(axis, [angle, 0., 0.], floor);
+            let (x, y) = axis.any_orthonormal_pair();
+            let [x, y, z] = [x, y, axis].map(|row| row.get().to_array());
+            let mut fixed = Job::new("xyz", crossings(axis, [0.; 3], floor));
+            fixed.setup.work_from_part = [
+                x[0], x[1], x[2], 7., y[0], y[1], y[2], -3., z[0], z[1], z[2], 5., 0., 0., 0., 1.,
+            ];
+            for (name, mut job, dialect) in [
+                ("indexed", indexed, dialect),
+                ("fixed", fixed, "linuxcnc-tcp"),
+            ] {
+                let context = format!("{name} {profile} {dialect} A{angle}");
+                let options = Options::default();
+                job.options.setup_envelope = Some(envelope.clone());
+                let free = job.post(dialect, &options);
+                let [low, level] = [1, 3].map(|i| free.move_lines[i].lines.unwrap().first);
+                job.options
+                    .rapid_clearance_by_op
+                    .insert("fixture-op".into(), None);
+                let error = refused(&job, dialect);
+                assert_eq!(
+                    (error.kind, error.line, error.item),
+                    (ErrorKind::Readback, Some(low), Some(1)),
+                    "{context}: {error}"
+                );
+                assert!(
+                    error.message.contains("has no clearance certificate"),
+                    "{context}: {error}"
+                );
+                certify(&mut job, 1);
+                assert_eq!(job.post(dialect, &options).text, free.text, "{context}");
+
+                hold(&mut job, axis, floor + 5.);
+                let error = refused(&job, dialect);
+                assert_eq!(
+                    (error.kind, error.line, error.item),
+                    (ErrorKind::Readback, Some(level), Some(3)),
+                    "{context}: {error}"
+                );
+                certify(&mut job, 3);
+                assert_eq!(job.post(dialect, &options).text, free.text, "{context}");
+            }
+        }
+    }
+}
+
+/// One operation crosses low at A0, turns the table to A90 with the tool
+/// down, and crosses again there. Each crossing is held to the setup's top
+/// along the tool axis of its own index: 10 mm up at A0 and 30 mm out at
+/// A90, whatever its work Z. The turn between them is not fixed-axis
+/// motion and is not held to either.
+#[test]
+fn mixed_locked_and_turning_rapids_are_held_at_each_index_and_not_through_the_turn() {
+    let envelope = SetupEnvelope {
+        stock: Aabb3 {
+            min: Point3::new(-20., -30., -10.),
+            max: Point3::new(20., 30., 10.),
+        },
+        bar: None,
+        obstacles: Vec::new(),
+    };
+    for (profile, dialect) in TABLES {
+        let mut job = Job::new(profile, Vec::new());
+        let kin = job.machine.kinematics(&job.setup).unwrap();
+        let axis = |angle: f64| Vec3::from_array(kin.forward([0., 0., 0., angle, 0., 0.]).axis);
+        let (up, side) = (axis(0.), axis(90.));
+        assert_eq!(envelope.top(Unit3::new(up).unwrap()), 10.);
+        assert!((envelope.top(Unit3::new(side).unwrap()) - 30.).abs() < 1e-12);
+        let pose = |tip: Vec3, angle: f64| -> Joints { [tip.x, tip.y, tip.z, angle, 0., 0.] };
+        let upright = |along: f64, height: f64| pose(Vec3::X * along + up * height, 0.);
+        let turned = |along: f64, height: f64, z: f64| {
+            pose(Vec3::X * along + side * height + Vec3::Z * z, 90.)
+        };
+        let rapid = |from, to| movement(TcpMotion::Rapid, from, to);
+        job.lowered.items = vec![
+            super::line(upright(-5., 25.), upright(-5., 15.)),
+            // 5 mm under the clearance at A0.
+            LoweredItem::Move(rapid(upright(-5., 15.), upright(5., 15.))),
+            LoweredItem::Reposition(LoweredReposition {
+                reason: RepositionReason::OrientationChange,
+                via: Clearance::Sphere {
+                    center: Point3::ZERO,
+                    radius: 60.,
+                },
+                expanded: vec![rapid(upright(5., 15.), turned(5., 35., 50.))],
+            }),
+            // 5 mm under the clearance at A90, at work Z50.
+            LoweredItem::Move(rapid(turned(5., 35., 50.), turned(-5., 35., 50.))),
+            LoweredItem::Move(rapid(turned(-5., 35., 50.), turned(-5., 45., 50.))),
+            // 5 mm over the clearance at A90, down to work Z-8.
+            LoweredItem::Move(rapid(turned(-5., 45., 50.), turned(5., 45., -8.))),
+        ];
+        let options = Options::default();
+        let free = job.post(dialect, &options);
+        let lines = |index: usize| free.move_lines[index].lines.unwrap();
+        let turn = free.text.lines().nth(lines(2).last - 1).unwrap();
+        assert!(turn.starts_with("G0 ") && turn.contains("A90"), "{turn}");
+
+        job.options.setup_envelope = Some(envelope.clone());
+        job.options
+            .rapid_clearance_by_op
+            .insert("fixture-op".into(), None);
+        for crossing in [1, 3] {
+            let error = refused(&job, dialect);
+            assert_eq!(
+                (error.kind, error.line, error.item),
+                (
+                    ErrorKind::Readback,
+                    Some(lines(crossing).first),
+                    Some(crossing)
+                ),
+                "{profile} {dialect}: {error}"
+            );
+            assert!(
+                error.message.contains("has no clearance certificate"),
+                "{profile} {dialect}: {error}"
+            );
+            certify(&mut job, crossing);
+        }
+        assert_eq!(job.post(dialect, &options).text, free.text);
+    }
 }
 
 #[test]
@@ -69,9 +358,7 @@ fn xyz_tool_change_entry_rounds_up_to_keep_fractional_clearance() {
         ],
     );
     job.options.xyz_entry_clearance_z = Some(floor);
-    job.options
-        .xyz_rapid_clearance_by_op
-        .insert("fixture-op".into(), floor);
+    hold(&mut job, Unit3::Z, floor);
     let options = Options {
         linear_decimals: Some(4),
         ..Options::default()
@@ -534,7 +821,7 @@ fn modal_readback_rejects_event_feed_offset_and_tcp_mutations_at_the_source_line
 
 #[test]
 fn table_indexes_at_clearance_and_approaches_the_new_tools_own_start() {
-    use chipwise_toolpath::{Clearance, Pose, RepositionReason};
+    use chipwise_toolpath::Pose;
     for (profile, dialect, index) in [
         ("xyza-table", "linuxcnc-pivot", "G0 A28"),
         ("xyzac-table-table", "linuxcnc-tcp", "G0 C0 A28"),

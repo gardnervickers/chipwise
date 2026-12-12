@@ -228,21 +228,24 @@ impl<'a> NextPlanInput<'a> {
         )
     }
 
-    /// Setup clearance for a fixed-axis roughing strategy, in work Z.
-    /// Use the original blank so earlier cuts cannot lower the post's plane.
-    pub fn roughing_work_clearance_z(&self) -> Result<f64, String> {
+    /// Minimum uncertified lateral rapid height in the operation chart.
+    /// Project the original setup stock and obstacles as the post does at
+    /// this locked tool axis. Earlier cuts never lower the setup plane.
+    pub fn roughing_clearance(&self) -> Result<f64, String> {
+        use chipwise_geom::{Point3, PointIn};
+        let frame = self.frame.clone()?;
+        let origin = frame
+            .frame
+            .apply_point(PointIn::new(Point3::ZERO))
+            .into_inner();
         let (env, _) =
             self.chain_geometry
                 .environment(self.part, self.job, self.chain.inputs.library)?;
-        let stock = env
-            .stock
-            .material_bounds()
-            .ok_or("Missing stock clearance bounds")?;
-        let setup = setup_mount(self.resolved_setup)?;
         let fixtures = environment::collect_fixture_meshes(self.resolved_setup, |_| true)?;
-        let obstacles = std::iter::once((env.part.bounds(), 0.0))
-            .chain(fixtures.iter().map(|fixture| (fixture.mesh.bounds(), 0.0)));
-        let automatic = chain::xyz_setup_top(&setup, stock, obstacles)
+        let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+        let scene = chain::clearance_scene(&env.part, &fixtures, 0.0).map_err(|e| e.to_string())?;
+        let envelope = chipwise_chain::setup_envelope(&env.stock, &scene)?;
+        let automatic = envelope.top(frame.axis) - frame.axis.get().dot(origin)
             + chipwise_kinematics::LowerOptions::default().rewind_distance_mm;
         let key = spec::settings::CLEARANCE.native;
         let requested = self.operation.params()[key]["value"]

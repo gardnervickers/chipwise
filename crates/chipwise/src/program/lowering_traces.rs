@@ -179,7 +179,7 @@ impl MotionInputs<'_> {
             chain::lower_indexed(input, &control, self.indexes, self.incoming)
         }?;
         for &(operation, requested) in self.roughing_clearances {
-            output.require_xyz_rapid_clearance(operation, requested);
+            output.require_rapid_clearance(operation, requested)?;
         }
         check_cancel()?;
         Ok(output)

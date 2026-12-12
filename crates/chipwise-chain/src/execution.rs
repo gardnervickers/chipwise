@@ -5,7 +5,7 @@ use chipwise_finding::{Class, Finding, Severity, code};
 use chipwise_geom::{Aabb3, Vec3};
 use chipwise_kinematics::{
     Joints, LoweringError,
-    lower::{LowerControl, OperationStore, lower_reusing, lower_with_control},
+    lower::{LowerControl, OperationStore, SetupEnvelope, lower_reusing, lower_with_control},
 };
 use chipwise_stockview::{StockBlank, StockSnapshot};
 use sha2::{Digest as _, Sha256};
@@ -178,35 +178,18 @@ pub fn lower_program(
         },
         ..LowerOptions::default()
     };
+    // What bounds the entry clearance of a setup also bounds the floor under
+    // its posted rapids, at whatever angle a table or head holds the tool.
+    let envelope = setup_envelope(input.stock, input.scene);
     let axes = input.machine.rotaries();
     if input.setup.start_joints.is_none()
         && axes
             .iter()
             .all(|axis| axis.side == chipwise_tools::RotarySide::Table)
     {
-        // The distance source's box is the material box when its boundary
-        // stays inside it, so only a boundary that may reach past it is built.
-        let stock = if input.stock.boundary_within_bounds() {
-            input.stock.material_bounds()
-        } else {
-            let source = input.stock.distance_source().map_err(|e| e.to_string())?;
-            source.bounds()
-        }
-        .ok_or("Missing stock clearance bounds")?;
-        let obstacles = input
-            .scene
-            .obstacles()
-            .map(|obstacle| {
-                let bounds = obstacle
-                    .source
-                    .bounds()
-                    .ok_or_else(|| format!("Missing clearance bounds for {}", obstacle.name))?;
-                Ok((
-                    bounds,
-                    obstacle.required_clearance + obstacle.allowance.max(0.0),
-                ))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let SetupEnvelope {
+            stock, obstacles, ..
+        } = envelope.clone()?;
         if axes.is_empty() {
             options.xyz_entry_clearance_z =
                 Some(xyz_setup_top(input.setup, stock, obstacles) + options.rewind_distance_mm);
@@ -222,6 +205,7 @@ pub fn lower_program(
             );
         }
     }
+    options.setup_envelope = envelope.ok();
     let all = AssemblyClearance {
         tools: &clearances,
         by_op,
@@ -273,6 +257,45 @@ pub fn lower_program(
         setup: input.setup.clone(),
         options,
         collision_preview,
+    })
+}
+
+/// Boxes around the stock and each obstacle of the scene, with the round
+/// bar the stock was cut from when it has one.
+pub fn setup_envelope(
+    stock: &dyn StockView,
+    scene: &ClearanceScene<'_>,
+) -> Result<SetupEnvelope, String> {
+    // The distance source's box is the material box when its boundary
+    // stays inside it, so only a boundary that may reach past it is built.
+    let bounds = if stock.boundary_within_bounds() {
+        stock.material_bounds()
+    } else {
+        let source = stock.distance_source().map_err(|e| e.to_string())?;
+        source.bounds()
+    }
+    .ok_or("Missing stock clearance bounds")?;
+    let obstacles = scene
+        .obstacles()
+        .map(|obstacle| {
+            let bounds = obstacle
+                .source
+                .bounds()
+                .ok_or_else(|| format!("Missing clearance bounds for {}", obstacle.name))?;
+            Ok((
+                bounds,
+                obstacle.required_clearance + obstacle.allowance.max(0.0),
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let bar = match stock.enclosing_blank() {
+        Some(StockBlank::Cylinder { start, end, radius }) => Some((start, end, radius)),
+        _ => None,
+    };
+    Ok(SetupEnvelope {
+        stock: bounds,
+        bar,
+        obstacles,
     })
 }
 
@@ -585,6 +608,276 @@ fn table_sweep_top(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chipwise_cutter::{AssemblyGeometry, Cutter, CutterShape};
+    use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag, OpId, ToolId};
+
+    /// A 40 x 20 x 20 mm block about the part origin.
+    const BLOCK: StockBlank = StockBlank::Box(Aabb3 {
+        min: Point3::new(-20., -10., -10.),
+        max: Point3::new(20., 10., 10.),
+    });
+
+    /// Where the crossings start: 5 mm to one side, 12 mm over the block.
+    fn start(axis: Unit3) -> Point3 {
+        let top = BLOCK.support_height(axis);
+        axis.any_orthonormal_pair().0.get() * -5. + axis.get() * (top + 12.)
+    }
+
+    /// Feed down the tool axis to 4 mm over the block and cross it with a
+    /// rapid, feed up to 10.5 mm over it and cross back with another, and
+    /// feed out to 12 mm over it. Each rapid is certified or not.
+    fn crossings(axis: Unit3, certified: [bool; 2]) -> Toolpath {
+        let top = BLOCK.support_height(axis);
+        let across = axis.any_orthonormal_pair().0.get();
+        let at = |along: f64, over: f64| across * along + axis.get() * (top + over);
+        let movement = |from, to, kind, feed, rapid_clearance_certified| Move {
+            curve: Curve3::line(from, to).unwrap(),
+            kind,
+            feed,
+            tag: MoveTag {
+                rapid_clearance_certified,
+                ..MoveTag::default()
+            },
+        };
+        let fed = Feed::PerMinute(300.);
+        let rapid =
+            |from, to, certified| movement(from, to, MoveKind::Rapid, Feed::Rapid, certified);
+        Toolpath {
+            op: OpId("rough".into()),
+            tool: ToolId("ball".into()),
+            spans: vec![Span::ConstantAxis {
+                axis,
+                moves: vec![
+                    movement(start(axis), at(-5., 4.), MoveKind::Plunge, fed, false),
+                    rapid(at(-5., 4.), at(5., 4.), certified[0]),
+                    movement(at(5., 4.), at(5., 10.5), MoveKind::Retract, fed, false),
+                    rapid(at(5., 10.5), at(-5., 10.5), certified[1]),
+                    movement(at(-5., 10.5), at(-5., 12.), MoveKind::Retract, fed, false),
+                ],
+            }],
+            tolerance: Default::default(),
+        }
+    }
+
+    /// Lower the crossings against the block and post them. `held` holds
+    /// the operation's rapids to its clearance, with the level it asks for.
+    fn post_crossings(
+        machine: &MachineModel,
+        setup: &Setup,
+        index: Option<Joints>,
+        axis: Unit3,
+        certified: [bool; 2],
+        held: Option<Option<f64>>,
+    ) -> Result<(LowerOutput, tcp::Posted), ChainError> {
+        let stock = chipwise_stockview::AnalyticStock::new(BLOCK, 0.01).unwrap();
+        let assembly = Assembly::new(
+            Cutter::new(CutterShape::Ball { diameter: 6. }, 12.).unwrap(),
+            AssemblyGeometry {
+                stickout: 30.,
+                shank_diameter: 6.,
+                neck: None,
+                gauge_length: Some(50.),
+                spindle_nose: None,
+            },
+            None,
+        )
+        .unwrap();
+        let tools = BTreeMap::from([(
+            "ball".to_owned(),
+            LowerTool {
+                assembly: &assembly,
+                axis_lever_mm: None,
+            },
+        )]);
+        let paths = [crossings(axis, certified)];
+        let indexes: BTreeMap<_, _> = index
+            .map(|joints| ("rough".to_owned(), joints))
+            .into_iter()
+            .collect();
+        let incoming = BTreeMap::new();
+        let mut output = lower_program(
+            LowerInput {
+                paths: &paths,
+                machine,
+                setup,
+                tolerance: ToleranceBudget::finishing(),
+                scene: &ClearanceScene::new(),
+                stock: &stock,
+                tools: &tools,
+            },
+            &LowerControl::default(),
+            match index {
+                Some(_) => ClearancePolicy::Indexed {
+                    indexes: &indexes,
+                    incoming: &incoming,
+                },
+                None => ClearancePolicy::AllTools,
+            },
+            RunMode::Checked(None),
+            None,
+        )?;
+        if let Some(requested) = held {
+            output.require_rapid_clearance("rough", requested)?;
+        }
+        let dialect = lookup_dialect("linuxcnc-tcp").unwrap();
+        let posted = post_program(
+            &output,
+            ControllerPost {
+                dialect: dialect.as_ref(),
+                options: &tcp::Options::default(),
+                assignments: &BTreeMap::from([(
+                    "ball".to_owned(),
+                    tcp::ToolAssignment {
+                        number: 1,
+                        length_register: 1,
+                        comment: None,
+                    },
+                )]),
+                operation_names: &BTreeMap::new(),
+                work_offset: WorkOffset::G54,
+                header_comments: &[],
+            },
+        )?;
+        Ok((output, posted))
+    }
+
+    /// Post the crossings on one machine, held and not, certified and not,
+    /// and return the planes the operation's rapids are held to when it
+    /// asks for a clearance 11 mm over the block.
+    ///
+    /// Held, the low crossing needs the linker's certificate. The high one
+    /// is over the setup's own clearance, 10 mm over the block, and needs
+    /// one only under the level the operation asks for.
+    fn hold_crossings(
+        name: &str,
+        machine: &MachineModel,
+        setup: &Setup,
+        index: Option<Joints>,
+        axis: Unit3,
+    ) -> Vec<chipwise_kinematics::lower::Floor> {
+        // The level is along the tool axis from the work origin.
+        let origin = machine.kinematics(setup).unwrap().forward([0.; 6]).tip;
+        let level = BLOCK.support_height(axis) + 11. - axis.get().dot(Vec3::from_array(origin));
+        let post = |certified, held| post_crossings(machine, setup, index, axis, certified, held);
+        let posts = |result: Result<_, ChainError>| match result {
+            Ok((output, _)) => output,
+            Err(error) => panic!("{name}: {error}"),
+        };
+        let refused = |result: Result<_, ChainError>| match result {
+            Err(ChainError::Post(error))
+                if error.kind == tcp::ErrorKind::Readback
+                    && error.message.contains("has no clearance certificate") => {}
+            Err(error) => panic!("{name}: {error}"),
+            Ok(_) => panic!("{name}: a rapid under its clearance posted with no certificate"),
+        };
+        posts(post([false, false], None));
+        refused(post([false, false], Some(None)));
+        posts(post([true, false], Some(None)));
+        refused(post([true, false], Some(Some(level))));
+        posts(post([true, true], Some(Some(level))))
+            .options()
+            .rapid_floors("rough", axis)
+            .collect()
+    }
+
+    /// The same crossings of the same block on a machine that holds the
+    /// tool axis with locked rotaries or a fixed spindle, and on a
+    /// fixed-axis machine mounted so that its Z is that axis. Every pair
+    /// holds the rapids to the same two part-frame planes and refuses and
+    /// posts the same programs: a table through the pivot post and with
+    /// TCP, a shifted mounting, a tilted head, and a fixed-axis setup that
+    /// starts at given joints and so has no entry clearance.
+    #[test]
+    fn locked_index_and_fixed_axis_hold_the_same_rapid_to_its_clearance() {
+        let a90 = Some([0., 0., 0., 90., 0., 0.]);
+        let shifted = Setup {
+            work_from_part: [
+                1., 0., 0., 3., 0., 1., 0., -2., 0., 0., 1., 4., 0., 0., 0., 1.,
+            ],
+            ..Setup::default()
+        };
+        let [x, y, z] = start(Unit3::Z).to_array();
+        let started = Setup {
+            start_joints: Some([x, y, z, 0., 0., 0.]),
+            ..Setup::default()
+        };
+        for (name, machine, setup, index) in [
+            ("pivot table", "xyza-table", Setup::default(), a90),
+            ("tcp table", "xyza-table-tcp", Setup::default(), a90),
+            ("shifted table", "xyza-table-tcp", shifted, a90),
+            (
+                "tilted head",
+                "xyzbc-head-head",
+                Setup::default(),
+                Some([0., 0., 0., 0., 30., 0.]),
+            ),
+            ("started fixed axis", "xyz", started, None),
+        ] {
+            let machine = bodiless(machine);
+            let axis = machine
+                .kinematics(&setup)
+                .unwrap()
+                .forward(index.unwrap_or_default())
+                .axis;
+            let axis = Unit3::new(Vec3::from_array(axis)).unwrap();
+            let locked = hold_crossings(name, &machine, &setup, index, axis);
+            // The fixed-axis mounting whose work Z is that tool axis.
+            let (x, y) = axis.any_orthonormal_pair();
+            let [x, y, z] = [x, y, axis].map(|row| row.get().to_array());
+            let across = Setup {
+                work_from_part: [
+                    x[0], x[1], x[2], 7., y[0], y[1], y[2], -3., z[0], z[1], z[2], 5., 0., 0., 0.,
+                    1.,
+                ],
+                ..Setup::default()
+            };
+            let fixed = hold_crossings(
+                &format!("fixed axis for {name}"),
+                &bodiless("xyz"),
+                &across,
+                None,
+                axis,
+            );
+            // The setup's clearance and the level asked for, over the block.
+            let top = BLOCK.support_height(axis);
+            for floors in [locked, fixed] {
+                let heights: Vec<_> = floors.iter().map(|floor| floor.height - top).collect();
+                assert_eq!(heights.len(), 2, "{name}");
+                assert!((heights[0] - 10.).abs() < 1e-9, "{name}: {heights:?}");
+                assert!((heights[1] - 11.).abs() < 1e-9, "{name}: {heights:?}");
+                for floor in floors {
+                    assert!(floor.normal.angle_to(&axis) < 1e-9, "{name}");
+                }
+            }
+        }
+    }
+
+    /// With nothing bounding the setup there is no floor to hold a rapid
+    /// to. The operation is refused as unsupported and nothing is recorded.
+    #[test]
+    fn rapid_clearance_is_refused_where_the_setup_has_no_bounds() {
+        let mut output = LowerOutput {
+            lowered: Lowered::default(),
+            arcs: ArcCounts::default(),
+            machine: bodiless("xyza-table"),
+            setup: Setup::default(),
+            options: LowerOptions::default(),
+            collision_preview: false,
+        };
+        let error = output
+            .require_rapid_clearance("rough", Some(15.))
+            .unwrap_err();
+        assert!(matches!(error, ChainError::Input(_)), "{error}");
+        assert!(matches!(error.finding().class, Class::Unsupported));
+        assert!(output.options().rapid_clearance_by_op.is_empty());
+    }
+
+    fn bodiless(name: &str) -> MachineModel {
+        chipwise_kinematics::profiles::named(name)
+            .unwrap()
+            .without_bodies()
+    }
+
     #[test]
     fn round_bar_index_keeps_the_real_sweep_height_and_fixture_margin() {
         let mut machine = chipwise_kinematics::profiles::named("xyza-table").unwrap();

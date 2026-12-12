@@ -591,10 +591,16 @@ impl Frame {
         chipwise_kinematics::add(self.work_vector(p), [self.0[3], self.0[7], self.0[11]])
     }
 
-    fn part_point(self, p: Point) -> Point {
-        let p = chipwise_kinematics::sub(p, [self.0[3], self.0[7], self.0[11]]);
+    fn part_vector(self, p: Point) -> Point {
         std::array::from_fn(|i| {
             chipwise_kinematics::dot([self.0[i], self.0[i + 4], self.0[i + 8]], p)
         })
+    }
+
+    fn part_point(self, p: Point) -> Point {
+        self.part_vector(chipwise_kinematics::sub(
+            p,
+            [self.0[3], self.0[7], self.0[11]],
+        ))
     }
 }

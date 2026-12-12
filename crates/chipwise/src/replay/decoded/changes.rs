@@ -4,7 +4,7 @@
 
 use crate::post::Lowering;
 use chipwise_gcode::contract::MachineConfig;
-use chipwise_kinematics::{Kinematics, Point, TcpMove, add, dot};
+use chipwise_kinematics::{Kinematics, LowerOptions, Point, Setup, TcpMove, add, dot};
 
 /// The post writes these as separate absolute metric blocks. Read only
 /// that form. A lateral move before establishing Z is not an entry.
@@ -154,15 +154,8 @@ pub(super) fn configure(
             .ok_or("Missing setup tool record")?
             .length_mm;
         let mut offset = output.setup().work_offset.unwrap_or_default();
-        let floor = options
-            .table_clearance_z
-            .or_else(|| {
-                options
-                    .xyz_rapid_clearance_by_op
-                    .get(&output.lowered.ops[first.op].0)
-                    .copied()
-            })
-            .or(entry);
+        let operation = &output.lowered.ops[first.op].0;
+        let floor = entry_floor(options, output.setup(), operation, entry);
         let position = if let Some(floor) = floor {
             offset[2] += gauge;
             let expected_length = format!("G43 H{}", assignment.length_register);
@@ -185,6 +178,24 @@ pub(super) fn configure(
         return Err("Missing tool change in posted program".into());
     }
     Ok(turns)
+}
+
+/// The Z a programmed entry is positioned at or above: a table's clearance,
+/// or `entry`, the setup plane of a fixed-axis entry, raised to the floor
+/// under the rapids of an operation held to one. None where the post
+/// programs no entry: the floor under an operation's rapids at a locked
+/// rotary is measured along its tool axis when the program is read back,
+/// and positions nothing.
+fn entry_floor(
+    options: &LowerOptions,
+    setup: &Setup,
+    operation: &str,
+    entry: Option<f64>,
+) -> Option<f64> {
+    options.table_clearance_z.or_else(|| {
+        let held = options.xyz_rapid_floor(setup, operation);
+        entry.map(|entry| held.unwrap_or(entry))
+    })
 }
 
 fn rotary_rapid(block: &str) -> bool {
@@ -223,5 +234,59 @@ mod tests {
         assert_eq!(positioned(&[xy, z, xy], 12.), None);
         assert_eq!(positioned(&[z, xy], 13.), None);
         assert_eq!(positioned(&["G0 Z12 X0", xy], 12.), None);
+    }
+
+    /// A fixed-axis entry is positioned at its setup plane, or at the floor
+    /// under the rapids of an operation held to one, in the work Z of the
+    /// mounting. A setup that programs no entry is positioned at none,
+    /// however its operations' rapids are held.
+    #[test]
+    fn entry_floor_follows_the_held_operation_only_where_an_entry_is_programmed() {
+        use chipwise_geom::{Aabb3, Point3, Unit3, Vec3};
+        use chipwise_kinematics::lower::{Floor, SetupEnvelope};
+
+        // Tipped a quarter turn about X and shifted: work Z is part Y plus 4.
+        let setup = Setup {
+            work_from_part: [
+                1., 0., 0., 2., 0., 0., -1., 3., 0., 1., 0., 4., 0., 0., 0., 1.,
+            ],
+            ..Setup::default()
+        };
+        let plane = |direction: Vec3, height| Floor {
+            normal: Unit3::new(direction).unwrap(),
+            height,
+        };
+        let mut options = LowerOptions::default();
+        options
+            .rapid_clearance_by_op
+            .insert("rough".into(), Some(plane(Vec3::Y, 21.)));
+        let floor = |options: &LowerOptions, operation, entry| {
+            entry_floor(options, &setup, operation, entry)
+        };
+        assert_eq!(floor(&options, "finish", Some(12.5)), Some(12.5));
+        assert_eq!(floor(&options, "rough", Some(12.5)), Some(25.));
+        // No entry is programmed with explicit start joints or a head.
+        assert_eq!(floor(&options, "rough", None), None);
+        // The setup's own top along the tool axis, 30 mm out in part Y,
+        // with the withdrawal distance.
+        options.setup_envelope = Some(SetupEnvelope {
+            stock: Aabb3 {
+                min: Point3::new(-5., -30., -5.),
+                max: Point3::new(5., 30., 5.),
+            },
+            bar: None,
+            obstacles: Vec::new(),
+        });
+        assert_eq!(floor(&options, "rough", Some(12.5)), Some(44.));
+        assert_eq!(floor(&options, "finish", Some(12.5)), Some(12.5));
+        // A level across another direction has no height along this axis.
+        options
+            .rapid_clearance_by_op
+            .insert("rough".into(), Some(plane(Vec3::X, 21.)));
+        assert_eq!(floor(&options, "rough", Some(12.5)), Some(f64::INFINITY));
+        // A table is entered at its own clearance.
+        options.table_clearance_z = Some(60.);
+        assert_eq!(floor(&options, "rough", Some(12.5)), Some(60.));
+        assert_eq!(floor(&options, "rough", None), Some(60.));
     }
 }

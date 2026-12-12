@@ -21,7 +21,7 @@ pub use chipwise_toolpath as toolpath;
 pub use chipwise_toolpath::{Feed, MachineEvent, MoveKind};
 
 use chipwise_geom::{
-    Point3, Unit3, Vec3,
+    Aabb3, Point3, Unit3, Vec3,
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_toolpath::{
@@ -80,12 +80,115 @@ pub struct LowerOptions {
     /// Machine-aligned work Z above the stock and fixtures at every table
     /// angle. For table-only rotary machines with an unknown M6 position.
     pub table_clearance_z: Option<f64>,
-    /// Work Z below which posted lateral rapids require a linker certificate,
-    /// keyed by canonical operation ID. Used by XYZ post readback.
-    pub xyz_rapid_clearance_by_op: BTreeMap<String, f64>,
+    /// Bounds of the setup's stock and obstacles, which a posted rapid
+    /// clears along its tool axis. `None` when the setup was not bounded.
+    pub setup_envelope: Option<SetupEnvelope>,
+    /// Operations whose posted rapids across the tool axis require a linker
+    /// certificate below their clearance, keyed by canonical operation ID,
+    /// each with the level it asked for, if any. See [Self::rapid_floors].
+    /// Used by post readback.
+    pub rapid_clearance_by_op: BTreeMap<String, Option<Floor>>,
     /// Radius in mm covering every clearance-checked material point about the
     /// tip, including the holder. Zero describes a point tool.
     pub clearance_radius_mm: f64,
+}
+
+/// A part-frame plane a tool tip stays on or above: the points `p` with
+/// `normal · p >= height`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Floor {
+    /// Unit normal, toward the clear side.
+    pub normal: Unit3,
+    /// Least height along the normal from the part origin, in mm.
+    pub height: f64,
+}
+
+impl Floor {
+    /// How far `tip` is below the plane, in mm. Negative above it.
+    pub fn deficit(&self, tip: Point3) -> f64 {
+        self.height - self.normal.get().dot(tip)
+    }
+}
+
+/// Part-frame bounds of a setup's stock and obstacles. They are fixed to
+/// the part, so they bound the setup at every table angle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetupEnvelope {
+    /// Box around the stock.
+    pub stock: Aabb3,
+    /// A round bar that also encloses the stock: the ends of its axis and
+    /// its radius in mm.
+    pub bar: Option<(Point3, Point3, f64)>,
+    /// Box around each obstacle, with the distance in mm to keep from it.
+    pub obstacles: Vec<(Aabb3, f64)>,
+}
+
+impl SetupEnvelope {
+    /// The greatest height of the setup along `axis` from the part origin,
+    /// in mm, with each obstacle's distance.
+    pub fn top(&self, axis: Unit3) -> f64 {
+        let axis = axis.get();
+        let support = |bounds: &Aabb3| {
+            axis.dot(Vec3::from_array(std::array::from_fn(|i| {
+                if axis[i] < 0.0 {
+                    bounds.min[i]
+                } else {
+                    bounds.max[i]
+                }
+            })))
+        };
+        let stock = self
+            .bar
+            .and_then(|(start, end, radius)| {
+                let along = Unit3::new(end - start)?.get();
+                Some(axis.dot(start).max(axis.dot(end)) + radius * axis.cross(along).length())
+            })
+            .map_or(support(&self.stock), |bar| bar.min(support(&self.stock)));
+        self.obstacles.iter().fold(stock, |top, (bounds, margin)| {
+            top.max(support(bounds) + margin)
+        })
+    }
+}
+
+impl LowerOptions {
+    /// The planes under `operation`'s posted rapids while its tool lies
+    /// along the part-frame `axis` with the rotaries still: the setup's top
+    /// along that axis plus the withdrawal distance, and the level the
+    /// operation asked for. A rapid that crosses the axis with its tip below
+    /// either needs the linker's certificate. None for an operation whose
+    /// rapids are not held to a clearance.
+    ///
+    /// With the rotaries still the tool moves over the part as on a
+    /// fixed-axis machine, whatever turned the part or the tool there, and
+    /// these planes are the fixed-axis clearance in that pose: on a
+    /// fixed-axis machine they are the work Z of [Self::xyz_rapid_floor].
+    pub fn rapid_floors(&self, operation: &str, axis: Unit3) -> impl Iterator<Item = Floor> {
+        let held = self.rapid_clearance_by_op.get(operation);
+        let setup = held
+            .and(self.setup_envelope.as_ref())
+            .map(|envelope| Floor {
+                normal: axis,
+                height: envelope.top(axis) + self.rewind_distance_mm,
+            });
+        setup.into_iter().chain(held.copied().flatten())
+    }
+
+    /// Work Z of [Self::rapid_floors] in a fixed-axis setup, whose tool lies
+    /// along the work frame's Z. A plane across another direction has no
+    /// such height, and is cleared at none.
+    pub fn xyz_rapid_floor(&self, setup: &Setup, operation: &str) -> Option<f64> {
+        let [x, y, z, offset] = setup.work_from_part[8..12].try_into().ok()?;
+        let axis = Unit3::new(Vec3::new(x, y, z))?;
+        self.rapid_floors(operation, axis)
+            .map(|floor| {
+                if floor.normal.get().dot(axis.get()) >= 1.0 - 1e-12 {
+                    floor.height + offset
+                } else {
+                    f64::INFINITY
+                }
+            })
+            .reduce(f64::max)
+    }
 }
 
 impl Default for LowerOptions {
@@ -102,7 +205,8 @@ impl Default for LowerOptions {
             rewind_distance_mm: 10.0,
             xyz_entry_clearance_z: None,
             table_clearance_z: None,
-            xyz_rapid_clearance_by_op: BTreeMap::new(),
+            setup_envelope: None,
+            rapid_clearance_by_op: BTreeMap::new(),
             clearance_radius_mm: 0.0,
         }
     }
