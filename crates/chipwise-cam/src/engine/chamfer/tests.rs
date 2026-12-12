@@ -695,6 +695,25 @@ fn the_chamfered_plates_default_job_switches_no_chamfer_off() {
 }
 
 #[test]
+fn chamfer_requests_a_missing_tool_only_for_selected_edges() {
+    let plan = |paths: Value| {
+        crate::engine::next_floor::tests::plan_with_stub(
+            &Planner,
+            &json!({"top_z": 5., "chamfer_paths": paths}),
+            None,
+            &json!({}),
+            &|_, _| panic!("a chamfer without a tool cannot reach the chain"),
+        )
+    };
+    assert!(plan(json!([])).is_ok());
+    let Err(error) = plan(json!([{"edge_id":"edge","start":[0.,0.],"end":[10.,0.]}])) else {
+        panic!("a selected edge needs a cutter");
+    };
+    assert_eq!(error.finding().code.as_str(), "plan.no_tool");
+    assert_eq!(error.diagnostic(&Value::Null)["code"], "no_tool");
+}
+
+#[test]
 fn chamfer_parameter_errors() {
     super::super::trace::params_tests::assert_param_errors(
         &Planner,

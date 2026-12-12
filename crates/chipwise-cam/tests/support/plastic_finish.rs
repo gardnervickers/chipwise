@@ -65,7 +65,9 @@ fn outside_profile(material: &str, prefs: &JobPreferences, wanted: Value) -> Out
         facing_handoff: FacingHandoff::default(),
         previous_finish: None,
     };
-    let result = context.calculate(&operation, target, &wanted);
+    let result = context
+        .calculate(&operation, target, &wanted)
+        .map_err(|error| error.message().to_owned());
     context.update_operation(&mut operation, target);
     Outcome {
         result,
@@ -170,6 +172,6 @@ fn authored_spring_passes_are_kept_in_plastic_with_a_rubbing_note() {
     assert!(
         notes(&result).iter().all(|note| !note.contains("may rub")),
         "{result}"
+
     );
 }
-

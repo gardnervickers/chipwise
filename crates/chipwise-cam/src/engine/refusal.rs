@@ -15,6 +15,7 @@ impl NextPlanError {
             Self::Pipeline { source, .. } => return source.finding(),
             Self::OperationNotFound { .. } => ("operation_not_found", Class::Unsupported),
             Self::UnsupportedKind { .. } => ("no_strategy", Class::Unsupported),
+            Self::NoTool { .. } => ("no_tool", Class::Unsupported),
             Self::Input { .. } => ("invalid_input", Class::Unsupported),
             Self::ToolAssembly { .. } => ("tool_assembly_conflict", Class::Unsupported),
             Self::NoRest { .. } => ("no_rest", Class::Skipped),
@@ -263,6 +264,7 @@ impl NextPlanError {
             Self::Strategy {
                 stage, location, ..
             } => ("unspecified", stage.clone(), String::new(), *location),
+            Self::NoTool { message, .. } => ("no_tool", "Selection".into(), message.clone(), None),
             Self::ToolAssembly { .. } => (
                 "tool_assembly_conflict",
                 "Tool assembly".into(),

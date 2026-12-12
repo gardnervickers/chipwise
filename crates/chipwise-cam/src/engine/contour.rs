@@ -52,17 +52,7 @@ impl NextPlanner for Planner {
             message,
         };
         let calculated = operation.calculated();
-        let tool = input
-            .tool
-            .and_then(|tool| tool["id"].as_str())
-            .ok_or_else(|| {
-                invalid(
-                    calculated["notes"][0]
-                        .as_str()
-                        .unwrap_or("Select an end mill for this contour")
-                        .into(),
-                )
-            })?;
+        let tool = input.require_tool_id("Select an end mill for this contour")?;
         let settings = operation.overrides();
         let sizing = |param: &Param<f64>| {
             number(

@@ -57,15 +57,7 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let op = input.operation;
         let invalid = |message: String| input_error(op, message);
-        let calculated = op.calculated();
-        let tool = input.tool.ok_or_else(|| {
-            invalid(
-                calculated["notes"][0]
-                    .as_str()
-                    .unwrap_or("Select a flat end mill that fits the slot.")
-                    .into(),
-            )
-        })?;
+        let tool = input.require_tool("Select a flat end mill that fits the slot.")?;
         let tool_id = tool["id"]
             .as_str()
             .ok_or_else(|| invalid("The slot cutter has no catalog ID.".into()))?;

@@ -114,12 +114,7 @@ impl NextPlanner for Planner {
         }
         let calculated = operation.calculated();
         // Without a tool, the cutting calculation's own note says why.
-        let tool = input.tool.ok_or_else(|| {
-            invalid(calculated["notes"][0].as_str().map_or_else(
-                || "No chamfer mill or conical spot drill picked.".into(),
-                str::to_owned,
-            ))
-        })?;
+        let tool = input.require_tool("No chamfer mill or conical spot drill picked.")?;
         let id = tool["id"]
             .as_str()
             .ok_or_else(|| invalid("Chamfer tool has no ID".into()))?;

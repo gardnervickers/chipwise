@@ -56,14 +56,7 @@ impl NextPlanner for Planner {
         let operation = input.operation;
         let error = |message: String| input_error(operation, message);
         let calculated = operation.calculated();
-        let tool = input.tool.ok_or_else(|| {
-            error(
-                calculated["notes"][0]
-                    .as_str()
-                    .unwrap_or("Select a flat end mill that reaches the wall band.")
-                    .into(),
-            )
-        })?;
+        let tool = input.require_tool("Select a flat end mill that reaches the wall band.")?;
         if tool["type"] != "end_mill" {
             return Err(error("Wall finishing requires a flat end mill.".into()));
         }

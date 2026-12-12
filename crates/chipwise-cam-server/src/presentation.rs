@@ -1187,7 +1187,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
             Some("manual") => "manual",
             Some("uncertain") => "uncertain",
             Some("noTool") => "noTool",
-            Some("refused") if reason.is_some_and(missing_tool) => "noTool",
+            Some("refused") if outcome["diagnostic"]["code"] == "no_tool" => "noTool",
             Some("refused") if outcome["issue"] == "limit" => "blocked",
             Some("refused") => "refused",
             _ => "blocked",
@@ -1529,24 +1529,6 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         view["orientation"] = json!(orientation);
     }
     (view, left_out_notes)
-}
-
-pub(crate) fn missing_tool(reason: &str) -> bool {
-    [
-        "no tool",
-        "no end mill",
-        "no suitable",
-        "no matching tool",
-        "no drill",
-        "no ball mill",
-        "no finishing mill",
-        "not in the tool library",
-        "no chamfer mill",
-        "no thread mill",
-        "no cutter",
-    ]
-    .iter()
-    .any(|needle| reason.contains(needle))
 }
 
 fn calculated_params(
@@ -2655,6 +2637,46 @@ mod tests {
     /// A finishing toolpath refused at its entry keeps the faces it was
     /// aimed at, shows no planned faces, and is one warning that it is not
     /// in the program: it does not block (Gardner, 2026-12-09).
+    #[test]
+    fn missing_tool_status_depends_on_selection_not_prose() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation {
+            id: "finish".into(),
+            enabled: true,
+            ..Operation::new(OpKind::ParallelFinish)
+        };
+        for (code, reason, status) in [
+            (
+                "no_tool",
+                "The catalog contains no compatible candidate.",
+                "noTool",
+            ),
+            (
+                "cutting_data",
+                "no tool assembly for cutting calculation",
+                "refused",
+            ),
+            ("invalid_input", "no toolpath of its own", "refused"),
+        ] {
+            let view = operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &Value::Null,
+                &Value::Null,
+                &json!({"status":"refused","reason":reason,"diagnostic":{
+                    "code":code,"stage":"Selection","detail":reason}}),
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut Vec::new(),
+            );
+            assert_eq!(view["status"], status, "{view}");
+            assert_eq!(view["refusal"]["code"], code, "{view}");
+        }
+    }
+
     #[test]
     fn a_refused_finish_keeps_its_targets_and_is_one_warning() {
         let draft = Draft::new("part.step", "");

@@ -63,10 +63,7 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let operation = input.operation;
         let invalid = |message: String| super::input_error(operation, message);
-        let tool = input
-            .tool
-            .and_then(|tool| tool["id"].as_str())
-            .ok_or_else(|| invalid("Select a cutter for this wrapped engraving".into()))?;
+        let tool = input.require_tool_id("Select a cutter for this wrapped engraving")?;
         let calculated = operation.calculated();
         let number = |param: &Param<f64>| {
             param

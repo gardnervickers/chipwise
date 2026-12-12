@@ -73,6 +73,7 @@ impl NextPlanner for NativeAdapter {
                 "Adaptive Wavefront only cuts at a constant feed with steady engagement.".into(),
             ));
         }
+        let tool = input.require_tool_id("Native adapter requires a resolved tool ID")?;
         // Publishing stamps the spindle speed independently of the path.
         let rpm = op
             .stamp_spindle_speed(Arc::new(|op| {
@@ -96,10 +97,6 @@ impl NextPlanner for NativeAdapter {
         };
         let chart = recipe.frame.chart();
         let axis = recipe.frame.policy();
-        let tool = input
-            .tool
-            .and_then(|tool| tool["id"].as_str())
-            .ok_or_else(|| invalid("Native adapter requires a resolved tool ID".into()))?;
         let mut options = link_options();
         options.ordering = OrderingMode::AsPrepared;
         options.stock_linking = StockLinking::Rolling;

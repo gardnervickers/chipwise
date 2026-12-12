@@ -101,12 +101,9 @@ impl NextPlanner for FinishingPlanner {
         let geometry = input.geometry;
         let error = |message: String| input_error(operation, message);
         let cut = operation.calculated();
-        let tool = input
-            .tool
-            .and_then(|tool| tool["id"].as_str())
-            .ok_or_else(|| {
-                error("Select a finishing cutter that fits this machine and can reach the requested floor.".into())
-            })?;
+        let tool = input.require_tool_id(
+            "Select a finishing cutter that fits this machine and can reach the requested floor.",
+        )?;
 
         let kind = match FINISH_OPERATION_KIND.decode(FINISH_OPERATION_KIND.get(cut)) {
             _ if operation.kind() == super::spec::targets::STEEP_SHALLOW_FINISH => {
