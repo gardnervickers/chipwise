@@ -1114,11 +1114,52 @@ impl StockSweep<'_> {
 /// The planned motion in the setup work frame, for a setup the post refused.
 fn lowered_motion(playback: &PlaybackProgram, frame: &Frame) -> MotionProgram {
     let lowered = &playback.setup;
-    let moves = playback
-        .moves()
+    MotionProgram {
+        tools: lowered
+            .lowering
+            .lowered
+            .tools
+            .iter()
+            .map(|tool| lowered.assignments[&tool.id.0].number)
+            .collect(),
+        total: playback.total_s(),
+        timing: if playback.controller.is_some() {
+            Timing::Controller
+        } else {
+            Timing::Feed
+        },
+        ..work_motion(
+            playback.lowered(),
+            playback.moves(),
+            &lowered.lowering.machine,
+            frame,
+        )
+    }
+}
+
+/// Lowered moves on their playback clock in the setup work frame, with the
+/// winding of each of `machine`'s rotaries over them.
+fn work_motion<'a>(
+    lowering: &chipwise_kinematics::Lowered,
+    moves: impl Iterator<Item = (&'a chipwise_kinematics::TcpMove, f64, f64)>,
+    machine: &chipwise_kinematics::MachineModel,
+    frame: &Frame,
+) -> MotionProgram {
+    // Lowered rotaries are machine angles: the frame moves only XYZ.
+    let rotaries = || machine.rotaries().iter().map(|axis| axis.name);
+    let mut program = MotionProgram {
+        moves: Vec::new(),
+        tools: Vec::new(),
+        findings: Vec::new(),
+        total: 0.0,
+        timing: Timing::Feed,
+        max_tip_feed_ratio: 1.0,
+        winding_turns_by_axis: chipwise_sim::motion::unwound(rotaries()),
+    };
+    program.moves = moves
         .map(|(motion, start, duration)| {
-            let mut movement =
-                lowered::timed_joint_move(playback.lowered(), motion, start, duration);
+            program.record_winding(rotaries(), &motion.from, &motion.to);
+            let mut movement = lowered::timed_joint_move(lowering, motion, start, duration);
             let work = |joints: &mut chipwise_kinematics::Joints| {
                 let [x, y, z, ..] = *joints;
                 joints[..3].copy_from_slice(&frame.work([x, y, z]));
@@ -1143,27 +1184,8 @@ fn lowered_motion(playback: &PlaybackProgram, frame: &Frame) -> MotionProgram {
             };
             movement
         })
-        .collect();
-    MotionProgram {
-        moves,
-        tools: lowered
-            .lowering
-            .lowered
-            .tools
-            .iter()
-            .map(|tool| lowered.assignments[&tool.id.0].number)
-            .collect(),
-        findings: Vec::new(),
-        total: playback.total_s(),
-        timing: if playback.controller.is_some() {
-            Timing::Controller
-        } else {
-            Timing::Feed
-        },
-        max_tip_feed_ratio: 1.0,
-        winding_turns: 0.0,
-        winding_turns_by_axis: BTreeMap::new(),
-    }
+        .collect::<Vec<_>>();
+    program
 }
 
 /// Decoder warnings a host lists beside what blocks the program: the ones a
@@ -1771,6 +1793,120 @@ mod tests {
         .map(|finding| finding.line.unwrap())
         .collect();
         assert_eq!(lines, [1, 4, 5, 6]);
+    }
+
+    /// From #516: a setup the post refused reports the machine winding of
+    /// each lowered rotary, whatever it is named, as a decoded program does.
+    /// The work frame moves only XYZ, so it leaves the angles alone.
+    #[test]
+    fn refused_setup_reports_the_machine_winding_of_its_lowered_rotaries() {
+        use chipwise_geom::{Point3, Unit3, Vec3};
+        use chipwise_kinematics::{JointName, LowerOptions, Setup, lower, profiles};
+        use chipwise_toolpath::{
+            Feed, InterpRule, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath,
+        };
+
+        // A quarter turn about Z about a shifted origin.
+        let frame = super::Frame {
+            origin: [5., -3., 2.],
+            rows: [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]],
+        };
+        // Tilt `tilt` by 20 degrees and turn C through `degrees` from zero
+        // while the tip creeps along X.
+        let run = |name: &str, tilt: Option<JointName>, degrees: f64| {
+            let machine = profiles::named(name).unwrap();
+            let mut start = [0.; 6];
+            if let Some(tilt) = tilt {
+                start[tilt.index()] = 20.;
+            }
+            let setup = Setup {
+                start_joints: Some(start),
+                work_offset: Some([0.; 3]),
+                gauge_lengths: [("ball".to_owned(), 0.)].into(),
+                ..Setup::default()
+            };
+            let kinematics = machine.kinematics(&setup).unwrap();
+            let steps = ((degrees.abs() / 5.).round() as usize).max(10);
+            let samples = (0..=steps)
+                .map(|i| {
+                    let mut joints = start;
+                    joints[JointName::C.index()] = degrees * i as f64 / steps as f64;
+                    let axis = Vec3::from_array(kinematics.forward(joints).axis);
+                    PoseSample {
+                        tip: Point3::new(i as f64 / 5., 0., 0.),
+                        axis: Unit3::new(axis).unwrap(),
+                        kind: MoveKind::Cut,
+                        feed: Feed::PerMinute(500.),
+                        contact: None,
+                        tag: Default::default(),
+                    }
+                })
+                .collect();
+            let path = Toolpath {
+                op: OpId("wind".into()),
+                tool: ToolId("ball".into()),
+                spans: vec![Span::Simultaneous {
+                    samples,
+                    rule: InterpRule::TipLinearAxisSlerp,
+                }],
+                tolerance: Default::default(),
+            };
+            let lowered = lower(&[path], &machine, &setup, &LowerOptions::default(), None)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let scheduled = lowered
+                .moves()
+                .map(|motion| (motion, motion.start_s, motion.achievable_duration_s()));
+            let motion = super::work_motion(&lowered, scheduled, &machine, &frame);
+            assert_eq!(motion.moves.len(), lowered.moves().count(), "{name}");
+            assert!(!motion.moves.is_empty(), "{name}");
+            for (work, planned) in motion.moves.iter().zip(lowered.moves()) {
+                for (work, planned) in [(work.from, planned.from), (work.to, planned.to)] {
+                    let [x, y, z, ..] = planned;
+                    assert_eq!(work[..3], frame.work([x, y, z]), "{name}");
+                    assert_eq!(work[3..], planned[3..], "{name}");
+                }
+            }
+            // The lowering's own record of the largest angle, in degrees,
+            // agrees: its start and end are move endpoints here.
+            assert_eq!(
+                lowered.max_winding_deg.len(),
+                motion.winding_turns_by_axis.len(),
+                "{name}"
+            );
+            for (axis, degrees) in &lowered.max_winding_deg {
+                let turns = motion.winding_turns_by_axis[axis.to_ascii_lowercase().as_str()];
+                assert!((turns - degrees / 360.).abs() < 1e-9, "{name} {axis}");
+            }
+            motion
+        };
+
+        for (name, tilt, degrees, expected) in [
+            (
+                "xyzac-table-table",
+                Some(JointName::A),
+                540.,
+                &[("a", 20. / 360.), ("c", 1.5)][..],
+            ),
+            // A head B and a table C, wound the other way.
+            (
+                "xyzbc-head-table",
+                Some(JointName::B),
+                -900.,
+                &[("b", 20. / 360.), ("c", 2.5)][..],
+            ),
+            ("xyz", None, 0., &[][..]),
+        ] {
+            let motion = run(name, tilt, degrees);
+            let reported: Vec<_> = motion.winding_turns_by_axis.keys().copied().collect();
+            let axes: Vec<_> = expected.iter().map(|(axis, _)| *axis).collect();
+            assert_eq!(reported, axes, "{name}");
+            for (axis, turns) in expected {
+                let reported = motion.winding_turns_by_axis[axis];
+                assert!((reported - turns).abs() < 1e-9, "{name} {axis}: {reported}");
+            }
+            let largest = expected.iter().map(|(_, turns)| *turns).fold(0., f64::max);
+            assert!((motion.winding_turns() - largest).abs() < 1e-9, "{name}");
+        }
     }
 
     #[test]

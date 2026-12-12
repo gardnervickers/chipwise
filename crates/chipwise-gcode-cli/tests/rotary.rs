@@ -323,6 +323,21 @@ fn tcp_head_and_table_preserve_programmed_side_cuts() {
         assert_eq!(report["joints"], serde_json::json!(joints), "{profile}");
         assert_eq!(report["kinematics"]["kind"], kind, "{profile}");
         assert_eq!(report["timing"], "trapezoid", "{profile}");
+        // Every rotary tilts to 90° on the way to the side cut, A or not.
+        let by_axis = report["summary"]["windingTurnsByAxis"].as_object().unwrap();
+        assert_eq!(by_axis.len(), joints.len() - 3, "{profile}");
+        let quarter = |turns: f64| (turns - 0.25).abs() < 1e-8;
+        assert!(
+            by_axis
+                .values()
+                .all(|turns| turns.as_f64().is_some_and(quarter)),
+            "{profile}: {by_axis:?}"
+        );
+        assert!(
+            quarter(summary(&report, "windingTurns")),
+            "{profile}: {}",
+            report["summary"]
+        );
 
         let segments = &report["segments"];
         let by_marker = |phrase: &str| {

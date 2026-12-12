@@ -902,7 +902,6 @@ mod tests {
             total: 9.,
             timing: Timing::Feed,
             max_tip_feed_ratio: 1.,
-            winding_turns: 0.,
             winding_turns_by_axis: BTreeMap::new(),
         };
         let ops = vec![first.op.0.clone()];
@@ -993,7 +992,6 @@ mod tests {
                 total: 9.,
                 timing: Timing::Feed,
                 max_tip_feed_ratio: 1.,
-                winding_turns: 0.,
                 winding_turns_by_axis: BTreeMap::new(),
             };
             clearance_findings(
@@ -1102,7 +1100,6 @@ mod tests {
             total: 9.,
             timing: Timing::Feed,
             max_tip_feed_ratio: 1.,
-            winding_turns: 0.,
             winding_turns_by_axis: BTreeMap::new(),
         };
         let findings = clearance_findings(
