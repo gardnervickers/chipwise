@@ -4,14 +4,18 @@ pub use chipwise_geom::array::{
     IDENTITY, Point, Transform, add, cross, dot, norm, normalize, rotate, rotate_with, scale, sub,
 };
 
+/// A validated rigid transform from part to work coordinates.
+/// Planning and posting use the same operation order at decimal boundaries.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Frame(Transform);
+pub struct Frame(Transform);
 
 impl Frame {
+    /// Coincident work and part frames.
     pub const fn identity() -> Self {
         Self(IDENTITY)
     }
 
+    /// Reject non-finite or non-rigid setup transforms.
     pub fn new(m: Transform) -> Result<Self, Error> {
         let x = [m[0], m[1], m[2]];
         let y = [m[4], m[5], m[6]];
@@ -25,10 +29,12 @@ impl Frame {
         valid.then_some(Self(m)).ok_or(Error::InvalidFrame)
     }
 
+    /// The row-major work-from-part matrix.
     pub fn matrix(self) -> Transform {
         self.0
     }
 
+    /// Rotate a part direction into work coordinates.
     pub fn work_vector(self, p: Point) -> Point {
         let m = self.0;
         [
@@ -38,10 +44,12 @@ impl Frame {
         ]
     }
 
+    /// Transform a part point into work coordinates.
     pub fn work_point(self, p: Point) -> Point {
         add(self.work_vector(p), self.translation())
     }
 
+    /// Rotate a work direction into part coordinates.
     pub fn part_vector(self, p: Point) -> Point {
         let m = self.0;
         [
@@ -51,6 +59,7 @@ impl Frame {
         ]
     }
 
+    /// Transform a work point into part coordinates.
     pub fn part_point(self, p: Point) -> Point {
         self.part_vector(sub(p, self.translation()))
     }

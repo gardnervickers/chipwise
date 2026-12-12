@@ -415,8 +415,9 @@ pub(super) fn emit<'a>(
         } else {
             0.0
         };
-    let linearization_mm = post_share * 0.5;
-    let rounding_mm = post_share - linearization_mm;
+    let precision = chipwise_kinematics::precision::PostPrecision::new(post_share);
+    let linearization_mm = precision.linearization_mm();
+    let rounding_mm = precision.rounding_mm();
     let lever = request.lowering_options.map_or(50.0, |o| {
         o.tool_axis_levers
             .values()
@@ -441,10 +442,9 @@ pub(super) fn emit<'a>(
             "Post precision cannot meet the rotary rounding budget".into(),
         ));
     };
-    if linear.decimals > 9
+    if !precision.allows_linear(linear.decimals)
         || desc.feed_decimals > 9
         || desc.max_line_bytes < 24
-        || linear.quantum() * 3.0_f64.sqrt() * 0.5 > rounding_mm * 0.5
     {
         return Err(invalid(
             "Post precision or line size cannot meet the rounding budget".into(),
@@ -461,7 +461,7 @@ pub(super) fn emit<'a>(
             ..request.setup.clone()
         })
         .map_err(|e| invalid(e.to_string()))?;
-    let frame = Frame(request.setup.work_from_part);
+    let frame = Frame::new(request.setup.work_from_part).map_err(|e| invalid(e.to_string()))?;
     let (tool_table, tools, gauge_lengths) = tool_records(request, moves)?;
     let start = first.map_or([0.0; 6], |(_, m)| m.from);
     if request.setup.start_joints.is_some_and(|joints| {

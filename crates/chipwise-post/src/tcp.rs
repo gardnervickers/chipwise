@@ -27,7 +27,7 @@ use chipwise_gcode::linuxcnc::TracedProgram;
 use chipwise_geom::{Point3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{
     Joints, LowerOptions, Lowered, LoweredItem, MachineModel, Point, Setup, Source, TcpMotion,
-    TcpMove, Transform,
+    TcpMove, WorkFrame as Frame,
 };
 use serde::Serialize;
 
@@ -575,32 +575,4 @@ fn abc(j: Joints) -> Point {
 
 fn joints([x, y, z]: Point, [a, b, c]: Point) -> Joints {
     [x, y, z, a, b, c]
-}
-
-#[derive(Clone, Copy)]
-struct Frame(Transform);
-
-impl Frame {
-    fn work_vector(self, p: Point) -> Point {
-        std::array::from_fn(|i| {
-            chipwise_kinematics::dot([self.0[i * 4], self.0[i * 4 + 1], self.0[i * 4 + 2]], p)
-        })
-    }
-
-    fn work_point(self, p: Point) -> Point {
-        chipwise_kinematics::add(self.work_vector(p), [self.0[3], self.0[7], self.0[11]])
-    }
-
-    fn part_vector(self, p: Point) -> Point {
-        std::array::from_fn(|i| {
-            chipwise_kinematics::dot([self.0[i], self.0[i + 4], self.0[i + 8]], p)
-        })
-    }
-
-    fn part_point(self, p: Point) -> Point {
-        self.part_vector(chipwise_kinematics::sub(
-            p,
-            [self.0[3], self.0[7], self.0[11]],
-        ))
-    }
 }
