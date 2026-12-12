@@ -190,8 +190,18 @@ impl<'a> Floors<'a> {
         if max_opening > 0.0 {
             region = fill_openings_in(ctx, &region, max_opening, options)?;
         }
-        let centres = self.reachable(ctx, region, tip, corner, wall, options)?;
-        if run_out <= 0.0 || centres.components().is_empty() {
+        let centres = self.reachable(ctx, region.clone(), tip, corner, wall, options)?;
+        if centres.components().is_empty() {
+            // A narrow outside step can be cut with the centre off the
+            // edge. Only the flat bottom can touch the floor. Keep the
+            // openings and recheck the full profile against raised material.
+            let reach = ctx.cutter.profile().max_radius() - corner;
+            let overhang = grow(ctx, &region, reach, options)?;
+            let centres = self.reachable(ctx, overhang, tip, corner, wall, options)?;
+            // These centres already reach the run-out edge.
+            return Ok((centres, None));
+        }
+        if run_out <= 0.0 {
             return Ok((centres, None));
         }
         // Where nothing stands above the floor past its outline, the cutter
@@ -608,6 +618,90 @@ mod tests {
                 inside,
                 "{x}"
             );
+        }
+    }
+
+    #[test]
+    fn outside_lip_allows_overhang_but_a_closed_channel_does_not() {
+        // The selected floor is 1.2 mm wide with a wall to its right.
+        // A 6 mm cutter must run with its centre outside the left edge.
+        let rectangle = |x0, x1, y0, y1, z| {
+            [
+                Point3::new(x0, y0, z),
+                Point3::new(x1, y0, z),
+                Point3::new(x1, y1, z),
+                Point3::new(x0, y1, z),
+            ]
+        };
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 6.0 }, 10.0).unwrap();
+        let ctx = PatternCtx {
+            op: &OpId("lip".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &ToleranceBudget::finishing(),
+            stock: None,
+            depth: 0.0,
+            cancellation: &Default::default(),
+        };
+        for closed in [false, true] {
+            let mut faces = vec![
+                rectangle(0., 1.2, 0., 10., 0.),
+                rectangle(1.2, 10., -10., 20., 2.),
+            ];
+            if closed {
+                faces.extend([
+                    rectangle(-10., 0., -10., 20., 2.),
+                    rectangle(0., 1.2, -10., 0., 2.),
+                    rectangle(0., 1.2, 10., 20., 2.),
+                ]);
+            }
+            let count = faces.len() as u32;
+            let mesh = TriMesh::new(
+                faces.concat(),
+                (0..count)
+                    .flat_map(|i| {
+                        let a = 4 * i;
+                        [[a, a + 1, a + 2], [a, a + 2, a + 3]]
+                    })
+                    .collect(),
+                (0..count).flat_map(|i| [FaceId(i); 2]).collect(),
+                (0..count)
+                    .map(|i| FaceInfo {
+                        id: FaceId(i),
+                        hint: SurfaceHint::Freeform,
+                    })
+                    .collect(),
+                Default::default(),
+            )
+            .unwrap();
+            let geometry = Floors::new(&mesh, frame.inverse());
+            let level = geometry
+                .levels(&ctx, &Target::Faces(vec![FaceId(0)]), None)
+                .unwrap()
+                .remove(0);
+            let (centres, _) = geometry
+                .region(
+                    &ctx,
+                    level,
+                    0.,
+                    0.,
+                    0.15,
+                    0.,
+                    3.15,
+                    OffsetOptions::default(),
+                )
+                .unwrap();
+            if closed {
+                assert!(centres.components().is_empty());
+            } else {
+                assert!(centres.signed_clearance(Point2::new(-2., 5.)) > 0.);
+                let bounds = centres.bounds();
+                assert!((bounds.max.x + 1.95).abs() < 0.001, "{bounds:?}");
+                assert!((bounds.min.x + 3.).abs() < 0.001, "{bounds:?}");
+            }
         }
     }
 

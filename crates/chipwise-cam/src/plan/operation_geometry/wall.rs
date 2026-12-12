@@ -494,8 +494,18 @@ fn shoulder_bands(
         wall_bottom >= level.z - LEVEL_EPS && floor_on_side(cut, level, -1.0)
     };
     let wanted: Vec<_> = chain.iter().map(&mut reaches_floor).collect();
+    selected_bands(section, chain, &wanted, slice_z, level.z)
+}
+
+fn selected_bands(
+    section: &Section<'_>,
+    chain: &[Cut],
+    wanted: &[bool],
+    slice_z: f64,
+    floor: f64,
+) -> Vec<WallBand> {
     let Some(gap) = wanted.iter().position(|wanted| !wanted) else {
-        return WallBand::from_chain(section, chain, true, slice_z, level.z)
+        return WallBand::from_chain(section, chain, true, slice_z, floor)
             .into_iter()
             .collect();
     };
@@ -506,11 +516,70 @@ fn shoulder_bands(
         if wanted[at] {
             run.push(chain[at]);
         } else if !run.is_empty() {
-            bands.extend(WallBand::from_chain(section, &run, false, slice_z, level.z));
+            bands.extend(WallBand::from_chain(section, &run, false, slice_z, floor));
             run.clear();
         }
     }
     bands
+}
+
+/// A wall ending at the bottom of the part has no adjacent floor. For
+/// explicit picks take only the chosen runs of the outside section. The
+/// setup's roughing limit and the vise still bound the depth.
+pub(crate) fn picked_exterior(
+    part: &crate::Part,
+    setup: &Value,
+    model: &Value,
+    picked: &[u64],
+) -> Option<Value> {
+    let floor = model["floor_z"]
+        .as_f64()?
+        .max(crate::fixtures::lowest_side_depth(setup).unwrap_or(f64::NEG_INFINITY));
+    let frame = setup_frame(setup).ok()?;
+    let faces = part.analysis["faces"]
+        .as_array()?
+        .iter()
+        .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
+        .collect();
+    let section = Section {
+        triangles: frame.triangles(&mesh_triangles(&part.mesh).ok()?),
+        ranges: part.mesh["faces"].as_array()?,
+        faces: &faces,
+        frame: &frame,
+    };
+    for &id in picked {
+        if z_range(section.face(id)?).0 > floor + LEVEL_EPS {
+            return None;
+        }
+    }
+    // The largest closed loop is an exterior, even when its outline
+    // includes finger scallops. A through bore is a different loop.
+    let slice_z = floor + SLICE_ABOVE_FLOOR;
+    let outer = section
+        .loops(slice_z)
+        .into_iter()
+        .max_by(|a, b| area(a).abs().total_cmp(&area(b).abs()))?;
+    let chain = oriented(&outer, true);
+    let picked: BTreeSet<_> = picked.iter().map(|&id| id as usize).collect();
+    let wanted: Vec<_> = chain.iter().map(|cut| picked.contains(&cut.2)).collect();
+    let bands = selected_bands(&section, &chain, &wanted, slice_z, floor);
+    if bands.is_empty()
+        || bands
+            .iter()
+            .flat_map(|b| b.faces.iter().copied())
+            .collect::<BTreeSet<_>>()
+            != picked
+    {
+        return None;
+    }
+    let mut geometry = json!({"kind":strategy_targets::WALL_FINISH, "floor_z": floor});
+    set_bands(
+        &mut geometry,
+        &bands,
+        None,
+        Some(&model["surface_error_mm"]),
+    );
+    Some(geometry)
 }
 
 pub(super) fn exterior(
