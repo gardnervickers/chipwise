@@ -7,7 +7,20 @@
 
 use super::*;
 
-pub(super) fn reach(sim: &SweptStock, axis: usize, [iu, iv]: [usize; 2]) -> Option<[u32; 2]> {
+/// The lowest and highest cells of a column that can hold material, or
+/// `None` for a column that holds none.
+///
+/// `within` is the reach of the same column in a stock this one was cut
+/// from. A cut only removes stock, so each uncut interval here lies inside
+/// one there, and a cross ray that reaches this column in a cell reached
+/// that column in the same cell. No cross ray reached that column outside
+/// its reach, so none is searched for there, and the result is the same.
+pub(super) fn reach(
+    sim: &SweptStock,
+    axis: usize,
+    [iu, iv]: [usize; 2],
+    within: Option<[usize; 2]>,
+) -> Option<[u32; 2]> {
     let grid = sim.grid;
     let (u, v) = axes(axis);
     let len = grid.dims[axis];
@@ -45,13 +58,17 @@ pub(super) fn reach(sim: &SweptStock, axis: usize, [iu, iv]: [usize; 2]) -> Opti
         sim.rays[u][iv + grid.dims[v] * c].has_material(beside_u)
             || sim.rays[v][c + len * iu].has_material(beside_v)
     };
-    if let Some(first) = (0..low.min(len)).find(|&c| crossed(c)) {
+    let [lowest, highest] = within.unwrap_or([0, len - 1]);
+    if let Some(first) = (lowest..low.min(len)).find(|&c| crossed(c)) {
         low = first;
     }
     if low == usize::MAX {
         return None;
     }
-    if let Some(last) = (high.max(low) + 1..len).rev().find(|&c| crossed(c)) {
+    if let Some(last) = (high.max(low) + 1..=highest.min(len - 1))
+        .rev()
+        .find(|&c| crossed(c))
+    {
         high = last;
     }
     Some([low as u32, high.max(low) as u32])
