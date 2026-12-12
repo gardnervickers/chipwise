@@ -11,12 +11,16 @@ use chipwise_stockview::{
     StockBlank, StockView, SweptSource, swept_stock_above, swept_stock_clear, swept_stock_status,
 };
 use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Span};
-use std::{f64::consts::TAU, sync::Arc};
+use std::{
+    f64::consts::{PI, TAU},
+    sync::Arc,
+};
 use support::*;
 
 struct Draw(u64);
 
-struct AboveArc(Curve3);
+/// An arc swept on a fixed tool axis.
+struct AboveArc(Curve3, Unit3);
 
 #[test]
 fn clearance_scenes_are_shared_until_stock_changes() {
@@ -224,7 +228,7 @@ impl PoseCurve for AboveArc {
     fn pose(&self, fraction: f64) -> ToolPose {
         ToolPose {
             tip: self.0.point_at(fraction * self.0.length()),
-            axis: Unit3::Z,
+            axis: self.1,
         }
     }
 
@@ -234,11 +238,257 @@ impl PoseCurve for AboveArc {
     }
 
     fn fixed_curve(&self) -> Option<(Curve3, Unit3)> {
-        Some((self.0, Unit3::Z))
+        Some((self.0, self.1))
     }
 
     fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
-        Some((self.0.bounds().expanded(1e-9), Unit3::Z))
+        Some((self.0.bounds().expanded(1e-9), self.1))
+    }
+}
+
+/// The tilts the inclined-arc tests turn through: 18° about X, as the slot
+/// matrix probes, and a compound tilt.
+fn inclinations() -> [Unit3; 2] {
+    [
+        Unit3::new(DQuat::from_rotation_x(18.0_f64.to_radians()) * Vec3::Z).unwrap(),
+        axis(p(1.0, -1.0, 2.0)),
+    ]
+}
+
+/// The plane across `axis`: `u`, and `v` a right-handed quarter turn on.
+fn across(axis: Unit3) -> (Vec3, Vec3) {
+    let u = axis.get().any_orthonormal_vector();
+    (u, axis.get().cross(u))
+}
+
+/// A level arc of `rho` about `axis` through `center` from angle 0 to
+/// `sweep` (from `u` toward `v`), with `normal` as its own turning axis.
+fn level_arc(axis: Unit3, normal: Unit3, center: Point3, rho: f64, sweep: f64) -> Curve3 {
+    let (u, v) = across(axis);
+    let at = |angle: f64| center + (u * angle.cos() + v * angle.sin()) * rho;
+    Curve3::arc_from_center(at(0.0), at(sweep), center, normal, 1e-9).unwrap()
+}
+
+const ARC_HEIGHT: f64 = 0.1;
+const ARC_RADIUS: f64 = 0.5;
+const SPECK: f64 = 0.0005;
+
+/// Sweep `curve` both ways on `axis` past a speck of stock centred at
+/// `speck`, and require it proved clear, or found with a witness inside the
+/// band and the stock.
+fn swept_past_speck(curve: Curve3, axis: Unit3, speck: Point3, clear: bool, case: &str) {
+    let half = p(SPECK, SPECK, SPECK);
+    let stock =
+        AnalyticStock::new(StockBlank::Box(bounds(speck - half, speck + half)), 0.005).unwrap();
+    let a = axis.get();
+    for curve in [curve, curve.reversed()] {
+        let result = swept_stock_above(&stock, &AboveArc(curve, axis), ARC_HEIGHT, ARC_RADIUS);
+        if clear {
+            assert!(
+                matches!(result, StockAbove::Clear { .. }),
+                "{case}: {result:?}"
+            );
+            continue;
+        }
+        let StockAbove::Occupied { tip, point } = result else {
+            panic!("{case}: expected the speck inside the band, got {result:?}");
+        };
+        assert!(stock.occupied(point).unwrap().inside);
+        let local = point - tip.tip;
+        let z = local.dot(a);
+        assert!(
+            tip.axis == axis && z >= ARC_HEIGHT && (local - a * z).length() <= ARC_RADIUS,
+            "{case}: witness {point:?} above {tip:?}"
+        );
+    }
+}
+
+/// A level arc on an inclined axis is swept whole (#495): a speck of stock
+/// 6 µm outside the swept band, beside the arc on either side, below its
+/// bottom, past either end or in the quarter it does not turn through, is
+/// proved clear, and the same speck as far inside the band is found. It
+/// holds near the origin and 10 m from it. Distances are closed form from
+/// the arc's circle and ends; the speck reaches at most `SPECK·√3` across.
+#[test]
+fn level_arc_on_an_inclined_axis_is_swept_whole() {
+    const RHO: f64 = 2.0;
+    let (height, radius) = (ARC_HEIGHT, ARC_RADIUS);
+    let gap = 0.006 + SPECK * 3.0_f64.sqrt();
+    for normal in inclinations() {
+        let a = normal.get();
+        let (u, v) = across(normal);
+        let radial = |angle: f64| u * angle.cos() + v * angle.sin();
+        for center in [p(1.0, 2.0, 3.0), p(1.0e4, -7.0e3, 5.0e3)] {
+            let arc = level_arc(normal, normal, center, RHO, 1.5 * PI);
+            let on =
+                |angle: f64, distance: f64, up: f64| center + radial(angle) * distance + a * up;
+            // The arc leaves its start along v and its end along u.
+            let (first, last) = (arc.start(), arc.end());
+            let cases = [
+                (on(0.5 * PI, RHO + radius + gap, 0.3), true),
+                (on(0.5 * PI, RHO + radius - gap, 0.3), false),
+                (on(PI, RHO - radius - gap, 0.3), true),
+                (on(PI, RHO - radius + gap, 0.3), false),
+                (on(0.75 * PI, RHO, height - gap), true),
+                (on(0.75 * PI, RHO, height + gap), false),
+                // The untraversed quarter: the ends are 2ρ·sin(π/8) away.
+                (on(1.75 * PI, RHO, 0.3), true),
+                (first - v * (radius + gap) + a * 0.3, true),
+                (first - v * (radius - gap) + a * 0.3, false),
+                (last + u * (radius + gap) + a * 0.3, true),
+                (last + u * (radius - gap) + a * 0.3, false),
+            ];
+            assert!(2.0 * RHO * (PI / 8.0).sin() > radius + gap);
+            for (i, (speck, clear)) in cases.into_iter().enumerate() {
+                swept_past_speck(arc, normal, speck, clear, &format!("{a} {center} case {i}"));
+            }
+        }
+    }
+}
+
+/// The inclined whole sweep covers a full circle, ends of unequal radius
+/// and a normal a few ulps off the tool axis. On the circle a speck at the
+/// seam and in the ring's middle is settled as on the open arc. With the
+/// end 0.05 mm further out than the start, the sweep reaches a speck past
+/// the stored end that the start radius's band misses. A normal off the
+/// axis by rounding is settled as the axis itself.
+#[test]
+fn inclined_full_circles_corrected_ends_and_rounded_normals_are_swept_whole() {
+    const RHO: f64 = 2.0;
+    let radius = ARC_RADIUS;
+    let gap = 0.006 + SPECK * 3.0_f64.sqrt();
+    for normal in inclinations() {
+        let a = normal.get();
+        let (u, v) = across(normal);
+        let center = p(1.0, 2.0, 3.0);
+        let circle = level_arc(normal, normal, center, RHO, 0.0);
+        assert_eq!(circle.start(), circle.end());
+        for (speck, clear) in [
+            (center + u * (RHO + radius + gap) + a * 0.3, true),
+            (center + u * (RHO + radius - gap) + a * 0.3, false),
+            (center + a * 0.3, true),
+        ] {
+            swept_past_speck(circle, normal, speck, clear, &format!("{a} circle"));
+        }
+
+        let wide = center + v * (RHO + 0.05);
+        let corrected =
+            Curve3::arc_from_center(center + u * RHO, wide, center, normal, 0.1).unwrap();
+        assert!(RHO + 0.05 + radius - gap > RHO + radius);
+        for (speck, clear) in [
+            (wide + v * (radius - gap) + a * 0.3, false),
+            (wide + v * (radius + gap) + a * 0.3, true),
+        ] {
+            swept_past_speck(corrected, normal, speck, clear, &format!("{a} wide end"));
+        }
+
+        let rounded = Unit3::new(a + u * (4.0 * f64::EPSILON)).unwrap();
+        assert_ne!(rounded, normal);
+        let arc = level_arc(normal, rounded, center, RHO, 1.5 * PI);
+        for (speck, clear) in [
+            (center + v * (RHO + radius + gap) + a * 0.3, true),
+            (center + v * (RHO + radius - gap) + a * 0.3, false),
+        ] {
+            swept_past_speck(arc, normal, speck, clear, &format!("{a} rounded normal"));
+        }
+    }
+}
+
+/// A long inclined arc beside a coaxial boss. A band 0.05 mm into the wall
+/// all the way round is found as stock. A band 0.05 mm clear of it stays
+/// unresolved, never clear or found: world-aligned cells across a tilted
+/// wall that close need more boxes than the budget, about 6,400 for each
+/// 1.6 mm of this arc.
+#[test]
+fn long_inclined_arc_beside_a_coaxial_wall_is_found_or_left_unresolved() {
+    const RHO: f64 = 8.0;
+    for normal in inclinations() {
+        let a = normal.get();
+        let center = p(1.0, 2.0, 3.0);
+        let arc = level_arc(normal, normal, center, RHO, PI);
+        for (offset, clear) in [(0.05, true), (-0.05, false)] {
+            let boss = AnalyticStock::new(
+                StockBlank::Cylinder {
+                    start: center - a * 3.0,
+                    end: center + a * 1.0,
+                    radius: RHO - ARC_RADIUS - offset,
+                },
+                0.005,
+            )
+            .unwrap();
+            for curve in [arc, arc.reversed()] {
+                let result =
+                    swept_stock_above(&boss, &AboveArc(curve, normal), ARC_HEIGHT, ARC_RADIUS);
+                assert!(
+                    if clear {
+                        result == StockAbove::Unresolved
+                    } else {
+                        matches!(result, StockAbove::Occupied { .. })
+                    },
+                    "{a}, wall {offset:+} mm: {result:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The same inclined arcs over a dexel block whose top lies 0.02 mm below
+/// or above the band's lowest point, on grids shifted by fractions of the
+/// pitch. The lowest point is closed form: the band's bottom rim dips
+/// `RADIUS·sin(tilt)` below its centre, and the centre's height along the
+/// arc is a sinusoid whose minimum is at an end or at its trough. Below is
+/// proved clear and above is found, whatever the grid's phase.
+#[test]
+fn inclined_arc_over_a_dexel_floor_is_settled_on_any_grid() {
+    const HEIGHT: f64 = ARC_HEIGHT;
+    const RADIUS: f64 = ARC_RADIUS;
+    const RHO: f64 = 2.0;
+    const PITCH: f64 = 0.05;
+    for normal in inclinations() {
+        let a = normal.get();
+        let center = p(0.0, 0.0, 1.0);
+        let arc = level_arc(normal, normal, center, RHO, 1.5 * PI);
+        let (u, v) = across(normal);
+        let trough = (-v.z).atan2(-u.z).rem_euclid(TAU);
+        let lowest_tip = [0.0, 1.5 * PI]
+            .into_iter()
+            .chain((trough <= 1.5 * PI).then_some(trough))
+            .map(|angle| center.z + RHO * (u.z * angle.cos() + v.z * angle.sin()))
+            .fold(f64::INFINITY, f64::min);
+        let lowest = lowest_tip + a.z * HEIGHT - RADIUS * (1.0 - a.z * a.z).sqrt();
+        for shift in [0.0, 0.37 * PITCH, 0.81 * PITCH] {
+            for (offset, clear) in [(-0.02, true), (0.02, false)] {
+                let top = lowest + offset;
+                let blank = StockBlank::Box(bounds(
+                    p(-4.0 + shift, -4.0 + 0.6 * shift, -2.0 + 0.3 * shift),
+                    p(4.0 + shift, 4.0 + 0.6 * shift, top),
+                ));
+                let stock = DexelStock::new(blank, settings(PITCH)).unwrap();
+                for curve in [arc, arc.reversed()] {
+                    let result =
+                        swept_stock_above(&stock, &AboveArc(curve, normal), HEIGHT, RADIUS);
+                    let case = format!("{a}, shift {shift}, top {offset:+} mm");
+                    if clear {
+                        assert!(
+                            matches!(result, StockAbove::Clear { .. }),
+                            "{case}: {result:?}"
+                        );
+                        continue;
+                    }
+                    let StockAbove::Occupied { tip, point } = result else {
+                        panic!(
+                            "{case}: expected stock above the band's lowest point, got {result:?}"
+                        );
+                    };
+                    let local = point - tip.tip;
+                    let z = local.dot(a);
+                    assert!(
+                        point.z <= top + 1e-9 && z >= HEIGHT && (local - a * z).length() <= RADIUS,
+                        "{case}: witness {point:?} above {tip:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -258,7 +508,7 @@ fn planar_arc_stock_certificate_covers_endpoint_correction() {
     // the nominal radius's sweep.
     let at_endpoint = stock(p(-0.01, 20.048, 0.3), p(0.01, 20.052, 0.4));
     for curve in [arc, arc.reversed()] {
-        let path = AboveArc(curve);
+        let path = AboveArc(curve, Unit3::Z);
         assert!(matches!(
             swept_stock_above(&inside_arc, &path, 0.2, 0.03),
             StockAbove::Clear { .. }
