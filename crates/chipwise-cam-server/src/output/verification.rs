@@ -103,6 +103,14 @@ pub(crate) fn simulation_evidence(
                 )
             })
             .collect();
+        // Cuts the linker left out of a generated toolpath, as its comments
+        // say: notes, since the replay shows the stock but not why.
+        let to_setup = geometry::display_frame(planned, Some(&setup.setup))
+            .ok()
+            .map(|frame| move |xyz: Vec3| frame.work(xyz));
+        problems.extend(
+            setup.skipped_cuts(to_setup.as_ref().map(|work| work as &dyn Fn(Vec3) -> Vec3)),
+        );
         let evidence = match result {
             Ok(simulation) => {
                 problems.extend(simulation.issues.iter().cloned());
@@ -326,6 +334,37 @@ fn shallow_dome_parallel_has_clear_withdrawals() {
     assert!(blockers.is_empty(), "{blockers:#?}");
 }
 
+/// Cuts the linker left out keep their own rows through grouping, each with
+/// its own reason and place, as notes that hold nothing and count no stock.
+#[cfg(test)]
+#[test]
+fn skipped_cut_notes_stay_apart_and_hold_nothing() {
+    use chipwise_cam::SetupProgram;
+    let note = |id: u64, text: &str, xyz: Vec3| {
+        json!({
+            "id":id, "kind":SetupProgram::SKIPPED_CUT_KIND, "source":SetupProgram::LINKER_SOURCE,
+            "severity":Severity::Note, "setup":"top", "op":"finish", "xyz":xyz,
+            "text":text, "what":text, "with":"", "contactBody":null, "accepted":false,
+        })
+    };
+    let report = json!({"rev":1, "current":true, "pct":100, "problems":[
+        note(1, "57 of 281 cuts left out at setup X1, Y2, Z3 mm: Stock.", [1., 2., 3.]),
+        note(2, "A cut was left out at setup X10, Y0, Z4 mm: Stock.", [10., 0., 4.]),
+        note(3, "A cut was left out at setup X11, Y0, Z4 mm: Stock.", [11., 0., 4.]),
+        note(4, "A cut was left out at setup X12, Y0, Z4 mm: Holder.", [12., 0., 4.]),
+    ]});
+    let response = verification_response(&report);
+    let problems = values(&response["problems"]);
+    assert_eq!(problems.len(), 4, "{response:#}");
+    assert_eq!(values(&response["problemGroups"]).len(), 4);
+    for (problem, expected) in problems.iter().zip(values(&report["problems"])) {
+        assert_eq!(problem["xyz"], expected["xyz"]);
+        assert_eq!(problem["text"], expected["text"]);
+        assert!(!blocks_post(problem) && can_accept(problem), "{problem}");
+    }
+    assert_eq!(response["leftoverCount"], 0);
+}
+
 pub(crate) fn empty_verification(rev: u64, current: bool, pct: u8) -> Value {
     json!({
         "rev":rev, "current":current, "pct":pct, "problems":[], "problemGroups":[],
@@ -489,6 +528,8 @@ pub(crate) fn format_verification(
                 "faces",
                 "features",
                 "count",
+                "cutsLeft",
+                "cutsOf",
             ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();
