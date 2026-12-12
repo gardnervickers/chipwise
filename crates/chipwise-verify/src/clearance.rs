@@ -35,7 +35,7 @@ use chipwise_sim::motion::{Interpolation, JointMove, MoveKind, MoveSource};
 use chipwise_trig::hypot;
 use sha2::{Digest as _, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -324,6 +324,51 @@ impl<'a> PartScene<'a> {
         let memo = memo.map(|memo| (memo, self.identity));
         sweep_gouges(&self.scene, assembly, chords, tolerance_mm, memo)
     }
+}
+
+/// Apply each operation's authorized cuts to the bare part sweep. Only a
+/// confirmed gouge has a witness to test against a removal volume. The tip
+/// at the midpoint of an uncertain interval says nothing about clearance
+/// along the rest of the chord. Retry those chords with the removal in the
+/// scene, keeping that cost off the ordinary sweep (#198).
+pub fn apply_authorized_removal(
+    part: &TriMesh,
+    assembly: &Assembly,
+    chords: &[Chord],
+    mut gouges: Vec<Gouge>,
+    authorized: &BTreeMap<String, RemovalVolumes>,
+    context: &Context<'_>,
+) -> Result<Vec<Gouge>, ContactError> {
+    let mut doubtful = BTreeMap::new();
+    gouges.retain(|gouge| {
+        let Some(op) = chords[gouge.chord].op else {
+            return true;
+        };
+        let Some(volumes) = context.ops.get(op).and_then(|id| authorized.get(id)) else {
+            return true;
+        };
+        if gouge.depth.is_some() {
+            return volumes.deviation_distance(gouge.point) > context.tolerance;
+        }
+        let (_, pending) = doubtful.entry(op).or_insert_with(|| (volumes, Vec::new()));
+        pending.push(gouge.chord);
+        false
+    });
+    if doubtful.is_empty() {
+        return Ok(gouges);
+    }
+    for (volumes, pending) in doubtful.into_values() {
+        gouges.extend(sweep_with_removal(
+            part,
+            volumes,
+            assembly,
+            chords,
+            &pending,
+            context.tolerance,
+        )?);
+    }
+    gouges.sort_by_key(|gouge| gouge.chord);
+    Ok(gouges)
 }
 
 /// Sweep again the chords at `doubtful`, which the sweep against the bare
