@@ -1,11 +1,15 @@
 use std::sync::Mutex;
 
 use chipwise_camcore::{
+    axis::{Fixed, SolverAxes},
     link::{
         DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource,
         PreparedStream, PreparedTurn,
     },
-    pipeline::{DirectRetractLinker, PreparedPreview, Projection, plan, preview_prepared},
+    pipeline::{
+        DirectRetractLinker, PlanErrorKind, PreparedPreview, Projection, Stage, plan,
+        preview_prepared,
+    },
 };
 use chipwise_tools::{Holder, HolderSegment};
 
@@ -17,6 +21,7 @@ const STEP: f64 = 0.001;
 struct Prepared {
     refused_offer: Vec<PreparedLeg>,
     accepted_offer_axis: Option<Unit3>,
+    conflicting_offer_axis: Option<Unit3>,
     stream: PreparedStream,
     report: Mutex<Option<PreparedAudit>>,
 }
@@ -46,6 +51,21 @@ impl Pattern for Prepared {
                     panic!("offered axis should be clear: {}", refusal.error)
                 });
         }
+        if let Some(axis) = self.conflicting_offer_axis {
+            let before = std::ptr::from_ref(judge.stock()).cast::<()>();
+            let refusal = judge
+                .offer(axis, &self.stream.legs)
+                .expect_err("conflicting axis must be refused at the offer");
+            assert_eq!(refusal.leg, 0);
+            assert_eq!(refusal.error.stage, Stage::AxisPolicy);
+            assert_eq!(refusal.error.kind, PlanErrorKind::AxisPolicyConflict);
+            assert_eq!(refusal.error.location, Some(self.stream.legs[0].from));
+            assert_eq!(
+                std::ptr::from_ref(judge.stock()).cast::<()>(),
+                before,
+                "refusal advanced stock",
+            );
+        }
         if !self.refused_offer.is_empty() {
             let refusal = judge
                 .offer(self.stream.axis, &self.refused_offer)
@@ -65,6 +85,7 @@ fn pattern(legs: Vec<PreparedLeg>) -> Prepared {
     Prepared {
         refused_offer: Vec::new(),
         accepted_offer_axis: None,
+        conflicting_offer_axis: None,
         stream: PreparedStream {
             op: OpId("prepared".into()),
             tool: ToolId("cutter".into()),
@@ -139,6 +160,8 @@ fn with_job<T>(
     env.stock = Some(stock);
     let mut job = job("prepared", &chart, pattern);
     job.projection = Projection::CheckOnly;
+    let fixed = Fixed(Unit3::Z);
+    job.policy = &fixed;
     test(&job, &mut env)
 }
 
@@ -148,6 +171,49 @@ fn lane() -> (DexelStock, Point3, Point3) {
         Point3::new(-2.0, 0.0, -0.25),
         Point3::new(2.0, 0.0, -0.25),
     )
+}
+
+#[test]
+fn prepared_offer_refuses_axis_conflict_before_stock_advances() {
+    let (stock, left, right) = lane();
+    let mut prepared = pattern(vec![leg(
+        left,
+        right,
+        MoveKind::Cut,
+        PreparedIntent::Remove,
+        1,
+    )]);
+    prepared.conflicting_offer_axis = Some(Unit3::X);
+    let path = run(&prepared, &stock, &flat(1., 4.), None).unwrap();
+    assert!(path.cutting_length() > 0.);
+    assert_eq!(path.start_pose().unwrap().axis, Unit3::Z);
+}
+
+#[test]
+fn prepared_final_axis_conflict_refuses_strict_and_preview_paths() {
+    let stock = box_stock(Point3::new(9., 9., 0.), Point3::new(10., 10., 1.));
+    let from = Point3::new(-2., 0., 0.);
+    let to = Point3::new(2., 0., 0.);
+    for prefix_axis in [None, Some(Unit3::Z)] {
+        let mut prepared = pattern(vec![leg(
+            from,
+            to,
+            MoveKind::Link,
+            PreparedIntent::Travel,
+            1,
+        )]);
+        prepared.stream.axis = Unit3::X;
+        prepared.accepted_offer_axis = prefix_axis;
+        let tool = flat(1., 4.);
+        for error in [
+            run(&prepared, &stock, &tool, None).unwrap_err(),
+            preview(&prepared, &stock, &tool, None).unwrap_err(),
+        ] {
+            assert_eq!(error.stage, Stage::AxisPolicy);
+            assert_eq!(error.kind, PlanErrorKind::AxisPolicyConflict);
+            assert_eq!(error.location, Some(from));
+        }
+    }
 }
 
 #[test]
@@ -275,7 +341,20 @@ fn preview_rechecks_accepted_motion_when_the_final_axis_changes() {
         1,
     )]);
     pattern.accepted_offer_axis = Some(Unit3::X);
-    let preview = preview(&pattern, &stock, &flat(1., 4.), Some(&fixture)).unwrap();
+    let preview = with_job(
+        &pattern,
+        &stock,
+        &flat(1., 4.),
+        Some(&fixture),
+        |job, env| {
+            let job = OpInput {
+                policy: &SolverAxes,
+                ..job.clone()
+            };
+            preview_prepared(&job, env)
+        },
+    )
+    .unwrap();
     assert_eq!(preview.collisions.len(), 1);
     assert_eq!(preview.collisions[0].text, "Cutter cannot clear a fixture.");
 }

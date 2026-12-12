@@ -163,6 +163,34 @@ fn plate_cycles_interpolation_and_pocket_floor_pass_posted_gates() {
 }
 
 #[test]
+fn hole_cycles_and_interpolation_reject_a_conflicting_operation_axis() {
+    use chipwise_camcore::{axis::Fixed, pipeline::Stage};
+
+    let (case, specs) = build();
+    let blank = analytic(&case);
+    for spec in [
+        specs
+            .iter()
+            .find(|spec| spec.holes.kind == HoleKind::Drilling)
+            .unwrap(),
+        specs.iter().find(|spec| spec.id == "large-bore").unwrap(),
+    ] {
+        let error = coupon::plan_with_axis_policy(
+            &case,
+            spec,
+            &blank,
+            Rigid::identity(),
+            true,
+            &Fixed(Unit3::X),
+        )
+        .unwrap_err();
+        assert_eq!(error.stage, Stage::AxisPolicy);
+        assert_eq!(error.kind, PlanErrorKind::AxisPolicyConflict);
+        assert_eq!(error.location, Some(spec.holes.holes[0].mouth));
+    }
+}
+
+#[test]
 fn repeated_drill_uses_committed_stock_and_cross_axis_is_reported() {
     let (case, specs) = build();
     let spec = &specs[0];

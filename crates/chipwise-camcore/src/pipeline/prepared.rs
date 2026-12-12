@@ -112,6 +112,7 @@ fn finish_path(
     env.cancellation.check(&job.op, Stage::Pattern)?;
     let timing = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
     let scope = AuditScope {
+        job,
         scene: env.scene,
         pose_obstacles: env.pose_obstacles,
         assembly: env.assembly,
@@ -151,6 +152,9 @@ fn finish_path(
                 first.to_string(),
             )
         })?;
+        // Assembly requires a nonempty stream. Check its axis even if
+        // the whole stream matches an already audited prefix.
+        job.check_explicit_axis(stream.legs[0].from, stream.axis)?;
         if !env
             .admissible
             .contains(stream.axis, validation.axis_continuity)
@@ -238,6 +242,7 @@ const SCENE_BATCH: usize = 256;
 
 /// Inputs to the chronological audit that may be shared with its thread.
 struct AuditScope<'a> {
+    job: &'a OpInput<'a>,
     scene: &'a ClearanceScene<'a>,
     pose_obstacles: Option<&'a dyn PoseObstacles>,
     assembly: &'a Assembly,
@@ -369,7 +374,14 @@ impl crate::pattern::PreparedJudge for Judge<'_> {
         legs: &[PreparedLeg],
     ) -> Result<(), crate::pattern::PreparedRefusal> {
         self.offers += 1;
-        self.walk(axis, legs, AuditMode::Offer)
+        // Reject a conflicting offer before it can advance the stock
+        // and become the input to the next offered leg.
+        let axis_check = legs.first().map_or(Ok(()), |leg| {
+            self.scope.job.check_explicit_axis(leg.from, axis)
+        });
+        axis_check
+            .map_err(|error| (0, error))
+            .and_then(|()| self.walk(axis, legs, AuditMode::Offer))
             .map_err(|(leg, error)| {
                 self.refused += 1;
                 crate::pattern::PreparedRefusal { leg, error }

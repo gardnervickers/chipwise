@@ -48,6 +48,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
     let field = |label: &str, field: &str| json!({"label":label, "field":field});
     let mut actions = Vec::new();
     let title = match code {
+        "axis_policy_conflict" => "Tool axis policy conflicts with the planned motion",
         "unsupported_chart" => "Strategy cannot use this machining surface",
         "no_tool" => "No matching tool in the catalog",
         "invalid_selection" => {

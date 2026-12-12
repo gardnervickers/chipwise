@@ -123,6 +123,7 @@ pub enum Pass {
         projection: Option<Projection>,
     },
     /// Explicit poses, such as rulings from a flank contact solver.
+    /// Use [crate::axis::SolverAxes] or a matching [crate::axis::Fixed].
     /// The pipeline checks reachability, gouge and clearance without relocating them.
     /// An arriving fed [MoveKind::Link] may propose a connection between cuts
     /// for the standard linker to check against stock in execution order.

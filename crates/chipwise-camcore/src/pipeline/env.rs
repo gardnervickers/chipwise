@@ -319,6 +319,31 @@ pub struct OpInput<'a> {
     pub parameters: BTreeMap<String, f64>,
 }
 
+impl OpInput<'_> {
+    /// Check each supplied direction before accepting motion that bypasses guide evaluation.
+    /// Reorienting a solved pose could move the contact point.
+    pub fn check_explicit_axis(&self, tip: Point3, axis: Unit3) -> Result<(), PlanError> {
+        use crate::axis::ExplicitAxes;
+        let message = match self.policy.explicit_axes() {
+            ExplicitAxes::Solver => return Ok(()),
+            ExplicitAxes::Fixed(expected) if expected.angle_to(&axis) <= 1e-9 => return Ok(()),
+            ExplicitAxes::Fixed(_) => {
+                "The solved tool axis disagrees with the requested fixed direction."
+            }
+            ExplicitAxes::Reject => {
+                "This axis policy requires guides. Use solver axes or a matching fixed direction for solved poses."
+            }
+        };
+        Err(PlanError::new(
+            &self.op,
+            Stage::AxisPolicy,
+            Some(tip),
+            PlanErrorKind::AxisPolicyConflict,
+            message,
+        ))
+    }
+}
+
 /// How a guide becomes a tool-tip path. Directions point toward the start of
 /// the locate line and are independent of the tool's spindle direction.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

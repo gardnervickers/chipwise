@@ -1,7 +1,7 @@
 //! A pocket wrapped around the rotary axis that carries the part.
 
 use chipwise_camcore::{
-    axis::ChartNormal,
+    axis::SolverAxes,
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
 use chipwise_geom::{
@@ -300,7 +300,7 @@ impl NextPlanner for Planner {
                 chart: frame.chart(),
                 region: None,
                 pattern: &pattern,
-                policy: &ChartNormal,
+                policy: &SolverAxes,
                 projection: Default::default(),
                 fit_located_arcs: false,
                 collision_response: CollisionResponse::Fail,

@@ -5,7 +5,7 @@ use chipwise_camcheck::{
     gate::{Comparison, Expected, Location, Measurement, Threshold},
 };
 use chipwise_camcore::{
-    axis::{Fixed, MachineAdmissible},
+    axis::{AxisPolicy, Fixed, MachineAdmissible},
     chart::PlaneChart,
     link::{LinkOptions, StandardLinker},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, Projection},
@@ -362,6 +362,24 @@ pub fn plan(
     rotation: Rigid<Part, Part>,
     protect: bool,
 ) -> Result<(HolePlan, f64), PlanError> {
+    plan_with_axis_policy(
+        case,
+        spec,
+        stock,
+        rotation,
+        protect,
+        &Fixed(spec.holes.axis),
+    )
+}
+
+pub(super) fn plan_with_axis_policy(
+    case: &Case,
+    spec: &Cut,
+    stock: &dyn StockView,
+    rotation: Rigid<Part, Part>,
+    protect: bool,
+    policy: &dyn AxisPolicy,
+) -> Result<(HolePlan, f64), PlanError> {
     let start = Instant::now();
     let tool = case
         .tools
@@ -411,14 +429,13 @@ pub fn plan(
         cancellation: Default::default(),
         progress: None,
     };
-    let fixed = Fixed(spec.holes.axis);
     let op = OpInput {
         op: OpId(spec.id.into()),
         tool: ToolId(spec.tool.into()),
         chart: &chart,
         region: None,
         pattern: &spec.holes,
-        policy: &fixed,
+        policy,
         projection: Projection::CheckOnly,
         fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,

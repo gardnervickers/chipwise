@@ -2,7 +2,7 @@
 //! along the axis with the rotary still, stepping around it between strokes.
 
 use chipwise_camcheck::Case;
-use chipwise_camcore::{axis::ChartNormal, chart::CylinderChart};
+use chipwise_camcore::{axis::SolverAxes, chart::CylinderChart};
 use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{Point3, Unit3};
@@ -78,7 +78,7 @@ fn rough_lobe_with(
         ramp_angle: 20.0_f64.to_radians(),
         passes,
     };
-    let mut op = operation(&case, "rotary-rough", &chart, &pattern, &ChartNormal);
+    let mut op = operation(&case, "rotary-rough", &chart, &pattern, &SolverAxes);
     op.depth = pattern.bottom_level;
     op.allowance = 0.3;
     let mut link_options = stock_entry();

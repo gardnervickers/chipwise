@@ -28,7 +28,6 @@ enum Expect {
     Pass,
     Refuse,
     RefuseCode(&'static str),
-    Gap(&'static str),
 }
 
 type Claim = (Strategy, ChartKind, Axis, &'static str, Expect);
@@ -36,9 +35,6 @@ type Claim = (Strategy, ChartKind, Axis, &'static str, Expect);
 const XYZ: &str = "xyz";
 const XYZA: &str = "xyza-table";
 const XYZAC: &str = "xyzac-table-table";
-
-const FIXED_AXIS_IGNORED: &str = "cutting axes depart from the requested Fixed axis";
-const LEAD_LEAN_IGNORED: &str = "planner returned cuts without evaluating LeadLean";
 
 #[path = "../../chipwise-gate/tests/matrix/claims.rs"]
 mod claims;

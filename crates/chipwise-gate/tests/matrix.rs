@@ -18,7 +18,9 @@ use std::{
 };
 
 use chipwise_camcore::{
-    axis::{AxisCtx, AxisPolicy, AxisPolicyError, AxisRequest, Fixed, LeadLean, PassPoint},
+    axis::{
+        AxisCtx, AxisPolicy, AxisPolicyError, AxisRequest, Fixed, LeadLean, PassPoint, SolverAxes,
+    },
     chart::Chart,
     link::LinkOptions,
     pattern::Pattern,
@@ -28,8 +30,8 @@ use chipwise_camcore::{
 use chipwise_chain::{self as chain, Failure, LowerInput, LowerTool, PlanInput, Stage};
 use chipwise_contact::ClearanceScene;
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
-use chipwise_geom::{Bvh, Region2, TriMesh, Unit3, glam::DQuat, tolerance::ToleranceBudget};
-use chipwise_kinematics::{MachineModel, Setup, profiles};
+use chipwise_geom::{Bvh, Region2, TriMesh, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
+use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath, ValidateOptions, ValidationError};
 
@@ -86,6 +88,7 @@ const CHARTS: [ChartKind; 3] = [ChartKind::Plane, ChartKind::Tilted, ChartKind::
 enum Axis {
     Fixed,
     LeadLean,
+    SolverOwned,
 }
 
 const AXES: [Axis; 2] = [Axis::Fixed, Axis::LeadLean];
@@ -99,7 +102,6 @@ enum Expect {
     Pass,
     Refuse,
     RefuseCode(&'static str),
-    Gap(&'static str),
 }
 
 type Claim = (Strategy, ChartKind, Axis, &'static str, Expect);
@@ -107,8 +109,9 @@ type Claim = (Strategy, ChartKind, Axis, &'static str, Expect);
 const NO_PATH: &str = "planning succeeded without a path";
 const NO_CUTS: &str = "planning succeeded without cutting moves";
 const LOST_CUTS: &str = "lowering returned no cutting moves";
+const SOLVER_AXES_LOST: &str = "canonical cutting axes do not match the cylindrical solver";
+const LOWERED_SOLVER_AXES_LOST: &str = "lowered cutting axes do not match the cylindrical solver";
 const FIXED_AXIS_IGNORED: &str = "cutting axes depart from the requested Fixed axis";
-// Pass::Poses skip the axis policy by contract (chipwise-camcore/src/pattern.rs:101).
 const LEAD_LEAN_IGNORED: &str = "planner returned cuts without evaluating LeadLean";
 
 // Keep the real LeadLean requests and distinguish a bypass from legal machine
@@ -156,8 +159,6 @@ impl Observation {
                 .finding
                 .as_ref()
                 .is_some_and(|finding| finding.code.as_str() == expected),
-            (Self::Gap(actual), Expect::Gap(expected)) => *actual == expected,
-            (Self::Panic(actual), Expect::Gap(expected)) => actual == expected,
             _ => false,
         }
     }
@@ -320,7 +321,13 @@ impl<'scene> Probe<'scene> {
         } else {
             MoveKind::Cut
         };
-        let respects_fixed = self.axis_case != Axis::Fixed || has_fixed_cuts(&path, self.axis);
+        let axis_gap = match self.axis_case {
+            Axis::Fixed if !has_fixed_cuts(&path, self.axis) => Some(FIXED_AXIS_IGNORED),
+            Axis::SolverOwned if !has_cylindrical_solver_axes(&path, self.strategy) => {
+                Some(SOLVER_AXES_LOST)
+            }
+            _ => None,
+        };
         match chain::lower(LowerInput {
             paths: &[path],
             machine: self.machine,
@@ -337,13 +344,36 @@ impl<'scene> Probe<'scene> {
                     .any(|motion| motion.semantic == lowered_cut)
                 {
                     Observation::Gap(LOST_CUTS)
-                } else if !respects_fixed {
-                    Observation::Gap(FIXED_AXIS_IGNORED)
+                } else if let Some(gap) = axis_gap {
+                    Observation::Gap(gap)
+                } else if self.axis_case == Axis::SolverOwned
+                    && !self.has_lowered_solver_axes(&lowered.lowered)
+                {
+                    Observation::Gap(LOWERED_SOLVER_AXES_LOST)
                 } else {
                     Observation::Pass
                 }
             }
             Err(error) => Observation::Refuse(error),
+        }
+    }
+
+    fn has_lowered_solver_axes(&self, path: &Lowered) -> bool {
+        let kinematics = self
+            .machine
+            .kinematics(self.setup)
+            .expect("kinematics for the successfully lowered setup");
+        let mut axes = path
+            .moves()
+            .filter(|motion| motion.semantic == MoveKind::Cut)
+            .map(|motion| {
+                [motion.from, motion.to]
+                    .map(|joints| Vec3::from_array(kinematics.forward(joints).axis))
+            });
+        match self.strategy {
+            Strategy::Trace => axes.any(|[from, to]| from.distance(to) > 1e-6),
+            Strategy::Swarf => axes.flatten().all(|axis| axis.dot(Vec3::X) > 0.99999),
+            _ => false,
         }
     }
 
@@ -406,6 +436,62 @@ fn has_fixed_cuts(path: &Toolpath, expected: Unit3) -> bool {
     })
 }
 
+fn has_cylindrical_solver_axes(path: &Toolpath, strategy: Strategy) -> bool {
+    match strategy {
+        Strategy::Trace => path.spans.iter().any(|span| {
+            let Span::Simultaneous { samples, .. } = span else {
+                return false;
+            };
+            samples.windows(2).any(|pair| {
+                pair[1].kind == MoveKind::Cut && pair[0].axis.angle_to(&pair[1].axis) > 1e-6
+            })
+        }),
+        // The coupon's lower and upper rails rise along +X, so the swarf
+        // tool points along the cylinder axis even though the chart is radial.
+        Strategy::Swarf => has_fixed_cuts(path, Unit3::X),
+        _ => false,
+    }
+}
+
+#[test]
+fn solver_owned_cylindrical_trace_and_swarf_preserve_cut_axes_through_lowering() {
+    let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
+    let setup = Setup::default();
+    let kind = ChartKind::Cylinder;
+    for (strategy, machines) in [
+        (Strategy::Trace, &[XYZA, XYZAC][..]),
+        (Strategy::Swarf, &[XYZAC][..]),
+    ] {
+        let coupon = Coupon::new(strategy, kind, tolerance);
+        let bvh = Bvh::new(&coupon.part);
+        for &name in machines {
+            let machine = profiles::named(name).unwrap();
+            let probe = Probe {
+                strategy,
+                kind,
+                chart: coupon.chart.as_ref(),
+                axis: coupon.axis,
+                axis_case: Axis::SolverOwned,
+                policy: &SolverAxes,
+                part: &coupon.part,
+                bvh: &bvh,
+                stock: &coupon.stock,
+                region: &coupon.region,
+                rotation: coupon.rotation,
+                machine: &machine,
+                setup: &setup,
+                tolerance,
+            };
+            let actual = probe.run();
+            assert!(
+                actual.matches(Expect::Pass),
+                "{strategy:?} on {name}: {}",
+                actual.detail()
+            );
+        }
+    }
+}
+
 fn panic_message(payload: Box<dyn Any + Send>) -> String {
     if let Some(message) = payload.downcast_ref::<String>() {
         message.clone()
@@ -462,6 +548,7 @@ fn strategy_capability_matrix() {
                 let policy: &dyn AxisPolicy = match axis {
                     Axis::Fixed => &fixed,
                     Axis::LeadLean => &lead_lean,
+                    Axis::SolverOwned => &SolverAxes,
                 };
                 for (name, machine) in MACHINES.into_iter().zip(&machines) {
                     let cell = (strategy, kind, axis, name);

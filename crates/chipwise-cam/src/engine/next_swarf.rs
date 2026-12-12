@@ -1,6 +1,7 @@
 //! Adapt an authored swarf operation to the standard job chain.
 
 use chipwise_camcore::{
+    axis::SolverAxes,
     link::{EntryStyle, LeadStyle, LinkOptions},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
     select::Target,
@@ -139,7 +140,7 @@ impl NextPlanner for Planner {
             chart: &chart,
             region: None,
             pattern: &pattern,
-            policy: &resolved.policy(),
+            policy: &SolverAxes,
             projection: Projection::CheckOnly,
             fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,

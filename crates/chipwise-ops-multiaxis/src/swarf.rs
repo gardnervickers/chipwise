@@ -163,7 +163,8 @@ pub struct SwarfPlan {
 }
 
 /// Scene-aware swarf pattern. Use one instance per operation when consuming
-/// [Self::report] after calling the shared camcore pipeline.
+/// [Self::report] after calling the shared camcore pipeline. Select
+/// [`chipwise_camcore::axis::SolverAxes`] to use the flank solver's explicit axes.
 pub struct Swarf {
     input: SwarfInput,
     options: SwarfOptions,

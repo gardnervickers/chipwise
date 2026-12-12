@@ -1,5 +1,5 @@
 use chipwise_camcore::{
-    axis::{Admissible, ChartNormal},
+    axis::{Admissible, SolverAxes},
     chart::PlaneChart,
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
@@ -37,7 +37,7 @@ fn job<'a>(chart: &'a PlaneChart, pattern: &'a dyn Pattern) -> OpInput<'a> {
         chart,
         region: None,
         pattern,
-        policy: &ChartNormal,
+        policy: &SolverAxes,
         projection: chipwise_camcore::pipeline::Projection::ToolAxis,
         fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,

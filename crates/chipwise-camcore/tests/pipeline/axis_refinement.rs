@@ -231,7 +231,7 @@ fn explicit_pose_chord_checks_admissibility_between_valid_endpoints() {
         info: PassInfo::cut(18, 0.0),
         samples: vec![left, right],
     }]);
-    let job = op(&chart, &pattern, &ChartNormal);
+    let job = op(&chart, &pattern, &SolverAxes);
     assert_eq!(
         resolve(&job, &env(&bvh, &scene, &assembly, &Admissible::All))
             .unwrap()
