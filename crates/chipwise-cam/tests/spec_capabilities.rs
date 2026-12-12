@@ -1,121 +1,200 @@
-//! Check the app's library capability metadata against the gate's coupon claims.
+//! Check each spec's library capabilities against the shared strategy claims,
+//! and the app's adapter cells against their own declarations.
 
 use std::collections::HashSet;
 
-use chipwise_cam::spec::{AxisMode as Axis, ChartKind, Machine, OpKind, specs};
+use chipwise_cam::spec::{
+    AxisMode::{self, Fixed, Radial, SolverOwned},
+    ChartKind::{self, Cylinder, Plane, Tilted},
+    Machine::{self, Xyz, XyzaTable, XyzacTableTable},
+    OpKind, Strategy, specs,
+};
+use chipwise_chain::capabilities::Expect;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Strategy {
-    Facing,
-    Contour,
-    StockContour,
-    Trace,
-    Holes,
-    Floor,
-    Wall,
-    Chamfer,
-    Parallel,
-    Waterline,
-    Scallop,
-    Rest,
-    RestRough,
-    Pencil,
-    Swarf,
+type Cell = (ChartKind, AxisMode, Machine);
+
+/// The library strategy backing each native kind, if any.
+fn library(kind: OpKind) -> Option<Strategy> {
+    Some(match kind {
+        OpKind::Facing => Strategy::Facing,
+        OpKind::ParallelFinish => Strategy::Parallel,
+        OpKind::WaterlineFinish => Strategy::Waterline,
+        OpKind::SwarfFinish => Strategy::Swarf,
+        OpKind::ScallopFinish => Strategy::Scallop,
+        OpKind::FlatFinish => Strategy::Floor,
+        OpKind::OutsideProfile => Strategy::Contour,
+        OpKind::Spot
+        | OpKind::Tap
+        | OpKind::Drilling
+        | OpKind::Reaming
+        | OpKind::Holes
+        | OpKind::Counterbore
+        | OpKind::Thread
+        | OpKind::Bore => Strategy::Holes,
+        OpKind::WallFinish => Strategy::Wall,
+        OpKind::EdgeChamfer => Strategy::Chamfer,
+        OpKind::Rest => Strategy::Rest,
+        OpKind::RestRough => Strategy::RestRough,
+        OpKind::Pencil => Strategy::Pencil,
+        OpKind::Trace => Strategy::Trace,
+        OpKind::Roughing
+        | OpKind::Slot
+        | OpKind::WrappedPocket
+        | OpKind::RotaryFinish
+        | OpKind::RotaryRough
+        | OpKind::WrappedTrace
+        | OpKind::SteepShallowFinish => return None,
+    })
 }
 
-// Mirrors the gate's claim type: a refusal names its exact typed code.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Expect {
-    Pass,
-    RefuseCode(&'static str),
+const PLANAR_FIXED: &[Cell] = &[
+    (Plane, Fixed, Xyz),
+    (Plane, Fixed, XyzaTable),
+    (Plane, Fixed, XyzacTableTable),
+    (Tilted, Fixed, XyzaTable),
+    (Tilted, Fixed, XyzacTableTable),
+];
+const SETUP_FIXED: &[Cell] = &[
+    (Plane, Fixed, Xyz),
+    (Plane, Fixed, XyzaTable),
+    (Plane, Fixed, XyzacTableTable),
+];
+const SOLVED_WALL: &[Cell] = &[
+    (Plane, SolverOwned, Xyz),
+    (Plane, SolverOwned, XyzaTable),
+    (Plane, SolverOwned, XyzacTableTable),
+];
+const WRAPPED_SOLVER: &[Cell] = &[
+    (Cylinder, SolverOwned, XyzaTable),
+    (Cylinder, SolverOwned, XyzacTableTable),
+];
+const ROTARY_RADIAL: &[Cell] = &[
+    (Cylinder, Radial, XyzaTable),
+    (Cylinder, Radial, XyzacTableTable),
+];
+
+/// The cells each app adapter exposes, in wire order.
+fn app_cells(kind: OpKind) -> &'static [Cell] {
+    match kind {
+        OpKind::SwarfFinish => SOLVED_WALL,
+        OpKind::SteepShallowFinish | OpKind::Rest | OpKind::RestRough | OpKind::Pencil => {
+            SETUP_FIXED
+        }
+        OpKind::WrappedPocket | OpKind::WrappedTrace | OpKind::RotaryRough => WRAPPED_SOLVER,
+        OpKind::RotaryFinish => ROTARY_RADIAL,
+        OpKind::Facing
+        | OpKind::Roughing
+        | OpKind::ParallelFinish
+        | OpKind::WaterlineFinish
+        | OpKind::ScallopFinish
+        | OpKind::FlatFinish
+        | OpKind::OutsideProfile
+        | OpKind::Spot
+        | OpKind::Tap
+        | OpKind::Drilling
+        | OpKind::Reaming
+        | OpKind::Holes
+        | OpKind::Counterbore
+        | OpKind::Thread
+        | OpKind::Bore
+        | OpKind::Slot
+        | OpKind::WallFinish
+        | OpKind::EdgeChamfer
+        | OpKind::Trace => PLANAR_FIXED,
+    }
 }
 
-type Claim = (Strategy, ChartKind, Axis, &'static str, Expect);
-
-const XYZ: &str = "xyz";
-const XYZA: &str = "xyza-table";
-const XYZAC: &str = "xyzac-table-table";
-
-#[path = "../../chipwise-gate/tests/matrix/claims.rs"]
-mod claims;
+fn passes(strategy: Strategy) -> Vec<Cell> {
+    strategy
+        .claims()
+        .iter()
+        .filter(|&&(.., expect)| expect == Expect::Pass)
+        .map(|&(chart, axis, machine, _)| (chart, axis, machine))
+        .collect()
+}
 
 #[test]
-fn specs_match_their_library_rows() {
-    use Strategy::*;
-
-    let mut represented_rows = HashSet::new();
+fn specs_take_their_library_rows_from_the_shared_claims() {
+    let mut represented = HashSet::new();
     for spec in specs() {
-        let row = match spec.native_kind {
-            OpKind::Facing => Facing,
-            OpKind::ParallelFinish => Parallel,
-            OpKind::WaterlineFinish => Waterline,
-            OpKind::SwarfFinish => Swarf,
-            OpKind::ScallopFinish => Scallop,
-            OpKind::FlatFinish => Floor,
-            OpKind::OutsideProfile => Contour,
-            OpKind::Spot
-            | OpKind::Tap
-            | OpKind::Drilling
-            | OpKind::Reaming
-            | OpKind::Holes
-            | OpKind::Counterbore
-            | OpKind::Thread
-            | OpKind::Bore => Holes,
-            OpKind::WallFinish => Wall,
-            OpKind::EdgeChamfer => Chamfer,
-            OpKind::Rest => Rest,
-            OpKind::RestRough => RestRough,
-            OpKind::Pencil => Pencil,
-            OpKind::Trace => Trace,
-            OpKind::Roughing
-            | OpKind::Slot
-            | OpKind::WrappedPocket
-            | OpKind::RotaryFinish
-            | OpKind::RotaryRough
-            | OpKind::WrappedTrace
-            | OpKind::SteepShallowFinish => {
-                assert_eq!(spec.capabilities.library, None);
-                assert!(spec.capabilities.supported.is_empty());
-                continue;
-            }
+        let kind = spec.native_kind;
+        let capabilities = &spec.capabilities;
+        let Some(strategy) = library(kind) else {
+            assert_eq!(capabilities.library, None, "{kind}");
+            assert!(capabilities.supported.is_empty(), "{kind}");
+            continue;
         };
-        represented_rows.insert(row);
-        let library = format!("{row:?}");
-        assert_eq!(
-            spec.capabilities.library,
-            Some(library.as_str()),
-            "{}",
-            spec.native_kind
-        );
-        let expected: HashSet<_> = claims::CLAIMS
-            .iter()
-            .filter(|&&(strategy, _, _, _, expect)| strategy == row && expect == Expect::Pass)
-            .map(|&(_, chart, axis, machine, _)| {
-                let machine = match machine {
-                    XYZ => Machine::Xyz,
-                    XYZA => Machine::XyzaTable,
-                    XYZAC => Machine::XyzacTableTable,
-                    other => panic!("Unknown gate matrix machine {other}"),
-                };
-                (chart, axis, machine)
-            })
-            .collect();
-        let supported = spec.capabilities.supported;
-        let actual: HashSet<_> = supported.iter().copied().collect();
-        assert_eq!(
-            actual.len(),
-            supported.len(),
-            "duplicate cells for {}",
-            spec.native_kind
-        );
-        assert_eq!(actual, expected, "{}", spec.native_kind);
+        represented.insert(strategy);
+        assert_eq!(capabilities.library, Some(strategy.name()), "{kind}");
+        assert_eq!(capabilities.supported, passes(strategy), "{kind}");
     }
-    for &(strategy, chart, axis, machine, expect) in claims::CLAIMS {
-        if axis == Axis::SolverOwned && expect == Expect::Pass {
-            assert!(
-                represented_rows.contains(&strategy),
-                "solver-owned gate claim has no library spec for {strategy:?} on {chart:?}/{machine}",
-            );
+    // Solved axes reach the app only through a library spec.
+    for &strategy in Strategy::ALL {
+        for &(chart, axis, machine, expect) in strategy.claims() {
+            if axis == SolverOwned && expect == Expect::Pass {
+                assert!(
+                    represented.contains(&strategy),
+                    "solver-owned claim has no library spec for {strategy:?} on {chart:?}/{}",
+                    machine.profile(),
+                );
+            }
         }
+    }
+}
+
+#[test]
+fn supported_is_the_ordered_pass_projection_of_every_strategy() {
+    let strategies: HashSet<_> = Strategy::ALL.iter().copied().collect();
+    assert_eq!(strategies.len(), Strategy::ALL.len(), "duplicate strategy");
+    let mut interleaved = Vec::new();
+    for &strategy in Strategy::ALL {
+        assert_eq!(strategy.name(), format!("{strategy:?}"));
+        let claims = strategy.claims();
+        let cells: HashSet<_> = claims.iter().map(|&(c, a, m, _)| (c, a, m)).collect();
+        assert_eq!(
+            cells.len(),
+            claims.len(),
+            "{strategy:?} claims a cell twice"
+        );
+        let expected = passes(strategy);
+        assert_eq!(strategy.supported(), expected, "{strategy:?}");
+        // A refusal before a pass rules out deriving the row by prefix.
+        let first_refusal = claims.iter().position(|claim| claim.3 != Expect::Pass);
+        let last_pass = claims.iter().rposition(|claim| claim.3 == Expect::Pass);
+        if let (Some(refusal), Some(pass)) = (first_refusal, last_pass)
+            && refusal < pass
+        {
+            interleaved.push(strategy);
+        }
+    }
+    assert!(
+        !interleaved.is_empty(),
+        "projection only exercised on prefix rows"
+    );
+}
+
+#[test]
+fn app_cells_stay_declared_apart_from_the_claims() {
+    let mut differs = Vec::new();
+    for spec in specs() {
+        let kind = spec.native_kind;
+        assert_eq!(spec.app_supported, app_cells(kind), "{kind}");
+        let cells: HashSet<_> = spec.app_supported.iter().collect();
+        assert_eq!(
+            cells.len(),
+            spec.app_supported.len(),
+            "duplicate cells for {kind}"
+        );
+        let library: HashSet<_> = spec.capabilities.supported.iter().collect();
+        if cells != library {
+            differs.push(kind);
+        }
+    }
+    // Swarf's solved walls and the radial rotary finish are app-only modes.
+    for kind in [OpKind::SwarfFinish, OpKind::RotaryFinish] {
+        assert!(
+            differs.contains(&kind),
+            "{kind} app cells follow its claims"
+        );
     }
 }

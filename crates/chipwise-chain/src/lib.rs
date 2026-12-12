@@ -31,6 +31,7 @@ use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{Span, Toolpath};
 
+pub mod capabilities;
 mod execution;
 pub use execution::*;
 mod finalize;
