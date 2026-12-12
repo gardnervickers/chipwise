@@ -87,12 +87,10 @@ pub(super) const REST_ROUGH: CuttingSpec =
     CuttingSpec::new(CutModel::Smallest(CutKind::Roughing), PROFILE_MILLS);
 pub(super) const PENCIL: CuttingSpec =
     CuttingSpec::new(CutModel::Smallest(CutKind::Parallel), &["ball_mill"]);
-/// A trace follows its edges with an end mill, or engraves or breaks them
-/// with a chamfer mill.
-pub(super) const TRACE: CuttingSpec = CuttingSpec::new(
-    CutModel::Trace,
-    &["end_mill", "bull_mill", "ball_mill", "chamfer_mill"],
-);
+/// Planar and wrapped traces use the wall-finishing profile for flat and
+/// bull mills. A chamfer mill takes the separate chamfer profile.
+pub(super) const TRACE: CuttingSpec =
+    CuttingSpec::new(CutModel::Trace, &["end_mill", "bull_mill", "chamfer_mill"]);
 pub(super) const ROTARY_ROUGH: CuttingSpec =
     CuttingSpec::new(CutModel::Fixed(CutKind::Roughing), FLAT_MILLS);
 /// Rotary finishing takes any milling cutter: the contact engine drops the
