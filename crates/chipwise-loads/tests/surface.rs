@@ -33,6 +33,21 @@ fn line(
     (profile, doc, stock)
 }
 
+// 0.016 kW/(cm³/min) with the model's 25% wear allowance gives
+// a constant 1.2 J/mm³. Remove the chip-size and helix corrections.
+fn constant_energy(p: &mut ProfileSnapshot) {
+    p.material.chip_thickness_exponent = 0.;
+    p.material.unit_power_kw_per_cm3_min = 0.016;
+    p.tool.helix_angle_deg = 14.;
+}
+
+fn close(measured: f64, expected: f64, relative_error: f64) {
+    assert!(
+        (measured / expected - 1.).abs() <= relative_error,
+        "measured {measured}, expected {expected} within {relative_error} relative error"
+    );
+}
+
 #[test]
 fn plunge_sweeps_a_disc_and_ramp_has_axial_and_lateral_contact() {
     let (mut p, doc, stock) = line(MoveKind::Plunge, [8., 7., 0.], [8., 7., -3.]);
@@ -51,20 +66,36 @@ fn plunge_sweeps_a_disc_and_ramp_has_axial_and_lateral_contact() {
             .all(|s| s.reading.suggested_feed_mm_min.is_none())
     );
 
-    let (p, doc, stock) = line(MoveKind::Ramp, [4., 7., -1.], [16., 7., -2.]);
+    // Start on the top face so no initially immersed volume is unaccounted for.
+    let (mut p, doc, stock) = line(MoveKind::Ramp, [4., 7., 0.], [16., 7., -2.]);
+    constant_energy(&mut p);
     let report = analyze(&p, None, Policy::default(), &doc, stock)
         .unwrap()
         .report;
     let row = report.at_move(0, 0, 0.5).unwrap();
     let loads = row.reading.loads.expect("resolved ramp");
+    // Sweeping a 4 mm cylinder down 2 mm opens a full disc per unit
+    // descent and a 4 mm wide triangular slot over 12 mm of horizontal run.
+    let volume = PI * 2_f64.powi(2) * 2. + 4. * 12. * 2. / 2.;
+    let integrated = report.predicted_removed_mm3.unwrap();
+    close(integrated, volume, 0.01);
+    close(report.stock_removed_mm3.unwrap(), volume, 0.02);
+    // With linear descent the midpoint area equals the mean swept area.
+    let area = volume / 148_f64.sqrt();
+    close(loads.area_mm2, area, 0.01);
+    let watts = 1.2 * area * (360. / 60.);
+    close(loads.power_kw * 1000., watts, 0.01);
+    close(loads.torque_nm, watts / (2. * PI * 3000. / 60.), 0.01);
     assert!(loads.thrust_force_n > 0.);
-    assert!(loads.area_mm2 > 4.);
     assert!(row.reading.suggested_feed_mm_min.is_none());
 }
 
 #[test]
 fn drilled_hole_and_recut_follow_the_actual_point() {
-    let (mut p, mut doc, stock) = line(MoveKind::Plunge, [8., 7., 0.], [8., 7., -4.]);
+    let (mut p, mut doc, mut stock) = line(MoveKind::Plunge, [8., 7., 0.], [8., 7., -4.]);
+    constant_energy(&mut p);
+    stock.path_step_mm = 0.05;
+    stock.axial_step_mm = 0.125;
     p.family.name = "drill".into();
     p.family.geometry = "drill".into();
     p.tool.family = "drill".into();
@@ -93,16 +124,50 @@ fn drilled_hole_and_recut_follow_the_actual_point() {
     doc.toolpaths.push(doc.toolpaths[0].clone());
     for tip in [None, Some(1.)] {
         p.tool.tip_diameter_mm = tip;
-        let report = analyze(&p, None, Policy::default(), &doc, stock)
-            .unwrap()
-            .report;
+        let analysis = analyze(&p, None, Policy::default(), &doc, stock).unwrap();
+        let report = analysis.report;
+        // The 90° point is a frustum of height 2 - r, below a cylindrical
+        // bore. Integrate only cutting intervals, excluding the rapid return.
+        let r = tip.unwrap_or(0.) / 2.;
+        let height = 2. - r;
+        let volume = PI * (4. * (4. - height) + height * (4. + 2. * r + r * r) / 3.);
+        let integrated: f64 = report
+            .samples
+            .iter()
+            .filter(|s| s.path_index == 0)
+            .map(|s| s.reading.loads.expect("drill contact").area_mm2 * s.distance_mm.unwrap())
+            .sum();
+        close(integrated, volume, 0.01);
+        close(report.stock_removed_mm3.unwrap(), volume, 0.03);
         let first = report.at_move(0, 0, 0.8).unwrap();
         assert_eq!(first.feed_mm_min, Some(300.));
         let loads = first.reading.loads.expect("engaged drill");
         assert!((loads.area_mm2 - 4. * PI).abs() < 1e-6);
-        assert!(loads.thrust_force_n > 0.);
+        // Full engagement at 0.1 mm/rev. One turn removes 0.4π mm³.
+        // Work per revolution divided by 2π gives torque. With constant
+        // cutting energy the force acts at half the outer radius (1 mm).
+        let torque = 1.2 * 0.4 * PI / (2. * PI);
+        close(loads.torque_nm, torque, 1e-9);
+        close(loads.mean_tangential_force_n, torque / 0.001, 1e-9);
+        close(loads.power_kw * 1000., 1.2 * 4. * PI * (300. / 60.), 1e-9);
+        // Thrust uses half the tangential force. The flat center faces
+        // axially, while the 45° lips project by 1/√2.
+        let axial_fraction = (r + (2. - r) * std::f64::consts::FRAC_1_SQRT_2) / 2.;
+        close(loads.thrust_force_n, 0.5 * 240. * axial_fraction, 1e-9);
         assert!(first.reading.suggested_feed_mm_min.is_none());
-        assert_eq!(report.at_move(1, 0, 0.8).unwrap().reading.coverage, "air");
+
+        let mut repeat_distance = 0.;
+        for sample in report.samples.iter().filter(|s| s.path_index == 1) {
+            repeat_distance += sample.distance_mm.unwrap();
+            assert_eq!(sample.reading.coverage, "air", "{sample:?}");
+            let empty = sample.reading.loads.unwrap();
+            assert_eq!(empty.area_mm2, 0.);
+            assert_eq!(empty.power_kw, 0.);
+            assert_eq!(empty.thrust_force_n, 0.);
+            assert_eq!(empty.peak_resultant_force_n, 0.);
+        }
+        close(repeat_distance, 4., 1e-12);
+        assert!(analysis.stock.last_commit().unwrap().removed_mm3.abs() < 1e-9);
     }
 }
 

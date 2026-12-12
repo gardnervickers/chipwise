@@ -92,6 +92,15 @@ fn queries_respect_the_absolute_clock_travel_gaps_and_peak_witnesses() {
     assert_eq!(report.at_distance(35.5).unwrap().item, 2);
     assert!(report.at_distance(69.5).is_none());
     assert!(report.predicted_removed_mm3.is_none());
+    let summary = report.summary();
+    // Neither the 11 second initial clock nor the rapid contributes to feed time.
+    assert!((summary.air_s + summary.cutting_s - 68. / 6.).abs() < 1e-9);
+    assert_eq!(summary.unknown_s, 0.);
+    assert_eq!(report.peak_force_n(), Some(summary.force_n.unwrap().peak));
+    assert_eq!(
+        report.peak_spindle_pct(),
+        Some(summary.spindle_pct.unwrap().peak)
+    );
     for metric in [
         Metric::PeakResultantForceN,
         Metric::PowerKw,
@@ -156,6 +165,12 @@ fn reusing_a_snapshot_preserves_cut_history_and_trailing_spindle_events() {
             .all(|s| s.reading.coverage == "air")
     );
     assert_eq!(second.report.peak(Metric::PowerKw).unwrap().value, 0.);
+    let recut = second.report.summary();
+    assert_eq!(recut.cutting_s, 0.);
+    assert_eq!(recut.unknown_s, 0.);
+    assert!((recut.air_s - 34. * 60. / 200.).abs() < 1e-9);
+    assert_eq!(recut.force_n.unwrap().std_dev, 0.);
+    assert_eq!(recut.overload_duration_s, Some(0.));
     let combined = calc
         .analyze_paths(&[path, repeat.clone()], &tools, stock.clone(), options())
         .unwrap();
@@ -190,4 +205,85 @@ fn reusing_a_snapshot_preserves_cut_history_and_trailing_spindle_events() {
         calc.analyze_path(&repeat, &tools, stock, options())
             .is_err()
     );
+}
+
+#[test]
+fn time_weighted_statistics_refuse_to_certify_missing_intervals() {
+    use chipwise_feeds::physics::{LimitId, Margin};
+    let (calc, path, tools, stock) = setup();
+    let mut report = calc
+        .analyze_path(&path, &tools, stock, options())
+        .unwrap()
+        .report;
+    // Isolate aggregation from the underlying physics. 1 s in air, 18 s at
+    // rated power and a one-second torque spike after a gap. The spike also
+    // exceeds power, so summing durations independently would count it twice.
+    report.samples.truncate(3);
+    for (sample, (interval, force, power, torque)) in report.samples.iter_mut().zip([
+        ([11., 12.], 0., 0., 0.),
+        ([12., 30.], 10., 1., 0.6),
+        ([45., 46.], 20., 1.1, 1.25),
+    ]) {
+        sample.interval_time_s = interval;
+        let reading = &mut sample.reading;
+        reading.coverage = if force == 0. { "air" } else { "resolved" };
+        reading.loads = Some(chipwise_feeds::physics::Loads {
+            peak_resultant_force_n: force,
+            ..Default::default()
+        });
+        reading.margins = vec![
+            Margin {
+                id: LimitId::PowerKw,
+                bound: 1.,
+                actual: Some(power),
+            },
+            Margin {
+                id: LimitId::TorqueNm,
+                bound: 1.,
+                actual: Some(torque),
+            },
+        ];
+    }
+    let metric = Metric::PeakResultantForceN;
+    let summary = report.summary();
+    assert_eq!(
+        (summary.air_s, summary.cutting_s, summary.unknown_s),
+        (1., 19., 0.)
+    );
+    assert_eq!(report.peak_spindle_pct(), Some(125.));
+    assert_eq!(report.peak_force_n(), Some(20.));
+    assert_eq!(report.overload_duration_s(), Some(1.));
+    assert_eq!(report.duration_above(metric, 10.), Some(1.));
+    assert_eq!(report.duration_above(metric, f64::NAN), None);
+    let force = summary.force_n.unwrap();
+    assert!((force.mean - 10.).abs() < 1e-12);
+    assert!((force.std_dev - 10_f64.sqrt()).abs() < 1e-12);
+    assert_eq!(force.p95, 10.);
+    assert_eq!(summary.spindle_pct.unwrap().p95, 100.);
+    for (p, value) in [
+        (0., 0.),
+        (5., 0.),
+        (50., 10.),
+        (95., 10.),
+        (95.1, 20.),
+        (100., 20.),
+    ] {
+        assert_eq!(report.percentile(metric, p), Some(value));
+    }
+    for invalid in [-1., 101., f64::NAN] {
+        assert_eq!(report.percentile(metric, invalid), None);
+    }
+    report.samples[1].reading.coverage = "unresolved";
+    report.samples[1].reading.loads = None;
+    assert_eq!(report.summary().unknown_s, 18.);
+    assert_eq!(report.peak(metric).unwrap().value, 20.);
+    assert!(report.statistics(metric).is_none());
+    assert_eq!(report.percentile(metric, 50.), None);
+    assert_eq!(report.peak_spindle_pct(), None);
+    assert_eq!(report.peak_force_n(), None);
+    assert_eq!(report.overload_duration_s(), None);
+    report.samples.clear();
+    assert!(report.summary().force_n.is_none());
+    assert_eq!(report.peak_force_n(), None);
+    assert_eq!(report.overload_duration_s(), None);
 }

@@ -2,7 +2,7 @@
 use crate::Report;
 
 pub fn html(report: &Report) -> String {
-    page(serde_json::to_string(report).expect("load report is JSON serializable"))
+    page(serde_json::to_string(&report.with_summary()).expect("load report is JSON serializable"))
 }
 
 fn page(json: String) -> String {
