@@ -435,6 +435,15 @@ replay results, post refusals, `release.verification_pending` and
 `release.program_differs`. A pending replay alone means `checking`.
 Any other hold means `blocked`, even when another setup can be released.
 
+A finding ID identifies a condition within a setup and operation. For
+point findings it uses the witness frame and coordinates to a micrometre,
+the canonical move (`source.span` and `source.index`), and the contact
+participants when known. Optional `moveFraction` is the parameter along
+that move from 0 to 1. Two visits to the same point can therefore have
+different IDs. A fingerprinted region uses its fingerprint in place of
+the sample, move and participants. Wording, program line, playback time
+and measured severity do not identify a finding.
+
 Each decision's `reasons` lists distinct messages for display.
 `export.blockedReasons` keeps one line per hold in decision order and adds
 the setup name for multi-setup decisions. Equal lines may refer to different

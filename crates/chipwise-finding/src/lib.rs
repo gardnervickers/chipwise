@@ -134,12 +134,51 @@ pub struct Bounds {
 }
 
 /// A position in an operation's canonical motion.
+///
+/// Timing lookups use the whole move. A [MoveFraction] locates a station within it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Span {
     /// Zero-based span.
     pub span: u32,
     /// Zero-based move or sample in that span.
     pub index: u32,
+}
+
+/// A known position along one move: 0 at its start, 1 at its end.
+///
+/// The parameter belongs to the original curve and survives changes in
+/// feed or playback time. It serializes as a finite number in `[0, 1]`
+/// with either sign of zero represented as positive zero.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(try_from = "f64")]
+pub struct MoveFraction(f64);
+
+impl MoveFraction {
+    /// The start of the move.
+    pub const START: Self = Self(0.0);
+    /// The end of the move.
+    pub const END: Self = Self(1.0);
+
+    /// `fraction` along the move, or `None` unless it is finite and within
+    /// `[0, 1]`.
+    pub fn new(fraction: f64) -> Option<Self> {
+        (0.0..=1.0)
+            .contains(&fraction)
+            .then_some(Self(if fraction == 0.0 { 0.0 } else { fraction }))
+    }
+
+    /// The fraction as a number.
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for MoveFraction {
+    type Error = &'static str;
+
+    fn try_from(fraction: f64) -> Result<Self, Self::Error> {
+        Self::new(fraction).ok_or("expected a finite move fraction between 0 and 1")
+    }
 }
 
 /// The part of the tool assembly involved.
@@ -208,9 +247,13 @@ pub struct Finding {
     /// One-based physical line of the posted program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
-    /// Position in the operation's canonical motion.
+    /// The move in the operation's canonical motion. It names the whole
+    /// move: timing lookups key on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Span>,
+    /// Where along the `source` move, when the check knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_fraction: Option<MoveFraction>,
     /// Program time in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t: Option<f64>,
@@ -287,6 +330,7 @@ impl Finding {
             bounds: None,
             line: None,
             source: None,
+            move_fraction: None,
             t: None,
             observed: None,
             limit: None,
@@ -316,25 +360,64 @@ impl Finding {
     ///
     /// It covers the code, the setup, the operation and the place: a
     /// region's fingerprint when the check supplies one, otherwise the
-    /// witness point to a micrometre. It leaves out the wording, the
-    /// program line and the time, so rewording a message or editing an
-    /// earlier operation keeps the id, and a finding that moves gets a new one.
+    /// witness point to a micrometre. A finding without a fingerprint is also
+    /// told apart by its move, where along that move, and what made the
+    /// contact. A fingerprint alone places a region, so how the region was
+    /// sampled or which motion stands for it never changes its id. It leaves
+    /// out the wording, the program line, the measurements and the time, so
+    /// rewording a message or editing an earlier operation keeps the id, and
+    /// a finding that moves gets a new one.
     pub fn id(&self) -> String {
         let mut hash = Sha256::new();
-        let mut field = |value: &str| {
+        let mut field = |value: &[u8]| {
             hash.update((value.len() as u64).to_le_bytes());
-            hash.update(value.as_bytes());
+            hash.update(value);
         };
-        field(self.code.as_str());
-        field(self.setup.as_deref().unwrap_or_default());
-        field(self.op.as_deref().unwrap_or_default());
+        field(self.code.as_str().as_bytes());
+        field(self.setup.as_deref().unwrap_or_default().as_bytes());
+        field(self.op.as_deref().unwrap_or_default().as_bytes());
         match (&self.fingerprint, self.at) {
-            (Some(fingerprint), _) => field(fingerprint),
+            (Some(fingerprint), _) => field(fingerprint.as_bytes()),
             (None, Some(at)) => {
                 let [x, y, z] = at.xyz.map(|value| (value * 1000.0).round() as i64);
-                field(&format!("{:?}:{x}:{y}:{z}", at.frame));
+                field(format!("{:?}:{x}:{y}:{z}", at.frame).as_bytes());
             }
-            (None, None) => field(""),
+            (None, None) => field(b""),
+        }
+        // Each further part is a name then its value, and only when present,
+        // so a finding without them keeps the id it had before they existed.
+        if self.fingerprint.is_none() {
+            if let Some(source) = self.source {
+                field(b"source");
+                field(&source.span.to_le_bytes());
+                field(&source.index.to_le_bytes());
+            }
+            if let Some(fraction) = self.move_fraction {
+                field(b"move_fraction");
+                field(&fraction.get().to_bits().to_le_bytes());
+            }
+            if let Some(tool_part) = self.tool_part {
+                field(b"tool_part");
+                let name = match tool_part {
+                    ToolPart::Cutter => "cutter",
+                    ToolPart::Shank => "shank",
+                    ToolPart::Holder => "holder",
+                };
+                field(name.as_bytes());
+            }
+            if let Some(machine_part) = &self.machine_part {
+                field(b"machine_part");
+                field(machine_part.as_bytes());
+            }
+            if let Some(body) = &self.body {
+                field(b"body");
+                field(body.kind().as_bytes());
+                let name = match body {
+                    Body::Stock | Body::Part => "",
+                    Body::Fixture(name) | Body::Machine(name) => name,
+                };
+                field(name.as_bytes());
+            }
         }
         let digest = hash.finalize();
         digest[..12]
@@ -429,6 +512,183 @@ mod tests {
         };
         assert_eq!(region.id(), drifted.id());
         assert_ne!(region.id(), gouge().id());
+
+        // Sampling and the motion chosen to stand for the region drift
+        // between replays; the fingerprint holds.
+        let resampled = Finding {
+            source: Some(Span { span: 4, index: 17 }),
+            move_fraction: MoveFraction::new(0.3),
+            tool_part: Some(ToolPart::Shank),
+            machine_part: Some("spindle".into()),
+            body: Some(Body::Part),
+            ..drifted
+        };
+        assert_eq!(region.id(), resampled.id());
+    }
+
+    fn contact() -> Finding {
+        Finding {
+            setup: Some("top".into()),
+            op: Some("finish".into()),
+            at: gouge().at,
+            source: Some(Span { span: 2, index: 9 }),
+            move_fraction: MoveFraction::new(0.25),
+            tool_part: Some(ToolPart::Holder),
+            body: Some(Body::Stock),
+            ..Finding::new(code::TOOL_CONTACT, Class::Collision, Severity::Error)
+        }
+    }
+
+    #[test]
+    fn a_move_fraction_is_a_finite_number_from_zero_to_one() {
+        for valid in [0.0, 0.25, 1.0, f64::MIN_POSITIVE] {
+            assert_eq!(MoveFraction::new(valid).map(MoveFraction::get), Some(valid));
+        }
+        for invalid in [
+            -f64::MIN_POSITIVE,
+            -0.5,
+            1.0 + f64::EPSILON,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(MoveFraction::new(invalid), None);
+            assert!(MoveFraction::try_from(invalid).is_err());
+        }
+        assert_eq!(MoveFraction::START.get(), 0.0);
+        assert_eq!(MoveFraction::END.get(), 1.0);
+    }
+
+    #[test]
+    fn negative_zero_is_the_start_of_the_move() {
+        let zero = MoveFraction::new(-0.0).unwrap();
+        assert_eq!(zero.get().to_bits(), 0.0f64.to_bits());
+        assert_eq!(zero, MoveFraction::START);
+
+        let back: MoveFraction = serde_json::from_str("-0.0").unwrap();
+        assert!(back.get().is_sign_positive());
+        assert_eq!(serde_json::to_string(&back).unwrap(), "0.0");
+
+        let signed = Finding {
+            move_fraction: Some(back),
+            ..contact()
+        };
+        let unsigned = Finding {
+            move_fraction: Some(MoveFraction::START),
+            ..contact()
+        };
+        assert_eq!(signed.id(), unsigned.id());
+    }
+
+    #[test]
+    fn a_move_fraction_serializes_as_a_checked_number() {
+        let value = serde_json::to_value(contact()).unwrap();
+        assert_eq!(value["moveFraction"], serde_json::json!(0.25));
+        assert_eq!(value["source"], serde_json::json!({"span": 2, "index": 9}));
+        let back: Finding = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, contact());
+
+        let whole: MoveFraction = serde_json::from_str("1").unwrap();
+        assert_eq!(whole, MoveFraction::END);
+        for invalid in [
+            serde_json::json!(1.5),
+            serde_json::json!(-0.1),
+            serde_json::json!("0.5"),
+        ] {
+            let mut value = value.clone();
+            value["moveFraction"] = invalid;
+            assert!(serde_json::from_value::<Finding>(value).is_err());
+        }
+
+        let mut absent = value;
+        absent.as_object_mut().unwrap().remove("moveFraction");
+        let back: Finding = serde_json::from_value(absent).unwrap();
+        assert_eq!(back.move_fraction, None);
+    }
+
+    #[test]
+    fn contacts_at_one_point_keep_their_own_stations_and_participants() {
+        let mut ids = std::collections::BTreeSet::from([contact().id()]);
+        let changes: &[fn(&mut Finding)] = &[
+            |f| f.source.as_mut().unwrap().index += 1,
+            |f| f.source.as_mut().unwrap().span += 1,
+            |f| f.move_fraction = MoveFraction::new(0.75),
+            |f| f.move_fraction = None,
+            |f| f.move_fraction = Some(MoveFraction::START),
+            |f| f.tool_part = Some(ToolPart::Shank),
+            |f| f.tool_part = None,
+            |f| f.body = Some(Body::Part),
+            |f| f.body = Some(Body::Fixture("vise".into())),
+            |f| f.body = Some(Body::Machine("vise".into())),
+            |f| f.body = None,
+            |f| f.machine_part = Some("spindle".into()),
+            |f| f.machine_part = Some("table".into()),
+        ];
+        for change in changes {
+            let mut changed = contact();
+            change(&mut changed);
+            assert!(ids.insert(changed.id()), "{changed:?}");
+        }
+    }
+
+    #[test]
+    fn refusals_without_a_point_differ_by_their_move() {
+        let refusal = |index| Finding {
+            source: Some(Span { span: 0, index }),
+            ..Finding::new(
+                Code::scoped(code::CONTROLLER, "joint_limit"),
+                Class::Unreachable,
+                Severity::Error,
+            )
+        };
+        assert_ne!(refusal(3).id(), refusal(4).id());
+        assert_ne!(
+            refusal(3).id(),
+            Finding {
+                source: None,
+                ..refusal(3)
+            }
+            .id()
+        );
+    }
+
+    #[test]
+    fn a_contact_id_leaves_out_wording_line_measurement_and_time() {
+        let contact = contact();
+        let remeasured = Finding {
+            detail: Some("different words".into()),
+            line: Some(412),
+            t: Some(93.5),
+            observed: Some(0.4),
+            limit: Some(0.1),
+            resolution: Some(0.05),
+            volume_mm3: Some(2.0),
+            caused_by: Some("other".into()),
+            ..contact.clone()
+        };
+        assert_eq!(contact.id(), remeasured.id());
+    }
+
+    #[test]
+    fn evidence_carries_the_station_and_its_id_to_a_host() {
+        let first = contact();
+        let second = Finding {
+            source: Some(Span { span: 2, index: 10 }),
+            ..first.clone()
+        };
+        let evidence: Vec<FindingEvidence> = [&first, &second].map(FindingEvidence::from).into();
+        assert_ne!(evidence[0].id, evidence[1].id);
+
+        let value = serde_json::to_value(&evidence[0]).unwrap();
+        assert_eq!(value["id"], first.id());
+        assert_eq!(value["moveFraction"], serde_json::json!(0.25));
+        let back: FindingEvidence = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, evidence[0]);
+        assert_eq!(back.finding.id(), back.id);
+
+        let mut invalid = value;
+        invalid["moveFraction"] = serde_json::json!(2.0);
+        assert!(serde_json::from_value::<FindingEvidence>(invalid).is_err());
     }
 
     #[test]

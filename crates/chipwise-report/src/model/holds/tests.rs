@@ -326,3 +326,50 @@ fn lines_without_a_typed_cause_are_kept() {
     assert_eq!(sheet.holds.len(), 1);
     assert_eq!(sheet.holds[0].target.op.as_deref(), Some("face"));
 }
+
+/// Two passes can meet the same clamp at exactly the same point. Another
+/// body can meet the holder at that station too. Only the repeated
+/// projection of the first contact describes the same hold.
+#[test]
+fn coincident_contacts_keep_their_motion_and_body_on_the_sheet() {
+    use chipwise_finding::{Body, Span, ToolPart};
+    let row = |index, fixture: &str, line, time| {
+        let finding = Finding {
+            setup: Some("top".into()),
+            op: Some("finish".into()),
+            source: Some(Span { span: 3, index }),
+            at: Some(At {
+                frame: Frame::Part,
+                xyz: [8., 4., -1.],
+            }),
+            tool_part: Some(ToolPart::Holder),
+            body: Some(Body::Fixture(fixture.into())),
+            line: Some(line),
+            t: Some(time),
+            ..Finding::new(code::TOOL_CONTACT, Class::Collision, Severity::Error)
+        };
+        json!({"type":"finding","finding":evidence(&finding),"text":"Holder touches clamp",
+               "setup":{"id":"top","name":"Top"},"target":{"setup":"top","op":"finish"}})
+    };
+    let entries = [
+        row(1, "K1", 10, 1.0),
+        row(4, "K1", 15, 1.8),
+        row(4, "K2", 15, 1.8),
+        row(1, "K1", 25, 5.0),
+    ];
+    let sheet = report(held(json!([]), export(&entries), json!([])));
+    let contacts: Vec<_> = sheet
+        .holds
+        .iter()
+        .map(|hold| {
+            let HoldCause::Finding { finding } = &hold.cause else {
+                panic!("missing contact evidence")
+            };
+            let Body::Fixture(id) = finding.finding.body.as_ref().unwrap() else {
+                panic!("missing fixture")
+            };
+            (finding.finding.source.unwrap().index, id.as_str())
+        })
+        .collect();
+    assert_eq!(contacts, [(1, "K1"), (4, "K1"), (4, "K2")]);
+}
