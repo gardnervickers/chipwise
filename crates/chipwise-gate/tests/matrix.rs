@@ -258,10 +258,44 @@ impl<P: AxisPolicy> AxisPolicy for Observed<P> {
     }
 }
 
+/// What a passing probe planned and lowered, kept for twin comparison.
+#[derive(Debug)]
+struct Passed {
+    /// The canonical path as validated and lowered.
+    path: Toolpath,
+    lowered: Lowered,
+    /// The mounting the motion was lowered for, seated on the table.
+    seated: Setup,
+}
+
+impl Default for Passed {
+    fn default() -> Self {
+        Self {
+            path: Toolpath {
+                op: OpId(String::new()),
+                tool: ToolId(String::new()),
+                spans: Vec::new(),
+                tolerance: Default::default(),
+            },
+            lowered: Lowered::default(),
+            seated: Setup::default(),
+        }
+    }
+}
+
+/// A pass reads as its lowered program where only lowered motion is checked.
+impl std::ops::Deref for Passed {
+    type Target = Lowered;
+
+    fn deref(&self) -> &Lowered {
+        &self.lowered
+    }
+}
+
 #[derive(Debug)]
 enum Observation {
-    /// Carries the lowered program for twin comparison.
-    Pass(Box<Lowered>),
+    /// Carries the planned and lowered job for twin comparison.
+    Pass(Box<Passed>),
     Refuse(Failure),
     Gap(&'static str),
     Invalid(Vec<ValidationError>),
@@ -510,7 +544,7 @@ impl<'scene> Probe<'scene> {
             _ => None,
         };
         match chain::lower(LowerInput {
-            paths: &[path],
+            paths: std::slice::from_ref(&path),
             machine: self.machine,
             setup: self.setup,
             tolerance: self.tolerance,
@@ -521,21 +555,26 @@ impl<'scene> Probe<'scene> {
             Ok(lowered) => {
                 // The mounting the motion was lowered for, seated on the table.
                 let (lowered, _, seated, _) = lowered.into_parts();
-                if !lowered.moves().any(|motion| motion.semantic == lowered_cut) {
-                    Observation::Gap(LOST_CUTS)
-                } else if let Some(gap) = axis_gap {
-                    Observation::Gap(gap)
+                let gap = if !lowered.moves().any(|motion| motion.semantic == lowered_cut) {
+                    Some(LOST_CUTS)
+                } else if axis_gap.is_some() {
+                    axis_gap
                 } else if let Some(wrap) = self.wrap {
-                    match wrap.lowered_gap(self, &lowered, &seated) {
-                        Some(gap) => Observation::Gap(gap),
-                        None => Observation::Pass(Box::new(lowered)),
-                    }
+                    wrap.lowered_gap(self, &lowered, &seated)
                 } else if self.axis_case == AxisMode::SolverOwned
                     && !self.has_lowered_solver_axes(&lowered)
                 {
-                    Observation::Gap(LOWERED_SOLVER_AXES_LOST)
+                    Some(LOWERED_SOLVER_AXES_LOST)
                 } else {
-                    Observation::Pass(Box::new(lowered))
+                    None
+                };
+                match gap {
+                    Some(gap) => Observation::Gap(gap),
+                    None => Observation::Pass(Box::new(Passed {
+                        path,
+                        lowered,
+                        seated,
+                    })),
                 }
             }
             Err(error) => Observation::Refuse(error),
