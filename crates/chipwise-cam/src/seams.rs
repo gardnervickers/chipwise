@@ -117,6 +117,23 @@ pub(crate) fn stitch(
         })
     };
 
+    // Disjoint fans need not be opposite sides of a periodic seam. Several
+    // consecutive samples can fit inside the deflection. Snapping past an
+    // intervening vertex folds the border back over itself, making a third
+    // incident triangle when the other side splits. Compare with the current
+    // fan so each accepted snap respects all preceding ones. A triangle
+    // already collapsed by coordinate rounding must not acquire area.
+    let keeps_fan = |positions: &[P], v: usize, onto: P| {
+        positions[v] == onto
+            || fans[v].iter().all(|&t| {
+                let [a, b, c] = triangles[t].map(|i| positions[i]);
+                let [x, y, z] = triangles[t].map(|i| if i == v { onto } else { positions[i] });
+                let old = cross(sub(b, a), sub(c, a));
+                let new = cross(sub(y, x), sub(z, x));
+                dot(old, new) > 0.
+            })
+    };
+
     // Move border vertices onto a neighbour's vertex at the same point.
     let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
     for v in 0..positions.len() {
@@ -133,7 +150,7 @@ pub(crate) fn stitch(
             .min_by(|&a, &b| {
                 distance(positions[a], point).total_cmp(&distance(positions[b], point))
             });
-        match onto {
+        match onto.filter(|&u| keeps_fan(&positions, v, positions[u])) {
             Some(u) => positions[v] = positions[u],
             None => grid.entry(key(point)).or_default().push(v),
         }
@@ -300,6 +317,32 @@ mod tests {
             }
         }
         count.values().filter(|&&n| n == 1).count()
+    }
+
+    #[test]
+    fn periodic_border_cannot_snap_past_an_intervening_vertex() {
+        // The first and third samples share no triangle. Folding the third
+        // back onto the first would duplicate the fan's first wedge.
+        let mut mesh = json!({
+            "positions":[0.,0.,0., 0.01,0.,0., 0.02,0.,0., 1.,0.,0., 0.,1.,0.],
+            "indices":[0,1,4, 1,2,4, 2,3,4],
+            "faces":[[0,3]]
+        });
+        let before = mesh.clone();
+        stitch(&mut mesh, |face| vec![face], 0.04).unwrap();
+        assert_eq!(mesh, before);
+    }
+
+    #[test]
+    fn rounding_collapse_cannot_turn_into_a_new_sheet() {
+        let mut mesh = json!({
+            "positions":[0.,0.,0., 0.01,0.,0., 0.01,0.,0., 1.,0.,0., 0.,1.,0.],
+            "indices":[0,1,4, 1,2,4, 2,3,4],
+            "faces":[[0,3]]
+        });
+        let before = mesh.clone();
+        stitch(&mut mesh, |face| vec![face], 0.04).unwrap();
+        assert_eq!(mesh, before);
     }
 
     #[test]
