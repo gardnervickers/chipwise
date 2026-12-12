@@ -18,7 +18,10 @@ use crate::input::{
 };
 use crate::program_facts::{ProgramFacts, extract_program_facts};
 
+mod holds;
 mod readiness;
+
+pub use holds::{Hold, HoldCause, HoldSetup, HoldTarget};
 
 #[derive(Debug, Serialize)]
 pub struct SheetModel {
@@ -30,6 +33,10 @@ pub struct SheetModel {
     pub sha: String,
     pub generated_at: String,
     pub status: Status,
+    /// Each hold of the current export once, by its own cause, setup and
+    /// target. The status says each in its own line.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<Hold>,
     pub facts: Vec<Fact>,
     pub tools: Vec<ToolRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -366,7 +373,7 @@ fn verification_is_current(verify: &input::Verification, rev: Option<u64>) -> bo
     verify.current == Some(true) && verify.rev.is_none_or(|verified| rev == Some(verified))
 }
 
-fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
+fn status(input: &ReportInput, holds: &[Hold], checks: &mut Vec<Tagged>) -> Status {
     let job = &input.job;
     if job.readiness.state != "blocked" {
         if let Some(reason) = checking_reason(job) {
@@ -389,7 +396,9 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
     let legacy_post = post_state.is_empty();
     let legacy_input = legacy_post && (post.is_some() || job.readiness.coverage.is_none());
     let mut blockers = if state == "blocked" || legacy_input {
-        readiness::blockers(job, post, verify)
+        // A replay of another revision says nothing of this one's holds.
+        let current = verify.filter(|verify| verification_is_current(verify, job.rev));
+        readiness::blockers(job, post, current, holds)
     } else {
         Vec::new()
     };
@@ -2663,7 +2672,8 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
         .and_then(|stem| stem.to_str())
         .unwrap_or("");
     let mut checks = readiness::checks(input);
-    let status = status(input, &mut checks);
+    let holds = holds::holds(input);
+    let status = status(input, &holds, &mut checks);
     readiness::cap_checks(&mut checks);
     let programs = input
         .programs
@@ -2738,6 +2748,7 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
             input.generated_at.clone()
         },
         status,
+        holds,
         facts,
         tools,
         tool_length_note: current_post(input)

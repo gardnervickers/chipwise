@@ -280,8 +280,10 @@ fn operation_rows_replace_only_covered_operation_summaries() {
         "generatedAt": "2026-11-27 09:30",
     });
     let model = report(input.clone());
-    assert_eq!(model.checks.len(), 1);
-    assert!(model.checks[0].text.contains("Check the work offset."));
+    // Unlinked check lines are independent even if their text happens
+    // to match an operation group.
+    assert_eq!(model.checks.len(), 2);
+    assert!(model.checks[1].text.contains("Check the work offset."));
     assert_eq!(
         model.setups[0].ops[0].notes[0].text,
         "Feed models full-width engagement."

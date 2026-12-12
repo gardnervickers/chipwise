@@ -265,7 +265,6 @@ pub fn post(
                     file_infos.push(info);
                     files.push((name.clone(), posted.text));
                 }
-                decisions.push(decision);
                 // The replay holds such a program with its own finding; the
                 // sheet must not call its readback a pass either.
                 let (status, text) = match posted.checks.axis_departure {
@@ -281,11 +280,19 @@ pub fn post(
                         "Program readback matches lowered motion".to_owned(),
                     ),
                 };
-                checks.push(json!({
+                let mut check = json!({
                     "id":format!("{}-readback", setup.setup), "status":status, "setup":setup.setup,
                     "file":name, "text":text,
                     "source":"chipwise-post", "evidence":posted.checks,
-                }));
+                });
+                if let Some(departure) = posted.checks.axis_departure
+                    && !posted.checks.holds_planned_axis()
+                    && let Some(witness) = holds::axis_witness(&decision, departure.line)
+                {
+                    check["finding"] = json!(witness);
+                }
+                checks.push(check);
+                decisions.push(decision);
             }
             Err(error) => {
                 let finding = failure_finding(&error, setup);
@@ -690,32 +697,36 @@ mod tests {
     }
 
     #[test]
-    fn setup_sheet_lists_fixture_leftover_once_after_verification() {
+    fn setup_sheet_separates_fixture_warnings_from_stock_notes() {
+        // The target and wording cannot distinguish a stock observation
+        // from the planner's warning that a fixture obstructs a cut.
         let text = chipwise_cam::verification::fixture_leftover_message("K1");
-        let mut job = json!({
-            "rev":11, "file":{"name":"part.step"},
-            "readiness":{"notes":[
-                {"kind":"left", "severity":"note", "text":text,
-                 "target":{"op":"face","setup":"top","fixture":"K1"}}
-            ]},
-            "setups":[{"id":"top", "ops":[{"id":"face", "name":"Face stock"}]}],
-        });
-        let sheet = setup_sheet(job.clone(), None, None, "", &json!({})).unwrap();
-        assert!(sheet.checks.iter().any(|note| note.text == text));
-
-        job["readiness"]["notes"][0]["target"]["problem"] = json!(1);
-        let verify = json!({"rev":11,"current":true,"problems":[
-            {"id":1,"kind":"left","severity":"note","text":text,
-             "op":"face","setup":"top","fixture":"K1"}
-        ]});
-        let sheet = setup_sheet(job, Some(&verify), None, "", &json!({})).unwrap();
-        let checks: Vec<_> = sheet
-            .checks
-            .iter()
-            .filter(|note| note.text.contains(text.trim_end_matches('.')))
-            .collect();
-        assert_eq!(checks.len(), 1, "{checks:#?}");
-        assert!(checks[0].text.contains("setup 1, op 1"));
+        for (severity, expected) in [("note", 0), ("warning", 1)] {
+            let mut job = json!({
+                "rev":11, "file":{"name":"part.step"},
+                "readiness":{"notes":[
+                    {"kind":"left", "severity":severity, "text":text,
+                     "target":{"op":"face","setup":"top","fixture":"K1"}}
+                ]},
+                "setups":[{"id":"top", "ops":[{"id":"face", "name":"Face stock"}]}],
+            });
+            let verify = json!({"rev":11,"current":true,"problems":[
+                {"id":1,"kind":"left","severity":severity,"text":text,
+                 "op":"face","setup":"top","fixture":"K1"}
+            ]});
+            for report in [None, Some(&verify)] {
+                if report.is_some() {
+                    job["readiness"]["notes"][0]["target"]["problem"] = json!(1);
+                }
+                let sheet = setup_sheet(job.clone(), report, None, "", &json!({})).unwrap();
+                let count = sheet
+                    .checks
+                    .iter()
+                    .filter(|note| note.text.contains(text.trim_end_matches('.')))
+                    .count();
+                assert_eq!(count, expected, "{severity} {report:?} {:?}", sheet.checks);
+            }
+        }
     }
 
     #[test]

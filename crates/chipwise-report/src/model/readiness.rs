@@ -2,13 +2,14 @@ use std::collections::BTreeSet;
 
 use chipwise_finding::code;
 
+use super::holds::{self, Hold, HoldCause};
 use super::{
     check_tag, current_post, field, first, matching, op_name, op_number, op_status,
     problem_on_sheet, Tagged,
 };
 use crate::format::sentence;
 use crate::input::{
-    Check, Job, Note, NoteDetails, NoteTarget, Op, PostResult, Problem, ReportInput, Verification,
+    Job, Note, NoteDetails, NoteTarget, Op, PostResult, Problem, ReportInput, Verification,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,19 +74,6 @@ pub(super) fn op_note_text<'a>(op: &Op, text: &'a str) -> &'a str {
     text.strip_prefix(op_name(op))
         .and_then(|rest| rest.strip_prefix(": "))
         .unwrap_or(text)
-}
-
-fn op_note_texts(op: &Op) -> impl Iterator<Item = &str> {
-    std::iter::once(op.reason.as_str())
-        .chain(
-            op.readouts
-                .notes
-                .iter()
-                .chain(&op.calculation_notes)
-                .map(Note::text),
-        )
-        .map(|text| op_note_text(op, text).trim_end_matches('.'))
-        .filter(|text| !text.is_empty())
 }
 
 /// What one target of a grouped note says: its own words, or the words its
@@ -174,88 +162,14 @@ fn covered_operation_target(job: &Job, note: &NoteDetails, target: &NoteTarget) 
         )
 }
 
-fn operation_summary(text: &str) -> Option<(usize, &str)> {
-    let (count, tail) = text.trim().split_once(' ')?;
-    let count = count.parse::<usize>().ok().filter(|count| *count > 0)?;
-    let label = if count == 1 {
-        "operation note"
-    } else {
-        "operation notes"
-    };
-    let rest = tail.strip_prefix(label)?;
-    match rest {
-        "" => Some((count, "")),
-        _ => Some((count, rest.strip_prefix('.')?.trim())),
-    }
-}
-
-fn matching_message_count(body: &str, parts: &[&str]) -> Option<usize> {
-    // The server can append the target texts to the heading. Consume complete
-    // messages so any additional information keeps the check on the sheet.
-    let mut remaining = body;
-    let mut matched = 0;
-    while !remaining.is_empty() {
-        remaining = parts
-            .iter()
-            .filter_map(|part| {
-                let rest = remaining.strip_prefix(*part)?;
-                match rest {
-                    "" | "." => Some(""),
-                    _ => rest.strip_prefix(". "),
-                }
-            })
-            .min_by_key(|rest| rest.len())?
-            .trim_start();
-        matched += 1;
-    }
-    Some(matched)
-}
-
-fn covered_operation_summary(job: &Job, text: &str) -> bool {
-    let Some((count, body)) = operation_summary(text) else {
-        return false;
-    };
-    let mut parts = Vec::new();
-    for (i, setup) in job.setups.iter().enumerate() {
-        for (j, op) in setup.ops.iter().enumerate().filter(|(_, op)| op.enabled) {
-            let targets = targeted_operation_notes(job, i, j)
-                .map(|text| op_note_text(op, text).trim_end_matches('.'))
-                .filter(|text| !text.is_empty());
-            parts.extend(
-                op_note_texts(op)
-                    .chain(targets)
-                    .map(|text| format!("{}: {text}", op_name(op))),
-            );
-        }
-    }
-    let parts: Vec<_> = parts.iter().map(String::as_str).collect();
-    matching_message_count(body, &parts) == Some(count)
-}
-
+/// Grouped operation notes already appear beside the operations when
+/// every target is accounted for. Free text cannot prove that relationship.
 fn covered_operation_group(job: &Job, note: &NoteDetails, count: usize) -> bool {
-    let targets = note.targets();
-    if !matches!(note.kind.as_str(), "operation" | "chip_evacuation") || targets.len() != count {
-        return false;
-    }
-    let parts: Vec<_> = targets
-        .iter()
-        .filter_map(|target| {
-            let Operation::Index(i, j) = Operation::find(job, &target.setup, &target.op)? else {
-                return None;
-            };
-            let text = readiness_target_text(note, target)
-                .trim()
-                .trim_end_matches('.');
-            (job.setups[i].ops[j].enabled && !text.is_empty()).then_some(text)
-        })
-        .collect();
-    if parts.len() != count {
-        return false;
-    }
-    match operation_summary(&note.text) {
-        Some((size, body)) => size == count && matching_message_count(body, &parts).is_some(),
-        None => count == 1 && matching_message_count(note.text.trim(), &parts) == Some(1),
-    }
+    note.targets().len() == count
+        && note
+            .targets()
+            .iter()
+            .all(|target| covered_operation_target(job, note, target))
 }
 
 pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
@@ -268,17 +182,13 @@ pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
     if let Some(post) = current_post(input) {
         for check in &post.checks {
             let tag = check_tag(&check.status, "Info");
-            if matches!(tag, "Fail" | "Pass") || !covered_operation_summary(job, &check.text) {
-                checks.add(tag, &check.text, 1);
-            }
+            checks.add(tag, &check.text, 1);
         }
     }
     for note in &job.readiness.notes {
         let tag = check_tag(note.status(), "Note");
         let Note::Details(details) = note else {
-            if tag != "Note" || !covered_operation_summary(job, note.text()) {
-                checks.add(tag, note.text(), 1);
-            }
+            checks.add(tag, note.text(), 1);
             continue;
         };
         // The coolant fact includes its fallback note.
@@ -358,25 +268,88 @@ impl<'a> Operation<'a> {
     }
 }
 
+/// What a status line is about, apart from its words. Two lines are one
+/// only when they share a cause; lines with none are one only when they
+/// read the same.
 #[derive(Clone, PartialEq, Eq)]
-struct Issue<'a> {
-    op: Operation<'a>,
-    kind: String,
+enum Cause<'a> {
+    /// A finding, by its stable identity.
+    Finding(&'a str),
+    /// A check without a linked finding, scoped to its program.
+    Check(&'a str, &'a str),
+    /// A verification row, by its number in this report.
+    Problem(&'a str),
+    /// A blocker by its kind and what it is about. One with no setup is
+    /// about the whole job, and is the same cause in each setup.
+    Blocker {
+        kind: String,
+        setup: Option<&'a str>,
+        op: Option<Operation<'a>>,
+        fixture: &'a str,
+        problem: &'a str,
+    },
+}
+
+impl Cause<'_> {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Blocker {
+                    kind,
+                    setup,
+                    op,
+                    fixture,
+                    problem,
+                },
+                Self::Blocker {
+                    kind: other_kind,
+                    setup: other_setup,
+                    op: other_op,
+                    fixture: other_fixture,
+                    problem: other_problem,
+                },
+            ) => {
+                kind == other_kind
+                    && op == other_op
+                    && fixture == other_fixture
+                    && problem == other_problem
+                    && (setup.is_none() || other_setup.is_none() || setup == other_setup)
+            }
+            _ => self == other,
+        }
+    }
 }
 
 struct Blocker<'a> {
-    issue: Option<Issue<'a>>,
+    causes: Vec<Cause<'a>>,
+    /// A typed hold from the export. Each is its own line.
+    hold: bool,
+    /// Where it is, to tell apart lines that read the same.
+    place: String,
     text: String,
     details: u8,
 }
 
 impl<'a> Blocker<'a> {
-    fn new(text: &str, issue: Option<Issue<'a>>, details: u8) -> Self {
+    fn new(text: &str, causes: Vec<Cause<'a>>, details: u8) -> Self {
         Self {
-            issue,
+            causes,
+            hold: false,
+            place: String::new(),
             text: sentence(text),
             details,
         }
+    }
+
+    fn at(mut self, place: String) -> Self {
+        self.place = place;
+        self
+    }
+
+    fn names_same_cause(&self, other: &Self) -> bool {
+        self.causes
+            .iter()
+            .any(|cause| other.causes.iter().any(|other| cause.same(other)))
     }
 }
 
@@ -389,33 +362,46 @@ fn normalized(text: &str) -> String {
         .to_lowercase()
 }
 
+/// Each cause once, worded by the line that says most about it. A typed
+/// hold is never folded into another line, so each comes first.
 fn distinct<'a>(blockers: impl IntoIterator<Item = Blocker<'a>>) -> Vec<String> {
-    let mut issues: Vec<(Blocker<'_>, Vec<String>)> = Vec::new();
+    let mut issues: Vec<Blocker<'_>> = Vec::new();
     for blocker in blockers {
-        let normalized = normalized(&blocker.text);
-        let duplicate =
-            issues
-                .iter_mut()
-                .find(|(prior, texts)| match (&prior.issue, &blocker.issue) {
-                    (Some(prior), Some(issue)) => prior == issue,
-                    _ => texts.contains(&normalized),
-                });
-        if let Some((prior, texts)) = duplicate {
-            texts.push(normalized);
-            if prior.issue.is_none() {
-                prior.issue = blocker.issue;
+        let duplicate = issues.iter_mut().find(|prior| {
+            !blocker.hold
+                && (prior.names_same_cause(&blocker)
+                    || (prior.causes.is_empty()
+                        && blocker.causes.is_empty()
+                        && normalized(&prior.text) == normalized(&blocker.text)))
+        });
+        if let Some(prior) = duplicate {
+            if prior.place.is_empty() {
+                prior.place = blocker.place;
             }
             if prior.details < blocker.details {
                 prior.text = blocker.text;
                 prior.details = blocker.details;
             }
         } else {
-            issues.push((blocker, vec![normalized]));
+            issues.push(blocker);
         }
     }
+    // Different causes that read the same say where each is.
+    let texts: Vec<_> = issues.iter().map(|blocker| blocker.text.clone()).collect();
     issues
         .into_iter()
-        .map(|(blocker, _)| blocker.text)
+        .map(|blocker| {
+            let repeated = texts.iter().filter(|text| **text == blocker.text).count() > 1;
+            if repeated && !blocker.place.is_empty() {
+                sentence(&format!(
+                    "{} ({})",
+                    blocker.text.trim_end_matches('.'),
+                    blocker.place
+                ))
+            } else {
+                blocker.text
+            }
+        })
         .collect()
 }
 
@@ -427,136 +413,189 @@ fn op_failed(status: &str) -> bool {
     matches!(status, "noTool" | "blocked" | "refused")
 }
 
-fn problem_issue<'a>(job: &Job, problem: &'a Problem) -> Option<Issue<'a>> {
-    let op = Operation::find(job, &problem.setup, &problem.op)?;
-    (!problem.kind.is_empty()).then(|| Issue {
-        op,
-        kind: normalized(&problem.kind),
-    })
-}
-
-fn note_issue<'a>(job: &Job, note: &'a Note, problems: &'a [Problem]) -> Option<Issue<'a>> {
-    let Note::Details(note) = note else {
-        return None;
-    };
-    let target = note.target.as_ref()?;
-    if !target.problem.is_empty() {
-        if let Some(problem) = problems.iter().find(|p| p.id == target.problem) {
-            return problem_issue(job, problem);
-        }
+/// The setup a target is in: its own, or its operation's. The job's id for
+/// it where the job lists it.
+fn setup_of<'a>(job: &'a Job, setup: &'a str, op: Option<Operation<'a>>) -> Option<&'a str> {
+    let listed = move |i: usize| Some(job.setups[i].id.as_str()).filter(|id| !id.is_empty());
+    if !setup.is_empty() {
+        return holds::setup_index(job, setup)
+            .and_then(listed)
+            .or(Some(setup));
     }
-    let op = Operation::find(job, &target.setup, &target.op)?;
-    let kind = if !target.field.is_empty() {
-        invalid(&target.field)
-    } else if note.kind == "check" {
-        let Operation::Index(i, j) = op else {
-            return None;
-        };
-        let status = &job.setups[i].ops[j].status;
-        if !op_failed(status) {
-            return None;
+    match op? {
+        Operation::Index(i, _) => listed(i),
+        Operation::Id(_, _) => None,
+    }
+}
+
+/// Where a target is, as the sheet numbers it, to tell apart blockers that
+/// read the same.
+fn place(job: &Job, setup: Option<&str>, op: Option<Operation<'_>>, fixture: &str) -> String {
+    let index = setup.and_then(|setup| holds::setup_index(job, setup));
+    let mut place = Vec::new();
+    match (op, index) {
+        (Some(Operation::Index(i, j)), _) => {
+            place.push(format!("setup {}", i + 1));
+            place.push(format!("op {}", op_number(&job.setups[i].ops[j], j)));
         }
-        normalized(status)
-    } else {
-        normalized(&note.kind)
-    };
-    (!kind.is_empty()).then_some(Issue { op, kind })
+        (_, Some(i)) => place.push(format!("setup {}", i + 1)),
+        _ => {}
+    }
+    if !fixture.is_empty() {
+        place.push(holds::fixture_label(job, index, fixture));
+    }
+    place.join(", ")
 }
 
-fn mentioned_number(text: &str, label: &str) -> Option<u32> {
-    let mut words = text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty());
-    words.find(|word| word.eq_ignore_ascii_case(label))?;
-    words.next()?.parse().ok()
+/// A verification row's causes: the finding it reports and the row itself.
+fn problem_causes(problem: &Problem) -> Vec<Cause<'_>> {
+    let mut causes = Vec::new();
+    if let Some(evidence) = &problem.finding_evidence {
+        causes.push(Cause::Finding(&evidence.id));
+    }
+    if !problem.finding.is_empty() && !causes.contains(&Cause::Finding(&problem.finding)) {
+        causes.push(Cause::Finding(&problem.finding));
+    }
+    if !problem.id.is_empty() {
+        causes.push(Cause::Problem(&problem.id));
+    }
+    causes
 }
 
-fn check_issue<'a>(job: &Job, check: &Check, known: &[&Blocker<'a>]) -> Option<Issue<'a>> {
-    let kind = match check.id.as_str() {
-        "feed" => "invalid feed".into(),
-        "clamp-clearance" => "collision".into(),
-        id => normalized(id),
+fn problem_blocker<'a>(job: &'a Job, problem: &'a Problem) -> Blocker<'a> {
+    Blocker::new(
+        &problem_on_sheet(job, problem, false),
+        problem_causes(problem),
+        2 + u8::from(problem.line.is_some()) + u8::from(problem.xyz.is_some()),
+    )
+}
+
+/// A readiness note, or an export reason, with each of its targets' causes:
+/// the verification row it refers to, and the blocker it is about.
+fn note_blocker<'a>(
+    job: &'a Job,
+    note: &'a Note,
+    problems: &'a [Problem],
+    details: u8,
+) -> Blocker<'a> {
+    let Note::Details(details_note) = note else {
+        return Blocker::new(note.text(), Vec::new(), details);
     };
-    let setup_num = mentioned_number(&check.text, "setup");
-    let op_num = mentioned_number(&check.text, "op");
-    let mut matches = known
-        .iter()
-        .filter_map(|candidate| candidate.issue.as_ref())
-        .filter(|issue| {
-            issue.kind == kind
-                && match issue.op {
-                    Operation::Index(i, j) => {
-                        setup_num.is_none_or(|n| n as usize == i + 1)
-                            && op_num.is_none_or(|n| n == op_number(&job.setups[i].ops[j], j))
-                    }
-                    Operation::Id(_, _) => op_num.is_none() && setup_num.is_none(),
+    let mut causes = Vec::new();
+    let mut blocker = None;
+    for target in details_note.targets() {
+        if let Some(problem) = (!target.problem.is_empty())
+            .then(|| problems.iter().find(|p| p.id == target.problem))
+            .flatten()
+        {
+            causes.extend(problem_causes(problem));
+        }
+        let op = Operation::find(job, &target.setup, &target.op);
+        let kind = if !target.field.is_empty() {
+            invalid(&target.field)
+        } else if details_note.kind == "check" {
+            match op {
+                Some(Operation::Index(i, j)) if op_failed(&job.setups[i].ops[j].status) => {
+                    normalized(&job.setups[i].ops[j].status)
                 }
+                _ => continue,
+            }
+        } else {
+            normalized(&details_note.kind)
+        };
+        let setup = setup_of(job, &target.setup, op);
+        // A kind alone is not a cause: two such lines are told by words.
+        let about = op.is_some()
+            || setup.is_some()
+            || !target.fixture.is_empty()
+            || !target.problem.is_empty();
+        if kind.is_empty() || !about {
+            continue;
+        }
+        blocker.get_or_insert_with(|| place(job, setup, op, &target.fixture));
+        causes.push(Cause::Blocker {
+            kind,
+            setup,
+            op,
+            fixture: &target.fixture,
+            problem: &target.problem,
         });
-    let issue = matches.next()?;
-    matches.all(|other| other == issue).then(|| issue.clone())
+    }
+    let line = Blocker::new(note.text(), causes, details);
+    match blocker {
+        Some(place) => line.at(place),
+        None => line,
+    }
 }
 
-fn covered_summary(text: &str, known: &[&Blocker<'_>]) -> bool {
-    // An export reason may bundle several issues in one sentence. Only
-    // drop it when every clause identifies an independently reported issue.
-    let normalized = normalized(text);
-    let clauses = normalized
-        .trim_start_matches("fix ")
-        .split(',')
-        .flat_map(|clause| {
-            clause
-                .split(" and ")
-                .map(|phrase| phrase.trim().trim_start_matches("and "))
-        });
-    let clauses: Vec<_> = clauses.filter(|phrase| !phrase.is_empty()).collect();
-    clauses.len() > 1
-        && clauses.into_iter().all(|clause| {
-            let kind = match clause.trim_start_matches("the ") {
-                "invalid feed" => "invalid feed",
-                "missing tool" => "notool",
-                "clamp collision" | "collision" => "collision",
-                _ => return false,
+/// A hold the export names by its cause. Its line says most about it.
+fn hold_blocker<'a>(job: &'a Job, hold: &'a Hold) -> Blocker<'a> {
+    let setup = Some(hold.setup.id.as_str());
+    let target = &hold.target;
+    let op = target
+        .op
+        .as_deref()
+        .and_then(|op| Operation::find(job, &hold.setup.id, op));
+    let causes = match &hold.cause {
+        HoldCause::Finding { finding } => {
+            let mut causes = vec![Cause::Finding(&finding.id)];
+            causes.extend(target.problem.as_deref().map(Cause::Problem));
+            causes
+        }
+        HoldCause::Blocker => {
+            let kind = normalized(&hold.code);
+            let cause = Cause::Blocker {
+                kind: kind.clone(),
+                setup,
+                op,
+                fixture: target.fixture.as_deref().unwrap_or_default(),
+                problem: target.problem.as_deref().unwrap_or_default(),
             };
-            known
-                .iter()
-                .filter_map(|blocker| blocker.issue.as_ref())
-                .any(|issue| issue.kind == kind)
-        })
+            vec![cause]
+        }
+    };
+    let mut blocker = Blocker::new(&hold.text, causes, u8::MAX);
+    blocker.hold = true;
+    blocker
 }
 
-pub(super) fn blockers(
-    job: &Job,
-    post: Option<&PostResult>,
-    verify: Option<&Verification>,
+/// Every line that holds the job, each cause once. Typed holds come first,
+/// each with its setup; the readiness, verification, post and operation
+/// lines that repeat one are folded into it. A line with no typed cause is
+/// kept as it reads.
+pub(super) fn blockers<'a>(
+    job: &'a Job,
+    post: Option<&'a PostResult>,
+    verify: Option<&'a Verification>,
+    holds: &'a [Hold],
 ) -> Vec<String> {
     let problems = verify.map_or(&[][..], |v| v.problems.as_slice());
+    let held: Vec<_> = holds.iter().map(|hold| hold_blocker(job, hold)).collect();
     let readiness: Vec<_> = job
         .readiness
         .blockers
         .iter()
         .filter(|note| !note.text().trim().is_empty())
-        .map(|note| Blocker::new(note.text(), note_issue(job, note, problems), 1))
+        .map(|note| note_blocker(job, note, problems, 1))
         .collect();
     let verification: Vec<_> = problems
         .iter()
         .filter(|p| !p.accepted && p.severity == "error")
-        .map(|p| {
-            Blocker::new(
-                &problem_on_sheet(job, p, false),
-                problem_issue(job, p),
-                2 + u8::from(p.line.is_some()) + u8::from(p.xyz.is_some()),
-            )
-        })
+        .map(|p| problem_blocker(job, p))
         .collect();
     let mut operations = Vec::new();
     for (i, setup) in job.setups.iter().enumerate() {
+        let setup_id = Some(setup.id.as_str()).filter(|id| !id.is_empty());
         for (j, op) in setup.ops.iter().enumerate().filter(|(_, op)| op.enabled) {
             let context = format!("Setup {}, op {}", i + 1, op_number(op, j));
-            let issue = |kind| {
-                Some(Issue {
-                    op: Operation::Index(i, j),
-                    kind,
-                })
+            let cause = |kind: &String| {
+                vec![Cause::Blocker {
+                    kind: kind.clone(),
+                    setup: setup_id,
+                    op: Some(Operation::Index(i, j)),
+                    fixture: "",
+                    problem: "",
+                }]
             };
             if op_failed(&op.status) {
                 let op_context = if op.status == "noTool" && !op.name.is_empty() {
@@ -564,9 +603,10 @@ pub(super) fn blockers(
                 } else {
                     context.clone()
                 };
+                let kind = normalized(&op.status);
                 operations.push(Blocker::new(
                     &format!("{op_context}: {}", first(&op.reason, op_status(&op.status))),
-                    issue(normalized(&op.status)),
+                    cause(&kind),
                     1 + u8::from(!op.reason.is_empty()),
                 ));
             }
@@ -574,7 +614,7 @@ pub(super) fn blockers(
                 let kind = invalid(key);
                 operations.push(Blocker::new(
                     &format!("{context}: {kind}. {}", param.message()),
-                    issue(kind),
+                    cause(&kind),
                     1 + u8::from(!param.message().is_empty()),
                 ));
             }
@@ -583,31 +623,42 @@ pub(super) fn blockers(
 
     let mut posted = Vec::new();
     if let Some(post) = post {
-        let known: Vec<_> = readiness
-            .iter()
-            .chain(&verification)
-            .chain(&operations)
-            .collect();
-        for note in &post.export.blocked_reasons {
-            if !note.text().trim().is_empty() && !covered_summary(note.text(), &known) {
-                posted.push(Blocker::new(
-                    note.text(),
-                    note_issue(job, note, problems),
-                    0,
-                ));
+        // The export's lines mirror its typed holds; a hold says it itself.
+        // An entry with no typed cause is kept as its line.
+        let mut mirrored = Vec::new();
+        for (entry, file_setup) in holds::entries(post) {
+            let text = entry.text.trim();
+            if holds::typed(job, entry, file_setup).is_some() {
+                mirrored.push(text);
+            } else if !text.is_empty() {
+                posted.push(Blocker::new(text, Vec::new(), 0));
             }
         }
-        for check in post.checks.iter().filter(|check| check.status == "fail") {
-            posted.push(Blocker::new(
-                first(&check.text, "A post check failed"),
-                check_issue(job, check, &known),
-                0,
-            ));
+        for note in &post.export.blocked_reasons {
+            let text = note.text().trim();
+            if !text.is_empty() && !mirrored.contains(&text) {
+                posted.push(note_blocker(job, note, problems, 0));
+            }
         }
+        let checks = post
+            .checks
+            .iter()
+            .filter(|check| check.status == "fail")
+            .map(|check| {
+                let causes = if let Some(finding) = &check.finding {
+                    vec![Cause::Finding(&finding.id)]
+                } else if !check.id.is_empty() {
+                    vec![Cause::Check(&check.setup, &check.id)]
+                } else {
+                    Vec::new()
+                };
+                Blocker::new(first(&check.text, "A post check failed"), causes, 0)
+            });
+        posted.extend(checks);
     }
     distinct(
-        readiness
-            .into_iter()
+        held.into_iter()
+            .chain(readiness)
             .chain(posted)
             .chain(verification)
             .chain(operations),
