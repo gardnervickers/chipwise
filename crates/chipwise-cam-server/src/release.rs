@@ -175,6 +175,26 @@ mod tests {
         .unwrap()
     }
 
+    /// `path` deviating 1 mm in contact, published under its own limits
+    /// widened to allow that: a valid toolpath, which lowering refuses as
+    /// invalid at the job's tolerance, as it would a planner defect.
+    fn unlowerable(
+        mut path: chipwise_toolpath::Toolpath,
+        options: &chipwise_toolpath::ValidateOptions,
+    ) -> chipwise_cam::ValidatedToolpath {
+        use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
+        path.tolerance.record(ToleranceStage::Contact, 1.0).unwrap();
+        let options = chipwise_toolpath::ValidateOptions {
+            budget: ToleranceBudget::new(10.0, [2.0; 5]).unwrap(),
+            ..*options
+        };
+        assert!(
+            path.validate(&chipwise_toolpath::ValidateOptions::default())
+                .is_err()
+        );
+        chipwise_cam::ValidatedToolpath::restore(path, &options).unwrap()
+    }
+
     /// Changing the blank from a box to a bar in a warm planner gives the
     /// same evidence and decisions as planning the bar from scratch.
     #[test]
@@ -291,10 +311,12 @@ mod tests {
             program.toolpaths.len() > 1,
             "the cube has several toolpaths"
         );
-        // Lowering refuses a toolpath with no motion.
-        let broken = program.toolpaths.last_mut().unwrap();
-        broken.spans.clear();
-        let broken = broken.op.0.clone();
+        // Lowering refuses a toolpath beyond the job's tolerance.
+        let last = program.toolpaths.len() - 1;
+        let options = program.toolpaths.options()[last];
+        let path = unlowerable(program.toolpaths.remove(last), &options);
+        let broken = path.op.0.clone();
+        program.toolpaths.push(path);
 
         let simulations = Simulations::default();
         let report = verify(
@@ -420,9 +442,10 @@ mod tests {
             }]
         };
         let (start, end) = (min[0] - 30., max[0] + 28.);
-        let paths = &mut planned.programs[0].toolpaths;
-        assert!(paths.len() > 1, "the cube has several toolpaths");
-        paths.truncate(2);
+        let published = &planned.programs[0].toolpaths;
+        assert!(published.len() > 1, "the cube has several toolpaths");
+        let options = published.options()[..2].to_vec();
+        let mut paths = published[..2].to_vec();
         paths[0].spans = along(vec![line(start, end, MoveKind::Cut, Feed::PerMinute(600.))]);
         // Each keeps its own tool. The second runs inside the channel only
         // if its tool is no wider than the first's, which the clean whole
@@ -432,6 +455,11 @@ mod tests {
             line(start + 2., end, MoveKind::Rapid, Feed::Rapid),
         ]);
         let [channel, rapid] = [0, 1].map(|index| paths[index].op.0.clone());
+        // Each published under the limits its operation's path passed.
+        let restore = |index: usize| {
+            chipwise_cam::ValidatedToolpath::restore(paths[index].clone(), &options[index]).unwrap()
+        };
+        planned.programs[0].toolpaths = [restore(0), restore(1)].into_iter().collect();
         let report = |planned: &Planned| {
             verify(
                 &part,
@@ -460,9 +488,11 @@ mod tests {
             "with the channel cut, the rapid is clear: {whole:#}"
         );
 
-        // Lowering refuses a toolpath with no motion, and the replay goes on
-        // without it.
-        planned.programs[0].toolpaths[0].spans.clear();
+        // Lowering refuses a toolpath beyond the job's tolerance, and the
+        // replay goes on without it.
+        planned.programs[0].toolpaths = [unlowerable(paths[0].clone(), &options[0]), restore(1)]
+            .into_iter()
+            .collect();
         let partial = report(&planned);
         let failure = partial["problems"]
             .as_array()
@@ -493,19 +523,29 @@ mod tests {
             }
         };
         for program in &mut planned.programs {
-            for path in program.toolpaths.iter_mut().filter(|path| path.op.0 == op) {
-                for span in &mut path.spans {
-                    let Span::ConstantAxis { moves, .. } = span else {
-                        continue;
-                    };
-                    for movement in moves.iter_mut() {
-                        if let Curve3::Line { from, to } = &mut movement.curve {
-                            lower(from);
-                            lower(to);
+            // The moved path still passes its own limits; only the cut is wrong.
+            program.toolpaths = program
+                .toolpaths
+                .iter()
+                .zip(program.toolpaths.options())
+                .map(|(path, options)| {
+                    let mut path = path.clone();
+                    if path.op.0 == op {
+                        for span in &mut path.spans {
+                            let Span::ConstantAxis { moves, .. } = span else {
+                                continue;
+                            };
+                            for movement in moves.iter_mut() {
+                                if let Curve3::Line { from, to } = &mut movement.curve {
+                                    lower(from);
+                                    lower(to);
+                                }
+                            }
                         }
                     }
-                }
-            }
+                    chipwise_cam::ValidatedToolpath::restore(path, options).unwrap()
+                })
+                .collect();
         }
         planned
     }
@@ -736,7 +776,7 @@ mod tests {
             }
             left.operation_outcomes = serde_json::from_value(outcomes).unwrap();
             for program in &mut left.programs {
-                program.toolpaths.retain(|path| path.op.0 != floor[0]);
+                program.toolpaths.retain(|path, _| path.op.0 != floor[0]);
             }
             left
         };

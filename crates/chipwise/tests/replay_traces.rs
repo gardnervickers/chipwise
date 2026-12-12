@@ -4,7 +4,8 @@ use chipwise::{
     Document, Engine, EngineOptions, Job, Part, PlanControl,
     replay::{Playback, PlaybackInput, Replay, ReplayInput, ReplayMemo},
 };
-use chipwise_cam::Planned;
+use chipwise_cam::{Planned, ValidatedPaths, ValidatedToolpath};
+use chipwise_toolpath::Toolpath;
 use serde_json::json;
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
@@ -407,11 +408,24 @@ fn a_later_stock_transfer_does_not_repair_a_replay_gap() {
     let [face] = plan.toolpaths("top") else {
         panic!("one facing path");
     };
-    let mut paths = BTreeMap::from([("top".to_owned(), vec![face.clone()])]);
+    let top = plan
+        .planned()
+        .programs
+        .iter()
+        .find(|program| program.setup == "top")
+        .unwrap();
+    // Each copy is published under the limits the facing path passed.
+    let limits = top.toolpaths.options()[0];
+    let published = |path: Toolpath| -> ValidatedPaths {
+        [ValidatedToolpath::restore(path, &limits).unwrap()]
+            .into_iter()
+            .collect()
+    };
+    let mut paths = BTreeMap::from([("top".to_owned(), published(face.clone()))]);
     for (id, _, operation) in setups {
         let mut path = face.clone();
         path.op.0 = operation.to_owned();
-        paths.insert(id.to_owned(), vec![path]);
+        paths.insert(id.to_owned(), published(path));
     }
     let planned = plan.planned().with_toolpaths(paths);
     let run = |planned: &Planned, setup: &str, prior: Option<(&str, Arc<Replay>)>| {

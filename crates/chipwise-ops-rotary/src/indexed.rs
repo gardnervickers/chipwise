@@ -213,8 +213,30 @@ pub fn connect(
     setup: &Setup,
     bounds: Aabb3,
 ) -> Result<(), IndexError> {
+    if let Some(boundary) = boundary(previous, next, machine, setup, bounds)? {
+        // After the next toolpath's spindle and coolant events, so the part
+        // turns and the tool travels at that toolpath's speed.
+        let events = next
+            .spans
+            .iter()
+            .take_while(|span| matches!(span, Span::Event(_)))
+            .count();
+        next.spans.insert(events, boundary);
+    }
+    Ok(())
+}
+
+/// The boundary [`connect`] puts at the start of `next`, after its leading
+/// events, or `None` when the two need none. Neither path changes.
+pub fn boundary(
+    previous: &Toolpath,
+    next: &Toolpath,
+    machine: &MachineModel,
+    setup: &Setup,
+    bounds: Aabb3,
+) -> Result<Option<Span>, IndexError> {
     let Some((from, to)) = previous.end_pose().zip(next.start_pose()) else {
-        return Ok(());
+        return Ok(None);
     };
     // A toolpath that turns the part while it cuts can end pointing the
     // same way it began with the rotary wound round by whole turns. The
@@ -223,25 +245,15 @@ pub fn connect(
         .spans
         .iter()
         .any(|span| matches!(span, Span::Simultaneous { .. }));
-    if turned || from.axis.angle_to(&to.axis) > ANGULAR_EPS {
-        // After the next toolpath's spindle and coolant events, so the part
-        // turns and the tool travels at that toolpath's speed.
-        let events = next
-            .spans
-            .iter()
-            .take_while(|span| matches!(span, Span::Event(_)))
-            .count();
-        next.spans.insert(
-            events,
-            Span::Reposition {
-                from,
-                to,
-                via: clearance_for(machine, setup, bounds)?,
-                reason: RepositionReason::OrientationChange,
-            },
-        );
+    if !(turned || from.axis.angle_to(&to.axis) > ANGULAR_EPS) {
+        return Ok(None);
     }
-    Ok(())
+    Ok(Some(Span::Reposition {
+        from,
+        to,
+        via: clearance_for(machine, setup, bounds)?,
+        reason: RepositionReason::OrientationChange,
+    }))
 }
 
 /// Default index clearance around the supplied part-frame envelope. The
@@ -344,7 +356,12 @@ mod tests {
             ],
         );
         let bounds = Aabb3::from_points([Point3::new(-5., -5., -5.), Point3::new(5., 5., 5.)]);
-        connect(&previous, &mut next, &machine, &Setup::default(), bounds).unwrap();
+        let setup = Setup::default();
+        let built = boundary(&previous, &next, &machine, &setup, bounds)
+            .unwrap()
+            .unwrap();
+        let input = next.clone();
+        connect(&previous, &mut next, &machine, &setup, bounds).unwrap();
         assert_eq!(next.spans[0], spindle(1700.0));
         assert!(matches!(
             next.spans[1],
@@ -353,6 +370,38 @@ mod tests {
                 ..
             }
         ));
+        // The builder gives exactly the span connect inserts, from the end
+        // of the previous path to the start of the next.
+        assert_eq!(next.spans[1], built);
+        let Span::Reposition { from, to, .. } = &built else {
+            unreachable!()
+        };
+        assert_eq!(Some(*from), previous.end_pose());
+        assert_eq!(Some(*to), input.start_pose());
+        assert_eq!(next.spans.len(), input.spans.len() + 1);
+
+        // The same axis needs no boundary, and connect leaves the path.
+        let same = path(
+            "top-again",
+            vec![rapid(
+                Unit3::Z,
+                Point3::new(1., 0., 20.),
+                Point3::new(1., 0., 10.),
+            )],
+        );
+        assert_eq!(
+            boundary(&previous, &same, &machine, &setup, bounds).unwrap(),
+            None
+        );
+        let mut connected = same.clone();
+        connect(&previous, &mut connected, &machine, &setup, bounds).unwrap();
+        assert_eq!(connected, same);
+        // A path of events alone has no pose to join.
+        let events = path("events", vec![spindle(1700.0)]);
+        assert_eq!(
+            boundary(&previous, &events, &machine, &setup, bounds).unwrap(),
+            None
+        );
     }
 
     #[test]

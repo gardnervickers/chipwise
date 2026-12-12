@@ -109,7 +109,9 @@ pub fn stock_region_message(
 mod tests {
     use super::*;
     use chipwise_camcore::link::LEFT_OUT_NOTE;
-    use chipwise_toolpath::{OpId, ToolId, Toolpath};
+    use chipwise_toolpath::{OpId, ToolId, Toolpath, ValidateOptions};
+
+    use crate::ValidatedToolpath;
 
     const STOCK: &str = "Incoming stock stands 2.0 mm above the tool tip.";
     const HOLDER: &str = "The tool's shank or holder would meet stock.";
@@ -136,11 +138,14 @@ mod tests {
             work_offset: "G54".into(),
             toolpaths: paths
                 .into_iter()
-                .map(|(op, spans)| Toolpath {
-                    op: OpId(op.into()),
-                    tool: ToolId("t".into()),
-                    spans,
-                    tolerance: Default::default(),
+                .map(|(op, spans)| {
+                    let path = Toolpath {
+                        op: OpId(op.into()),
+                        tool: ToolId("t".into()),
+                        spans,
+                        tolerance: Default::default(),
+                    };
+                    ValidatedToolpath::restore(path, &ValidateOptions::default()).unwrap()
                 })
                 .collect(),
             allowances: Default::default(),

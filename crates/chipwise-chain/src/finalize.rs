@@ -19,11 +19,13 @@ pub struct OperationStart {
 }
 
 /// A canonical toolpath that passed structural validation with its startup
-/// events inserted. It cannot be mutated or deserialized; take it apart with
-/// [`ValidatedToolpath::into_unvalidated`] to change it.
+/// events inserted, and the limits it passed under. It cannot be mutated or
+/// deserialized; take it apart with [`ValidatedToolpath::into_unvalidated`]
+/// to change it, and check it again with [`ValidatedToolpath::restore`].
 #[derive(Debug, Clone)]
 pub struct ValidatedToolpath {
     path: Toolpath,
+    options: ValidateOptions,
     /// Published index of the first startup span.
     startup_at: usize,
     /// Number of startup spans, zero without a startup.
@@ -31,6 +33,26 @@ pub struct ValidatedToolpath {
 }
 
 impl ValidatedToolpath {
+    /// Validate an already published path, startup included, under `options`.
+    /// Nothing is inserted, so input and published spans are the same.
+    pub fn restore(
+        path: Toolpath,
+        options: &ValidateOptions,
+    ) -> Result<Self, Vec<ValidationError>> {
+        path.validate(options)?;
+        Ok(Self {
+            path,
+            options: *options,
+            startup_at: 0,
+            startup_count: 0,
+        })
+    }
+
+    /// The limits the path passed under.
+    pub fn options(&self) -> &ValidateOptions {
+        &self.options
+    }
+
     /// The published span holding input span `input_span`, or `None` when
     /// the input had no such span. Input spans before the startup keep their
     /// index and later ones shift past it. Never returns a startup span.
@@ -127,6 +149,7 @@ pub fn finalize_operation(
     if errors.is_empty() {
         Ok(ValidatedToolpath {
             path,
+            options: *options,
             startup_at,
             startup_count,
         })

@@ -1813,9 +1813,12 @@ pub(crate) fn built_times(
     part: &Part,
     base: &Planned,
     setup: &str,
-    path: &chipwise_toolpath::Toolpath,
+    path: &chipwise_cam::ValidatedToolpath,
 ) -> Option<Value> {
-    let planned = base.with_toolpaths(BTreeMap::from([(setup.to_owned(), vec![path.clone()])]));
+    let planned = base.with_toolpaths(BTreeMap::from([(
+        setup.to_owned(),
+        [path.clone()].into_iter().collect(),
+    )]));
     let profile = libraries()["machines"]
         .as_array()
         .into_iter()
@@ -2442,7 +2445,13 @@ mod tests {
             .iter()
             .find(|program| !program.toolpaths.is_empty())
             .unwrap();
-        let first = &program.toolpaths[0];
+        // The path as the planner hands it over: validated, with its limits.
+        let first = chipwise_cam::ValidatedToolpath::restore(
+            program.toolpaths[0].clone(),
+            &program.toolpaths.options()[0],
+        )
+        .unwrap();
+        let first = &first;
         let profile = libraries()["machines"]
             .as_array()
             .into_iter()
@@ -2466,9 +2475,19 @@ mod tests {
         // and provisional times must both include the shutdown withdrawal.
         let mut single = planned.with_toolpaths(BTreeMap::from([(
             program.setup.clone(),
-            vec![first.clone()],
+            [first.clone()].into_iter().collect(),
         )]));
         single.job.operations.retain(|op| op.id == first.op.0);
+        // The preview carries the path with the limits it was validated
+        // under, and no path for the setups that have none yet.
+        for preview in &single.programs {
+            let expected: &[_] = if preview.setup == program.setup {
+                std::slice::from_ref(first.options())
+            } else {
+                &[]
+            };
+            assert_eq!(preview.toolpaths.options(), expected, "{}", preview.setup);
+        }
         let summary = operation_motion_summary(&part, &single, profile, None);
         let last = &summary.operations[&first.op.0];
         assert!(last.setup_withdrawal > 0.);

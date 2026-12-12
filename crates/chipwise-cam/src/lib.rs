@@ -31,6 +31,7 @@ mod part_model;
 pub use part_model::PartModel;
 pub mod plan;
 mod problems;
+mod publication;
 pub mod reimport;
 pub mod rotary_plan;
 mod seams;
@@ -57,8 +58,9 @@ pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 pub use fixtures::{Fixture, FixtureKind, Fixtures};
 
 pub use chipwise_camcore::pipeline::CancellationToken;
+pub use chipwise_chain::{ValidatedPaths, ValidatedToolpath};
 use chipwise_post::{PostOptions, tcp};
-use chipwise_toolpath::{CoolantMode, Span, Toolpath};
+use chipwise_toolpath::{CoolantMode, Span};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -246,7 +248,11 @@ fn analyse_product(bytes: &[u8], product: Option<usize>, limit_mm: f64) -> Resul
 pub struct SetupProgram {
     pub setup: String,
     pub work_offset: String,
-    pub toolpaths: Vec<Toolpath>,
+    /// Each toolpath with the limits it passed when it was published. It is
+    /// written as `toolpaths` and `toolpath_limits`, and read back only by
+    /// validating each path again under its own limits.
+    #[serde(flatten, with = "publication")]
+    pub toolpaths: ValidatedPaths,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub allowances: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -442,7 +448,7 @@ impl Planned {
     /// This plan's job, setups and settings with other toolpaths in each
     /// setup's program: a preview of a plan still being made, from the
     /// toolpaths finished so far. It has no outcomes of its own.
-    pub fn with_toolpaths(&self, mut toolpaths: BTreeMap<String, Vec<Toolpath>>) -> Self {
+    pub fn with_toolpaths(&self, mut toolpaths: BTreeMap<String, ValidatedPaths>) -> Self {
         Self {
             job: self.job.clone(),
             plan: self.plan.clone(),
@@ -588,7 +594,7 @@ pub struct PlanBuilt<'a> {
     /// The plan's setup record, with its `origin_model` and `rotation`.
     pub setup: &'a Value,
     /// `None` when the operation was refused.
-    pub path: Option<&'a Toolpath>,
+    pub path: Option<&'a ValidatedToolpath>,
     /// The operation's outcome so far: its status, and its reason,
     /// diagnostic and errors when it has them.
     pub outcome: &'a Value,
@@ -1402,7 +1408,7 @@ fn plan_job(
             facing_handoff: job::FacingHandoff::default(),
             previous_finish: None,
         };
-        let mut toolpaths = Vec::new();
+        let mut toolpaths = ValidatedPaths::default();
         let mut finishes = Vec::new();
         let mut allowances = BTreeMap::new();
         let mut authorized_removal = BTreeMap::new();
@@ -1786,7 +1792,7 @@ fn plan_job(
                     {
                         stock_before.insert(id.clone(), snapshot);
                     }
-                    let (mut result, mut activity) = cache.operations.plan(
+                    let (mut publication, mut activity) = cache.operations.plan(
                         planner,
                         operation,
                         target,
@@ -1800,8 +1806,9 @@ fn plan_job(
                     let mut shortfall = None;
                     for _ in 0..3 {
                         let current = lengthened.as_ref().unwrap_or(operation);
+                        let (result, _) = &publication;
                         let retry = match stickout::lengthened_operation(
-                            &result,
+                            result,
                             current,
                             target,
                             &job::CutContext {
@@ -1832,12 +1839,13 @@ fn plan_job(
                         cache.check_canceled()?;
                         // A speculative longer tool can fail to generate a route.
                         // Keep the last inspectable path and its matching stickout.
-                        if result.is_ok() && retried.is_err() {
+                        if result.is_ok() && matches!(retried, (Err(_), _)) {
                             break;
                         }
-                        result = retried;
+                        publication = retried;
                         lengthened = Some(retry);
                     }
+                    let (mut result, published) = publication;
                     lengthened_operation = lengthened.filter(|_| result.is_ok());
                     if let (Ok(planned), Some(text)) = (&result, &shortfall)
                         && (planned.collisions_kept || !planned.collisions.is_empty())
@@ -1868,7 +1876,7 @@ fn plan_job(
                                 outcome["chamfer_notes"] =
                                     engine::chamfer::notes_json(&result.chamfer_notes);
                             }
-                            if result.path.is_some() {
+                            if published.is_some() {
                                 outcome["status"] = json!("planned");
                                 if !result.fixture_leftovers.is_empty() {
                                     outcome["fixture_leftovers"] = json!(result.fixture_leftovers);
@@ -1888,7 +1896,7 @@ fn plan_job(
                                         outcome["avoidance"] = avoidance_json(&rest, &to_setup);
                                     }
                                     if let (false, Some(path)) =
-                                        (errors.is_empty(), result.path.as_ref())
+                                        (errors.is_empty(), published.as_deref())
                                     {
                                         outcome["errors"] =
                                             collision_errors(&errors, path, &to_setup);
@@ -1898,7 +1906,7 @@ fn plan_job(
                                 // collision, such as a pencil crease the
                                 // holder cannot reach, are named leftovers.
                                 if outcome["errors"].is_null()
-                                    && let Some(path) = result.path.as_ref()
+                                    && let Some(path) = published.as_deref()
                                     && let Ok(to_setup) = plan::setup_transform(setup)
                                 {
                                     let left_out = left_out_leftovers(path, &to_setup);
@@ -1940,7 +1948,7 @@ fn plan_job(
                                     json!("No selected holes require machining in this setup.")
                                 };
                             }
-                            Some(result)
+                            Some((result, published))
                         }
                         Err(engine::NextPlanError::Pipeline { source, .. })
                             if source.kind
@@ -2062,7 +2070,7 @@ fn plan_job(
                     "originModel": frame["origin_model"],
                 });
             }
-            if let Some(planned) = planned {
+            if let Some((planned, published)) = planned {
                 adaptive_gaps = planned.adaptive_gaps;
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
@@ -2105,7 +2113,7 @@ fn plan_job(
                     lines.extend(planned.record.notes(to_setup).into_iter().map(Value::from));
                     operation.readouts[limit_notes] = json!(lines);
                 }
-                if let Some(path) = planned.path {
+                if let Some(path) = published {
                     // What the plan used for each height, beside any heights the user set.
                     if let Some(report) = engine::heights::report(
                         operation.kind,
@@ -2362,7 +2370,7 @@ fn plan_job(
             .iter_mut()
             .find(|program| program.setup == operation.setup)
         {
-            program.toolpaths.retain(|path| path.op.0 != id);
+            program.toolpaths.retain(|path, _| path.op.0 != id);
             program.allowances.remove(&id);
             program.authorized_removal.remove(&id);
             program.rotary_indexes.remove(&id);
@@ -2385,55 +2393,14 @@ fn plan_job(
                 min: chipwise_geom::Point3::from_array(stock.min),
                 max: chipwise_geom::Point3::from_array(stock.max),
             };
-            for i in 1..program.toolpaths.len() {
-                let (prefix, suffix) = program.toolpaths.split_at_mut(i);
-                let before = suffix[0].spans.len();
-                chipwise_ops_rotary::indexed::connect(
-                    &prefix[i - 1],
-                    &mut suffix[0],
-                    &kinematics,
-                    &mount,
-                    bounds,
-                )
-                .map_err(|error| error.to_string())?;
-                let prepended = suffix[0].spans.len() - before;
-                // The boundary goes in after the toolpath's leading events.
-                let boundary = suffix[0]
-                    .spans
-                    .iter()
-                    .position(|span| !matches!(span, Span::Event(_)))
-                    .unwrap_or(0);
-                if prepended != 0
-                    && let Some(outcome) = operation_outcomes
-                        .iter_mut()
-                        .find(|o| o["id"] == suffix[0].op.0)
-                {
-                    for error in outcome
-                        .value
-                        .get_mut("errors")
-                        .and_then(Value::as_array_mut)
-                        .into_iter()
-                        .flatten()
-                    {
-                        if let Some(span) = error["span"].as_u64()
-                            && span >= boundary as u64
-                        {
-                            error["span"] = json!(span + prepended as u64);
-                        }
-                    }
-                }
-                // Show where the part turns to this toolpath's orientation.
-                if let Some(Span::Reposition { via, .. }) = suffix[0].spans.get(boundary)
-                    && let Some(between) = engine::heights::between_orientations(via)
-                    && let Some(operation) = job
-                        .operations
-                        .iter_mut()
-                        .find(|operation| operation.id == suffix[0].op.0)
-                    && operation.readouts[spec::heights::KEY]["used"].is_object()
-                {
-                    operation.readouts[spec::heights::KEY]["used"]["between"] = between;
-                }
-            }
+            connect_indexes(
+                &mut program.toolpaths,
+                &mut operation_outcomes,
+                &mut job.operations,
+                &kinematics,
+                &mount,
+                bounds,
+            )?;
         }
     }
     warnings.extend(
@@ -3880,6 +3847,70 @@ fn avoidance_json(
             })
             .collect(),
     )
+}
+
+/// Join each pair of a rotary setup's published toolpaths that need it
+/// with the boundary [chipwise_ops_rotary::indexed::boundary] builds,
+/// after the later path's leading events. Paths already left out are gone,
+/// so each boundary joins the paths that run one after the other. Each
+/// joined path is checked again under its own limits, and every finding
+/// that names one of its spans moves to where that span now is.
+fn connect_indexes(
+    paths: &mut ValidatedPaths,
+    outcomes: &mut [OperationOutcome],
+    operations: &mut [Operation],
+    machine: &chipwise_kinematics::MachineModel,
+    mount: &chipwise_kinematics::Setup,
+    bounds: chipwise_geom::Aabb3,
+) -> Result<(), String> {
+    for i in 1..paths.len() {
+        let id = paths[i].op.0.clone();
+        let boundary = chipwise_ops_rotary::indexed::boundary(
+            &paths[i - 1],
+            &paths[i],
+            machine,
+            mount,
+            bounds,
+        )
+        .map_err(|error| error.to_string())?;
+        let insertion = boundary
+            .map(|span| paths.insert_boundary(i, span))
+            .transpose()
+            .map_err(|error| format!("{id}: {error}"))?;
+        if let Some(insertion) = insertion
+            && let Some(outcome) = outcomes.iter_mut().find(|outcome| outcome["id"] == id)
+        {
+            for error in outcome
+                .value
+                .get_mut("errors")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(span) = error["span"].as_u64() {
+                    let moved = usize::try_from(span)
+                        .ok()
+                        .and_then(|span| insertion.published_span(span))
+                        .ok_or_else(|| {
+                            format!("{id}: a finding names span {span}, which the toolpath does not have")
+                        })?;
+                    error["span"] = json!(moved);
+                }
+            }
+        }
+        // An operation can already start with its own reposition.
+        if let Some(Span::Reposition { via, .. }) = paths[i]
+            .spans
+            .iter()
+            .find(|span| !matches!(span, Span::Event(_)))
+            && let Some(between) = engine::heights::between_orientations(via)
+            && let Some(operation) = operations.iter_mut().find(|operation| operation.id == id)
+            && operation.readouts[spec::heights::KEY]["used"].is_object()
+        {
+            operation.readouts[spec::heights::KEY]["used"]["between"] = between;
+        }
+    }
+    Ok(())
 }
 
 fn path_collision_json(

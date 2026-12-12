@@ -758,7 +758,7 @@ async fn registered_strategy_flows_through_workbench_endpoints() {
         .iter()
         .find(|program| program.setup == setup_id)
         .unwrap();
-    assert_eq!(document.toolpaths, program.toolpaths);
+    assert_eq!(document.toolpaths, program.toolpaths[..]);
     let path = &program.toolpaths[0];
     let library = chipwise_cam::engine::environment::import_library(
         &chipwise_cam::effective_tool_library(&planned.job).unwrap(),

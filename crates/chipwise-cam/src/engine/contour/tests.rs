@@ -849,7 +849,7 @@ fn replay_program(
         "tolerance_mm":case.tolerance_mm,
         "deviation_limit_mm":deviation_limit,
         "point_count":point_count,
-        "canonical_sha256":format!("{:x}", Sha256::digest(serde_json::to_vec(&program.toolpaths).unwrap())),
+        "canonical_sha256":format!("{:x}", Sha256::digest(serde_json::to_vec(&program.toolpaths[..]).unwrap())),
         "cut_move_count":cut_move_count,
         "sweep_move_count":metrics.sweep_move_count,
         "posted_arcs":post.program.checks.arcs,
@@ -1386,7 +1386,7 @@ fn tabs_and_wear_change_the_profile_motion() {
         planned
             .programs
             .into_iter()
-            .flat_map(|program| program.toolpaths)
+            .flat_map(|program| program.toolpaths.to_vec())
             .find(|path| path.op.0 == profile)
             .unwrap_or_else(|| panic!("{outcome}"))
     };

@@ -877,7 +877,7 @@ fn shown(planner: &mut Planner) -> Arc<Mutex<HashMap<String, Option<Toolpath>>>>
     planner.set_built(Some(Box::new({
         let shown = shown.clone();
         move |built| {
-            let path = built.path.cloned();
+            let path = built.path.map(|path| Toolpath::clone(path));
             shown
                 .lock()
                 .unwrap()
