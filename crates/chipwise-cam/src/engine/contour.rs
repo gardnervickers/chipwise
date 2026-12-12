@@ -20,7 +20,7 @@ use chipwise_ops_prismatic::contour::{
     Boundary, Compensation, Contour, DEFAULT_RAMP_ANGLE_DEG, Direction, Finishing, Lead, Ordering,
     Side, StockCutting, Tabs,
 };
-use chipwise_toolpath::{OpId, ToolId};
+use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::{Value, json};
 
 use super::ramp_feed::RAMP_FEED_READOUT;
@@ -441,6 +441,22 @@ impl NextPlanner for Planner {
         } else {
             (chain(&op, links)?, None)
         };
+        // How deep the kept path cuts beside the floor it was given. A trim,
+        // as by a fixture under the stock, can take away the last loops, and
+        // then a note says so. Tabs and rings clipped to the stock leave
+        // open passes by design, so untrimmed paths only carry the readout.
+        let loops = pattern
+            .boundaries
+            .iter()
+            .all(|boundary| boundary.contour.is_closed());
+        let trimmed = !planned.fixture_leftovers.is_empty() || !planned.avoidance.is_empty();
+        let depth = planned.path.as_ref().map(|path| {
+            let reach = Reach::of(path, |point| {
+                to_chart.apply_point(PointIn::new(point)).into_inner()
+            });
+            let note = reach.note(floor, loops, tolerance).filter(|_| trimmed);
+            (reach.readout(floor), note)
+        });
         let mut spindle = rpm;
         if let Some(report) = stock_report {
             let mut readouts = json!({
@@ -483,6 +499,10 @@ impl NextPlanner for Planner {
                 notes: Vec::new(),
             });
         execution.readouts[RAMP_FEED_READOUT] = json!(ramp_used);
+        if let Some((readout, note)) = depth {
+            execution.readouts[DEPTH_READOUT] = readout;
+            execution.notes.extend(note);
+        }
         // Leads that were shortened or replaced go on the planning record.
         // The lead with its vertical arc is the lead that was asked for.
         planned.record.leads = outcomes(&lead_log.pieces())
@@ -498,6 +518,122 @@ impl NextPlanner for Planner {
             .collect();
         planned.spindle_rpm = Some(spindle);
         Ok(planned)
+    }
+}
+
+/// Readout of the floor and the depths the kept path reaches, in chart Z.
+const DEPTH_READOUT: &str = "contourDepth";
+
+/// How close, in mm, one move's end and the next's start, a run's end and
+/// its start, or two heights must be to count as the same. Fixed rather
+/// than the finish tolerance, so a real gap never joins or closes a run.
+const SAME_MM: f64 = 1e-6;
+
+/// The depths a planned contour reaches, in chart Z. A run is consecutive
+/// cuts of one pass at one level through adjacent constant-axis spans, each
+/// starting where the last ended; any other move or span, a change of level
+/// or pass, or a gap ends it. A run that comes back to its start is a
+/// complete loop. Which runs rough and which finish is not on the moves, so
+/// none is called a finish.
+#[derive(Default)]
+struct Reach {
+    /// The deepest complete level loop.
+    closed: Option<f64>,
+    /// The deepest level run, complete or not.
+    level: Option<f64>,
+    /// The deepest point of any cutting move: cuts, ramps, plunges, leads.
+    cutting: Option<f64>,
+}
+
+impl Reach {
+    fn of(path: &Toolpath, to_chart: impl Fn(Point3) -> Point3) -> Self {
+        struct Run {
+            pass: Option<u32>,
+            start: Point3,
+            end: Point3,
+            length: f64,
+        }
+        fn deepest(slot: &mut Option<f64>, z: f64) {
+            *slot = Some(slot.map_or(z, |deepest| deepest.min(z)));
+        }
+        let mut reach = Self::default();
+        let mut current: Option<Run> = None;
+        for span in &path.spans {
+            let Span::ConstantAxis { moves, .. } = span else {
+                current = None;
+                continue;
+            };
+            for motion in moves {
+                let [a, b] = [motion.curve.start(), motion.curve.end()].map(&to_chart);
+                if motion.kind.is_cutting() {
+                    deepest(&mut reach.cutting, a.z.min(b.z));
+                }
+                let level = motion.kind == MoveKind::Cut && (a.z - b.z).abs() <= SAME_MM;
+                let joins = current.as_ref().is_some_and(|run| {
+                    level
+                        && run.pass == motion.tag.pass
+                        && (run.start.z - a.z).abs() <= SAME_MM
+                        && run.end.distance(a) <= SAME_MM
+                });
+                if !joins {
+                    current = level.then(|| {
+                        deepest(&mut reach.level, a.z);
+                        Run {
+                            pass: motion.tag.pass,
+                            start: a,
+                            end: a,
+                            length: 0.0,
+                        }
+                    });
+                }
+                if let Some(run) = &mut current {
+                    run.end = b;
+                    run.length += motion.curve.length();
+                    // A loop may run on past its start, as with an overlap.
+                    if run.length > SAME_MM && b.distance(run.start) <= SAME_MM {
+                        deepest(&mut reach.closed, run.start.z);
+                    }
+                }
+            }
+        }
+        reach
+    }
+
+    fn readout(&self, floor: f64) -> Value {
+        json!({
+            "floorZ": floor,
+            "deepestLoopZ": self.closed,
+            "deepestLevelZ": self.level,
+            "deepestCuttingZ": self.cutting,
+        })
+    }
+
+    /// Where the deepest level cut stands above the floor: a complete loop
+    /// when every boundary is closed, otherwise any level run, since an open
+    /// chain never closes and its runs are not known to be whole passes.
+    /// The deepest cutting motion is given apart when it reaches lower.
+    fn note(&self, floor: f64, loops: bool, tol: f64) -> Option<String> {
+        let (reached, what) = if loops {
+            (self.closed, "complete level loop")
+        } else {
+            (self.level, "level cut")
+        };
+        if reached.is_some_and(|z| z <= floor + tol) {
+            return None;
+        }
+        let mut note = match reached {
+            Some(z) => {
+                format!("The deepest {what} is at Z {z:.3} mm, above the floor at Z {floor:.3} mm.")
+            }
+            None => format!("The path has no {what}. The floor is at Z {floor:.3} mm."),
+        };
+        if let Some(z) = self
+            .cutting
+            .filter(|&z| reached.is_none_or(|reached| z < reached - tol))
+        {
+            note.push_str(&format!(" Deepest cutting motion reaches Z {z:.3} mm."));
+        }
+        Some(note)
     }
 }
 

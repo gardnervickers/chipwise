@@ -616,3 +616,89 @@ fn facing_between_passes_on_both_setups() {
         }
     }
 }
+
+/// A contour breaking 0.1 mm through onto a plate seated under the stock
+/// loses its loop at the floor to the plate: the deepest complete loop it
+/// keeps stands above the floor, and a note gives both depths. With a real
+/// gap under the stock the loop at the floor stays and nothing is noted.
+#[test]
+fn profile_depth_names_the_deepest_loop_kept_over_a_seated_plate() {
+    let part = analyse_step(DRILLED_PLATE).unwrap();
+    let mut planner = Planner::default();
+    let job = Job {
+        workholding: Some(Workholding::Plate),
+        stock: Stock::grown([2., 2., 0.], [2., 2., 1.]),
+        ..Job::default()
+    };
+    let job = planner.with_suggested_setups(&part, job).unwrap();
+    let mut job = planner
+        .outline(&part, job, &NextRegistry::default())
+        .unwrap()
+        .job;
+    job.setups[0].fixture_clearance = Some(0.);
+    let mut id = None;
+    for op in &mut job.operations {
+        op.enabled = op.kind.as_str() == "outside_profile";
+        if op.enabled {
+            id = Some(op.id.clone());
+            op.overrides.insert("breakthrough_mm".into(), json!(0.1));
+        }
+    }
+    let id = id.expect("the coupon has a contour");
+    let [ox, oy, oz] = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0])
+        .unwrap()
+        .origin_model;
+    // The stock's bottom is the part's.
+    let bottom = part.bbox.min[2] - oz;
+    let [min, max] = [part.bbox.min, part.bbox.max];
+    let plate = json!({
+        "id":"plate", "kind":"box",
+        "center":[(min[0] + max[0]) / 2. - ox, (min[1] + max[1]) / 2. - oy],
+        "size":[max[0] - min[0] + 40., max[1] - min[1] + 40.],
+        "zMin":bottom - 20., "zMax":bottom - 3.,
+    });
+    for seated in [true, false] {
+        let mut job = job.clone();
+        let mut plate = plate.clone();
+        if seated {
+            plate["seat"] = json!("stockBottom");
+        }
+        job.fixtures = serde_json::from_value(json!({ "items": [plate] })).unwrap();
+        let planned = planner.plan_preview(&part, job).unwrap();
+        let op = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap();
+        let depth = &op.readouts["contourDepth"];
+        let floor = depth["floorZ"].as_f64().unwrap();
+        assert!((floor - (bottom - 0.1)).abs() < 1e-9, "{depth}");
+        let deepest = depth["deepestLoopZ"].as_f64().expect("a complete loop");
+        let notes = op.readouts["operationNotes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|note| note.as_str())
+            .filter(|note| note.contains("complete level loop"))
+            .collect::<Vec<_>>();
+        if seated {
+            // No loop goes below the plate's top at the stock's bottom.
+            assert!(
+                deepest > floor + 1e-3 && deepest >= bottom - 1e-6,
+                "{depth}"
+            );
+            assert!(
+                notes.iter().any(|note| {
+                    note.contains(&format!("Z {deepest:.3}"))
+                        && note.contains(&format!("Z {floor:.3}"))
+                }),
+                "{}",
+                op.readouts
+            );
+        } else {
+            assert!((deepest - floor).abs() < 1e-6, "{depth}");
+            assert!(notes.is_empty(), "{notes:?}");
+        }
+    }
+}

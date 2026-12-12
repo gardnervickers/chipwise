@@ -1458,3 +1458,48 @@ fn triangular_tab_shape_reaches_the_contour_pattern() {
     assert_eq!(tabs.width, 6.0);
     assert_eq!(tabs.height, 2.0);
 }
+
+/// A loop at Z -2 split over two adjacent spans closes. At Z -5 the same
+/// square is broken by a 5 µm gap and a pass change, so it is level but never
+/// a loop, and a ramp to Z -6 is only the deepest cutting motion.
+#[test]
+fn profile_depth_rejects_interrupted_loops() {
+    let p = |[x, y, z]: [f64; 3]| Point3::new(x, y, z);
+    let cut = |kind, pass, a, b| chipwise_toolpath::Move {
+        curve: Curve3::line(p(a), p(b)).unwrap(),
+        kind,
+        feed: Feed::PerMinute(500.0),
+        tag: chipwise_toolpath::MoveTag {
+            pass: Some(pass),
+            ..Default::default()
+        },
+    };
+    let span = |moves| Span::ConstantAxis {
+        axis: Unit3::Z,
+        moves,
+    };
+    let path = chipwise_toolpath::Toolpath {
+        op: chipwise_toolpath::OpId("profile".into()),
+        tool: chipwise_toolpath::ToolId("t1".into()),
+        spans: vec![
+            span(vec![
+                cut(MoveKind::Cut, 0, [0., 0., -2.], [10., 0., -2.]),
+                cut(MoveKind::Cut, 0, [10., 0., -2.], [10., 10., -2.]),
+            ]),
+            span(vec![
+                cut(MoveKind::Cut, 0, [10., 10., -2.], [0., 10., -2.]),
+                cut(MoveKind::Cut, 0, [0., 10., -2.], [0., 0., -2.]),
+                cut(MoveKind::Cut, 1, [0., 0., -5.], [10., 0., -5.]),
+                cut(MoveKind::Cut, 1, [10., 0.005, -5.], [10., 10., -5.]),
+                cut(MoveKind::Cut, 2, [10., 10., -5.], [0., 10., -5.]),
+                cut(MoveKind::Cut, 2, [0., 10., -5.], [0., 0., -5.]),
+                cut(MoveKind::Ramp, 2, [0., 0., -5.], [5., 0., -6.]),
+            ]),
+        ],
+        tolerance: Default::default(),
+    };
+    let reach = super::Reach::of(&path, |point| point);
+    assert_eq!(reach.closed, Some(-2.0));
+    assert_eq!(reach.level, Some(-5.0));
+    assert_eq!(reach.cutting, Some(-6.0));
+}
