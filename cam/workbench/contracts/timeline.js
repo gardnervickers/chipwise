@@ -95,7 +95,7 @@ export class Timeline {
         }
         offset += local + wait;
       }
-      clock.setups.push({id:setup.id, t0:start, t1:offset, timeline:sim});
+      clock.setups.push({id:setup.id, t0:start, t1:offset, timeline:sim, rev:sims.get(setup.id)?.rev});
     }
     clock.total = offset;
     return clock;
@@ -188,18 +188,21 @@ export class Timeline {
   // The dangerous findings of each setup's posted-program replay on the job
   // clock: gouges into the part, holder and shank hits, rapids into stock.
   // Warnings (an apparent gouge within the mesh deflection) and accepted
-  // findings stay off; stock left is not a danger.
+  // findings stay off; stock left is not a danger. Each keeps its own time
+  // on the replay (`local`) and the replay's revision.
   dangers() {
     const out = [];
     for (const setup of this.setups) {
       const spans = this.spans.filter((s) => s.setup === setup.id && !s.pending);
       (setup.timeline?.problems ?? []).forEach((problem, index) => {
         if (!DANGERS.has(problem.kind) || problem.severity !== 'error' || problem.accepted || !(problem.t >= 0)) return;
-        // A finding during a tool change sits at the start of the next toolpath.
+        // A finding during a tool change sits at the start of the next
+        // toolpath; one just past a toolpath's end, at its end.
         const span = spans.find((s) => problem.t <= s.local1 + 1e-9);
         if (!span) return;
-        out.push({key:`sim:${setup.id}:${index}`, setup:setup.id, op:problem.op ?? span.op, kind:problem.kind, problem:problem.id,
-          t:span.t0 + Math.max(0, problem.t - span.local0), at:problem.xyz ? {xyz:problem.xyz} : null, text:problem.text ?? ''});
+        out.push({key:`sim:${setup.id}:${index}`, rev:setup.rev, setup:setup.id, op:problem.op ?? span.op, kind:problem.kind, problem:problem.id,
+          t:Math.min(span.t1, span.t0 + Math.max(0, problem.t - span.local0)), local:problem.t,
+          at:problem.xyz ? {xyz:problem.xyz} : null, text:problem.text ?? ''});
       });
     }
     return out.sort((a, b) => a.t - b.t);

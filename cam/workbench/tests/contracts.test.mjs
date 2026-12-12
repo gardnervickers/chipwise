@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Manifest } from '../contracts/manifest.js';
 import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
-import { collisions, hasPlan, issues, pill, rechecking, stopBetween } from '../contracts/status.js';
+import { collisions, hasPlan, issues, pill, rechecking, restAt, restOn, stopBetween, stopId } from '../contracts/status.js';
 import { featurePlans, featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
 import { clock, rotaryDirection, template } from '../src/lib/format.ts';
 
@@ -148,6 +148,49 @@ test('replay dangers sit on the job clock; warnings, accepted ones and stock lef
   assert.equal(Timeline.fromDocument(buildDocument(manifest, job())).dangers().length, 0, 'no replay, no dangers');
 });
 
+test('playing on from a replay danger passes it however often the clock is made again, to the job end', () => {
+  const problems = [
+    {id:1, kind:'gouge', severity:'error', t:12, op:'c', text:'gouge'},
+    {id:2, kind:'collision', severity:'error', t:12, op:'c', text:'shank'},
+    // Just past the last toolpath's end: on the clock at the job's end.
+    {id:3, kind:'rapid_into_stock', severity:'error', t:30 + 5e-10, op:'c', text:'rapid'},
+  ];
+  const clockOf = (rev, changes = job()) => Timeline.fromDocument(buildDocument(manifest, changes),
+    new Map([['s1', {rev, timeline:{total:30, problems:problems.map((p) => ({...p})), ops:[{id:'a', t0:0, t1:10}, {id:'c', t0:10, t1:30}]}}]]), {only:'s1'});
+  // Every frame a fresh document and clock, as a snapshot or replay brings them.
+  const play = (from, rest, rev = 4) => {
+    const seen = [];
+    let t = from;
+    for (let frame = 0; frame < 20; frame++) {
+      const clock = clockOf(rev);
+      const step = clock.step(t, 7, 1, clock.dangers(), rest);
+      if (step.stop) { seen.push(step.stop.text); t = step.stop.t; rest = restAt(rest, step.stop); continue; }
+      if (step.t !== t) rest = null;
+      t = step.t;
+      if (!step.playing) return {seen, t, rest, clock};
+    }
+    assert.fail(`playback never ended: ${seen}`);
+  };
+  const end = play(0, null);
+  assert.deepEqual(end.seen, ['gouge', 'shank', 'rapid']);
+  assert.equal(end.t, end.clock.total, 'the last danger is at the job end, and playback reaches it');
+  assert.equal(stopBetween(end.clock.dangers(), end.t, end.clock.total, end.rest), null, 'Play at the end starts over');
+  // Paused on the gouge, a tool change laid out before its toolpath moves it.
+  const first = clockOf(4).dangers()[0];
+  const changed = job();
+  changed.setups[0].ops[2].timeBreakdown = {toolChange:8};
+  const moved = clockOf(4, changed).dangers();
+  const rest = restOn(moved, restAt(null, first));
+  assert.equal(rest.t, 20);
+  assert.equal(stopBetween(moved, rest.t, 21, rest).text, 'shank');
+  // The same findings from a new replay are stopped at again.
+  assert.equal(restOn(clockOf(5).dangers(), restAt(null, first)), null);
+  assert.deepEqual(play(12, restAt(null, first), 5).seen, ['gouge', 'shank', 'rapid']);
+  // A finding at the shown one's index, changed by the check, is stopped at.
+  problems[0] = {...problems[0], id:9, text:'gouge, checked again'};
+  assert.deepEqual(play(12, restAt(null, first)).seen, ['gouge, checked again', 'shank', 'rapid']);
+});
+
 test('a simulation of the toolpaths made so far leads its setup, the rest follow behind the fence', () => {
   const doc = buildDocument(manifest, job());
   const sims = new Map([['s1', {timeline:{total:12, partial:true, ops:[{id:'a', t0:0, t1:12}]}}]]);
@@ -185,14 +228,80 @@ test('collisions land on the job clock and playback stops at the first one it re
   const list = collisions(doc, clock);
   assert.deepEqual(list.map((c) => [c.op, c.index, c.t, c.setup]), [['a', 0, 14, 's1'], ['a', 1, 20, 's1'], ['c', 0, null, 's2']]);
   assert.equal(stopBetween(list, 12, 15).index, 0);
-  assert.equal(stopBetween(list, 14, 15, list[0]), null, 'resuming from a stop goes on past it');
+  assert.equal(stopBetween(list, 14, 15, restAt(null, list[0])), null, 'resuming from a stop goes on past it');
   assert.equal(stopBetween(list, 0, 13), null);
-  const coincident = [{t:0}, {t:0}, {t:1}];
-  assert.equal(stopBetween(coincident, 0, 2), coincident[0]);
-  assert.equal(stopBetween(coincident, 0, 2, coincident[0]), coincident[1]);
-  assert.equal(stopBetween(coincident, 0, 2, coincident[1]), coincident[2]);
+  const coincident = [{key:'x', t:0}, {key:'y', t:0}, {key:'z', t:1}];
+  let rest = null;
+  for (const want of [0, 1, 2]) {
+    const stop = stopBetween(coincident, rest?.t ?? 0, 2, rest);
+    assert.equal(stop, coincident[want]);
+    rest = restAt(rest, stop);
+  }
+  assert.equal(stopBetween(coincident, 1, 2, rest), null);
   const job = {setups:[{id:'s1', ops:[{id:'a', name:'Rough', errors:[{text:'Hit', at:{xyz:[1, 2, 3]}}]}]}]};
   assert.deepEqual(issues(job).map((i) => [i.severity, i.text, i.at.setup]), [['blocks-post', 'Rough: Hit', 's1']]);
+});
+
+// A danger is the same finding when all it says but its job-clock time is
+// the same: a list made again of copies, or laid out at another time, holds
+// it; a new plan, another finding at its key, or a moved finding does not.
+test('a shown danger stays passed when its list is made again, and nothing else does', () => {
+  const a = {key:'a', t:6};
+  assert.equal(stopBetween([{...a}], 6, 6.1, restAt(null, a)), null, 'a copy of the shown stop is passed');
+  assert.equal(stopBetween([a], 6, 6.1, restAt(null, a)), null);
+  const hit = {key:'r:0', rev:4, op:'r', index:0, t:6, local:2, at:null, text:'Holder hits clamp'};
+  const rest = restAt(null, hit);
+  assert.equal(stopBetween([{...hit, t:9.5}], 9.5, 10, restOn([{...hit, t:9.5}], rest)), null, 'laid out later, still passed');
+  for (const [why, other] of [
+    ['another finding at a reused key', {...hit, text:'Shank hits stock'}],
+    ['the same words from a new plan', {...hit, rev:5}],
+    ['the finding moved along its toolpath', {...hit, local:2.5}],
+  ]) {
+    assert.notEqual(stopId(other), stopId(hit), why);
+    assert.equal(stopBetween([other], 6, 6.1, rest), other, why);
+    assert.equal(restOn([other], rest), null, why);
+  }
+  // Resting elsewhere, the shown stop is a stop again.
+  assert.equal(stopBetween([{...hit}], 5, 6.1, rest).key, 'r:0');
+  // The playhead never goes back for a stop just behind it, and never
+  // passes one just after it: no window.
+  const close = {...hit, key:'r:1', index:1, local:2 + 1e-12, t:6 + 1e-12};
+  assert.equal(stopBetween([{...hit}, close], 6, 6.1, rest), close);
+  assert.equal(stopBetween([{...hit, t:6 - 1e-12}], 6, 6.1, null), null);
+});
+
+test('stops at one time play in order, and one new or changed there is never passed', () => {
+  const at = (key, text = key) => ({key, t:3, text});
+  const [x, y, z] = [at('x'), at('y'), at('z')];
+  let rest = restAt(restAt(null, x), y);
+  // Made again: x and y shown, z next.
+  assert.equal(stopBetween([at('x'), at('y'), at('z')], 3, 4, rest).key, 'z');
+  // A new finding sorted ahead of those shown, and x changed: both stop, in order.
+  const fresh = [at('w'), at('x', 'moved'), at('y'), at('z')];
+  const seen = [];
+  for (let stop; (stop = stopBetween(fresh, 3, 4, rest));) { seen.push(stop.text); rest = restAt(rest, stop); }
+  assert.deepEqual(seen, ['w', 'moved', 'z']);
+  assert.equal(z.t, rest.t);
+});
+
+test('a rest moves with its newest shown stop when the clock is laid out again', () => {
+  const x = {key:'x', t:0.1 + 0.2}, y = {key:'y', t:0.1 + 0.2};
+  const rest = restAt(restAt(null, x), y);
+  // Laid out again with float rounding: the rest takes the stops' new time.
+  const again = [{key:'x', t:0.3}, {key:'y', t:0.3}, {key:'z', t:0.3}];
+  const kept = restOn(again, rest);
+  assert.equal(kept.t, 0.3);
+  assert.equal(stopBetween(again, kept.t, 1, kept).key, 'z');
+  // The two now apart: the rest follows y, the newest shown; x, now behind, is not stopped at again.
+  const apart = [{key:'x', t:2}, {key:'y', t:5}];
+  assert.deepEqual(restOn(apart, rest), {t:5, shown:new Set([stopId(y)])});
+  // y gone: the rest falls back on x, which is ahead of nothing shown.
+  assert.equal(restOn([{key:'x', t:2}, {key:'q', t:2}], rest).t, 2);
+  assert.equal(stopBetween([{key:'x', t:2}, {key:'q', t:2}], 2, 3, restOn([{key:'x', t:2}, {key:'q', t:2}], rest)).key, 'q');
+  // A stop with no time, or none of them left, keeps no rest.
+  assert.equal(restOn([{key:'x', t:null}], rest), null);
+  assert.equal(restOn([], rest), null);
+  assert.equal(restOn(again, null), null);
 });
 
 test('status pill words the server readiness state and adds no rules of its own', () => {

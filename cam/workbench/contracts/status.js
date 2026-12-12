@@ -89,6 +89,7 @@ export function subscribe(source, onEvent) {
 // A toolpath's collisions: errors the planner found on a path it still
 // made. Each with a time on it lands on the job clock at its toolpath's
 // start plus that time, in clock order, so playback can stop there.
+// `local` is the error's own time on its toolpath.
 export function collisions(doc, clock) {
   const out = [];
   for (const [id, op] of doc.ops) {
@@ -96,19 +97,46 @@ export function collisions(doc, clock) {
     (op.errors ?? []).forEach((error, index) => {
       const span = clock?.span(id);
       const t = span && error.t >= 0 ? Math.min(span.t1, span.t0 + error.t) : null;
-      out.push({op:id, setup:doc.opSetup.get(id), index, t, at:error.at ?? null, text:error.text ?? ''});
+      out.push({op:id, setup:doc.opSetup.get(id), index, t, local:error.t ?? null, at:error.at ?? null, text:error.text ?? ''});
     });
   }
   return out.sort((a, b) => (a.t ?? Infinity) - (b.t ?? Infinity));
 }
 
-// The first collision playback reaches going from t0 to t1, if any.
-export function stopBetween(stops, t0, t1, pausedAt = null) {
-  const start = pausedAt?.t === t0 ? stops.indexOf(pausedAt) + 1 : 0;
-  for (let i = start; i < stops.length; i++) {
-    const stop = stops[i];
+// Which finding a stop is, however often its list is made again: all it
+// says but its place on the job clock, which moves when the clock is laid
+// out again. Stops carry the revision of the plan or replay that found
+// them, so a new plan's findings are never taken for ones already shown.
+export function stopId({t, ...finding}) {
+  return JSON.stringify(finding);
+}
+
+// Where playback rests after showing `stop`: at its time, with every stop
+// already shown there. Playing on passes those, and only those.
+export function restAt(rest, stop) {
+  const shown = rest?.t === stop.t ? [...rest.shown] : [];
+  return {t:stop.t, shown:new Set([...shown, stopId(stop)])};
+}
+
+// A rest kept across a new list of stops (a clock laid out again, a
+// document replaced): it moves to the newest stop it showed that is still
+// there, keeping those shown that are still at that time. Null when none is.
+export function restOn(stops, rest) {
+  if (!rest) return null;
+  const found = new Map(stops.filter((s) => s.t != null).map((s) => [stopId(s), s]));
+  const last = [...rest.shown].reverse().map((id) => found.get(id)).find(Boolean);
+  if (!last) return null;
+  return {t:last.t, shown:new Set([...rest.shown].filter((id) => found.get(id)?.t === last.t))};
+}
+
+// The first danger playback reaches going from t0 to t1, if any. Resting
+// at t0, it goes on past the stops shown there but stops at any other at
+// t0, earlier in clock order or not.
+export function stopBetween(stops, t0, t1, rest = null) {
+  const shown = rest?.t === t0 ? rest.shown : null;
+  for (const stop of stops) {
     if (stop.t == null || stop.t > t1) break;
-    if (stop.t >= t0) return stop;
+    if (stop.t >= t0 && !(stop.t === t0 && shown?.has(stopId(stop)))) return stop;
   }
   return null;
 }
