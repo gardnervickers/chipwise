@@ -21,6 +21,9 @@ pub const SCHEMA_VERSION: u32 = 2;
 /// more, and a reamer without such a pilot is refused at its entry.
 pub const MAX_REAM_STOCK_MM: f64 = chipwise_ops_prismatic::holes::MAX_REAM_STOCK_MM;
 
+mod derived;
+pub use derived::derived_parameters;
+
 use crate::engine::spec::commands;
 pub use crate::engine::spec::commands::{
     Command, CommandId, Method, Recipe, RecipeStep, command, commands, find_method, kind_for,
