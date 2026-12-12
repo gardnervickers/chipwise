@@ -437,6 +437,9 @@ impl LivePattern<'_> {
                         &level,
                         judge,
                         |judge, start| {
+                            if ctx.cancellation.is_cancelled() {
+                                return None;
+                            }
                             let stock = judge.stock();
                             let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
                             drive::outside_start(stock, &frame, start, level.tool_radius, pitch)
@@ -448,6 +451,11 @@ impl LivePattern<'_> {
                         heights,
                         pass_count,
                         &mut |judge, from, path, pass| {
+                            // Once cancelled, every way is refused unread; the
+                            // check after the level ends the operation.
+                            if ctx.cancellation.is_cancelled() {
+                                return Err(0);
+                            }
                             self.recipe.check_landing(ctx, judge, &level, from, path)?;
                             prepared.offer(
                                 judge,
@@ -461,6 +469,9 @@ impl LivePattern<'_> {
                         },
                     )
                 })?;
+                ctx.cancellation
+                    .check(ctx.op, Stage::Pattern)
+                    .map_err(|err| err.to_string())?;
                 // Diagnostic: how much of the level's material the real
                 // stock still holds after its accepted cuts.
                 if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() && driven.passes > 0 {

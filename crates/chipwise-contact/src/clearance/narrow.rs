@@ -933,8 +933,26 @@ impl Scan<'_> {
         }
         let center = (a + b + c) / 3.0;
         let radius = norm(a - center).max(norm(b - center)).max(norm(c - center));
-        let sampled = self.sample(center, face);
-        let lower = (sampled - radius).max(bound) - roundoff;
+        let (sampled, tool) = self.solid.distance(center, self.fast);
+        self.sample_projection(center, face, (sampled, tool));
+        let mut lower = (sampled - radius).max(bound);
+        if self.triangle_support {
+            // The support plane normal to the centre's witness, outward,
+            // bounds the signed distance of the whole cell for any solid:
+            // a point inside leaves it before passing that plane. Near the
+            // closest approach it is tight to second order in the cell's
+            // size, the centre less the radius only to first. A long sliver
+            // beside a straight flank, equally near all along, resolves in a
+            // few cells rather than the whole budget at a fine tolerance
+            // (#460).
+            let outward = if sampled < 0.0 {
+                tool - center
+            } else {
+                center - tool
+            };
+            lower = lower.max(support_bound(self.solid, points, outward));
+        }
+        let lower = lower - roundoff;
         let pruned = self.can_prune(lower);
         #[cfg(test)]
         if let Some(work) = &mut self.work
@@ -1256,6 +1274,97 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A long, thin triangle beside the flank of a bull nose, as the A28
+    /// audit met it (#460). With its long edge parallel to the tool axis the
+    /// flank is equally near all along it, so bounds first order in the cell
+    /// size need cells as small as the 1e-4 posted step along the whole
+    /// flank. The support plane through each cell's witness resolves it in
+    /// bounded work to the same tolerance, with the edge parallel or skewed,
+    /// the triangle leaning out of the tangent plane or in it, turned about
+    /// the axis, far off the flank, just off it or just into it.
+    #[test]
+    fn support_planes_resolve_a_sliver_beside_a_flank_in_few_cells() {
+        let cutter = Cutter::new(
+            CutterShape::Bull {
+                diameter: 2.0,
+                corner_radius: 0.2,
+            },
+            4.0,
+        )
+        .unwrap();
+        let solid = Solid::full_profile(cutter.profile()).unwrap();
+        let tolerance = 1e-4;
+        let cutoff = -1e-4;
+        let run = |points: [Point3; 3], support: bool| {
+            let mut scan = Scan {
+                solid: &solid,
+                exclusion: None,
+                precision: Precision {
+                    tolerance,
+                    cutoff,
+                    motion: true,
+                },
+                threshold_only: false,
+                fast: true,
+                triangle_support: support,
+                arithmetic: pulp::Arch::Scalar,
+                nose_center: solid.nose_center(),
+                best: None,
+                lower: f64::INFINITY,
+                remaining: MAX_CELLS,
+                work: Some(TriangleWork::default()),
+            };
+            scan.triangle(points, None);
+            let work = scan.work.take().unwrap();
+            (scan.lower, scan.upper(), work.cells, work.limited)
+        };
+        // The 16 mm long edge touches the flank's circle at z = 2, `gap`
+        // off it, along the axis or `skew` across it. The apex, 0.05 mm
+        // off, leans `oblique` out of the flank's tangent plane, and the
+        // whole turns by `azimuth` about the axis.
+        let sliver = |gap: f64, skew: f64, oblique: f64, azimuth: f64| {
+            let touch = Point3::new(1.0 + gap, 0.0, 2.0);
+            let along = Vec3::new(0.0, skew.sin(), skew.cos());
+            let across = Vec3::X.cross(along);
+            let width = (Vec3::X * oblique.sin() + across * oblique.cos()) * 0.05;
+            let (sin, cos) = azimuth.sin_cos();
+            [touch - along * 8.0, touch + along * 8.0, touch + width]
+                .map(|p| Point3::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos, p.z))
+        };
+
+        // The A28 clearance, and either side of the cutoff.
+        for gap in [0.36, 2e-4, -2e-4] {
+            for skew in [0.0, 28.0_f64] {
+                for oblique in [0.0, 28.0, 60.0_f64] {
+                    for azimuth in [0.0, 1.0] {
+                        let context = format!(
+                            "gap {gap}, skew {skew}°, oblique {oblique}°, azimuth {azimuth}"
+                        );
+                        let points = sliver(gap, skew.to_radians(), oblique.to_radians(), azimuth);
+                        let (lower, upper, cells, limited) = run(points, true);
+                        assert!(!limited && cells <= 5_000, "{context}: {cells} cells");
+                        // Every point of the triangle is at least `gap` off
+                        // the flank, and the edge touches it at `gap`.
+                        assert!(lower <= gap + 1e-12, "{context}: {lower}");
+                        assert!(upper >= gap - 1e-12, "{context}: {upper}");
+                        assert!(upper - lower <= tolerance, "{context}: [{lower}, {upper}]");
+                        assert_eq!(lower >= cutoff, gap > cutoff, "{context}: {lower}");
+                    }
+                }
+            }
+        }
+        // Bounds first order in the cell size spend the budget, or many
+        // times the cells, on the edge parallel to the flank.
+        let points = sliver(0.36, 0.0, 60_f64.to_radians(), 0.0);
+        let (first_order, _, first_order_cells, first_order_limited) = run(points, false);
+        let (_, _, cells, _) = run(points, true);
+        assert!(first_order <= 0.36 + 1e-12, "{first_order}");
+        assert!(
+            first_order_limited || first_order_cells >= 8 * cells,
+            "first order {first_order_cells} cells, support planes {cells}"
+        );
     }
 
     #[test]

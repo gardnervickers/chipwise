@@ -43,6 +43,12 @@ pub trait PoseCurve: Send + Sync {
     fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
         None
     }
+
+    /// Whether the caller no longer needs the move classified. A sweep asks
+    /// before each pose and leaves what it has not proved `Unknown`.
+    fn abandoned(&self) -> bool {
+        false
+    }
 }
 
 impl<T: PoseCurve + ?Sized> PoseCurve for &T {
@@ -64,6 +70,10 @@ impl<T: PoseCurve + ?Sized> PoseCurve for &T {
 
     fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
         (**self).fixed_axis_bounds()
+    }
+
+    fn abandoned(&self) -> bool {
+        (**self).abandoned()
     }
 }
 
@@ -755,7 +765,7 @@ fn sweep_impl<R>(
     let mut min_sampled = f64::INFINITY;
     let mut initial_lower = f64::NEG_INFINITY;
     for s in [0.0, 1.0] {
-        if samples.len() == options.max_evaluations {
+        if samples.len() == options.max_evaluations || curve.abandoned() {
             return Ok(Some(SweptReport {
                 status: SweepStatus::Unknown {
                     s_range: [0.0, 1.0],
@@ -806,6 +816,7 @@ fn sweep_impl<R>(
             || mid <= a
             || mid >= b
             || samples.len() >= options.max_evaluations
+            || curve.abandoned()
         {
             unresolved.get_or_insert([a, b]);
             finished = finished.min(current.lower);
