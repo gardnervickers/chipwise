@@ -67,8 +67,18 @@ fn plunge_sweeps_a_disc_and_ramp_has_axial_and_lateral_contact() {
     );
 
     // Start on the top face so no initially immersed volume is unaccounted for.
-    let (mut p, doc, stock) = line(MoveKind::Ramp, [4., 7., 0.], [16., 7., -2.]);
+    let (mut p, doc, mut stock) = line(MoveKind::Ramp, [4., 7., 0.], [16., 7., -2.]);
     constant_energy(&mut p);
+    // The first sampled tip is only 0.0204 mm into the blank. Preserve
+    // that thin contact as uncertain instead of silently dropping the side.
+    let entry = analyze(&p, None, Policy::default(), &doc, stock)
+        .unwrap()
+        .report;
+    assert_eq!(entry.samples[0].reading.coverage, "unresolved");
+    assert!(entry.predicted_removed_mm3.is_none());
+    // Seven equal intervals integrate the linear side area exactly, with
+    // every midpoint deep enough for an independent stock witness.
+    stock.path_step_mm = 2.;
     let report = analyze(&p, None, Policy::default(), &doc, stock)
         .unwrap()
         .report;

@@ -154,15 +154,87 @@ fn sweep_samples(
             .to_vec());
     }
     let spacing = pitch.into_iter().fold(f64::INFINITY, f64::min);
-    if movement.tip_speed_bound(machine) > MAX_INTERVALS as f64 * spacing * 0.5 {
-        return Err(BUDGET.into());
-    }
     movement
         .samples_with_extent_until(machine, spacing, 0.0, canceled)
         .map_err(|error| error.to_string())
 }
 
+// The stock compiler tessellates arcs much more finely than the load
+// spacing. A reading represents a group of consecutive chords, but the
+// material probe uses one *original* swept chord and its own stock clock.
+struct ProbeGroup<'a> {
+    witness: &'a [Sample; 2],
+    bounds: [f64; 2],
+}
+
+impl ProbeGroup<'_> {
+    fn path(&self, index: usize, number: u32, op: Option<usize>) -> PoseMove {
+        let [from, to] = self.witness;
+        PoseMove {
+            from: from.pose,
+            to: to.pose,
+            rapid: false,
+            tool: Some(number),
+            op,
+            line: chipwise::replay::Playback::contact_line(index),
+            t0: index as f64 + from.f,
+            t1: index as f64 + to.f,
+        }
+    }
+}
+
+fn probe_groups(
+    points: &[Sample],
+    step_mm: f64,
+    limit: usize,
+) -> Result<(Vec<ProbeGroup<'_>>, usize), &'static str> {
+    if points.len() < 2 {
+        return Err("No tool travel");
+    }
+    let length = |[a, b]: &[Sample; 2]| norm(sub(b.pose.tip, a.pose.tip));
+    let mut groups = Vec::new();
+    let mut count = 0usize;
+    let mut first = 0;
+    while first + 1 < points.len() {
+        // Group by travel, not endpoint displacement: even several turns
+        // ending at the same XY must retain their order and axial rise.
+        let mut travel = 0.0;
+        let mut last = first;
+        for pair in points[first..].array_windows() {
+            let d = length(pair);
+            if !d.is_finite() || d <= 0.0 {
+                return Err("No tool travel");
+            }
+            if last > first && travel + d > step_mm {
+                break;
+            }
+            travel += d;
+            last += 1;
+        }
+        // StockView subdivides a single long linear segment itself.
+        count = count.saturating_add((travel / step_mm).ceil() as usize);
+        if count > limit {
+            return Err(BUDGET);
+        }
+        let mut mid = travel * 0.5;
+        let witness = points[first..=last]
+            .array_windows()
+            .find(|pair| {
+                mid -= length(pair);
+                mid <= 0.0
+            })
+            .ok_or("No midpoint chord")?;
+        groups.push(ProbeGroup {
+            witness,
+            bounds: [points[first].f, points[last].f],
+        });
+        first = last;
+    }
+    Ok((groups, count))
+}
+
 struct Trace<'a> {
+    history: chipwise_dexel::stock::EngagementIndex<'a>,
     canceled: &'a AtomicBool,
     models: HashMap<usize, Result<Model, String>>,
     probes_left: usize,
@@ -199,49 +271,32 @@ impl Trace<'_> {
             stock.grid().pitch,
             self.canceled,
         )?;
-        let count = points
-            .array_windows()
-            .try_fold(0usize, |count, [from, to]| {
-                let length = norm(sub(to.pose.tip, from.pose.tip));
-                if length <= 0.0 {
-                    return Err("No tool travel");
-                }
-                Ok(count.saturating_add((length / model.step_mm).ceil() as usize))
-            })?;
-        let probes = count.saturating_mul(model.probe.probes_per_pose());
-        if probes > self.probes_left.min(MAX_MOVE_PROBES)
-            || count >= MAX_INTERVALS - self.samples.len()
-        {
-            return Err(BUDGET.into());
-        }
-        self.probes_left -= probes;
-        for [from, to] in points.array_windows() {
+        let cost = model.probe.probes_per_pose();
+        let limit = (self.probes_left.min(MAX_MOVE_PROBES) / cost)
+            .min(MAX_INTERVALS - self.samples.len() - 1);
+        let (groups, count) = probe_groups(&points, model.step_mm, limit)?;
+        self.probes_left -= count * cost;
+        for group in groups {
             if self.canceled.load(Ordering::Relaxed) {
                 return Err("Playback load analysis canceled".into());
             }
-            let path = PoseMove {
-                from: from.pose,
-                to: to.pose,
-                rapid: false,
-                tool: Some(tool.number),
-                op: movement.op,
-                line: chipwise::replay::Playback::contact_line(index),
-                t0: index as f64 + from.f,
-                t1: index as f64 + to.f,
-            };
+            let path = group.path(index, tool.number, movement.op);
             let bands = model
                 .probe
-                .sample_move_full(stock, &path, None)
+                .sample_move_full(&self.history, &path, None)
                 .map_err(|error| error.to_string())?;
             if bands.is_empty() {
                 return Err("No engagement evidence".into());
             }
+            let single = bands.len() == 1;
             for band in bands {
-                let Some([start, end]) = span(
-                    cursor,
-                    elapsed(movement, index, band.start_s),
-                    elapsed(movement, index, band.end_s),
-                ) else {
+                let [start, end] = if single {
+                    group.bounds.map(|f| movement.time_at(f))
+                } else {
+                    // Linear segments retain StockView's own sample bounds.
+                    [band.start_s, band.end_s].map(|t| elapsed(movement, index, t))
+                };
+                let Some([start, end]) = span(cursor, start, end) else {
                     continue;
                 };
                 cursor = end;
@@ -264,6 +319,7 @@ pub(crate) fn loads(
     canceled: &AtomicBool,
 ) -> Result<Value, SimulationError> {
     let mut trace = Trace {
+        history: playback.as_ref().engagement_index(),
         canceled,
         models: HashMap::new(),
         probes_left: MAX_PROBES,
@@ -372,6 +428,131 @@ mod tests {
         for (point, witness) in points.iter().zip(swept) {
             assert_eq!(point.pose.tip, witness.pose.tip);
             assert_eq!(elapsed(&movement, 7, 7.0 + point.f), witness.time);
+        }
+    }
+
+    fn turn(radius: f64, rise: f64) -> JointMove {
+        let mut movement = JointMove::new_tcp(
+            MoveKind::Arc {
+                center: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                sweep: std::f64::consts::TAU,
+            },
+            [radius, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [radius, 0.0, rise, 0.0, 0.0, 0.0],
+            0.0,
+            1.0,
+        );
+        movement.tool = Some(0);
+        movement.line = chipwise::replay::Playback::contact_line(0);
+        movement
+    }
+
+    #[test]
+    fn long_turns_are_bounded_by_travel_and_charged_by_actual_probes() {
+        let machine = chipwise_kinematics::Xyz::default();
+        let density = load_density(6.0, 0.02);
+        let step = density.path_step_mm.unwrap();
+        for rise in [0.0, -8.0] {
+            let movement = turn(55.0, rise);
+            let dense =
+                sweep_samples(&movement, &machine, [0.02; 3], &AtomicBool::new(false)).unwrap();
+            assert!(dense.len() > MAX_INTERVALS);
+            let cost = 3600;
+            let (groups, count) = probe_groups(&dense, step, MAX_MOVE_PROBES / cost).unwrap();
+            assert_eq!(count, groups.len());
+            assert!(count * cost <= MAX_MOVE_PROBES);
+            assert!(matches!(probe_groups(&dense, step, count - 1), Err(BUDGET)));
+            let distance = chipwise_trig::hypot(55.0 * std::f64::consts::TAU, rise);
+            let mut previous = 0.0;
+            for group in groups {
+                let [a, b] = group.bounds;
+                assert_eq!(a, previous);
+                assert!(b > a && (b - a) * distance <= step + 1e-6);
+                assert!(group.witness[0].f <= a.midpoint(b) && group.witness[1].f >= a.midpoint(b));
+                previous = b;
+            }
+            assert_eq!(previous, 1.0);
+        }
+        // A linear move uses one original chord but can consume many samples.
+        let mut line = turn(1.0, -8.0);
+        line.kind = MoveKind::Linear;
+        let ends = sweep_samples(&line, &machine, [0.02; 3], &AtomicBool::new(false)).unwrap();
+        assert_eq!(probe_groups(&ends, step, 8).unwrap().1, 8);
+        assert!(matches!(probe_groups(&ends, step, 7), Err(BUDGET)));
+    }
+
+    #[test]
+    fn grouped_arc_contacts_match_dense_replay_at_the_retained_chords() {
+        use chipwise_dexel::stock::{Settings, StockShape};
+        let machine = chipwise_kinematics::Xyz::default();
+        let definition = json!({"tools":[{
+            "id":"flat", "number":1, "type":"end_mill", "diameter":2.0,
+            "flute_length":4.0, "shank_diameter":2.0, "stickout":6.0
+        }]});
+        let library = chipwise_tools::import_default(&definition.to_string(), None)
+            .unwrap()
+            .library;
+        let tool = Tool::from_definition(1, &library.tools[0], None).unwrap();
+        for rise in [0.0, -0.5] {
+            let movement = turn(2.0, rise);
+            let stock = chipwise_sim::verdict::simulate(
+                &machine,
+                std::slice::from_ref(&movement),
+                StockShape::Box {
+                    min: [-4., -4., -2.],
+                    max: [4., 4., 1.],
+                },
+                std::slice::from_ref(&tool),
+                None,
+                Settings::default(),
+            )
+            .unwrap();
+            let history = stock.engagement_index();
+            let density = load_density(tool.diameter, stock.resolution_mm());
+            let probe = ReplayEngagement::new(tool.revolved.profile(), density).unwrap();
+            let points = sweep_samples(
+                &movement,
+                &machine,
+                stock.grid().pitch,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            let (groups, _) =
+                probe_groups(&points, density.path_step_mm.unwrap(), MAX_INTERVALS).unwrap();
+            let dense: Vec<_> = points
+                .array_windows()
+                .map(|[a, b]| {
+                    let path = PoseMove {
+                        from: a.pose,
+                        to: b.pose,
+                        t0: a.f,
+                        t1: b.f,
+                        rapid: false,
+                        tool: Some(1),
+                        op: None,
+                        line: movement.line,
+                    };
+                    probe
+                        .sample_move_full(&history, &path, None)
+                        .unwrap()
+                        .remove(0)
+                })
+                .collect();
+            assert!(groups.len() < dense.len());
+            let mut engaged = false;
+            for group in groups {
+                let path = group.path(0, 1, None);
+                let sample = probe
+                    .sample_move_full(&history, &path, None)
+                    .unwrap()
+                    .remove(0);
+                let exact = dense.iter().find(|s| s.time_s == sample.time_s).unwrap();
+                assert_eq!(sample.engagement, exact.engagement);
+                assert_eq!(sample.line, exact.line);
+                engaged |= sample.engagement.axial_extent_mm.is_some();
+            }
+            assert!(engaged);
         }
     }
 

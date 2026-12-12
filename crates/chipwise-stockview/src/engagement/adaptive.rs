@@ -4,12 +4,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) type Probe = (f64, Pose, Evaluated);
 
-// The cutter, rings and heading are fixed on a lowered straight cut.
+// Local axial splits can change even when the heading stays fixed.
 // Inspect signed intervals, since equal total angles can have different loads.
 fn changed(a: &Evaluated, b: &Evaluated) -> bool {
-    a.bands.iter().zip(&b.bands).any(|(x, y)| {
-        x.angles != y.angles || (!x.angles.is_empty() && x.resolution != y.resolution)
-    })
+    a.bands.len() != b.bands.len()
+        || a.bands.iter().zip(&b.bands).any(|(x, y)| {
+            x.axial_mm != y.axial_mm
+                || x.angles != y.angles
+                || (!x.angles.is_empty() && x.resolution != y.resolution)
+        })
 }
 
 /// Retain all coarse midpoints. Probe near both ends as well, since a

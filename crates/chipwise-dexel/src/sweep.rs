@@ -333,6 +333,16 @@ impl Sweep {
         }
     }
 
+    /// Unlike a dexel witness, an arbitrary probe inside the bounding box
+    /// need not belong to the turned wedge. Intersect its constant ray first
+    /// (the low half owns rays parallel to the turn axis).
+    pub(crate) fn probe_contact(&self, point: Point) -> Option<f64> {
+        if let Some(turn) = self.turn {
+            turn.ray(point, [0.0; 3], Range::new(0.0, 1.0))?;
+        }
+        self.first_contact(point)
+    }
+
     pub fn first_contact(&self, point: Point) -> Option<f64> {
         if let Some(turn) = self.turn {
             return turn.first_contact(point);

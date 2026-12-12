@@ -198,6 +198,12 @@ reversal, overlapping lap, or corner keeps all earlier removal. Contact at the
 sample time itself is eligible to count.
 
 A ring samples the profile boundary at its axial band midpoint.
+During fixed-axis chronological sampling, a straight flank can cross a
+floor between midpoints. Probe just inside both edges of a band and bisect
+the first observed material transition up to 12 times. Each child gets
+its own midpoint and angular intervals. At most eight bands split per
+pose, once each, within the ring budget. A narrow sector, a second
+transition, or a layer between matching endpoints can still be missed.
 `axial_mm` and `radial_mm` give the two endpoints in the directed
 profile. The signed `slope` is the local derivative dr/dz at the sample,
 including on curved edges. Side samples use the normal proportional to
@@ -232,13 +238,16 @@ remains `Unresolved`.
 
 For lateral contact within `eₛ` of the tip the support probe goes
 toward the spindle along the profile at the same angle, so a widening
-nose does not mistake its own interior for a cleared floor. A thin
-graze remains `Unresolved`, even with material below the tool. Farther
-up, an empty upper probe inside the starting blank indicates a possible
-machined floor and marks the ring `Unresolved`. A known outer blank
-boundary is exempt there. A static grid with no known blank boundary
-cannot take that exemption. Resolution describes the sampled contact,
-not accuracy between probes or eligibility to speed up.
+nose does not mistake its own interior for a cleared floor. In a
+fixed-axis lateral replay a cylindrical flute can also establish support
+over a sampled span of length `eₛ` on the same straight edge, including
+below the midpoint. This keeps material below the tip out of the check.
+At a widening flank exiting the blank sideways, the pre-move stock at
+the original radius can supply the axial witness. Static queries lack
+that history. Away from the tip a known outer blank boundary is exempt.
+Resolution describes sampled contact and cannot guarantee accuracy between
+probes or eligibility to speed up.
+
 The maximum angle is the largest sum of widths on any engaged **resolved**
 ring. `ae` takes the maximum `r·(1−cos(min(π, coverage)))` over the same
 set. When all engaged rings are unresolved, the two maxima use those rings
@@ -273,6 +282,12 @@ travel plus tool reach times axis swing. Peaks between samples can be missed.
 The swept-prefix test runs at the probe itself, visiting only envelopes that
 overlap the point. The material test is independent of dexel vote order.
 Dexel pitch still sets the unresolved-ring threshold.
+
+For an independent simulator replay build `SweptStock::engagement_index()`
+once and share it across calls to `ReplayEngagement::sample_move` and
+`sample_move_full`. The index tests the original blank and searches the
+recorded sweeps for earlier contact at the probe itself. It preserves the
+original replay line and clock. Ordinary playback uses its existing grid.
 
 For a fixed axis the inside test minimizes a quadratic over the
 intersection of the axial slab and the time prefix. For a changing axis

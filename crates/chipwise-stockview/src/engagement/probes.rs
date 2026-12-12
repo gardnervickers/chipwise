@@ -2,7 +2,9 @@
 
 use chipwise_geom::Point3;
 
-pub(super) struct Probes<Point, Batch> {
+pub(super) struct Probes<'a, Point, Batch> {
+    /// Pre-move stock is only available during chronological replay.
+    pub(super) prior: Option<&'a dyn Fn(Point3) -> bool>,
     pub(super) point: Point,
     pub(super) batch: Option<Batch>,
 }

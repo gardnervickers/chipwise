@@ -54,25 +54,11 @@ fn check_cut(p: ProfileSnapshot, area_mm2: f64) {
             .unwrap()
             .report;
         let steady = report.at_move(0, 0, 0.5).unwrap().reading.loads.unwrap();
-        let predicted = if p.family.geometry == "face" {
-            // When the widening flank exits the stock, its support probe
-            // may leave the blank. Keep the strict report conservative and
-            // validate the display estimate independently over the full pass.
-            let preview = face_preview(&p, &doc, config);
-            if let Some(volume) = report.predicted_removed_mm3 {
-                assert!((volume - preview).abs() < 1e-8);
-            } else {
-                assert!(report.summary().unknown_s > 0.);
-                assert!(report.peak_force_n().is_none());
-                for s in report.samples.iter().filter(|s| s.reading.loads.is_none()) {
-                    assert_eq!(s.reading.coverage, "unresolved");
-                    assert!(s.tip_mm[0] >= LENGTH - p.tool.diameter_mm / 2.);
-                }
-            }
-            preview
-        } else {
-            report.predicted_removed_mm3.unwrap()
-        };
+        assert_eq!(report.summary().unknown_s, 0.);
+        let predicted = report.predicted_removed_mm3.unwrap();
+        if p.family.geometry == "face" {
+            assert!((predicted - face_preview(&p, &doc, config)).abs() < 1e-8);
+        }
         let simulated = report.stock_removed_mm3.unwrap();
         let check = |metric: &str, measured: f64, expected: f64, tolerance: f64| {
             let error = (measured / expected - 1.).abs();
@@ -84,8 +70,8 @@ fn check_cut(p: ProfileSnapshot, area_mm2: f64) {
         };
         [
             check("stock loss (mm³)", simulated, volume, 0.6 * pitch / DEPTH),
-            check("power (kW)", steady.power_kw, power_kw, pitch / DEPTH),
-            check("integrated volume (mm³)", predicted, volume, pitch / DEPTH),
+            check("power (kW)", steady.power_kw, power_kw, 0.001),
+            check("integrated volume (mm³)", predicted, volume, 0.001),
         ]
     });
     for (fine, coarse) in errors[2].into_iter().zip(errors[0]) {
@@ -118,7 +104,7 @@ fn facing_converges_to_bevel_clipped_at_both_blank_edges() {
 }
 
 // Integrate the same public display predictions as the workbench. Every
-// interval must have a reading, even where the strict model withholds one.
+// interval must have a reading, including during the exit.
 fn face_preview(p: &ProfileSnapshot, doc: &ToolpathDocument, config: ReplayConfig) -> f64 {
     use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
     use chipwise_feeds::physics::Motion;

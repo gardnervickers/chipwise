@@ -103,6 +103,7 @@ pub(crate) fn measure(
         })
         .collect::<Result<_, Error>>()?;
     let removed = stock.removed_volume_by_line();
+    let index = stock.engagement_index();
     let eligible = |movement: &PoseMove| {
         !replay.commanded_rapid[movement.line - 1] && !movement.rapid && movement.t1 > movement.t0
     };
@@ -132,7 +133,7 @@ pub(crate) fn measure(
                 .tool
                 .and_then(|tool| profiles.get(&tool))
                 .ok_or_else(|| Error::Oracle("Missing cutter for posted engagement".into()))?;
-            let readings = match probe.sample_move(stock, movement) {
+            let readings = match probe.sample_move(&index, movement) {
                 Ok(readings) => readings,
                 Err(chipwise_stockview::StockError::LimitExceeded(_)) => return Ok(Vec::new()),
                 Err(error) => return Err(Error::Oracle(error.to_string())),

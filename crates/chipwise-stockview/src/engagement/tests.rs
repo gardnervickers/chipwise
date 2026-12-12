@@ -718,6 +718,7 @@ fn tip_support_requires_stock_above_each_engaged_sector() {
                 None,
                 Some((0.125, &inside)),
                 Probes {
+                    prior: None,
                     point: occupied,
                     batch: None::<fn(&[Point3], &mut [bool])>,
                 },
