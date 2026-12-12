@@ -326,4 +326,58 @@ async fn final_operation_stock_replay_blocks_posting_its_colliding_rapid() {
     .await;
     assert_eq!(post["export"]["eligible"], false);
     assert!(post["files"].as_array().unwrap().is_empty(), "{post}");
+
+    let evidence = &found["findingEvidence"];
+    assert_eq!(evidence["code"], "replay.rapid_into_stock");
+    assert_eq!(evidence["class"], "collision");
+    assert_eq!(evidence["at"]["frame"], "setup");
+    assert!(evidence["at"]["xyz"].is_array(), "{evidence}");
+    assert!(
+        evidence["volumeMm3"]
+            .as_f64()
+            .is_some_and(|volume| volume > 0.)
+    );
+    assert_eq!(evidence["op"], *id);
+    assert_eq!(evidence["id"], found["finding"]);
+    let report = call(
+        &app,
+        "GET",
+        &format!("{job}/verify"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let problem = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["finding"] == evidence["id"])
+        .expect("verification problem with the same finding ID");
+    assert_eq!(problem["findingEvidence"], *evidence);
+    assert!(
+        report["problemGroups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| {
+                group["locations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|location| location["findingEvidence"] == *evidence)
+            }),
+        "{report}"
+    );
+    let sheet = call(
+        &app,
+        "GET",
+        &format!("{job}/setup-sheet.json"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        sheet["findings"].as_array().unwrap().contains(evidence),
+        "{sheet}"
+    );
 }

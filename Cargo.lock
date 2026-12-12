@@ -698,6 +698,7 @@ dependencies = [
 name = "chipwise-report"
 version = "0.1.0"
 dependencies = [
+ "chipwise-finding",
  "chipwise-gcode",
  "chrono",
  "lexopt",

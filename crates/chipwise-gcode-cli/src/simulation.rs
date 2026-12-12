@@ -342,18 +342,13 @@ pub(crate) fn replay(
 /// A replay finding as a row of the report's problem list. Stock left is a
 /// fact about the end of the program, so it sits at the program's end.
 fn problem(finding: &Finding, total: f64) -> Value {
-    let mut problem = json!({
-        "kind":chipwise_verify::kind(finding), "severity":finding.severity,
-        "code":finding.code, "class":finding.class, "text":finding.text(),
-        "line":finding.line, "t":finding.t.unwrap_or(total), "op":finding.op,
-        "xyz":finding.at.map(|at| at.xyz),
-    });
+    let mut problem = chipwise_verify::problem_fields(finding);
+    problem["text"] = json!(finding.text());
+    problem["t"] = json!(finding.t.unwrap_or(total));
+    problem["xyz"] = json!(finding.at.map(|at| at.xyz));
     for (key, value) in [
-        ("source", json!(finding.source)),
         ("component", json!(finding.tool_part)),
-        ("volumeMm3", json!(finding.volume_mm3)),
         ("bounds", json!(finding.bounds)),
-        ("depth", json!(finding.observed)),
         ("limit", json!(finding.limit)),
         ("resolution", json!(finding.resolution)),
         ("regionFingerprint", json!(finding.fingerprint)),

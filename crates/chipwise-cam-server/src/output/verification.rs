@@ -475,6 +475,7 @@ pub(crate) fn format_verification(
                 "code",
                 "class",
                 "finding",
+                "findingEvidence",
                 "causedByFinding",
                 "machinePart",
                 "predecessor",
@@ -718,7 +719,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
                 "stockReviewChanged":problem["stockReviewChanged"],
                 "text":problem["text"],
             });
-            for field in ["source", "fixture", "regionRings"] {
+            for field in ["source", "fixture", "regionRings", "findingEvidence"] {
                 if let Some(value) = problem.get(field) {
                     location[field] = value.clone();
                 }
