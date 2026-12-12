@@ -189,11 +189,32 @@ impl Sweep {
         // Check the approach projection first. Most candidates are behind
         // the threshold and can be excluded without forming a simplex.
         let normal = (tri[1] - tri[0]).cross(tri[2] - tri[0]).try_normalize();
-        support(d).dot(d) < -self.margin
+        if support(d).dot(d) < -self.margin
             || normal.is_some_and(|n| {
                 support(n).dot(n) < -self.margin || support(-n).dot(-n) < -self.margin
             })
-            || separates(support, self.margin, d)
+        {
+            return true;
+        }
+        // Start the search from a point of the difference fixed by the
+        // geometry alone. The approach is a tool axis and often parallel
+        // to mesh edges, so its support points are ties that rounding
+        // breaks differently in each part frame, and the search with them.
+        // The two hub points are in the convex hulls of the endpoint
+        // patches, so their average is in the swept hull.
+        let [rim, _] = band.rims();
+        let hub = match sector {
+            Some([lo, hi]) => {
+                let (sin, cos) = chipwise_trig::sin_cos(lo.midpoint(hi));
+                Vec3::new(cos * rim.r, sin * rim.r, rim.z)
+            }
+            None => Vec3::new(0.0, 0.0, rim.z),
+        };
+        let [a, b] = self
+            .poses
+            .map(|pose| pose.tip + self.lo * pose.direction + pose.rotation * hub);
+        let centroid = (tri[0] + tri[1] + tri[2]) / 3.0;
+        separates(support, self.margin, centroid - (a + b) * 0.5)
     }
 }
 
@@ -241,12 +262,21 @@ fn support_point(band: Meridian, direction: Vec3, sector: Option<[f64; 2]>) -> P
 
 // GJK provides candidate normals; only a fresh separating support can
 // certify. Stalling, a degenerate simplex or exhaustion stays inconclusive.
-fn separates(support: impl Fn(Vec3) -> Vec3, margin: f64, first: Vec3) -> bool {
+// `start` is a point of the difference, so no plane separates by more than
+// its length.
+fn separates(support: impl Fn(Vec3) -> Vec3, margin: f64, start: Vec3) -> bool {
     let mut points = [Vec3::ZERO; 4];
-    points[0] = support(first);
-    let mut size = 1;
-    let mut q = points[0];
-    for _ in 0..24 {
+    let mut size = 0;
+    let mut q = start;
+    // A point in the difference hull bounds the gap from above. The
+    // support plane below bounds it from below. A small improvement
+    // relative to the clearance margin says nothing about which side
+    // of that margin the gap lies on. Refine until the bounds decide,
+    // progress stops or the bounded search runs out of iterations.
+    for _ in 0..64 {
+        if q.length() <= margin {
+            return false;
+        }
         let Some(direction) = (-q).try_normalize() else {
             return false;
         };
@@ -254,7 +284,7 @@ fn separates(support: impl Fn(Vec3) -> Vec3, margin: f64, first: Vec3) -> bool {
         if new.dot(direction) < -margin {
             return true;
         }
-        if new.dot(direction) <= q.dot(direction) + margin * 0.25 || points[..size].contains(&new) {
+        if new.dot(direction) <= q.dot(direction) || points[..size].contains(&new) {
             return false;
         }
         points[size] = new;
@@ -319,4 +349,220 @@ fn closest_to_origin(p: &[Vec3]) -> Option<(Vec3, u8)> {
         }
     }
     Some(best)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MARGIN: f64 = 1e-4;
+    const R: f64 = 3.0;
+
+    fn pose(tip: Vec3, rotation: DQuat) -> Pose {
+        Pose {
+            tip,
+            direction: rotation * Vec3::Z,
+            rotation,
+        }
+    }
+
+    fn flat() -> Meridian {
+        Meridian::Disc {
+            z: 0.0,
+            inner: 0.0,
+            outer: R,
+        }
+    }
+
+    fn ball() -> Meridian {
+        Meridian::Circle {
+            a: ProfilePoint::new(0.0, 0.0),
+            b: ProfilePoint::new(R, R),
+            cr: 0.0,
+            cz: R,
+            r: R,
+            outer: true,
+            fast_segment: false,
+        }
+    }
+
+    /// One sweep with a tool point `touch` whose outward normal `u` is
+    /// the sweep's unique support there.
+    struct Case {
+        name: &'static str,
+        sweep: Sweep,
+        band: Meridian,
+        sector: Option<[f64; 2]>,
+        touch: Vec3,
+        u: Vec3,
+    }
+
+    fn cases() -> [Case; 4] {
+        let sweep = |poses| Sweep {
+            poses,
+            lo: 0.0,
+            hi: 10.0,
+            margin: MARGIN,
+        };
+        let still = [pose(Vec3::ZERO, DQuat::IDENTITY); 2];
+        let rim = Vec3::new(1.0, 0.0, -1.0).normalize();
+        let (sin, cos) = chipwise_trig::sin_cos(0.6);
+        let low = Vec3::new(sin, 0.0, -cos);
+        let centre = Vec3::new(0.0, 0.0, R);
+        // Tilted and moving: the ball whose centre reaches farther along
+        // `u` carries the closest point.
+        let tilted = [
+            pose(Vec3::ZERO, DQuat::from_rotation_x(-0.15)),
+            pose(Vec3::new(0.5, 0.0, 0.0), DQuat::from_rotation_x(0.15)),
+        ];
+        let oblique = Vec3::new(1.0, 0.3, -1.0).normalize();
+        let centres = tilted.map(|pose| pose.tip + pose.rotation * centre);
+        let reach = centres[0].dot(oblique).max(centres[1].dot(oblique));
+        let nearest = centres.into_iter().find(|c| c.dot(oblique) == reach);
+        [
+            Case {
+                name: "flat",
+                sweep: sweep(still),
+                band: flat(),
+                sector: None,
+                touch: Vec3::new(R, 0.0, 0.0),
+                u: rim,
+            },
+            Case {
+                name: "flat quarter",
+                sweep: sweep(still),
+                band: flat(),
+                sector: Some([0.0, FRAC_PI_2]),
+                touch: Vec3::new(R, 0.0, 0.0),
+                u: rim,
+            },
+            Case {
+                name: "ball",
+                sweep: sweep(still),
+                band: ball(),
+                sector: None,
+                touch: centre + R * low,
+                u: low,
+            },
+            Case {
+                name: "tilted ball",
+                sweep: sweep(tilted),
+                band: ball(),
+                sector: None,
+                touch: nearest.unwrap() + R * oblique,
+                u: oblique,
+            },
+        ]
+    }
+
+    /// A wall exactly `gap` from the sweep: its near vertex is `gap` along
+    /// `u` from `touch`, and the rest lie farther along `u`. Its two far
+    /// vertices tie along the approach, as a mesh edge across it does.
+    fn wall(case: &Case, gap: f64) -> [Point3; 3] {
+        let d = case.sweep.poses[0].direction;
+        let rise = (d - d.dot(case.u) * case.u).normalize();
+        let across = d.cross(case.u).normalize();
+        let near = case.touch + gap * case.u;
+        let high = near + 4.0 * rise + case.u;
+        [near, high, high + 5.0 * across]
+    }
+
+    /// The same placement in other part frames, from a rounding-sized turn
+    /// to a turn about the tool axis and oblique turns with shifts.
+    fn twins() -> [(DQuat, Vec3); 5] {
+        let about = |axis: Vec3, angle| DQuat::from_axis_angle(axis.normalize(), angle);
+        [
+            (DQuat::IDENTITY, Vec3::ZERO),
+            (about(Vec3::new(3.0, -1.0, 2.0), 1e-12), Vec3::ZERO),
+            (
+                about(Vec3::Z, 50_f64.to_radians()),
+                Vec3::new(12.5, -7.25, 3.0),
+            ),
+            (about(Vec3::ONE, TAU / 3.0), Vec3::ZERO),
+            (
+                about(Vec3::new(1.0, 2.0, 3.0), 0.7),
+                Vec3::new(-40.0, 3.5, 120.0),
+            ),
+        ]
+    }
+
+    /// Whether each twin, with its vertices in each cyclic order, separates.
+    fn outcomes(case: &Case, tri: [Point3; 3]) -> Vec<bool> {
+        let mut seen = Vec::new();
+        for (turn, shift) in twins() {
+            let poses = case.sweep.poses.map(|pose| Pose {
+                tip: turn * pose.tip + shift,
+                direction: turn * pose.direction,
+                rotation: turn * pose.rotation,
+            });
+            let sweep = Sweep {
+                poses,
+                ..case.sweep
+            };
+            let mut moved = tri.map(|p| turn * p + shift);
+            for _ in 0..3 {
+                seen.push(sweep.separates_patch(moved, case.band, case.sector));
+                moved.rotate_left(1);
+            }
+        }
+        seen
+    }
+
+    /// Wall, edge and vertex gaps on both sides of the margin, including
+    /// small positive gaps where an early progress cutoff can make a
+    /// conclusive result depend on frame or vertex order.
+    #[test]
+    fn adaptive_support_separation_is_the_same_in_every_frame() {
+        let ratios = [
+            0.5, 0.999, 0.99999, 1.00001, 1.0001, 1.001, 1.01, 1.05, 1.1, 1.2, 1.25, 1.3, 1.5, 2.0,
+            16.0, 1e3,
+        ];
+        let mut failures = Vec::new();
+        for case in cases() {
+            for ratio in ratios {
+                let [near, high, far] = wall(&case, ratio * MARGIN);
+                let shapes = [
+                    ("wall", [near, high, far]),
+                    ("edge", [near, high, high]),
+                    ("vertex", [near; 3]),
+                ];
+                for (shape, tri) in shapes {
+                    let seen = outcomes(&case, tri);
+                    if !seen.iter().all(|&clear| clear == (ratio > 1.0)) {
+                        failures.push(format!("{} {shape} at {ratio}: {seen:?}", case.name));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// A triangle centred inside the moving tool, whose search starts at
+    /// the origin of the difference, and one reaching across its axis are
+    /// never separated, in any frame.
+    #[test]
+    fn adaptive_support_centred_start_inside_the_tool_never_separates() {
+        let [.., tilted] = cases();
+        let middle = tilted
+            .sweep
+            .poses
+            .map(|pose| pose.tip + pose.rotation * Vec3::new(0.0, 0.0, R));
+        let centre = (middle[0] + middle[1]) * 0.5;
+        let spread = [
+            Vec3::X,
+            Vec3::new(-0.5, 0.8, 0.1),
+            Vec3::new(-0.5, -0.8, -0.1),
+        ];
+        for band in [flat(), ball()] {
+            let case = Case { band, ..tilted };
+            for scale in [0.0, 0.5, 8.0] {
+                let tri = spread.map(|v| centre + scale * v);
+                assert!(
+                    outcomes(&case, tri).iter().all(|&s| !s),
+                    "{} scale {scale}",
+                    case.name
+                );
+            }
+        }
+    }
 }
