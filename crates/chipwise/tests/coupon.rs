@@ -6,13 +6,16 @@ mod coupon;
 
 use chipwise::{
     Document, Engine, EngineOptions, Error, Job, Part, PlanControl, PostRequest, SimControl,
-    job::StockAccuracy,
+    job::{FaceReference, Stock, StockAccuracy},
+    post::program_identity,
 };
 
 /// A 40 x 30 x 10 plate with a closed 20 x 14 x 4 pocket, 3 mm corners.
 const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
 
-/// The pocket holds 20 x 14 x 4 mm less its four 3 mm corner fillets.
+/// The pocket floor in this STEP import.
+const POCKET_FLOOR: usize = 14;
+
 /// A job the host set up itself: one setup, top face up, with the
 /// operations its features offer.
 fn top_up() -> Job {
@@ -21,17 +24,51 @@ fn top_up() -> Job {
     job
 }
 
+/// The pocket holds 20 x 14 x 4 mm less its four 3 mm corner fillets.
 const POCKET_MM3: f64 = (20. * 14. - (4. - std::f64::consts::PI) * 9.) * 4.;
 
 #[test]
 fn the_coupon_host_faces_and_roughs_the_pocket_and_posts_what_it_verified() {
-    let run = coupon::run(POCKET, "pocket.step").unwrap();
-    // The stock setting the host made through the configuration layer
-    // reached the planned job.
-    let chipwise::job::Stock::Relative { z_max, .. } = run.document.job().stock else {
+    let run = coupon::run(POCKET, "pocket.step", POCKET_FLOOR).unwrap();
+    let job = run.document.job();
+    let [setup] = job.setups.as_slice() else {
+        panic!("one authored setup");
+    };
+    assert!(!setup.suggest);
+    let [facing, roughing] = job.operations.as_slice() else {
+        panic!("two authored operations");
+    };
+    assert_eq!(facing.kind.as_str(), "facing");
+    assert_eq!(roughing.kind.as_str(), "roughing");
+    let targets = roughing.targets.as_ref().unwrap();
+    let [reference @ FaceReference::Step(_)] = targets.face_references.as_slice() else {
+        panic!("one importer-issued floor reference");
+    };
+    assert_eq!(
+        Some(reference.clone()),
+        run.document.part().face_reference(POCKET_FLOOR)
+    );
+    assert!(targets.faces.is_empty());
+    let Stock::Relative { z_max, .. } = job.stock else {
         panic!("offset stock");
     };
     assert_eq!(z_max, coupon::STOCK_TOP_MM);
+
+    // Facing clears the added stock over the plate at X15. The picked pocket
+    // still contains material at Z8 until roughing reaches its Z6 floor.
+    let above_plate = [15.0, 0.0, 11.0].into();
+    let inside_pocket = [0.0, 0.0, 8.0].into();
+    let plate = [15.0, 0.0, 8.0].into();
+    assert!(!run.stock_after_facing.occupied(above_plate).unwrap().inside);
+    assert!(
+        run.stock_after_facing
+            .occupied(inside_pocket)
+            .unwrap()
+            .inside
+    );
+    assert!(!run.final_stock.occupied(inside_pocket).unwrap().inside);
+    assert!(run.final_stock.occupied(plate).unwrap().inside);
+
     let blocking: Vec<_> = run
         .verification
         .findings()
@@ -44,15 +81,35 @@ fn the_coupon_host_faces_and_roughs_the_pocket_and_posts_what_it_verified() {
         panic!("one setup");
     };
     assert!(setup.posted());
-    // Facing takes the top stock and roughing most of the pocket.
+    // Account for the whole facing layer before checking pocket removal.
     let removed: f64 = setup.stock().removed_volume_by_line().values().sum();
-    assert!(removed > POCKET_MM3 * 0.8, "removed {removed} mm3");
+    let facing_volume = 40.0 * 30.0 * coupon::STOCK_TOP_MM;
+    assert!(
+        removed - facing_volume > POCKET_MM3 * 0.8,
+        "removed {removed} mm3 total"
+    );
 
-    let [file] = run.files.as_slice() else {
+    let [file] = run.posted.files.as_slice() else {
         panic!("one program");
     };
     assert!(file.name.starts_with("pocket."), "{}", file.name);
     assert!(file.text.contains("M30") || file.text.contains("M2"));
+    let [decision] = run.posted.decisions.as_slice() else {
+        panic!("one release decision");
+    };
+    assert!(decision.eligible);
+    assert_eq!(decision.setup, file.setup);
+    let emitted: Vec<_> = decision
+        .operations
+        .iter()
+        .filter(|operation| operation.requested && operation.emitted)
+        .map(|operation| operation.id.as_str())
+        .collect();
+    assert_eq!(emitted, [facing.id.as_str(), roughing.id.as_str()]);
+    assert_eq!(
+        decision.replayed_identity.as_deref(),
+        Some(program_identity(&file.text).as_str())
+    );
 }
 
 #[test]

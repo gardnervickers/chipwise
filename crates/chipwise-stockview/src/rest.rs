@@ -1,5 +1,5 @@
 //! Voxel-centre connected components of stock beyond the target surface.
-use crate::{MAX_CELLS, Result, StockError, StockModel, nonnegative};
+use crate::{MAX_CELLS, Region, Result, StockError, StockModel, nonnegative};
 
 /// Coarsest review cell, in mm, that still resolves rest material for a
 /// small finishing cutter.
@@ -318,10 +318,11 @@ fn classify_run(
         let b = point(start + cells.len() - 1);
         // The open box contains every queried centre with room for ray rounding.
         let pad = pitch * 0.125;
-        if model.excludes_box(Aabb3 {
+        let bounds = Aabb3 {
             min: a - pad,
             max: b + pad,
-        }) {
+        };
+        if model.probe_native(&Region::Box(bounds), 0.0).is_clear() {
             continue;
         }
         let half_length = 0.5 * (b.z - a.z);

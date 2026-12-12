@@ -52,7 +52,7 @@ impl ProgramGeometry {
             }),
         };
         let stock = AnalyticStock::new(blank, tolerance.total()).map_err(|e| e.to_string())?;
-        let catalog = crate::catalogs::machine_profile(&job.machine)?;
+        let catalog = job.machine_definition()?;
         let mut machine = crate::catalogs::job_machine_model(job)?;
         let canned_cycles = catalog
             .additional_fields

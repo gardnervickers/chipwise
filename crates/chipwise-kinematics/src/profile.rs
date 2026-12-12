@@ -164,13 +164,13 @@ impl MachineModel {
         })?;
         let machine =
             Machine::from_yaml(&input).map_err(|error| ProfileError::Json(error.to_string()))?;
-        Self::build(&machine, path.parent())
+        Self::build(&machine, path.parent(), None)
     }
 
     /// Build from the shared machine model, accepting the legacy `continuous_rotaries` list.
     /// Use [`Self::from_machine_in`] when the record references STL files.
     pub fn from_machine(machine: &Machine) -> Result<Self, ProfileError> {
-        Self::build(machine, None)
+        Self::build(machine, None, None)
     }
 
     /// Build from a parsed record and resolve its STL paths against `directory`.
@@ -178,10 +178,40 @@ impl MachineModel {
         machine: &Machine,
         directory: impl AsRef<Path>,
     ) -> Result<Self, ProfileError> {
-        Self::build(machine, Some(directory.as_ref()))
+        Self::build(machine, Some(directory.as_ref()), None)
     }
 
-    fn build(machine: &Machine, directory: Option<&Path>) -> Result<Self, ProfileError> {
+    /// Apply a job's rotary sign and, for a pivot post, fill missing linear
+    /// rates from the profile's ceiling. Keep the validated body snapshot.
+    pub fn with_rotary_motion(
+        self,
+        sign: Option<f64>,
+        fill_linear_rates: bool,
+    ) -> Result<Self, ProfileError> {
+        if self.rotaries.is_empty() || (sign.is_none() && !fill_linear_rates) {
+            return Ok(self);
+        }
+        let mut machine = self.source;
+        if let Some(sign) = sign {
+            for axis in machine.rotary.iter_mut().chain(machine.rotaries.iter_mut()) {
+                axis.sign = sign;
+            }
+        }
+        if fill_linear_rates {
+            let ceiling = machine.max_rapid_mm_min.unwrap_or(machine.max_feed_mm_min) / 60.0;
+            let motion = machine.linear_motion.get_or_insert_with(Default::default);
+            for axis in [&mut motion.x, &mut motion.y, &mut motion.z] {
+                axis.max_velocity.get_or_insert(ceiling);
+            }
+        }
+        Self::build(&machine, None, Some(self.body_profile))
+    }
+
+    fn build(
+        machine: &Machine,
+        directory: Option<&Path>,
+        loaded: Option<BodyProfile>,
+    ) -> Result<Self, ProfileError> {
         // A controller without tool-centre-point control declares no codes.
         // Posts that write machine-aligned coordinates do not need them.
         let tcp = machine.tcp.clone().unwrap_or(TcpCodes {
@@ -242,8 +272,12 @@ impl MachineModel {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let body_profile =
-            BodyProfile::load(machine, kin.joints(), directory).map_err(ProfileError::Body)?;
+        let body_profile = match loaded {
+            Some(profile) => profile,
+            None => {
+                BodyProfile::load(machine, kin.joints(), directory).map_err(ProfileError::Body)?
+            }
+        };
         let mut one_turn = machine.clone();
         let mut physical = machine.clone();
         for axis in one_turn

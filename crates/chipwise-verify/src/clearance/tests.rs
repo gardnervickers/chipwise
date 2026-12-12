@@ -417,6 +417,57 @@ fn a_cut_deeper_than_tolerance_is_a_gouge_with_its_depth_and_a_shallower_one_is_
     }
 }
 
+/// An uncertain pass crosses a 2 mm bore at its midpoint and cuts
+/// 0.08 mm below the face outside it. Supply the first sweep's uncertainty
+/// directly so this test does not depend on an evaluation budget.
+#[test]
+fn a_midpoint_in_authorized_removal_cannot_clear_an_uncertain_pass() {
+    use chipwise_geom::removal::RemovalCylinder;
+
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let moves = [dip(0.08, 21, 0), dip(0.08, 22, 1)];
+    let chords = chords(&machine, &moves, 0, 1.0, &same).unwrap();
+    let ops = ["bore".to_owned(), "other".to_owned()];
+    let context = context(&ops);
+    let bore = RemovalCylinder::new(Point3::new(5., 5., 5.), Unit3::Z, 3., 1.).unwrap();
+    let removal = RemovalVolumes::from_cylinders(vec![bore]);
+    let midpoint = Point3::new(5., 5., 4.92);
+    assert!(removal.contains(midpoint));
+    let authorized = BTreeMap::from([(ops[0].clone(), removal)]);
+    let uncertain = |chord| Gouge {
+        chord,
+        s: 0.5,
+        point: midpoint,
+        depth: None,
+    };
+    let check = |bare| {
+        apply_authorized_removal(&block(), &ball(), &chords, bare, &authorized, &context).unwrap()
+    };
+    let gouges = check(vec![uncertain(0), uncertain(1)]);
+    let findings = gouge_findings(&chords, &gouges, &context);
+    assert_eq!(findings.len(), 2, "{findings:#?}");
+    assert_eq!(findings[0].code, crate::code::GOUGE);
+    assert_eq!(findings[0].line, Some(21));
+    assert!(!authorized[&ops[0]].contains(gouges[0].point));
+    assert!((findings[0].observed.unwrap() - 0.08).abs() < 0.01);
+    assert!(findings[0].blocks_post());
+
+    // The next operation has no authorization. Its unresolved interval
+    // remains visible at the original line and does not hold a post.
+    assert_eq!(findings[1].code, GOUGE_UNRESOLVED);
+    assert_eq!(findings[1].line, Some(22));
+    assert_eq!(findings[1].class, Class::Inconclusive);
+    assert_eq!(findings[1].severity, Severity::Warning);
+    assert!(!findings[1].blocks_post());
+
+    // A measured witness inside the bore retains the original exemption.
+    let confirmed = check(vec![Gouge {
+        depth: Some(0.08),
+        ..uncertain(0)
+    }]);
+    assert!(confirmed.is_empty());
+}
+
 /// A move the sweep cannot certify within its budget is swept again in
 /// pieces of the same motion: a clear move is then certified clear, and a
 /// gouge is still found with its depth (ux40 r2 S8).

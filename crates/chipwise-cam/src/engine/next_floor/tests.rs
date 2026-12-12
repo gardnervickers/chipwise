@@ -52,7 +52,10 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
         let job = &default_job.job;
         let stock_bounds = job.stock.bounds(part.bbox).unwrap();
         let library = effective_tool_library(job).unwrap();
-        let machine = job.machine_overrides.resolve(&job.machine).unwrap();
+        let machine = job
+            .machine_overrides
+            .resolve(job.machine_definition().unwrap())
+            .unwrap();
         let chain_geometry = engine::ChainGeometry::default();
         let mut generated = 0;
         for setup in default_job.plan["setups"].as_array().unwrap() {

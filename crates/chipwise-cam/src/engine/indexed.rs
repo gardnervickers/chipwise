@@ -336,13 +336,11 @@ mod tests {
         assert_eq!(turning.rotaries().len(), 1);
         assert!(!turning.has_tcp());
         // Previews and suggestions see the rotary before any operation uses it.
-        let preview = crate::catalogs::rotary_machine_model("pm728vt").unwrap();
+        job.operations.clear();
+        let preview = crate::catalogs::job_rotary_model(&job).unwrap();
         assert_eq!(preview.rotaries().len(), 1);
         // A TCP profile is the same model either way.
-        assert!(
-            crate::catalogs::rotary_machine_model("xyza-table-tcp")
-                .unwrap()
-                .has_tcp()
-        );
+        job.machine = "xyza-table-tcp".into();
+        assert!(crate::catalogs::job_rotary_model(&job).unwrap().has_tcp());
     }
 }

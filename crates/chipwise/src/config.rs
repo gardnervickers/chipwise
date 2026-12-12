@@ -1,6 +1,11 @@
 //! The configuration layer: the editable job a host or the workbench changes
 //! through settings, and its adapter to the native CAM planner. No HTTP; the
 //! server is one client of it.
+//!
+//! Native hosts use [crate::Document::apply] to submit an [Edit] and
+//! [crate::Document::resolve] to inspect effective options and geometry
+//! after planning that document. [commands] and [owned_settings] expose
+//! the same method and option metadata used by the workbench.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,6 +15,17 @@ use std::{
 mod bulk_feeds;
 pub mod catalog;
 mod compat;
+mod edits;
+mod resolve;
+pub use edits::{Applied, Edit, OptionValue};
+pub use resolve::{OptionSource, ResolvedOperation, ResolvedOption};
+pub use chipwise_cam::{
+    GeometryChain, OpenClosure, Orientation, TargetFilter,
+    authoring::{Command, CommandId, Method, commands, owned_settings},
+    finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, HeightSpec},
+    spec::{Setting, Unit, ValueKind, heights, settings},
+};
+pub use chipwise_camcore::select::{Avoid, AvoidGeometry, ToolContainment};
 mod setups;
 
 #[cfg(test)]
@@ -19,9 +35,9 @@ pub use tool_library::operation_stickout_max;
 
 use chipwise_cam::{
     BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY, OriginZ,
-    Part, Planned, Reference, Setup, SetupFixture, Size, Stock, StockAccuracy, TargetFilter,
+    Part, Planned, Reference, Setup, SetupFixture, Size, Stock, StockAccuracy,
     authoring, cutting,
-    spec::{self, OpKind, Unit, ValueKind, settings as fields},
+    spec::{self, OpKind, settings as fields},
 };
 use chipwise_post::WorkOffset;
 use serde::{Deserialize, Serialize};
@@ -2548,17 +2564,22 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
 
 /// A depth or stickout picked on the part becomes a point in the part's
 /// frame for this plan, read again from the face or edge every time (#83).
-fn resolve_linked_picks(op: &mut Operation, setups: &[Setup], part: &Part) -> Result<(), String> {
+fn picked_point(pick: &Value, id: &str, setups: &[Setup], part: &Part) -> Result<Value, String> {
     let down = setups
         .iter()
-        .find(|setup| setup.id == op.setup)
+        .find(|setup| setup.id == id)
         .map_or([0.0, 0.0, -1.0], |setup| setup.axes.z.direction.map(|v| -v));
+    let point = chipwise_cam::spec::resolve_part_pick(part, pick, down).ok_or(
+        "The face or edge picked for a depth is no longer on the part. Pick it again.",
+    )?;
+    Ok(json!(point))
+}
+
+fn resolve_linked_picks(op: &mut Operation, setups: &[Setup], part: &Part) -> Result<(), String> {
     for key in [fields::REACH_POINT.native, fields::TRACE_DEPTH_TO.native] {
         if let Some(pick) = op.overrides.get(key).filter(|pick| pick.is_object()) {
-            let point = chipwise_cam::spec::resolve_part_pick(part, pick, down).ok_or(
-                "The face or edge picked for a depth is no longer on the part. Pick it again.",
-            )?;
-            op.overrides.insert(key.into(), json!(point));
+            let point = picked_point(pick, &op.setup, setups, part)?;
+            op.overrides.insert(key.into(), point);
         }
     }
     Ok(())

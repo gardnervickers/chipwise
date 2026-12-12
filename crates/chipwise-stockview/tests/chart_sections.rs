@@ -150,10 +150,10 @@ fn chart_plane_matches_native_offset_raster_and_fibres() {
     let pitch = 0.19;
     let native = measure::section_raster(&stock, &level, domain, pitch).unwrap();
 
-    let reported = stock.section_on(&chart, depth, domain, pitch).unwrap();
+    let reported = measure::section_on(&stock, &chart, depth, domain, pitch).unwrap();
     assert!(Arc::ptr_eq(&native, &reported));
     let hidden = chart.hidden();
-    let generic = stock.section_on(&hidden, depth, domain, pitch).unwrap();
+    let generic = measure::section_on(&stock, &hidden, depth, domain, pitch).unwrap();
     assert_eq!(native, generic);
     assert_fibre_matches_raster(&stock, &hidden, depth, &native, pitch);
 }
@@ -179,20 +179,20 @@ fn chart_cylinder_matches_native_raster_and_unwrapped_fibres() {
     let pitch = 0.16;
     let canonical = domain([-1.1, 0.0], [1.1, shell.period()]);
     let native = measure::cylinder_section_raster(&stock, &shell, [-1.1, 1.1], pitch).unwrap();
-    let reported = stock.section_on(&chart, 0.0, canonical, pitch).unwrap();
+    let reported = measure::section_on(&stock, &chart, 0.0, canonical, pitch).unwrap();
     assert!(Arc::ptr_eq(&native, &reported));
     let hidden = chart.hidden();
-    let generic = stock.section_on(&hidden, 0.0, canonical, pitch).unwrap();
+    let generic = measure::section_on(&stock, &hidden, 0.0, canonical, pitch).unwrap();
     assert_eq!(native, generic);
     assert_fibre_matches_raster(&stock, &hidden, 0.0, &native, pitch);
 
     let offset = 0.6;
-    let offset_bitmap = stock.section_on(&chart, offset, canonical, pitch).unwrap();
+    let offset_bitmap = measure::section_on(&stock, &chart, offset, canonical, pitch).unwrap();
     assert_eq!(offset_bitmap.grid, native.grid);
     assert!(offset_bitmap.periodic_rows);
     let clipped = domain([-0.53, -1.23], [0.54, 1.46]);
-    let reported = stock.section_on(&chart, offset, clipped, pitch).unwrap();
-    let generic = stock.section_on(&hidden, offset, clipped, pitch).unwrap();
+    let reported = measure::section_on(&stock, &chart, offset, clipped, pitch).unwrap();
+    let generic = measure::section_on(&stock, &hidden, offset, clipped, pitch).unwrap();
     assert_eq!(reported, generic);
     assert!(!generic.periodic_rows);
     assert_fibre_matches_raster(&stock, &hidden, offset, &reported, pitch);

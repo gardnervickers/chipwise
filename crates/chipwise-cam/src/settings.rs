@@ -36,8 +36,11 @@ impl MachineOverrides {
         Ok(())
     }
 
-    pub(crate) fn resolve(&self, id: &str) -> Result<MachineProfile, String> {
-        let mut p = cutting::machine_profile(id)?;
+    pub(crate) fn resolve(
+        &self,
+        machine: &chipwise_tools::Machine,
+    ) -> Result<MachineProfile, String> {
+        let mut p = cutting::feeds_profile(machine)?;
         if let Some(power) = self.power_kw {
             let factor = power / p.spindle_power_kw;
             p.spindle_power_kw = power;

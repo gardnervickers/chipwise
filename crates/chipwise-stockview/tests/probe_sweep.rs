@@ -3,7 +3,7 @@ mod support;
 use chipwise_contact::{LinearMove, ToolPose};
 use chipwise_geom::{Point3, Unit3, Vec3};
 use chipwise_stockview::{
-    AnalyticStock, Assembly, CommitOptions, DexelStock, Presence, StockBlank, StockView,
+    AnalyticStock, Assembly, CommitOptions, DexelStock, Presence, Region, StockBlank, StockView,
     swept_stock_clear, swept_stock_probe,
 };
 use std::sync::Arc;
@@ -218,4 +218,52 @@ fn a_tool_thinner_than_the_ray_spacing_is_never_proved_clear_in_stock() {
         0.0,
     );
     assert_eq!(answer, Presence::Unknown);
+}
+
+#[test]
+fn history_requires_a_cut_even_when_a_box_is_clear() {
+    let initial = DexelStock::new(blank(), settings(0.14)).unwrap();
+    let stock = faced();
+    let outside = bounds(p(25.0, 25.0, 8.0), p(26.0, 26.0, 9.0));
+    assert!(stock.probe(&Region::Box(outside), 0.0).is_clear());
+    assert_eq!(
+        stock.probe(&Region::CutHistoryBox(outside), 0.0).presence,
+        Presence::Unknown
+    );
+
+    let center = p(10.0, 10.0, 9.0);
+    for half in [Vec3::ZERO, Vec3::splat(0.1)] {
+        let history = Region::CutHistoryBox(bounds(center - half, center + half));
+        assert_eq!(initial.probe(&history, 0.0).presence, Presence::Unknown);
+        assert!(stock.probe(&history, 0.0).is_clear());
+    }
+}
+
+#[test]
+fn a_slight_tilt_cuts_below_a_tangent_tip_but_rotation_roundoff_does_not() {
+    let stock = DexelStock::new(blank(), settings(0.14)).unwrap();
+    let skim = |x, tolerance| {
+        let axis = Unit3::new(Vec3::new(x, 0.0, 1.0)).unwrap();
+        stock.probe(
+            &Region::FlatCutterSweep {
+                from: p(10.0, 7.0, 10.0),
+                to: p(10.0, 13.0, 10.0),
+                axis,
+                radius: 2.0,
+                flute: 4.0,
+            },
+            tolerance,
+        )
+    };
+    assert!(skim(0.0, 1e-6).is_clear());
+    assert_eq!(skim(1e-14, 1e-6), skim(0.0, 1e-6));
+    // The axial component differs from one by less than 1e-9 but the
+    // tilted tip reaches 20 nm below the stock surface at its rim.
+    assert!(matches!(
+        skim(1e-5, 1e-6).presence,
+        Presence::Material { .. }
+    ));
+    for tolerance in [0.0, -1.0, f64::NAN] {
+        assert_eq!(skim(1e-5, tolerance).presence, Presence::Unknown);
+    }
 }

@@ -5,7 +5,12 @@ use chipwise_kinematics::MachineModel;
 use chipwise_tools::{Library, Machine, Tool, ToolKind, import_default};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, path::Path, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 const DEFAULT_LIBRARY: &str = include_str!("../../../cam/tools/default-library.json");
 
@@ -40,42 +45,85 @@ pub(crate) fn machines() -> Vec<&'static Machine> {
     machines
 }
 
-pub(crate) fn machine_profile(id: &str) -> Result<&'static Machine, String> {
-    if let Some(machine) = bundled_machines().get(chipwise_tools::canonical_machine_id(id)) {
-        return Ok(machine);
+/// Immutable, shared snapshot of a host's machines, including their meshes.
+/// A default catalog resolves bundled machines only.
+#[derive(Clone, Debug, Default)]
+pub struct MachineCatalog(Arc<ExternalMachines>);
+
+impl MachineCatalog {
+    pub fn new(machines: Vec<MachineModel>) -> Result<Self, String> {
+        catalog_of(machines).map(|extra| Self(Arc::new(extra)))
     }
-    external_machines()
-        .as_ref()
-        .map_err(Clone::clone)?
+}
+
+fn selected(catalog: Option<&MachineCatalog>) -> Result<&ExternalMachines, String> {
+    match catalog {
+        Some(host) => Ok(&host.0),
+        None => external_machines().as_ref().map_err(Clone::clone),
+    }
+}
+
+enum Definition<'a> {
+    Bundled(&'static Machine),
+    Loaded(&'a MachineModel),
+}
+
+impl<'a> Definition<'a> {
+    fn machine(&self) -> &'a Machine {
+        match self {
+            Self::Bundled(record) => record,
+            Self::Loaded(model) => model.machine(),
+        }
+    }
+}
+
+fn definition<'a>(id: &str, catalog: Option<&'a MachineCatalog>) -> Result<Definition<'a>, String> {
+    if let Some(machine) = bundled_machines().get(chipwise_tools::canonical_machine_id(id)) {
+        return Ok(Definition::Bundled(machine));
+    }
+    selected(catalog)?
         .machines
         .get(id)
-        .map(MachineModel::machine)
+        .map(Definition::Loaded)
         .ok_or_else(|| format!("unknown machine profile {id:?}"))
 }
 
-pub(crate) fn machine_model(id: &str) -> Result<MachineModel, String> {
-    let definition = machine_profile(id)?;
-    if let Ok(catalog) = external_machines()
-        && let Some(model) = catalog.machines.get(&definition.name)
-    {
-        return Ok(model.clone());
-    }
-    crate::engine::environment::machine_model(definition)
+pub(crate) fn machine_profile(id: &str) -> Result<&'static Machine, String> {
+    Ok(definition(id, None)?.machine())
 }
 
-/// Only the rotary sign changes the machine's kinematics.
-fn job_profile(job: &crate::Job) -> Result<Option<Machine>, String> {
-    let Some(sign) = job.machine_overrides.rotary_sign else {
-        return Ok(None);
-    };
-    if sign != 1. && sign != -1. {
+impl Job {
+    /// Resolve the selected machine in the same catalog used for planning.
+    pub fn machine_definition(&self) -> Result<&Machine, String> {
+        Ok(definition(&self.machine, self.machine_catalog.as_ref())?.machine())
+    }
+
+    pub(crate) fn machine_fingerprint(&self) -> Result<Option<&str>, String> {
+        Ok(selected(self.machine_catalog.as_ref())?
+            .fingerprint
+            .as_deref())
+    }
+}
+
+fn model(job: &Job, rotary: bool) -> Result<MachineModel, String> {
+    let sign = job.machine_overrides.rotary_sign;
+    if sign.is_some_and(|value| value != 1. && value != -1.) {
         return Err("The rotary's sign must be 1 or -1".into());
     }
-    let mut record = machine_profile(&job.machine)?.clone();
-    for rotary in record.rotary.iter_mut().chain(record.rotaries.iter_mut()) {
-        rotary.sign = sign;
-    }
-    Ok(Some(record))
+    let choice = definition(&job.machine, job.machine_catalog.as_ref())?;
+    let machine = choice.machine();
+    let pivot = rotary && machine.tcp.is_none() && !machine.rotary_axes().is_empty();
+    // A host profile may have relative mesh paths. Never open them again.
+    let model = match choice {
+        Definition::Loaded(model) => model.clone(),
+        Definition::Bundled(record) if pivot => {
+            MachineModel::from_machine(record).map_err(|error| error.to_string())?
+        }
+        Definition::Bundled(record) => crate::engine::environment::machine_model(record)?,
+    };
+    model
+        .with_rotary_motion(sign, pivot)
+        .map_err(|error| error.to_string())
 }
 
 /// Apply the override to the model with its loaded collision meshes. An
@@ -88,13 +136,10 @@ fn job_controller(job: &crate::Job, mut model: MachineModel) -> Result<MachineMo
     Ok(model)
 }
 
-/// The job's machine with the rotary's full kinematics, as
-/// [`rotary_machine_model`] gives them, and the job's overrides.
+/// Full rotary kinematics including the job's overrides, even for a
+/// profile without controller TCP.
 pub(crate) fn job_rotary_model(job: &crate::Job) -> Result<MachineModel, String> {
-    let mut model = match job_profile(job)? {
-        Some(record) => rotary_model_of(&record),
-        None => rotary_machine_model(&job.machine),
-    }?;
+    let mut model = model(job, true)?;
     if turns_on_axis(job) {
         model.zero_on_a_axis();
     }
@@ -115,52 +160,12 @@ pub(crate) fn job_machine_model(job: &crate::Job) -> Result<MachineModel, String
     if turns_on_axis(job) {
         return job_rotary_model(job);
     }
-    let overridden = job_profile(job)?;
-    let definition = match &overridden {
-        Some(record) => record,
-        None => machine_profile(&job.machine)?,
-    };
     // Bar stock on a rotary is planned by turning the bar.
     let turns = matches!(job.stock, crate::Stock::Round { .. })
         || job.operations.iter().any(|operation| {
             operation.orientation.is_some() || crate::engine::spec::turns_during_cut(operation.kind)
         });
-    let model = match (
-        &overridden,
-        definition.tcp.is_none() && !definition.rotary_axes().is_empty() && turns,
-    ) {
-        (None, true) => rotary_machine_model(&job.machine),
-        (None, false) => machine_model(&job.machine),
-        (Some(record), true) => rotary_model_of(record),
-        (Some(record), false) => crate::engine::environment::machine_model(record),
-    }?;
-    job_controller(job, model)
-}
-
-/// The full kinematic model of a profile, including a rotary that its
-/// controller cannot compensate for. Use it to preview and suggest
-/// orientations, which is how a job comes to turn the rotary.
-pub(crate) fn rotary_machine_model(id: &str) -> Result<MachineModel, String> {
-    let definition = machine_profile(id)?;
-    if definition.tcp.is_some() || definition.rotary_axes().is_empty() {
-        return machine_model(id);
-    }
-    rotary_model_of(definition)
-}
-
-fn rotary_model_of(definition: &Machine) -> Result<MachineModel, String> {
-    if definition.tcp.is_some() || definition.rotary_axes().is_empty() {
-        return crate::engine::environment::machine_model(definition);
-    }
-    let mut record = definition.clone();
-    // Timing needs a rate for every moving joint. A feeds profile states
-    // only its rapid or feed ceiling, which applies to each linear axis.
-    let ceiling = record.max_rapid_mm_min.unwrap_or(record.max_feed_mm_min) / 60.0;
-    let motion = record.linear_motion.get_or_insert_with(Default::default);
-    for axis in [&mut motion.x, &mut motion.y, &mut motion.z] {
-        axis.max_velocity.get_or_insert(ceiling);
-    }
-    MachineModel::from_machine(&record).map_err(|error| error.to_string())
+    job_controller(job, model(job, turns)?)
 }
 
 pub(crate) fn external_machine_fingerprint() -> Result<Option<&'static str>, String> {
@@ -170,7 +175,7 @@ pub(crate) fn external_machine_fingerprint() -> Result<Option<&'static str>, Str
         .map_err(Clone::clone)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct ExternalMachines {
     machines: BTreeMap<String, MachineModel>,
     fingerprint: Option<String>,
@@ -185,26 +190,6 @@ fn external_machines() -> &'static Result<ExternalMachines, String> {
             |directory| machines_in_directory(Path::new(&directory)).and_then(catalog_of),
         )
     })
-}
-
-/// Give this process its machines beside the bundled ones, in place of the
-/// `CHIPWISE_MACHINE_PROFILES` directory. An empty list means the bundled
-/// machines only.
-///
-/// The catalog is one per process and is fixed by its first use: this
-/// fails once a plan has looked a machine up, or after another install.
-pub fn install_machines(machines: Vec<MachineModel>) -> Result<(), String> {
-    let catalog = catalog_of(machines)?;
-    CATALOG
-        .set(Ok(catalog))
-        .map_err(|_| "The machine catalog is already in use.".to_owned())
-}
-
-/// Fix this process's machines as the bundled ones alone, unless a catalog
-/// is already installed or in use. A host that links the library calls
-/// this so the environment never decides what a job plans on.
-pub fn bundled_machines_only() {
-    let _ = CATALOG.set(Ok(ExternalMachines::default()));
 }
 
 /// The machine profiles in `directory`, in file name order: every `.json`,
@@ -254,7 +239,7 @@ fn catalog_of(models: Vec<MachineModel>) -> Result<ExternalMachines, String> {
         machines.insert(name.clone(), model);
     }
     // Cache keys include exactly the validated profile and mesh snapshot used
-    // in this process. Restarting after an STL-only edit invalidates old plans.
+    // for this job, so an STL-only change invalidates old plans.
     let mut hash = Sha256::new();
     for model in machines.values() {
         let record = serde_json::to_vec(model.machine()).map_err(|error| {
@@ -325,6 +310,30 @@ mod tests {
         let unbounded = job_controller(&job, profile).unwrap();
         assert_eq!(unbounded.machine().controller_blend_mm(), None);
         assert_eq!(unbounded.bodies()[0].mesh.triangles().len(), 4);
+    }
+
+    #[test]
+    fn a_rotary_override_keeps_the_host_collision_mesh() {
+        let directory =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../chipwise-kinematics/tests/fixtures");
+        let mesh = machines_in_directory(&directory).unwrap().pop().unwrap();
+        let mut record = mesh.machine().clone();
+        let table = chipwise_kinematics::profiles::named("xyza-table").unwrap();
+        record.axes.clone_from(&table.machine().axes);
+        record.rotaries.clone_from(&table.machine().rotaries);
+        let model = MachineModel::from_machine_in(&record, directory).unwrap();
+        let sign = -model.rotaries()[0].sign;
+        let mut job = Job {
+            machine: record.name,
+            machine_catalog: Some(MachineCatalog::new(vec![model]).unwrap()),
+            ..Job::default()
+        };
+        job.machine_overrides.rotary_sign = Some(sign);
+        let resolved = job_rotary_model(&job).unwrap();
+        assert_eq!(resolved.rotaries()[0].sign, sign);
+        assert_eq!(resolved.bodies()[0].mesh.triangles().len(), 4);
+        job.machine_overrides.rotary_sign = None;
+        assert_eq!(job_rotary_model(&job).unwrap().rotaries()[0].sign, -sign);
     }
 
     #[test]

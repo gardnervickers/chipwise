@@ -18,9 +18,8 @@ use chipwise_cutter::{Assembly, CutterShape};
 use chipwise_finding::{Class, Code, Finding, Severity};
 use chipwise_geom::{Aabb3, Curve3, Point3, tolerance::ToleranceBudget};
 use chipwise_stockview::{
-    AnalyticStock, Built, CommitOptions, Component, CutTiles, CutterColumnVerdict, DexelSettings,
-    DexelStock, FlatCutterSweep, StockBlank, StockBuilder, StockContact, StockModel, StockSnapshot,
-    ToolTable,
+    AnalyticStock, Built, CommitOptions, Component, CutTiles, DexelSettings, DexelStock, Region,
+    StockBlank, StockBuilder, StockContact, StockModel, StockSnapshot, ToolTable,
 };
 use chipwise_toolpath::{Feed, MachineEvent, Span, Toolpath, ValidateOptions};
 use serde::Serialize;
@@ -634,30 +633,18 @@ fn within_allowance(
     let CutterShape::Flat { diameter } = cutter.shape() else {
         return false;
     };
-    // The audit takes an axis along a machine axis or a tilted one; an axis
-    // a rotated setup leaves a rounding off one is taken as that axis.
-    let axis = axis.get().to_array().map(|v| {
-        if v.abs() < 1e-9 {
-            0.0
-        } else if (v.abs() - 1.0).abs() < 1e-9 {
-            v.signum()
-        } else {
-            v
-        }
-    });
-    matches!(
-        incoming
-            .audit_flat_cutter(FlatCutterSweep {
-                from: from.to_array(),
-                to: to.to_array(),
-                axis,
-                radius_mm: diameter / 2.0,
-                flute_mm: cutter.flute_length(),
-                tolerance_mm: tolerance,
-            })
-            .verdict,
-        CutterColumnVerdict::Clear
-    )
+    incoming
+        .probe(
+            &Region::FlatCutterSweep {
+                from,
+                to,
+                axis: *axis,
+                radius: diameter / 2.0,
+                flute: cutter.flute_length(),
+            },
+            tolerance,
+        )
+        .is_clear()
 }
 
 /// The pitch the job tolerance asks for. The farthest transverse projection

@@ -36,7 +36,7 @@ pub use engagement::{
     EngagementHeading, EngagementSample, EngagementSeries, EngagementSummary,
     EngagementSummarySample, ReplayEngagement, ReplayEngagementSample,
 };
-pub use probe::{Presence, Region};
+pub use probe::{Presence, ProbeResult, Region};
 pub use rest::RestRegion;
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
 pub use snapshot::{Built, StockBuilder, StockSnapshot};
@@ -111,9 +111,7 @@ impl fmt::Display for StockError {
 impl std::error::Error for StockError {}
 type Result<T> = std::result::Result<T, StockError>;
 
-pub use chipwise_dexel::stock::planning::{
-    CutTileStats, CutTiles, CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep,
-};
+pub use chipwise_dexel::stock::planning::{CutTileStats, CutTiles};
 
 /// A round footprint on a height field. The tip rises by `slope` per mm
 /// from its centre (zero for a flat end). Exclude the uncertain edge band
@@ -285,16 +283,6 @@ pub trait StockView: Send + Sync {
     fn sampling_pitch(&self) -> Option<f64> {
         None
     }
-    /// Sample stock at the cell centres of a chart level in its own coordinates.
-    /// Rows wrap when the domain spans exactly one Y period.
-    fn section_on(
-        &self,
-        chart: &dyn ChartGeometry,
-        depth: f64,
-        domain: Aabb2,
-        pitch: f64,
-    ) -> Result<Arc<Bitmap>>;
-
     /// Sample stock along chart Y at fixed chart X. Adjacent occupied cells form
     /// ordered intervals clipped to the supplied range. The parameter stays
     /// unwrapped across a periodic seam. A feature smaller than the cell pitch
@@ -435,12 +423,6 @@ pub trait StockView: Send + Sync {
         None
     }
 
-    /// Prove that prior cutting motion removed the entire closed box.
-    /// Available independently of dexel sampling for finishing stock checks.
-    fn cutting_history_covers_box(&self, _bounds: Aabb3) -> bool {
-        false
-    }
-
     /// Replay canonical motion and return a successor without changing this snapshot.
     /// Report replay collisions on the successor through [Self::last_commit]
     /// or return a commit error.
@@ -467,20 +449,15 @@ pub trait StockView: Send + Sync {
         None
     }
 
-    /// Audit cutter contact against the native dexel intervals, when available.
-    fn audit_flat_cutter(&self, _motion: FlatCutterSweep) -> CutterColumnAudit {
-        CutterColumnAudit::unresolved()
-    }
-
     /// Whether a region is free of stock, as one three-valued answer.
     /// Anything but [Presence::Clear] leaves clearance unresolved, and a
     /// model without a certificate for a shape answers [Presence::Unknown].
     ///
     /// `tolerance` is how far stock may reach into the region and still be
     /// ignored. Boxes and cylinders are closed and are tested without it,
-    /// which is stricter. A cutter sweep needs a positive tolerance and an
-    /// axis along a part axis; otherwise the answer is [Presence::Unknown].
-    fn probe(&self, region: &Region, tolerance: f64) -> Presence;
+    /// which is stricter. A cutter sweep needs a positive tolerance.
+    /// [Region::CutHistoryBox] specifically requires proof from prior cuts.
+    fn probe(&self, region: &Region, tolerance: f64) -> ProbeResult;
 }
 
 const MAX_CELLS: usize = 64_000_000;
@@ -564,7 +541,7 @@ pub trait StockModel: Send + Sync + Sized {
 
     /// A radius up to `distance` around `point` certified free of material.
     /// Zero claims nothing. The default uses the gap to [Self::bounds] and,
-    /// inside them, the largest cube [Self::excludes_box] proves empty. The
+    /// inside them, the largest cube [Self::probe_native] proves empty. The
     /// clearance checks need a positive radius to certify a move beside
     /// stock without meeting it.
     fn exterior_radius(&self, point: Point3, distance: f64) -> f64 {
@@ -584,7 +561,7 @@ pub trait StockModel: Send + Sync + Sized {
                 min: point - extent,
                 max: point + extent,
             };
-            if StockModel::excludes_box(self, cube) {
+            if self.probe_native(&Region::Box(cube), 0.0).is_clear() {
                 return radius.max(lower);
             }
             radius *= 0.5;
@@ -592,26 +569,13 @@ pub trait StockModel: Send + Sync + Sized {
         lower
     }
 
-    /// Certify that the open box holds no material.
-    fn excludes_box(&self, _bounds: Aabb3) -> bool {
-        false
-    }
-
-    /// Certify that earlier cutting motion removed the whole closed box.
-    fn cutting_history_covers_box(&self, _bounds: Aabb3) -> bool {
-        false
-    }
-
-    /// Certify that the closed cylinder between two distinct points on a
-    /// Cartesian line holds no material.
-    fn excludes_axial_cylinder(&self, _start: Point3, _end: Point3, _radius: f64) -> bool {
-        false
-    }
-
-    /// Decide whether a flat cutter translating along a straight move meets
-    /// material. The prepared audit refuses a travel move left unresolved.
-    fn audit_flat_cutter(&self, _motion: FlatCutterSweep) -> CutterColumnAudit {
-        CutterColumnAudit::unresolved()
+    /// Native evidence for [StockView::probe]. [Region::Box] tests the
+    /// open interior here. The view expands closed queries before calling
+    /// this method. [Region::CutHistoryBox] is always closed and must be
+    /// proved by prior cutting motion alone. Unsupported queries remain
+    /// unresolved, so they cannot certify travel.
+    fn probe_native(&self, _region: &Region, _tolerance: f64) -> ProbeResult {
+        ProbeResult::certificate(false)
     }
 
     /// The surface of the material, for nearest-point and contact queries.
@@ -811,7 +775,7 @@ fn clearance_box_is_empty<M: StockModel>(model: &M, bounds: Aabb3) -> bool {
         // Rays sample a curved blank only at cell centres, so votes near
         // its surface can leave a box outside the blank unproved. Stock
         // never extends beyond the initial blank.
-        model.excludes_box(bounds)
+        model.probe_native(&Region::Box(bounds), 0.0).is_clear()
             || model
                 .dexel_blank()
                 .is_some_and(|blank| blank.signed_distance(center) > reach + pad)
@@ -826,10 +790,6 @@ impl<M: StockModel> StockView for M {
         options: CommitOptions,
     ) -> Result<Arc<dyn StockView>> {
         StockModel::commit_prepared(self, path, tools, options)
-    }
-
-    fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
-        StockModel::audit_flat_cutter(self, motion)
     }
 
     fn occupied(&self, point: Point3) -> Result<Occupancy> {
@@ -882,16 +842,6 @@ impl<M: StockModel> StockView for M {
 
     fn sampling_pitch(&self) -> Option<f64> {
         (StockModel::sampling_error(self) > 0.0).then(|| StockModel::pitch(self))
-    }
-
-    fn section_on(
-        &self,
-        chart: &dyn ChartGeometry,
-        depth: f64,
-        domain: Aabb2,
-        pitch: f64,
-    ) -> Result<Arc<Bitmap>> {
-        section::chart_bitmap(self, chart, depth, domain, pitch)
     }
 
     fn rest_regions_in(
@@ -965,59 +915,29 @@ impl<M: StockModel> StockView for M {
         StockScenes::new(clearance::source(self)?, backend).map(Arc::new)
     }
 
-    fn probe(&self, region: &Region, tolerance: f64) -> Presence {
-        let proved = |clear| {
-            if clear {
-                Presence::Clear
-            } else {
-                Presence::Unknown
-            }
-        };
+    fn probe(&self, region: &Region, tolerance: f64) -> ProbeResult {
         match *region {
-            Region::Box(bounds) => {
-                if bounds.is_empty() {
-                    return Presence::Unknown;
-                }
-                proved(clearance_box_is_empty(
-                    self,
-                    probe::closed_box_bounds(bounds),
-                ))
-            }
-            Region::Cylinder { start, end, radius } => proved(StockModel::excludes_axial_cylinder(
-                self, start, end, radius,
-            )),
+            Region::Box(bounds) => ProbeResult::certificate(
+                !bounds.is_empty()
+                    && clearance_box_is_empty(self, probe::closed_box_bounds(bounds)),
+            ),
             Region::FlatCutterSweep {
                 from,
                 to,
                 axis,
                 radius,
                 flute,
-            } => {
-                let audit = StockView::audit_flat_cutter(
-                    self,
-                    FlatCutterSweep {
-                        from: from.to_array(),
-                        to: to.to_array(),
-                        axis: axis.get().to_array(),
-                        radius_mm: radius,
-                        flute_mm: flute,
-                        tolerance_mm: tolerance,
-                    },
-                );
-                match audit.verdict {
-                    CutterColumnVerdict::Clear => Presence::Clear,
-                    CutterColumnVerdict::Unresolved => Presence::Unknown,
-                    CutterColumnVerdict::Contact {
-                        point,
-                        depth_mm,
-                        fraction,
-                    } => Presence::Material {
-                        witness: Point3::from_array(point),
-                        depth_mm,
-                        fraction: Some(fraction),
-                    },
-                }
-            }
+            } => self.probe_native(
+                &Region::FlatCutterSweep {
+                    from,
+                    to,
+                    axis: probe::sweep_axis(axis),
+                    radius,
+                    flute,
+                },
+                tolerance,
+            ),
+            _ => self.probe_native(region, tolerance),
         }
     }
 
@@ -1043,10 +963,6 @@ impl<M: StockModel> StockView for M {
         // away from its centre. Account for that displacement in the estimate.
         self.dexel_blank()
             .map(|blank| blank.support_height(axis) + self.pitch() / 2.0_f64.sqrt())
-    }
-
-    fn cutting_history_covers_box(&self, bounds: Aabb3) -> bool {
-        StockModel::cutting_history_covers_box(self, bounds)
     }
 
     fn commit(

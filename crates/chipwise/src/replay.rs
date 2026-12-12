@@ -1329,8 +1329,8 @@ pub fn fixture_findings(
 
 /// Check every tool's motion against the finished part with the exact
 /// contact sweep, which does not depend on the stock's ray spacing (#138).
-/// Operations the planner authorized to cut into the part stay with the
-/// stock replay. A move the sweep cannot certify is an inconclusive finding.
+/// Retry uncertain chords with the operation's authorized cuts in the scene.
+/// A move the sweep still cannot certify is an inconclusive finding.
 #[allow(clippy::too_many_arguments)]
 fn part_findings(
     part: &chipwise_geom::TriMesh,
@@ -1358,53 +1358,15 @@ fn part_findings(
             return Err(superseded());
         }
         let chords = clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
-        // An operation the planner authorized to cut into the part (a drill,
-        // a thread mill, an engraving) is swept like any other; a gouge
-        // whose deepest point lies inside its authorized removal is that
-        // cut, not a gouge. The stock replay checks those cuts voxel by
-        // voxel as well. (Sweeping against the removal volumes in the scene
-        // takes minutes, #198.)
-        let removal = |op: Option<usize>| {
-            op.and_then(|index| context.ops.get(index))
-                .zip(authorized)
-                .and_then(|(id, volumes)| volumes.get(id))
-        };
         let mut gouges = scene
             .sweep(assembly, &chords, context.tolerance, memo)
             .map_err(|error| error.to_string())?;
-        gouges.retain(|gouge| {
-            removal(chords[gouge.chord].op)
-                .is_none_or(|volumes| volumes.deviation_distance(gouge.point) > context.tolerance)
-        });
-        // An uncertified chord has no deepest point to test, only the tip.
-        // Where its operation may cut into the part, sweep it again with
-        // that removal in the scene, one operation at a time; elsewhere it
-        // stays as it is.
-        let mut doubtful = BTreeMap::<usize, Vec<usize>>::new();
-        for gouge in gouges.iter().filter(|gouge| gouge.depth.is_none()) {
-            if let Some(op) = chords[gouge.chord]
-                .op
-                .filter(|op| removal(Some(*op)).is_some())
-            {
-                doubtful.entry(op).or_default().push(gouge.chord);
-            }
+        if let Some(authorized) = authorized {
+            gouges = clearance::apply_authorized_removal(
+                part, assembly, &chords, gouges, authorized, context,
+            )
+            .map_err(|error| error.to_string())?;
         }
-        for (op, doubtful) in doubtful {
-            let volumes = removal(Some(op)).expect("authorized removal");
-            gouges.retain(|gouge| gouge.depth.is_some() || !doubtful.contains(&gouge.chord));
-            gouges.extend(
-                clearance::sweep_with_removal(
-                    part,
-                    volumes,
-                    assembly,
-                    &chords,
-                    &doubtful,
-                    context.tolerance,
-                )
-                .map_err(|error| error.to_string())?,
-            );
-        }
-        gouges.sort_by_key(|gouge| gouge.chord);
         findings.extend(clearance::gouge_findings(&chords, &gouges, context));
     }
     Ok(findings)

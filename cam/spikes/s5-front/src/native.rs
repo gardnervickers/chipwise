@@ -334,7 +334,10 @@ impl LivePattern<'_> {
         ctx: &PatternCtx<'_>,
         judge: &mut dyn PreparedJudge,
     ) -> Result<PreparedStream, PlanError> {
-        self.prepare(ctx, judge).map_err(|error| match error {
+        let prepared = self.prepare(ctx, judge);
+        // Preserve cancellation even when an inner schedule returned a string.
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        prepared.map_err(|error| match error {
             PreparationError::Input(message) => preparation_input_error(ctx, message),
             PreparationError::Planning(error) => *error,
         })

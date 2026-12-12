@@ -13,9 +13,8 @@ use chipwise_geom::{
     Aabb3, FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh, Unit3, Vec3,
 };
 use chipwise_stockview::{
-    Collision, CommitOptions, CommitRecord, Component, CutterColumnAudit, CutterColumnVerdict,
-    FlatCutterSweep, Lowered, StockContact, StockError, StockModel, StockSnapshot, StockView,
-    ToolTable, Toolpath, lowered,
+    Collision, CommitOptions, CommitRecord, Component, Lowered, Presence, ProbeResult, Region,
+    StockContact, StockError, StockModel, StockSnapshot, StockView, ToolTable, Toolpath, lowered,
 };
 
 /// Deliberate defects, so the conformance suite can be seen to catch them.
@@ -181,40 +180,38 @@ impl StockModel for VoxelStock {
         Ok(None)
     }
 
-    fn excludes_box(&self, bounds: Aabb3) -> bool {
-        self.fault == Fault::CertifiesEverything
-            || !self.any_material(bounds.min, bounds.max, |_| true)
-    }
-
-    fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
-        let pad = Vec3::splat(radius);
-        // StockView has a method of the same name on every model.
-        StockModel::excludes_box(
-            self,
-            Aabb3 {
-                min: start.min(end) - pad,
-                max: start.max(end) + pad,
-            },
-        )
-    }
-
-    fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
-        let [from, to, axis] = [motion.from, motion.to, motion.axis].map(Point3::from_array);
-        let (radius, flute) = (
-            motion.radius_mm - motion.tolerance_mm,
-            motion.flute_mm - 2.0 * motion.tolerance_mm,
-        );
-        if (axis.length() - 1.0).abs() > 1e-12 || !(motion.tolerance_mm > 0.0) {
-            return CutterColumnAudit::unresolved();
-        }
+    fn probe_native(&self, region: &Region, tolerance: f64) -> ProbeResult {
+        let empty = |min, max| {
+            ProbeResult::certificate(
+                self.fault == Fault::CertifiesEverything || !self.any_material(min, max, |_| true),
+            )
+        };
+        let (from, to, axis, radius, flute) = match *region {
+            Region::Box(bounds) => return empty(bounds.min, bounds.max),
+            Region::Cylinder { start, end, radius } => {
+                let pad = Vec3::splat(radius);
+                return empty(start.min(end) - pad, start.max(end) + pad);
+            }
+            Region::FlatCutterSweep {
+                from,
+                to,
+                axis,
+                radius,
+                flute,
+            } if tolerance > 0.0 => (
+                from,
+                to,
+                axis.get(),
+                radius - tolerance,
+                flute - 2.0 * tolerance,
+            ),
+            _ => return ProbeResult::certificate(false),
+        };
         if radius <= 0.0 || flute <= 0.0 {
             // Nothing is left of the cutter to meet stock.
-            return CutterColumnAudit {
-                columns_tested: 0,
-                verdict: CutterColumnVerdict::Clear,
-            };
+            return ProbeResult::certificate(true);
         }
-        let start = from + axis * motion.tolerance_mm;
+        let start = from + axis * tolerance;
         let travel = to - from;
         let top = axis * flute;
         let pad = Vec3::splat(radius);
@@ -247,14 +244,14 @@ impl StockModel for VoxelStock {
             }
             contact.is_some()
         });
-        CutterColumnAudit {
+        ProbeResult {
             columns_tested: tested,
-            verdict: match contact {
-                None => CutterColumnVerdict::Clear,
-                Some((centre, fraction, depth)) => CutterColumnVerdict::Contact {
-                    point: centre.to_array(),
-                    fraction,
-                    depth_mm: motion.tolerance_mm + depth,
+            presence: match contact {
+                None => Presence::Clear,
+                Some((centre, fraction, depth)) => Presence::Material {
+                    witness: centre,
+                    fraction: Some(fraction),
+                    depth_mm: tolerance + depth,
                 },
             },
         }

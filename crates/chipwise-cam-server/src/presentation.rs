@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chipwise_cam::{
     Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned,
-    spec::{self, CalculatedParams, ChipLoadUnit, settings as fields},
+    spec::{self, ChipLoadUnit, settings as fields},
 };
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde::Deserialize;
@@ -1557,7 +1557,7 @@ fn calculated_params(
     tool: &Value,
 ) -> Map<String, Value> {
     let mut params = Map::new();
-    let mut add = |key: &str, raw: &Value, source| {
+    let mut add = |key: &str, raw: &Value, source: &str| {
         if !raw.is_null() {
             params.insert(key.into(), parameter(raw.clone(), source, unit(key)));
         }
@@ -1582,75 +1582,9 @@ fn calculated_params(
     ] {
         add(key, &calculated[native], "calc");
     }
-    // Until a lead-in radius is set, its row shows the cutter-sized arc the
-    // toolpath leads in on.
-    if let Some(radius) = chipwise_cam::engine::leads::default_lead_radius(op, tool) {
-        add("leadInRadius", &json!(radius), "calc");
-    }
-    // The Ramp row shows the feed the planned entry ramps run at. Before a
-    // plan reports one, and for toolpaths that ramp at their plunge feed
-    // until a ramp feed is set, it shows the plunge feed.
-    if spec::native_spec(op.kind.as_str()).is_some_and(|strategy| {
-        strategy
-            .settings
-            .iter()
-            .any(|setting| setting.client == "ramp")
-    }) {
-        let planned = &op.readouts[chipwise_cam::engine::ramp_feed::RAMP_FEED_READOUT];
-        if planned.is_number() {
-            add("ramp", planned, "calc");
-        } else {
-            add("ramp", &calculated["plunge_mm_min"], "calc");
-        }
-    }
-    if calculated["stickout_mm"].is_null() {
-        add("stickout", &tool["stickout"], "auto");
-    }
-    match spec::native_spec(op.kind.as_str()).map_or(CalculatedParams::None, |strategy| {
-        strategy.display.calculated_params
-    }) {
-        CalculatedParams::None => {}
-        CalculatedParams::Facing => {
-            let effective = &calculated["fixtureParams"]["floor_z_mm"];
-            let floor = effective.get("value").unwrap_or(&geometry["floor_z"]);
-            if let Some(total) = subtract(&stock["max"][2], floor) {
-                add(
-                    "totalDepth",
-                    &json!(total),
-                    effective["source"].as_str().unwrap_or("calc"),
-                );
-            }
-            if calculated["pattern"].is_null() {
-                add("pattern", &json!("parallel"), "auto");
-            }
-            if calculated["pass_angle_deg"].is_null() {
-                add("passAngle", &json!(0), "auto");
-            }
-            if calculated["linking"].is_null() {
-                add("linking", &json!("zigzag"), "auto");
-            }
-        }
-        CalculatedParams::Chamfer => add("chamferWidth", &geometry["width"], "auto"),
-        CalculatedParams::Depth { top, bottom } => {
-            if let Some(depth) = subtract(&geometry[top], &geometry[bottom]) {
-                add("depth", &json!(depth), "calc");
-            }
-        }
-        CalculatedParams::Thread => {
-            add(
-                "thread",
-                geometry.get("designation").unwrap_or(&geometry["spec"]),
-                "auto",
-            );
-            let dimensions = geometry["regions"]
-                .as_array()
-                .and_then(|groups| groups.first())
-                .unwrap_or(geometry);
-            add(fields::THREAD_MAJOR.client, &dimensions["major"], "auto");
-            add(fields::PITCH.client, &dimensions["pitch"], "auto");
-            add("depth", &geometry["thread_depth_mm"], "auto");
-        }
-    }
+    chipwise_cam::authoring::derived_parameters(op, stock, geometry, tool, |field, value, source| {
+        add(field.client, value, source)
+    });
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
     }
@@ -2261,10 +2195,6 @@ fn round_quantity(value: &mut Value, scale: f64) {
         }
         _ => {}
     }
-}
-
-fn subtract(high: &Value, low: &Value) -> Option<f64> {
-    Some(high.as_f64()? - low.as_f64()?)
 }
 
 pub fn changed(before: &Value, after: &Value) -> Value {

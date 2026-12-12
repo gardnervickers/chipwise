@@ -889,7 +889,8 @@ pub(crate) fn run(
             Ok(tool)
         })
         .transpose()?;
-    let machine_definition = crate::catalogs::machine_profile(&job.machine)
+    let machine_definition = job
+        .machine_definition()
         .map_err(|message| input_error(operation, message))?;
     let stock_view = stock.query_view();
     // The planner reads incoming stock through this recorder only.
