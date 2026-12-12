@@ -16,7 +16,7 @@ use super::{FingerprintHasher, OpInput, PlanEnv, PlanError};
 
 impl<'a> OpInput<'a> {
     /// The job's geometry selection, or the whole-part default.
-    pub fn selection(&self) -> &Selection {
+    pub fn selection(&self) -> &'a Selection {
         static DEFAULT: LazyLock<Selection> = LazyLock::new(Selection::default);
         self.pattern.operation_selection().unwrap_or(&DEFAULT)
     }

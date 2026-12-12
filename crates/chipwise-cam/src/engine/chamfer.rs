@@ -461,9 +461,11 @@ fn plan(
             local_stock_bounds: true,
             ..pipeline::PlanOptions::for_setup()
         };
-        pipeline::resolve_with_options(job, env, &options)
+        pipeline::CheckedPasses::resolve(job, env, &options)
     };
-    let mut resolved = match result {
+    // Each retry leaves pieces out with their evidence, so it sweeps no cut
+    // again.
+    let (mut passes, resolved) = match result {
         Ok(resolved) => resolved,
         Err(error)
             if matches!(
@@ -487,7 +489,7 @@ fn plan(
         }
         Err(error) => return Err(error),
     };
-    for piece in &resolved.passes {
+    for piece in passes.as_slice() {
         for (reason, sample) in [
             (piece.split_before, piece.samples.first()),
             (piece.split_after, piece.samples.last()),
@@ -511,10 +513,10 @@ fn plan(
             }
         }
     }
-    while !resolved.passes.is_empty() {
+    while !passes.is_empty() {
         let linked = {
             let _timer = crate::timing::stage("chamfer link");
-            pipeline::link_resolved(job, env, linker, &resolved)
+            passes.link(job, env, linker, resolved.tolerance)
         };
         match linked {
             Ok(path) => {
@@ -539,14 +541,14 @@ fn plan(
                 let Some(at) = error.location else {
                     return Err(error);
                 };
-                let before = resolved.passes.len();
-                resolved.passes.retain(|piece| {
+                let before = passes.len();
+                passes.retain(|piece| {
                     [piece.samples.first(), piece.samples.last()]
                         .into_iter()
                         .flatten()
                         .all(|sample| sample.tip.distance(at) > 1e-8)
                 });
-                if resolved.passes.len() == before {
+                if passes.len() == before {
                     return Err(error);
                 }
                 notes.push(SkipNote {

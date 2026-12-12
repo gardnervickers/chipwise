@@ -4,6 +4,7 @@ mod avoidance;
 mod collision;
 mod env;
 mod error;
+mod evidence;
 mod fingerprint;
 mod levels;
 mod linker;
@@ -31,6 +32,7 @@ pub use error::{
     EntryBlock, FinishStockEvidence, FinishStockLimit, LinkRefusal, PlanError, PlanErrorKind,
     Stage, point_text,
 };
+pub use evidence::CheckedPasses;
 pub use fingerprint::{
     CAMCORE_FINGERPRINT_VERSION, Fingerprint, FingerprintHasher, StockFingerprint, op_fingerprint,
     op_fingerprint_with_options, plan_fingerprint,
@@ -48,7 +50,8 @@ pub use selection::SelectedOpInput;
 pub use smoothing::SmoothingOptions;
 pub use stats::{PlanStats, PlanTimings, PlanWork};
 
-use chipwise_toolpath::{Toolpath, ValidateOptions};
+use chipwise_geom::tolerance::ToleranceUse;
+use chipwise_toolpath::{Span, Toolpath, ValidateOptions};
 use std::time::Instant;
 
 /// Ask an operation pattern for its material-removal authorization using the
@@ -161,15 +164,21 @@ fn resolve_and_link_inner(
     mut stats: Option<&mut PlanStats>,
 ) -> Result<(Toolpath, ResolvedOperation), PlanError> {
     let resolved = resolve::resolve_inner(job, env, options, stats.as_deref_mut())?;
-    let path = finish_plan(
-        job,
-        env,
-        linker,
-        Resolution::Current(options),
-        &resolved,
-        stats,
-    )?;
+    let shortcuts = resolution_shortcuts(job, options);
+    let path = finish_plan(job, env, resolved.tolerance, stats, |env| {
+        // Resolution swept every cutting move it returns, smoothed, fitted
+        // and joined ones too, in this scene and the job's avoid zones.
+        let passes = ResolvedPasses::new(&resolved.passes, job, env, shortcuts);
+        linker.link_resolved(passes, job, env)
+    })?;
     Ok((path, resolved))
+}
+
+/// Whether linking may screen entries and skip retraced cuts on the
+/// strength of resolution's own check. Smoothed and fitted motion, and
+/// avoid zones, keep the linker's own entry screen and link sweeps.
+fn resolution_shortcuts(job: &OpInput<'_>, options: &PlanOptions) -> bool {
+    options.smoothing.is_none() && !job.fit_located_arcs && job.selection().avoid.is_empty()
 }
 
 /// Run the standard pipeline and linker with optional smoothing.
@@ -221,56 +230,33 @@ pub fn link_resolved(
     resolved: &ResolvedOperation,
 ) -> Result<Toolpath, PlanError> {
     stats::log_timings(&job.op, "link", |stats| {
-        finish_plan(job, env, linker, Resolution::Supplied, resolved, stats)
+        finish_plan(job, env, resolved.tolerance, stats, |env| {
+            // Supplied pieces may be edited or come from another scene.
+            linker::check_supplied_cuts(&resolved.passes, job, env)?;
+            let passes = ResolvedPasses::new(&resolved.passes, job, env, true);
+            linker.link_resolved(passes, job, env)
+        })
     })
 }
 
-enum Resolution<'a> {
-    Current(&'a PlanOptions),
-    Supplied,
-}
-
-fn finish_plan(
+/// Link through `link`, then validate the canonical path it makes.
+fn finish_plan<'e>(
     job: &OpInput<'_>,
-    env: &mut PlanEnv<'_>,
-    linker: &dyn Linker,
-    resolution: Resolution<'_>,
-    resolved: &ResolvedOperation,
+    env: &mut PlanEnv<'e>,
+    tolerance: ToleranceUse,
     mut stats: Option<&mut PlanStats>,
+    link: impl FnOnce(&mut PlanEnv<'e>) -> Result<Vec<Span>, PlanError>,
 ) -> Result<Toolpath, PlanError> {
     env.progress(0.85, Stage::Linking);
     env.cancellation.check(&job.op, Stage::Linking)?;
-    let spans = measure_stage(
-        &mut stats,
-        |times| &mut times.linking_ms,
-        || {
-            let shortcuts = match resolution {
-                Resolution::Supplied => {
-                    // Supplied pieces may be edited or come from another scene.
-                    linker::check_supplied_cuts(&resolved.passes, job, env)?;
-                    true
-                }
-                // Smoothed and fitted motion, and avoid zones, keep the
-                // linker's own entry screen and link sweeps.
-                Resolution::Current(options) => {
-                    options.smoothing.is_none()
-                        && !job.fit_located_arcs
-                        && job.selection().avoid.is_empty()
-                }
-            };
-            // Resolution swept every cutting move it returns, smoothed, fitted
-            // and joined ones too, in this scene and the job's avoid zones.
-            let passes = ResolvedPasses::new(&resolved.passes, job, env, shortcuts);
-            linker.link_resolved(passes, job, env)
-        },
-    )?;
+    let spans = measure_stage(&mut stats, |times| &mut times.linking_ms, || link(env))?;
     env.progress(0.95, Stage::Validation);
     env.cancellation.check(&job.op, Stage::Validation)?;
     let path = Toolpath {
         op: job.op.clone(),
         tool: job.tool.clone(),
         spans,
-        tolerance: resolved.tolerance,
+        tolerance,
     };
     let validation = measure_stage(
         &mut stats,
