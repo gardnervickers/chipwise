@@ -5,10 +5,10 @@
 //! including the mode at corners and stops at rapid transitions.
 
 use chipwise_contact::ToolPose;
-use chipwise_geom::Vec3;
+use chipwise_geom::{Unit3, Vec3};
 use chipwise_kinematics::lower::timing::Rates;
 use chipwise_kinematics::{MachineModel, Setup};
-use chipwise_toolpath::{Clearance, MoveKind};
+use chipwise_toolpath::{Clearance, Feed, MoveKind};
 
 use crate::{axis::MachineAdmissible, pipeline::MoveFeeds};
 use std::sync::{Arc, Mutex};
@@ -105,27 +105,153 @@ impl TimingLog {
     }
 }
 
-/// Seconds for a straight run of `delta` at `feed` mm/min.
-pub(super) fn seconds(machine: Option<MachineAdmissible<'_>>, delta: Vec3, feed: f64) -> f64 {
-    let length = delta.length();
-    if length == 0.0 {
-        return 0.0;
+/// A straight run from one part-frame tip to another at a feed.
+pub(super) type Leg = ([f64; 3], [f64; 3], Feed);
+
+/// How the machine model times straight tip motion, for ranking ways.
+///
+/// These are nominal estimates, not the controller's plan, which lowering
+/// makes once a way is chosen. Each leg runs at its programmed feed within
+/// the profile's feed or rapid ceiling, its path jerk and slowest linear
+/// acceleration, and the linear joint velocities. Rotary motion is not
+/// timed. A joint limits a leg by its own share of the leg only in a linear
+/// joint frame that every rotary state the motion admits agrees on; elsewhere
+/// the slowest joint limits every direction. Without a machine the legs run
+/// at their feeds.
+#[derive(Clone, Copy)]
+pub(super) struct Travel<'a> {
+    machine: Option<MachineAdmissible<'a>>,
+    /// Rows taking a part displacement to linear joint displacements, each
+    /// up to its sign.
+    joints: Option<[Vec3; 3]>,
+}
+
+impl<'a> Travel<'a> {
+    /// Motion that may turn the rotaries, as between pieces. Lowering may
+    /// change branch or winding even between equal tool axes, so the joint
+    /// frame is known only where no rotary turns the part.
+    pub(super) fn turning(machine: Option<MachineAdmissible<'a>>) -> Self {
+        Self {
+            machine,
+            joints: machine.and_then(|m| m.model.linear_rate_axes(m.setup, None)),
+        }
     }
-    let requested = feed / (60.0 * length);
-    let Some(machine) = machine else {
-        return requested.recip();
-    };
-    let [xx, xy, xz, _, yx, yy, yz, _, zx, zy, zz, _, ..] = machine.setup.work_from_part;
-    let work = Vec3::new(
-        delta.dot(Vec3::new(xx, xy, xz)),
-        delta.dot(Vec3::new(yx, yy, yz)),
-        delta.dot(Vec3::new(zx, zy, zz)),
-    );
-    let mut rates = Rates::default();
-    for &joint in machine.model.linear() {
-        rates.constrain(joint, work[joint.name.index()].abs(), 0.0);
+
+    /// Motion with the rotaries held at one state realising `axis`, as
+    /// along a constant-axis span. Which inverse branch holds them is not
+    /// known here, so the frame is used only where all of them agree.
+    pub(super) fn held(machine: Option<MachineAdmissible<'a>>, axis: Unit3) -> Self {
+        Self {
+            machine,
+            joints: machine.and_then(|m| m.model.linear_rate_axes(m.setup, Some(axis))),
+        }
     }
-    rates.profile(requested).duration()
+
+    /// Keep this model past the planning borrow, to replay a decision.
+    pub(super) fn retain(self, log: &TimingLog) -> RetainedTravel {
+        RetainedTravel {
+            machine: self.machine.map(|machine| log.machine(machine)),
+            joints: self.joints,
+        }
+    }
+
+    /// Seconds to run `legs` from rest to rest in the same controller mode
+    /// as the post: blended within each fed or rapid run unless `exact`.
+    /// Without a jerk profile retain the axis-limited block estimate. A
+    /// rapid without a profile ceiling or joint velocity runs at `link`.
+    pub(super) fn seconds(self, exact: bool, legs: &[Leg], link: f64) -> f64 {
+        if let Some(machine) = self.machine {
+            let deviation = if exact {
+                0.0
+            } else {
+                machine
+                    .model
+                    .machine()
+                    .controller_blend_mm()
+                    .unwrap_or(f64::INFINITY)
+            };
+            let in_joints: Vec<Leg>;
+            let legs = match self.joints {
+                Some(rows) => {
+                    let joint = |p: [f64; 3]| rows.map(|row| row.dot(Vec3::from_array(p)));
+                    in_joints = legs
+                        .iter()
+                        .map(|&(from, to, feed)| (joint(from), joint(to), feed))
+                        .collect();
+                    &in_joints
+                }
+                None => legs,
+            };
+            // Lowering ends the blend run at each feed/rapid transition.
+            let runs = legs.chunk_by(|a, b| (a.2 == Feed::Rapid) == (b.2 == Feed::Rapid));
+            let time = runs
+                .map(|run| {
+                    chipwise_kinematics::jerk_time::polyline_seconds(
+                        machine.model,
+                        run,
+                        deviation,
+                        self.joints.is_some(),
+                    )
+                    .ok()
+                    .flatten()
+                })
+                .sum::<Option<f64>>();
+            if let Some(time) = time {
+                return time;
+            }
+        }
+        legs.iter()
+            .map(|&(from, to, feed)| {
+                self.leg_seconds(Vec3::from_array(to) - Vec3::from_array(from), feed, link)
+            })
+            .sum()
+    }
+
+    fn leg_seconds(self, delta: Vec3, feed: Feed, link: f64) -> f64 {
+        let length = delta.length();
+        if length == 0.0 {
+            return 0.0;
+        }
+        let profile = self.machine.map(|machine| machine.model.machine());
+        let rate = match feed {
+            Feed::PerMinute(rate) => profile.map_or(rate, |p| rate.min(p.max_feed_mm_min)),
+            Feed::Rapid => profile
+                .and_then(|p| p.max_rapid_mm_min)
+                .unwrap_or(f64::INFINITY),
+            Feed::PerRevolution(_) => return f64::INFINITY,
+        };
+        let mut rates = Rates::default();
+        for joint in self.machine.iter().flat_map(|m| m.model.linear()) {
+            let share = self
+                .joints
+                .map_or(length, |rows| rows[joint.name.index()].dot(delta).abs());
+            rates.constrain(*joint, share, 0.0);
+        }
+        let rate = if rate.is_finite() || rates.max_fraction_velocity.is_finite() {
+            rate
+        } else {
+            link
+        };
+        rates.profile(rate / (60.0 * length)).duration()
+    }
+}
+
+/// A [Travel] owning its machine.
+pub(super) struct RetainedTravel {
+    machine: Option<Arc<(MachineModel, Setup)>>,
+    joints: Option<[Vec3; 3]>,
+}
+
+impl RetainedTravel {
+    pub(super) fn travel(&self) -> Travel<'_> {
+        Travel {
+            machine: self
+                .machine
+                .as_deref()
+                .map(|(model, setup)| MachineAdmissible { model, setup }),
+            joints: self.joints,
+        }
+    }
 }
 
 /// The machine's rapid traverse rate, or the link feed where none is known.
@@ -179,17 +305,8 @@ impl Estimate {
                 retract: 0.0,
             };
         }
-        let machine = checks
-            .env
-            .admissible
-            .machine()
-            .filter(|machine| machine.model.rotaries().is_empty());
+        let travel = Travel::turning(checks.env.admissible.machine());
         let feeds = checks.job.feeds;
-        let rapid = checks
-            .env
-            .admissible
-            .machine()
-            .and_then(|m| m.model.machine().max_rapid_mm_min);
         let exact = checks.options.transfers.exact_link_corners;
         let axis = from.axis.get();
         let delta = to.tip - from.tip;
@@ -209,12 +326,11 @@ impl Estimate {
             exit(via, pose).map_or(f64::INFINITY, |top| (top.tip - pose.tip).dot(axis))
         };
         let (up, down) = (height(from), height(to));
-        let evaluate = move |machine: Option<MachineAdmissible<'_>>, feeds: MoveFeeds| {
+        let evaluate = move |travel: Travel<'_>, feeds: MoveFeeds| {
             use MoveKind::{Link, Plunge, Rapid, Retract};
-            let rapid = feeds.rapid.or(rapid).unwrap_or(feeds.link);
             let shift = if rapid_air { Rapid } else { Link };
             let leg = |a: Vec3, b: Vec3, kind| (a.to_array(), b.to_array(), feeds.for_kind(kind));
-            let time = |legs: &[_]| super::in_piece::polyline_seconds(machine, exact, legs, rapid);
+            let time = |legs: &[_]| travel.seconds(exact, legs, feeds.link);
             let origin = Vec3::ZERO;
             let land = |height: f64| delta + axis * (above_to + safe).min(height);
             let a = axis * lift;
@@ -246,18 +362,13 @@ impl Estimate {
                 retract,
             }
         };
-        let result = evaluate(machine, feeds);
+        let result = evaluate(travel, feeds);
         if let Some(log) = &checks.options.runtime.timing_log
             && checks.options.transfers.between == Between::Quickest
         {
             let order = result.order(Between::Quickest);
-            let owned = machine.map(|m| log.machine(m));
-            log.keep(move |now| {
-                let machine = owned
-                    .as_deref()
-                    .map(|(model, setup)| MachineAdmissible { model, setup });
-                evaluate(machine, now).order(Between::Quickest) == order
-            });
+            let retained = travel.retain(log);
+            log.keep(move |now| evaluate(retained.travel(), now).order(Between::Quickest) == order);
         }
         let Self {
             stay_down,
@@ -357,6 +468,234 @@ mod tests {
             slow_floor.order(Between::StayLow),
             [Way::StayDown, Way::MinimumLift, Way::Retract]
         );
+    }
+
+    /// X joint speed in mm/s, a tenth of the other joints'.
+    const SLOW: f64 = 20.0;
+    const LINK: f64 = 3000.0;
+    /// Above the profiles' 12000 mm/min, or 200 mm/s, feed ceiling.
+    const FAST: Feed = Feed::PerMinute(60_000.0);
+
+    /// A bundled machine with a slow X joint and other changes.
+    fn model(name: &str, edit: impl FnOnce(&mut chipwise_tools::Machine)) -> MachineModel {
+        let profile = chipwise_kinematics::profiles::named(name).unwrap();
+        let mut machine = profile.machine().clone();
+        machine.linear_motion.as_mut().unwrap().x.max_velocity = Some(SLOW);
+        edit(&mut machine);
+        MachineModel::from_machine(&machine).unwrap()
+    }
+
+    fn on<'a>(model: &'a MachineModel, setup: &'a Setup) -> Option<MachineAdmissible<'a>> {
+        Some(MachineAdmissible { model, setup })
+    }
+
+    /// Seconds of one straight leg from the origin.
+    fn time(travel: Travel<'_>, to: Vec3, feed: Feed) -> f64 {
+        travel.seconds(true, &[([0.0; 3], to.to_array(), feed)], LINK)
+    }
+
+    fn near(actual: f64, expected: f64, relative: f64) -> bool {
+        (actual / expected - 1.0).abs() <= relative
+    }
+
+    /// An indexed trunnion holding the tool tilted in the part's YZ plane
+    /// moves its joints as a three-axis machine with the part mounted at
+    /// that tilt. Both inverse branches give that frame up to sign. Along
+    /// part X only the slow X joint moves, and across the tool in the tilt
+    /// plane only Y. Without a held state, as between pieces, the slowest
+    /// joint limits every direction.
+    #[test]
+    fn a_held_indexed_table_times_like_the_same_mount_on_three_axes() {
+        use chipwise_geom::glam::{DMat4, DQuat};
+        let axis = Vec3::new(0.0, 0.6, 0.8);
+        let across = Vec3::new(0.0, 0.8, -0.6);
+        let table = model("xyzac-table-table", |_| {});
+        let upright = Setup::default();
+        let held = Travel::held(on(&table, &upright), Unit3::new(axis).unwrap());
+        let rows = held.joints.expect("a held frame");
+        // A large translation swallows a unit displacement if directions
+        // are reconstructed by differencing transformed positions.
+        let mut distant = upright.clone();
+        for index in [3, 7, 11] {
+            distant.work_from_part[index] = 2.0_f64.powi(55);
+        }
+        let shifted = Travel::held(on(&table, &distant), Unit3::new(axis).unwrap());
+        assert_eq!(shifted.joints, Some(rows));
+        assert!((rows[2].dot(axis).abs() - 1.0).abs() < 1e-9, "{rows:?}");
+
+        let linear = model("xyz", |_| {});
+        let tilted = DMat4::from_quat(DQuat::from_rotation_arc(axis, Vec3::Z));
+        let mounted = Setup {
+            work_from_part: tilted.transpose().to_cols_array(),
+            ..Setup::default()
+        };
+        let three = Travel::turning(on(&linear, &mounted));
+        let up = axis * 10.0;
+        let over = up + (Vec3::X + across) * 150.0;
+        let point = |p: Vec3| p.to_array();
+        let runs = [
+            vec![([0.0; 3], point(Vec3::X * 300.0), FAST)],
+            vec![([0.0; 3], point(across * 300.0), FAST)],
+            vec![
+                ([0.0; 3], point(up), Feed::PerMinute(LINK)),
+                (point(up), point(over), Feed::Rapid),
+                (point(over), point(over - up), Feed::PerMinute(LINK)),
+            ],
+        ];
+        for run in &runs {
+            for exact in [true, false] {
+                let (a, b) = (
+                    held.seconds(exact, run, LINK),
+                    three.seconds(exact, run, LINK),
+                );
+                assert!(near(a, b, 1e-9), "{a} {b}");
+            }
+        }
+        assert!(near(time(held, Vec3::X * 300.0, FAST), 300.0 / SLOW, 0.02));
+        let quick = time(held, across * 300.0, FAST);
+        assert!(1.5 < quick && quick < 2.0, "{quick}");
+
+        let turning = Travel::turning(on(&table, &upright));
+        assert!(turning.joints.is_none());
+        for direction in [Vec3::X, across] {
+            let slowest = time(turning, direction * 300.0, FAST);
+            assert!(near(slowest, 300.0 / SLOW, 0.02), "{slowest}");
+        }
+    }
+
+    /// A head turns only the tool, so between pieces, where the rotaries
+    /// may turn, its joints still follow the work axes. A table may turn
+    /// the part's displacement anywhere. Held about a tool axis that a
+    /// table rotary can spin freely, the table's frame stays unknown; held
+    /// tilted, a head over a table has one frame up to sign.
+    #[test]
+    fn only_motion_that_cannot_turn_the_part_keeps_the_joint_frame() {
+        let upright = Setup::default();
+        let head = model("xyzbc-head-head", |_| {});
+        let between = Travel::turning(on(&head, &upright));
+        assert!(near(
+            time(between, Vec3::X * 300.0, FAST),
+            300.0 / SLOW,
+            0.02
+        ));
+        let quick = time(between, Vec3::Y * 300.0, FAST);
+        assert!(1.5 < quick && quick < 2.0, "{quick}");
+
+        let table = model("xyzac-table-table", |_| {});
+        let between = Travel::turning(on(&table, &upright));
+        assert!(near(
+            time(between, Vec3::Y * 300.0, FAST),
+            300.0 / SLOW,
+            0.02
+        ));
+
+        assert!(
+            Travel::held(on(&table, &upright), Unit3::Z)
+                .joints
+                .is_none()
+        );
+        assert!(Travel::held(on(&head, &upright), Unit3::Z).joints.is_some());
+        let mixed = model("xyzbc-head-table", |_| {});
+        assert!(
+            Travel::held(on(&mixed, &upright), Unit3::Z)
+                .joints
+                .is_none()
+        );
+        let tilted = Unit3::new(Vec3::new(0.3, -0.4, 0.8)).unwrap();
+        assert!(Travel::held(on(&mixed, &upright), tilted).joints.is_some());
+    }
+
+    /// Without jerk the block estimate keeps the feed ceiling and each
+    /// joint's own share. Without accelerations it runs at constant speed.
+    /// Without joint velocities or a rapid ceiling a rapid runs at the link
+    /// feed, as without a machine, where every leg runs at its feed.
+    #[test]
+    fn missing_limits_fall_back_to_what_is_known() {
+        let upright = Setup::default();
+        let along = |travel, direction: Vec3, feed| time(travel, direction * 300.0, feed);
+        let no_jerk = model("xyz", |m| m.max_jerk_mm_s3 = None);
+        let travel = Travel::turning(on(&no_jerk, &upright));
+        // Trapezoids with 1000 mm/s² ramps: 300 / v + v / 1000.
+        assert!(near(along(travel, Vec3::X, FAST), 15.02, 1e-9));
+        assert!(near(along(travel, Vec3::Y, FAST), 1.7, 1e-9));
+
+        let unramped = |m: &mut chipwise_tools::Machine| {
+            m.max_jerk_mm_s3 = None;
+            let motion = m.linear_motion.as_mut().unwrap();
+            for axis in [&mut motion.x, &mut motion.y, &mut motion.z] {
+                axis.max_acceleration = None;
+            }
+        };
+        let constant = model("xyz", unramped);
+        let travel = Travel::turning(on(&constant, &upright));
+        assert!(near(along(travel, Vec3::X, FAST), 15.0, 1e-9));
+        assert!(near(along(travel, Vec3::Y, FAST), 1.5, 1e-9));
+
+        let unlimited = |m: &mut chipwise_tools::Machine| {
+            m.max_rapid_mm_min = None;
+            let motion = m.linear_motion.as_mut().unwrap();
+            for axis in [&mut motion.x, &mut motion.y, &mut motion.z] {
+                axis.max_velocity = None;
+            }
+        };
+        let bare = model("xyz", |m| {
+            unramped(m);
+            unlimited(m);
+        });
+        let travel = Travel::turning(on(&bare, &upright));
+        assert!(near(along(travel, Vec3::Y, Feed::Rapid), 6.0, 1e-9));
+        assert!(near(along(travel, Vec3::Y, FAST), 1.5, 1e-9));
+        // With jerk, a rapid without any ceiling leaves the jerk estimate
+        // for the block estimate at the link feed, ramped.
+        let jerk_only = model("xyz", unlimited);
+        let travel = Travel::turning(on(&jerk_only, &upright));
+        assert!(near(along(travel, Vec3::Y, Feed::Rapid), 6.05, 1e-9));
+
+        let travel = Travel::turning(None);
+        assert!(near(along(travel, Vec3::Y, FAST), 0.3, 1e-9));
+        assert!(near(along(travel, Vec3::Y, Feed::Rapid), 6.0, 1e-9));
+    }
+
+    /// A decision replayed through a timing log times its legs on the
+    /// same model and frame as planning afresh.
+    #[test]
+    fn a_retained_travel_times_as_a_fresh_one() {
+        let upright = Setup::default();
+        let tilted = Unit3::new(Vec3::new(0.0, 0.6, 0.8)).unwrap();
+        let models =
+            ["xyz", "xyzac-table-table", "xyzbc-head-head"].map(|name| model(name, |_| {}));
+        let run = [
+            ([0.0; 3], [0.0, 0.0, 5.0], Feed::PerMinute(LINK)),
+            ([0.0, 0.0, 5.0], [80.0, -30.0, 5.0], Feed::Rapid),
+            (
+                [80.0, -30.0, 5.0],
+                [80.0, -30.0, 0.0],
+                Feed::PerMinute(500.0),
+            ),
+        ];
+        let mut travels = vec![Travel::turning(None)];
+        for model in &models {
+            travels.push(Travel::turning(on(model, &upright)));
+            travels.push(Travel::held(on(model, &upright), tilted));
+        }
+        for travel in travels {
+            let log = TimingLog::new(MoveFeeds {
+                cut: 1.0,
+                lead: 1.0,
+                plunge: 1.0,
+                ramp: 1.0,
+                retract: 1.0,
+                link: LINK,
+                rapid: None,
+            });
+            let retained = travel.retain(&log);
+            for exact in [true, false] {
+                assert_eq!(
+                    retained.travel().seconds(exact, &run, LINK),
+                    travel.seconds(exact, &run, LINK)
+                );
+            }
+        }
     }
 
     #[test]

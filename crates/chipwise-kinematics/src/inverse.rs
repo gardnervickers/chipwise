@@ -89,6 +89,57 @@ pub(crate) fn nearest_equivalent(degrees: f64, reference: f64) -> f64 {
 }
 
 impl MachineModel {
+    /// Part directions of linear joints for nominal translation rate limits.
+    /// Row signs are arbitrary, since only absolute velocity matters. With
+    /// a held tool axis, all inverse branches must agree up to sign. Without
+    /// a held axis, only a frame independent of rotary state is returned.
+    /// These rows exclude any travel induced by rotary motion itself.
+    pub fn linear_rate_axes(&self, setup: &Setup, held_axis: Option<Unit3>) -> Option<[Vec3; 3]> {
+        if !self
+            .rotaries()
+            .iter()
+            .any(|stage| stage.side == RotarySide::Table)
+        {
+            let frame = crate::WorkFrame::new(setup.work_from_part).ok()?;
+            return Some(
+                [Vec3::X, Vec3::Y, Vec3::Z]
+                    .map(|unit| Vec3::from_array(frame.part_vector(unit.to_array()))),
+            );
+        }
+        let axis = held_axis?;
+        let pose = Pose {
+            tip: [0.0; 3],
+            axis: axis.get().to_array(),
+        };
+        let near = setup.start_joints.unwrap_or([0.0; 6]);
+        let solutions = self.inverse(setup, pose, near, 0.0).ok()?;
+        let kinematics = self.kinematics(setup).ok()?;
+        let rows_at = |joints| {
+            let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|unit| {
+                Vec3::from_array(crate::joint_delta(&*kinematics, unit.to_array(), joints))
+            });
+            [
+                Vec3::new(x.x, y.x, z.x),
+                Vec3::new(x.y, y.y, z.y),
+                Vec3::new(x.z, y.z, z.z),
+            ]
+        };
+        let table = |name| {
+            self.rotaries()
+                .iter()
+                .any(|rotary| rotary.name == name && rotary.side == RotarySide::Table)
+        };
+        let mut rows = solutions.iter().map(|solution| {
+            let free_table = solution.free_joints.iter().any(|&name| table(name));
+            let coupled = solution.continuous && solution.free_joints.is_empty();
+            (!free_table && !coupled).then(|| rows_at(solution.joints))
+        });
+        let first = rows.next()??;
+        let agree = |a: Vec3, b: Vec3| (a - b).length() <= 1e-9 || (a + b).length() <= 1e-9;
+        rows.all(|other| other.is_some_and(|other| (0..3).all(|i| agree(first[i], other[i]))))
+            .then_some(first)
+    }
+
     /// Enumerates one inverse branch per distinct solution modulo a turn.
     /// Each result describes all independent full turns within physical travel.
     /// A continuous inverse returns a representative near the supplied joints.
