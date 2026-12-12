@@ -188,6 +188,7 @@ impl GateRun {
                         stage: error.stage,
                         detail: error.detail.clone(),
                         plan_error: error.plan_error.take(),
+                        finding: error.finding.clone(),
                     }),
                     ..Self::default()
                 })

@@ -31,6 +31,9 @@ use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{Span, Toolpath};
 
+mod execution;
+pub use execution::*;
+
 /// Ordered stages of the chain and of the checks that follow it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
@@ -65,6 +68,15 @@ pub struct Failure {
     pub detail: String,
     /// Original pipeline diagnostic, including its part-frame witness.
     pub plan_error: Option<Box<PlanError>>,
+    /// Located lowering or posting diagnostic, when execution failed.
+    pub finding: Option<Box<chipwise_finding::Finding>>,
+}
+
+fn execution_failure(stage: Stage, error: ChainError) -> Failure {
+    Failure {
+        finding: Some(Box::new(error.finding())),
+        ..failure(stage, error)
+    }
 }
 
 impl fmt::Display for Failure {
@@ -92,6 +104,7 @@ pub fn failure(stage: Stage, detail: impl fmt::Display) -> Failure {
         stage,
         detail: detail.to_string(),
         plan_error: None,
+        finding: None,
     }
 }
 
@@ -341,6 +354,7 @@ fn with_environment<'scene, T>(
                 stage,
                 detail: e.to_string(),
                 plan_error: Some(Box::new(e)),
+                finding: None,
             }
         })?
     };
@@ -374,15 +388,17 @@ pub struct LowerInput<'a> {
 }
 
 /// Machine-lowered job and the configuration required for posting and decoding.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LowerOutput {
     /// Ordered TCP motion and events across all operations.
     pub lowered: Lowered,
     /// Canonical and lowered arc counts. The posted count is still zero.
     pub arcs: ArcCounts,
-    machine: MachineModel,
+    /// Machine used to lower this motion.
+    pub machine: MachineModel,
     setup: Setup,
     options: LowerOptions,
+    collision_preview: bool,
 }
 
 /// Lower a complete job in one kinematics call so motion state carries across operations.
@@ -391,64 +407,37 @@ pub struct LowerOutput {
 /// every used assembly in the shared scene and stock, using the maximum material
 /// radius for sweep bounds. This can reject a move that clears the active tool.
 pub fn lower(input: LowerInput<'_>) -> Result<LowerOutput, Failure> {
-    if input.paths.is_empty() {
-        return Err(failure(Stage::Lower, "At least one toolpath is required"));
-    }
-    let mut clearances = Vec::new();
-    let mut levers = BTreeMap::new();
-    let mut radius = 0.0_f64;
-    let tool_ids: BTreeSet<_> = input.paths.iter().map(|path| &path.tool.0).collect();
-    for id in tool_ids {
-        let tool = input
-            .tools
-            .get(id)
-            .ok_or_else(|| failure(Stage::Lower, format!("Missing assembly for tool {id}")))?;
-        let clearance = lowering_clearance(input.scene, tool.assembly, Some(input.stock))
-            .map_err(|e| failure(Stage::Lower, e))?;
-        radius = radius.max(clearance.clearance_radius_mm());
-        clearances.push((id.as_str(), clearance));
-        levers.insert(
-            id.clone(),
-            tool.axis_lever_mm.unwrap_or_else(|| tool.assembly.reach()),
-        );
-    }
-    let options = LowerOptions {
-        tolerance: input.tolerance,
-        tool_axis_levers: levers,
-        clearance_radius_mm: radius,
-        ..LowerOptions::default()
-    };
-    let all = AssemblyClearance(&clearances);
-    let clearance: &dyn PoseClearance = match clearances.as_slice() {
-        [(_, only)] => only,
-        _ => &all,
-    };
-    let lowered = chipwise_kinematics::lower(
-        input.paths,
-        input.machine,
-        input.setup,
-        &options,
-        Some(clearance),
+    lower_program(
+        input,
+        &Default::default(),
+        ClearancePolicy::AllTools,
+        RunMode::Checked(None),
+        None,
     )
-    .map_err(|e| failure(Stage::Lower, e))?;
-    let arcs = ArcCounts {
-        canonical: input.paths.iter().map(canonical_arcs).sum(),
-        lowered: lowered
-            .moves()
-            .filter(|m| matches!(m.motion, TcpMotion::Arc { .. }))
-            .count(),
-        posted: 0,
-    };
-    Ok(LowerOutput {
-        lowered,
-        arcs,
-        machine: input.machine.clone(),
-        setup: input.setup.clone(),
-        options,
-    })
+    .map_err(|e| execution_failure(Stage::Lower, e))
 }
 
 impl LowerOutput {
+    /// Options used for lowering and independent readback.
+    pub fn options(&self) -> &LowerOptions {
+        &self.options
+    }
+
+    /// The mounting the motion was lowered for, seated on the machine's
+    /// table when the setup fits it.
+    pub fn setup(&self) -> &Setup {
+        &self.setup
+    }
+
+    /// Request the XYZ readback gate for a stock-aware operation.
+    pub fn require_xyz_rapid_clearance(&mut self, operation: &str, requested: Option<f64>) {
+        if let Some(setup_clearance) = self.options.xyz_entry_clearance_z {
+            self.options.xyz_rapid_clearance_by_op.insert(
+                operation.into(),
+                requested.map_or(setup_clearance, |z| z.max(setup_clearance)),
+            );
+        }
+    }
     /// Split into the lowered motion and the machine, setup and options it was lowered with,
     /// for an independent decode of the posted program.
     pub fn into_parts(self) -> (Lowered, MachineModel, Setup, LowerOptions) {
@@ -482,19 +471,18 @@ pub struct PostOutput {
 /// chosen controller's pivot post instead (`tcp::pivot_for`).
 pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<PostOutput, Failure> {
     let chosen = lookup_dialect(input.dialect)?;
-    let dialect = tcp::pivot_for(chosen.as_ref(), &lowering.machine).unwrap_or(chosen);
-    let request = tcp::Request {
-        lowered: &lowering.lowered,
-        machine: &lowering.machine,
-        setup: &lowering.setup,
-        tools: input.assignments,
-        operation_names: &BTreeMap::new(),
-        work_offset: input.work_offset,
-        header_comments: input.header_comments,
-        lowering_options: Some(&lowering.options),
-    };
-    let program = tcp::post(&request, dialect.as_ref(), &tcp::Options::default())
-        .map_err(|e| failure(Stage::Post, e))?;
+    let program = post_program(
+        lowering,
+        ControllerPost {
+            dialect: chosen.as_ref(),
+            options: &tcp::Options::default(),
+            assignments: input.assignments,
+            operation_names: &BTreeMap::new(),
+            work_offset: input.work_offset,
+            header_comments: input.header_comments,
+        },
+    )
+    .map_err(|e| execution_failure(Stage::Post, e))?;
     let posted = program
         .text
         .lines()
@@ -542,50 +530,4 @@ pub fn canonical_arcs(path: &Toolpath) -> usize {
             _ => 0,
         })
         .sum()
-}
-
-struct AssemblyClearance<'a>(&'a [(&'a str, ContactPoseClearance<'a>)]);
-
-impl PoseClearance for AssemblyClearance<'_> {
-    fn machine_geometry(&self, id: &str) -> Option<MachineGeometry<'_>> {
-        self.0
-            .iter()
-            .find(|(tool, _)| *tool == id)?
-            .1
-            .machine_geometry(id)
-    }
-
-    fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
-        self.0
-            .iter()
-            .map(|(_, tool)| tool.pose_margin(tip, axis))
-            .fold(f64::INFINITY, f64::min)
-    }
-
-    fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
-        self.0
-            .iter()
-            .all(|(_, tool)| tool.translation_is_clear(from, to, axis))
-    }
-
-    fn rotation_is_clear(
-        &self,
-        center: Point3,
-        direction: Unit3,
-        tip: Point3,
-        axis: Unit3,
-        travel: f64,
-    ) -> bool {
-        self.0
-            .iter()
-            .all(|(_, tool)| tool.rotation_is_clear(center, direction, tip, axis, travel))
-    }
-
-    fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
-        self.0
-            .iter()
-            .filter_map(|(_, tool)| tool.path_clear(poses, bounds).err())
-            .min()
-            .map_or(Ok(()), Err)
-    }
 }

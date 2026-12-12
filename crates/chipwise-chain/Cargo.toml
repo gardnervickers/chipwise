@@ -14,3 +14,6 @@ chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-post = { path = "../chipwise-post" }
 chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-toolpath = { path = "../chipwise-toolpath", default-features = false }
+chipwise-finding = { path = "../chipwise-finding" }
+serde_json.workspace = true
+sha2.workspace = true
