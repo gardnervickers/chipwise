@@ -317,3 +317,42 @@ fn profile_assemblies_sweep_the_actual_nose_and_reject_wrong_stock_tools() {
         );
     }
 }
+
+#[test]
+fn path_json_includes_time_and_load_statistics() {
+    let output = Command::new(env!("CARGO_BIN_EXE_chipwise-loads"))
+        .args([
+            "path",
+            "--profile",
+            "examples/profile.json",
+            "--stock",
+            "examples/stock.json",
+            "--path",
+            "examples/path.json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let summary = &v["summary"];
+    // Four 34 mm passes and two links (1.5 + 3 mm) at 6 mm/s.
+    let seconds = summary["air_s"].as_f64().unwrap() + summary["cutting_s"].as_f64().unwrap();
+    assert!((seconds - 140.5 / 6.).abs() < 1e-9);
+    assert_eq!(summary["unknown_s"], 0.);
+    let peak = v["samples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            s["reading"]["loads"]["peak_resultant_force_n"]
+                .as_f64()
+                .unwrap()
+        })
+        .fold(0., f64::max);
+    assert_eq!(summary["force_n"]["peak"], peak);
+    assert!(summary["spindle_pct"]["p95"].as_f64().unwrap() > 0.);
+}

@@ -44,6 +44,7 @@ footer{font-size:13px}
 <div class="row"><small>SIMULATED LOAD &nbsp; / &nbsp; <span id="clock"></span></small>
 <div>Tick marks show 100% of each limit &nbsp; <button id="peak">Jump to peak force</button></div></div>
 <div id="meters"></div>
+<p id="times"></p><p id="distribution"></p>
 <div id="key">
 <span style="--ink:#087868">Programmed cut</span><span style="--ink:#3558c7">Suggested feed</span>
 <span style="--ink:#c74024">Limit exceeded</span><span style="--ink:#99abb3">Air</span>
@@ -74,6 +75,13 @@ const rows = report.samples;
 const fmt = (v, digits=3) => Number.isFinite(v) ? Number(v.toPrecision(digits)).toString() : "—";
 const set = (id, text) => el(id).textContent = text;
 set("tool", [report.machine, report.tool, report.material].join(" · "));
+const {cutting_s, air_s, unknown_s, overload_duration_s, spindle_pct, force_n} = report.summary;
+set("times", "Cutting " + fmt(cutting_s,4) + " s · Air " + fmt(air_s,4) + " s · Unknown " +
+  fmt(unknown_s,4) + " s · Above spindle capacity " + fmt(overload_duration_s,4) + " s");
+const distribution = (label, stats, unit) => label + (stats ?
+  " mean " + fmt(stats.mean) + unit + " · SD " + fmt(stats.std_dev) + unit +
+  " · P95 " + fmt(stats.p95) + unit + " · peak " + fmt(stats.peak) + unit : " statistics unavailable");
+set("distribution", distribution("Spindle",spindle_pct,"%") + "   /   " + distribution("Force",force_n," N"));
 const over = rows.filter(s => s.reading.status === "exceeds_limits");
 const knownLength = rows.every(s => Number.isFinite(s.distance_mm) && s.reading.loads);
 set("count", rows.length.toLocaleString() + " samples · " +

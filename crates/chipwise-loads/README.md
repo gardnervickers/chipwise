@@ -102,6 +102,53 @@ if let Some(peak) = run.report.peak(Metric::SpindleUtilization) {
 
 See [the external library tests](tests/library.rs) for complete examples.
 
+### Strategy assertions and manual comparisons
+
+Use the report returned by `analyze_path` or `analyze_paths`. For example,
+a strategy test with its own force and spindle limits can use
+
+```rust
+let loads = &run.report;
+assert!(loads.peak_spindle_pct().expect("spindle coverage") < 85.0);
+assert!(loads.peak_force_n().expect("force coverage") < 400.0);
+assert!(loads.overload_duration_s().expect("spindle coverage") < 0.1);
+let force = loads.statistics(Metric::PeakResultantForceN).unwrap();
+let p99 = loads.percentile(Metric::PeakResultantForceN, 99.).unwrap();
+let seconds = loads.duration_above(Metric::PeakResultantForceN, 300.).unwrap();
+println!("{} N std. dev., {p99} N P99, {seconds} s above 300 N", force.std_dev);
+```
+
+These queries return `None` for an empty report or any missing value of
+the requested metric. Use `peak(metric)` to locate the largest **known**
+sample when diagnosing partial coverage. Generic spindle utilization is a
+fraction. `peak_spindle_pct()` and the summary's `spindle_pct` use percent.
+Overload duration counts seconds strictly above spindle capacity, counting
+simultaneous power and torque excess once. Other limits can be checked
+individually with `duration_above`.
+
+`summary()` totals resolved cutting, sampled air and unknown feed seconds
+separately. Travel gaps and dwells have no weight. Mean, population standard
+deviation and percentiles include zero-load air cuts. Each sample is weighted
+by its interval duration even where adaptive sampling puts many probes close
+together. The percentile is the smallest observed value covering the requested
+percentage of time, from 0 to 100. The path CLI's JSON and offline plot include
+the same summary. For your own serializer use `report.with_summary()`.
+
+### Physics checks
+
+Run the small replay cases with
+`cargo nextest run --cargo-profile quick -p chipwise-loads -E 'package(chipwise-loads)'`.
+The [slot and facing cases](tests/convergence.rs) compare integrated swept
+area, simulated stock loss and constant-energy power to analytical sections
+at three pitches. They refine path and axial sampling along with the grid.
+The face mill can lose support at the stock exit. The test integrates the
+display estimate across the whole pass and checks that any missing strict
+readings remain visible. The [corner case](tests/corner.rs) checks the chip
+and force rise against the previous slot boundary. The [axial cases](tests/surface.rs)
+check ramp volume, drill point geometry, torque, thrust and recuts.
+These are numerical checks of the model under specified assumptions. They
+do not establish measured machine accuracy or rule out peaks between probes.
+
 ## Workbench playback
 
 Toggle **Loads** beside the simulation timeline to show or hide the overlay.

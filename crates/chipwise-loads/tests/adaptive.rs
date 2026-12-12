@@ -77,6 +77,15 @@ fn residual_rib_refinement_detects_the_second_overloaded_move() {
     assert!(crossing_peak(&fixed) < 105.);
     assert!(crossing_peak(&adaptive) > 105.);
     assert!((crossing_peak(&adaptive) - crossing_peak(&dense)).abs() < 1.);
+    // The extra probes cluster at transitions. A time-weighted mean
+    // should still agree with a uniformly dense reference.
+    let force = adaptive.report.summary().force_n.unwrap();
+    let reference = dense.report.summary().force_n.unwrap();
+    assert!(
+        (force.mean - reference.mean).abs() < 0.5,
+        "{force:?} vs {reference:?}"
+    );
+    assert!((force.std_dev - reference.std_dev).abs() < 0.5);
     // Two 14 mm slots plus the swept crossing of the residual rib.
     let exact = 2. * (14. * 6.35 * 2. + 0.25 * 6.35);
     assert!((adaptive.report.predicted_removed_mm3.unwrap() - exact).abs() < 0.2);

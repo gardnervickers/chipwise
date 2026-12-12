@@ -128,7 +128,7 @@ fn run() -> Result<(), String> {
                 .and_then(|mut f| f.write_all(plot::html(&report).as_bytes()))
                 .map_err(|e| format!("{path}: {e}"))?;
         }
-        serde_json::to_writer(&mut stdout, &report).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut stdout, &report.with_summary()).map_err(|e| e.to_string())?;
     }
     writeln!(stdout).map_err(|e| e.to_string())
 }

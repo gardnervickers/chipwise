@@ -4,9 +4,11 @@ pub mod plot;
 mod query;
 mod rates;
 mod replay;
+mod statistics;
 pub use query::{Metric, Peak};
 pub use rates::{Calculator, Policy, Reading};
 pub use replay::{ReplayConfig, ReplayOptions, analyze, analyze_with_tools};
+pub use statistics::{Statistics, Summary};
 
 use chipwise_feeds::physics::{Band, Contact, MillingEdge, Motion, SurfaceBand};
 use chipwise_stockview::{BandResolution, Engagement, EngagementDensity, EngagementHeading};
