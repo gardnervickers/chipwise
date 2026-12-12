@@ -3,7 +3,7 @@ use super::{Coverage, Prediction};
 use crate::{CommandStatus, FeedsError};
 
 /// Omit process limits that do not apply. Machine limits always apply.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct Limits {
     pub min_chip_mm: Option<f64>,
     pub max_chip_mm: Option<f64>,
@@ -12,7 +12,8 @@ pub struct Limits {
     pub max_stress_mpa: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LimitId {
     MinRpm,
     MaxRpm,
@@ -26,7 +27,7 @@ pub enum LimitId {
     StressMpa,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Margin {
     pub id: LimitId,
     pub bound: f64,

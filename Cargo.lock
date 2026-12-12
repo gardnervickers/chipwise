@@ -582,6 +582,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "chipwise-loads"
+version = "0.1.0"
+dependencies = [
+ "chipwise-cutter",
+ "chipwise-feeds",
+ "chipwise-geom",
+ "chipwise-stockview",
+ "chipwise-toolpath",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "chipwise-ops-multiaxis"
 version = "0.1.0"
 dependencies = [

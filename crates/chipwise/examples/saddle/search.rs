@@ -20,13 +20,44 @@ fn estimate(plan: &chipwise::Plan) -> f64 {
     seconds
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize)]
 pub(super) enum Policy {
     Axial,
     Geometry,
     Diverse,
     Six,
+    Custom,
     Exhaustive,
+}
+
+/// Limits are per spacing round. Reserve frames come from the nominal ranking.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Rule {
+    pub policy: Policy,
+    pub nominal: usize,
+    pub reserve: usize,
+    #[serde(default)]
+    pub best_of_round: bool,
+    #[serde(default)]
+    pub frames: Vec<Frame>,
+}
+
+impl Rule {
+    pub fn baseline(policy: Policy) -> Self {
+        let (nominal, reserve) = match policy {
+            Policy::Axial => (1, 2),
+            Policy::Exhaustive => (6, 6),
+            _ => (2, 2),
+        };
+        Self {
+            policy,
+            nominal,
+            reserve,
+            best_of_round: false,
+            frames: vec![],
+        }
+    }
 }
 
 fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
@@ -44,6 +75,57 @@ fn search(part: &Part, tool: &str, h: f64, all: bool) -> Value {
 }
 
 pub(super) fn evaluate(part: &Part, tool: &str, h: f64, policy: Policy, coupon: Coupon) -> Value {
+    live(part, tool, h, &Rule::baseline(policy), coupon)
+}
+
+pub(super) fn live(part: &Part, tool: &str, h: f64, rule: &Rule, coupon: Coupon) -> Value {
+    let start = Instant::now();
+    let geometry = if matches!(rule.policy, Policy::Geometry | Policy::Diverse) {
+        match geometry::candidates(part, coupon) {
+            Ok(v) => v,
+            Err(e) => return json!({"tool":tool,"target_mm":h,"error":e.to_string()}),
+        }
+    } else {
+        vec![]
+    };
+    let mut result = select(tool, h, rule, geometry, true, |frame, reserve| {
+        let candidate = prepare(
+            part,
+            "pm728vt",
+            tool,
+            Directed(frame, reserve),
+            coupon,
+            Some(h),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((estimate(&candidate.plan), move || {
+            let r = measure(candidate, part, None).map_err(|e| e.to_string())?;
+            let fine = &r["fine"];
+            Ok(
+                json!({"machine_s":r["machine_s"],"peak_mm":fine["relief"]["max_mm"],
+                "bracket_fraction":fine["relief"]["coverage"],"sweep_fraction":fine["relief"]["sweep_coverage"],
+                "grids":fine["grids"],"pass":direction::meets_target(fine,h)}),
+            )
+        }))
+    });
+    result["elapsed_ms"] = json!(start.elapsed().as_secs_f64() * 1000.);
+    result
+}
+
+// A plan exposes its estimate and a one-shot check. The ranker never gets
+// the measured outcome until it consumes the check, even on recorded data.
+pub(super) fn select<C>(
+    tool: &str,
+    h: f64,
+    rule: &Rule,
+    geometry: Vec<Frame>,
+    live: bool,
+    plan: impl Fn(Frame, bool) -> Result<(f64, C), String> + Sync,
+) -> Value
+where
+    C: FnOnce() -> Result<Value, String> + Send,
+{
+    let policy = rule.policy;
     let all = policy == Policy::Exhaustive;
     let start = Instant::now();
     let mut attempts = Vec::new();
@@ -56,12 +138,12 @@ pub(super) fn evaluate(part: &Part, tool: &str, h: f64, policy: Policy, coupon: 
     if all || policy == Policy::Six {
         frames.extend([Rising, Falling]);
     }
+    if policy == Policy::Custom {
+        frames = rule.frames.clone();
+    }
     let geometry_driven = matches!(policy, Policy::Geometry | Policy::Diverse);
     if geometry_driven {
-        frames = match geometry::candidates(part, coupon) {
-            Ok(v) => v,
-            Err(e) => return json!({"tool":tool,"target_mm":h,"error":e.to_string()}),
-        };
+        frames = geometry;
     }
     if policy == Policy::Diverse {
         geometry::diversify(&mut frames);
@@ -71,32 +153,23 @@ pub(super) fn evaluate(part: &Part, tool: &str, h: f64, policy: Policy, coupon: 
     for reserve in [false, true] {
         let mut pool = Vec::new();
         planned += frames.len();
-        let batch: Vec<_> = frames
-            .par_iter()
-            .map(|&frame| {
-                let candidate = prepare(
-                    part,
-                    "pm728vt",
-                    tool,
-                    Directed(frame, reserve),
-                    coupon,
-                    Some(h),
-                )
-                .map_err(|e| e.to_string());
-                (frame, candidate)
-            })
-            .collect();
+        let build = |&frame: &Frame| (frame, plan(frame, reserve));
+        let batch: Vec<_> = if live {
+            frames.par_iter().map(build).collect()
+        } else {
+            frames.iter().map(build).collect()
+        };
         for (frame, result) in batch {
             let id = format!("{frame:?}");
             match result {
-                Ok(p) => pool.push((estimate(&p.plan), frame, p)),
+                Ok((estimate, check)) => pool.push((estimate, frame, check)),
                 Err(e) => {
                     attempts.push(json!({"frame":id,"reserve":reserve,"error":e.to_string()}))
                 }
             }
         }
         // Preserve frame order on ties regardless of parallel completion.
-        // If the first proposal fails the sampled screen, retry the two
+        // If the first proposal fails the sampled screen, retry the
         // retained frames with the same spacing reserve as the oracle.
         if !all {
             pool.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -117,18 +190,14 @@ pub(super) fn evaluate(part: &Part, tool: &str, h: f64, policy: Policy, coupon: 
                         pool.swap(1, other);
                     }
                 }
-                frames = pool.iter().map(|p| p.1).take(2).collect();
+                frames = pool.iter().map(|p| p.1).take(rule.reserve).collect();
             }
-            pool.truncate(if reserve || geometry_driven || policy == Policy::Six {
-                2
-            } else {
-                1
-            });
+            pool.truncate(if reserve { rule.reserve } else { rule.nominal });
         }
-        for (score, frame, candidate) in pool {
+        for (score, frame, check) in pool {
             let mut entry =
                 json!({"frame":format!("{frame:?}"),"reserve":reserve,"estimate_s":score});
-            if preview.is_none() {
+            if live && preview.is_none() {
                 let ms = start.elapsed().as_secs_f64() * 1000.;
                 if !all {
                     eprintln!(
@@ -139,15 +208,13 @@ pub(super) fn evaluate(part: &Part, tool: &str, h: f64, policy: Policy, coupon: 
                 preview = Some(ms);
             }
             checked += 1;
-            match measure(candidate, part, None) {
+            match check() {
                 Ok(r) => {
-                    entry["machine_s"] = r["machine_s"].clone();
-                    entry["peak_mm"] = r["fine"]["relief"]["max_mm"].clone();
-                    entry["bracket_fraction"] = r["fine"]["relief"]["coverage"].clone();
-                    entry["sweep_fraction"] = r["fine"]["relief"]["sweep_coverage"].clone();
-                    entry["grids"] = r["fine"]["grids"].clone();
-                    let pass = direction::meets_target(&r["fine"], h);
-                    entry["pass"] = json!(pass);
+                    entry
+                        .as_object_mut()
+                        .unwrap()
+                        .extend(r.as_object().unwrap().clone());
+                    let pass = entry["pass"] == true;
                     if pass
                         && let Some(time) = r["machine_s"].as_f64()
                         && time < best
@@ -159,16 +226,16 @@ pub(super) fn evaluate(part: &Part, tool: &str, h: f64, policy: Policy, coupon: 
                 Err(e) => entry["error"] = json!(e.to_string()),
             }
             attempts.push(entry);
-            if !all && winner.is_some() {
+            if !all && !rule.best_of_round && winner.is_some() {
                 break;
             }
         }
-        if !all && winner.is_some() {
+        if !all && (winner.is_some() || frames.is_empty()) {
             break;
         }
     }
     json!({"proposal":proposal,"tool":tool,"target_mm":h,"planned":planned,"checked":checked,"winner":winner,
-        "attempts":attempts,"first_check_ms":preview,"elapsed_ms":start.elapsed().as_secs_f64()*1000.})
+        "attempts":attempts,"first_check_ms":preview})
 }
 
 pub(super) fn compare(all: bool) -> Result<(), Box<dyn Error>> {

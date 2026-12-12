@@ -45,3 +45,4 @@ chipwise-cam-server = { rank = 200, tier = "app" }
 chipwise-report = { rank = 200, tier = "app" }
 chipwise-part-insight = { rank = 200, tier = "app" }
 chipwise-gcode-cli = { rank = 200, tier = "app" }
+chipwise-loads = { rank = 200, tier = "app" }

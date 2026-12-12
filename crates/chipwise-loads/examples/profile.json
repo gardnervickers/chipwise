@@ -1,0 +1,70 @@
+{
+  "machine": {
+    "chipload_scale": 0.9,
+    "description": "Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower in the RPM range than the default mymill profile.",
+    "holder_compliance_um_per_n": 0.0,
+    "max_feed_mm_min": 6000.0,
+    "max_rpm": 4000.0,
+    "min_rpm": 75.0,
+    "name": "pm728vt",
+    "peak_torque_rpm": 1000.0,
+    "power_scale": 0.9,
+    "spindle_power_kw": 0.746,
+    "surface_speed_scale": 0.9,
+    "torque_scale": 0.9
+  },
+  "material": {
+    "chip_thickness_exponent": 0.25,
+    "description": "Generic starting values derived from the original calculator tables.",
+    "name": "aluminum",
+    "tooling": {
+      "carbide": {
+        "chipload_ratio": {
+          "maximum": 0.0125,
+          "minimum": 0.0063
+        },
+        "surface_speed_m_min": {
+          "maximum": 762.0,
+          "minimum": 381.0
+        }
+      },
+      "hss": {
+        "chipload_ratio": {
+          "maximum": 0.0063,
+          "minimum": 0.0031
+        },
+        "surface_speed_m_min": {
+          "maximum": 182.9,
+          "minimum": 91.4
+        }
+      }
+    },
+    "unit_power_kw_per_cm3_min": 0.015017
+  },
+  "family": {
+    "ballnose": false,
+    "description": "General-purpose flat end mills.",
+    "geometry": "flat",
+    "material_adjustments": {
+      "aluminum": {
+        "chipload_scale": 1.0,
+        "surface_speed_scale": 1.0
+      }
+    },
+    "name": "flat_endmill"
+  },
+  "tool": {
+    "ballnose": false,
+    "diameter_mm": 6.35,
+    "family": "flat_endmill",
+    "flute_length_mm": 19,
+    "flutes": 3,
+    "helix_angle_deg": 30.0,
+    "max_deflection_mm": 0.0254,
+    "name": "frozen carbide endmill",
+    "status": "draft",
+    "stickout_mm": 25,
+    "tool_id": "mill",
+    "tool_material": "carbide"
+  }
+}

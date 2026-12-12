@@ -2,7 +2,7 @@
 //! for every frame. In diagonal frames shrink each chord to the square.
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Frame {
     X,
     Y,
@@ -61,14 +61,31 @@ fn qualifies(case: &Value) -> bool {
 
 pub(super) fn meets_target(fine: &Value, target: f64) -> bool {
     let r = &fine["relief"];
-    r["max_mm"].as_f64().is_some_and(|v| v <= target)
-        && r["coverage"].as_f64().is_some_and(|v| v >= 0.5)
-        && r["sweep_coverage"] == 1.0
-        && fine["grids"].as_array().is_some_and(|g| {
-            g.len() == 2
-                && g.iter()
-                    .all(|p| p["max_gouge_mm"] == 0.0 && p["area_over_50um_mm2"] == 0.0)
-        })
+    let grids_ok = fine["grids"].as_array().is_some_and(|g| {
+        g.len() == 2
+            && g.iter()
+                .all(|p| p["max_gouge_mm"] == 0.0 && p["area_over_50um_mm2"] == 0.0)
+    });
+    passes(
+        r["max_mm"].as_f64(),
+        r["coverage"].as_f64(),
+        r["sweep_coverage"].as_f64(),
+        grids_ok,
+        target,
+    )
+}
+
+pub(super) fn passes(
+    peak: Option<f64>,
+    coverage: Option<f64>,
+    sweep: Option<f64>,
+    grids_ok: bool,
+    target: f64,
+) -> bool {
+    peak.is_some_and(|v| v <= target)
+        && coverage.is_some_and(|v| v >= 0.5)
+        && sweep == Some(1.)
+        && grids_ok
 }
 fn fastest(cases: &[Value], fixed: bool) -> Option<usize> {
     cases

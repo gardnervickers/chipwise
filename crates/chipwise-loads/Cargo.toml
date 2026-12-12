@@ -1,0 +1,15 @@
+[package]
+name = "chipwise-loads"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Standalone milling loads and advisory stock replay"
+
+[dependencies]
+chipwise-feeds = { path = "../chipwise-feeds" }
+chipwise-stockview = { path = "../chipwise-stockview" }
+chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-toolpath = { path = "../chipwise-toolpath" }
+chipwise-geom = { path = "../chipwise-geom" }
+serde.workspace = true
+serde_json.workspace = true
