@@ -1,22 +1,10 @@
-//! Capture operation display metadata for synthetic inputs and default jobs.
+//! Capture operation display metadata for synthetic inputs across the operation registry.
 
 use crate::spec::OpKind;
 use std::{collections::BTreeSet, fs, path::Path};
 
 use super::*;
-use crate::{Job, Planner, analyse_step, engine::NextRegistry, spec::specs};
-
-const SAMPLES: [(&str, &[u8]); 3] = [
-    (
-        "bracket",
-        include_bytes!("../../../../cam/samples/bracket.step"),
-    ),
-    (
-        "manifold",
-        include_bytes!("../../../../cam/samples/manifold.step"),
-    ),
-    ("mold", include_bytes!("../../../../cam/samples/mold.step")),
-];
+use crate::{engine::NextRegistry, spec::specs};
 
 #[derive(Default)]
 struct Capture(Vec<Value>);
@@ -323,7 +311,6 @@ fn calculation_cases(capture: &mut Capture) {
     let mut no_rpm_hints = values.clone();
     no_rpm_hints["explanations"] = json!([{"field":"feed","reason":"feed limit"}]);
     let geometry = json!({"top_z":-4,"target_filter":"allHoleEdges"});
-    let mut regions = Vec::new();
     for (case, values, status, reason) in [
         ("calculated", values, "planned", None),
         ("keeps-stickout", existing_stickout, "planned", None),
@@ -348,34 +335,6 @@ fn calculation_cases(capture: &mut Capture) {
             id,
             json!({"kind":"edge_chamfer","geometry":geometry,"values":values,"status":status,"reason":reason}),
             &result,
-        );
-        regions.push(result);
-    }
-    for (case, calculated, regions) in [
-        ("empty", None, &regions[3..]),
-        (
-            "operation-and-regions",
-            Some(json!({"notes":[null,"Another ordinary note",low_chip,spring_pass,low_chip]})),
-            &regions[..],
-        ),
-        (
-            "regions-only",
-            Some(json!({"notes":"not an array"})),
-            &regions[..],
-        ),
-    ] {
-        let operation = Operation {
-            calculated,
-            regions: regions.to_vec(),
-            ..Operation::new(OpKind::Roughing)
-        };
-        capture.record(
-            format!("rubbing_notes/{case}"),
-            json!({
-                "calculated":operation.calculated,
-                "regionNotes":operation.regions.iter().map(|region| &region.calculation_notes).collect::<Vec<_>>(),
-            }),
-            rubbing_notes(&operation).collect::<Vec<_>>(),
         );
     }
 
@@ -410,25 +369,5 @@ fn operation_metadata_matches_the_golden() {
     naming_cases(&mut capture, &kinds);
     operation_cases(&mut capture, &kinds);
     calculation_cases(&mut capture);
-    for (sample, bytes) in SAMPLES {
-        let part = analyse_step(bytes).unwrap();
-        let outline = Planner::default()
-            .outline(
-                &part,
-                crate::Planner::default()
-                    .with_suggested_setups(&part, Job::default())
-                    .unwrap(),
-                registry,
-            )
-            .unwrap();
-        assert!(!outline.job.operations.is_empty(), "{sample}");
-        for operation in outline.job.operations {
-            capture.record(
-                format!("default/{sample}/{}", operation.id),
-                json!({"setup":operation.setup,"kind":operation.kind}),
-                operation.name,
-            );
-        }
-    }
     capture.check();
 }

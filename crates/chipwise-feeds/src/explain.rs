@@ -85,7 +85,7 @@ pub fn explain_cut(input: &ExplainRequest) -> Result<Vec<Explanation>, FeedsErro
                 defaults: &defaults,
                 intent: input.intent,
                 coolant: input.coolant,
-                warnings: &result.warnings,
+                causes: &result.causes,
             }
             .explain())
         }
@@ -111,7 +111,7 @@ pub(crate) fn explain_outcome(
         defaults: &outcome.defaults,
         intent,
         coolant,
-        warnings: &outcome.warnings,
+        causes: &outcome.causes,
     }
     .explain())
 }
@@ -132,7 +132,7 @@ pub(crate) fn explain_evaluated_cut(
         defaults: &BTreeMap::new(),
         intent: None,
         coolant: None,
-        warnings: &result.warnings,
+        causes: &result.causes,
     }
     .explain()
 }
@@ -145,7 +145,7 @@ struct ExplainContext<'a> {
     defaults: &'a BTreeMap<String, DefaultResolution>,
     intent: Option<CutIntent>,
     coolant: Option<CoolantMode>,
-    warnings: &'a [String],
+    causes: &'a [Cause],
 }
 
 #[derive(Clone)]
@@ -544,12 +544,12 @@ impl ExplainContext<'_> {
             }
             return Reason::new(kind, source, text);
         }
-        if let Some(warning) = self
-            .warnings
+        if let Some(slowed) = self
+            .causes
             .iter()
-            .find(|text| text.starts_with("No cut fits at the spindle's top speed"))
+            .find(|cause| cause.code == CauseCode::SpindleSlowed)
         {
-            return Reason::new(LimitKind::SpindleTorque, "warnings", warning.clone());
+            return Reason::new(LimitKind::SpindleTorque, "causes", slowed.text.clone());
         }
         Reason::new(surface.kind, surface.source, format!(
             "The selected {} m/min cutting speed is translated to rpm using the {} mm engaged diameter. {}",

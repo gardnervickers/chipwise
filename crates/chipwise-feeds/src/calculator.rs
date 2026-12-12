@@ -96,6 +96,10 @@ pub struct CalculationOutcome {
     pub request: RecommendationRequest,
     pub best_attempt: Option<CutResult>,
     pub warnings: Vec<String>,
+    /// The warnings the user can act on, as numbers. Adapters in this
+    /// process read them; the native protocol keeps its frozen fields.
+    #[serde(default, skip_serializing)]
+    pub causes: Vec<Cause>,
 }
 pub fn resolve_defaults(
     profiles: &ProfileSnapshot,
@@ -347,6 +351,7 @@ impl RangeAdjustment {
 pub(crate) struct AdjustedSurfaceSpeed {
     pub source: Range,
     pub effective: Result<(Range, Vec<String>), FeedsError>,
+    pub causes: Vec<Cause>,
 }
 
 pub(crate) fn resolve_adjusted_surface_speed(
@@ -360,6 +365,7 @@ pub(crate) fn resolve_adjusted_surface_speed(
         return AdjustedSurfaceSpeed {
             source: range,
             effective: Ok((range, vec![])),
+            causes: vec![],
         };
     }
     let mut warnings = Vec::new();
@@ -375,15 +381,18 @@ pub(crate) fn resolve_adjusted_surface_speed(
             },
         ) {
             Ok(resolution) => {
+                let (warnings, causes) = resolution.messages();
                 return AdjustedSurfaceSpeed {
                     source: resolution.source_range_m_min,
-                    effective: Ok((resolution.surface_speed_m_min, resolution.warnings)),
+                    effective: Ok((resolution.surface_speed_m_min, warnings)),
+                    causes,
                 };
             }
             Err(error) if error.kind == "DrillBelowSpindleMinimum" => {
                 return AdjustedSurfaceSpeed {
                     source: drill_range.expect("drill minimum error follows source resolution"),
                     effective: Err(error),
+                    causes: vec![],
                 };
             }
             Err(error) => warnings.push(format!(
@@ -393,23 +402,20 @@ pub(crate) fn resolve_adjusted_surface_speed(
         }
     }
     let milling_range = adjustment.apply(defaults["surface_speed"].final_range);
+    let mut causes = Vec::new();
     let effective = if let Some(limited) =
         machine_limited_surface_speed(milling_range, &profiles.tool, &profiles.machine)
     {
         let rpm = profiles.machine.max_rpm;
         let maximum = limited.maximum;
-        let note = if maximum < milling_range.minimum {
-            format!(
-                "Spindle maximum {rpm:.0} rpm limits cutting speed to {maximum:.1} m/min, below the profile minimum of {:.1} m/min.",
-                milling_range.minimum
-            )
+        if let Some(cause) = Cause::spindle_limit(rpm, maximum, milling_range.minimum) {
+            cause.emit(&mut warnings, &mut causes);
         } else {
-            format!(
+            warnings.push(format!(
                 "Spindle maximum {rpm:.0} rpm lowers the profile's upper cutting speed bound from {:.1} to {maximum:.1} m/min.",
                 milling_range.maximum
-            )
-        };
-        warnings.push(note);
+            ));
+        }
         limited
     } else {
         milling_range
@@ -417,6 +423,7 @@ pub(crate) fn resolve_adjusted_surface_speed(
     AdjustedSurfaceSpeed {
         source: milling_range,
         effective: Ok((effective, warnings)),
+        causes,
     }
 }
 pub fn machine_limited_surface_speed(
@@ -467,6 +474,21 @@ pub fn slowed_speed_warning(range: Range, tool: &ToolProfile, machine: &MachineP
         machine.max_rpm, range.minimum
     )
 }
+/// No cut fit in the speeds `searched`, so speed may drop to `slowed`.
+pub(crate) fn slowed_speed_cause(
+    searched: Range,
+    slowed: Range,
+    tool: &ToolProfile,
+    machine: &MachineProfile,
+) -> Cause {
+    Cause::new(
+        CauseCode::SpindleSlowed,
+        slowed.minimum,
+        searched.minimum,
+        Some(machine.max_rpm),
+        slowed_speed_warning(slowed, tool, machine),
+    )
+}
 
 pub fn calculate(
     profiles: &ProfileSnapshot,
@@ -506,6 +528,7 @@ pub(crate) fn calculate_adjusted(
     if surface_adjustment.is_active() {
         defaults.get_mut("surface_speed").unwrap().final_range = surface_resolution.source;
     }
+    let mut causes = surface_resolution.causes;
     let (resolved_surface, mut warnings, speed_error) = match surface_resolution.effective {
         Ok((range, warnings)) => (range, warnings, None),
         Err(error) => (
@@ -617,6 +640,7 @@ pub(crate) fn calculate_adjusted(
             request,
             best_attempt: None,
             warnings,
+            causes,
         });
     }
     let failure = match recommend_cut(&request) {
@@ -626,7 +650,7 @@ pub(crate) fn calculate_adjusted(
                     warnings.push(format!("Drill feed {:.3} mm/rev is below the {low:.3} mm/rev its feed data starts at, {}. Each lip still takes at least a {MIN_DRILL_CHIP_PER_LIP_MM} mm chip.",result.chipload_mm,slowed_feed_reason(&result)));
                 }
             }
-            warnings.extend(result.warnings.clone());
+            Cause::append(&mut warnings, &mut causes, &result);
             return Ok(CalculationOutcome {
                 result: Some(result),
                 error: None,
@@ -634,6 +658,7 @@ pub(crate) fn calculate_adjusted(
                 request,
                 best_attempt: None,
                 warnings,
+                causes,
             });
         }
         Err(error) => {
@@ -646,6 +671,7 @@ pub(crate) fn calculate_adjusted(
                 request,
                 best_attempt: best,
                 warnings,
+                causes,
             }
         }
     };
@@ -667,9 +693,16 @@ pub(crate) fn calculate_adjusted(
     let Ok(result) = recommend_cut(&slow_request) else {
         return Ok(failure);
     };
+    let cause = slowed_speed_cause(
+        failure.request.constraints.surface_speed_m_min,
+        slowed,
+        &p.tool,
+        &p.machine,
+    );
     let mut warnings = failure.warnings;
-    warnings.push(slowed_speed_warning(slowed, &p.tool, &p.machine));
-    warnings.extend(result.warnings.clone());
+    let mut causes = failure.causes;
+    cause.emit(&mut warnings, &mut causes);
+    Cause::append(&mut warnings, &mut causes, &result);
     Ok(CalculationOutcome {
         result: Some(result),
         error: None,
@@ -677,6 +710,7 @@ pub(crate) fn calculate_adjusted(
         request: slow_request,
         best_attempt: None,
         warnings,
+        causes,
     })
 }
 pub(crate) fn drill_pilot_advice(

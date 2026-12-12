@@ -671,6 +671,135 @@ pub struct FeedDiagnostics {
     pub max_chip_thickness_mm: Option<f64>,
     pub mean_chip_thickness_mm: Option<f64>,
 }
+/// A calculated condition the user can act on, as numbers. `text` is the
+/// sentence the result also lists in its `warnings`, worded for people;
+/// adapters decide from the code and numbers, never from the sentence. Every
+/// other warning says how a number was worked out or gives advice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cause {
+    // Only while assembling a native result. Never an identifier in CAM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    warning_index: Option<usize>,
+    pub code: CauseCode,
+    /// What the cut does, in `unit`.
+    pub observed: f64,
+    /// The bound `observed` is held against, in `unit`.
+    pub limit: f64,
+    pub unit: CauseUnit,
+    /// The spindle's top speed, for a cause the spindle sets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spindle_max_rpm: Option<f64>,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum CauseCode {
+    /// The thickest chip (`observed`) is thinner than the chipload range
+    /// starts (`limit`): the edge rubs.
+    #[serde(rename = "feeds.thin_chip")]
+    ThinChip,
+    /// The tool bends (`observed`) more than `ROUGHING_DEFLECTION_WARNING_SCALE`
+    /// times its own limit (`limit`).
+    #[serde(rename = "feeds.deflection")]
+    Deflection,
+    /// At its top speed the spindle reaches `observed`, below the material's
+    /// lowest cutting speed `limit`.
+    #[serde(rename = "feeds.spindle_top_speed")]
+    SpindleTopSpeed,
+    /// No cut fits at the speeds the spindle reaches, from `limit` up, so the
+    /// speed may drop to `observed`, where the spindle has more torque.
+    #[serde(rename = "feeds.spindle_slowed")]
+    SpindleSlowed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum CauseUnit {
+    #[serde(rename = "mm")]
+    Millimetre,
+    #[serde(rename = "m/min")]
+    MetrePerMinute,
+}
+
+impl Cause {
+    /// Identity within a given tool and operation, independent of the
+    /// wording or position in a warning list.
+    pub fn same_measurement(&self, other: &Self) -> bool {
+        self.code == other.code
+            && self.observed == other.observed
+            && self.limit == other.limit
+            && self.unit == other.unit
+            && self.spindle_max_rpm == other.spindle_max_rpm
+    }
+
+    /// Only a cap below the entire requested interval prevents reaching
+    /// the intended speed. Clipping its upper end alone is ordinary advice.
+    pub(crate) fn spindle_limit(rpm: f64, maximum: f64, minimum: f64) -> Option<Self> {
+        (maximum < minimum).then(|| Self::new(
+            CauseCode::SpindleTopSpeed, maximum, minimum, Some(rpm),
+            format!("Spindle maximum {rpm:.0} rpm limits cutting speed to {maximum:.1} m/min, below the profile minimum of {minimum:.1} m/min."),
+        ))
+    }
+
+    pub(crate) fn new(
+        code: CauseCode,
+        observed: f64,
+        limit: f64,
+        spindle_max_rpm: Option<f64>,
+        text: String,
+    ) -> Self {
+        let unit = match code {
+            CauseCode::ThinChip | CauseCode::Deflection => CauseUnit::Millimetre,
+            CauseCode::SpindleTopSpeed | CauseCode::SpindleSlowed => CauseUnit::MetrePerMinute,
+        };
+        Self {
+            warning_index: None,
+            code,
+            observed,
+            limit,
+            unit,
+            spindle_max_rpm,
+            text,
+        }
+    }
+
+    /// Keep the position of this message when also emitting it for consumers
+    /// of the flat warning list. Advice may use exactly the same words.
+    pub(crate) fn emit(mut self, warnings: &mut Vec<String>, causes: &mut Vec<Self>) {
+        self.warning_index = Some(warnings.len());
+        warnings.push(self.text.clone());
+        causes.push(self);
+    }
+
+    pub(crate) fn append(warnings: &mut Vec<String>, causes: &mut Vec<Self>, cut: &CutResult) {
+        let offset = warnings.len();
+        warnings.extend_from_slice(&cut.warnings);
+        causes.extend(cut.causes.iter().cloned().map(|mut cause| {
+            cause.warning_index = cause.warning_index.map(|index| offset + index);
+            cause
+        }));
+    }
+
+    /// Drop the local position when carrying a cause outside its warning list.
+    pub fn standalone(mut self) -> Self {
+        self.warning_index = None;
+        self
+    }
+
+    /// Advice from the native result, in its original order.
+    pub fn others(warnings: &[String], causes: &[Cause]) -> Vec<String> {
+        warnings
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                !causes
+                    .iter()
+                    .any(|cause| cause.warning_index == Some(*index))
+            })
+            .map(|(_, text)| text.clone())
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CutResult {
@@ -704,6 +833,10 @@ pub struct CutResult {
     pub specific_cutting_energy_kw_per_cm3_min: f64,
     pub thrust_force_n: Option<f64>,
     pub warnings: Vec<String>,
+    /// The warnings the user can act on, as numbers. Adapters in this
+    /// process read them; the native protocol keeps its frozen fields.
+    #[serde(skip_serializing)]
+    pub causes: Vec<Cause>,
     pub spindle_range: Option<String>,
     pub surface_diagnostics: Option<serde_json::Value>,
     pub recommendation_diagnostics: Option<serde_json::Value>,

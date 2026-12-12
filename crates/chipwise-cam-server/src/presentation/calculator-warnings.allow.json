@@ -1,10 +1,10 @@
 [
   {
-    "prefix": "The tool deflects about ",
+    "code": "feeds.deflection",
     "reason": "The tool bends past its own deflection limit: the finish may not clean up, so leave more stock or take a lighter cut."
   },
   {
-    "prefix": "Actual maximum chip thickness ",
+    "code": "feeds.thin_chip",
     "reason": "The chip is thinner than the cutter needs to cut: it rubs and wears, so raise the feed or the stepover."
   }
 ]
