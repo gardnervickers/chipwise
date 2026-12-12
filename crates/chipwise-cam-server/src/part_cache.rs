@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::write_atomic;
 
 // Bump when STEP recognition or tessellation changes incompatibly.
-const DIRECTORY: &str = ".chipwise-cache/parts-v1";
+const DIRECTORY: &str = ".chipwise-cache/parts-v2";
 const BUILD: &str = env!("CHIPWISE_CAM_BUILD_FINGERPRINT");
 
 #[derive(Deserialize)]

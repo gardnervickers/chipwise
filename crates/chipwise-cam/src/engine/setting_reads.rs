@@ -345,11 +345,12 @@ impl Shapes {
 pub struct PlanOperation<'a> {
     operation: &'a Operation,
     reads: &'a SettingReads,
+    resolved_targets: Option<&'a OperationTargets>,
 }
 
 impl<'a> PlanOperation<'a> {
     pub(crate) fn new(operation: &'a Operation, reads: &'a SettingReads) -> Self {
-        Self { operation, reads }
+        Self { operation, reads, resolved_targets: None }
     }
 
     /// The operation outside a plan, where what is read is not kept.
@@ -382,8 +383,13 @@ impl<'a> PlanOperation<'a> {
         self.operation.orientation.as_ref()
     }
 
+    pub(crate) fn with_resolved_targets(mut self, targets: Option<&'a OperationTargets>) -> Self {
+        self.resolved_targets = targets;
+        self
+    }
+
     pub fn targets(self) -> Option<&'a OperationTargets> {
-        self.operation.targets.as_ref()
+        self.resolved_targets.or(self.operation.targets.as_ref())
     }
 
     pub fn regions(self) -> &'a [OperationRegion] {

@@ -179,20 +179,32 @@ fn a_rapid_at_depth_reports_contact_on_the_index_line() {
     let report = simulate(&program, "helix-stock.json", None);
     assert!(summary(&report, "collisions") > 0., "{report}");
     let line = marker(&program, "(rotary rapid at depth)");
-    assert!(
-        report["problems"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|problem| {
-                problem["line"] == line
-                    && problem["t"].as_f64().is_some_and(|t| t > 0.)
-                    && problem["kind"] == "rapid_into_stock"
-                    && problem["op"] == "Rapid through stock"
-                    && problem["volumeMm3"].as_f64().is_some_and(|v| v > 0.)
-            }),
-        "{report}"
+    let problem = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["line"] == line && problem["kind"] == "rapid_into_stock")
+        .unwrap_or_else(|| panic!("missing rapid: {report}"));
+    assert!(problem["t"].as_f64().is_some_and(|t| t > 0.));
+    assert_eq!(problem["op"], "Rapid through stock");
+    assert!(problem["volumeMm3"].as_f64().is_some_and(|v| v > 0.));
+    let evidence: chipwise_finding::FindingEvidence =
+        serde_json::from_value(problem["findingEvidence"].clone()).unwrap();
+    assert_eq!(evidence.id, evidence.finding.id());
+    assert_eq!(problem["finding"], evidence.id);
+    assert_eq!(
+        evidence.finding.code,
+        chipwise_finding::code::ROTARY_RAPID_INTO_STOCK
     );
+    assert_eq!(evidence.finding.class, chipwise_finding::Class::Collision);
+    assert_eq!(
+        evidence.finding.line,
+        problem["line"].as_u64().map(|line| line as usize)
+    );
+    let at = evidence.finding.at.expect("located rapid");
+    assert_eq!(at.frame, chipwise_finding::Frame::Setup);
+    assert_eq!(serde_json::json!(at.xyz), problem["xyz"]);
+    assert_eq!(evidence.finding.volume_mm3, problem["volumeMm3"].as_f64());
 }
 
 #[test]

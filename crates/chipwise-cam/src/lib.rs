@@ -16,6 +16,7 @@ use linked_chains::normalize_operations;
 pub mod finish_selection;
 pub mod fixtures;
 pub mod freeform;
+pub mod geometry_identity;
 pub mod job;
 mod job_policy;
 mod model;
@@ -189,7 +190,8 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
     };
     let _timing = timing::stage("STEP mesh");
     let mut mesh = stitched_mesh(&loaded)?;
-    plan::chamfer_edge_data(&loaded, &mut mesh);
+    let edge_entities = plan::chamfer_edge_data(&loaded, &mut mesh);
+    geometry_identity::GeometryIdentity::record(&loaded, &mesh, edge_entities, &mut analysis)?;
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
@@ -1416,6 +1418,7 @@ fn plan_job(
                 let mut indexed_target;
                 let (target, operation_setup) = if let Some(mount) = &mount
                     && !engine::spec::turns_during_cut(operation.kind)
+                    && !registry.requires_simultaneous_axes(operation.kind)
                 {
                     // The requested axis determines the cutting chart. Nearby
                     // joints only select the winding used by the final path.
@@ -1551,6 +1554,20 @@ fn plan_job(
                 || refused_inputs
             {
                 Ok(None)
+            } else if registry.requires_simultaneous_axes(operation.kind) {
+                if operation.orientation.is_some() || !rotary {
+                    Err(engine::NextPlanError::Input {
+                        operation: id.clone(),
+                        message: if operation.orientation.is_some() {
+                            "A simultaneous strategy cannot use a fixed rotary orientation"
+                        } else {
+                            "A simultaneous strategy needs active rotary axes"
+                        }
+                        .into(),
+                    })
+                } else {
+                    Ok(None)
+                }
             } else if engine::spec::turns_during_cut(operation.kind) {
                 // The rotary turns while it cuts, so lowering chooses its
                 // angles along the path instead of holding one index.
@@ -3535,6 +3552,7 @@ fn bind_operation(geometry: &mut Value, operation: &Operation) {
         if chains
             || !parked.faces.is_empty()
             || !parked.edges.is_empty()
+            || parked.has_geometry_references()
             || !parked.features.is_empty()
             || parked.filter.is_some()
         {

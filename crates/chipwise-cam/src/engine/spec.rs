@@ -491,6 +491,9 @@ impl FinishClass {
 }
 
 pub struct StrategySpec {
+    pub(crate) frame_basis: super::frame::FrameBasis,
+    /// The built-in strategy turns the rotary while cutting.
+    pub turns_during_cut: bool,
     pub native_kind: OpKind,
     pub ui_kinds: &'static [UiKind],
     /// The first entry supplies the display id. Entries marked as choices
@@ -535,6 +538,8 @@ impl StrategySpec {
         planner: fn() -> Box<dyn NextPlanner>,
     ) -> Self {
         Self {
+            frame_basis: super::frame::FrameBasis::Operation,
+            turns_during_cut: false,
             native_kind: OpKind::named(ui_kinds[0].kind),
             ui_kinds,
             client_kinds: &[],
@@ -607,10 +612,7 @@ impl StrategySpec {
 /// Whether an operation turns the rotary while it cuts rather than cutting
 /// at one fixed index.
 pub(crate) fn turns_during_cut(kind: OpKind) -> bool {
-    kind == targets::WRAPPED_POCKET
-        || kind == targets::ROTARY_FINISH
-        || kind == targets::WRAPPED_TRACE
-        || kind == targets::ROTARY_ROUGH
+    kind.spec().turns_during_cut
 }
 
 /// Geometry supplied directly by an authored operation.
@@ -741,6 +743,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::ROUGHING,
         naming: naming::ROUGHING,
         template: Some(TemplateSpec::ROUGHING_FLOOR),
+        frame_basis: super::frame::FrameBasis::WorkOrigin,
         ..StrategySpec::new(
             ui_kinds!("Adaptive Wavefront", Roughing, targets::ROUGHING.as_str()),
             fields!(
@@ -835,6 +838,7 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::SWARF,
         finishing: FinishClass::LimitedSelection,
         template: Some(TemplateSpec::new(&["lower_guide", "upper_guide"])),
+        frame_basis: super::frame::FrameBasis::ResolvedRotation,
         ..StrategySpec::new(
             ui_kinds!("Swarf flank finishing", Finishing, targets::SWARF_FINISH.as_str()),
             fields!(
@@ -1280,6 +1284,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::CHAMFER,
         naming: naming::CHAMFER,
         display: DisplaySpec::params(CalculatedParams::Chamfer),
+        frame_basis: super::frame::FrameBasis::Mounted,
         ..StrategySpec::new(
             ui_kinds!("Chamfer edges", Edges, targets::EDGE_CHAMFER.as_str()),
             fields!(
@@ -1303,6 +1308,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::REST,
         finishing: FinishClass::Rest,
         template: Some(TemplateSpec::FLOOR),
+        frame_basis: super::frame::FrameBasis::JobSetup,
         ..StrategySpec::new(
             ui_kinds!("Rest finishing", Rest, OpKind::Rest.as_str()),
             fields!(
@@ -1327,6 +1333,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::REST_ROUGH,
         finishing: FinishClass::Rest,
         template: Some(TemplateSpec::FLOOR),
+        frame_basis: super::frame::FrameBasis::JobSetup,
         ..StrategySpec::new(
             ui_kinds!("Rest roughing", Rest, OpKind::RestRough.as_str()),
             fields!(
@@ -1351,6 +1358,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::PENCIL,
         finishing: FinishClass::Rest,
         template: Some(TemplateSpec::FLOOR),
+        frame_basis: super::frame::FrameBasis::JobSetup,
         ..StrategySpec::new(
             ui_kinds!("Pencil finishing", Rest, OpKind::Pencil.as_str()),
             fields!(
@@ -1402,6 +1410,7 @@ static SPECS: &[StrategySpec] = &[
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
+        turns_during_cut: true,
         template: Some(TemplateSpec::new(&[
             "region",
             "floor_face",
@@ -1429,6 +1438,7 @@ static SPECS: &[StrategySpec] = &[
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
+        turns_during_cut: true,
         template: Some(TemplateSpec::new(&[
             "points",
             "edges",
@@ -1456,6 +1466,7 @@ static SPECS: &[StrategySpec] = &[
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
+        turns_during_cut: true,
         ..StrategySpec::new(
             ui_kinds!("Rotary rough", Other, targets::ROTARY_ROUGH.as_str()),
             fields!(
@@ -1486,6 +1497,7 @@ static SPECS: &[StrategySpec] = &[
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
+        turns_during_cut: true,
         ..StrategySpec::new(
             ui_kinds!("Rotary finish", Other, targets::ROTARY_FINISH.as_str()),
             fields!(

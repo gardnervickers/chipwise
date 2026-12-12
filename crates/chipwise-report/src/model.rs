@@ -35,6 +35,8 @@ pub struct SheetModel {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_length_note: Option<&'static str>,
     pub checks: Vec<Tagged>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<chipwise_finding::FindingEvidence>,
     pub setups: Vec<SetupPage>,
     pub total_time: String,
     pub total_changes: usize,
@@ -360,6 +362,10 @@ fn current_post(input: &ReportInput) -> Option<&PostResult> {
     })
 }
 
+fn verification_is_current(verify: &input::Verification, rev: Option<u64>) -> bool {
+    verify.current == Some(true) && verify.rev.is_none_or(|verified| rev == Some(verified))
+}
+
 fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
     let job = &input.job;
     if job.readiness.state != "blocked" {
@@ -413,9 +419,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         };
         return Status::draft(text);
     }
-    let verify_current = verify.is_none_or(|verify| {
-        verify.current == Some(true) && verify.rev.is_none_or(|rev| job.rev == Some(rev))
-    });
+    let verify_current = verify.is_none_or(|verify| verification_is_current(verify, job.rev));
     if blockers.is_empty() {
         if !matches!(state, "ready" | "incomplete") {
             blockers.push("The job has no current ready state.".into());
@@ -2638,6 +2642,14 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
         sha = [sha[..4].to_vec(), vec!['…'], sha[sha.len() - 4..].to_vec()].concat();
     }
     let facts = facts(input, &tools, &total_time, total_changes);
+    let findings = input
+        .verify
+        .as_ref()
+        .filter(|verify| verification_is_current(verify, job.rev))
+        .into_iter()
+        .flat_map(|verify| &verify.problems)
+        .filter_map(|problem| problem.finding_evidence.clone())
+        .collect();
     SheetModel {
         stem: stem.into(),
         file: shown(file).into(),
@@ -2657,6 +2669,7 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
             .and_then(|post| post.setup_tools.as_ref())
             .map(|_| "G43 uses the H registers listed for each cutter."),
         checks,
+        findings,
         pages: setups.len() + 1,
         setups,
         total_time,

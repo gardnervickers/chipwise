@@ -125,6 +125,12 @@ pub struct OperationTargets {
     pub faces: Vec<u64>,
     #[serde(deserialize_with = "edge_ids")]
     pub edges: Vec<String>,
+    /// Importer or host identities resolved against the part at planning time.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub face_references: Vec<crate::geometry_identity::FaceReference>,
+    /// STEP identities for selectable edges, independent of display ordering.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edge_references: Vec<crate::geometry_identity::EdgeReference>,
     /// Independent, directed B-rep chains, each resolved in the operation frame.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub chains: Vec<crate::GeometryChain>,
@@ -140,6 +146,12 @@ pub struct OperationTargets {
     pub stock_chains: Vec<crate::GeometryChain>,
     pub features: Vec<String>,
     pub filter: Option<TargetFilter>,
+}
+
+impl OperationTargets {
+    pub(crate) fn has_geometry_references(&self) -> bool {
+        !self.face_references.is_empty() || !self.edge_references.is_empty()
+    }
 }
 
 fn face_ids<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<u64>, D::Error> {

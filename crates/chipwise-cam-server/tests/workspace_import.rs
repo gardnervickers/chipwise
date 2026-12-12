@@ -730,7 +730,7 @@ async fn workspace_reopens_portable_draft_and_reuses_step_analysis_and_mesh_afte
     let step_path = workspace.path().join(format!("{sha}.step"));
     let cache_path = workspace
         .path()
-        .join(".chipwise-cache/parts-v1")
+        .join(".chipwise-cache/parts-v2")
         .join(format!("{sha}.json"));
     let cache_modified = fs::metadata(&cache_path).unwrap().modified().unwrap();
     drop(app);
