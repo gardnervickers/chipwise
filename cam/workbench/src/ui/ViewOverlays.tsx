@@ -99,6 +99,8 @@ function PickChip() {
   </div>;
 }
 
+// The tag at the cursor. Its stock line is one sample of the simulated stock
+// at that point and playhead time: none found, or how thick it stands.
 function Lens() {
   version.value;
   const lens = lensSig.value;
@@ -107,7 +109,7 @@ function Lens() {
     {lens.kind === 'tag' ? <>
       {lens.title && <div class={cx('what', lens.on && 'on')}><b>{lens.title}</b>{lens.word && <span class="rung">{lens.word}{lens.step ? ` ${lens.step}` : ''}</span>}</div>}
       {lens.no && <span class="no">{lens.no}</span>}
-      {lens.left != null && (lens.left > .05 ? <div class="left"><b>{lens.left.toFixed(1)} mm</b> of stock left</div> : <div>Finished surface</div>)}
+      {lens.left != null && (lens.left > 0 ? <div class="left"><b>{lens.left < .01 ? '<0.01' : lens.left.toFixed(lens.left < .1 ? 2 : 1)} mm</b> of stock left here</div> : <div>No stock detected here</div>)}
     </> : lens.kind === 'why' ? <span class="no">{lens.title}</span> : <>
       <div class="what"><b>{lens.title}</b></div>
       {lens.sub && <div class="sub">{lens.sub}</div>}

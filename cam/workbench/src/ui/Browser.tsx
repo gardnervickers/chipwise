@@ -51,17 +51,19 @@ function JobHead() {
   </div>;
 }
 
-// The job in one line: tools and changes, what no toolpath cuts yet, and
-// the job's own choices (how hard automatic feeds push).
+// The job in one line: tools and changes, features still waiting for a
+// toolpath (not a measure of what was machined), and the job's own choices
+// (how hard automatic feeds push).
 function JobLine() {
   version.value;
   const job = S.job!;
   const sum = jobSummary({manifest:S.manifest, job, features:S.features});
   const fields = S.manifest!.entity('job').fields.filter((f: any) => f.choices?.length && f.editable !== false);
-  if (!sum.tools && !sum.unmachined && !fields.length) return null;
+  if (!sum.tools && !sum.openFeatures && !fields.length) return null;
+  const n = sum.openFeatures;
   return <div class="jobline">
     {sum.tools > 0 && <span>{plural(sum.tools, 'tool')} · {plural(sum.changes, 'change')}</span>}
-    {sum.unmachined > 0 && <button class="open" onClick={() => { setAddView('fits'); openAdder(sum.open[0].setup); }}>{sum.unmachined} not machined yet</button>}
+    {n > 0 && <button class="open" onClick={() => { setAddView('fits'); openAdder(sum.open[0].setup); }}>Assign toolpaths · {plural(n, 'feature')}</button>}
     {fields.map((field: any) => {
       const value = S.typed.get(field.key)?.value ?? valueOf(get(job.settings ?? {}, field.read)) ?? field.default;
       return <span class="jf" key={field.key}><small>{field.label}</small>

@@ -1,5 +1,6 @@
 // The job in one line: how many tools it uses, how often the machine changes
-// them, and how many features of each setup no toolpath cuts yet. State only.
+// them, and how many features of each setup still wait for a toolpath
+// (openWork: what the program targets, not what it machined). State only.
 import { openWork } from './adder.js';
 
 export function jobSummary({manifest, job, features = new Map()}) {
@@ -21,7 +22,7 @@ export function jobSummary({manifest, job, features = new Map()}) {
   if (timed) changes = timed;
   const open = (job?.setups ?? []).map((setup) => ({setup:setup.id, n:openWork(manifest, job, features.get(setup.id), setup.id).length}))
     .filter(({n}) => n > 0);
-  return {tools:tools.size, changes, open, unmachined:open.reduce((sum, {n}) => sum + n, 0)};
+  return {tools:tools.size, changes, open, openFeatures:open.reduce((sum, {n}) => sum + n, 0)};
 }
 
 const s = (n) => n === 1 ? '' : 's';

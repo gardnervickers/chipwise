@@ -1,8 +1,8 @@
 // "Add a toolpath" in the properties pane, for one setup: Fusion's toolpath
 // toolbar made into a searchable list. The manifest's commands, each opening
 // to the methods that carry it out, with a picture of the path and a line on
-// what each is for. A chip says how many features of this setup, not cut
-// yet, it fits; clicking the chip adds the toolpath already cutting them.
+// what each is for. A chip counts the features of this setup still waiting
+// for that kind of toolpath; clicking it adds the toolpath targeting them.
 // With a toolpath to switch, the same list changes that toolpath's kind.
 // The card beside the pane describes the row under the pointer or focus.
 import '../../styles/adder.css';
@@ -43,7 +43,7 @@ function Axes({kind}: {kind: any}) {
 
 function FitChip({kind, fit, rank}: {kind: string, fit: any[], rank: any}) {
   const manifest = S.manifest;
-  return <button type="button" class="fitchip" title={`Add it cutting ${fitSentence(manifest, fit, rank)}`}
+  return <button type="button" class="fitchip" title={`Add it for ${fitSentence(manifest, fit, rank)}`}
     onClick={() => pickKind(kind, fit.map((f) => f.id))}
     onPointerEnter={() => lightFits(fit)} onPointerLeave={() => lightFits()}
     onFocus={(e) => { lightFits(fit); showCard(kind, e); }} onBlur={() => lightFits()}>{fitWords(manifest, fit, rank)}</button>;
@@ -173,7 +173,7 @@ export function AdderPane() {
       </div>
       {suggesting ? <Suggestion suggestion={suggesting} /> : <div class="cmds">
         {commands.map((entry: any) => <Command key={entry.command.id} entry={entry} current={args.current} />)}
-        {!commands.length && <p class="note empty">{view === 'fits' ? 'Nothing left on this setup fits a toolpath.' : 'No match.'}</p>}
+        {!commands.length && <p class="note empty">{view === 'fits' ? 'No feature on this setup is waiting for a toolpath.' : 'No match.'}</p>}
       </div>}
       {!suggesting && hiddenLab > 0 && <p class="note hidden-lab"><Flask />{hiddenLab} experimental hidden</p>}
     </div>
@@ -181,8 +181,8 @@ export function AdderPane() {
 }
 
 // The card beside the pane for the row under the pointer or focus: the
-// picture large, what it is for, what to avoid, its axes, and what of this
-// setup it would cut.
+// picture large, what it is for, what to avoid, its axes, and the features
+// of this setup still waiting for it.
 export function KindCard() {
   version.value;
   const ref = useRef<HTMLDivElement>(null);
@@ -200,7 +200,7 @@ export function KindCard() {
   const p = kind.picker ?? {};
   const exp = isExperimental(kind);
   const rows: [string, string][] = ([['Good for', p.goodFor], ['Avoid', p.avoid], ['Axes', axisModes(kind).map((m: any) => m.words).join(', ')],
-    ['Here', fit.length ? `${fitSentence(S.manifest, fit, rank)} not cut yet` : '']] as [string, string][]).filter(([, v]) => v);
+    ['Here', fit.length ? `${fitSentence(S.manifest, fit, rank)} with no toolpath for this yet` : '']] as [string, string][]).filter(([, v]) => v);
   const top = Math.max(16, Math.min(at.top, at.floor - height));
   return <div class={cx('kindcard', exp && 'exp')} ref={ref} style={{top:`${top}px`, right:`${at.right}px`}} role="tooltip">
     <h3>{pickerName(kind)}{exp && <LabTag />}</h3>

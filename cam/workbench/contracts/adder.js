@@ -1,9 +1,9 @@
 // "Add a toolpath" in the settings pane, for one setup: the nine commands
 // from the manifest, each opening to the methods that carry it out, with a
-// picture of the path and a line on what each is for. A chip says how many
-// features of this setup, not cut yet, it fits; clicking the chip adds the
-// toolpath already cutting them. Experimental methods carry their own mark
-// and can be hidden. Pointing at a row shows its card.
+// picture of the path and a line on what each is for. A chip counts the
+// features of this setup still waiting for that kind of toolpath (openWork);
+// clicking it adds the toolpath targeting them. Experimental methods carry
+// their own mark and can be hidden. Pointing at a row shows its card.
 import { machinedBy, machineFeature } from './proposals.js';
 import { alongAxis } from './picks.js';
 
@@ -58,14 +58,17 @@ export function machineNeed(kind, rotaryAxes = [], rigidTap = true) {
   return `Needs a ${more.length ? Math.min(...more) : Math.max(...counts)}-axis machine.`;
 }
 
-// A toolpath cuts what it targets only while it is in the program: switched
-// on and made. One that failed or is switched off cuts nothing. One being
-// planned again keeps its place until it is decided, so a replan does not
-// reopen every feature.
+// A toolpath takes the work it targets only while it is in the program:
+// switched on and made. One that failed or is switched off takes none. One
+// being planned again keeps its place until it is decided, so a replan does
+// not reopen every feature.
 const inProgram = (op) => op.enabled !== false && (op.status === 'generated' || op.status === 'planning');
 
-// Features of the setup that no toolpath in the program cuts yet, each with
-// the kinds that declare they cut it.
+// Features of the setup with toolpath work that no toolpath in the program
+// takes yet, each with the kinds that declare that work. It reads targets
+// only, never the stock, so it says nothing about what was machined. A hole
+// stays open for a stage its toolpaths leave: a drilled hole whose thread
+// has no toolpath still counts.
 export function openWork(manifest, job, features, setupId) {
   const out = [];
   const setup = job.setups.find((s) => s.id === setupId);
@@ -146,8 +149,8 @@ function methodText(command, method, kind) {
 }
 
 // The nine commands, each with the methods that carry it out. A command
-// adds its best method: the one that fits the most features nothing cuts
-// yet, else its first. A search that names a method (Waterline, Peck drill)
+// adds its best method: the one that fits the most features still waiting
+// for it, else its first. A search that names a method (Waterline, Peck drill)
 // lists that method under its command, to add pinned.
 export function adderModel({manifest, job, setup, features, filter = '', view = 'all', lab = true, open = new Set(), current = null}) {
   const work = openWork(manifest, job, features, setup.id);
