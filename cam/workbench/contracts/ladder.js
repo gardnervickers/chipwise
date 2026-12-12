@@ -94,7 +94,7 @@ export class Ladder {
   // The rungs a toolpath of this kind takes, and the one a click starts on.
   // A kind that aims at surfaces rather than recognized features starts at
   // the tangent faces; one whose picks are already single faces starts there.
-  options(rungs, kind, targets) {
+  options(rungs, kind, targets, takes = (feature) => accepts(this.manifest, kind, feature)) {
     const spec = kind && this.manifest.kind(kind)?.schema?.targets;
     // Tangent faces bend, so only a kind that takes curved surfaces takes them.
     const bends = !spec || (spec.faces ?? []).some((f) => /surface/i.test(f));
@@ -102,9 +102,9 @@ export class Ladder {
     // takes faces but not the feature takes the face itself.
     const asFace = (r) => {
       const single = r.feature.faces?.length === 1 && this.faceOf.get(r.feature.faces[0]);
-      return kind && single && !accepts(this.manifest, kind, r.feature) ? {rung:'oneFace', feature:single} : r;
+      return kind && single && !takes(r.feature) ? {rung:'oneFace', feature:single} : r;
     };
-    const taken = kind ? rungs.map(asFace).filter((r) => accepts(this.manifest, kind, r.feature) &&
+    const taken = kind ? rungs.map(asFace).filter((r) => takes(r.feature) &&
       (!['group', 'sameSurface'].includes(r.rung) || bends)) : rungs;
     if (!taken.length) return {rungs:taken, start:-1};
     // Surface toolpaths take the face clicked, as Fusion does; Tab reaches
