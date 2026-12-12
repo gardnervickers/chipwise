@@ -1,0 +1,9 @@
+{
+  "min_mm": [0, 0, -5],
+  "max_mm": [24, 14, 0],
+  "pitch_mm": 0.1,
+  "axial_step_mm": 0.25,
+  "path_step_mm": 0.4,
+  "angular_samples": 144,
+  "rpm": 3000
+}

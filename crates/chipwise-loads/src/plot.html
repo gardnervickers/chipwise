@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cutting loads · Chipwise</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1320px;padding:26px clamp(14px,4vw,52px);font:14px/1.45 system-ui,sans-serif;background:#f3f6f6;color:#17333c;font-variant-numeric:tabular-nums}
+h1{font-size:27px;letter-spacing:-.8px;margin:3px 0}
+p{margin:5px 0;color:#52696f;overflow-wrap:anywhere}
+header,.row,#key{display:flex;align-items:center;justify-content:space-between;gap:8px 18px;flex-wrap:wrap}
+small{font-size:11px;letter-spacing:1.4px;font-weight:750;color:#067467}
+main{padding:16px;margin:18px 0;background:white;border:1px solid #d3dfe0;border-radius:12px}
+#key{justify-content:flex-start;font-size:13px}
+#key span::before{content:"";display:inline-block;width:12px;height:4px;background:var(--ink);margin:0 6px 3px 0}
+#scroll{overflow-x:auto}
+#chart{position:relative;min-width:610px;margin:12px 0 4px}
+canvas{display:block;width:100%;height:484px;cursor:crosshair;touch-action:pan-y}
+#cursor{position:absolute;top:0;bottom:31px;width:1px;background:#163c4b;pointer-events:none}
+#labels{position:absolute;left:0;top:24px;pointer-events:none}
+#labels div{height:86px;padding-top:7px;color:#52696f;font-size:12px}
+output{display:block;font-size:19px;font-weight:650;color:#17333c}
+#suggested{font-weight:650;color:#3558c7}
+input{width:100%;accent-color:#067467;margin:4px 0 14px}
+section{padding:12px 16px;background:#f2f6f6;border-radius:7px}
+#status{font-weight:700}
+footer{font-size:13px}
+@media print{body{background:white;padding:0}main{break-inside:avoid}input{display:none}}
+</style>
+<header>
+<div><small>CHIPWISE &nbsp; / &nbsp; TOOLPATH ANALYSIS</small><h1>Predicted cutting loads</h1><p id="tool"></p></div>
+<div><strong id="count"></strong><p id="density"></p><p id="volume"></p></div>
+</header>
+<main>
+<div id="key">
+<span style="--ink:#087868">Programmed cut</span><span style="--ink:#3558c7">Suggested feed</span>
+<span style="--ink:#c74024">Limit exceeded</span><span style="--ink:#99abb3">Air</span>
+<span style="--ink:#c38b15">Unresolved or unsupported</span>
+</div>
+<div id="scroll">
+<div id="chart">
+<canvas role="img" aria-label="Cutting loads by programmed time. Use the slider to inspect individual samples."></canvas>
+<div id="labels"></div><div id="cursor"></div>
+</div>
+</div>
+<input type="range" aria-label="Select sample" id="position" min="0" value="0" step="1">
+<section aria-live="polite">
+<div class="row"><strong id="station"></strong><span id="status"></span></div>
+<p id="motion"></p><p id="detail"></p>
+</section>
+</main>
+<footer>
+<p>Move across the plot or focus the slider and use the arrow keys to inspect each sample. Blank intervals have no plotted data.</p>
+<p>Loads use the programmed feed. Suggested feeds are local estimates at the sampled points. No motion was edited. Samples cannot rule out peaks between stations.</p>
+</footer>
+<script type="application/json" id="report">__REPORT__</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const report = JSON.parse(el("report").textContent);
+const rows = report.samples;
+const fmt = (v, digits=3) => Number.isFinite(v) ? Number(v.toPrecision(digits)).toString() : "—";
+const set = (id, text) => el(id).textContent = text;
+set("tool", [report.machine, report.tool, report.material].join(" · "));
+set("count", rows.length.toLocaleString() + " samples · " +
+  rows.filter(s => s.reading.status === "exceeds_limits").length + " over limit");
+set("density", "Requested pitch " + report.pitch_mm + " mm · Path step " + report.path_step_mm +
+  " mm · Axial step " + report.axial_step_mm + " mm · " + report.angular_samples + " angles");
+set("volume", "Stock removal " + fmt(report.stock_removed_mm3,5) + " mm³ · Integrated prediction " +
+  (report.predicted_removed_mm3 == null ? "unavailable" : fmt(report.predicted_removed_mm3,5) + " mm³"));
+if (!rows.length) {
+  document.querySelector("main").textContent = "No cutting samples in this toolpath.";
+  document.querySelector("footer").hidden = true;
+} else {
+  const canvas = document.querySelector("canvas"), ctx = canvas.getContext("2d");
+  const position = el("position");
+  const teal = "#087868", blue = "#3558c7", red = "#c74024";
+  const color = r => r.status === "exceeds_limits" ? red :
+    r.coverage === "resolved" ? teal : r.coverage === "air" ? "#99abb3" : "#c38b15";
+  const tracks = [
+    ["Center feed · mm/min", s => s.feed_mm_min, s => s.reading.suggested_feed_mm_min],
+    ["Peak force · N", s => s.reading.loads?.peak_resultant_force_n],
+    ["Power · kW", s => s.reading.loads?.power_kw],
+    ["Torque · N·m", s => s.reading.loads?.torque_nm],
+    ["Deflection · µm", s => 1000 * s.reading.loads?.deflection_mm],
+  ];
+  const values = tracks.map(([label], i) => {
+    const div = document.createElement("div"), value = document.createElement("output");
+    div.textContent = label;
+    div.append(value);
+    if (!i) {
+      const advisory = document.createElement("span");
+      advisory.id = "suggested";
+      div.append(advisory);
+    }
+    el("labels").append(div);
+    return value;
+  });
+  const left = 200, end = rows.at(-1).time_s || 1;
+  let width;
+  const x = s => left + s.time_s / end * width;
+  function select(index) {
+    const s = rows[index], r = s.reading;
+    position.value = index;
+    el("cursor").style.left = x(s) + "px";
+    tracks.forEach(([,read], i) => values[i].textContent = fmt(read(s), 5));
+    set("suggested", "Suggested " + fmt(r.suggested_feed_mm_min, 5));
+    set("station", "#" + (index+1) + " · " + s.time_s.toFixed(4) + " s · " + s.op);
+    set("status", (r.coverage + " · " + r.status).replaceAll("_", " "));
+    el("status").style.color = r.status === "exceeds_limits" ? red : "#17333c";
+    set("motion", "Span " + s.span + " · Item " + s.item + " · Move " + s.lowered_move +
+      " · XYZ " + s.tip_mm.map(v => v.toFixed(3)).join(" / ") + " mm · " + fmt(s.rpm, 6) + " rpm");
+    const checks = {min_rpm:"minimum RPM",max_rpm:"maximum RPM",center_feed_mm_min:"center feed",
+      power_kw:"power",torque_nm:"torque",min_peak_chip_mm:"minimum chip",max_peak_chip_mm:"maximum chip",
+      peak_resultant_force_n:"peak force",deflection_mm:"deflection",stress_mpa:"stress"};
+    const details = r.loads && r.coverage==="resolved" ?
+      ["MRR " + fmt(r.loads.mrr_cm3_min,4) + " cm³/min", "Peak chip " + fmt(r.loads.max_chip_mm*1000,4) + " µm"] : [];
+    if (r.controlling) details.push("Closest limit at commanded feed · " + checks[r.controlling]);
+    if (r.reason) details.push(r.reason);
+    set("detail", details.join("   /   "));
+  }
+  function draw() {
+    const scale = window.devicePixelRatio || 1;
+    canvas.width = canvas.clientWidth * scale;
+    canvas.height = canvas.clientHeight * scale;
+    ctx.scale(scale, scale);
+    width = canvas.clientWidth - left - 25;
+    ctx.font = "12px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#e2eaeb";
+    for (let i=0; i<=6; ++i) {
+      const tick = left + width*i/6;
+      ctx.fillRect(tick, 24, 1, 429);
+      ctx.fillStyle = "#52696f";
+      ctx.fillText(fmt(end*i/6, 4) + " s", tick, 474);
+      ctx.fillStyle = "#e2eaeb";
+    }
+    for (const s of rows) {
+      ctx.fillStyle = color(s.reading);
+      ctx.fillRect(x(s)-1.5, 3, 3, 11);
+    }
+    tracks.forEach(([,read,suggest], i) => {
+      const bottom = 99 + i*86;
+      const max = rows.reduce((m,s) => Math.max(m, read(s)||0, suggest?.(s)||0), 0);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#52696f";
+      if (max) ctx.fillText(fmt(max), left-9, bottom-61);
+      ctx.fillText("0", left-9, bottom+3);
+      ctx.fillStyle = "#d8e3e5";
+      ctx.fillRect(left,bottom,width,1);
+      ctx.fillRect(left,bottom-65,width,1);
+      for (const value of [read,suggest].filter(Boolean)) {
+        ctx.lineWidth = value === read ? 2.6 : 1.8;
+        ctx.setLineDash(value === read ? [] : [5, 3]);
+        ctx.lineCap = "round";
+        ctx.strokeStyle = value === read ? teal : blue;
+        ctx.beginPath();
+        let prev;
+        for (const s of rows) {
+          const v = value(s);
+          if (!Number.isFinite(v)) {prev = null; continue;}
+          const y = bottom - v/(max||1)*65;
+          // A line stays inside one lowered move and one coverage state.
+          if (prev && prev.op === s.op && prev.span === s.span && prev.item === s.item &&
+              prev.lowered_move === s.lowered_move && prev.reading.coverage === s.reading.coverage)
+            ctx.lineTo(x(s), y);
+          else ctx.moveTo(x(s),y);
+          ctx.lineTo(x(s)+0.01, y);
+          prev = s;
+        }
+        ctx.stroke();
+      }
+    });
+    select(Number(position.value));
+  }
+  position.max = rows.length-1;
+  position.value = rows.reduce((best,s,i) =>
+    (s.reading.loads?.peak_resultant_force_n || 0) > (rows[best].reading.loads?.peak_resultant_force_n || 0) ? i : best, 0);
+  position.oninput = () => select(Number(position.value));
+  function inspect(event) {
+    const time = (event.offsetX-left)/width*end;
+    let lo=0, hi=rows.length-1;
+    while (lo<hi) {
+      const mid = (lo+hi)>>>1;
+      if (rows[mid].time_s<time) lo=mid+1;
+      else hi=mid;
+    }
+    select(lo && time-rows[lo-1].time_s < rows[lo].time_s-time ? lo-1 : lo);
+  }
+  canvas.onpointermove = canvas.onpointerdown = inspect;
+  draw();
+  new ResizeObserver(draw).observe(canvas);
+}
+</script>
+</html>

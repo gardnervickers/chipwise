@@ -89,7 +89,7 @@ pub struct Prediction {
 /// tooth sum times the engine's resultant factor. Moment, deflection and
 /// stress approximate the load at the volume-weighted axial centroid.
 /// These are estimates, not directional force or bending envelopes.
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, Debug, serde::Serialize)]
 pub struct Loads {
     pub area_mm2: f64,
     pub mean_chip_mm: f64,
