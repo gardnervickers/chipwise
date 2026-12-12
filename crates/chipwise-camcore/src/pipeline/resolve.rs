@@ -11,7 +11,7 @@ use chipwise_contact::{
 };
 use chipwise_cutter::{BoundingCylinder, ProfilePoint, SegmentRole};
 use chipwise_geom::{
-    Aabb3, Curve3, FaceId, Point2, Point3, Polyline3, Unit3,
+    Curve3, FaceId, Point2, Point3, Polyline3, TriMesh, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse},
 };
 use chipwise_toolpath::{CompensationSide, Contact, Feed, MoveKind, MoveTag, PoseSample};
@@ -567,7 +567,7 @@ pub(super) fn resolve_passes(
         preview_cuts,
         checker,
         planar_clearance: planar_clearance::Levels::default(),
-        stock_bounds,
+        part_ball: PartBall::new(env.part),
         avoids: avoids.as_ref(),
         trim_fixtures: &trim_fixtures,
         has_filters,
@@ -1228,7 +1228,7 @@ pub(super) struct PassResolver<'a, 'job, 'env> {
     preview_cuts: bool,
     checker: ClearanceChecker<'a>,
     planar_clearance: planar_clearance::Levels,
-    stock_bounds: Option<Aabb3>,
+    part_ball: PartBall,
     pub(super) avoids: Option<&'a AvoidScenes<'a>>,
     trim_fixtures: &'a fixtures::TrimFixtures<'a>,
     has_filters: bool,
@@ -1460,9 +1460,8 @@ impl PassResolver<'_, '_, '_> {
             )
         })?;
         let axes = [from.axis, to.axis];
-        let bounds = env.part.bounds();
-        let top = bounds.center().distance(a).max(bounds.center().distance(b))
-            + bounds.extent().length() / 2.0;
+        // Clear of the part from either end, in any direction and part frame.
+        let top = self.part_ball.reach(a).max(self.part_ball.reach(b));
         let contact = env.tolerance.share(ToleranceStage::Contact);
         let directions;
         let projection = match (d0, d1) {
@@ -1709,6 +1708,34 @@ fn record(
     })
 }
 
+/// A ball round the part that turns and moves with it: centred on the mean
+/// of its vertices, where the box of its coordinates grows as the part
+/// frame turns. A locate interval is part of each certificate the sampler
+/// gives, so one measured from that box samples the same work differently
+/// on another mounting.
+#[derive(Clone, Copy)]
+struct PartBall {
+    center: Point3,
+    radius: f64,
+}
+
+impl PartBall {
+    fn new(part: &TriMesh) -> Self {
+        let vertices = part.vertices();
+        let center = vertices.iter().sum::<Point3>() / vertices.len().max(1) as f64;
+        let radius = vertices
+            .iter()
+            .map(|vertex| vertex.distance(center))
+            .fold(0.0, f64::max);
+        Self { center, radius }
+    }
+
+    /// No point of the part is farther than this from `point`.
+    fn reach(self, point: Point3) -> f64 {
+        self.center.distance(point) + self.radius
+    }
+}
+
 /// Sample a guide, stopping soon after the plan is cancelled: one guide can
 /// refine for many seconds.
 fn sample_guide(
@@ -1785,5 +1812,123 @@ pub(super) fn bad_parameter<R>(status: SweepStatus<R>) -> Option<f64> {
         SweepStatus::Clear => None,
         SweepStatus::Violation { s, .. } => Some(s),
         SweepStatus::Unknown { s_range: [lo, hi] } => Some(lo.midpoint(hi)),
+    }
+}
+
+/// What a guide's sampling starts from is the same in every part frame.
+#[cfg(test)]
+mod guide {
+    use chipwise_geom::{
+        FaceInfo, MeshBuildOptions, Part, PointIn, Rigid, SurfaceHint, Vec3, glam::DQuat,
+    };
+
+    use super::*;
+
+    /// One, two and many spacings, at the locator's millimetre and at the
+    /// selection's quarter, read exactly and an ulp or so either side as
+    /// moved coordinates give them. A stretch longer by a part in a million
+    /// is longer, and takes one more.
+    #[test]
+    fn a_whole_number_of_spacings_starts_with_that_many_intervals() {
+        for spacing in [1.0, 0.25] {
+            for count in [1.0_f64, 2.0, 8.0, 1000.0] {
+                let length = count * spacing;
+                let ulps = length * 64.0 * f64::EPSILON;
+                for read in [length - ulps, length.next_down(), length] {
+                    assert_eq!(
+                        AdaptiveOptions::initial_intervals(read, spacing),
+                        count,
+                        "{read} at {spacing}"
+                    );
+                }
+                for read in [length.next_up(), length + ulps] {
+                    assert_eq!(
+                        AdaptiveOptions::initial_intervals(read, spacing),
+                        count,
+                        "{read} at {spacing}"
+                    );
+                }
+                let longer = length * (1.0 + 1e-6);
+                assert_eq!(
+                    AdaptiveOptions::initial_intervals(longer, spacing),
+                    count + 1.0,
+                    "{longer}"
+                );
+            }
+            // Between whole numbers nothing changes, and no stretch has none.
+            assert_eq!(
+                AdaptiveOptions::initial_intervals(2.5 * spacing, spacing),
+                3.0
+            );
+            assert_eq!(
+                AdaptiveOptions::initial_intervals(0.5 * spacing, spacing),
+                1.0
+            );
+            assert_eq!(AdaptiveOptions::initial_intervals(0.0, spacing), 1.0);
+        }
+    }
+
+    /// The corner cut off a block, off the origin: its ball holds every
+    /// vertex from any point and goes where the part goes, while the box of
+    /// its coordinates is another size in a turned frame.
+    #[test]
+    fn the_part_ball_moves_with_the_part() {
+        let corner = Point3::new(30.0, -12.0, 5.0);
+        let vertices = [
+            Vec3::ZERO,
+            Vec3::new(40.0, 0.0, 0.0),
+            Vec3::new(0.0, 30.0, 0.0),
+            Vec3::new(0.0, 0.0, 20.0),
+        ];
+        let id = FaceId(0);
+        let triangles = vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        let part = TriMesh::new(
+            vertices.map(|vertex| corner + vertex).to_vec(),
+            triangles.clone(),
+            vec![id; triangles.len()],
+            vec![FaceInfo {
+                id,
+                hint: SurfaceHint::Freeform,
+            }],
+            MeshBuildOptions::default(),
+        )
+        .unwrap();
+        let ball = PartBall::new(&part);
+        let probes = [
+            Point3::ZERO,
+            corner,
+            Point3::new(-70.0, 20.0, 90.0),
+            ball.center,
+        ];
+        for probe in probes {
+            for vertex in part.vertices() {
+                assert!(vertex.distance(probe) <= ball.reach(probe) + 1e-12);
+            }
+        }
+        // The farthest vertex from the centre is on the ball.
+        assert!((ball.reach(ball.center) - ball.radius).abs() < 1e-12);
+        assert!(
+            part.vertices()
+                .iter()
+                .any(|vertex| (vertex.distance(ball.center) - ball.radius).abs() < 1e-12)
+        );
+
+        let twin = Rigid::<Part, Part>::from_rotation_translation(
+            DQuat::from_axis_angle(Vec3::new(1.0, 2.0, 3.0).normalize(), 0.7),
+            Vec3::new(12.5, -7.25, 3.0),
+        )
+        .unwrap();
+        let moved = part.transformed(&twin).unwrap();
+        let moved_ball = PartBall::new(&moved);
+        for probe in probes {
+            let there = twin.apply_point(PointIn::new(probe)).into_inner();
+            let off = (moved_ball.reach(there) - ball.reach(probe)).abs();
+            assert!(
+                off < 1e-9,
+                "the ball's reach moved {off:e} mm with the frame"
+            );
+        }
+        let diagonal = |mesh: &TriMesh| mesh.bounds().extent().length();
+        assert!((diagonal(&moved) - diagonal(&part)).abs() > 1.0);
     }
 }
