@@ -97,7 +97,7 @@ impl Pattern for Rings {
     }
 }
 
-struct ProjectedNormal;
+pub(super) struct ProjectedNormal;
 
 impl AxisPolicy for ProjectedNormal {
     fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {

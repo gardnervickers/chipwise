@@ -25,6 +25,8 @@ with `--machine ID`, set vise grip in mm with `--grip N`, or specify one
 fixed angle in degrees with `--index-a N`. Use `--swing` for a continuous
 3° to 5° tilt in the part XZ plane instead of indexing. Inclined probes
 reject sampled poses where the ball equator could enter the blank.
+`--tolerance N` sets the job's finish tolerance in mm, which every planning
+stage shares; the default is 0.1.
 
 The [mesh and rotary study](../../../../docs/research/2026-12-11-saddle-refinement.md)
 runs [refine.py](refine.py) on Linux. Each JSON line includes a subprocess
@@ -34,6 +36,25 @@ replay. A released simulation can fail the experiment. The probe records
 the pre-link passes and the linked move responsible at each sampled
 extremum. It refuses ambiguous observations from multiple successful
 finishing chain calls in one operation.
+
+## Rough and finish the lobe
+
+`--lobe` roughs and finishes the eccentric lobe coupon in one job, then
+posts, replays and measures it against the analytic lobe. Give the indexes
+yourself with `--angles 0,90,180,270`; each index roughs what it sees and
+scallop-finishes the slopes nearest its tool axis plus 5°. `--continuous`
+uses a rotary rough and a full-turn rotary finish instead. The other
+options are `--machine`, `--tool bm3|bm6`, `--mesh`, `--tolerance` and the
+replay `--spacing` in mm. Each rung's `pass` is the saddle studies' strict
+screen: no sampled penetration, excess within 10 µm and no area over 50 µm.
+`screens.exploratory` reports a secondary screen that allows 10 µm of
+penetration. Each process asks for 10, 5 and 2.5 µm cusps in turn and stops
+at the first program that meets the screen named in `ladder_stop`, the
+exploratory one. The reference sweeps every decoded cutter
+pose with [camcheck's envelope](../../../chipwise-camcheck/src/envelope.rs)
+and reads the first contact along rays from the lobe axis.
+[lobe.py](lobe.py) runs the [lobe study](../../../../docs/research/2026-12-12-saddle-lobe.md)
+on Linux.
 
 ## Run your own comparison
 

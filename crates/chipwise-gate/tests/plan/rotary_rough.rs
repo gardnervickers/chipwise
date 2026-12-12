@@ -20,14 +20,34 @@ const ENVELOPE: f64 = RADIUS + ECCENTRICITY;
 
 /// Rough the lobe out of a bar of this radius with a flat end mill, in levels
 /// of this stepdown over this axial reach, through the gate.
-fn rough_lobe(
+pub(super) fn rough_lobe(
+    bar_radius: f64,
+    reach: f64,
+    stepdown: f64,
+    run: fn(&Slice<'_>) -> GateRun,
+) -> (Case, GateRun) {
+    rough_lobe_at(part().tolerance_mm, bar_radius, reach, stepdown, run)
+}
+
+/// The same rough planned to this case tolerance in mm. A later operation
+/// commits it under its own budget, so it must be planned at that accuracy.
+pub(super) fn rough_lobe_at(
+    tolerance_mm: f64,
     bar_radius: f64,
     reach: f64,
     stepdown: f64,
     run: fn(&Slice<'_>) -> GateRun,
 ) -> (Case, GateRun) {
     // Down to the lowest point of the lobe, 7 mm from the axis.
-    rough_lobe_to(bar_radius, RADIUS - ECCENTRICITY, reach, stepdown, &[], run)
+    rough_lobe_with(
+        Passes::Along,
+        tolerance_mm,
+        [bar_radius, RADIUS - ECCENTRICITY],
+        reach,
+        stepdown,
+        &[],
+        run,
+    )
 }
 
 /// The same rough down to a radius, after earlier operations.
@@ -41,8 +61,8 @@ fn rough_lobe_to(
 ) -> (Case, GateRun) {
     rough_lobe_with(
         Passes::Along,
-        bar_radius,
-        bottom_radius,
+        part().tolerance_mm,
+        [bar_radius, bottom_radius],
         reach,
         stepdown,
         preparation,
@@ -53,14 +73,15 @@ fn rough_lobe_to(
 /// The same rough with its cuts running one way or the other.
 fn rough_lobe_with(
     passes: Passes,
-    bar_radius: f64,
-    bottom_radius: f64,
+    tolerance_mm: f64,
+    [bar_radius, bottom_radius]: [f64; 2],
     reach: f64,
     stepdown: f64,
     preparation: &[chipwise_camcheck::Operation],
     run: fn(&Slice<'_>) -> GateRun,
 ) -> (Case, GateRun) {
     let mut case = part();
+    case.tolerance_mm = tolerance_mm;
     case.stock = StockShape::Cylinder {
         start: [-1.2, 0.0, 0.0],
         end: [1.2, 0.0, 0.0],
@@ -201,8 +222,8 @@ fn a_later_rough_skips_what_an_earlier_one_removed() {
 fn level_rings_rough_the_lobe_without_gouging() {
     let (_, report) = rough_lobe_with(
         Passes::Around,
-        13.0,
-        RADIUS - ECCENTRICITY,
+        part().tolerance_mm,
+        [13.0, RADIUS - ECCENTRICITY],
         0.8,
         1.0,
         &[],
