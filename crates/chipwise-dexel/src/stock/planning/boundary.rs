@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use chipwise_geom::BoundaryBudget;
 use rayon::prelude::*;
 
 use super::{
@@ -21,7 +22,7 @@ const MAX_TRIANGLES: usize = 2_000_000;
 /// had too many changed slices to compress within the lattice budget.
 /// Removed stock never becomes uncut again, so a later snapshot's changed
 /// slices include an earlier one's, and it has too many as well.
-pub(super) fn mesh(stock: &super::PlanningStock) -> Result<StockMesh, String> {
+pub(super) fn mesh(stock: &super::PlanningStock) -> Result<StockMesh, BoundaryBudget> {
     mesh_within(
         &stock.stock,
         stock.box_blank,
@@ -40,7 +41,7 @@ fn mesh_within(
         &std::sync::OnceLock<NativePatches>,
         &std::sync::Arc<PatchBudget>,
     )>,
-) -> Result<StockMesh, String> {
+) -> Result<StockMesh, BoundaryBudget> {
     if let Some(rectangle) = retained_box(sim) {
         return Ok(contour_box(sim.grid, rectangle));
     }
@@ -48,9 +49,12 @@ fn mesh_within(
     let native_mesh = if let Some((native, retention)) =
         native.filter(|_| fits_lattice_budget(sim.grid.dims, budget))
     {
-        native.get_or_init(|| NativePatches::new(sim.grid)).mesh(sim, retention).ok_or_else(|| {
-            format!("Incoming stock at the job tolerance exceeds the planning boundary budget of {MAX_TRIANGLES} triangles")
-        })
+        native
+            .get_or_init(|| NativePatches::new(sim.grid))
+            .mesh(sim, retention)
+            .ok_or(BoundaryBudget::Triangles {
+                limit: MAX_TRIANGLES,
+            })
     } else {
         sampled_contour(sim, sim.grid, None, budget)
     };
@@ -70,7 +74,7 @@ fn mesh_within(
         // A lattice that fits in memory can still generate too many triangles.
         // Retry either budget failure with the same conservative boundary. The
         // underlying stock and its machining sections keep their original pitch.
-        .or_else(|_| coarse_bound(sim))
+        .or_else(|_| coarse_bound(sim, MAX_TRIANGLES))
 }
 
 fn fits_lattice_budget(dims: [usize; 3], budget: usize) -> bool {
@@ -134,20 +138,18 @@ fn sampled_contour(
     grid: Grid,
     retained: Option<&[Vec<usize>; 3]>,
     budget: usize,
-) -> Result<StockMesh, String> {
+) -> Result<StockMesh, BoundaryBudget> {
     // The general contour needs one dense byte per retained lattice point.
     // Cutting sweeps themselves only use the three ray grids.
     if !fits_lattice_budget(grid.dims, budget) {
-        return Err(format!(
-            "Incoming stock at the job tolerance exceeds the planning boundary budget of {budget} lattice points"
-        ));
+        return Err(BoundaryBudget::LatticePoints { limit: budget });
     }
     let classes = sampled_classes(sim, grid.dims, retained);
-    contour::contour_bounded(grid, &classes, &NEVER_CANCELED, MAX_TRIANGLES).ok_or_else(|| {
-        format!(
-            "Incoming stock at the job tolerance exceeds the planning boundary budget of {MAX_TRIANGLES} triangles"
-        )
-    })
+    contour::contour_bounded(grid, &classes, &NEVER_CANCELED, MAX_TRIANGLES).ok_or(
+        BoundaryBudget::Triangles {
+            limit: MAX_TRIANGLES,
+        },
+    )
 }
 
 // Store two bits per centre on each ray: 0 outside the blank, 1 uncut,
@@ -306,7 +308,7 @@ fn compressed_contour(
     sim: &SweptStock,
     retained: &[Vec<usize>; 3],
     budget: usize,
-) -> Result<StockMesh, String> {
+) -> Result<StockMesh, BoundaryBudget> {
     let dims = std::array::from_fn(|axis| retained[axis].len());
     let compact = Grid {
         min: [0.0; 3],
@@ -349,18 +351,18 @@ fn compressed_contour(
 /// them. Every corner of a coarse cell that holds native stock, or the half
 /// native cell around it, is then stock, so the mesh encloses the native
 /// contour. Coarsen further if the triangle budget is exceeded.
-fn coarse_bound(sim: &SweptStock) -> Result<StockMesh, String> {
+fn coarse_bound(sim: &SweptStock, triangle_limit: usize) -> Result<StockMesh, BoundaryBudget> {
     for coarse in coarse_grids(sim.grid) {
         let classes = coarse_classes(sim, coarse);
         if let Some(mesh) =
-            contour::contour_bounded(coarse, &classes, &NEVER_CANCELED, MAX_TRIANGLES)
+            contour::contour_bounded(coarse, &classes, &NEVER_CANCELED, triangle_limit)
         {
             return Ok(mesh);
         }
     }
-    Err(format!(
-        "Incoming stock exceeds the planning boundary budget of {MAX_TRIANGLES} triangles even on a coarsened lattice"
-    ))
+    Err(BoundaryBudget::Triangles {
+        limit: triangle_limit,
+    })
 }
 
 fn coarse_grids(native: Grid) -> impl Iterator<Item = Grid> {
@@ -847,7 +849,10 @@ mod tests {
         let flag = fresh();
         let first_mesh = mesh_within(&first.stock, true, &flag, budget, None).unwrap();
         assert!(flag.load(Ordering::Relaxed), "too many slices to compress");
-        assert_eq!(first_mesh, coarse_bound(&first.stock).unwrap());
+        assert_eq!(
+            first_mesh,
+            coarse_bound(&first.stock, MAX_TRIANGLES).unwrap()
+        );
         // The flag skips the attempt and gives the mesh trying would give.
         let tried = mesh_within(&second.stock, true, &fresh(), budget, None).unwrap();
         let skipped = mesh_within(&second.stock, true, &flag, budget, None).unwrap();
@@ -1090,6 +1095,20 @@ mod tests {
             triangles,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn exhausted_stock_boundary_budgets_keep_the_limit_and_unit() {
+        let stock = sparse_box(16.0);
+        let native = &stock.stock;
+        let lattice = sampled_contour(native, native.grid, None, 1).unwrap_err();
+        assert_eq!(lattice, BoundaryBudget::LatticePoints { limit: 1 });
+        assert_eq!((lattice.limit(), lattice.unit()), (1, "lattice_points"));
+
+        let coarse = coarse_bound(native, 0).unwrap_err();
+        assert_eq!(coarse, BoundaryBudget::Triangles { limit: 0 });
+        assert_eq!((coarse.limit(), coarse.unit()), (0, "triangles"));
+        assert!(!coarse_bound(native, MAX_TRIANGLES).unwrap().1.is_empty());
     }
 
     #[test]

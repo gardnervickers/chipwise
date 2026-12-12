@@ -25,7 +25,7 @@ pub use bvh::{Bvh, ClosestHit, RayHit, SectionLoop, TriangleFeature};
 pub use chart::{ChartGeometry, ChartPoint, Metric2, StandardChart};
 pub use curvature::SurfaceCurvature;
 pub use curve::Curve3;
-pub use error::GeomError;
+pub use error::{BoundaryBudget, GeomError};
 pub use frame::{Chart, Frame, InFrame, Part, PointIn, Rigid, Tool, UnitIn, VecIn, Work};
 pub use glam;
 pub use mesh::sample::{

@@ -210,6 +210,18 @@ pub struct PlanError {
 }
 
 impl PlanError {
+    /// A stock boundary that exhausted its construction budget. A contact
+    /// solver iteration limit has different retry semantics.
+    pub fn boundary_budget(&self) -> Option<chipwise_geom::BoundaryBudget> {
+        let PlanErrorKind::Contact(error) = &self.kind else {
+            return None;
+        };
+        match error.as_ref() {
+            ContactError::BoundaryBudget { budget, .. } => Some(*budget),
+            _ => None,
+        }
+    }
+
     /// The failure at its original part-frame witness. The host supplies
     /// the setup and decides whether an omitted operation is a warning.
     pub fn finding(&self) -> chipwise_finding::Finding {
@@ -267,13 +279,28 @@ impl PlanError {
                 (code, Class::Unreachable)
             }
             K::ExcessFinishStock => ("finish_stock", Class::Excess),
+            K::Contact(_) => {
+                let code = match self.boundary_budget() {
+                    Some(chipwise_geom::BoundaryBudget::LatticePoints { .. }) => {
+                        "stock_boundary_lattice_points"
+                    }
+                    Some(chipwise_geom::BoundaryBudget::Triangles { .. }) => {
+                        "stock_boundary_triangles"
+                    }
+                    Some(_) => "stock_boundary_budget",
+                    None => "contact_query",
+                };
+                (code, Class::Inconclusive)
+            }
             K::FinishStockUnresolved => ("finish_stock_unresolved", Class::Inconclusive),
-            K::Contact(_) => ("contact_query", Class::Inconclusive),
             K::Validation => ("validation", Class::Unsupported),
         };
         let mut finding = Finding::new(Code::scoped("plan", name), class, Severity::Error);
         finding.op = Some(self.op.0.clone());
         finding.detail = Some(self.message.clone());
+        if let Some(budget) = self.boundary_budget() {
+            finding.limit = Some(budget.limit() as f64);
+        }
         if let Some(LinkRefusal::Entry {
             stock_above_tip_mm, ..
         }) = self.link_refusal
@@ -340,6 +367,15 @@ impl PlanError {
         kind: PlanErrorKind,
         message: impl Into<String>,
     ) -> Self {
+        // Prefer the caller's tool position. A lazy boundary query may
+        // only have a query centre when the caller has no location.
+        let location = location.or_else(|| match &kind {
+            PlanErrorKind::Contact(error) => match error.as_ref() {
+                ContactError::BoundaryBudget { location, .. } => *location,
+                _ => None,
+            },
+            _ => None,
+        });
         Self {
             op: op.clone(),
             stage,

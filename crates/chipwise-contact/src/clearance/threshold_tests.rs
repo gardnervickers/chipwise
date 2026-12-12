@@ -15,6 +15,66 @@ use super::{
     threshold::without_threshold_pruning,
 };
 
+#[test]
+fn clearance_propagates_the_boundary_budget() {
+    use chipwise_geom::{Aabb3, BoundaryBudget};
+
+    use super::{BoundaryPoint, BoundaryTriangle};
+    use crate::ContactError;
+
+    struct UnbuiltBoundary(ContactError);
+    impl DistanceSource for UnbuiltBoundary {
+        fn bounds(&self) -> Option<Aabb3> {
+            Some(Aabb3 {
+                min: Point3::new(-100.0, -100.0, -100.0),
+                max: Point3::new(100.0, 100.0, 100.0),
+            })
+        }
+
+        fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
+            Some(BoundaryPoint {
+                point,
+                face_id: None,
+            })
+        }
+
+        fn boundary_candidates(
+            &self,
+            _: &Aabb3,
+            _: &mut dyn FnMut(BoundaryTriangle),
+        ) -> Result<(), ContactError> {
+            Err(self.0.clone())
+        }
+
+        fn contains(&self, _: Point3) -> bool {
+            false
+        }
+    }
+
+    let expected = ContactError::BoundaryBudget {
+        location: Some(Point3::ZERO),
+        budget: BoundaryBudget::Triangles { limit: 12 },
+    };
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_source(
+            "remaining stock",
+            ObstacleKind::Fixture,
+            UnbuiltBoundary(expected.clone()),
+            0.0,
+            0.0,
+        )
+        .unwrap();
+    let pose = ToolPose {
+        tip: Point3::ZERO,
+        axis: Unit3::Z,
+    };
+    assert_eq!(
+        clearance(&scene, &with_holder(), pose, 0.01).unwrap_err(),
+        expected
+    );
+}
+
 const JAW_TOP: f64 = 12.0;
 const JAW_CLEARANCE: f64 = 0.04;
 const OPTIONS: SweepOptions = SweepOptions {

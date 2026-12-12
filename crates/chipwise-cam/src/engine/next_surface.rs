@@ -87,7 +87,6 @@ enum FinishKind {
 
 const RASTER_ENTRY_PROBE_ROWS: usize = 32;
 const WATERLINE_ENTRY_PROBE_PASSES: usize = 128;
-const STOCK_BOUNDARY_LIMIT: &str = "exceeds the planning boundary budget of ";
 /// Plans per scallop operation, including the first. Each replan reuses the
 /// same inputs with a new cusp target, so the cost is bounded by count.
 const SCALLOP_TUNE_PLANS: usize = 3;
@@ -276,14 +275,9 @@ impl NextPlanner for FinishingPlanner {
             if probe.refused() {
                 tests::ENTRY_PROBE_REFUSALS.set(tests::ENTRY_PROBE_REFUSALS.get() + 1);
             }
-            let result = if probe.refused()
-                || matches!(&attempt, Err(NextPlanError::Pipeline { source, .. })
-                    if source.message.contains(STOCK_BOUNDARY_LIMIT))
-            {
-                attempt
-            } else {
+            let result = after_entry_probe(attempt, probe.refused(), || {
                 run(pattern, options, selection)
-            };
+            });
             result.map_err(|error| {
                 finishing_error(error, input.stock_bounds, kind, input.resolved_setup)
             })
@@ -743,6 +737,23 @@ impl EntryPrefix<'_> {
     }
 }
 
+// A prefix can prove a blocked entry or encounter the same exhausted
+// boundary needed by the full path. Other prefix failures are inconclusive.
+fn after_entry_probe<T>(
+    attempt: Result<T, NextPlanError>,
+    refused: bool,
+    full: impl FnOnce() -> Result<T, NextPlanError>,
+) -> Result<T, NextPlanError> {
+    if refused
+        || matches!(&attempt, Err(NextPlanError::Pipeline { source, .. })
+        if source.boundary_budget().is_some())
+    {
+        attempt
+    } else {
+        full()
+    }
+}
+
 fn finishing_error(
     mut error: NextPlanError,
     stock: crate::Bounds,
@@ -755,12 +766,13 @@ fn finishing_error(
     else {
         return error;
     };
-    let detail = &source.message;
-    let advice = if let Some((_, budget)) = detail.split_once(STOCK_BOUNDARY_LIMIT) {
-        let tolerance = budget
-            .strip_suffix(" lattice points")
-            .and_then(|count| count.parse().ok())
-            .and_then(|count| boundary_tolerance(stock, count));
+    let advice = if let Some(budget) = source.boundary_budget() {
+        let tolerance = match budget {
+            chipwise_geom::BoundaryBudget::LatticePoints { limit } => {
+                boundary_tolerance(stock, limit)
+            }
+            _ => None,
+        };
         let adjustment = tolerance.map_or_else(
             || "increase the job finish tolerance".to_owned(),
             |mm| format!("increase the job finish tolerance to about {mm:.3} mm or larger"),
@@ -1051,6 +1063,92 @@ mod tests {
 
     thread_local! {
         pub(super) static ENTRY_PROBE_REFUSALS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn boundary_budget_controls_prefix_retry_independently_of_words() {
+        use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage};
+        use chipwise_contact::ContactError;
+        use chipwise_geom::{BoundaryBudget, Point3};
+        use chipwise_toolpath::OpId;
+        use serde_json::json;
+        use std::cell::Cell;
+
+        let calls = Cell::new(0);
+        let full = || {
+            calls.set(calls.get() + 1);
+            Ok(7)
+        };
+        let failure = |error, message: &str| {
+            super::NextPlanError::from(PlanError::new(
+                &OpId("finish".into()),
+                Stage::Linking,
+                None,
+                PlanErrorKind::Contact(Box::new(error)),
+                message,
+            ))
+        };
+        let wording = "Incoming stock at the job tolerance exceeds the planning boundary budget of 100000 triangles";
+        let unrelated = || {
+            failure(
+                ContactError::Clearance {
+                    location: Point3::new(1., 2., 3.),
+                    message: wording.into(),
+                },
+                wording,
+            )
+        };
+        assert_eq!(
+            super::after_entry_probe(Err(unrelated()), false, full).unwrap(),
+            7
+        );
+        assert!(super::after_entry_probe(Err(unrelated()), true, full).is_err());
+        assert_eq!(super::after_entry_probe(Ok(0), false, full).unwrap(), 7);
+        for (budget, unit) in [
+            (BoundaryBudget::Triangles { limit: 4_000_000 }, "triangles"),
+            (
+                BoundaryBudget::LatticePoints { limit: 4_000_000 },
+                "lattice_points",
+            ),
+        ] {
+            let error = failure(
+                ContactError::BoundaryBudget {
+                    location: Some(Point3::new(1., 2., 3.)),
+                    budget,
+                },
+                "Reworded",
+            );
+            let rejected = super::after_entry_probe(Err(error), false, full).unwrap_err();
+            let finding = rejected.finding();
+            assert_eq!(finding.code.as_str(), format!("plan.stock_boundary_{unit}"));
+            assert_eq!(finding.limit, Some(4_000_000.));
+            assert_eq!(finding.at.unwrap().xyz, [1., 2., 3.]);
+            let setup = json!({"origin_model":[0.,0.,0.],"rotation":[[1,0,0],[0,1,0],[0,0,1]]});
+            let described = super::finishing_error(
+                rejected,
+                crate::Bounds {
+                    min: [0.; 3],
+                    max: [10.; 3],
+                },
+                super::FinishKind::Parallel,
+                &setup,
+            );
+            let diagnostic = described.diagnostic(&setup);
+            assert_eq!(diagnostic["code"], "stock_too_large");
+            assert_eq!(
+                diagnostic["boundaryBudget"],
+                json!({"unit":unit,"limit":4_000_000})
+            );
+            let super::NextPlanError::Pipeline { message, .. } = described else {
+                unreachable!()
+            };
+            assert_eq!(
+                message.contains("to about"),
+                unit == "lattice_points",
+                "{message}"
+            );
+        }
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]

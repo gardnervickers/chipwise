@@ -91,17 +91,13 @@ impl NextPlanError {
             } => {
                 let message = source.message.as_str();
                 let (code, detail) = match &source.kind {
+                    _ if source.boundary_budget().is_some() => (
+                        "stock_too_large",
+                        "The remaining stock is too large to check at this tolerance.".into(),
+                    ),
                     PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
                     PlanErrorKind::FinishStockUnresolved => {
                         ("finish_stock_unresolved", display.clone())
-                    }
-                    _ if source.link_refusal.is_none()
-                        && message.contains("exceeds the planning boundary budget of ") =>
-                    {
-                        (
-                            "stock_too_large",
-                            "The remaining stock is too large to check at this tolerance.".into(),
-                        )
                     }
                     _ if matches!(
                         source.link_refusal,
@@ -319,6 +315,11 @@ impl NextPlanError {
                 }
                 None => {}
             }
+        }
+        if let Self::Pipeline { source, .. } = self
+            && let Some(budget) = source.boundary_budget()
+        {
+            diagnostic["boundaryBudget"] = json!({"unit":budget.unit(), "limit":budget.limit()});
         }
         if let Self::BreakthroughFixture {
             raise_mm,

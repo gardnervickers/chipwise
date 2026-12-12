@@ -57,7 +57,7 @@ enum Mesh<'m> {
     Empty,
     /// The boundary could not be built. Every answer that needs it is the
     /// most conservative one: no clearance anywhere.
-    Failed(String),
+    Failed(StockError),
 }
 
 #[derive(Clone)]
@@ -252,8 +252,10 @@ impl StockDistance<'_> {
             .get_or_init(|| self.model.get().boundary().map(|mesh| mesh.map(Arc::new)));
         match built {
             Ok(Some(mesh)) => Mesh::Built(mesh),
-            Ok(None) => Mesh::Failed("Stock has material without a voxel-centre boundary".into()),
-            Err(error) => Mesh::Failed(error.to_string()),
+            Ok(None) => Mesh::Failed(StockError::Geometry(
+                "Stock has material without a voxel-centre boundary".into(),
+            )),
+            Err(error) => Mesh::Failed(error.clone()),
         }
     }
 
@@ -438,10 +440,17 @@ impl StockDistance<'_> {
         let mesh = match self.mesh() {
             Mesh::Built(mesh) => mesh,
             Mesh::Empty => return Ok(()),
-            Mesh::Failed(message) => {
+            Mesh::Failed(StockError::BoundaryBudget(budget)) => {
+                let location = bounds.center();
+                return Err(ContactError::BoundaryBudget {
+                    location: location.is_finite().then_some(location),
+                    budget,
+                });
+            }
+            Mesh::Failed(error) => {
                 return Err(ContactError::Clearance {
                     location: bounds.center(),
-                    message,
+                    message: error.to_string(),
                 });
             }
         };
@@ -617,6 +626,45 @@ mod lazy_tests {
             assert!(bounded.freeze().is_none());
             assert!(bounded.reads().is_empty());
             assert!(!bounded.holds(&source));
+        }
+    }
+
+    #[test]
+    fn lazy_boundary_candidates_preserve_stock_budget_error() {
+        use chipwise_geom::BoundaryBudget;
+
+        let blank = Aabb3 {
+            min: Point3::ZERO,
+            max: Point3::new(8.0, 6.0, 4.0),
+        };
+        let stock = DexelStock::new(
+            StockBlank::Box(blank),
+            DexelSettings {
+                spacing: Some(0.25),
+                finish_tolerance: 0.01,
+            },
+        )
+        .unwrap();
+        let source = source(&stock).unwrap();
+        let cache = &stock.cache().unwrap().clearance.mesh;
+        assert!(cache.get().is_none());
+        let budget = BoundaryBudget::Triangles { limit: 7 };
+        cache.set(Err(StockError::BoundaryBudget(budget))).unwrap();
+        let point = Point3::new(4.0, 3.0, 2.0);
+
+        assert_eq!(source.bounds(), Some(blank));
+        assert!(source.contains(point));
+        assert_eq!(source.nearest_boundary(point).unwrap().point, point);
+        for source in [source.clone(), source.logged(SourceLog::default())] {
+            let result =
+                source.boundary_candidates(&blank, &mut |_| panic!("uncertified triangle"));
+            assert_eq!(
+                result,
+                Err(ContactError::BoundaryBudget {
+                    location: Some(point),
+                    budget,
+                })
+            );
         }
     }
 

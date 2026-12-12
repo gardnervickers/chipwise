@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use chipwise_geom::{GeomError, Point3};
+use chipwise_geom::{BoundaryBudget, GeomError, Point3};
 use serde::Serialize;
 
 /// A failed contact query or invalid contact configuration.
@@ -89,6 +89,13 @@ pub enum ContactError {
         /// Part-frame start of the guide.
         location: Point3,
     },
+    /// A source could not build the boundary needed by the contact query.
+    BoundaryBudget {
+        /// Part-frame location of the query, when known and finite.
+        location: Option<Point3>,
+        /// The limit that prevented boundary construction.
+        budget: BoundaryBudget,
+    },
     /// Invalid clearance input or unrepresentable geometry (WP-12).
     Clearance {
         /// Part-frame location associated with the query.
@@ -160,6 +167,13 @@ impl fmt::Display for ContactError {
                  Loosen the tolerance or limit the region"
             ),
             Self::Stopped { location } => write!(f, "Contact sampling stopped at {location}"),
+            Self::BoundaryBudget { location, budget } => {
+                budget.fmt(f)?;
+                if let Some(location) = location {
+                    write!(f, " at {location} mm")?;
+                }
+                Ok(())
+            }
             Self::Clearance { location, message } => write!(f, "{message} at {location} mm"),
         }
     }
@@ -169,6 +183,7 @@ impl std::error::Error for ContactError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Chart(error) => Some(error),
+            Self::BoundaryBudget { budget, .. } => Some(budget),
             _ => None,
         }
     }
