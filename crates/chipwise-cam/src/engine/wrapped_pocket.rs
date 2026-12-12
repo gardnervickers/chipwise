@@ -137,13 +137,19 @@ impl NextPlanner for Planner {
         .map_err(|error| invalid(error.to_string()))?;
         // The region and floor come from a picked cylindrical floor face, or
         // are given in chart coordinates.
-        // A workbench pick arrives as the operation's one target face.
-        let picked = match geometry["faces"].as_array().map(Vec::as_slice) {
-            None | Some([]) => None,
-            Some([face]) => face.as_u64(),
-            Some(_) => {
+        // A groove with separate half-disc ends can be selected as three
+        // whole faces. Never extend a single floor pick beyond its trims.
+        let picked = geometry["faces"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let single = match picked {
+            [] | [_, _, _] => None,
+            [face] => face.as_u64(),
+            _ => {
                 return Err(invalid(
-                    "Pick the one cylindrical floor face of the wrapped pocket".into(),
+                    "Pick one groove floor, optionally with its two semicircular end floors."
+                        .into(),
                 ));
             }
         };
@@ -154,14 +160,46 @@ impl NextPlanner for Planner {
                     .map_err(|err| invalid(format!("Invalid wrapped pocket chains: {err}")))
             })
             .transpose()?;
+        let mut slot_ends = None;
         let WrappedFloor {
             region,
             level: floor,
             around,
         } = match (
-            geometry["floor_face"].as_u64().or(picked),
+            geometry["floor_face"].as_u64().or(single),
             chains.as_deref(),
         ) {
+            (None, None) if picked.len() == 3 => {
+                let mut loops = vec![];
+                for face in picked {
+                    let id = face
+                        .as_u64()
+                        .ok_or_else(|| invalid("Invalid wrapped floor face".into()))?;
+                    let wires = input.part.face_chains(id as usize).map_err(invalid)?;
+                    let [wire] = wires.as_slice() else {
+                        return Err(invalid("Each slot floor must have one boundary.".into()));
+                    };
+                    loops.push(
+                        input
+                            .part
+                            .resolve_chain(wire)
+                            .map_err(invalid)?
+                            .into_iter()
+                            .map(Point3::from_array)
+                            .collect(),
+                    );
+                }
+                let (floor, ends) = frame
+                    .rounded_slot(&loops, FLOOR_FACE_TOLERANCE_MM)
+                    .map_err(|e| invalid(e.to_string()))?;
+                slot_ends = Some(ends);
+                floor
+            }
+            _ if picked.len() == 3 => {
+                return Err(invalid(
+                    "Pick the three whole slot floors without a separate boundary.".into(),
+                ));
+            }
             (Some(face), bound) => {
                 let face = u32::try_from(face)
                     .map_err(|_| invalid(format!("Face {face} is not in the part")))?;
@@ -256,6 +294,7 @@ impl NextPlanner for Planner {
             wall_pass: true,
             cut_feed_mm_min: feed,
             around,
+            slot_ends,
         };
         let mut planned = chain(
             &OpInput {

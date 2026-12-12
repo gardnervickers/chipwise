@@ -33,6 +33,9 @@ use chipwise_geom::{
 };
 use chipwise_toolpath::{Feed, MoveKind, MoveTag, PoseSample};
 
+mod slot;
+pub use slot::SlotEnds;
+
 const MAX_LEVELS: f64 = 10_000.0;
 const MAX_ROWS: f64 = 100_000.0;
 /// Largest cutter radius as a fraction of the floor radius.
@@ -67,7 +70,8 @@ const SEAM_JOIN_MM: f64 = 1e-4;
 /// Clear a pocket whose walls are radial to the chart's cylinder.
 ///
 /// The region is given in continuous chart coordinates at the reference
-/// radius and must fit inside one period. Levels are signed offsets from the
+/// radius. A helical groove may wind past a turn if the cutter can
+/// clear the neighbouring turn. Levels are signed offsets from the
 /// reference radius, so cutting into the part uses negative levels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WrappedPocket {
@@ -93,6 +97,8 @@ pub struct WrappedPocket {
     /// the arc coordinate, as a groove around the part does. Those edges
     /// are not walls.
     pub around: bool,
+    /// A pair of picked semicircular end floors for a cutter-width slot.
+    pub slot_ends: Option<SlotEnds>,
 }
 
 /// Finish each level before descending, in the generated row order.
@@ -338,19 +344,20 @@ impl WrappedPocket {
         let raise = radius * (1.0 / chipwise_trig::cos(0.5 * angle / pieces as f64) - 1.0);
         for step in usize::from(!samples.is_empty())..=pieces {
             let t = step as f64 / pieces as f64;
-            let depth = from.1 + (to.1 - from.1) * t + raise;
-            let at = ctx
-                .chart
-                .lift(from.0.lerp(to.0, t), depth)
-                .map_err(|error| {
-                    PlanError::new(
-                        ctx.op,
-                        Stage::Chart,
-                        None,
-                        PlanErrorKind::InvalidInput,
-                        error.to_string(),
-                    )
-                })?;
+            let q = from.0.lerp(to.0, t);
+            let mut depth = from.1 + (to.1 - from.1) * t;
+            if let Some(ends) = self.slot_ends {
+                depth = depth.max(ends.support(q, reference));
+            }
+            let at = ctx.chart.lift(q, depth + raise).map_err(|error| {
+                PlanError::new(
+                    ctx.op,
+                    Stage::Chart,
+                    None,
+                    PlanErrorKind::InvalidInput,
+                    error.to_string(),
+                )
+            })?;
             let mut sample = self.sample(at.point, at.normal);
             sample.kind = if step == 0 { MoveKind::Cut } else { kind };
             samples.push(sample);
@@ -1163,6 +1170,9 @@ impl Pattern for WrappedPocket {
             ));
         }
         let tolerance = ctx.tolerance.share(ToleranceStage::Tessellation);
+        if let Some(ends) = self.slot_ends {
+            return self.slot(ctx, ends, reference, cutter, levels, tolerance);
+        }
         let mut passes = Vec::new();
         let mut above = self.start_level;
         let mut open: Option<Open> = None;
@@ -1222,5 +1232,8 @@ impl Pattern for WrappedPocket {
         }
         h.write_u64(u64::from(self.wall_pass));
         h.write_u64(u64::from(self.around));
+        if let Some(ends) = self.slot_ends {
+            ends.fingerprint(h);
+        }
     }
 }
