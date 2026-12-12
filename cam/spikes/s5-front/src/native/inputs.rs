@@ -488,7 +488,9 @@ impl<'a> Recipe<'a> {
             self.side_floor
                 .map(|limit| limit + self.params.bottom_allowance),
         );
-        let base = self.levels_through_floors(ctx, &stepped, &stops)?;
+        let base = self
+            .levels_through_floors(ctx, &stepped, &stops)
+            .map_err(|message| preparation_input_error(ctx, message))?;
         // Each level's section is independent of the others.
         let prepared = base
             .par_iter()
@@ -587,10 +589,9 @@ impl<'a> Recipe<'a> {
         let Some(fine) = self.fine_stepdown else {
             return Ok(schedule);
         };
-        ctx.cancellation
-            .check(ctx.op, Stage::Pattern)
-            .map_err(|err| err.to_string())?;
-        let ups = step_ups(base, fine, schedule.len())?;
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let ups = step_ups(base, fine, schedule.len())
+            .map_err(|message| preparation_input_error(ctx, message))?;
         let sections = ups
             .par_iter()
             .map(|(_, levels)| {
