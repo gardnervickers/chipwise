@@ -68,6 +68,8 @@ strategies! {
     Wall => WALL,
     /// Edge chamfering.
     Chamfer => CHAMFER,
+    /// Slot milling.
+    Slot => SLOT,
     /// Parallel surface finishing.
     Parallel => PARALLEL,
     /// Waterline surface finishing.

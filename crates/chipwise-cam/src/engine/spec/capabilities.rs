@@ -25,6 +25,7 @@ pub(super) const SWARF: Capabilities = library(Strategy::Swarf);
 pub(super) const SCALLOP: Capabilities = library(Strategy::Scallop);
 pub(super) const FLOOR: Capabilities = library(Strategy::Floor);
 pub(super) const CONTOUR: Capabilities = library(Strategy::Contour);
+pub(super) const SLOT: Capabilities = library(Strategy::Slot);
 pub(super) const HOLES: Capabilities = library(Strategy::Holes);
 pub(super) const WALL: Capabilities = library(Strategy::Wall);
 pub(super) const CHAMFER: Capabilities = library(Strategy::Chamfer);

@@ -7,6 +7,7 @@
 use super::{AxisMode::*, ChartKind::*, Claim, Expect, Expect::*, Machine::*};
 
 const AXIS_POLICY_CONFLICT: Expect = RefuseCode("plan.axis_policy_conflict");
+const CLEARANCE: Expect = RefuseCode("plan.clearance");
 const ENTRY_BLOCKED: Expect = RefuseCode("plan.entry_blocked");
 const INVALID_INPUT: Expect = RefuseCode("plan.invalid_input");
 const LOWER_SINGULAR: Expect = RefuseCode("lower.singular");
@@ -183,6 +184,33 @@ pub(super) const CHAMFER: &[Claim] = &[
     (Tilted, LeadLean, Xyz, MOTION_REMOVED),
     (Tilted, LeadLean, XyzaTable, ENTRY_BLOCKED),
     (Tilted, LeadLean, XyzacTableTable, ENTRY_BLOCKED),
+    (Cylinder, Fixed, Xyz, INVALID_INPUT),
+    (Cylinder, Fixed, XyzaTable, INVALID_INPUT),
+    (Cylinder, Fixed, XyzacTableTable, INVALID_INPUT),
+    (Cylinder, LeadLean, Xyz, INVALID_INPUT),
+    (Cylinder, LeadLean, XyzaTable, INVALID_INPUT),
+    (Cylinder, LeadLean, XyzacTableTable, INVALID_INPUT),
+];
+
+// A closed slot exactly the cutter's width, certified layer by layer against
+// in-process stock. A leaned cutter cannot stand in it: on the plane its
+// entry meets the walls, and on the tilted chart the lean flips with the feed
+// at the cap, which the finishing limits refuse. Xyz keeps LeadLean upright,
+// which suits the plane but meets the tilted slot's walls. Slotting needs a
+// planar chart.
+pub(super) const SLOT: &[Claim] = &[
+    (Plane, Fixed, Xyz, Pass),
+    (Plane, Fixed, XyzaTable, Pass),
+    (Plane, Fixed, XyzacTableTable, Pass),
+    (Plane, LeadLean, Xyz, Pass),
+    (Plane, LeadLean, XyzaTable, ENTRY_BLOCKED),
+    (Plane, LeadLean, XyzacTableTable, ENTRY_BLOCKED),
+    (Tilted, Fixed, Xyz, UNREACHABLE),
+    (Tilted, Fixed, XyzaTable, Pass),
+    (Tilted, Fixed, XyzacTableTable, Pass),
+    (Tilted, LeadLean, Xyz, CLEARANCE),
+    (Tilted, LeadLean, XyzaTable, INVALID_INPUT),
+    (Tilted, LeadLean, XyzacTableTable, INVALID_INPUT),
     (Cylinder, Fixed, Xyz, INVALID_INPUT),
     (Cylinder, Fixed, XyzaTable, INVALID_INPUT),
     (Cylinder, Fixed, XyzacTableTable, INVALID_INPUT),

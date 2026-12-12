@@ -24,7 +24,7 @@ use chipwise_camcore::{
         AxisCtx, AxisPolicy, AxisPolicyError, AxisRequest, Fixed, LeadLean, PassPoint, SolverAxes,
     },
     chart::Chart,
-    link::LinkOptions,
+    link::{LinkOptions, StockLinking},
     pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
     select::Selection,
@@ -37,7 +37,9 @@ use chipwise_contact::ClearanceScene;
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{Bvh, Region2, TriMesh, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
-use chipwise_stockview::StockView;
+use chipwise_stockview::{
+    AnalyticStock, DexelSettings, DexelStock, StockError, StockModel, StockView,
+};
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath, ValidateOptions, ValidationError};
 
 use coupon::Coupon;
@@ -72,15 +74,23 @@ fn probed_axes(kind: ChartKind) -> &'static [(AxisMode, bool)] {
 type Claim = (ChartKind, AxisMode, Machine, Expect);
 type Cell = (Strategy, ChartKind, AxisMode, Machine);
 
-/// Match each probed cell to its claim. Refuses a duplicate claim, a required
-/// cell without a claim, and a claim no probe would check.
+/// Match each probed cell to its claim. Every required cell is probed, with
+/// `None` when no claim covers it, and an optional cell only when claimed.
+/// Also returns the errors found without probing: a strategy listed twice, a
+/// duplicate claim and a claim no probe would check.
 fn claimed_cells<'a>(
     strategies: &[Strategy],
     claims: impl Fn(Strategy) -> &'a [Claim],
-) -> Result<HashMap<Cell, Expect>, Vec<String>> {
+) -> (HashMap<Cell, Option<Expect>>, Vec<String>) {
     let mut errors = Vec::new();
+    let mut listed = Vec::new();
     let mut declared = HashMap::new();
     for &strategy in strategies {
+        if listed.contains(&strategy) {
+            errors.push(format!("{strategy:?} listed twice"));
+            continue;
+        }
+        listed.push(strategy);
         for &(chart, axis, machine, expect) in claims(strategy) {
             let cell = (strategy, chart, axis, machine);
             if declared.insert(cell, expect).is_some() {
@@ -89,17 +99,14 @@ fn claimed_cells<'a>(
         }
     }
     let mut probed = HashMap::new();
-    for &strategy in strategies {
+    for strategy in listed {
         for kind in CHARTS {
             for &(axis, required) in probed_axes(kind) {
                 for (machine, _) in MACHINES {
                     let cell = (strategy, kind, axis, machine);
-                    match declared.remove(&cell) {
-                        Some(expect) => {
-                            probed.insert(cell, expect);
-                        }
-                        None if required => errors.push(format!("add a row for {cell:?}")),
-                        None => {}
+                    let claim = declared.remove(&cell);
+                    if required || claim.is_some() {
+                        probed.insert(cell, claim);
                     }
                 }
             }
@@ -111,10 +118,21 @@ fn claimed_cells<'a>(
             .map(|cell| format!("no probe for claimed {cell:?}")),
     );
     errors.sort();
-    if errors.is_empty() {
-        Ok(probed)
-    } else {
-        Err(errors)
+    (probed, errors)
+}
+
+/// Why a probed cell fails the gate, if it does. A required cell without a
+/// claim always fails, naming what its probe observed so the row is written
+/// from evidence.
+fn cell_failure(cell: Cell, claim: Option<Expect>, actual: &Observation) -> Option<String> {
+    match claim {
+        Some(expect) => actual
+            .mismatch(expect)
+            .map(|mismatch| format!("{cell:?} {mismatch}")),
+        None => Some(format!(
+            "add a row for {cell:?}, observed {}",
+            actual.detail()
+        )),
     }
 }
 
@@ -226,7 +244,9 @@ struct Probe<'scene> {
     part: &'scene TriMesh,
     bvh: &'scene Bvh<'scene>,
     fixtures: &'scene [FixtureMesh<'scene>],
-    stock: &'scene dyn StockView,
+    /// The coupon's uncut blank. Planning reads it as is, or the in-process
+    /// stock built on it when the pattern certifies against rolling stock.
+    stock: &'scene AnalyticStock,
     region: &'scene Region2,
     rotation: DQuat,
     machine: &'scene MachineModel,
@@ -308,6 +328,19 @@ impl<'scene> Probe<'scene> {
             parameters: Default::default(),
         };
         configure(&mut job);
+        // Rolling finish-stock limits certify each pass against the stock its
+        // predecessors left, which only a model that commits cuts can hold.
+        // The app always plans on one; the coupon's exact blank cannot.
+        let committed;
+        let stock: &dyn StockView = if rolls_stock(&links) {
+            committed = match in_process_stock(self.stock, self.tolerance) {
+                Ok(stock) => stock,
+                Err(error) => return Observation::Configure(error),
+            };
+            &committed
+        } else {
+            self.stock
+        };
         let input = PlanInput {
             part: self.part,
             fixtures: self.fixtures,
@@ -315,7 +348,7 @@ impl<'scene> Probe<'scene> {
             machine: self.machine,
             setup: self.setup,
             tolerance: self.tolerance,
-            stock: self.stock,
+            stock,
             link_options: links,
             cancellation: Default::default(),
         };
@@ -366,7 +399,7 @@ impl<'scene> Probe<'scene> {
             setup: self.setup,
             tolerance: self.tolerance,
             scene: &scene,
-            stock: self.stock,
+            stock,
             tools: &tools,
         }) {
             Ok(lowered) => {
@@ -415,7 +448,8 @@ impl<'scene> Probe<'scene> {
             | Strategy::Holes
             | Strategy::Floor
             | Strategy::Wall
-            | Strategy::Chamfer => prismatic::run(self.strategy, self),
+            | Strategy::Chamfer
+            | Strategy::Slot => prismatic::run(self.strategy, self),
             Strategy::Parallel
             | Strategy::Waterline
             | Strategy::Scallop
@@ -425,6 +459,38 @@ impl<'scene> Probe<'scene> {
             | Strategy::Swarf => surface::run(self.strategy, self),
         }
     }
+}
+
+/// Whether `links` certify passes against the stock their predecessors left,
+/// so planning runs on [in_process_stock] rather than the exact blank.
+fn rolls_stock(links: &LinkOptions) -> bool {
+    links.finish_stock.is_some() && links.stock_linking == StockLinking::Rolling
+}
+
+/// The app's dexel stock on the coupon's uncut blank, at the pitch the app's
+/// stock builder asks for: the tolerance times sqrt(2), or a 128th of the
+/// blank's longest side when that is finer. The rule is restated here because
+/// the gate does not depend on the app. Its scope is a coupon: a blank a few
+/// centimetres across always fits the model at that pitch, so the app's
+/// fitting and coarsening of large blanks never apply, and a blank that does
+/// not fit fails as an invalid probe rather than running coarser.
+fn in_process_stock(
+    stock: &AnalyticStock,
+    tolerance: ToleranceBudget,
+) -> Result<DexelStock, Failure> {
+    let configure = |error: StockError| Failure {
+        stage: Stage::Configure,
+        detail: error.to_string(),
+        plan_error: None,
+        finding: Some(Box::new(error.finding())),
+    };
+    let size = StockModel::bounds(stock).extent().max_element();
+    let tolerance = tolerance.total();
+    let settings = DexelSettings {
+        spacing: Some((tolerance * 2.0_f64.sqrt()).min(size / 128.0)),
+        finish_tolerance: tolerance,
+    };
+    DexelStock::from_blank(stock.blank(), None, settings).map_err(configure)
 }
 
 fn plan_and_link<'scene>(
@@ -494,8 +560,8 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
 
 #[test]
 fn strategy_capability_matrix() {
-    let claims = claimed_cells(Strategy::ALL, Strategy::claims)
-        .unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    // Claim errors fail the gate after every probe has still run.
+    let (claims, mut failures) = claimed_cells(Strategy::ALL, Strategy::claims);
 
     let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
     let machines = MACHINES.map(|(machine, name)| (machine, profiles::named(name).unwrap()));
@@ -513,7 +579,6 @@ fn strategy_capability_matrix() {
     for heading in headings {
         write!(&mut table, " | {heading:<17}").unwrap();
     }
-    let mut mismatches = Vec::new();
     for &strategy in Strategy::ALL {
         write!(&mut table, "\n{:<14}", strategy.name()).unwrap();
         for kind in CHARTS {
@@ -537,8 +602,8 @@ fn strategy_capability_matrix() {
                 };
                 for (catalogued, machine) in &machines {
                     let cell = (strategy, kind, axis, *catalogued);
-                    // claimed_cells has already refused a missing required claim.
-                    let Some(&expected) = claims.get(&cell) else {
+                    // Only an optional cell without a claim goes unprobed.
+                    let Some(&claim) = claims.get(&cell) else {
                         results.push('-');
                         continue;
                     };
@@ -571,9 +636,7 @@ fn strategy_capability_matrix() {
                         actual
                     };
                     results.push(actual.symbol());
-                    if let Some(mismatch) = actual.mismatch(expected) {
-                        mismatches.push(format!("{cell:?} {mismatch}"));
-                    }
+                    failures.extend(cell_failure(cell, claim, &actual));
                 }
                 write!(&mut table, " | {results:<17}").unwrap();
             }
@@ -582,13 +645,13 @@ fn strategy_capability_matrix() {
     eprintln!(
         "Machine order within each cell: {}\n\
          P = Pass, R = typed Refuse, U = Refuse without a finding, F/L/G = Gap, \
-         ? = invalid probe, - = no claim\n\
+         ? = invalid probe, - = optional cell without a claim\n\
          F = {FIXED_AXIS_IGNORED}\n\
          L = {LEAD_LEAN_IGNORED}\n\
          {table}",
         MACHINES.map(|(_, name)| name).join(", "),
     );
-    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -635,36 +698,157 @@ fn every_declared_cell_is_probed_once() {
         }
     }
     complete.push((Cylinder, SolverOwned, XyzacTableTable, Expect::Pass));
-    let probed = claimed_cells(&[strategy], |_| complete.as_slice()).unwrap();
+    let (probed, errors) = claimed_cells(&[strategy], |_| complete.as_slice());
+    assert_eq!(errors, Vec::<String>::new());
     assert_eq!(probed.len(), 19);
+    assert!(probed.values().all(Option::is_some));
     assert!(probed.contains_key(&(strategy, Cylinder, SolverOwned, XyzacTableTable)));
     assert!(!probed.contains_key(&(strategy, Cylinder, SolverOwned, XyzaTable)));
 
     // A missing required cell, a repeated cell with another expectation, and
-    // claims on axis cases the gate does not probe.
+    // claims on axis cases the gate does not probe. The missing cell is still
+    // probed; the others fail without a probe.
     let mut broken = complete.clone();
     broken.retain(|claim| claim.0 != Tilted || claim.1 != LeadLean || claim.2 != Xyz);
     broken.push((Plane, Fixed, Xyz, Expect::RefuseCode("plan.unreachable")));
     broken.push((Cylinder, Radial, XyzaTable, Expect::Pass));
     broken.push((Plane, SolverOwned, Xyz, Expect::Pass));
     let name = format!("{strategy:?}");
+    let (probed, errors) = claimed_cells(&[strategy], |_| broken.as_slice());
     assert_eq!(
-        claimed_cells(&[strategy], |_| broken.as_slice()).unwrap_err(),
+        errors,
         [
-            format!("add a row for ({name}, Tilted, LeadLean, Xyz)"),
             format!("duplicate row for ({name}, Plane, Fixed, Xyz)"),
             format!("no probe for claimed ({name}, Cylinder, Radial, XyzaTable)"),
             format!("no probe for claimed ({name}, Plane, SolverOwned, Xyz)"),
         ]
     );
+    assert_eq!(probed.len(), 19);
+    assert_eq!(probed[&(strategy, Tilted, LeadLean, Xyz)], None);
 
-    // A strategy listed twice repeats every one of its claims.
-    let twice = claimed_cells(&[strategy, strategy], |_| complete.as_slice()).unwrap_err();
-    let repeated = twice
+    // A strategy listed twice is refused once, and probed once, whether or
+    // not it has claims.
+    let unclaimed: &[Claim] = &[];
+    for rows in [complete.as_slice(), unclaimed] {
+        let (probed, errors) = claimed_cells(&[strategy, strategy], |_| rows);
+        assert_eq!(errors, [format!("{name} listed twice")]);
+        assert_eq!(probed.len(), if rows.is_empty() { 18 } else { 19 });
+    }
+}
+
+#[test]
+fn missing_coverage_reports_the_observed_outcome_and_fails() {
+    use AxisMode::{Fixed, LeadLean, SolverOwned};
+    use ChartKind::{Cylinder, Tilted};
+    use Machine::{XyzaTable, XyzacTableTable};
+    use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage as PlanStage};
+
+    // Strategies with no claims at all: every required cell is probed with no
+    // expectation, no optional cell is, and nothing fails before probing.
+    let [first, .., last] = Strategy::ALL else {
+        unreachable!("the matrix lists several strategies")
+    };
+    let unclaimed: &[Claim] = &[];
+    let (probed, errors) = claimed_cells(&[*first, *last], |_| unclaimed);
+    assert_eq!(errors, Vec::<String>::new());
+    assert_eq!(probed.len(), 2 * 18);
+    assert!(probed.values().all(Option::is_none));
+    assert!(!probed.keys().any(|cell| cell.2 == SolverOwned));
+
+    // A claimed strategy beside one missing a single required cell: only that
+    // cell lacks an expectation, and the unclaimed solver cells stay unprobed.
+    let mut complete = Vec::new();
+    for kind in CHARTS {
+        for axis in [Fixed, LeadLean] {
+            for (machine, _) in MACHINES {
+                complete.push((kind, axis, machine, Expect::Pass));
+            }
+        }
+    }
+    let partial: Vec<_> = complete
         .iter()
-        .filter(|error| error.starts_with("duplicate row for"))
-        .count();
-    assert_eq!(repeated, complete.len());
+        .copied()
+        .filter(|claim| (claim.0, claim.1, claim.2) != (Cylinder, LeadLean, XyzacTableTable))
+        .collect();
+    let (probed, errors) = claimed_cells(&[*first, *last], |strategy| {
+        if strategy == *last {
+            partial.as_slice()
+        } else {
+            complete.as_slice()
+        }
+    });
+    assert_eq!(errors, Vec::<String>::new());
+    assert_eq!(probed.len(), 2 * 18);
+    let missing: Vec<_> = probed.iter().filter(|(_, claim)| claim.is_none()).collect();
+    assert_eq!(
+        missing,
+        [(&(*last, Cylinder, LeadLean, XyzacTableTable), &None)]
+    );
+
+    // A missing cell fails whatever its probe observed, and names the outcome:
+    // a pass, the exact typed code, or the error that is neither.
+    let unsupported = PlanError::new(
+        &OpId("matrix/probe".into()),
+        PlanStage::Pattern,
+        None,
+        PlanErrorKind::UnsupportedChart,
+        "Unsupported chart",
+    );
+    let refuse = |stage, typed: bool| Failure {
+        stage,
+        detail: unsupported.to_string(),
+        finding: typed.then(|| Box::new(unsupported.finding())),
+        plan_error: Some(Box::new(unsupported.clone())),
+    };
+    let cell = (*last, Tilted, Fixed, XyzaTable);
+    let row = format!("add a row for ({last:?}, Tilted, Fixed, XyzaTable), observed");
+    let observed = |actual: Observation| cell_failure(cell, None, &actual).unwrap();
+    assert_eq!(
+        observed(Observation::Pass(Box::default())),
+        format!("{row} pass")
+    );
+    assert_eq!(
+        observed(Observation::Refuse(refuse(Stage::Plan, true))),
+        format!(
+            "{row} refusal code plan.unsupported_chart \
+             (Plan: matrix/probe (Pattern) — Unsupported chart)"
+        )
+    );
+    assert_eq!(
+        observed(Observation::Refuse(refuse(Stage::Lower, false))),
+        format!(
+            "{row} refusal without a typed finding \
+             (Lower: matrix/probe (Pattern) — Unsupported chart)"
+        )
+    );
+    assert!(
+        observed(Observation::Configure(refuse(Stage::Configure, true))).starts_with(&format!(
+            "{row} invalid probe, refusal code plan.unsupported_chart"
+        ))
+    );
+    assert_eq!(
+        observed(Observation::Gap(NO_CUTS)),
+        format!("{row} {NO_CUTS}")
+    );
+    assert_eq!(
+        observed(Observation::Panic("boom".into())),
+        format!("{row} panic: boom")
+    );
+
+    // The same observations under a matching claim pass, and under another
+    // claim report the mismatch, not missing coverage.
+    let code = Expect::RefuseCode("plan.unsupported_chart");
+    let typed = || Observation::Refuse(refuse(Stage::Plan, true));
+    let pass = Observation::Pass(Box::default());
+    assert_eq!(cell_failure(cell, Some(Expect::Pass), &pass), None);
+    assert_eq!(cell_failure(cell, Some(code), &typed()), None);
+    assert_eq!(
+        cell_failure(cell, Some(Expect::Pass), &typed()),
+        Some(format!(
+            "({last:?}, Tilted, Fixed, XyzaTable) expected pass, got refusal code \
+             plan.unsupported_chart (Plan: matrix/probe (Pattern) — Unsupported chart)"
+        ))
+    );
 }
 
 #[test]

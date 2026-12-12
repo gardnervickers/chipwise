@@ -10,7 +10,7 @@ use chipwise_geom::{
 };
 use chipwise_stockview::{AnalyticStock, StockBlank};
 
-use super::{ChartKind, Strategy};
+use super::{ChartKind, Strategy, prismatic::slot};
 
 const RADIUS: f64 = 2.0;
 const HALF_LENGTH: f64 = 2.0;
@@ -40,9 +40,16 @@ impl Coupon {
     pub(super) fn new(strategy: Strategy, kind: ChartKind, tolerance: ToleranceBudget) -> Self {
         let rotation = match kind {
             ChartKind::Tilted => DQuat::from_rotation_x(18.0_f64.to_radians()),
-            ChartKind::Plane | ChartKind::Cylinder => DQuat::IDENTITY,
+            ChartKind::Plane => DQuat::IDENTITY,
+            ChartKind::Cylinder => return Self::cylindrical(tolerance),
         };
-        Self::build(strategy, kind, tolerance, rotation, Blank::Exact)
+        Self::planar(
+            strategy,
+            planar_part(strategy),
+            tolerance,
+            rotation,
+            Blank::Exact,
+        )
     }
 
     /// The Plane coupon with its part frame turned by `turn`, a proper
@@ -58,71 +65,75 @@ impl Coupon {
             signed_permutation(turn).is_some(),
             "{turn:?} is not a signed axis permutation"
         );
-        Self::build(strategy, ChartKind::Plane, tolerance, turn, blank)
+        Self::planar(strategy, planar_part(strategy), tolerance, turn, blank)
     }
 
-    fn build(
+    /// A planar coupon on `part`, drawn in the chart frame and mounted with
+    /// the chart by `rotation`, its stock grown from the part's bounds as
+    /// `strategy` needs.
+    pub(super) fn planar(
         strategy: Strategy,
-        kind: ChartKind,
+        part: TriMesh,
         tolerance: ToleranceBudget,
         rotation: DQuat,
         turn: Blank,
     ) -> Self {
-        let (chart, part, blank): (Box<dyn Chart>, _, _) = match kind {
-            ChartKind::Cylinder => (
-                Box::new(
-                    CylinderChart::with_seam(Point3::ZERO, Unit3::X, RADIUS, Unit3::Z)
-                        .unwrap()
-                        .with_domain(Aabb2 {
-                            min: Point2::new(-HALF_LENGTH, -0.9),
-                            max: Point2::new(HALF_LENGTH, 0.9),
-                        })
-                        .unwrap(),
-                ),
-                cylinder(HALF_LENGTH, RADIUS),
-                StockBlank::Cylinder {
-                    start: -HALF_LENGTH * Vec3::X,
-                    end: HALF_LENGTH * Vec3::X,
-                    radius: RADIUS + SKIN,
-                },
-            ),
-            ChartKind::Plane | ChartKind::Tilted => {
-                let min = Point3::new(-HALF_LENGTH, -1.5, -0.8);
-                let max = Point3::new(HALF_LENGTH, 1.5, 0.0);
-                let part = match strategy {
-                    Strategy::Chamfer => super::prismatic::chamfer_part(min, max),
-                    Strategy::Floor => puck(),
-                    Strategy::Rest | Strategy::RestRough | Strategy::Pencil => channel(),
-                    _ => Fixture::box_from_bounds("plate", min, max).unwrap().mesh,
-                };
-                let chart = PlaneChart::new(
-                    Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap(),
-                );
-                let mount = Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
-                let bounds = part.bounds();
-                let part = part.transformed::<chipwise_geom::Part>(&mount).unwrap();
-                let stock_top = match strategy {
-                    Strategy::Wall => Point3::new(bounds.max.x, bounds.max.y + 0.1, 0.0),
-                    Strategy::Chamfer => bounds.max,
-                    Strategy::Swarf => Point3::new(bounds.max.x, bounds.max.y + 0.12, SKIN),
-                    _ => Point3::new(bounds.max.x, bounds.max.y, SKIN),
-                };
-                let stock_bottom = match strategy {
-                    Strategy::Wall => bounds.min - 0.1 * Vec3::Y,
-                    _ => bounds.min,
-                };
-                let blank = if strategy == Strategy::Floor {
-                    StockBlank::Cylinder {
-                        start: turn.apply(rotation, Vec3::new(0.0, 0.0, -0.8)),
-                        end: turn.apply(rotation, Vec3::Z * SKIN),
-                        radius: 1.5,
-                    }
-                } else {
-                    StockBlank::Box(rotated_bounds(stock_bottom, stock_top, rotation, turn))
-                };
-                (Box::new(chart), part, blank)
-            }
+        let chart =
+            PlaneChart::new(Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap());
+        let mount = Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
+        let bounds = part.bounds();
+        let part = part.transformed::<chipwise_geom::Part>(&mount).unwrap();
+        let stock_top = match strategy {
+            Strategy::Wall => Point3::new(bounds.max.x, bounds.max.y + 0.1, 0.0),
+            Strategy::Chamfer => bounds.max,
+            Strategy::Swarf => Point3::new(bounds.max.x, bounds.max.y + 0.12, SKIN),
+            _ => Point3::new(bounds.max.x, bounds.max.y, SKIN),
         };
+        let stock_bottom = match strategy {
+            Strategy::Wall => bounds.min - 0.1 * Vec3::Y,
+            _ => bounds.min,
+        };
+        let blank = if strategy == Strategy::Floor {
+            StockBlank::Cylinder {
+                start: turn.apply(rotation, Vec3::new(0.0, 0.0, -0.8)),
+                end: turn.apply(rotation, Vec3::Z * SKIN),
+                radius: 1.5,
+            }
+        } else {
+            StockBlank::Box(rotated_bounds(stock_bottom, stock_top, rotation, turn))
+        };
+        Self::assemble(Box::new(chart), part, blank, tolerance, rotation)
+    }
+
+    fn cylindrical(tolerance: ToleranceBudget) -> Self {
+        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, RADIUS, Unit3::Z)
+            .unwrap()
+            .with_domain(Aabb2 {
+                min: Point2::new(-HALF_LENGTH, -0.9),
+                max: Point2::new(HALF_LENGTH, 0.9),
+            })
+            .unwrap();
+        let blank = StockBlank::Cylinder {
+            start: -HALF_LENGTH * Vec3::X,
+            end: HALF_LENGTH * Vec3::X,
+            radius: RADIUS + SKIN,
+        };
+        Self::assemble(
+            Box::new(chart),
+            cylinder(HALF_LENGTH, RADIUS),
+            blank,
+            tolerance,
+            DQuat::IDENTITY,
+        )
+    }
+
+    fn assemble(
+        chart: Box<dyn Chart>,
+        part: TriMesh,
+        blank: StockBlank,
+        tolerance: ToleranceBudget,
+        rotation: DQuat,
+    ) -> Self {
         let axis = chart.lift(Point2::ZERO, 0.0).unwrap().normal;
         let region = Region2::rectangle(Point2::new(-1.2, -0.9), Point2::new(1.2, 0.9)).unwrap();
         let stock = AnalyticStock::new(blank, tolerance.total()).unwrap();
@@ -137,9 +148,25 @@ impl Coupon {
     }
 }
 
+/// The part each strategy is probed on in a planar chart.
+fn planar_part(strategy: Strategy) -> TriMesh {
+    let min = Point3::new(-HALF_LENGTH, -1.5, -0.8);
+    let max = Point3::new(HALF_LENGTH, 1.5, 0.0);
+    match strategy {
+        Strategy::Chamfer => super::prismatic::chamfer_part(min, max),
+        Strategy::Floor => puck(),
+        Strategy::Rest | Strategy::RestRough | Strategy::Pencil => channel(),
+        Strategy::Slot => slot::part(slot::MATRIX),
+        _ => Fixture::box_from_bounds("plate", min, max).unwrap().mesh,
+    }
+}
+
 fn channel() -> TriMesh {
-    let original = rest::channel(0.0).unwrap();
-    let scale = CHANNEL_HALF_WIDTH / 3.0;
+    scaled(&rest::channel(0.0).unwrap(), CHANNEL_HALF_WIDTH / 3.0)
+}
+
+/// `original` scaled about the part origin, keeping its faces.
+pub(super) fn scaled(original: &TriMesh, scale: f64) -> TriMesh {
     TriMesh::new(
         original
             .vertices()
