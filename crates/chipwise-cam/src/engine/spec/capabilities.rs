@@ -33,6 +33,10 @@ pub(super) const REST: Capabilities = library(Strategy::Rest);
 pub(super) const REST_ROUGH: Capabilities = library(Strategy::RestRough);
 pub(super) const PENCIL: Capabilities = library(Strategy::Pencil);
 pub(super) const TRACE: Capabilities = library(Strategy::Trace);
+pub(super) const WRAPPED_POCKET: Capabilities = library(Strategy::WrappedPocket);
+pub(super) const WRAPPED_TRACE: Capabilities = library(Strategy::WrappedTrace);
+pub(super) const ROTARY_ROUGH: Capabilities = library(Strategy::RotaryRough);
+pub(super) const ROTARY_FINISH: Capabilities = library(Strategy::RotaryFinish);
 
 pub(super) const UNMAPPED: Capabilities = Capabilities {
     library: None,

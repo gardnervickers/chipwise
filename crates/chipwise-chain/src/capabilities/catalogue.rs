@@ -375,3 +375,58 @@ pub(super) const SWARF: &[Claim] = &[
     (Cylinder, LeadLean, XyzacTableTable, AXIS_POLICY_CONFLICT),
     (Cylinder, SolverOwned, XyzacTableTable, Pass),
 ];
+
+// The rotary strategies plan only in a wrap frame about the rotary carrying
+// a bar, so they are observed on the cylinder alone, with every mode the
+// host uses. Their own radial poses need solver axes and a part rotary; a
+// radial guide policy has no guides to evaluate on them.
+pub(super) const WRAPPED_POCKET: &[Claim] = &[
+    (Cylinder, SolverOwned, XyzaTable, Pass),
+    (Cylinder, SolverOwned, XyzacTableTable, Pass),
+    (Cylinder, SolverOwned, Xyz, UNREACHABLE),
+    (Cylinder, Radial, Xyz, AXIS_POLICY_CONFLICT),
+    (Cylinder, Radial, XyzaTable, AXIS_POLICY_CONFLICT),
+    (Cylinder, Radial, XyzacTableTable, AXIS_POLICY_CONFLICT),
+];
+
+// Engraved with its groove authorized, as the host composes it.
+pub(super) const WRAPPED_TRACE: &[Claim] = &[
+    (Cylinder, SolverOwned, XyzaTable, Pass),
+    (Cylinder, SolverOwned, XyzacTableTable, Pass),
+    (Cylinder, SolverOwned, Xyz, UNREACHABLE),
+    (Cylinder, Radial, Xyz, AXIS_POLICY_CONFLICT),
+    (Cylinder, Radial, XyzaTable, AXIS_POLICY_CONFLICT),
+    (Cylinder, Radial, XyzacTableTable, AXIS_POLICY_CONFLICT),
+];
+
+pub(super) const ROTARY_ROUGH: &[Claim] = &[
+    (Cylinder, SolverOwned, XyzaTable, Pass),
+    (Cylinder, SolverOwned, XyzacTableTable, Pass),
+    (Cylinder, SolverOwned, Xyz, UNREACHABLE),
+    (Cylinder, Radial, Xyz, AXIS_POLICY_CONFLICT),
+    (Cylinder, Radial, XyzaTable, AXIS_POLICY_CONFLICT),
+    (Cylinder, Radial, XyzacTableTable, AXIS_POLICY_CONFLICT),
+];
+
+// Finishing guides need a policy that evaluates them. On three axes the
+// radial guide is projected onto the spindle axis, legal for a flexible
+// request, and the modes then refuse or pass each in their own way.
+pub(super) const ROTARY_FINISH: &[Claim] = &[
+    (Cylinder, Radial, XyzaTable, Pass),
+    (Cylinder, Radial, XyzacTableTable, Pass),
+    (
+        Cylinder,
+        Radial,
+        Xyz,
+        Modes(&[
+            ("helix", CLEARANCE),
+            ("sector", RefuseCode("plan.assembly_contact")),
+            ("one-way lines", CLEARANCE),
+            ("zigzag lines", RefuseCode("plan.contact_query")),
+            ("offset helix", Pass),
+        ]),
+    ),
+    (Cylinder, SolverOwned, Xyz, AXIS_POLICY_CONFLICT),
+    (Cylinder, SolverOwned, XyzaTable, AXIS_POLICY_CONFLICT),
+    (Cylinder, SolverOwned, XyzacTableTable, AXIS_POLICY_CONFLICT),
+];

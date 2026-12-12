@@ -188,6 +188,7 @@ fn probe_slot(
         machine: &machine,
         setup: &setup,
         tolerance,
+        wrap: None,
     };
     (plan(&probe, kind), enclosure)
 }

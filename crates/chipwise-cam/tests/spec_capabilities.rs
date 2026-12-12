@@ -38,12 +38,11 @@ fn library(kind: OpKind) -> Option<Strategy> {
         OpKind::RestRough => Strategy::RestRough,
         OpKind::Pencil => Strategy::Pencil,
         OpKind::Trace => Strategy::Trace,
-        OpKind::Roughing
-        | OpKind::WrappedPocket
-        | OpKind::RotaryFinish
-        | OpKind::RotaryRough
-        | OpKind::WrappedTrace
-        | OpKind::SteepShallowFinish => return None,
+        OpKind::WrappedPocket => Strategy::WrappedPocket,
+        OpKind::WrappedTrace => Strategy::WrappedTrace,
+        OpKind::RotaryRough => Strategy::RotaryRough,
+        OpKind::RotaryFinish => Strategy::RotaryFinish,
+        OpKind::Roughing | OpKind::SteepShallowFinish => return None,
     })
 }
 
@@ -238,11 +237,42 @@ fn app_cells_stay_declared_apart_from_the_claims() {
             differs.push(kind);
         }
     }
-    // Swarf's solved walls and the radial rotary finish are app-only modes.
-    for kind in [OpKind::SwarfFinish, OpKind::RotaryFinish] {
-        assert!(
-            differs.contains(&kind),
-            "{kind} app cells follow its claims"
-        );
+    // Swarf's solved walls are an app-only mode.
+    assert!(
+        differs.contains(&OpKind::SwarfFinish),
+        "SwarfFinish app cells follow its claims"
+    );
+}
+
+/// The rotary specs take their rows from the gate's rotary domain: only
+/// the cylinder, only solver-owned or radial axes, and every cell the app
+/// exposes is one the library passed. Their host cells are unchanged.
+#[test]
+fn rotary_specs_expose_only_cells_their_library_passed() {
+    let rotary = [
+        (OpKind::WrappedPocket, WRAPPED_SOLVER),
+        (OpKind::WrappedTrace, WRAPPED_SOLVER),
+        (OpKind::RotaryRough, WRAPPED_SOLVER),
+        (OpKind::RotaryFinish, ROTARY_RADIAL),
+    ];
+    for (kind, app) in rotary {
+        let spec = specs()
+            .iter()
+            .find(|spec| spec.native_kind == kind)
+            .unwrap();
+        let strategy = library(kind).unwrap();
+        assert_eq!(spec.capabilities.library, Some(strategy.name()), "{kind}");
+        assert_eq!(spec.app_supported, app, "{kind}");
+        for &(chart, axis, ..) in strategy.claims() {
+            assert_eq!(chart, Cylinder, "{kind}");
+            assert!(matches!(axis, SolverOwned | Radial), "{kind}");
+        }
+        for cell in app {
+            assert_eq!(
+                strategy.lookup(*cell),
+                Some(Expect::Pass),
+                "{kind} exposes {cell:?}"
+            );
+        }
     }
 }

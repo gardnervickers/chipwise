@@ -2,11 +2,10 @@
 
 use chipwise_camcore::{
     axis::SolverAxes,
-    pattern::{Pass, Pattern, PatternCtx},
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
-use chipwise_geom::{Point2, Point3, Polyline2, Unit3, Vec3, removal::RemovalVolumes};
-use chipwise_ops_prismatic::trace::{Trace, TracePath, link_options};
+use chipwise_geom::{Point2, Point3, Polyline2, Unit3, Vec3};
+use chipwise_ops_prismatic::trace::{Engraving, Trace, TracePath, link_options};
 use chipwise_ops_rotary::wrapped::WrapFrame;
 use chipwise_toolpath::{OpId, ToolId};
 
@@ -22,38 +21,6 @@ const EDGE_TOLERANCE_MM: f64 = 0.05;
 const NEARBY_MM: f64 = 1.0;
 
 pub(super) struct Planner;
-
-/// Every path traced at every level, numbered as one operation's passes.
-struct Engraving(Vec<Trace>);
-
-impl Pattern for Engraving {
-    /// The groove each path cuts into the bar is the operation's to remove.
-    fn authorized_removal(&self, ctx: &PatternCtx<'_>) -> Result<RemovalVolumes, PlanError> {
-        let mut cells = Vec::new();
-        for trace in &self.0 {
-            cells.extend(super::trace::groove(ctx, trace)?);
-        }
-        Ok(RemovalVolumes::new(cells))
-    }
-
-    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        let mut passes = Vec::new();
-        for trace in &self.0 {
-            for mut pass in trace.generate(ctx)? {
-                let id = u32::try_from(passes.len()).unwrap_or(u32::MAX);
-                match &mut pass {
-                    Pass::Chart { info, .. }
-                    | Pass::Guide { info, .. }
-                    | Pass::Poses { info, .. } => {
-                        info.id = id;
-                    }
-                }
-                passes.push(pass);
-            }
-        }
-        Ok(passes)
-    }
-}
 
 impl NextPlanner for Planner {
     fn plan(

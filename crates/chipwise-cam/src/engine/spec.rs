@@ -1413,7 +1413,7 @@ static SPECS: &[StrategySpec] = &[
         ..StrategySpec::new(
             ui_kinds!("Wrapped pocket", Other, targets::WRAPPED_POCKET.as_str()),
             fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN, &STEPOVER, &HEIGHTS]),
-            capabilities::UNMAPPED,
+            capabilities::WRAPPED_POCKET,
             || Box::new(wrapped_pocket::Planner),
         )
     },
@@ -1443,7 +1443,7 @@ static SPECS: &[StrategySpec] = &[
                 TOOL_PLUNGE,
                 &[&STEPDOWN, &HEIGHTS, &TRACE_DEPTH]
             ),
-            capabilities::UNMAPPED,
+            capabilities::WRAPPED_TRACE,
             || Box::new(wrapped_trace::Planner),
         )
     },
@@ -1477,7 +1477,7 @@ static SPECS: &[StrategySpec] = &[
                     &HEIGHTS
                 ]
             ),
-            capabilities::UNMAPPED,
+            capabilities::ROTARY_ROUGH,
             || Box::new(rotary_rough::Planner),
         )
     },
@@ -1510,7 +1510,7 @@ static SPECS: &[StrategySpec] = &[
                     &HEIGHTS
                 ]
             ),
-            capabilities::UNMAPPED,
+            capabilities::ROTARY_FINISH,
             || Box::new(rotary_finish::Planner),
         )
     },
