@@ -10,8 +10,8 @@
     "class": "partial",
     "label": "POSTED — PART INCOMPLETE",
     "sentences": [
-      "The program leaves part of the job undone: 1 place with material left. No collisions or gouges. Four holding tabs and two clamp lands remain.",
-      "2 notes and 0 accepted items below."
+      "The program leaves part of the job undone. No collisions or gouges. Four holding tabs and two clamp lands remain.",
+      "1 note and 0 accepted items below."
     ]
   },
   "facts": [
@@ -72,11 +72,6 @@
       "class": "note",
       "tag": "Note",
       "text": "The two clamp lands remain for a second fixture. Remove the four tabs after the bracket is off the fixture."
-    },
-    {
-      "class": "note",
-      "tag": "Note",
-      "text": "The four holding tabs remain 1 mm tall as programmed (setup 1, op 4)."
     }
   ],
   "setups": [

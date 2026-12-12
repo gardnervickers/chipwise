@@ -1,7 +1,7 @@
 SETUP SHEET  manifold (manifold.step, part 100.0 x 70.0 x 40.0 mm)
 Programs O1001, O1002 | job rev 14 | model sha256 0007...5028 | generated 2026-11-27 14:02
-STATUS: READY TO RUN (Posted code re-simulated against the toolpaths: no collisions, no gouges. 1 note and 1
-        accepted item below.)
+STATUS: READY TO RUN (Posted code re-simulated against the toolpaths: no collisions, no gouges. 1 note and 0
+        accepted items below.)
 
 Material    Al 6061-T6
 Machine     Tormach 1100MX (1.1 kW | 100-10000 rpm)
@@ -29,8 +29,6 @@ CHECKS AND NOTES
   PASS      No collisions with vise jaws, clamps or keep-outs. Clearance height Z 25.
   INFO      Op 1:8 taps with G33.1 (rigid tapping). The machine must have rigid tapping enabled.
   NOTE      Setup 1 op 3 uses T2 at 26 mm stickout (L/D 6.5). Feeds reduced 20%.
-  ACCEPTED  Material left 0.3 mm in the 3 mm corners of the island (setup 1, op 4). Accepted by the
-            programmer: Hand-finish.
 
 manifold | O1001 | rev 14 | Page 1 of 3
 
@@ -60,8 +58,6 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
          NOTE      feeds reduced 20 %.
     4  Wall finish: pocket and island       -       10000    1100   22.0 / 0.3     -24.0  802-905         1:40
          DETAIL    climb, 1 pass
-         ACCEPTED  Material left 0.3 mm in the 3 mm corners of the island. Accepted by the programmer:
-                   Hand-finish.
     5  Floor finish: pocket                 -       10000    1800    0.2 / 4.0     -24.0  906-1010        0:55
          DETAIL    offset, Ra 1.6 um
     6  Spot drill x 6                       -        5000     500            -      -3.6  1011-1040       0:20

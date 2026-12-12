@@ -1,9 +1,8 @@
 SETUP SHEET  mold (mold.step, part 110.0 x 80.0 x 35.0 mm)
 Programs - | job rev 1 | model sha256 55aa...b96c | generated 2026-11-27 14:02
 STATUS: POSTED - PART INCOMPLETE
-  - The program leaves part of the job undone: 32 places with material left. Native post checked 10073 motion
-    blocks.
-  - 1 note and 0 accepted items below.
+  - The program leaves part of the job undone. Native post checked 10073 motion blocks.
+  - 0 notes and 0 accepted items below.
 
 Material    aluminum
 Machine     generic-vmc-linuxcnc
@@ -29,8 +28,6 @@ TOOLS TO LOAD  (diameter, flute length and stickout in mm)
 CHECKS AND NOTES
   PASS      Native post checked 10073 motion blocks.
   PASS      LinuxCNC readback matches the planned motion, feeds, spindle and tools.
-  NOTE      stock remains above the part mesh target surface by 1.78 mm at X 0.1 Y 0.1 Z -35.2, near 3D
-            roughing.
 
 mold | - | rev 1 | POSTED - PART INCOMPLETE | Page 1 of 2
 
