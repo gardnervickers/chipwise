@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 mod operation_geometry;
 mod prongs;
-pub(crate) use operation_geometry::chamfer_edge_data;
+pub(crate) use operation_geometry::{chamfer_edge_data, picked_exterior};
 pub(crate) use prongs::join_prongs;
 
 pub const PLAN_FORMAT: &str = "specify-cam-plan";
@@ -333,24 +333,28 @@ impl Frame {
     }
 }
 
-pub(crate) fn indexed_profile(
-    part: &crate::Part,
-    setup: &Value,
-    floor: f64,
-) -> Result<Option<Value>, String> {
+fn setup_frame(setup: &Value) -> Result<Frame, String> {
     let rows: Rows =
         serde_json::from_value(setup["rotation"].clone()).map_err(|e| e.to_string())?;
     let origin_model = v3(&setup["origin_model"])?;
     let stock: Bounds =
         serde_json::from_value(setup["stock"].clone()).map_err(|e| e.to_string())?;
-    let frame = Frame {
+    Ok(Frame {
         rows,
         zeroed_on: "custom",
         shift: scale(rotate(&rows, origin_model), -1.0),
         stock: (stock.min, stock.max),
         origin_model,
         triangles: OnceCell::new(),
-    };
+    })
+}
+
+pub(crate) fn indexed_profile(
+    part: &crate::Part,
+    setup: &Value,
+    floor: f64,
+) -> Result<Option<Value>, String> {
+    let frame = setup_frame(setup)?;
     let faces = part.analysis["faces"]
         .as_array()
         .into_iter()
