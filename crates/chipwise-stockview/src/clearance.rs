@@ -9,8 +9,8 @@ pub use probe_sweep::swept_stock_probe;
 pub use reads::{FrozenSourceLog, SourceLog, SourceRead};
 use reads::{Question, TriangleDigest, inside_digest, nearest_digest, point_bits, points_digest};
 pub use sweep::{
-    LocalClearanceStats, LocalStockClearance, StockAbove, SweptSource, SweptStatus,
-    swept_stock_above, swept_stock_clear, swept_stock_status,
+    LocalClearanceStats, LocalStockClearance, OwnedSweptQuery, StockAbove, SweptAnswer, SweptQuery,
+    SweptSource, SweptStatus, swept_stock_above, swept_stock_clear, swept_stock_status,
 };
 
 use crate::{

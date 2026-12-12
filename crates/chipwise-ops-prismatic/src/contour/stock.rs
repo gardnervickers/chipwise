@@ -1156,7 +1156,7 @@ impl RampStarts<'_> {
                     end: high.point,
                     radius,
                 };
-                stock.probe(&column, 0.0).is_clear()
+                stock.proves_clear(&column, 0.0)
             });
             if clear {
                 low_entry.store(true, Ordering::Relaxed);

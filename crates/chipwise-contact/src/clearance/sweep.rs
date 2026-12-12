@@ -49,6 +49,15 @@ pub trait PoseCurve: Send + Sync {
     fn abandoned(&self) -> bool {
         false
     }
+
+    /// A copy of this motion that owns everything it reads and gives every
+    /// answer of this trait with the same bits, [Self::abandoned] included,
+    /// with the bytes the copy keeps. A question asked of the motion can
+    /// then be asked again later. `None` for a motion that borrows or
+    /// watches state it cannot keep, such as a caller's cancellation.
+    fn owned(&self) -> Option<(Box<dyn PoseCurve>, usize)> {
+        None
+    }
 }
 
 impl<T: PoseCurve + ?Sized> PoseCurve for &T {
@@ -74,6 +83,10 @@ impl<T: PoseCurve + ?Sized> PoseCurve for &T {
 
     fn abandoned(&self) -> bool {
         (**self).abandoned()
+    }
+
+    fn owned(&self) -> Option<(Box<dyn PoseCurve>, usize)> {
+        (**self).owned()
     }
 }
 
@@ -187,6 +200,10 @@ impl PoseCurve for LinearMove {
             )
         })
     }
+
+    fn owned(&self) -> Option<(Box<dyn PoseCurve>, usize)> {
+        Some((Box::new(*self), size_of::<Self>()))
+    }
 }
 
 /// A sequence of great-circle linear moves with equal parameter widths.
@@ -260,6 +277,11 @@ impl PoseCurve for PolylineMove {
 
     fn covered_radius(&self) -> Option<f64> {
         Some(self.radius)
+    }
+
+    fn owned(&self) -> Option<(Box<dyn PoseCurve>, usize)> {
+        let bytes = size_of::<Self>() + self.segments.len() * size_of::<LinearMove>();
+        Some((Box::new(self.clone()), bytes))
     }
 }
 

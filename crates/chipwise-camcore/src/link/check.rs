@@ -113,6 +113,7 @@ fn sub_curve(curve: Curve3, a: f64, b: f64) -> Option<Curve3> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct SplinePoseCurve {
     curve: CubicSpline,
     axis: Unit3,
@@ -163,6 +164,10 @@ impl PoseCurve for SplinePoseCurve {
 
     fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
         Some((self.bounds(), self.axis))
+    }
+
+    fn owned(&self) -> Option<(Box<dyn PoseCurve>, usize)> {
+        Some((Box::new(*self), size_of::<Self>()))
     }
 }
 
@@ -3055,7 +3060,7 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(stock.excludes_box(parked));
         }
         if let Some(stock) = self.local_sweep_stock() {
-            return Ok(stock.probe(&Region::Box(parked), 0.0).is_clear());
+            return Ok(stock.proves_clear(&Region::Box(parked), 0.0));
         }
         let fallback = self.fallback_stock(pose.tip)?;
         let Some(stock) = self.stock.or(fallback) else {

@@ -11,12 +11,12 @@
 use std::sync::OnceLock;
 
 use chipwise_contact::{ContactBackend, PoseCurve, SweepOptions, SweepStatus};
-use chipwise_cutter::{Assembly, SegmentRole};
+use chipwise_cutter::{Assembly, Profile, SegmentRole};
 use chipwise_geom::Curve3;
 #[cfg(test)]
 use chipwise_geom::{Unit3, Vec3};
 
-use super::sweep::swept_stock_clear;
+use super::sweep::{SweptQuery, swept_boxes_clear, swept_stock_clear};
 use crate::{Presence, Region, StockView};
 
 /// How far stock may reach into the widened tool and be ignored: a
@@ -53,18 +53,9 @@ pub fn swept_stock_probe(
     cutting: bool,
     margin: f64,
 ) -> Presence {
-    let boxes = || {
-        if swept_stock_clear(stock, path, assembly, cutting, margin) {
-            Presence::Clear
-        } else {
-            Presence::Unknown
-        }
-    };
-    let exact = exact_line(stock, path, assembly, cutting, margin);
-    let answer = match exact {
-        None | Some(Presence::Unknown) => boxes(),
-        Some(answer) => answer,
-    };
+    let answer = SweptQuery::probe(path, assembly.profile(), cutting, margin)
+        .ask_same_snapshot(stock)
+        .presence();
     if cross_check() {
         for disagreement in disagreements(stock, path, assembly, cutting, margin, answer) {
             let (from, to) = (path.pose(0.0).tip, path.pose(1.0).tip);
@@ -76,12 +67,32 @@ pub fn swept_stock_probe(
     answer
 }
 
+/// [swept_stock_probe] read from `stock` itself.
+pub(super) fn presence(
+    stock: &dyn StockView,
+    path: &dyn PoseCurve,
+    tool: &Profile,
+    cutting: bool,
+    margin: f64,
+) -> Presence {
+    match exact_line(stock, path, tool, cutting, margin) {
+        None | Some(Presence::Unknown) => {
+            if swept_boxes_clear(stock, path, tool, cutting, margin) {
+                Presence::Clear
+            } else {
+                Presence::Unknown
+            }
+        }
+        Some(answer) => answer,
+    }
+}
+
 /// The exact test, when the move is a straight line with a fixed axis. An
 /// axis within rounding of a part axis is taken as that axis.
 fn exact_line(
     stock: &dyn StockView,
     path: &dyn PoseCurve,
-    assembly: &Assembly,
+    tool: &Profile,
     cutting: bool,
     margin: f64,
 ) -> Option<Presence> {
@@ -92,7 +103,7 @@ fn exact_line(
         return None;
     };
     let axis = crate::probe::sweep_axis(axis);
-    let bands: Vec<_> = assembly
+    let bands: Vec<_> = tool
         .bounding_cylinders()
         .into_iter()
         .filter(|band| !cutting || band.role != SegmentRole::Cutting)
@@ -121,22 +132,26 @@ fn exact_line(
             radius: band.r_max + margin,
             flute: band.z_high - band.z_low + 2.0 * margin,
         };
+        // A bounding cylinder is wider than a cone or a ball, so stock
+        // inside it may still be clear of the tool: only the verdict counts.
+        if !is_cylinder(tool, band.z_low, band.z_high) {
+            if !stock.proves_clear(&region, PROBE_TOLERANCE_MM) {
+                answer = Presence::Unknown;
+            }
+            continue;
+        }
         match stock.probe(&region, PROBE_TOLERANCE_MM).presence {
             Presence::Clear => {}
-            found @ Presence::Material { .. } if is_cylinder(assembly, band.z_low, band.z_high) => {
-                return Some(found);
-            }
-            // A bounding cylinder is wider than a cone or a ball, so stock
-            // inside it may still be clear of the tool.
-            _ => answer = Presence::Unknown,
+            found @ Presence::Material { .. } => return Some(found),
+            Presence::Unknown => answer = Presence::Unknown,
         }
     }
     Some(answer)
 }
 
-/// Whether the assembly has one radius over the whole band.
-fn is_cylinder(assembly: &Assembly, low: f64, high: f64) -> bool {
-    let radius = |z| assembly.radius_at(z);
+/// Whether the tool has one radius over the whole band.
+fn is_cylinder(tool: &Profile, low: f64, high: f64) -> bool {
+    let radius = |z| tool.radius_at(z);
     let ends = [radius(low), radius(low.midpoint(high)), radius(high)];
     high > low && ends[0].is_some() && ends.iter().all(|r| *r == ends[0])
 }

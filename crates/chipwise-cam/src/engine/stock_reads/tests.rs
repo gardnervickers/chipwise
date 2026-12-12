@@ -1,10 +1,13 @@
 //! A read log on a small block: which later stocks still give a planner the
 //! answers it read, and which do not.
 
-use chipwise_contact::DistanceSource;
+use chipwise_contact::{DistanceSource, LinearMove, PolylineMove, PoseCurve, ToolPose};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{Curve3, FaceId, FaceInfo, Point2, SurfaceHint};
-use chipwise_stockview::{DexelSettings, DexelStock, StockBlank};
+use chipwise_stockview::{
+    AnalyticStock, DexelSettings, DexelStock, LocalStockClearance, StockAbove, StockBlank,
+    swept_stock_above, swept_stock_clear, swept_stock_probe,
+};
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId};
 
 use super::*;
@@ -709,6 +712,322 @@ fn contour_box_checks_fit_the_read_budget_and_still_notice_a_slot() {
     assert!(!probes.holds(&cut(&blank, 7.)));
 }
 
+/// Whether `stock` gives every verdict asked, asked fresh.
+fn fresh(stock: &dyn StockView, asked: &[(Region, f64)]) -> Vec<bool> {
+    asked
+        .iter()
+        .map(|(region, tolerance)| stock.proves_clear(region, *tolerance))
+        .collect()
+}
+
+/// A log of the verdicts on `stock`, checked against fresh verdicts on
+/// each candidate: it holds exactly where they all agree.
+fn decide_across(stock: &DexelStock, asked: &[(Region, f64)], candidates: &[(&DexelStock, bool)]) {
+    let recorded = fresh(stock, asked);
+    let log = log(stock, |view| assert_eq!(fresh(view, asked), recorded)).unwrap();
+    for (candidate, agrees) in candidates {
+        assert_eq!(fresh(*candidate, asked) == recorded, *agrees);
+        assert_eq!(log.holds(*candidate), *agrees);
+        assert_eq!(log.holds_snapshot(*candidate), *agrees);
+    }
+}
+
+fn sweep(from: Point3, to: Point3) -> Region {
+    Region::FlatCutterSweep {
+        from,
+        to,
+        axis: Unit3::Z,
+        radius: 1.0,
+        flute: 4.0,
+    }
+}
+
+/// A caller that reads only whether a sweep is clear depends on nothing
+/// else. A slot across its start moves the first contact and the column
+/// count, which the exact answer prepared travel reads records, but not
+/// the verdict. Clearing the whole path does change it.
+#[test]
+fn decision_of_a_sweep_survives_a_moved_witness_but_not_a_cleared_path() {
+    let blank = block();
+    let region = sweep(Point3::new(7.0, 7.0, 8.0), Point3::new(7.0, 13.0, 8.0));
+    let start = local_cut(&blank, 7.0, 3.0);
+    let (before, after) = (blank.probe(&region, 0.01), start.probe(&region, 0.01));
+    assert!(matches!(before.presence, Presence::Material { .. }));
+    assert!(matches!(after.presence, Presence::Material { .. }));
+    assert_ne!(before, after, "the witness moved");
+    let exact = log(&blank, |stock| {
+        stock.probe(&region, 0.01);
+    })
+    .unwrap();
+    assert!(!exact.holds(&start));
+
+    let cleared = cut(&blank, 7.0);
+    let far = cut(&blank, 23.0);
+    decide_across(
+        &blank,
+        &[(region, 0.01)],
+        &[
+            (&blank, true),
+            (&start, true),
+            (&far, true),
+            (&cleared, false),
+        ],
+    );
+    // From the cleared stock the verdict is clear, and stays so only
+    // while nothing comes back into the path.
+    decide_across(
+        &cleared,
+        &[(region, 0.01)],
+        &[
+            (&cut(&cleared, 23.0), true),
+            (&blank, false),
+            (&start, false),
+        ],
+    );
+}
+
+/// The tolerance is part of the question. A flat bottom 0.1 mm into the
+/// top is stock at 0.05 mm and clear at 0.2 mm; a slot under it clears
+/// both, so only the tighter verdict crosses.
+#[test]
+fn decision_tolerance_is_asked_again_with_each_verdict() {
+    let blank = block();
+    let region = sweep(Point3::new(7.0, 7.0, 9.9), Point3::new(7.0, 13.0, 9.9));
+    assert!(!blank.proves_clear(&region, 0.05));
+    assert!(blank.proves_clear(&region, 0.2));
+    let slot = cut(&blank, 7.0);
+    let far = cut(&blank, 23.0);
+    let candidates = [(&blank, true), (&far, true)];
+    decide_across(&blank, &[(region, 0.05), (region, 0.2)], &candidates);
+    decide_across(&blank, &[(region, 0.05), (region, 0.2)], &[(&slot, false)]);
+    decide_across(&blank, &[(region, 0.2)], &[(&slot, true)]);
+}
+
+/// Boxes and cylinders, in stock, in air and across the slot floor, hold
+/// exactly while every fresh verdict agrees, in either direction of a cut.
+#[test]
+fn decision_regions_hold_exactly_while_their_fresh_verdicts_do() {
+    let blank = block();
+    let cube = |min: Point3, size: f64| {
+        Region::Box(Aabb3 {
+            min,
+            max: min + Point3::splat(size),
+        })
+    };
+    let asked = [
+        (cube(Point3::new(6.5, 9.5, 7.5), 1.0), 0.0),
+        (cube(Point3::new(6.5, 9.5, 11.0), 1.0), 0.0),
+        // Just above the slot floor at Z 6, and just into it.
+        (cube(Point3::new(6.75, 9.75, 6.5), 0.5), 0.0),
+        (cube(Point3::new(6.75, 9.75, 5.7), 0.5), 0.0),
+        (
+            Region::Cylinder {
+                start: Point3::new(7.0, 10.0, 7.0),
+                end: Point3::new(7.0, 10.0, 12.0),
+                radius: 1.0,
+            },
+            0.0,
+        ),
+    ];
+    let slot = cut(&blank, 7.0);
+    assert_eq!(fresh(&blank, &asked), [false, true, false, false, false]);
+    assert_eq!(fresh(&slot, &asked), [true, true, true, false, true]);
+    let far = cut(&blank, 23.0);
+    decide_across(
+        &blank,
+        &asked,
+        &[(&far, true), (&slot, false), (&cut(&far, 7.0), false)],
+    );
+    decide_across(
+        &slot,
+        &asked,
+        &[
+            (&cut(&slot, 23.0), true),
+            (&cut(&slot, 7.0), true),
+            (&blank, false),
+        ],
+    );
+    let key = blank.material_fingerprint();
+    let log = log(&blank, |stock| {
+        fresh(stock, &asked);
+    })
+    .unwrap()
+    .planned_in(1., key);
+    assert_eq!(log.held_by(&blank, Some(key)), Some(HeldBy::Material));
+}
+
+/// A verdict on the cutting history observes it. A matching material key
+/// certifies a verdict on the material without asking, never one on the
+/// history: given the key of the blank, the slot is still asked.
+#[test]
+fn decision_of_the_cutting_history_is_asked_again_under_a_matching_material_key() {
+    let blank = block();
+    let slot = cut(&blank, 7.0);
+    let point = Point3::new(7.0, 10.0, 8.0);
+    let bounds = Aabb3 {
+        min: point,
+        max: point,
+    };
+    let history = Region::CutHistoryBox(bounds);
+    assert!(!blank.proves_clear(&history, 0.0));
+    assert!(slot.proves_clear(&history, 0.0));
+    let key = blank.material_fingerprint();
+    for (region, observed, keyed) in [
+        (Region::Box(bounds), false, Some(HeldBy::Material)),
+        (history, true, None),
+    ] {
+        let reads = Reads::new();
+        assert!(!Recorder::new(&blank, &reads).proves_clear(&region, 0.0));
+        assert_eq!(reads.observed().cutting, observed);
+        let log = reads.finish().unwrap().planned_in(1., key);
+        assert_eq!(log.held_by(&blank, Some(key)), Some(HeldBy::Material));
+        assert_eq!(log.held_by(&slot, Some(key)), keyed);
+        assert_eq!(log.held_by(&slot, None), None);
+    }
+    decide_across(
+        &slot,
+        &[(history, 0.0)],
+        &[
+            (&cut(&slot, 7.0), true),
+            (&cut(&slot, 23.0), true),
+            (&blank, false),
+        ],
+    );
+}
+
+/// A box verdict is read from the pages under it, which certify a sibling
+/// branch without asking again. Other regions keep no footprint.
+#[test]
+fn decision_boxes_keep_their_pages_and_other_regions_do_not() {
+    let blank = wide_block();
+    let recorded = local_cut(&blank, 26.0, 48.0);
+    let sibling = local_cut(&blank, 22.0, 50.0);
+    let hit = local_cut(&sibling, 5.0, 4.0);
+    let p = Point3::new(5.0, 5.0, 8.0);
+    let corner = Region::Box(Aabb3 {
+        min: p,
+        max: p + Point3::splat(0.1),
+    });
+    let boxes = log(&recorded, |stock| {
+        assert!(!stock.proves_clear(&corner, 0.0));
+        assert!(!stock.proves_clear(&corner, 0.0));
+    })
+    .unwrap();
+    assert!(boxes.has_tiles());
+    assert_eq!(boxes.held_by(&sibling, None), Some(HeldBy::Tiles));
+    assert_eq!(boxes.held_by(&hit, None), None);
+    let column = Region::Cylinder {
+        start: p,
+        end: p + Point3::Z,
+        radius: 0.5,
+    };
+    let history = Region::CutHistoryBox(Aabb3 { min: p, max: p });
+    for region in [column, history] {
+        let other = log(&recorded, |stock| {
+            stock.proves_clear(&corner, 0.0);
+            stock.proves_clear(&region, 0.0);
+        })
+        .unwrap();
+        assert!(!other.has_tiles());
+        assert_eq!(other.held_by(&sibling, None), Some(HeldBy::Answers));
+        assert_eq!(other.held_by(&hit, None), None);
+    }
+}
+
+/// A verdict asked of a trial's result is asked of the candidate's trial.
+#[test]
+fn decision_asked_of_a_trial_is_asked_of_the_same_trial_on_the_candidate() {
+    let blank = block();
+    let far = Region::Box(Aabb3 {
+        min: Point3::new(22.5, 9.5, 7.5),
+        max: Point3::new(23.5, 10.5, 8.5),
+    });
+    let log = log(&blank, |stock| {
+        let after = stock
+            .commit(&slot(7.0), &tools(), CommitOptions::default())
+            .unwrap();
+        assert!(!after.proves_clear(&far, 0.0));
+    })
+    .unwrap();
+    assert!(log.holds(&blank));
+    assert!(log.holds(&cut(&blank, 12.0)));
+    assert!(!log.holds(&cut(&blank, 23.0)));
+}
+
+/// Each verdict is a box's bits once, however often it was asked, so a
+/// finish's hundreds of thousands of box questions fit the budget. Only as
+/// many distinct ones as it cannot hold drop the log.
+#[test]
+fn decision_repeats_are_kept_once_within_the_budget() {
+    let corner = |i: usize| {
+        let min = Point3::new(6.0 + i as f64 * 1e-4, 9.0, 7.0);
+        Region::Box(Aabb3 {
+            min,
+            max: min + Point3::splat(0.1),
+        })
+    };
+    let blank = block();
+    const DISTINCT: usize = 10_000;
+    let repeated = log(&blank, |stock| {
+        for _ in 0..8 {
+            for i in 0..DISTINCT {
+                assert!(!stock.proves_clear(&corner(i), 0.0));
+            }
+        }
+    })
+    .unwrap();
+    let once = DISTINCT * Decisions::BOX;
+    assert!(repeated.retained_bytes() >= once);
+    assert!(repeated.retained_bytes() < once + 16 * 1024);
+    assert!(repeated.holds(&blank));
+    assert!(!repeated.holds(&cut(&blank, 7.0)));
+
+    // Twice as many questions as fit uncompacted, few of them distinct.
+    let raw = MAX_EVIDENCE_BYTES / Decisions::BOX + 1;
+    let reads = Reads::new();
+    for i in 0..2 * raw {
+        reads.decide(&corner(i % 1000), 0.0, false, false);
+    }
+    let kept = reads
+        .finish()
+        .expect("repeats are dropped before overflowing");
+    assert!(kept.retained_bytes() < 1000 * Decisions::BOX + 4096);
+    let reads = Reads::new();
+    for i in 0..raw {
+        reads.decide(&corner(i), 0.0, i % 2 == 0, false);
+    }
+    assert!(
+        reads.finish().is_none(),
+        "distinct verdicts past the budget"
+    );
+
+    // An entry's columns are kept once too, each at its own tolerance,
+    // and still decide against a stock that cleared them.
+    let column = |i: usize| {
+        let x = 7.0 + i as f64 * 1e-4;
+        Region::Cylinder {
+            start: Point3::new(x, 10.0, 7.0),
+            end: Point3::new(x, 10.0, 12.0),
+            radius: 1.0,
+        }
+    };
+    let raw = MAX_EVIDENCE_BYTES / Decisions::REGION + 1;
+    let reads = Reads::new();
+    for i in 0..2 * raw {
+        reads.decide(&column(i % 1000), ((i / 1000) % 2) as f64, false, false);
+    }
+    let kept = reads.finish().expect("repeated columns are dropped");
+    assert!(kept.retained_bytes() >= 2000 * Decisions::REGION);
+    assert!(kept.retained_bytes() < 2000 * Decisions::REGION + 4096);
+    assert!(kept.holds(&blank));
+    assert!(!kept.holds(&cut(&blank, 7.0)));
+    let reads = Reads::new();
+    for i in 0..raw {
+        reads.decide(&column(i), 0.0, false, false);
+    }
+    assert!(reads.finish().is_none(), "distinct columns past the budget");
+}
+
 #[test]
 fn a_travel_probe_records_contact_and_column_work_across_cuts() {
     let blank = block();
@@ -749,4 +1068,434 @@ fn a_travel_probe_records_contact_and_column_work_across_cuts() {
     .unwrap();
     assert!(checks.holds(&cleared));
     assert!(!checks.holds(&finer));
+}
+
+/// `stock` after one straight move of the 4 mm flat.
+fn cut_line(stock: &DexelStock, from: Point3, to: Point3) -> DexelStock {
+    let mut path = slot(from.x);
+    let Span::ConstantAxis { moves, .. } = &mut path.spans[0] else {
+        unreachable!()
+    };
+    moves[0].curve = Curve3::line(from, to).unwrap();
+    stock
+        .commit(&path, &tools(), CommitOptions::default())
+        .unwrap()
+}
+
+/// What a linker decides of one travel down the middle of the slot at X 7,
+/// a millimetre over its floor, from yes/no questions: the box sweep, the
+/// scoped box cache, the exact column test, the stock above the tip, an
+/// entry's column and the replay's allowance.
+#[derive(Debug, PartialEq)]
+struct Travel {
+    swept: bool,
+    scoped: bool,
+    exact: bool,
+    above: StockAbove,
+    column: bool,
+    allowance: bool,
+}
+
+fn travel(stock: &dyn StockView) -> Travel {
+    let tool = Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 2.0 }, 12.0).unwrap(),
+        AssemblyGeometry {
+            stickout: 14.0,
+            shank_diameter: 2.0,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let (from, to) = (Point3::new(7.0, 6.0, 7.0), Point3::new(7.0, 14.0, 7.0));
+    let pose = |tip| ToolPose {
+        tip,
+        axis: Unit3::Z,
+    };
+    let motion = LinearMove::new(pose(from), pose(to), &tool).unwrap();
+    let scope = Aabb3 {
+        min: Point3::ZERO,
+        max: Point3::new(30.0, 20.0, 30.0),
+    };
+    Travel {
+        swept: swept_stock_clear(stock, &motion, &tool, false, 0.05),
+        scoped: LocalStockClearance::new(stock, scope)
+            .is_some_and(|local| local.swept_clear(&motion, &tool, false, 0.05)),
+        exact: swept_stock_probe(stock, &motion, &tool, false, 0.0).is_clear(),
+        above: swept_stock_above(stock, &motion, 0.0, 1.0),
+        column: stock.proves_clear(
+            &Region::Cylinder {
+                start: from,
+                end: from + Point3::Z * 6.0,
+                radius: 1.0,
+            },
+            0.0,
+        ),
+        allowance: stock.proves_clear(&sweep(from, to), 0.01),
+    }
+}
+
+/// Reuse is sound end to end: wherever a log of the travel's questions
+/// holds, deciding the travel cold on that stock gives what was recorded.
+/// Operations of another kind (a plunge, a cross slot) and the same
+/// material by another history are reused or replanned by their answers
+/// alone; a wall moved half a millimetre into the travel never is.
+#[test]
+fn decision_consumers_reuse_a_travel_only_where_planning_it_cold_agrees() {
+    let blank = block();
+    let slotted = cut(&blank, 7.0);
+    let recorded = travel(&slotted);
+    assert!(recorded.swept && recorded.scoped && recorded.exact);
+    assert!(recorded.column && recorded.allowance);
+    assert!(matches!(recorded.above, StockAbove::Clear { .. }));
+    let log = log(&slotted, |stock| assert_eq!(travel(stock), recorded)).unwrap();
+
+    let plunge =
+        |stock: &DexelStock, x, y| cut_line(stock, Point3::new(x, y, 11.0), Point3::new(x, y, 3.0));
+    let across = |stock: &DexelStock, y| {
+        cut_line(stock, Point3::new(1.0, y, 6.0), Point3::new(13.0, y, 6.0))
+    };
+    // Other cuts away from the travel, and the slot cut again.
+    for candidate in [
+        cut(&slotted, 23.0),
+        plunge(&slotted, 23.0, 10.0),
+        cut(&slotted, 7.0),
+    ] {
+        assert_eq!(travel(&candidate), recorded);
+        assert!(log.holds(&candidate));
+    }
+    // Stock left in the travel's way, or a wall moved into it.
+    for candidate in [block(), cut(&block(), 8.5)] {
+        let cold = travel(&candidate);
+        assert!(!cold.swept && !cold.scoped && !cold.exact);
+        assert!(!cold.column && !cold.allowance);
+        assert!(!log.holds(&candidate));
+    }
+    // Material removed beside and below the travel, and a wall just
+    // outside its margin: reused only with the same answer.
+    for candidate in [
+        across(&slotted, 10.0),
+        plunge(&slotted, 7.0, 10.0),
+        cut(&block(), 7.5),
+    ] {
+        if log.holds(&candidate) {
+            assert_eq!(travel(&candidate), recorded);
+        }
+    }
+
+    // From the blank every verdict is no, and stays so under a plunge
+    // through the travel's middle, which still meets the stock at its ends.
+    let refused = travel(&blank);
+    let log = self::log(&blank, |stock| assert_eq!(travel(stock), refused)).unwrap();
+    for candidate in [cut(&blank, 23.0), plunge(&blank, 7.0, 10.0), slotted] {
+        let cold = travel(&candidate);
+        assert!(!log.holds(&candidate) || cold == refused);
+    }
+    assert!(log.holds(&cut(&blank, 23.0)));
+}
+
+/// A round blank keeps rapids out of its corner air. The recorder passes
+/// the enclosure on, and a stock with another blank asks for it again.
+#[test]
+fn the_enclosing_blank_is_read_through_the_recorder() {
+    let round = |radius| StockBlank::Cylinder {
+        start: Point3::ZERO,
+        end: Point3::Z * 10.0,
+        radius,
+    };
+    let bar = AnalyticStock::new(round(6.0), 0.01).unwrap();
+    let reads = Reads::new();
+    assert_eq!(
+        Recorder::new(&bar, &reads).enclosing_blank(),
+        Some(round(6.0))
+    );
+    let log = reads.finish().unwrap();
+    assert!(log.holds(&bar));
+    assert!(!log.holds(&AnalyticStock::new(round(7.0), 0.01).unwrap()));
+    assert!(!log.holds(&block()), "a dexel block names no enclosure");
+}
+
+/// A 2 mm flat end mill on a 2 mm shank.
+fn small_tool() -> Assembly {
+    Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 2.0 }, 12.0).unwrap(),
+        AssemblyGeometry {
+            stickout: 14.0,
+            shank_diameter: 2.0,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap()
+}
+
+fn at(tip: Point3) -> ToolPose {
+    ToolPose {
+        tip,
+        axis: Unit3::Z,
+    }
+}
+
+/// A motion that answers as the one it wraps but cannot be kept, so the
+/// boxes of its sweeps are recorded one by one.
+struct Unkept<'a>(&'a dyn PoseCurve);
+
+impl PoseCurve for Unkept<'_> {
+    fn pose(&self, s: f64) -> ToolPose {
+        self.0.pose(s)
+    }
+
+    fn displacement_bound(&self, s0: f64, s1: f64) -> f64 {
+        self.0.displacement_bound(s0, s1)
+    }
+
+    fn covered_radius(&self) -> Option<f64> {
+        self.0.covered_radius()
+    }
+
+    fn fixed_curve(&self) -> Option<(Curve3, Unit3)> {
+        self.0.fixed_curve()
+    }
+
+    fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
+        self.0.fixed_axis_bounds()
+    }
+}
+
+/// The floor of the slot at X 7, from the centre of one round end to the
+/// other.
+fn slot_floor() -> LinearMove {
+    let (from, to) = (Point3::new(7.0, 4.0, 6.0), Point3::new(7.0, 16.0, 6.0));
+    LinearMove::new(at(from), at(to), &small_tool()).unwrap()
+}
+
+/// Stock above the slot floor within 1.65 mm of its centre line. That lies
+/// inside the 2 mm slot and its round ends, while the corners of the box
+/// around it reach into the stock beyond the ends.
+fn above_floor(stock: &dyn StockView, path: &dyn PoseCurve) -> StockAbove {
+    swept_stock_above(stock, path, 0.5, 1.65)
+}
+
+/// `stock` with cuts across both ends of the slot at X 7, which clear the
+/// corners of that box.
+fn squared(stock: &DexelStock) -> DexelStock {
+    let across = |stock: &DexelStock, y| {
+        cut_line(stock, Point3::new(1.0, y, 6.0), Point3::new(13.0, y, 6.0))
+    };
+    across(&across(stock, 4.0), 16.0)
+}
+
+/// The box around a sweep can change where the sweep's answer does not:
+/// squaring the slot's ends clears its corners. Kept whole, the sweep is
+/// reused across that change both ways, as planning it cold agrees; kept
+/// box by box, it is not. Stock the tool meets is never reused.
+#[test]
+fn swept_reuse_follows_the_answer_not_its_boxes() {
+    let slotted = cut(&block(), 7.0);
+    let square = squared(&slotted);
+    let path = slot_floor();
+    let clear = above_floor(&slotted, &path);
+    assert!(matches!(clear, StockAbove::Clear { .. }));
+    assert_eq!(above_floor(&square, &path), clear);
+    let blocked = [block(), cut(&block(), 7.5)];
+    for (recorded, other) in [(&slotted, &square), (&square, &slotted)] {
+        let whole = log(recorded, |stock| {
+            assert_eq!(above_floor(stock, &path), clear)
+        })
+        .unwrap();
+        let boxes = log(recorded, |stock| {
+            assert_eq!(above_floor(stock, &Unkept(&path)), clear);
+        })
+        .unwrap();
+        assert!(whole.holds(recorded) && boxes.holds(recorded));
+        assert!(whole.holds(other), "the answer is the same");
+        assert!(!boxes.holds(other), "the box around the sweep changed");
+        for candidate in &blocked {
+            assert_ne!(above_floor(candidate, &path), clear);
+            assert!(!whole.holds(candidate) && !boxes.holds(candidate));
+        }
+    }
+}
+
+/// The motion is kept, not its ends. A travel down the slot and one with
+/// the same ends that turns out along Y 10 and back are told apart: a
+/// cross slot there clears the second alone.
+#[test]
+fn swept_reuse_asks_the_motion_itself_again() {
+    let tool = small_tool();
+    let slotted = cut(&block(), 7.0);
+    let (from, to) = (Point3::new(7.0, 6.0, 7.0), Point3::new(7.0, 14.0, 7.0));
+    let line = LinearMove::new(at(from), at(to), &tool).unwrap();
+    let turn = Point3::new(7.0, 10.0, 7.0);
+    let out = Point3::new(12.0, 10.0, 7.0);
+    let detour = PolylineMove::new(&[from, turn, out, turn, to].map(at), &tool).unwrap();
+    for motion in [&line as &dyn PoseCurve, &detour] {
+        assert_eq!((motion.pose(0.0), motion.pose(1.0)), (at(from), at(to)));
+    }
+    let clear = |stock: &dyn StockView, motion: &dyn PoseCurve| {
+        swept_stock_clear(stock, motion, &tool, false, 0.05)
+    };
+    let crossed = cut_line(
+        &slotted,
+        Point3::new(1.0, 10.0, 6.0),
+        Point3::new(13.0, 10.0, 6.0),
+    );
+    let far = cut(&slotted, 23.0);
+    assert!(clear(&slotted, &line) && !clear(&slotted, &detour));
+    assert!(clear(&crossed, &line) && clear(&crossed, &detour));
+    let motions: [(&dyn PoseCurve, bool); 2] = [(&line, true), (&detour, false)];
+    for (motion, same) in motions {
+        let recorded = clear(&slotted, motion);
+        let log = log(&slotted, |stock| assert_eq!(clear(stock, motion), recorded)).unwrap();
+        assert!(log.holds(&far));
+        assert_eq!(clear(&crossed, motion) == recorded, same);
+        assert_eq!(log.holds(&crossed), same);
+    }
+    // The detour's segments are kept with it, and charged.
+    let (_, bytes) = detour.owned().unwrap();
+    let log = log(&slotted, |stock| {
+        clear(stock, &detour);
+    })
+    .unwrap();
+    assert!(log.retained_bytes() > bytes);
+}
+
+/// A scope's cache saves work and decides nothing. A sweep asked whole
+/// records no box, and the box by box sweep of a motion that cannot be
+/// kept records the same boxes whether or not a whole sweep filled the
+/// cache first.
+#[test]
+fn swept_reuse_records_every_box_a_cache_gives_a_motion_that_cannot_be_kept() {
+    let slotted = cut(&block(), 7.0);
+    let path = slot_floor();
+    let expected = above_floor(&slotted, &path);
+    let scope = Aabb3 {
+        min: Point3::ZERO,
+        max: Point3::new(30.0, 20.0, 30.0),
+    };
+    let record = |whole_first: bool| {
+        let reads = Reads::new();
+        let view = Recorder::new(&slotted, &reads);
+        let local = LocalStockClearance::new(&view, scope).unwrap();
+        let boxes = || {
+            let recording = reads.recording.lock().unwrap();
+            let decisions = &recording.as_ref().unwrap().decisions;
+            decisions.iter().map(Decisions::boxes).sum::<usize>()
+        };
+        if whole_first {
+            assert_eq!(local.swept_above(&path, 0.5, 1.65), expected);
+            assert_eq!(boxes(), 0, "a sweep kept whole records no box");
+        }
+        assert_eq!(local.swept_above(&Unkept(&path), 0.5, 1.65), expected);
+        let count = boxes();
+        drop(local);
+        drop(view);
+        (count, reads.finish().unwrap())
+    };
+    let (cold, _) = record(false);
+    let (warm, log) = record(true);
+    assert!(cold > 0);
+    assert_eq!(warm, cold);
+    assert!(log.holds(&slotted));
+    assert!(
+        !log.holds(&squared(&slotted)),
+        "a box that changed is noticed"
+    );
+}
+
+/// A sweep asked of a trial's result is asked whole of the same trial on
+/// the candidate.
+#[test]
+fn swept_reuse_of_a_trial_asks_the_candidates_trial() {
+    let blank = block();
+    let (from, to) = (Point3::new(23.0, 4.0, 6.0), Point3::new(23.0, 16.0, 6.0));
+    let far = LinearMove::new(at(from), at(to), &small_tool()).unwrap();
+    let log = log(&blank, |stock| {
+        let after = stock
+            .commit(&slot(7.0), &tools(), CommitOptions::default())
+            .unwrap();
+        let above = above_floor(after.as_ref(), &far);
+        assert!(matches!(above, StockAbove::Occupied { .. }));
+    })
+    .unwrap();
+    assert!(log.holds(&blank));
+    assert!(log.holds(&cut(&blank, 12.0)));
+    assert!(!log.holds(&cut(&blank, 23.0)));
+}
+
+/// The stock above a cut reads the cutting history, so a matching material
+/// key still asks it again. A clearance sweep reads the material alone,
+/// which the key certifies.
+#[test]
+fn swept_reuse_of_the_stock_above_is_asked_again_under_a_matching_material_key() {
+    let tool = small_tool();
+    let slotted = cut(&block(), 7.0);
+    let key = slotted.material_fingerprint();
+    let path = slot_floor();
+    let travel = LinearMove::new(
+        at(Point3::new(7.0, 6.0, 7.0)),
+        at(Point3::new(7.0, 14.0, 7.0)),
+        &tool,
+    )
+    .unwrap();
+    let reads = Reads::new();
+    let clear = above_floor(&Recorder::new(&slotted, &reads), &path);
+    assert!(reads.observed().cutting);
+    let above = reads.finish().unwrap().planned_in(1.0, key);
+    let reads = Reads::new();
+    assert!(swept_stock_clear(
+        &Recorder::new(&slotted, &reads),
+        &travel,
+        &tool,
+        false,
+        0.05
+    ));
+    assert!(!reads.observed().cutting);
+    let material = reads.finish().unwrap().planned_in(1.0, key);
+    // The blank, given the slotted stock's key.
+    let blank = block();
+    assert!(!swept_stock_clear(&blank, &travel, &tool, false, 0.05));
+    assert_ne!(above_floor(&blank, &path), clear);
+    assert_eq!(material.held_by(&blank, Some(key)), Some(HeldBy::Material));
+    assert_eq!(material.held_by(&blank, None), None);
+    assert_eq!(above.held_by(&blank, Some(key)), None);
+    assert_eq!(above.held_by(&slotted, Some(key)), Some(HeldBy::Material));
+}
+
+/// A kept motion gives every answer of the original, to the bit. A
+/// wrapper that does not say how to keep its motion is not kept.
+#[test]
+fn swept_motions_are_kept_with_every_answer() {
+    let tool = small_tool();
+    let tilted = ToolPose {
+        tip: Point3::new(1.0, 2.0, 3.0),
+        axis: Unit3::new(Point3::new(0.0, 0.6, 0.8)).unwrap(),
+    };
+    let line = LinearMove::new(at(Point3::ZERO), tilted, &tool).unwrap();
+    let level = LinearMove::new(at(Point3::ZERO), at(Point3::X), &tool).unwrap();
+    let poly = PolylineMove::new(&[at(Point3::ZERO), tilted, at(Point3::X)], &tool).unwrap();
+    let by_reference: &dyn PoseCurve = &&level;
+    for motion in [&line as &dyn PoseCurve, &level, &poly, by_reference] {
+        let (kept, bytes) = motion.owned().unwrap();
+        assert!(bytes >= size_of_val(&*kept));
+        let answers = |motion: &dyn PoseCurve| {
+            format!(
+                "{:?}",
+                (
+                    [0.0, 0.3, 0.5, 1.0].map(|s| motion.pose(s)),
+                    [(0.0, 1.0), (0.25, 0.75)].map(|(a, b)| motion.displacement_bound(a, b)),
+                    motion.covered_radius(),
+                    motion.fixed_curve(),
+                    motion.fixed_axis_bounds(),
+                    motion.abandoned(),
+                )
+            )
+        };
+        assert_eq!(answers(&*kept), answers(motion));
+    }
+    assert!(Unkept(&line).owned().is_none());
 }

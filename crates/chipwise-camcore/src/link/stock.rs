@@ -69,12 +69,12 @@ impl<'a> LocalStock<'a> {
     }
 
     pub(super) fn excludes(&self, bounds: Aabb3) -> bool {
-        self.view.probe(&Region::Box(bounds), 0.0).is_clear()
+        self.view.proves_clear(&Region::Box(bounds), 0.0)
     }
 
     pub(super) fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
         let cylinder = Region::Cylinder { start, end, radius };
-        self.view.probe(&cylinder, 0.0).is_clear()
+        self.view.proves_clear(&cylinder, 0.0)
     }
 
     pub(super) fn fallback(&self) -> Result<Option<&StockScenes<'a>>, &str> {
