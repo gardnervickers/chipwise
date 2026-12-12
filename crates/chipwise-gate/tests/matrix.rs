@@ -16,7 +16,7 @@ mod twins;
 use std::{
     any::Any,
     collections::{BTreeMap, HashMap},
-    fmt::Write,
+    fmt::{self, Write},
     panic::AssertUnwindSafe,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -105,11 +105,20 @@ const XYZA: &str = "xyza-table";
 const XYZAC: &str = "xyzac-table-table";
 const MACHINES: [&str; 3] = [XYZ, XYZA, XYZAC];
 
+/// A refusal claim names the exact typed finding code it expects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expect {
     Pass,
-    Refuse,
     RefuseCode(&'static str),
+}
+
+impl fmt::Display for Expect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pass => f.write_str("pass"),
+            Self::RefuseCode(code) => write!(f, "refusal code {code}"),
+        }
+    }
 }
 
 type Claim = (Strategy, ChartKind, Axis, &'static str, Expect);
@@ -160,22 +169,39 @@ enum Observation {
     Panic(String),
 }
 
+fn refusal_code(error: &Failure) -> Option<&str> {
+    error
+        .finding
+        .as_deref()
+        .map(|finding| finding.code.as_str())
+}
+
+fn refusal_detail(error: &Failure) -> String {
+    match refusal_code(error) {
+        Some(code) => format!("refusal code {code} ({error})"),
+        None => format!("refusal without a typed finding ({error})"),
+    }
+}
+
 impl Observation {
-    fn matches(&self, claim: Expect) -> bool {
-        match (self, claim) {
-            (Self::Pass(_), Expect::Pass) | (Self::Refuse(_), Expect::Refuse) => true,
-            (Self::Refuse(error), Expect::RefuseCode(expected)) => error
-                .finding
-                .as_ref()
-                .is_some_and(|finding| finding.code.as_str() == expected),
+    /// Why this observation does not satisfy the claim. Only the exact typed
+    /// code satisfies a refusal claim; stage and message never stand in for it.
+    fn mismatch(&self, claim: Expect) -> Option<String> {
+        let satisfied = match (self, claim) {
+            (Self::Pass(_), Expect::Pass) => true,
+            (Self::Refuse(error), Expect::RefuseCode(expected)) => {
+                refusal_code(error) == Some(expected)
+            }
             _ => false,
-        }
+        };
+        (!satisfied).then(|| format!("expected {claim}, got {}", self.detail()))
     }
 
     fn detail(&self) -> String {
         match self {
             Self::Pass(_) => "pass".into(),
-            Self::Refuse(error) | Self::Configure(error) => error.to_string(),
+            Self::Refuse(error) => refusal_detail(error),
+            Self::Configure(error) => format!("invalid probe, {}", refusal_detail(error)),
             Self::Gap(reason) => (*reason).into(),
             Self::Invalid(errors) => format!("canonical validation errors: {errors:?}"),
             Self::Panic(message) => format!("panic: {message}"),
@@ -185,7 +211,8 @@ impl Observation {
     fn symbol(&self) -> char {
         match self {
             Self::Pass(_) => 'P',
-            Self::Refuse(_) => 'R',
+            Self::Refuse(error) if error.finding.is_some() => 'R',
+            Self::Refuse(_) => 'U',
             Self::Gap(FIXED_AXIS_IGNORED) => 'F',
             Self::Gap(LEAD_LEAN_IGNORED) => 'L',
             Self::Gap(_) | Self::Panic(_) => 'G',
@@ -563,11 +590,8 @@ fn strategy_capability_matrix() {
                         actual
                     };
                     results.push(actual.symbol());
-                    if !actual.matches(expected) {
-                        mismatches.push(format!(
-                            "{cell:?} expected {expected:?}, got {}",
-                            actual.detail()
-                        ));
+                    if let Some(mismatch) = actual.mismatch(expected) {
+                        mismatches.push(format!("{cell:?} {mismatch}"));
                     }
                 }
                 write!(&mut table, " | {results:<17}").unwrap();
@@ -576,7 +600,8 @@ fn strategy_capability_matrix() {
     }
     eprintln!(
         "Machine order within each cell: {}\n\
-         P = Pass, R = typed Refuse, F/L/G = Gap, ? = invalid probe, - = no claim\n\
+         P = Pass, R = typed Refuse, U = Refuse without a finding, F/L/G = Gap, \
+         ? = invalid probe, - = no claim\n\
          F = {FIXED_AXIS_IGNORED}\n\
          L = {LEAD_LEAN_IGNORED}\n\
          {table}",
@@ -584,4 +609,102 @@ fn strategy_capability_matrix() {
     );
     assert!(claims.is_empty(), "claims outside the matrix: {claims:?}");
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn refusal_claims_require_the_exact_typed_code() {
+    use chipwise_camcore::pipeline::{
+        EntryBlock, LinkRefusal, PlanError, PlanErrorKind, Stage as PlanStage,
+    };
+
+    // Same op, stage, kind and message; only the link evidence picks the code.
+    let entry = |block| {
+        let mut error = PlanError::new(
+            &OpId("matrix/probe".into()),
+            PlanStage::Linking,
+            None,
+            PlanErrorKind::NoAdmissibleEntry,
+            "No admissible entry",
+        );
+        error.link_refusal = Some(LinkRefusal::Entry {
+            block,
+            stock_above_tip_mm: None,
+        });
+        error
+    };
+    let failure = |stage, error: PlanError, typed: bool| Failure {
+        stage,
+        detail: error.to_string(),
+        finding: typed.then(|| Box::new(error.finding())),
+        plan_error: Some(Box::new(error)),
+    };
+    let holder = || failure(Stage::Link, entry(Some(EntryBlock::Holder)), true);
+    let blocked = Observation::Refuse(failure(Stage::Link, entry(None), true));
+    let untyped = Observation::Refuse(failure(Stage::Link, entry(Some(EntryBlock::Holder)), false));
+
+    let claim = Expect::RefuseCode("plan.entry_holder");
+    assert_eq!(Observation::Refuse(holder()).mismatch(claim), None);
+    assert_eq!(
+        blocked.mismatch(claim).as_deref(),
+        Some(
+            "expected refusal code plan.entry_holder, got refusal code plan.entry_blocked \
+             (Link: matrix/probe (Linking) — No admissible entry)"
+        )
+    );
+    assert_eq!(
+        untyped.mismatch(claim).as_deref(),
+        Some(
+            "expected refusal code plan.entry_holder, got refusal without a typed finding \
+             (Link: matrix/probe (Linking) — No admissible entry)"
+        )
+    );
+    // A code is matched whole, not by prefix or scope.
+    assert!(
+        Observation::Refuse(holder())
+            .mismatch(Expect::RefuseCode("plan.entry"))
+            .is_some()
+    );
+    assert!(
+        Observation::Refuse(holder())
+            .mismatch(Expect::RefuseCode("entry_holder"))
+            .is_some()
+    );
+
+    // A different kind refused at lowering: the code decides, whatever the stage.
+    let chart = PlanError::new(
+        &OpId("matrix/probe".into()),
+        PlanStage::Pattern,
+        None,
+        PlanErrorKind::UnsupportedChart,
+        "Unsupported chart",
+    );
+    let lowered = || Observation::Refuse(failure(Stage::Lower, chart.clone(), true));
+    assert_eq!(
+        lowered().mismatch(Expect::RefuseCode("plan.unsupported_chart")),
+        None
+    );
+    assert!(lowered().mismatch(claim).is_some());
+    // An invalid probe never satisfies a claim, even with the claimed code.
+    let configure = Observation::Configure(failure(Stage::Configure, chart.clone(), true));
+    assert!(
+        configure
+            .mismatch(Expect::RefuseCode("plan.unsupported_chart"))
+            .is_some()
+    );
+
+    let pass = || Observation::Pass(Box::default());
+    assert_eq!(pass().mismatch(Expect::Pass), None);
+    assert_eq!(
+        pass().mismatch(claim).as_deref(),
+        Some("expected refusal code plan.entry_holder, got pass")
+    );
+    assert_eq!(
+        lowered().mismatch(Expect::Pass).as_deref(),
+        Some(
+            "expected pass, got refusal code plan.unsupported_chart \
+             (Lower: matrix/probe (Pattern) — Unsupported chart)"
+        )
+    );
+    assert!(Observation::Gap(NO_CUTS).mismatch(claim).is_some());
+    assert_eq!((blocked.symbol(), untyped.symbol()), ('R', 'U'));
 }
