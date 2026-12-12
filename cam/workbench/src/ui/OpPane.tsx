@@ -17,7 +17,7 @@ import { cutData, indexes, needsTargets, openStep, openTab, targetSpec, opGroups
 import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
 import { featureById, geoOf, pickMode, selectionFaces, untarget } from '../app/picking.ts';
-import { clock, num, sentence } from '../lib/format.ts';
+import { clock, num, rotaryDirection, sentence } from '../lib/format.ts';
 import { programmedFeeds } from '../lib/values.ts';
 import { Check, IconButton, Input, cx } from './kit.tsx';
 import { FeedTable, Fields, type FieldCtx } from './fields/Fields.tsx';
@@ -193,7 +193,7 @@ function Direction({op}: {op: any}) {
   const picked = S.axisAngles?.get(op.id);
   const mode = picking ? 'part' : pending || o?.kind === 'rotary' ? 'angles' : !o ? 'setup' : 'part';
   const index = op.readouts?.rotaryIndex ?? (picked && Object.keys(picked).length ? picked : null);
-  const angles = index ? Object.entries(index).map(([axis, v]) => `${axis.toUpperCase()} ${num(v, 1)}°`).join(' · ') : '';
+  const angles = index ? Object.entries(index).map(([axis, v]) => `${axis.toUpperCase()} ${rotaryDirection(Number(v))}°`).join(' · ') : '';
   let at = angles;
   let detail: any = null;
   if (picking) detail = <div class="chips"><span class="empty faint">Pick a face or an edge on the part</span></div>;
@@ -271,7 +271,7 @@ function Status({op, kind}: {op: any, kind: any}) {
   const visits = new Map((op.readouts?.visits ?? []).map((v: any) => [v.id, v]));
   for (const n of off ? [] : op.visitNotes ?? []) {
     const v: any = visits.get(n.visit);
-    const at = v?.rotaryIndex ? Object.entries(v.rotaryIndex).map(([k, a]) => `${k.toUpperCase()}${num(a, 1)}`).join(' ') : n.visit;
+    const at = v?.rotaryIndex ? Object.entries(v.rotaryIndex).map(([k, a]) => `${k.toUpperCase()}${rotaryDirection(Number(a))}°`).join(' ') : n.visit;
     items.push(<div class="callout">{at}: {n.reason ?? n.status}</div>);
   }
   if (op.errors?.length && !off) items.push(<div class="stack">{op.errors.map((e: any, i: number) =>

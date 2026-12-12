@@ -1971,7 +1971,9 @@ fn setup_page(
                     ("Highest rapid Z (program)", row.heights.highest_rapid_z_mm),
                 ]
                 .into_iter()
-                .filter_map(|(label, z)| z.map(|z| format!("{label} {z} mm"))),
+                .filter_map(|(label, z)| {
+                    z.map(|z| format!("{label} {} mm", posted_length(z, 4).trim_end_matches(".0")))
+                }),
                 " · ",
             );
             if !heights.is_empty() {
@@ -2209,7 +2211,7 @@ fn setup_page(
     if let Some(z) = approach_z_mm {
         hold.push(Fact::new(
             "Approach Z",
-            format!("{z} mm"),
+            format!("{} mm", posted_length(z, 4).trim_end_matches(".0")),
             "First positioning traverse after the tool change.",
         ));
     }

@@ -136,8 +136,7 @@ function PlaneTags() {
   </div>;
 }
 
-function Toast() {
-  version.value;
+export function Toast() {
   const t = toastSig.value;
   if (!t) return null;
   return <div class={cx('toast', t.bad && 'bad')} role="status" key={t.id}>{t.text}</div>;
@@ -156,6 +155,5 @@ export function ViewOverlays() {
     <PlaneTags />
     <AngleDial />
     <Lens />
-    <Toast />
   </>;
 }

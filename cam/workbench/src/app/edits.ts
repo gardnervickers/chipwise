@@ -11,7 +11,7 @@ import { enqueue } from './session.ts';
 import { collisionStops, showCollision } from './plan.ts';
 import { selectionFaces, setTargets, syncPlanes, targetsOf } from './picking.ts';
 import { chainAction, pauseChain } from './chains.ts';
-import { enqueueAdded, openAdder, select, setFocus } from './select.ts';
+import { enqueueAdded } from './select.ts';
 import { openDrawer, showShop } from './shop.ts';
 import { list, set } from '../lib/format.ts';
 import { update } from './view.ts';
@@ -312,24 +312,4 @@ export function opAction(op: any, name: string, data: any = {}) {
 export function opAct(name: string, id = S.selected) {
   const op = id && S.doc?.ops.get(id);
   if (op) opAction(op, name, {});
-}
-
-// An action on a setup's pane.
-export function setupAction(setup: any, name: string, data: any = {}) {
-  if (name === 'open-adder') { openAdder(setup.id); return; }
-  if (name === 'focus') { setFocus(S.focus === setup.id ? null : setup.id); return; }
-  if (name === 'add-kind') {
-    void enqueueAdded(`Add ${S.manifest!.kindLabel(data.kind)}`, (id) =>
-      api.commands(id, [{action:'add', body:{kind:data.kind, setup:setup.id}}]));
-  } else if (name === 'restore') {
-    void enqueue('Restore suggested toolpaths', (id) => api.suggest(id, {setup:setup.id, keepEdited:true}));
-  } else if (name === 'add-setup') {
-    void enqueue('Add a setup', async (id) => {
-      const create = S.manifest!.entity('setup').create;
-      const result = await api.commands(id, [{action:create.route, body:{[create.field]:data.value}}]);
-      const added = result?.results?.[0]?.setupId ?? result?.setup?.id;
-      if (added) select(`setup:${added}`);
-      return result;
-    });
-  }
 }

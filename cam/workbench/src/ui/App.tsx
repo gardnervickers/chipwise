@@ -8,7 +8,7 @@ import { TopBar } from './TopBar.tsx';
 import { Browser } from './Browser.tsx';
 import { Properties, propertiesOpen } from './Properties.tsx';
 import { Timeline } from './Timeline.tsx';
-import { ViewOverlays } from './ViewOverlays.tsx';
+import { Toast, ViewOverlays } from './ViewOverlays.tsx';
 import { Menus } from './Menus.tsx';
 import { KindCard } from './panes/AdderPane.tsx';
 import { Start } from './Start.tsx';
@@ -54,5 +54,6 @@ export function App() {
     <Menus />
     <Shop />
     <Start />
+    <Toast />
   </div>;
 }

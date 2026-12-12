@@ -612,7 +612,10 @@ function SetupPanel() {
     <div class="pbody jp-setup" key={tab}>
       {tab === 'stock' ? <StockTab setup={setup} index={index} rotary={rotary} />
         : tab === 'hold' ? <HoldTab setup={setup} rotary={rotary} />
-          : <WcsTab setup={setup} rotary={rotary} />}
+          : <>
+            <WcsTab setup={setup} rotary={rotary} />
+            <div class="sec"><button type="button" class="btn" onClick={act('restore')}>Restore suggested toolpaths</button></div>
+          </>}
     </div>
     <div class="jp-foot">
       <button type="button" class="btn quiet danger" onClick={act('delete')}><Icon name="trash" />Delete setup</button>

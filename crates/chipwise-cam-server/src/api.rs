@@ -1056,7 +1056,7 @@ async fn mutate(
                 "batch" => workbench::apply_batch(&mut draft, &edit.body, prior, &part).map_err(
                     |error| {
                         let labels = presentation::DiagnosticLabels::new(Some(&draft), prior);
-                        ApiError::invalid(labels.text(&error))
+                        ApiError::invalid(labels.edit_text(&error))
                     },
                 )?,
                 action => {
@@ -1067,7 +1067,7 @@ async fn mutate(
                         .edit(action, edit.target.as_deref(), &edit.body, prior, &part)
                         .map_err(|error| {
                             let labels = presentation::DiagnosticLabels::new(Some(&draft), prior);
-                            ApiError::invalid(labels.text(&error))
+                            ApiError::invalid(labels.edit_text(&error))
                         })?
                 }
             };

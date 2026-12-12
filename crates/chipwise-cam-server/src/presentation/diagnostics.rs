@@ -7,6 +7,16 @@ use serde_json::Value;
 
 use super::{Draft, libraries, operation_display_name, rows, tool_description};
 
+pub(crate) fn motion_message(message: &str) -> Option<&'static str> {
+    if message.contains("Move duration is outside the representable range") {
+        Some("Could not calculate a valid time for a move")
+    } else if message.contains("A cutting guide needs a valid tangent") {
+        Some("The cut has no usable approach direction")
+    } else {
+        None
+    }
+}
+
 #[derive(serde::Serialize)]
 pub(crate) struct DiagnosticLabels {
     operations: BTreeMap<String, String>,
@@ -126,6 +136,14 @@ impl DiagnosticLabels {
         output
     }
 
+    pub(crate) fn edit_text(&self, message: &str) -> String {
+        let text = self.text(message);
+        text.replace(
+            "one or more selected face, edge, or feature IDs have no reachable geometry for this operation",
+            "The toolpath cannot reach part of the selection from this setup.",
+        )
+    }
+
     pub(crate) fn for_operation(&self, id: &str, message: &str) -> String {
         let text = self.text(message);
         let Some(name) = self.operation(id) else {
@@ -141,4 +159,16 @@ impl DiagnosticLabels {
         }
         text
     }
+}
+
+#[cfg(test)]
+#[test]
+fn geometry_edit_error_describes_the_selection_without_native_ids() {
+    let labels = DiagnosticLabels::new(None, None);
+    assert_eq!(
+        labels.edit_text(
+            "Geometry selection was not applied. one or more selected face, edge, or feature IDs have no reachable geometry for this operation"
+        ),
+        "Geometry selection was not applied. The toolpath cannot reach part of the selection from this setup."
+    );
 }
