@@ -34,7 +34,9 @@ struct Model {
 
 impl Model {
     fn new(planned: &Planned, tool: &Tool, resolution: f64) -> Result<Self, String> {
-        let profile = load_profile(&planned.job, tool.number)?;
+        let mut profile = load_profile(&planned.job, tool.number)?;
+        // Lowering can override the catalog stickout for this assembly.
+        profile.tool.stickout_mm = tool.stickout;
         if (profile.tool.diameter_mm - tool.diameter).abs() > 1e-6 {
             return Err("Playback and job cutter diameters disagree".into());
         }
@@ -44,10 +46,7 @@ impl Model {
             Calculator::new(&profile, None, Policy::default()).map_err(|error| error.message)?;
         let step_mm = (tool.diameter / 4.0).min(1.0).max(resolution);
         let density = EngagementDensity {
-            // Each ring is probed at its midpoint. With one pitch per
-            // ring the first midpoint is inside the tip uncertainty
-            // (pitch / sqrt(2)), discarding every tip-engaged cut.
-            axial_step_mm: (2.0 * resolution).max(0.1),
+            axial_step_mm: resolution.max(0.1),
             path_step_mm: Some(step_mm),
             ..Default::default()
         };
@@ -121,7 +120,7 @@ fn span(previous_end: f64, start: f64, end: f64) -> Option<[f64; 2]> {
 }
 
 struct Trace {
-    models: HashMap<u32, Result<Model, String>>,
+    models: HashMap<usize, Result<Model, String>>,
     probes_left: usize,
     samples: Vec<Value>,
 }
@@ -137,9 +136,12 @@ impl Trace {
     ) -> Result<(), String> {
         let stock = playback.as_ref();
         let motion = command(movement)?;
-        let tool = movement
-            .tool
-            .and_then(|i| playback.tools.get(i))
+        // Bind the model to the actual mounted assembly. The same tool
+        // number can occur with different stickouts in one playback.
+        let index_in_table = movement.tool.ok_or("Missing playback tool")?;
+        let tool = playback
+            .tools
+            .get(index_in_table)
             .ok_or("Missing playback tool")?;
         let from = movement.pose(playback.machine.as_ref(), 0.0);
         let to = movement.pose(playback.machine.as_ref(), 1.0);
@@ -150,7 +152,7 @@ impl Trace {
         }
         let model = self
             .models
-            .entry(tool.number)
+            .entry(index_in_table)
             .or_insert_with(|| Model::new(planned, tool, stock.resolution_mm()))
             .as_ref()
             .map_err(Clone::clone)?;

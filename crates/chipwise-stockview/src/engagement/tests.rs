@@ -682,3 +682,62 @@ fn refinement_cannot_exceed_the_shared_path_budget() {
     );
     assert!(matches!(result, Err(StockError::LimitExceeded(_))));
 }
+
+#[test]
+fn tip_support_requires_stock_above_each_engaged_sector() {
+    // A prior pass clears the negative angles from its floor upwards.
+    // Changing that floor by less than a cell can turn a supported wall
+    // into a mixture of wall and a residual sliver on the cleared side.
+    let tool = flat(1.0, 2.0);
+    let density = EngagementDensity {
+        angular_samples: 48,
+        axial_step_mm: 0.1,
+        path_step_mm: None,
+    };
+    let cutter = Prepared::new(tool.profile(), density, false).unwrap();
+    let engagement = |floor: f64, top: f64| {
+        let inside = |point: Point3| point.z <= top;
+        let occupied = |point: Point3| inside(point) && (point.y >= 0.0 || point.z < floor);
+        cutter
+            .evaluate::<false, true>(
+                Pose {
+                    tip: Point3::ZERO,
+                    axis: Unit3::Z,
+                },
+                Vec3::X,
+                Vec3::ZERO,
+                None,
+                None,
+                Some((0.125, &inside)),
+                Probes {
+                    point: occupied,
+                    batch: None::<fn(&[Point3], &mut [bool])>,
+                },
+            )
+            .unwrap()
+            .into_full()
+    };
+    let engaged = |e: &Engagement| {
+        e.bands
+            .iter()
+            .filter(|b| !b.angles.is_empty())
+            .map(|b| b.resolution)
+            .collect::<Vec<_>>()
+    };
+    // Same-floor material below the cutter alone is irrelevant. The last
+    // ring at 0.95 also straddles the known top of the blank, not a floor.
+    let wall = engagement(0.0, 1.0);
+    assert_eq!(engaged(&wall), vec![BandResolution::Resolved; 10]);
+    check(wall.max_angle_rad, PI / 2.0, 0.003);
+    // A thin remnant overlaps an otherwise supported wall. Keep the
+    // sampled sliver visible. The summary is for the resolved rings.
+    let mixed = engagement(0.08, 1.0);
+    let rings = engaged(&mixed);
+    assert_eq!(rings[0], BandResolution::Unresolved);
+    assert!(rings[1..].iter().all(|r| *r == BandResolution::Resolved));
+    assert!(!mixed.summary_uses_unresolved);
+    check(mixed.max_angle_rad, PI / 2.0, 0.003);
+    let thin = engagement(0.0, 0.08);
+    assert_eq!(engaged(&thin), vec![BandResolution::Unresolved]);
+    assert!(thin.summary_uses_unresolved);
+}

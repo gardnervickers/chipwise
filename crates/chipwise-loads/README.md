@@ -15,8 +15,22 @@ For a candidate path, pass the planner's `ToolTable` and an
 `Arc<dyn StockSnapshot>` in the same part frame. Clone the Arc for each
 alternative starting at that stock. The caller associates the profile with
 the table's tool ID, including material, flutes, helix and beam properties.
-Replay checks the flat cutter diameter, stickout and any specified exposed
+Replay checks the cutter shape, diameter, stickout and any specified exposed
 flute length and uses the supplied assembly for the sweep.
+
+For straight lateral cuts, the profile can describe a flat, ball, bullnose,
+chamfer or face mill. A ball has a hemispherical end. A bullnose needs a
+positive corner radius. Specify both tip diameter and full included angle
+for a chamfer. A face mill uses a square shoulder by default, a rounded
+corner when given a radius, or a conical rim with explicit tip diameter
+and included angle. These are surfaces of revolution. They omit individual
+insert geometry and bottom-edge cutting.
+
+StockView samples signed angular contact at the midpoint of each axial band.
+The calculator checks the sampled radius against the profile and integrates
+the changing edge radius over that band. Refine the axial step where contact
+changes rapidly along a curved nose. A mismatched radius or an unresolved
+engaged band leaves the entire sample without a load estimate.
 
 ```rust
 use chipwise_loads::{Calculator, Metric, Policy, ReplayOptions};
@@ -75,8 +89,8 @@ the prediction. These estimates do not include controller acceleration,
 measured motor current or machine calibration beyond the supplied profile.
 They have no effect on verification, posting or feed commands.
 
-Coverage is limited to straight lateral moves with a fixed axis and a flat
-end mill. Unsupported motion, unresolved profiles and limits on sampling
+Coverage requires a straight lateral move with a fixed axis and a matching
+milling profile. Unsupported motion, unresolved profiles and limits on sampling
 work leave gaps with a reason at the cursor. The UI uses fixed spacing
 (one quarter diameter capped at 1 mm, at least the stock resolution) and
 limits each setup to 32,768 intervals and 64 million stock probes, with up
@@ -90,6 +104,9 @@ d=crates/chipwise-loads/examples
 nix develop -c cargo run --locked --profile quick -p chipwise-loads -- wall \
   --profile "$d/profile.json" --stepdown 2 --stepover 1.5 --rpm 3000 --feed 360
 ```
+
+The wall command requires a cylindrical edge. Use path replay for round or
+conical edges, whose immersion changes with height.
 
 Stepdown and stepover are absolute millimetres. Feed is tool-center mm/min. The example removes 1.08 cm³/min and predicts about 90 N peak resultant force. Change the normalized `ProfileSnapshot` JSON to change machine, cutter or material. Supply `--range NAME` if the machine has multiple spindle ranges.
 
@@ -107,7 +124,7 @@ Open the new HTML file locally. It embeds the samples and works offline. The cur
 
 - Input is a native `ToolpathDocument`, one tool across ordered operations, plus a box in the same part coordinate system. The profile supplies the cutter and exposed flute length. If `tool_id` is absent the caller is responsible for matching the single tool. The stock file can set initial clockwise RPM. Spindle events take precedence, including across operations. Feed per revolution requires an active spindle.
 - StockView lowers the original moves and samples the leading surface at subdivision midpoints against the stock at that time. The clock uses commanded speeds and StockView defaults for travel. It excludes machine acceleration. Travel affects stock but produces no load samples. The library returns the final `StockSnapshot` alongside the report.
-- Only uncompensated clockwise, fixed-axis, straight lateral cuts and leads with a flat end mill get load estimates. Curves, axial motion, missing RPM, and unresolved engagement have no suggested rates. Blank portions of the plot are not evidence of clearance. Air means the sampled rings found no contact. Stock pitch, axial and path steps are in mm. Choose a stock pitch fine enough to resolve the axial rings, and repeat at finer spacing to check convergence.
+- Only uncompensated clockwise, fixed-axis, straight lateral cuts and leads with a matching milling profile get load estimates. Curves, axial motion, missing RPM, and unresolved engagement have no suggested rates. Blank portions of the plot are not evidence of clearance. Air means the sampled rings found no contact. Stock pitch, axial and path steps are in mm. Choose a stock pitch fine enough to resolve the axial rings, and repeat at finer spacing to check convergence.
 - When every motion has modeled samples, the report compares the integral of projected area over travel with removal from StockView's sweep. The fixture's slot and two side passes span 24 × (6.35 + 1.5 + 3) × 2 = 520.8 mm³. The last pass retraces cleared stock. A close volume match checks the sampled geometry, not the force calibration.
 
 ## Rate advice

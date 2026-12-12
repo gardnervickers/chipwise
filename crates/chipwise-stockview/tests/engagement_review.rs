@@ -565,12 +565,21 @@ fn grazing_bands_cannot_mask_the_wall_or_erase_a_thin_cut() {
                     result.max_angle_rad.to_degrees()
                 );
                 assert!((result.ae_mm.unwrap() - 0.75).abs() <= spacing + 0.12);
-                assert!(
-                    result.bands.iter().any(|band| band.sample_z_mm > 0.0
-                        && band.sample_z_mm <= spacing
-                        && band.resolution == BandResolution::Unresolved)
-                        || density.axial_step_mm > 2.0 * spacing
-                );
+                // The prior floor is at the tip. The part of this ring
+                // facing the wall is backed by solid stock. The remaining
+                // sectors are clear and cannot invalidate that contact.
+                if source == "replay" {
+                    let tip = result.bands.iter().find(|b| b.sample_z_mm > 0.0).unwrap();
+                    assert!(!tip.angles.is_empty());
+                    assert_eq!(tip.resolution, BandResolution::Resolved);
+                    assert!(
+                        result
+                            .bands
+                            .iter()
+                            .filter(|b| !b.angles.is_empty())
+                            .all(|b| b.resolution == BandResolution::Resolved)
+                    );
+                }
                 assert!(
                     result
                         .bands
@@ -615,11 +624,28 @@ fn grazing_bands_cannot_mask_the_wall_or_erase_a_thin_cut() {
                     .sum::<f64>()
                     > PI - 0.05
         }));
-        assert!(result.bands.iter().any(|band| {
-            (band.sample_z_mm - old_floor).abs() < 0.075
-                && band.resolution == BandResolution::Unresolved
-                && !band.angles.is_empty()
-        }));
+        // Only sectors still engaged at the probe height count. Static
+        // dexel projection can shift the observed floor by up to spacing.
+        // Chronological probes test the swept envelope directly.
+        let (_, samples) = elevated
+            .commit_with_engagement(&wall, &tools, CommitOptions::default(), dense)
+            .unwrap();
+        for (result, projection) in [(&result, spacing), (&samples[0].engagement, 0.0)] {
+            assert!(
+                result.bands.iter().any(|band| {
+                    (band.sample_z_mm - old_floor).abs() < dense.axial_step_mm + projection
+                        && band.resolution == BandResolution::Unresolved
+                        && !band.angles.is_empty()
+                }),
+                "pitch={pitch}, projection={projection}, bands={:?}",
+                result
+                    .bands
+                    .iter()
+                    .filter(|b| !b.angles.is_empty())
+                    .map(|b| (b.sample_z_mm, b.resolution))
+                    .collect::<Vec<_>>()
+            );
+        }
         // Force a real cut to fit under the uncertainty height, but leave at
         // least one axial sample inside it even at the finest tested dexel pitch.
         let thin = DexelStock::new(
@@ -685,4 +711,42 @@ fn fine_chord_engagement_measurements() {
             );
         }
     });
+}
+
+#[test]
+fn widening_meridian_is_not_a_prior_floor() {
+    use chipwise_cutter::CutterShape;
+    let stock = blank(0.1);
+    let slot = path(
+        "slot",
+        "t",
+        vec![lines(Unit3::Z, &[p(-4., 0., 0.), p(4., 0., 0.)])],
+    );
+    let density = EngagementDensity {
+        axial_step_mm: 0.1,
+        ..DENSITY
+    };
+    for shape in [
+        CutterShape::Ball { diameter: 4. },
+        CutterShape::Bull {
+            diameter: 4.,
+            corner_radius: 1.,
+        },
+    ] {
+        let tools = table(&[("t", assembly(shape, 4., 2.))]);
+        let (_, samples) = stock
+            .commit_with_engagement(&slot, &tools, CommitOptions::default(), density)
+            .unwrap();
+        let engaged = samples[0]
+            .engagement
+            .bands
+            .iter()
+            .filter(|b| !b.angles.is_empty())
+            .collect::<Vec<_>>();
+        assert_eq!(engaged.len(), 10);
+        for band in engaged {
+            assert_eq!(band.resolution, BandResolution::Resolved, "{band:?}");
+            check(band.angles[0].end_rad - band.angles[0].start_rad, PI, 0.001);
+        }
+    }
 }

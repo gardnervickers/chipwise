@@ -214,7 +214,42 @@ impl Cutter {
                     _ => CutterShape::Flat { diameter },
                 }
             }
-            ToolKind::FaceMill | ToolKind::Counterbore => CutterShape::Flat { diameter },
+            ToolKind::FaceMill => {
+                // Both stock and load integration must see the same insert
+                // envelope. Angles describe the cone, never the helix.
+                let corner = geometry.corner_radius.unwrap_or_default();
+                if geometry.tip_angle.is_some() || geometry.taper_angle.is_some_and(|a| a > 0.) {
+                    if corner != 0. || geometry.tip_diameter.is_none() {
+                        // Imported insert catalogs can carry relief angles and
+                        // corner radii without enough data for a cutting cone.
+                        note(
+                            &mut notes,
+                            "geometry.tip_diameter",
+                            "Face mill envelope omits the incompletely specified insert profile.",
+                        );
+                        CutterShape::Flat { diameter }
+                    } else {
+                        CutterShape::Chamfer {
+                            diameter,
+                            tip_diameter: tip_diameter(geometry, diameter, &mut notes, false)?,
+                            half_angle: chamfer_angle(geometry)?,
+                        }
+                    }
+                } else if geometry.tip_diameter.is_some_and(|d| d != diameter) {
+                    return Err(invalid(
+                        "geometry.tip_angle",
+                        "A reduced face mill tip needs a cone angle.",
+                    ));
+                } else if corner != 0. {
+                    CutterShape::Bull {
+                        diameter,
+                        corner_radius: corner,
+                    }
+                } else {
+                    CutterShape::Flat { diameter }
+                }
+            }
+            ToolKind::Counterbore => CutterShape::Flat { diameter },
             ToolKind::Reamer | ToolKind::Tap | ToolKind::BoringBar | ToolKind::Other => {
                 let message = match tool.kind {
                     ToolKind::Reamer => {
@@ -426,7 +461,13 @@ fn report_unused_taper(tool: &Tool, notes: &mut Vec<MappingNote>) -> Result<(), 
         | ToolKind::BallEndmill
         | ToolKind::BarrelEndmill
         | ToolKind::Dovetail => return Ok(()),
-        ToolKind::ChamferMill | ToolKind::Countersink | ToolKind::Engraver => {
+        ToolKind::FaceMill
+            if geometry.corner_radius.unwrap_or_default() != 0.
+                || geometry.tip_diameter.is_none() =>
+        {
+            "The face mill envelope omits the recorded taper angle."
+        }
+        ToolKind::FaceMill | ToolKind::ChamferMill | ToolKind::Countersink | ToolKind::Engraver => {
             if geometry
                 .tip_angle
                 .is_some_and(|tip| (tip / 2.0 - angle).abs() > 1e-9)

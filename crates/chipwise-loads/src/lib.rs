@@ -114,21 +114,36 @@ fn measure(
     {
         return read(Contact::Unsupported, Some("motion has an axial component"));
     }
-    let radius = calc.tool.diameter_mm / 2.0;
     let rings = engagement.bands.iter().filter(|b| !b.angles.is_empty());
     let mut arcs = Vec::with_capacity(rings.clone().map(|b| b.angles.len()).sum());
     for b in rings.clone() {
         if b.resolution == BandResolution::Unresolved {
             return read(
                 Contact::Unresolved,
-                Some("engaged ring below stock resolution"),
+                Some("Stock grid cannot resolve the cutting depth"),
             );
         }
-        if b.axial_mm[0] >= b.axial_mm[1]
-            || !b.radius_mm.is_finite()
-            || (b.radius_mm - radius).abs() > 1e-9 * radius
-        {
-            return read(Contact::Unsupported, Some("non-cylindrical contact"));
+        // StockView probes the meridian at each interval's midpoint.
+        // Verify that radius before integrating the edge over the full band.
+        let [lo, hi] = b.axial_mm;
+        let z = lo.midpoint(hi);
+        if lo >= hi || !b.sample_z_mm.is_finite() || (b.sample_z_mm - z).abs() > 1e-9 * z.abs() {
+            return read(
+                Contact::Unsupported,
+                Some("expected a lateral ring at the band midpoint"),
+            );
+        }
+        let Ok(radius) = calc.model.edge_radius_mm(z) else {
+            return read(
+                Contact::Unsupported,
+                Some("ring outside the modeled cutting edge"),
+            );
+        };
+        if !b.radius_mm.is_finite() || (b.radius_mm - radius).abs() > 1e-9 * radius {
+            return read(
+                Contact::Unsupported,
+                Some("ring radius differs from the modeled cutting edge"),
+            );
         }
         arcs.extend(b.angles.iter().rev().map(|a| [-a.end_rad, -a.start_rad]));
     }
@@ -225,6 +240,14 @@ mod tests {
             load(&engagement).loads.unwrap().peak_resultant_force_n,
             expected.loads.unwrap().peak_resultant_force_n
         );
+        engagement.bands[0].sample_z_mm = 0.75;
+        assert_eq!(load(&engagement).coverage, "unsupported");
+        engagement.bands[0].sample_z_mm = 1.0;
+        engagement.bands[0].radius_mm = radius / 2.0;
+        let wrong_edge = load(&engagement);
+        assert_eq!(wrong_edge.coverage, "unsupported");
+        assert!(wrong_edge.loads.is_none());
+        engagement.bands[0].radius_mm = radius;
         engagement.bands[0].resolution = BandResolution::Unresolved;
         let mixed = load(&engagement);
         assert_eq!(mixed.coverage, "unresolved");
