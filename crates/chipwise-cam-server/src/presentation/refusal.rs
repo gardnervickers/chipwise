@@ -12,6 +12,24 @@ fn unnamed(reason: &str) -> &str {
         .trim()
 }
 
+/// Explain a known entry blocker and any measured stock height.
+pub(crate) fn entry_detail(block: Option<&str>, stock_above_tip_mm: Option<f64>) -> String {
+    let mut detail = match block {
+        Some("holder") => "The shank or holder cannot clear stock at this entry. Use a longer stickout, or face or rough the top first.",
+        Some("withdrawal") => "The tool cannot withdraw from the previous piece. Use a tool with longer flutes or reach, or rough that area first.",
+        _ => "",
+    }.to_owned();
+    if let Some(height) = stock_above_tip_mm.filter(|height| *height > 0.) {
+        if !detail.is_empty() {
+            detail.push(' ');
+        }
+        detail.push_str(&format!(
+            "Incoming stock stands {height:.2} mm above the tool tip at this entry point."
+        ));
+    }
+    detail
+}
+
 pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) -> Value {
     let diagnostic = &outcome["diagnostic"];
     let code = if outcome["status"] == "unavailable" {
@@ -55,6 +73,10 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             "Invalid saved selection"
         }
         "entry_blocked" => {
+            let stock = diagnostic["stockAboveTipMm"]
+                .as_f64()
+                .filter(|height| *height > 0.);
+            detail = entry_detail(diagnostic["entryBlock"].as_str(), stock);
             if matches!(kind, "parallel" | "waterline" | "contour") {
                 actions.push(field("Change depth limit…", "floorZ"));
             } else {
@@ -68,7 +90,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
                 }
                 actions.push(field("Review cutter…", "toolId"));
             }
-            if detail.starts_with("Incoming stock stands ") {
+            if stock.is_some() {
                 "Stock is in the way at the entry"
             } else {
                 "No clear approach to the cut"
@@ -119,26 +141,31 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             "Cutter cannot reach the selected wall"
         }
         "wear_lead" => {
-            let exit = detail.contains("linear lead-out");
-            detail = if exit {
-                "The control needs a straight move to cancel wear compensation."
-            } else {
-                "The control needs a straight move to start wear compensation."
-            }
-            .into();
-            if diagnostic["linearLeadProven"] == true {
-                actions.push(json!({"label":"Use line, 2 mm","patch":{"params":{"leadInRadius":0.0,"leadInLine":2.0,"leadInPerpendicular":true}}}));
-            } else if exit {
-                actions.push(field("Change lead-out…", "leadOutLine"));
-            } else {
-                actions.push(field("Change lead-in…", "leadInLine"));
-            }
+            let title = match diagnostic["leadSide"].as_str() {
+                Some("in") => {
+                    detail = "The control needs a straight move to start wear compensation.".into();
+                    if diagnostic["linearLeadProven"] == true {
+                        actions.push(json!({"label":"Use line, 2 mm","patch":{"params":{"leadInRadius":0.0,"leadInLine":2.0,"leadInPerpendicular":true}}}));
+                    } else {
+                        actions.push(field("Change lead-in…", "leadInLine"));
+                    }
+                    "Wear needs a straight lead-in"
+                }
+                Some("out") => {
+                    detail =
+                        "The control needs a straight move to cancel wear compensation.".into();
+                    actions.push(field("Change lead-out…", "leadOutLine"));
+                    "Wear needs a straight lead-out"
+                }
+                _ => {
+                    detail =
+                        "The control needs straight moves to start and cancel wear compensation."
+                            .into();
+                    "Wear needs a straight lead"
+                }
+            };
             actions.push(field("Change compensation…", "compensation"));
-            if exit {
-                "Wear needs a straight lead-out"
-            } else {
-                "Wear needs a straight lead-in"
-            }
+            title
         }
         "stock_too_large" => {
             actions.push(field("Review stock…", "stock"));
@@ -248,7 +275,16 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
     if !technical.is_empty() {
         result["technical"] = json!(technical);
     }
-    for key in ["at", "contactAt", "component", "penetrationMm", "bodies"] {
+    for key in [
+        "at",
+        "contactAt",
+        "component",
+        "penetrationMm",
+        "bodies",
+        "entryBlock",
+        "stockAboveTipMm",
+        "leadSide",
+    ] {
         if let Some(value) = diagnostic.get(key) {
             result[key] = value.clone();
         }
@@ -435,20 +471,35 @@ mod tests {
     #[test]
     fn finishing_entry_refusal_keeps_the_witness_and_offers_no_patch() {
         let at = json!({"frame":"setup","xyz":[12.5,-3.25,-8.0]});
-        for (detail, title) in [
-            ("", "No clear approach to the cut"),
+        for (block, stock, title, explanation) in [
+            (None, None, "No clear approach to the cut", ""),
             (
-                "Incoming stock stands 4.00 mm above the entry.",
+                Some("withdrawal"),
+                None,
+                "No clear approach to the cut",
+                "cannot withdraw from the previous piece",
+            ),
+            (
+                Some("holder"),
+                Some(4.25),
                 "Stock is in the way at the entry",
+                "4.25 mm above the tool tip",
             ),
         ] {
             let outcome = json!({"status":"refused","diagnostic":{
-                "code":"entry_blocked","stage":"Linking","at":at,"detail":detail}});
+                "code":"entry_blocked","stage":"Linking","at":at,"entryBlock":block,
+                "stockAboveTipMm":stock,"detail":"Incoming stock stands 99 mm above the entry.",
+            }});
             let info = refusal(&outcome, "waterline", &DiagnosticLabels::new(None, None));
             assert_eq!(info["code"], "entry_blocked");
             assert_eq!(info["stage"], "Linking");
             assert_eq!(info["title"], title);
             assert_eq!(info["at"], at);
+            assert_eq!(info["entryBlock"], json!(block));
+            assert_eq!(info["stockAboveTipMm"], json!(stock));
+            let detail = info["detail"].as_str().unwrap();
+            assert!(detail.contains(explanation), "{info}");
+            assert!(!detail.contains("99 mm"), "{info}");
             assert_eq!(
                 info["actions"],
                 json!([{"label":"Change depth limit…","field":"floorZ"}])
@@ -460,18 +511,17 @@ mod tests {
     /// 2 mm line lead-in plans. Otherwise the lead that fails is named.
     #[test]
     fn wear_lead_refusal_offers_the_line_lead_in_only_when_it_was_proven() {
-        let lead_in = "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.";
-        let lead_out = "Wear compensation needs a checked linear lead-out longer than twice the maximum wear radius. Choose a line or an arc with a line.";
-        let info = |detail: &str, proven: bool| {
+        let info = |side: Option<&str>, detail: &str, proven: bool| {
             let mut outcome = json!({"status":"refused","diagnostic":{
-                "code":"wear_lead","stage":"Linking","detail":detail}});
+                "code":"wear_lead","stage":"Linking","leadSide":side,"detail":detail}});
             if proven {
                 outcome["diagnostic"]["linearLeadProven"] = json!(true);
             }
             refusal(&outcome, "x", &DiagnosticLabels::new(None, None))
         };
-        let proven = info(lead_in, true);
+        let proven = info(Some("in"), "A different linear lead-out message.", true);
         assert_eq!(proven["code"], "wear_lead");
+        assert_eq!(proven["leadSide"], "in");
         assert_eq!(proven["title"], "Wear needs a straight lead-in");
         assert_eq!(
             proven["actions"],
@@ -480,15 +530,37 @@ mod tests {
                 {"label":"Change compensation…","field":"compensation"},
             ])
         );
-        for (detail, title, field) in [
-            (lead_in, "Wear needs a straight lead-in", "leadInLine"),
-            (lead_out, "Wear needs a straight lead-out", "leadOutLine"),
+        for (side, proven, title, fields) in [
+            (
+                Some("in"),
+                false,
+                "Wear needs a straight lead-in",
+                vec!["leadInLine", "compensation"],
+            ),
+            (
+                Some("out"),
+                true,
+                "Wear needs a straight lead-out",
+                vec!["leadOutLine", "compensation"],
+            ),
+            (
+                None,
+                true,
+                "Wear needs a straight lead",
+                vec!["compensation"],
+            ),
         ] {
-            let unproven = info(detail, false);
-            assert_eq!(unproven["title"], title);
-            let actions = unproven["actions"].as_array().unwrap();
-            assert_eq!(actions[0]["field"], field);
-            assert_eq!(actions[1]["field"], "compensation");
+            let refusal = info(side, "Wear needs a linear lead-in.", proven);
+            assert_eq!(refusal["title"], title);
+            assert_eq!(refusal["leadSide"], json!(side));
+            let actions = refusal["actions"].as_array().unwrap();
+            assert_eq!(
+                actions
+                    .iter()
+                    .map(|action| action["field"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                fields
+            );
             assert!(actions.iter().all(|action| action.get("patch").is_none()));
         }
     }

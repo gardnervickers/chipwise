@@ -279,12 +279,9 @@ fn floor_link_error(mut error: NextPlanError, setup: &Value, one_way: bool) -> N
         if source.kind != PlanErrorKind::NoAdmissibleEntry {
             return error;
         }
-        let stock = source
-            .message
-            .split_once(" Incoming stock stands ")
-            .map_or_else(String::new, |(_, height)| {
-                format!(" Incoming stock stands {height}")
-            });
+        let Some(stock) = NextPlanError::entry_detail(source.link_refusal) else {
+            return error;
+        };
         let advice = if one_way {
             "One-way finishing needs a cleared entry opening or room to ramp in the cutting direction before the row."
         } else {

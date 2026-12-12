@@ -19,8 +19,8 @@ use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSampl
 use rayon::prelude::*;
 
 use crate::pipeline::{
-    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork, PoseHit, PoseObstacles,
-    ResolvedPass, Stage, resolved_curve, stats,
+    EntryBlock, FixedAxisCurve, LinkRefusal, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork,
+    PoseHit, PoseObstacles, ResolvedPass, Stage, resolved_curve, stats,
     sweeps::{Piece, piece_count, scene_sweeps},
     validation_options,
 };
@@ -38,8 +38,7 @@ pub(super) const CURVE_EPS: f64 = 1.0e-8;
 /// Largest angle between the poses a turn about the rotary is asked of the
 /// machine at, in radians (2.5 degrees, as lowering turns in steps).
 const TURN_STEP: f64 = 2.5 * std::f64::consts::PI / 180.0;
-/// Start of the clause an entry refusal gives the incoming stock height in.
-pub(super) const INCOMING_STOCK: &str = " Incoming stock stands ";
+
 const MAX_AXIAL_BAND_SPLITS: u8 = 4;
 const AXIAL_CLEARANCE_RESOLUTION_MM: f64 = 0.05;
 /// Finest spacing of the occupancy probe for two-stage axial moves.
@@ -497,15 +496,6 @@ impl<'a> LinkAvoids<'a> {
     }
 }
 
-/// What keeps every entry from a piece, when the linker can tell.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum EntryBlock {
-    /// The tool cannot be lifted out of the end of the previous piece.
-    Withdrawal,
-    /// The shank or holder meets stock where the piece starts.
-    Holder,
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct EntryScreen<'a> {
     pub(super) stock: &'a dyn StockView,
@@ -586,32 +576,26 @@ impl<'a> Checks<'a, '_, '_> {
     /// the previous piece; any other refusal at the piece's start.
     pub(super) fn blocked_entry(&self, pose: ToolPose, block: Option<EntryBlock>) -> PlanError {
         const NO_ENTRY: &str = "No admissible entry, lead-in or link reaches this piece.";
-        let why = match block {
-            None => {
-                "The cutter cannot come down to where the piece starts clear of the stock and the part, as where a piece starts in a corner or beside a wall that still carries stock. Rough this area first, use a smaller tool, or select fewer faces."
-            }
-            Some(EntryBlock::Withdrawal) => {
-                "What blocks it is lifting the tool out of the end of the previous piece, where stock stands above the cutter's flutes. Use a tool with longer flutes or reach, or rough that area first."
-            }
-            Some(EntryBlock::Holder) => {
-                "What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first."
-            }
-        };
+        let why = block.map_or("The cutter cannot come down to where the piece starts clear of the stock and the part, as where a piece starts in a corner or beside a wall that still carries stock. Rough this area first, use a smaller tool, or select fewer faces.", EntryBlock::explanation);
         let mut error = self.error(
             pose.tip,
             PlanErrorKind::NoAdmissibleEntry,
             &format!("{NO_ENTRY} {why}"),
         );
-        if block == Some(EntryBlock::Withdrawal) {
-            return error;
-        }
-        if let Some(height) = self
-            .incoming_stock
-            .and_then(|stock| stock_height(stock, pose.tip, pose.axis))
-            .filter(|&height| height >= 0.05)
-        {
+        let stock_above_tip_mm = if block == Some(EntryBlock::Withdrawal) {
+            None
+        } else {
+            self.incoming_stock
+                .and_then(|stock| stock_height(stock, pose.tip, pose.axis))
+                .filter(|&height| height.is_finite() && height >= 0.05)
+        };
+        error.link_refusal = Some(LinkRefusal::Entry {
+            block,
+            stock_above_tip_mm,
+        });
+        if let Some(height) = stock_above_tip_mm {
             error.message.push_str(&format!(
-                "{INCOMING_STOCK}{height:.1} mm above the tool tip at this entry point."
+                " Incoming stock stands {height:.1} mm above the tool tip at this entry point."
             ));
         }
         error

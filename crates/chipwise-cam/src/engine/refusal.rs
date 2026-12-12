@@ -1,4 +1,6 @@
-use chipwise_camcore::pipeline::{FinishStockLimit, PlanErrorKind, PoseHitKind};
+use chipwise_camcore::pipeline::{
+    EntryBlock, FinishStockLimit, LinkRefusal, PlanErrorKind, PoseHitKind,
+};
 use chipwise_contact::ObstacleKind;
 use chipwise_cutter::ComponentKind;
 use chipwise_ops_rotary::indexed::IndexError;
@@ -46,6 +48,25 @@ impl NextPlanError {
         finding
     }
 
+    /// Common finishing advice, separate from any strategy-specific adjustment.
+    pub(super) fn entry_detail(link: Option<LinkRefusal>) -> Option<String> {
+        let LinkRefusal::Entry {
+            block,
+            stock_above_tip_mm,
+        } = link?
+        else {
+            return None;
+        };
+        let mut detail =
+            block.map_or_else(String::new, |cause| format!(" {}", cause.explanation()));
+        if let Some(height) = stock_above_tip_mm {
+            detail.push_str(&format!(
+                " Incoming stock stands {height:.1} mm above the tool tip at this entry point."
+            ));
+        }
+        Some(detail)
+    }
+
     /// Whether the operation could cut none of the stock it was aimed at,
     /// which leaves that stock standing rather than making the job wrong.
     pub(crate) fn leaves_stock(&self) -> bool {
@@ -72,20 +93,31 @@ impl NextPlanError {
             } => {
                 let message = source.message.as_str();
                 let (code, detail) = match &source.kind {
-                    _ if message.contains("exceeds the planning boundary budget of ") => (
-                        "stock_too_large",
-                        "The remaining stock is too large to check at this tolerance.".into(),
-                    ),
-                    PlanErrorKind::NoAdmissibleEntry | PlanErrorKind::CollisionUnresolved
-                        if message.starts_with("Wear compensation needs a checked linear lead") =>
+                    _ if source.link_refusal.is_none()
+                        && message.contains("exceeds the planning boundary budget of ") =>
+                    {
+                        (
+                            "stock_too_large",
+                            "The remaining stock is too large to check at this tolerance.".into(),
+                        )
+                    }
+                    _ if matches!(
+                        source.link_refusal,
+                        Some(LinkRefusal::WearLeadIn | LinkRefusal::WearLeadOut)
+                    ) =>
                     {
                         ("wear_lead", message.to_owned())
                     }
                     PlanErrorKind::NoAdmissibleEntry => {
-                        let detail = message
-                            .split_once(" Incoming stock stands ")
-                            .map(|(_, height)| format!("Incoming stock stands {height}"))
-                            .unwrap_or_default();
+                        let detail = match source.link_refusal {
+                            Some(LinkRefusal::Entry {
+                                stock_above_tip_mm: Some(height),
+                                ..
+                            }) => format!(
+                                "Incoming stock stands {height:.1} mm above the tool tip at this entry point."
+                            ),
+                            _ => String::new(),
+                        };
                         ("entry_blocked", detail)
                     }
                     PlanErrorKind::CollisionUnresolved if source.pose_hit.is_some() => {
@@ -251,14 +283,36 @@ impl NextPlanError {
                 FinishStockLimit::Width => "width",
             });
         }
-        if matches!(
-            self,
-            Self::Pipeline {
-                linear_lead_proven: true,
-                ..
+        if let Self::Pipeline {
+            source,
+            linear_lead_proven,
+            ..
+        } = self
+        {
+            match source.link_refusal {
+                Some(LinkRefusal::WearLeadIn) => {
+                    diagnostic["leadSide"] = json!("in");
+                    if *linear_lead_proven {
+                        diagnostic["linearLeadProven"] = json!(true);
+                    }
+                }
+                Some(LinkRefusal::WearLeadOut) => diagnostic["leadSide"] = json!("out"),
+                Some(LinkRefusal::Entry {
+                    block,
+                    stock_above_tip_mm,
+                }) => {
+                    if let Some(block) = block {
+                        diagnostic["entryBlock"] = json!(match block {
+                            EntryBlock::Holder => "holder",
+                            EntryBlock::Withdrawal => "withdrawal",
+                        });
+                    }
+                    if let Some(height) = stock_above_tip_mm {
+                        diagnostic["stockAboveTipMm"] = json!(height);
+                    }
+                }
+                None => {}
             }
-        ) {
-            diagnostic["linearLeadProven"] = json!(true);
         }
         if let Self::BreakthroughFixture {
             raise_mm,
@@ -508,18 +562,24 @@ mod tests {
             message: String::new(),
         };
         let at = json!({"frame":"setup","xyz":[1.,2.,-4.]});
-        let entry = failure(
+        let mut entry = failure(
             PlanErrorKind::NoAdmissibleEntry,
-            "No entry clears the stock. Incoming stock stands 4.00 mm above the entry.",
+            "Changed explanation",
             false,
-        )
-        .diagnostic(&setup);
+        );
+        let NextPlanError::Pipeline { source, .. } = &mut entry else {
+            unreachable!()
+        };
+        source.link_refusal = Some(LinkRefusal::Entry {
+            block: Some(EntryBlock::Holder),
+            stock_above_tip_mm: Some(4.021),
+        });
+        assert_eq!(entry.finding().observed, Some(4.021));
+        let entry = entry.diagnostic(&setup);
         assert_eq!(entry["code"], "entry_blocked");
         assert_eq!(entry["stage"], "Linking");
-        assert_eq!(
-            entry["detail"],
-            "Incoming stock stands 4.00 mm above the entry."
-        );
+        assert_eq!(entry["entryBlock"], "holder");
+        assert_eq!(entry["stockAboveTipMm"], 4.021);
         assert_eq!(entry["at"], at);
         let stock = failure(
             PlanErrorKind::CollisionUnresolved,
@@ -534,19 +594,40 @@ mod tests {
         assert_eq!(bare["code"], "entry_blocked");
         assert_eq!(bare["detail"], "");
 
-        let lead = "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.";
-        for kind in [
+        let fake = failure(
             PlanErrorKind::NoAdmissibleEntry,
-            PlanErrorKind::CollisionUnresolved,
+            "Wear compensation needs a checked linear lead-in. Incoming stock stands 3 mm.",
+            true,
+        )
+        .diagnostic(&setup);
+        assert_eq!(fake["code"], "entry_blocked");
+        assert!(fake["stockAboveTipMm"].is_null() && fake["linearLeadProven"].is_null());
+        for (kind, reason, side, code) in [
+            (
+                PlanErrorKind::NoAdmissibleEntry,
+                LinkRefusal::WearLeadIn,
+                "in",
+                "plan.wear_lead_in",
+            ),
+            (
+                PlanErrorKind::CollisionUnresolved,
+                LinkRefusal::WearLeadOut,
+                "out",
+                "plan.wear_lead_out",
+            ),
         ] {
-            let wear = failure(kind, lead, false).diagnostic(&setup);
+            let mut error = failure(kind, "New explanation", true);
+            let NextPlanError::Pipeline { source, .. } = &mut error else {
+                unreachable!()
+            };
+            source.link_refusal = Some(reason);
+            assert_eq!(error.finding().code.as_str(), code);
+            let wear = error.diagnostic(&setup);
             assert_eq!(wear["code"], "wear_lead");
-            assert_eq!(wear["detail"], lead);
+            assert_eq!(wear["leadSide"], side);
             assert_eq!(wear["at"], at);
-            assert!(wear.get("linearLeadProven").is_none());
+            assert_eq!(wear["linearLeadProven"] == true, side == "in");
         }
-        let proven = failure(PlanErrorKind::NoAdmissibleEntry, lead, true).diagnostic(&setup);
-        assert_eq!(proven["linearLeadProven"], true);
     }
 
     #[test]

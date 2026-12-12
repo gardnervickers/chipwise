@@ -976,9 +976,22 @@ impl<'a> StandardLinker<'a> {
         if self.options.allow_partial_coverage && !refusals.is_empty() {
             // Stock heights differ from piece to piece without changing
             // the reason.
-            fn reason(error: &PlanError) -> (Option<&str>, bool) {
-                let mut parts = error.message.splitn(2, check::INCOMING_STOCK);
-                (parts.next(), parts.next().is_some())
+            fn same_reason(a: &PlanError, b: &PlanError) -> bool {
+                use crate::pipeline::LinkRefusal::Entry;
+                match (a.link_refusal, b.link_refusal) {
+                    (
+                        Some(Entry {
+                            block: x,
+                            stock_above_tip_mm: h,
+                        }),
+                        Some(Entry {
+                            block: y,
+                            stock_above_tip_mm: k,
+                        }),
+                    ) => x == y && h.is_some() == k.is_some(),
+                    (None, None) => a.kind == b.kind && a.message == b.message,
+                    (x, y) => x == y,
+                }
             }
             let common = refusals
                 .iter()
@@ -986,7 +999,7 @@ impl<'a> StandardLinker<'a> {
                 .max_by_key(|&(index, error)| {
                     let count = refusals
                         .iter()
-                        .filter(|other| reason(other) == reason(error))
+                        .filter(|other| same_reason(other, error))
                         .count();
                     (count, std::cmp::Reverse(index))
                 })

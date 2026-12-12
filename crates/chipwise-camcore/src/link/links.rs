@@ -8,12 +8,15 @@ use chipwise_toolpath::{
 };
 
 use crate::pattern::PassSection;
-use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason, resolved_curve, stats};
+use crate::pipeline::{
+    EntryBlock, LinkRefusal, PlanError, PlanErrorKind, ResolvedPass, SplitReason, resolved_curve,
+    stats,
+};
 
 use super::{
     EntrySelection, EntryStyle, LeadBlock, LeadObstacle, LiftProfile, LinkKind, PieceLinkReport,
     canonical,
-    check::{ANGULAR_EPS, CURVE_EPS, Checks, EntryBlock, Motion, at, raised},
+    check::{ANGULAR_EPS, CURVE_EPS, Checks, Motion, at, raised},
     clearance::{Turn, chord_outside, exit, raise, transfer},
     cut_spans,
     entry::{self, Access, Lead},
@@ -242,11 +245,13 @@ impl State {
                 return Err(error);
             }
             return Err(if wear.is_some() {
-                checks.error(
+                let mut error = checks.error(
                     pass.samples[0].tip,
                     PlanErrorKind::NoAdmissibleEntry,
                     "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.",
-                )
+                );
+                error.link_refusal = Some(LinkRefusal::WearLeadIn);
+                error
             } else {
                 self.refusal(checks, pass, without_machine)?
             });
@@ -295,7 +300,7 @@ impl State {
                     .map(|(exit, _)| exit.is_some())
             })?;
             return Err(machine.unwrap_or_else(|| {
-                checks.error(
+                let mut error = checks.error(
                     last.tip,
                     PlanErrorKind::CollisionUnresolved,
                     if wear.is_some() {
@@ -303,7 +308,9 @@ impl State {
                     } else {
                         "No admissible lead-out leaves this piece."
                     },
-                )
+                );
+                if wear.is_some() { error.link_refusal = Some(LinkRefusal::WearLeadOut); }
+                error
             }));
         };
 

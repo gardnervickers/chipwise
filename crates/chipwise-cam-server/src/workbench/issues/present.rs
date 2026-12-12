@@ -471,13 +471,8 @@ fn explain(
                     add_fix(issue, json!({"label":label, "field":field}));
                 }
             }
-            let detail = plain(
-                refusal["detail"].as_str().unwrap_or_default(),
-                op_name,
-                None,
-            );
             let title = refusal["title"].as_str().unwrap_or(text);
-            return (title.to_owned(), explain_detail(&detail));
+            return (title.to_owned(), refusal_detail(refusal, op_name));
         }
         return (text.to_owned(), String::new());
     }
@@ -493,14 +488,10 @@ fn explain(
         let (why, detail) = match refusal {
             Some(refusal) => (
                 refusal["title"].as_str().unwrap_or_default().to_owned(),
-                explain_detail(&plain(
-                    refusal["detail"].as_str().unwrap_or_default(),
-                    op_name,
-                    None,
-                )),
+                refusal_detail(refusal, op_name),
             ),
             None => match reason.split_once(". ") {
-                Some((why, rest)) if why.len() < 90 => (why.to_owned(), explain_detail(rest)),
+                Some((why, rest)) if why.len() < 90 => (why.to_owned(), sentence(rest)),
                 _ => (reason.clone(), String::new()),
             },
         };
@@ -509,9 +500,27 @@ fn explain(
             detail,
         );
     }
-    if text.contains("No admissible entry, lead-in or link reaches this piece") {
+    if matches!(
+        row["code"].as_str(),
+        Some("plan.entry_blocked" | "plan.entry_holder" | "plan.entry_withdrawal")
+    ) {
         issue["mergeOp"] = json!(op.is_some());
-        return ("No safe way into the cut".into(), no_entry_detail(text));
+        let refusal = op.map_or(&Value::Null, |op| &op.view["refusal"]);
+        let block = match row["code"].as_str() {
+            Some("plan.entry_holder") => Some("holder"),
+            Some("plan.entry_withdrawal") => Some("withdrawal"),
+            _ => refusal["entryBlock"].as_str(),
+        };
+        let height = row["stockAboveTipMm"]
+            .as_f64()
+            .or_else(|| refusal["stockAboveTipMm"].as_f64());
+        let detail = crate::presentation::entry_detail(block, height);
+        let detail = if detail.is_empty() {
+            ENTRY_ADVICE.to_owned()
+        } else {
+            plain(&detail, None, None)
+        };
+        return ("No safe way into the cut".into(), detail);
     }
     // Findings name their condition by code; the wording is free to change.
     if row["code"] == "lower.machine_collision" || row["code"] == "replay.machine_collision" {
@@ -857,7 +866,7 @@ fn explain(
                 "Each one says why below.".into(),
             );
         }
-        return (format!("{count} {things}"), explain_detail(&detail));
+        return (format!("{count} {things}"), sentence(&detail));
     }
     match text.split_once(". ") {
         Some((title, detail)) if title.len() < 90 => (title.to_owned(), sentence(detail)),
@@ -985,32 +994,21 @@ fn switched_off(row: &Value, op: Option<Op>, issue: &mut Value) -> (String, Stri
     }
 }
 
-/// Refusal details read as advice; keep them but drop generic noise.
-fn explain_detail(detail: &str) -> String {
-    if detail.contains("No admissible entry, lead-in or link reaches this piece") {
-        return no_entry_detail(detail);
-    }
-    if detail.is_empty() {
+const ENTRY_ADVICE: &str = "The planner could not find a clear approach or withdrawal. Rough this area first, use a smaller tool, or select fewer faces.";
+
+fn refusal_detail(refusal: &Value, op_name: Option<&str>) -> String {
+    let detail = plain(
+        refusal["detail"].as_str().unwrap_or_default(),
+        op_name,
+        None,
+    );
+    if detail.is_empty() && refusal["code"] == "entry_blocked" {
+        ENTRY_ADVICE.to_owned()
+    } else if detail.is_empty() {
         String::new()
     } else {
-        sentence(detail)
+        sentence(&detail)
     }
-}
-
-/// Why no entry reaches a piece: what blocks it where the planner names
-/// that, else the general advice, with any leftover stock it measured.
-fn no_entry_detail(text: &str) -> String {
-    let (text, stock) = match text.split_once("Incoming stock stands ") {
-        Some((text, rest)) => (text, format!(" Leftover stock stands {rest}")),
-        None => (text, String::new()),
-    };
-    if let Some((_, blocker)) = text.split_once("What blocks it is ") {
-        return format!("What blocks it is {}{stock}", blocker.trim_end());
-    }
-    format!(
-        "Every ramp, lead-in and link the tool tried hits the stock, the vise or the machine.{stock} \
-         Rough this area first, use a smaller tool, or select fewer faces."
-    )
 }
 
 fn capitalise(text: &str) -> String {
@@ -1213,24 +1211,53 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_entry_says_what_blocks_it_when_the_planner_knows() {
-        let no_entry = "No admissible entry, lead-in or link reaches this piece.";
-        let holder = "What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first.";
-        let lift = "What blocks it is lifting the tool out of the end of the previous piece, where stock stands above the cutter's flutes. Use a tool with longer flutes or reach, or rough that area first.";
-        assert_eq!(explain_detail(&format!("{no_entry} {lift}")), lift);
-        assert_eq!(
-            explain_detail(&format!(
-                "{no_entry} {holder} Incoming stock stands 1.0 mm above the tool tip at this entry point."
-            )),
-            format!(
-                "{holder} Leftover stock stands 1.0 mm above the tool tip at this entry point."
-            )
+    fn entry_issue_classification_uses_the_code_independent_of_wording() {
+        let snapshot = snapshot();
+        let job = Job::new(&snapshot);
+        let misleading = "No admissible entry, lead-in or link reaches this piece. Incoming stock stands 9 mm above the tool tip at this entry point.";
+        for (code, stock, expected) in [
+            ("plan.entry_blocked", None, ENTRY_ADVICE),
+            ("plan.entry_holder", Some(4.25), "shank or holder"),
+            (
+                "plan.entry_withdrawal",
+                None,
+                "withdraw from the previous piece",
+            ),
+        ] {
+            let issues = present(
+                &job,
+                vec![
+                    json!({"severity":"warn","source":"readiness","code":code,
+                    "stockAboveTipMm":stock,"text":"Planner wording changed."}),
+                    json!({"severity":"warn","source":"readiness","code":"plan.validation","text":misleading}),
+                ],
+            );
+            assert_eq!(issues[0]["title"], "No safe way into the cut");
+            let detail = issues[0]["detail"].as_str().unwrap();
+            assert!(detail.contains(expected), "{issues:?}");
+            assert_eq!(detail.contains("4.25 mm"), stock.is_some());
+            assert_ne!(issues[1]["title"], "No safe way into the cut");
+        }
+    }
+
+    #[test]
+    fn an_omitted_piece_without_typed_evidence_keeps_its_explanation() {
+        let snapshot = snapshot();
+        let job = Job::new(&snapshot);
+        let why = "No admissible entry, lead-in or link reaches this piece";
+        let detail = "Try the south edge once the rear clamp is removed.";
+        let issues = present(
+            &job,
+            vec![json!({
+                "kind":"leftOut","severity":"warn","source":"plan",
+                "target":{"op":"op1"},"reason":format!("{why}. {detail}"),
+            })],
         );
         assert_eq!(
-            explain_detail(&format!("{no_entry} The cutter cannot come down.")),
-            "Every ramp, lead-in and link the tool tried hits the stock, the vise or the machine. \
-             Rough this area first, use a smaller tool, or select fewer faces."
+            issues[0]["title"],
+            format!("{why}, so it is not in the program")
         );
+        assert_eq!(issues[0]["detail"], detail);
     }
 
     fn snapshot() -> Value {
@@ -1241,7 +1268,7 @@ mod tests {
                     {"id":"op1","n":1,"name":"Face stock"},
                     {"id":"op2","n":2,"name":"Rough","params":{"feed":{"value":500.0,"source":"override"}}},
                     {"id":"op3","n":3,"name":"Mill outside profile","targets":{"faces":[0,10,12]},
-                     "refusal":{"title":"No clear approach to the cut","detail":"","at":{"frame":"setup","xyz":[95.123,-4.3,-10.0]},
+                     "refusal":{"code":"entry_blocked","title":"No clear approach to the cut","detail":"","at":{"frame":"setup","xyz":[95.123,-4.3,-10.0]},
                         "actions":[{"label":"Review cutter…","field":"toolId"}]}},
                     {"id":"ff1","n":4,"name":"Finish floor Z-11","enabled":false},
                     {"id":"ff2","n":5,"name":"Finish floor Z-18","enabled":false},
@@ -1254,9 +1281,9 @@ mod tests {
     fn raw() -> Vec<Value> {
         let link = "Mill outside profile (Link): Mill outside profile (Linking) at [33.10793869029726, -46.3, 16] mm \u{2014} No admissible entry, lead-in or link reaches this piece. The cutter cannot come down to where the piece starts clear of the stock and the part, as where a piece starts in a corner or beside a wall that still carries stock. Rough this area first, use a smaller tool, or select fewer faces.";
         vec![
-            json!({"id":"blocker:0","severity":"blocks-post","source":"readiness","text":link,"target":{"op":"op3"}}),
+            json!({"id":"blocker:0","severity":"blocks-post","source":"readiness","code":"plan.entry_blocked","text":link,"target":{"op":"op3"}}),
             json!({"id":"blocker:2","severity":"blocks-post","source":"readiness","code":"lower.machine_collision","machinePart":"Right bearing stand","text":"Right bearing stand would hit target","target":{"op":"op1","problem":7}}),
-            json!({"id":"blocker:3","severity":"blocks-post","source":"readiness","text":link,"target":{"op":"op3"}}),
+            json!({"id":"blocker:3","severity":"blocks-post","source":"readiness","code":"plan.entry_blocked","text":link,"target":{"op":"op3"}}),
             json!({"id":"refusal:op3","severity":"warn","source":"planner","text":"Mill outside profile: No clear approach to the cut","target":{"op":"op3","setup":"top"}}),
             json!({"id":"note:5","severity":"info","source":"plan","kind":"coolant_fallback","text":"The aluminum material profile recommends flood. The xyzac-table-table machine profile does not declare flood. Automatic coolant uses off.","target":{"field":"coolant"}}),
             json!({"id":"note:6","severity":"info","source":"plan","kind":"rubbing","text":"Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.","target":{"op":"op2","setup":"top"}}),

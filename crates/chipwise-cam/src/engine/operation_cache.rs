@@ -687,9 +687,7 @@ impl OperationCache {
                 linear_lead_proven,
                 ..
             }) = &mut result
-                && source
-                    .message
-                    .starts_with("Wear compensation needs a checked linear lead-in")
+                && source.link_refusal == Some(chipwise_camcore::pipeline::LinkRefusal::WearLeadIn)
                 // Whether it retries depends on the lead it read, so the read
                 // is recorded.
                 && plan_operation

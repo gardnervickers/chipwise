@@ -1665,6 +1665,14 @@ fn a_piece_whose_holder_meets_stock_at_its_start_says_so() {
         entry_options(Vec::new()),
     )
     .unwrap_err();
+    assert!(matches!(
+        error.link_refusal,
+        Some(chipwise_camcore::pipeline::LinkRefusal::Entry {
+            block: Some(chipwise_camcore::pipeline::EntryBlock::Holder),
+            ..
+        })
+    ));
+    assert_eq!(error.finding().code.as_str(), "plan.entry_holder");
     assert_entry_failure(&error);
     assert!(
         error.message.starts_with(

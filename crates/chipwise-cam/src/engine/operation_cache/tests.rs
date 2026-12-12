@@ -914,15 +914,28 @@ impl NextPlanner for WearLead {
         if op.overrides().get("lead_in_line_mm").is_none()
             || op.overrides().get("test_no_lead_fits") == Some(&json!(true))
         {
+            let mut source = PlanError::new(
+                &OpId(op.id().to_owned()),
+                Stage::Linking,
+                None,
+                PlanErrorKind::NoAdmissibleEntry,
+                "Compensation start rejected.",
+            );
+            use chipwise_camcore::pipeline::LinkRefusal;
+            match op.overrides().get("test_refusal").and_then(Value::as_str) {
+                Some("exit") => {
+                    source.kind = PlanErrorKind::CollisionUnresolved;
+                    source.link_refusal = Some(LinkRefusal::WearLeadOut);
+                    source.message = "Wear compensation needs a checked linear lead-in".into();
+                }
+                Some("generic") => {
+                    source.message = "Wear compensation needs a checked linear lead-in".into();
+                }
+                _ => source.link_refusal = Some(LinkRefusal::WearLeadIn),
+            }
             return Err(NextPlanError::Pipeline {
                 linear_lead_proven: false,
-                source: Box::new(PlanError::new(
-                    &OpId(op.id().to_owned()),
-                    Stage::Linking,
-                    None,
-                    PlanErrorKind::NoAdmissibleEntry,
-                    "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.",
-                )),
+                source: Box::new(source),
                 stage: "Plan".into(),
                 message: String::new(),
             });
@@ -963,6 +976,30 @@ fn a_wear_lead_refusal_reports_whether_a_line_lead_in_would_plan() {
     assert_eq!(diagnostic(second)["code"], "wear_lead");
     assert!(diagnostic(second).get("linearLeadProven").is_none());
     // The trial with a line lead-in is not the operation's result.
+    test.assert_paths(&planned, &[third]);
+}
+
+#[test]
+fn a_wear_lead_refusal_only_retries_a_typed_start() {
+    let mut test = Coupon::new();
+    test.registry.register(
+        crate::engine::spec::targets::FACING,
+        WearLead(test.planner.clone()),
+    );
+    let [first, second, third] = test.ids.each_ref().map(String::as_str);
+    let mut job = test.job.clone();
+    for (id, reason) in [(first, "generic"), (second, "exit")] {
+        operation(&mut job, id)
+            .overrides
+            .insert("test_refusal".into(), json!(reason));
+    }
+    operation(&mut job, third)
+        .overrides
+        .insert("lead_in_line_mm".into(), json!(2.0));
+    let planned = test.plan(&mut Planner::default(), &job);
+    // A trial lead-in would reach CountingPlanner for either of the
+    // first two operations, even if its resulting path were discarded.
+    test.assert_calls(&[third]);
     test.assert_paths(&planned, &[third]);
 }
 
