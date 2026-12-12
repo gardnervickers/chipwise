@@ -676,3 +676,79 @@ fn simultaneous_orientation_validation_uses_assembly_lever() {
     assert!(matches!(err, Err(StockError::Toolpath(errors))
         if errors.iter().any(|e| e.code == ValidationCode::AxisSpacing)));
 }
+
+fn history(stock: &DexelStock) -> Vec<(&str, usize, f64)> {
+    stock
+        .history()
+        .iter()
+        .map(|entry| (entry.op.0.as_str(), entry.move_count, entry.time_s[1]))
+        .collect()
+}
+
+#[test]
+fn tiny_simultaneous_translation_after_elapsed_time_commits() {
+    let stock = DexelStock::new(engagement_blank(-4.0), settings(0.2)).unwrap();
+    let tools = table(&[("t", flat(1.0, 6.0))]);
+    let sample = |x: f64| PoseSample {
+        tip: p(x, 0.0, 0.0),
+        axis: Unit3::Z,
+        feed: Feed::PerMinute(6000.0),
+        kind: MoveKind::Cut,
+        contact: None,
+        tag: Default::default(),
+    };
+    // 1e-12 mm at 6000 mm/min lasts 1e-14 s: under half an ulp of 3600 s.
+    let operation = path(
+        "tiny",
+        "t",
+        vec![
+            Span::Event(MachineEvent::Dwell { seconds: 3600.0 }),
+            Span::Simultaneous {
+                samples: vec![sample(0.0), sample(1e-12)],
+                rule: InterpRule::TipLinearAxisSlerp,
+            },
+        ],
+    );
+    let committed = commit(&stock, &operation, &tools);
+    assert!(history(&stock).is_empty());
+    assert_eq!(history(&committed), [("tiny", 1, 3600.0_f64.next_up())]);
+}
+
+#[test]
+fn timeline_overflow_refuses_commit_and_keeps_prior_stock() {
+    let blank = DexelStock::new(engagement_blank(-4.0), settings(0.2)).unwrap();
+    let tools = table(&[("t", flat(1.0, 6.0))]);
+    let cut_at = |y: f64, length: f64| lines(Unit3::Z, &[p(0.0, y, 0.0), p(length, y, 0.0)]);
+    let prior = commit(&blank, &path("first", "t", vec![cut_at(0.0, 4.0)]), &tools);
+    let first_end = 60.0 * (4.0 / 600.0);
+    let prior_history = [("first", 1, first_end)];
+    assert_eq!(history(&prior), prior_history);
+    let prior_volume = prior.remaining_mm3();
+    // The dwell parks the clock at f64::MAX, so the next cut cannot end later.
+    let overflow = path(
+        "overflow",
+        "t",
+        vec![
+            Span::Event(MachineEvent::Dwell { seconds: f64::MAX }),
+            cut_at(2.0, 1.0),
+        ],
+    );
+    let err = prior.commit(&overflow, &tools, CommitOptions::default());
+    assert!(matches!(
+        err,
+        Err(StockError::InvalidInput(
+            "Stock move or duration is not representable"
+        ))
+    ));
+    assert_eq!(history(&prior), prior_history);
+    assert_eq!(prior.remaining_mm3(), prior_volume);
+    let next = commit(&prior, &path("next", "t", vec![cut_at(2.0, 1.0)]), &tools);
+    assert_eq!(
+        history(&next),
+        [
+            ("first", 1, first_end),
+            ("next", 1, first_end + 60.0 * (1.0 / 600.0))
+        ]
+    );
+    assert!(next.remaining_mm3() < prior_volume);
+}
