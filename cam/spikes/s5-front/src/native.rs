@@ -362,9 +362,22 @@ impl LivePattern<'_> {
         // that level's depth.
         let mut shadows: Vec<(f64, Vec<crate::Point>)> = Vec::new();
         let model = self.recipe.stock_model(ctx)?;
-        let rapid_floor = self
-            .rapid_floor
-            .unwrap_or(model.blank_max[2] + self.clearance_margin);
+        // Commits preserve the stock's sampling grid. Use the same reserve
+        // for every crossing and the final clearance plane.
+        let travel_clearance =
+            chipwise_camcore::link::travel_clearance(Some(judge.stock()), ctx.tolerance.total());
+        let above_blank = model.blank_max[2] + self.clearance_margin.max(travel_clearance);
+        let heights = drive::Heights {
+            blank_top: model.blank_max[2],
+            above_blank,
+            rapid_floor: self.rapid_floor.unwrap_or(above_blank),
+            travel_clearance,
+            retract: self.heights.retract,
+            feed: self.heights.feed,
+            retraction: self.heights.retraction,
+            rates: self.rates(),
+            choices: Some(&self.choices),
+        };
         for (index, scheduled) in schedule.into_iter().enumerate() {
             ctx.cancellation
                 .check(ctx.op, Stage::Pattern)
@@ -418,16 +431,6 @@ impl LivePattern<'_> {
                 // and decides each arrival. The enclosure only records the
                 // cuts for the planner's next level.
                 prepared.travel_feed = Some(self.travel_feed);
-                let heights = drive::Heights {
-                    blank_top: model.blank_max[2],
-                    above_blank: model.blank_max[2] + self.clearance_margin,
-                    rapid_floor,
-                    retract: self.heights.retract,
-                    feed: self.heights.feed,
-                    retraction: self.heights.retraction,
-                    rates: self.rates(),
-                    choices: Some(&self.choices),
-                };
                 let driven = clock.time(4, || {
                     let frame = inputs::landing_frame(ctx, level.depth)?;
                     drive::level(
@@ -536,16 +539,6 @@ impl LivePattern<'_> {
         *self.omitted_floor.lock().expect("omitted roughing floor") =
             omitted_floor.map(|floor| floor.depth);
         {
-            let heights = drive::Heights {
-                blank_top: model.blank_max[2],
-                above_blank: model.blank_max[2] + self.clearance_margin,
-                rapid_floor,
-                retract: self.heights.retract,
-                feed: self.heights.feed,
-                retraction: self.heights.retraction,
-                rates: self.rates(),
-                choices: Some(&self.choices),
-            };
             if let Some(path) = drive::retract(tail, heights) {
                 prepared
                     .offer(judge, tail, &path, 0, pass_count, &self.recipe.frame, model)

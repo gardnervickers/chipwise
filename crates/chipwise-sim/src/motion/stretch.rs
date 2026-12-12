@@ -191,6 +191,10 @@ pub fn split_by_operation(
         }
         let first_op = ranges.iter().map(|range| range.op).min().unwrap_or(0);
         let mut shifted = config.clone();
+        shifted.motion_intent = config.motion_intent.as_deref().map(|intent| {
+            let limit = (end - 1).min(intent.len());
+            intent[offset.min(limit)..limit].to_vec()
+        });
         shifted.tool_change_xyz_by_line = config
             .tool_change_xyz_by_line
             .iter()
@@ -787,6 +791,44 @@ M2
             motion.semantic,
             motion.blend_mm,
         )
+    }
+
+    #[test]
+    fn replay_intent_follows_physical_lines_across_operations() {
+        let source = "(OP 1: One)\nG0 Z2\n(OP 2: Two)\nG1 X4 F100 (CAM move: cut)\nM2\n";
+        let config = MachineConfig {
+            motion_intent: Some(vec![
+                None,
+                Some(MoveSemantic::Rapid),
+                None,
+                Some(MoveSemantic::Link),
+                None,
+            ]),
+            ..Default::default()
+        };
+        let inputs = split_by_operation(source, &config, &[]);
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(
+            inputs[1].config.motion_intent.as_deref().unwrap(),
+            &[None, Some(MoveSemantic::Link), None]
+        );
+        let program = decode_by_operation(
+            source,
+            &config,
+            &machine(),
+            &[],
+            None,
+            &BTreeMap::new(),
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(program.moves[1].semantic, Some(MoveSemantic::Link));
+        assert!(program.moves[1].is_non_cutting());
+        assert_eq!(
+            by_operation(source, None).moves[1].semantic,
+            Some(MoveSemantic::Cut)
+        );
     }
 
     #[test]

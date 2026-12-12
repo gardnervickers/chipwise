@@ -661,7 +661,9 @@ impl<'a> Interpreter<'a> {
         let start_rotary = self.rotary;
         let start_interpolation = self.interpolation;
         let start_vector_tcp = self.vector_tcp;
-        let semantic = if block.is_comment_only() {
+        let semantic = if let Some(intent) = &self.machine.motion_intent {
+            intent.get(line - 1).copied().flatten()
+        } else if block.is_comment_only() {
             if block.semantic.is_some() {
                 self.pending_semantic = block.semantic;
             }

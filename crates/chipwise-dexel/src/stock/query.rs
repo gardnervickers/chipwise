@@ -51,6 +51,13 @@ struct Event {
     removed: i32,
 }
 
+#[derive(Clone, Copy)]
+enum RayQuery {
+    Intervals,
+    Top,
+    Above(f64),
+}
+
 impl SweptStock {
     pub fn sampling_grid(&self) -> SamplingGrid {
         let grid = self.grid;
@@ -149,18 +156,31 @@ impl SweptStock {
     /// the normalized `direction`. For an individual native dexel's exact
     /// intervals use [Self::dexel_intervals].
     pub fn ray_intervals(&self, origin: Point, direction: Point) -> Result<Vec<[f64; 2]>, String> {
-        self.collect_ray_intervals::<false>(origin, direction)
+        self.collect_ray_intervals(origin, direction, RayQuery::Intervals)
     }
 
     pub fn ray_top(&self, origin: Point, direction: Point) -> Result<Option<f64>, String> {
-        self.collect_ray_intervals::<true>(origin, direction)
+        self.collect_ray_intervals(origin, direction, RayQuery::Top)
             .map(|ranges| ranges.last().map(|range| range[1]))
     }
 
-    fn collect_ray_intervals<const TOP_ONLY: bool>(
+    /// Whether a material interval ends above the query plane. Visit
+    /// cells from the plane out and stop at the first witness.
+    pub(super) fn ray_above(
         &self,
         origin: Point,
         direction: Point,
+        height: f64,
+    ) -> Result<bool, String> {
+        self.collect_ray_intervals(origin, direction, RayQuery::Above(height))
+            .map(|ranges| !ranges.is_empty())
+    }
+
+    fn collect_ray_intervals(
+        &self,
+        origin: Point,
+        direction: Point,
+        query: RayQuery,
     ) -> Result<Vec<[f64; 2]>, String> {
         let direction = normalize(direction).ok_or("Invalid stock query direction")?;
         if !origin.into_iter().all(f64::is_finite) {
@@ -185,27 +205,13 @@ impl SweptStock {
         // Between adjacent transverse grid boundaries, the three dexel IDs
         // are fixed. Each dexel's material and removal ranges then intersect
         // the line as ordinary intervals in one dimension.
-        let mut boundaries = vec![domain.low, domain.high];
-        for axis in 0..3 {
-            if direction[axis] == 0.0 {
-                continue;
-            }
-            for index in 1..grid.dims[axis] {
-                let coordinate = grid.min[axis] + grid.pitch[axis] * index as f64;
-                let s = (coordinate - origin[axis]) / direction[axis];
-                if s > domain.low && s < domain.high {
-                    boundaries.push(s);
-                }
-            }
-        }
-        boundaries.sort_unstable_by(f64::total_cmp);
-        boundaries.dedup();
         let mut events = Vec::new();
         let mut result = Vec::new();
-        let cells = boundaries.len() - 1;
-        for cell in 0..cells {
-            let i = if TOP_ONLY { cells - 1 - cell } else { cell };
-            let limits = Range::new(boundaries[i], boundaries[i + 1]);
+        let threshold = match query {
+            RayQuery::Above(z) => z,
+            _ => f64::NEG_INFINITY,
+        };
+        let mut visit = |limits: Range| {
             let index = grid.coord_index(add(
                 origin,
                 scale(direction, limits.low.midpoint(limits.high)),
@@ -250,21 +256,106 @@ impl SweptStock {
             let mut removed = 0;
             let mut start = limits.low;
             for event in &events {
-                if event.s > start && stock >= 2 && removed < 2 {
+                if event.s > start && stock >= 2 && removed < 2 && event.s > threshold {
                     append_interval(&mut result, start, event.s);
                 }
                 stock += event.stock;
                 removed += event.removed;
                 start = event.s;
             }
+            !result.is_empty()
+        };
+
+        if let RayQuery::Above(height) = query {
+            for cell in cells_above(grid, origin, direction, domain, height) {
+                if visit(cell) {
+                    break;
+                }
+            }
+            return Ok(result);
+        }
+        let mut boundaries = vec![domain.low, domain.high];
+        for axis in 0..3 {
+            if direction[axis] == 0.0 {
+                continue;
+            }
+            for index in 1..grid.dims[axis] {
+                let coordinate = grid.min[axis] + grid.pitch[axis] * index as f64;
+                let s = (coordinate - origin[axis]) / direction[axis];
+                if s > domain.low && s < domain.high {
+                    boundaries.push(s);
+                }
+            }
+        }
+        boundaries.sort_unstable_by(f64::total_cmp);
+        boundaries.dedup();
+        let top_only = matches!(query, RayQuery::Top);
+        let cells = boundaries.len() - 1;
+        for cell in 0..cells {
+            let i = if top_only { cells - 1 - cell } else { cell };
+            let limits = Range::new(boundaries[i], boundaries[i + 1]);
             // The highest occupied cell contains the final interval's upper
             // endpoint, even when that interval extends into lower cells.
-            if TOP_ONLY && !result.is_empty() {
+            if visit(limits) && top_only {
                 break;
             }
         }
         Ok(result)
     }
+}
+
+/// Merge the three ordered streams of grid crossings, starting in the
+/// cell that straddles the plane. Keep that cell's original lower end:
+/// clipping it to the plane would change its rounded midpoint and can
+/// change which dexel owns a point exactly on a boundary.
+fn cells_above(
+    grid: super::Grid,
+    origin: Point,
+    direction: Point,
+    domain: Range,
+    height: f64,
+) -> impl Iterator<Item = Range> {
+    let mut low = domain.low;
+    let mut crossings: [_; 3] = std::array::from_fn(|axis| {
+        let d = direction[axis];
+        let n = if d == 0.0 { 1 } else { grid.dims[axis] };
+        let boundary = move |rank: usize| {
+            let index = if d > 0.0 { rank } else { n - rank };
+            let coordinate = grid.min[axis] + grid.pitch[axis] * index as f64;
+            (coordinate - origin[axis]) / d
+        };
+        // Locate the first crossing strictly beyond the query plane.
+        let (mut left, mut right) = (1, n);
+        while left < right {
+            let mid = left.midpoint(right);
+            if boundary(mid) <= height.max(domain.low) {
+                left = mid + 1;
+            } else {
+                right = mid;
+            }
+        }
+        if left > 1 {
+            low = low.max(boundary(left - 1));
+        }
+        (left..n).map(boundary).peekable()
+    });
+    std::iter::from_fn(move || {
+        if low.max(height) >= domain.high {
+            return None;
+        }
+        let mut high = domain.high;
+        for stream in &mut crossings {
+            while stream.peek().is_some_and(|&s| s <= low) {
+                stream.next();
+            }
+            if let Some(&s) = stream.peek() {
+                high = high.min(s);
+            }
+        }
+        let cell = Range::new(low, high);
+        low = high;
+        Some(cell)
+    })
 }
 
 fn clip_axis(domain: Range, limits: Range, origin: f64, direction: f64) -> Option<Range> {
@@ -355,5 +446,28 @@ impl SweptStock {
             *by_line.entry(movement.line).or_insert(0.0) += volume;
         }
         by_line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tilted_projection_starts_in_the_straddling_cell_and_merges_ties() {
+        // The ray crosses X and Y cell boundaries simultaneously. The
+        // first 98 cells lie completely behind the query plane. Preserve
+        // the lower end of the cell at the plane, even for reverse Y.
+        let grid = super::super::Grid::new([0.0; 3], [100.0, 100.0, 1.0], 1.0).unwrap();
+        let cells = cells_above(
+            grid,
+            [98.25, 1.75, 0.5],
+            [1.0, -1.0, 0.0],
+            Range::new(-98.25, 1.75),
+            0.0,
+        )
+        .map(|s| [s.low, s.high])
+        .collect::<Vec<_>>();
+        assert_eq!(cells, [[-0.25, 0.75], [0.75, 1.75]]);
     }
 }

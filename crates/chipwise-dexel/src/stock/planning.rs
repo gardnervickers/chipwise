@@ -997,9 +997,7 @@ impl PlanningStock {
         if let Some(axis) = cartesian_axis(direction) {
             return Ok(self.cartesian_above(origin, axis, direction[axis].signum()));
         }
-        Ok(self
-            .height(origin, direction)?
-            .is_some_and(|z| z > RAY_SNAP_MM))
+        self.stock.ray_above(origin, direction, RAY_SNAP_MM)
     }
 
     fn cartesian_height(
@@ -1703,6 +1701,9 @@ mod contains_tests {
             [0.0, 0.0, 1.0],
             [0.0, 0.0, -1.0],
             [0.6, 0.8, 0.0],
+            [-1.0, -1.0, -1.0],
+            [0.0, -8.0, 15.0],
+            [1.0, 1e-12, -1.0],
         ];
         for shape in shapes() {
             for stock in snapshots(shape) {
