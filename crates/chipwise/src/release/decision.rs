@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use chipwise_cam::{Planned, SetupProgram};
-use chipwise_finding::{Class, Code, Finding, FindingEvidence, Severity, code};
+use chipwise_finding::{Class, Code, Finding, FindingEvidence, Frame, Severity, code};
 use chipwise_post::tcp;
 use serde::{Deserialize, Serialize};
 
@@ -118,6 +118,16 @@ impl HeldBy {
         }
     }
 
+    /// The line with where its finding is, when the finding says: two holds
+    /// worded alike in different places read apart.
+    pub fn located(&self) -> String {
+        let mut line = self.text.clone();
+        if let Some(finding) = self.finding() {
+            line.push_str(&place(finding));
+        }
+        line
+    }
+
     /// No replay covers the program yet.
     pub fn is_verification_pending(&self) -> bool {
         self.finding()
@@ -149,6 +159,26 @@ pub enum Candidate<'a> {
     /// The post's refusal, as [crate::post::failure_finding] gives it.
     Failed(&'a Finding),
     NoMotion,
+}
+
+/// Where a finding is, from its typed fields: ` in <operation>`,
+/// ` on line <n>` and ` at X <x>, Y <y>, Z <z> mm`, each only when known.
+pub(crate) fn place(finding: &Finding) -> String {
+    let mut place = String::new();
+    if let Some(op) = &finding.op {
+        place.push_str(&format!(" in {op}"));
+    }
+    if let Some(line) = finding.line {
+        place.push_str(&format!(" on line {line}"));
+    }
+    if let Some(at) = finding.at {
+        let [x, y, z] = at.xyz;
+        place.push_str(&format!(" at X {x:.3}, Y {y:.3}, Z {z:.3} mm"));
+        if at.frame == Frame::Part {
+            place.push_str(" in part coordinates");
+        }
+    }
+    place
 }
 
 /// A hold repeated exactly is held once; equal words from different causes,
@@ -216,10 +246,7 @@ pub fn decide(
             Some(program_identity(&program.text))
         }
         Candidate::Failed(refusal) => {
-            hold(
-                finding(refusal),
-                format!("Setup {}: {}", setup.setup, refusal.text()),
-            );
+            hold(finding(refusal), refusal.text());
             None
         }
         Candidate::NoMotion => None,
@@ -240,8 +267,7 @@ pub fn decide(
         }
         if program_identity.is_some() && replay.program != program_identity {
             let differs = stale(code::PROGRAM_DIFFERS, &setup.setup);
-            let text = format!("Setup {}: {}", setup.setup, differs.text());
-            hold(finding(&differs), text);
+            hold(finding(&differs), differs.text());
         }
     } else if !setup.toolpaths.is_empty() {
         let pending = stale(code::VERIFICATION_PENDING, &setup.setup);

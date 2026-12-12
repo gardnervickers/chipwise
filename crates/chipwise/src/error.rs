@@ -4,6 +4,8 @@ use std::fmt;
 
 use chipwise_finding::Finding;
 
+use crate::HeldSetup;
+
 /// Why a library call did not produce its result.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -24,9 +26,9 @@ pub enum Error {
     /// A setup could not be replayed. Each finding says why, located where
     /// the layer that failed knows the place.
     Simulation(Vec<Finding>),
-    /// Posting is refused while these stand: each is a blocking finding or
-    /// a plan-level reason, as one line.
-    Blocked(Vec<String>),
+    /// No program was released. Each held setup lists what holds it, each
+    /// by its own cause. Empty only for a job without a setup program.
+    Blocked(Vec<HeldSetup>),
     /// The post could not write a verified program.
     Post(String),
 }
@@ -64,8 +66,16 @@ impl fmt::Display for Error {
             Self::Stale => {
                 formatter.write_str("The result does not match this document snapshot or plan.")
             }
-            Self::Blocked(reasons) => {
-                write!(formatter, "Posting is blocked: {}", reasons.join("; "))
+            Self::Blocked(held) if held.is_empty() => {
+                write!(
+                    formatter,
+                    "Posting is blocked: {}",
+                    chipwise_cam::NO_TOOLPATHS
+                )
+            }
+            Self::Blocked(held) => {
+                let lines: Vec<_> = held.iter().flat_map(HeldSetup::lines).collect();
+                write!(formatter, "Posting is blocked: {}", lines.join("; "))
             }
             Self::Simulation(findings) => {
                 for (index, finding) in findings.iter().enumerate() {
@@ -73,12 +83,7 @@ impl fmt::Display for Error {
                         formatter.write_str("; ")?;
                     }
                     formatter.write_str(&finding.text())?;
-                    if let Some(op) = &finding.op {
-                        write!(formatter, " in {op}")?;
-                    }
-                    if let Some(line) = finding.line {
-                        write!(formatter, " on line {line}")?;
-                    }
+                    formatter.write_str(&crate::release::place(finding))?;
                 }
                 Ok(())
             }

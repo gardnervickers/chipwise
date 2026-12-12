@@ -43,6 +43,16 @@ pub(crate) use verification::{
 pub struct Posted {
     pub response: Value,
     pub files: Vec<(String, String)>,
+    /// Each setup's decision, as the response lists it.
+    pub decisions: Vec<release::SetupDecision>,
+    /// Each program held back, with what holds it.
+    pub held: Vec<HeldFile>,
+}
+
+/// A program that was not handed over: its file name and its setup's holds.
+pub struct HeldFile {
+    pub name: String,
+    pub setup: chipwise::HeldSetup,
 }
 
 pub fn post(
@@ -172,6 +182,7 @@ pub fn post(
     let mut limitations = BTreeSet::new();
     let held_by = listed(snapshot, verification, "blocks-post");
     let mut held_files = Vec::new();
+    let mut held = Vec::new();
     for setup in &planned.programs {
         let assess = |candidate| {
             release::decide(
@@ -202,8 +213,16 @@ pub fn post(
                 .unwrap_or_else(|| json!({"text":text, "target":{"setup":setup.setup}}));
             json!({"name":name, "setup":setup.setup, "heldBy":by})
         };
+        let mut hold_file = |decision: &release::SetupDecision| {
+            held.extend(chipwise::HeldSetup::of(decision).map(|setup| HeldFile {
+                name: name.clone(),
+                setup,
+            }));
+        };
         if chipwise::program::has_collision(planned, &setup.setup) {
-            decisions.push(assess(Candidate::NoMotion));
+            let decision = assess(Candidate::NoMotion);
+            hold_file(&decision);
+            decisions.push(decision);
             let reason = "Resolve the toolpath collision before posting.";
             skipped_setups.insert(setup.setup.clone(), reason.into());
             held_files.push(held_entry(reason));
@@ -248,6 +267,7 @@ pub fn post(
                     skipped_setups.insert(setup.setup.clone(), labels.text(hold));
                     info["heldBy"] = held_entry(&labels.text(hold))["heldBy"].take();
                     held_files.push(info);
+                    hold_file(&decision);
                 } else {
                     skipped_setups.remove(&setup.setup);
                     numbers.extend(facts.tool_numbers.iter().copied());
@@ -280,7 +300,9 @@ pub fn post(
             }
             Err(error) => {
                 let finding = failure_finding(&error, setup);
-                decisions.push(assess(Candidate::Failed(&finding)));
+                let decision = assess(Candidate::Failed(&finding));
+                hold_file(&decision);
+                decisions.push(decision);
                 let reason = labels.text(&finding.text());
                 skipped_setups.insert(setup.setup.clone(), reason.clone());
                 let reason = format!("Setup {}: {reason}", setup.setup);
@@ -292,10 +314,16 @@ pub fn post(
             }
         }
     }
+    // Each line names its setup when there are several, so the same words
+    // holding two setups stay two lines.
     let blockers: BTreeSet<_> = decisions
         .iter()
-        .flat_map(|decision| &decision.reasons)
-        .map(|reason| labels.text(reason))
+        .flat_map(|decision| {
+            decision.reasons.iter().map(|reason| match setups.len() {
+                0 | 1 => labels.text(reason),
+                _ => labels.text(&format!("Setup {}: {reason}", decision.setup)),
+            })
+        })
         .collect();
     // Only something found holds the export as blocked; a verification
     // still to run holds the files but reads as checking.
@@ -335,7 +363,12 @@ pub fn post(
             "maxDiameterMm":2.0 * MAX_WEAR_RADIUS_MM,
         });
     }
-    Ok(Posted { response, files })
+    Ok(Posted {
+        response,
+        files,
+        decisions,
+        held,
+    })
 }
 
 /// The open issues of one severity as the Issues list words them: what
@@ -721,6 +754,8 @@ mod tests {
                     "bottomZMm":-3.0,
                     "heights":{"clearance_z_mm":8.0, "retract_z_mm":8.0, "highest_rapid_z_mm":12.0}}]}),
             files: Vec::new(),
+            decisions: Vec::new(),
+            held: Vec::new(),
         };
         let sheet = setup_sheet(job, None, Some(&post), "2026-11-27 14:02", &json!({})).unwrap();
         assert_eq!(sheet.generated_at, "2026-11-27 14:02");

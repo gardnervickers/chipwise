@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::{
     draft::Draft,
     output,
-    presentation::{self, MotionSummary},
+    presentation::{self, DiagnosticLabels, MotionSummary},
     sessions::apply_acceptances,
     simulation::Simulations,
 };
@@ -65,6 +65,10 @@ pub(crate) fn snapshot(
 pub(crate) struct Released {
     pub files: Vec<(String, String)>,
     pub response: Value,
+    /// Each setup's decision, held or not.
+    pub decisions: Vec<chipwise::release::SetupDecision>,
+    /// One line for each hold of each program held back, naming its file.
+    pub held: Vec<String>,
 }
 
 /// Verify and post a planned job in one step, as the CLI does, with the
@@ -87,50 +91,50 @@ pub(crate) fn release(part: &Part, planned: &Planned, draft: &Draft) -> Result<R
         Some(&verification),
         &|setup| simulations.completed(setup)?.lowering.clone(),
     )?;
-    let export = &posted.response["export"];
-    if export["eligible"] != true {
-        let reasons: Vec<_> = export["blockedReasons"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        // Say where each blocking problem is: the reasons alone name only
-        // its kind.
-        let places: Vec<String> = verification["problems"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|problem| problem["severity"] == "error")
-            .map(|problem| {
-                let at = problem["xyz"]
-                    .as_array()
-                    .filter(|xyz| xyz.len() == 3)
-                    .map(|xyz| format!(" at X {}, Y {}, Z {} mm", xyz[0], xyz[1], xyz[2]))
-                    .unwrap_or_default();
-                format!(
-                    "{} ({}, line {}){at}",
-                    problem["text"].as_str().unwrap_or("Problem"),
-                    problem["op"].as_str().unwrap_or("no operation"),
-                    problem["line"],
-                )
-            })
-            .collect();
-        let detail = if places.is_empty() {
-            reasons.join("\n")
-        } else {
-            places.join("\n")
-        };
-        return Err(if detail.is_empty() {
+    let labels = DiagnosticLabels::from_snapshot(&snapshot, planned);
+    if posted.files.is_empty() {
+        // Each hold of each setup, by its own cause and place.
+        let lines = held_lines(&labels, &posted.decisions);
+        return Err(if lines.is_empty() {
             "Export is blocked by verification".into()
         } else {
-            format!("Export is blocked by verification\n{detail}")
+            format!("Export is blocked by verification\n{}", lines.join("\n"))
         });
     }
+    let held = posted
+        .held
+        .iter()
+        .flat_map(|file| {
+            file.setup
+                .holds
+                .iter()
+                .map(|by| format!("{} is held by {}", file.name, labels.text(&by.located())))
+        })
+        .collect();
     Ok(Released {
         files: posted.files,
         response: posted.response,
+        decisions: posted.decisions,
+        held,
     })
+}
+
+/// One line for each hold of each held setup, as the library's
+/// [chipwise::HeldSetup::lines] gives them, with operations and tools by
+/// their names.
+fn held_lines(
+    labels: &DiagnosticLabels,
+    decisions: &[chipwise::release::SetupDecision],
+) -> Vec<String> {
+    decisions
+        .iter()
+        .filter_map(chipwise::HeldSetup::of)
+        .flat_map(|held| {
+            held.lines()
+                .map(|line| labels.text(&line))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -405,7 +409,23 @@ mod tests {
         assert_eq!(check["finding"]["setup"], setup.as_str());
         assert!(check["finding"]["id"].is_string());
 
-        assert!(release(&part, &planned, &draft).is_err());
+        // The one-shot release names the refusal's toolpath from its
+        // finding, on the setup it holds.
+        let Err(error) = release(&part, &planned, &draft) else {
+            panic!("nothing is released")
+        };
+        let labels = DiagnosticLabels::from_snapshot(
+            &snapshot(&part, &planned, &draft, &report, ONE_SHOT_REV),
+            &planned,
+        );
+        let name = labels.operation(&broken).unwrap();
+        assert!(
+            error.lines().any(|line| {
+                line.starts_with(&format!("Setup {setup}: "))
+                    && line.contains(&format!(" in {name}"))
+            }),
+            "{error}"
+        );
     }
 
     /// From #152, on the cube with two toolpaths. The first cuts a channel
