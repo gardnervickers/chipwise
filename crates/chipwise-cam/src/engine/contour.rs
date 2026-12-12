@@ -906,9 +906,7 @@ fn picked_start(
     let points: Vec<Point3> = part.mesh["edges"]
         .get(edge as usize)
         .and_then(Value::as_array)
-        .ok_or_else(|| {
-            format!("The start point's edge {edge} is no longer in the part. Pick it again.")
-        })?
+        .ok_or("The start point's edge is no longer in the part. Pick it again.")?
         .chunks_exact(3)
         .filter_map(|p| Some(Point3::new(p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?)))
         .map(to_chart)
@@ -918,9 +916,7 @@ fn picked_start(
         .map(|pair| pair[0].distance(pair[1]))
         .sum();
     if points.len() < 2 || !length.is_finite() || length <= 0.0 {
-        return Err(format!(
-            "The start point's edge {edge} has no usable geometry"
-        ));
+        return Err("The start point's edge has no usable geometry".into());
     }
     let mut left = at * length;
     for pair in points.windows(2) {

@@ -806,6 +806,10 @@ fn round_stock_picks_identify_a_usable_alternative_at_either_index() {
                 "Pick its rim with Contour"
             };
             assert!(reason.contains(change), "A{a} {kind:?}: {reason}");
+            let lower = reason.to_lowercase();
+            for native in [format!("face-{target}"), format!("face {target}")] {
+                assert!(!lower.contains(&native), "A{a} {kind:?}: {reason}");
+            }
         }
     }
 }

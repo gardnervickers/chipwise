@@ -327,10 +327,15 @@ pub(super) fn geometry(
         .copied()
         .filter(|face| !bore_faces.contains(face))
         .collect();
-    if let Some(face) = floors.iter().find(|face| !horizontal.contains_key(face)) {
-        return Err(format!(
-            "Face {face} has no upward-facing floor in this setup."
-        ));
+    let steep = floors
+        .iter()
+        .filter(|&&face| !horizontal.contains_key(&face))
+        .count();
+    if steep > 0 {
+        return Err(match steep {
+            1 => "The picked face is not an upward-facing floor in this setup.".into(),
+            n => format!("{n} picked faces are not upward-facing floors in this setup."),
+        });
     }
     let features = surface.part.analysis["features"]
         .as_array()

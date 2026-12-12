@@ -215,11 +215,11 @@ impl Part {
             .ok_or("Reimport the STEP part to pick its face trimming loops.")?;
         let raw = wires
             .get(face)
-            .ok_or_else(|| format!("Unknown face-{face}."))?;
+            .ok_or("A picked face is no longer in the model. Re-pick or remove it.")?;
         let wires = Vec::<Vec<(usize, bool)>>::deserialize(raw)
-            .map_err(|_| format!("Face-{face} has an unresolved or unpickable trimming loop."))?;
+            .map_err(|_| "A picked face has an unresolved or unpickable trimming loop.")?;
         if wires.is_empty() {
-            return Err(format!("Face-{face} has no pickable trimming loops."));
+            return Err("A picked face has no pickable trimming loops.".into());
         }
         wires
             .into_iter()
@@ -230,7 +230,7 @@ impl Part {
                     .collect::<Vec<_>>();
                 let walk = self.walk_edges(&ids, CHAIN_HELP)?;
                 if !walk.closed {
-                    return Err(format!("Face-{face} has an open trimming loop."));
+                    return Err("A picked face has an open trimming loop.".into());
                 }
                 // Align the canonical walk to the use of its first edge on this face.
                 let (first, forward) = walk.edges[0];
@@ -248,9 +248,9 @@ impl Part {
                 .strip_prefix("edge-")
                 .and_then(|n| n.parse::<usize>().ok())
                 .filter(|n| id == &format!("edge-{n}"))
-                .ok_or_else(|| format!("Invalid boundary edge ID {id:?}."))?;
+                .ok_or("A picked edge has an invalid reference. Re-pick it.")?;
             if segments.contains_key(&index) {
-                return Err(format!("Boundary edge {id} was supplied twice."));
+                return Err("A picked edge appears twice in this chain.".into());
             }
             let ends = <[usize; 2]>::deserialize(&self.mesh["edge_vertices"][index])
                 .map_err(|_| {
@@ -258,10 +258,10 @@ impl Part {
                         .to_owned()
                 })?;
             let flat = Vec::<f64>::deserialize(&self.mesh["edges"][index])
-                .map_err(|_| format!("Missing polyline for boundary edge {id}."))?;
+                .map_err(|_| "A picked edge has no polyline.")?;
             let (points, tail) = flat.as_chunks::<3>();
             if !tail.is_empty() || points.len() < 2 || !flat.iter().all(|x| x.is_finite()) {
-                return Err(format!("Invalid polyline for boundary edge {id}."));
+                return Err("A picked edge has an invalid polyline.".into());
             }
             for end in ends {
                 incidence.entry(end).or_default().push(index);
@@ -406,6 +406,52 @@ mod tests {
         assert_eq!(part.resolve_chain(&circle).unwrap()[1], [2., 0., 0.]);
         for bad in [&[0, 1, 2][..], &[0, 4], &[0, 0], &[3, 0]] {
             assert!(part.geometry_chain(&ids(bad), false).is_err(), "{bad:?}");
+        }
+    }
+
+    // A bad edge pick is refused by its cause, never by its native number:
+    // the same cause on different edges reads the same, and no digit shows.
+    #[test]
+    fn malformed_duplicate_and_broken_edge_picks_are_refused_without_native_numbers() {
+        let part = Part {
+            model: None,
+            sha256: String::new(),
+            bbox: Bounds {
+                min: [0.; 3],
+                max: [6.; 3],
+            },
+            analysis: Value::Null,
+            mesh: json!({
+                "edges":[[0,0,0,1,0,0],[1,0,0,2,0,0],[5,5,5]],
+                "edge_vertices":[[0,1],[1,2],[2,3],[3,4]]
+            }),
+        };
+        let refuse = |ids: &[&str]| {
+            let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+            let error = part.geometry_chain(&ids, false).unwrap_err();
+            assert!(!error.chars().any(|c| c.is_ascii_digit()), "{ids:?}: {error}");
+            assert!(!error.contains("edge-"), "{ids:?}: {error}");
+            error
+        };
+        let valid = ["edge-0".to_owned(), "edge-1".to_owned()];
+        part.geometry_chain(&valid, false).unwrap();
+        let malformed: Vec<_> = [&["edge-x"][..], &["face-1"], &["edge-01"], &["edge-"]]
+            .into_iter()
+            .map(refuse)
+            .collect();
+        assert!(malformed.iter().all(|error| *error == malformed[0]), "{malformed:?}");
+        let twice = refuse(&["edge-0", "edge-0"]);
+        assert_eq!(refuse(&["edge-1", "edge-0", "edge-1"]), twice);
+        // Past the last edge, a single point, and vertices with no polyline.
+        let causes = [
+            malformed[0].clone(),
+            twice,
+            refuse(&["edge-1234"]),
+            refuse(&["edge-2"]),
+            refuse(&["edge-3"]),
+        ];
+        for (i, cause) in causes.iter().enumerate() {
+            assert!(!causes[i + 1..].contains(cause), "{causes:?}");
         }
     }
 

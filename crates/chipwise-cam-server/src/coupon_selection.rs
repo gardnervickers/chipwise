@@ -298,6 +298,53 @@ fn flipped_contour_picker_resolves_outer_edges_and_walls() {
     }
 }
 
+// A wall with no band rim at one height is refused by what is missing and how
+// to pick it instead, never by its native face number, for one wall and for
+// several (#534). The only digit shown is the count of picked walls.
+#[test]
+fn unresolved_wall_refusal_counts_walls_without_native_numbers() {
+    let mut bench = Bench::open("cube.step", CUBE);
+    let walls: Vec<Value> = bench
+        .features("top")
+        .into_iter()
+        .filter(|row| row["kind"] == geometry::FACE && row["looks"] == "upright")
+        .map(|row| row["id"].clone())
+        .collect();
+    assert_eq!(walls.len(), 4, "{walls:?}");
+    let contour = spec::native_spec(spec::targets::OUTSIDE_PROFILE.as_str())
+        .unwrap()
+        .client_kinds[0]
+        .id;
+    let id = bench
+        .edit("add", None, json!({"kind":contour,"setup":"top","targets":{}}))
+        .unwrap()["opId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = op(&bench.snapshot(), &id)["targets"].clone();
+    let labels = presentation::DiagnosticLabels::new(Some(&bench.draft), Some(&bench.outline));
+    for (picked, walls_have, digits) in [
+        (1, "The picked wall has", ""),
+        (3, "3 picked walls have", "3"),
+    ] {
+        let refused = bench
+            .edit("edit", Some(&id), json!({"targets":{"faces":&walls[..picked]}}))
+            .unwrap_err();
+        let shown = labels.edit_text(&refused);
+        assert!(
+            shown.starts_with(&format!(
+                "Geometry selection was not applied. {walls_have} no wall band"
+            )),
+            "{shown}"
+        );
+        assert!(shown.contains("Pick "), "{shown}");
+        let numbers: String = shown.chars().filter(char::is_ascii_digit).collect();
+        assert_eq!(numbers, digits, "{shown}");
+        assert!(!refused.contains("face-"), "{refused}");
+        assert_eq!(op(&bench.snapshot(), &id)["targets"], before);
+    }
+}
+
 // A trace can take its chains from another operation. It follows that
 // operation's picks through edits and through a saved job, cannot form a
 // cycle or name a missing source, and holds its source in the job until it

@@ -28,10 +28,10 @@ pub fn direction(part: &Part, pick: AxisPick, toward: [f64; 3]) -> Result<[f64; 
             let record = part.analysis["faces"]
                 .as_array()
                 .and_then(|faces| faces.iter().find(|f| f["id"].as_u64() == Some(face as u64)))
-                .ok_or_else(|| format!("Face {face} is not in the part"))?;
+                .ok_or("The picked face is no longer in the model. Re-pick it.")?;
             if record["kind"] == "plane" {
                 return serde_json::from_value(record["direction"].clone())
-                    .map_err(|_| format!("Face {face} has no normal"));
+                    .map_err(|_| "The picked face has no normal".into());
             }
             crate::rotary_plan::rotary_line(part, &setting(Some(face), None)).map_err(|_| {
                 "Pick a planar face, a cylindrical or conical face, or an edge".to_string()
@@ -68,9 +68,9 @@ pub fn pick_point(part: &Part, pick: AxisPick) -> Result<[f64; 3], String> {
             let record = part.analysis["faces"]
                 .as_array()
                 .and_then(|faces| faces.iter().find(|f| f["id"].as_u64() == Some(face as u64)))
-                .ok_or_else(|| format!("Face {face} is not in the part"))?;
+                .ok_or("The picked face is no longer in the model. Re-pick it.")?;
             let centroid: [f64; 3] = serde_json::from_value(record["centroid"].clone())
-                .map_err(|_| format!("Face {face} has no centroid"))?;
+                .map_err(|_| "The picked face has no centroid")?;
             if record["kind"] == "plane" {
                 return Ok(centroid);
             }
@@ -82,7 +82,7 @@ pub fn pick_point(part: &Part, pick: AxisPick) -> Result<[f64; 3], String> {
             let points: Vec<[f64; 3]> = part.mesh["edges"]
                 .get(edge)
                 .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| format!("Edge {edge} is not in the part"))?
+                .ok_or("The picked edge is no longer in the model. Re-pick it.")?
                 .chunks_exact(3)
                 .map(|p| std::array::from_fn(|i| p[i].as_f64().unwrap_or(f64::NAN)))
                 .collect();
