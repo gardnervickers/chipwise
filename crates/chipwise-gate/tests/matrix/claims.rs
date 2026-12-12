@@ -1,6 +1,6 @@
 use super::{
     Axis::*, ChartKind::*, Claim, Expect::*, FIXED_AXIS_IGNORED, LEAD_LEAN_IGNORED,
-    STOCK_CONTOUR_FALLBACK, Strategy::*, XYZ, XYZA, XYZAC,
+    Strategy::*, XYZ, XYZA, XYZAC,
 };
 
 // Observed on the coupons in this test. Refusal can occur during pattern
@@ -44,7 +44,7 @@ pub(super) const CLAIMS: &[Claim] = &[
     (Contour, Cylinder, LeadLean, XYZ, Pass),
     (Contour, Cylinder, LeadLean, XYZA, Pass),
     (Contour, Cylinder, LeadLean, XYZAC, Pass),
-    // The cylinder arm in ops-prismatic/src/contour/stock.rs:130 skips stock rings.
+    // A cylindrical stock section cannot use the planar roughing calculation.
     (StockContour, Plane, Fixed, XYZ, Pass),
     (StockContour, Plane, Fixed, XYZA, Pass),
     (StockContour, Plane, Fixed, XYZAC, Pass),
@@ -57,48 +57,12 @@ pub(super) const CLAIMS: &[Claim] = &[
     (StockContour, Tilted, LeadLean, XYZ, Refuse),
     (StockContour, Tilted, LeadLean, XYZA, Refuse),
     (StockContour, Tilted, LeadLean, XYZAC, Refuse),
-    (
-        StockContour,
-        Cylinder,
-        Fixed,
-        XYZ,
-        Gap(STOCK_CONTOUR_FALLBACK),
-    ),
-    (
-        StockContour,
-        Cylinder,
-        Fixed,
-        XYZA,
-        Gap(STOCK_CONTOUR_FALLBACK),
-    ),
-    (
-        StockContour,
-        Cylinder,
-        Fixed,
-        XYZAC,
-        Gap(STOCK_CONTOUR_FALLBACK),
-    ),
-    (
-        StockContour,
-        Cylinder,
-        LeadLean,
-        XYZ,
-        Gap(STOCK_CONTOUR_FALLBACK),
-    ),
-    (
-        StockContour,
-        Cylinder,
-        LeadLean,
-        XYZA,
-        Gap(STOCK_CONTOUR_FALLBACK),
-    ),
-    (
-        StockContour,
-        Cylinder,
-        LeadLean,
-        XYZAC,
-        Gap(STOCK_CONTOUR_FALLBACK),
-    ),
+    (StockContour, Cylinder, Fixed, XYZ, RefuseCode("plan.unsupported_chart")),
+    (StockContour, Cylinder, Fixed, XYZA, RefuseCode("plan.unsupported_chart")),
+    (StockContour, Cylinder, Fixed, XYZAC, RefuseCode("plan.unsupported_chart")),
+    (StockContour, Cylinder, LeadLean, XYZ, RefuseCode("plan.unsupported_chart")),
+    (StockContour, Cylinder, LeadLean, XYZA, RefuseCode("plan.unsupported_chart")),
+    (StockContour, Cylinder, LeadLean, XYZAC, RefuseCode("plan.unsupported_chart")),
     // Trace supplies chart-normal poses, including changing axes around the cylinder.
     // Those poses are Pass::Poses (chipwise-ops-prismatic/src/trace.rs:187), so LeadLean is bypassed.
     (Trace, Plane, Fixed, XYZ, Pass),

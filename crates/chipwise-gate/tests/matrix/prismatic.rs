@@ -22,7 +22,7 @@ use chipwise_ops_prismatic::{
     wall::{WallBand, WallFinish, WallOptions},
 };
 
-use super::{ChartKind, Observation, Probe, STOCK_CONTOUR_FALLBACK, Strategy};
+use super::{Observation, Probe, Strategy};
 
 const FLAT: CutterShape = CutterShape::Flat { diameter: 0.8 };
 const BALL: CutterShape = CutterShape::Ball { diameter: 0.8 };
@@ -119,14 +119,7 @@ fn contour(probe: &Probe<'_>, stock_aware: bool) -> Observation {
             slot_stepdown: 0.25,
             slot_feed: FEED / 2.0,
         });
-        let observed = probe.plan(&stock_pattern, FLAT, links, config);
-        if probe.kind == ChartKind::Cylinder
-            && matches!(observed, Observation::Pass)
-            && stock_pattern.report().rough_rings == 0
-        {
-            return Observation::Gap(STOCK_CONTOUR_FALLBACK);
-        }
-        observed
+        probe.plan(&stock_pattern, FLAT, links, config)
     } else {
         probe.plan(&pattern, BALL, links, config)
     }

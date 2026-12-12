@@ -27,6 +27,7 @@ enum Strategy {
 enum Expect {
     Pass,
     Refuse,
+    RefuseCode(&'static str),
     Gap(&'static str),
 }
 
@@ -38,7 +39,6 @@ const XYZAC: &str = "xyzac-table-table";
 
 const FIXED_AXIS_IGNORED: &str = "cutting axes depart from the requested Fixed axis";
 const LEAD_LEAN_IGNORED: &str = "planner returned cuts without evaluating LeadLean";
-const STOCK_CONTOUR_FALLBACK: &str = "stock contour silently drops roughing on a cylinder";
 
 #[path = "../../chipwise-gate/tests/matrix/claims.rs"]
 mod claims;
