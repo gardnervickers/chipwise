@@ -1,6 +1,9 @@
 //! Clearance surfaces and fixed-obstacle certificates for canonical motion and lowering.
 
-use std::f64::consts::{FRAC_PI_4, TAU};
+use std::{
+    f64::consts::{FRAC_PI_4, TAU},
+    ops::Range,
+};
 
 use chipwise_contact::{
     ClearanceChecker, ClearanceScene, ContactError, DistanceSource, ObstacleKind, PoseCurve,
@@ -284,11 +287,17 @@ pub(super) fn assembly_radius(assembly: &Assembly) -> f64 {
     radius * (1.0 + 16.0 * f64::EPSILON)
 }
 
+/// The automatic surface encloses the scene and stock. On a
+/// cylindrical chart the stock's corners, `vertices[stock]`, may give way to
+/// `round`, the ends of an axis and a radius holding all the stock, asked
+/// for only there.
 pub(super) fn clearance_surface(
     passes: &[ResolvedPass],
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     vertices: &[Point3],
+    stock: Range<usize>,
+    round: impl FnOnce() -> Option<(Point3, Point3, f64)>,
     options: &LinkOptions,
 ) -> Result<Clearance, PlanError> {
     let first = passes.iter().flat_map(|pass| &pass.samples).next();
@@ -331,10 +340,26 @@ pub(super) fn clearance_surface(
                 return Err(error());
             }
             if let Some((point, axis, chart_radius)) = cylinder(job.chart) {
-                let radius = vertices
+                let reach = |vertex: Point3| radial(vertex - point, axis).length();
+                // Distance to a line is convex along the enclosure's spine.
+                // Adding its radius covers even a skew capsule. Use the box
+                // only without that proof: taking the tighter bound would
+                // let the coordinate frame change the route for cross bars.
+                let stock_reach = match round() {
+                    Some((start, end, radius)) => {
+                        (reach(start).max(reach(end)) + radius) * (1.0 + 64.0 * f64::EPSILON)
+                    }
+                    None => vertices[stock.clone()]
+                        .iter()
+                        .copied()
+                        .map(reach)
+                        .fold(0.0, f64::max),
+                };
+                let radius = vertices[..stock.start]
                     .iter()
-                    .map(|vertex| radial(*vertex - point, axis).length())
-                    .fold(chart_radius, f64::max);
+                    .chain(&vertices[stock.end..])
+                    .map(|vertex| reach(*vertex))
+                    .fold(chart_radius.max(stock_reach), f64::max);
                 Clearance::Cylinder {
                     point,
                     axis,

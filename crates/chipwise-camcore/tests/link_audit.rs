@@ -1284,3 +1284,164 @@ fn a_turn_about_the_bar_stays_at_the_first_clearance_rung() {
     }
     assert_eq!(turns, 1);
 }
+
+/// The automatic cylinder about a rotary chart holds round stock within
+/// the farther end of the blank's axis from the chart's axis plus the
+/// blank's radius, not the corners of the stock's box (#529), whichever way
+/// the linker reads the stock: the incoming snapshot, local stock or
+/// scoped local clearance. Blanks along, beside, across and skew to the
+/// chart's axis; a box blank, with no round proof, keeps its corners, while
+/// a cross bar keeps its round bound even when its corners are closer.
+#[test]
+fn automatic_cylinder_clearance_holds_round_stock_by_its_axis() {
+    let part = box_mesh(Point3::splat(-0.85), Point3::splat(0.85));
+    let scene = part_scene(&part);
+    let bvh = Bvh::new(&part);
+    let assembly = flat(0.45, 3.0);
+    let env = env(&bvh, &scene, &assembly);
+    let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, 1.82, Unit3::Y).unwrap();
+    let rows = Rows(
+        [-2.0, 2.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, angle)| {
+                Pass::chart_polyline(
+                    PassInfo::cut(i as u32, 0.0),
+                    Polyline2::new(vec![Point2::new(-1.0, angle), Point2::new(0.9, angle)])
+                        .unwrap(),
+                )
+            })
+            .collect(),
+    );
+    let job = job("rows round a blank", &chart, &rows);
+    let margin = cutting_options().clearance.safe_distance
+        + STOCK_MARGIN
+        + job.clearance_margin
+        + job.allowance
+        + BUDGET.total();
+    // Distance from the chart's axis.
+    let reach = |p: Point3| p.y.hypot(p.z);
+    let round = |start: Point3, end: Point3, radius: f64| {
+        let blank = StockBlank::Cylinder { start, end, radius };
+        (blank, reach(start).max(reach(end)) + radius, true)
+    };
+    let p = Point3::new;
+    let cases = [
+        round(p(-1.5, 0.0, 0.0), p(1.5, 0.0, 0.0), 2.0),
+        round(p(-1.5, 0.3, 0.0), p(1.5, 0.3, 0.0), 2.0),
+        round(p(-1.5, -0.2, 0.0), p(1.5, 0.2, 0.0), 2.0),
+        round(p(-1.5, -0.2, 0.25), p(1.5, 0.2, 0.25), 2.0),
+        (
+            StockBlank::Box(Aabb3 {
+                min: p(-1.5, -2.0, -2.0),
+                max: p(1.5, 2.0, 2.0),
+            }),
+            8.0_f64.sqrt(),
+            false,
+        ),
+        // The same cross bar at two clock angles. The box corners can
+        // move inside the round bound but the physical envelope is fixed.
+        (
+            StockBlank::Cylinder {
+                start: -Point3::Y * 3.,
+                end: Point3::Y * 3.,
+                radius: 0.5,
+            },
+            3.5,
+            false,
+        ),
+        {
+            let end = p(0., 12., 5.) * (3. / 13.);
+            (
+                StockBlank::Cylinder {
+                    start: -end,
+                    end,
+                    radius: 0.5,
+                },
+                3.5,
+                false,
+            )
+        },
+    ];
+    let mut cross_bar = None;
+    for (blank, expected, tighter) in cases {
+        if matches!(blank, StockBlank::Cylinder { .. }) && !tighter {
+            // Compare the *same* solid without resampling on a different
+            // dexel lattice. Changing coordinates must preserve its radius.
+            let analytic = chipwise_stockview::AnalyticStock::new(blank, BUDGET.total()).unwrap();
+            let resolved = resolve(&job, &env).unwrap();
+            let (_, report) = StandardLinker::new(cutting_options(), Some(&analytic))
+                .link_with_report(&resolved.passes, &job, &env)
+                .unwrap();
+            let Clearance::Cylinder { radius, .. } = report.clearance else {
+                panic!()
+            };
+            let held = radius - margin;
+            let reference = *cross_bar.get_or_insert(held);
+            assert!(held >= expected - 1e-9, "{blank:?}: {held} < {expected}");
+            assert!(
+                (held - reference).abs() <= 1e-9,
+                "{blank:?}: {held} vs {reference}"
+            );
+        }
+        let stock = stock(blank);
+        let bounds = stock.material_bounds().unwrap();
+        let corners = [bounds.min.y, bounds.max.y]
+            .into_iter()
+            .flat_map(|y| [bounds.min.z, bounds.max.z].map(|z| y.hypot(z)))
+            .fold(0.0, f64::max);
+        let scoped = {
+            let mut options = cutting_options();
+            options.stock.local_clearance = true;
+            StandardLinker::new(options, Some(&stock))
+        };
+        let incoming = StandardLinker::new(cutting_options(), Some(&stock));
+        for linker in [incoming.with_local_stock(), incoming, scoped] {
+            let resolved = resolve(&job, &env).unwrap();
+            let (spans, report) = linker
+                .link_with_report(&resolved.passes, &job, &env)
+                .unwrap_or_else(|e| panic!("{blank:?}: {e}"));
+            let Clearance::Cylinder {
+                point,
+                axis,
+                radius,
+            } = report.clearance
+            else {
+                panic!("{:?}", report.clearance)
+            };
+            assert!(point.length() < 1e-9 && axis.get().x.abs() > 1.0 - 1e-12);
+            let held = radius - margin;
+            // Holds the blank, and within the sampled model's slack of it.
+            assert!(held >= expected - 1e-9, "{blank:?}: {held} < {expected}");
+            assert!(
+                held <= expected + 2.0 * PITCH,
+                "{blank:?}: {held} > {expected}"
+            );
+            if matches!(blank, StockBlank::Cylinder { .. }) {
+                // A newly sampled dexel lattice has its own error bound.
+                // The automatic surface must include its full allowance.
+                let required = expected + 2.0 * stock.sampling_error();
+                assert!(
+                    (held - required).abs() <= 1e-9,
+                    "{blank:?}: {held} vs {required}"
+                );
+            }
+            if tighter {
+                assert!(
+                    held < corners - 0.5,
+                    "{blank:?}: {held} vs corners {corners}"
+                );
+            }
+            let path = Toolpath {
+                op: job.op.clone(),
+                tool: job.tool.clone(),
+                spans,
+                tolerance: resolved.tolerance,
+            };
+            // Replayed moves stay clear; the rows miss the bar across the
+            // axis, so removal is not asked for.
+            audit(&path, &scene, &assembly, &stock)
+                .unwrap_or_else(|failure| panic!("{blank:?}: {failure:?}"));
+        }
+    }
+}
