@@ -855,18 +855,27 @@ fn strategy(op: &Op, include_tabs: bool) -> String {
         items.push(format!("plunge {} mm/min", integer(plunge)));
     }
     // Show the active lead shapes, ignoring hidden exit settings when mirrored.
-    let mut lead = |name: &str, arc, line, vertical| {
+    let mut lead = |name: &str, [arc, sweep, line, perpendicular, vertical]: [P; 5]| {
         let positive = |key| p.number(key).filter(|v| *v > 0.0);
-        let shape = match (positive(arc), positive(line)) {
-            (Some(radius), Some(line)) => {
-                format!(
-                    "arc {} mm with a {} mm line",
-                    posted_length(radius, 3),
-                    posted_length(line, 3)
-                )
+        // A quarter arc and a line along its tangent go without saying.
+        let arc = positive(arc).map(|radius| {
+            let sweep = p
+                .number(sweep)
+                .filter(|sweep| *sweep != 90.0)
+                .map_or_else(String::new, |sweep| format!(" over {}°", compact(sweep)));
+            format!("arc {} mm{sweep}", posted_length(radius, 3))
+        });
+        let square = if p.flag(perpendicular) {
+            "perpendicular "
+        } else {
+            ""
+        };
+        let shape = match (arc, positive(line)) {
+            (Some(arc), Some(line)) => {
+                format!("{arc} with a {} mm {square}line", posted_length(line, 3))
             }
-            (Some(radius), None) => format!("arc {} mm", posted_length(radius, 3)),
-            (None, Some(line)) => format!("line {} mm", posted_length(line, 3)),
+            (Some(arc), None) => arc,
+            (None, Some(line)) => format!("{square}line {} mm", posted_length(line, 3)),
             // The linker requires a lateral component for a vertical arc.
             (None, None) => return,
         };
@@ -878,14 +887,30 @@ fn strategy(op: &Op, include_tabs: bool) -> String {
             ));
         }
     };
-    lead("lead-in", P::LeadInRadius, P::LeadInLine, P::LeadInVertical);
+    lead(
+        "lead-in",
+        [
+            P::LeadInRadius,
+            P::LeadInSweep,
+            P::LeadInLine,
+            P::LeadInPerpendicular,
+            P::LeadInVertical,
+        ],
+    );
     if p.flag(P::LeadOutDifferent) {
         lead(
             "lead-out",
-            P::LeadOutRadius,
-            P::LeadOutLine,
-            P::LeadOutVertical,
+            [
+                P::LeadOutRadius,
+                P::LeadOutSweep,
+                P::LeadOutLine,
+                P::LeadOutPerpendicular,
+                P::LeadOutVertical,
+            ],
         );
+    }
+    if let Some(overlap) = p.number(P::LeadOverlap).filter(|v| *v > 0.0) {
+        items.push(format!("overlap {} mm", posted_length(overlap, 3)));
     }
     if let Some(value) = p.number(P::Engagement) {
         items.push(format!("{} % engagement", compact(value)));
@@ -1034,33 +1059,54 @@ fn op_row(
         };
         notes.push(Tagged::new("Detail", format!("Path control {detail}")));
     }
-    let rpm =
-        if let Some(speeds) = section.and_then(|section| section.spindle_speeds_rpm.as_deref()) {
-            let mut rendered = Vec::new();
-            for speed in speeds.iter().copied().map(integer) {
-                if !rendered.contains(&speed) {
-                    rendered.push(speed);
-                }
+    // Where the post read the program back, the speed and feed are what it
+    // runs at; several read "Varies", with each named in a detail.
+    // Too many to list read as their range.
+    let mut programmed = |values: &[f64], range: Option<[f64; 2]>, what: &str, unit: &str| {
+        let mut rendered = Vec::new();
+        for value in values.iter().copied().map(integer) {
+            if !rendered.contains(&value) {
+                rendered.push(value);
             }
-            let text = match rendered.as_slice() {
-                [] => MISSING.into(),
-                [speed] => speed.clone(),
-                _ => {
-                    notes.push(Tagged::new(
-                        "Detail",
-                        format!("Programmed spindle speeds {} rpm", rendered.join(", ")),
-                    ));
-                    "Varies".into()
-                }
-            };
-            Cell {
-                text,
-                overridden: false,
-                invalid: false,
+        }
+        let text = match (range, rendered.as_slice()) {
+            (_, []) => MISSING.into(),
+            (None, [value]) => value.clone(),
+            (range, _) => {
+                let detail = match range {
+                    Some(range) => {
+                        let [slowest, fastest] = range.map(integer);
+                        format!("Programmed {what} from {slowest} to {fastest} {unit}")
+                    }
+                    None => format!("Programmed {what} {} {unit}", rendered.join(", ")),
+                };
+                notes.push(Tagged::new("Detail", detail));
+                "Varies".into()
             }
-        } else {
-            cell(p.get(P::Rpm), None, integer)
         };
+        Cell {
+            text,
+            overridden: false,
+            invalid: false,
+        }
+    };
+    let rpm = match section.and_then(|section| section.spindle_speeds_rpm.as_deref()) {
+        Some(speeds) => programmed(speeds, None, "spindle speeds", "rpm"),
+        None => cell(p.get(P::Rpm), None, integer),
+    };
+    // An operation with no cutting move, as a drilling cycle, shows its feed.
+    let feed = match section
+        .and_then(|section| section.cut_feeds.as_ref())
+        .filter(|feeds| !feeds.listed.is_empty())
+    {
+        Some(feeds) => programmed(
+            &feeds.listed,
+            feeds.range.filter(|_| feeds.more),
+            "cutting feeds",
+            "mm/min",
+        ),
+        None => cell(p.get(P::Feed), None, integer),
+    };
     let tool = op_tool_numbers(section, tool_key(input, op).as_ref(), setup_tools)
         .iter()
         .map(|number| format!("T{number}"))
@@ -1103,7 +1149,7 @@ fn op_row(
         hint: strategy(op, setup.fixture != "plate"),
         tool,
         rpm,
-        feed: cell(p.get(P::Feed), None, integer),
+        feed,
         ap: cell(p.get(P::Ap), None, length),
         ae: cell(p.get(P::Ae), None, length),
         z,

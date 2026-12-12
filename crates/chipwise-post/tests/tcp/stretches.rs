@@ -135,6 +135,75 @@ impl tcp::StretchStore for Table {
     }
 }
 
+// Each operation reports the feeds its own cutting moves run at, in the
+// order it first runs at them, the same posted whole, posted fresh by
+// operation and taken from kept stretches, and the program is unchanged.
+#[test]
+fn each_operation_reports_its_cutting_feeds_from_fresh_and_kept_stretches() {
+    let mut job = three_operations("xyz");
+    let feeds = [
+        [300., 200., 300., 250., 200., 300., 400.],
+        [120.; 7],
+        [500., 500., 450., 500., 500., 500., 500.],
+    ];
+    let mut moves = job.lowered.items.iter_mut().filter_map(|item| match item {
+        LoweredItem::Move(motion) => Some(motion),
+        _ => None,
+    });
+    for feed in feeds.into_iter().flatten() {
+        moves.next().unwrap().feed = Feed::PerMinute(feed);
+    }
+    assert!(moves.next().is_none());
+    let post = tcp::lookup("linuxcnc-tcp").unwrap();
+    let options = Options::default();
+    let whole = tcp::post_whole(&job.request(), post.as_ref(), &options).unwrap();
+    let table = Table::default();
+    // The first post keeps each stretch, the second takes them all.
+    for _ in 0..2 {
+        let kept = tcp::post_with_stretches(
+            &job.request(),
+            post.as_ref(),
+            &options,
+            None,
+            Some(&table),
+        )
+        .unwrap();
+        assert_eq!(kept.text, whole.text);
+        assert_eq!(kept.cut_feeds, whole.cut_feeds);
+    }
+    assert_eq!(*table.counts.lock().unwrap(), [3, 3]);
+    let expected = [
+        (vec![300., 200., 250., 400.], [200., 400.]),
+        (vec![120.], [120., 120.]),
+        (vec![500., 450.], [450., 500.]),
+    ];
+    assert_eq!(whole.cut_feeds.len(), expected.len());
+    for (feeds, (listed, range)) in whole.cut_feeds.iter().zip(expected) {
+        assert_eq!(
+            feeds,
+            &tcp::CutFeeds {
+                listed,
+                more: false,
+                range: Some(range),
+            }
+        );
+    }
+}
+
+// However many feeds an operation cuts at, it lists the first few in order
+// and keeps the range of them all.
+#[test]
+fn cut_feeds_list_a_bounded_few_and_keep_the_range() {
+    let mut feeds = tcp::CutFeeds::default();
+    for feed in (0..1000).map(|i| 1000. - f64::from(i % 20) * 10.) {
+        feeds.add(feed);
+    }
+    assert_eq!(feeds.listed.len(), tcp::CutFeeds::LISTED);
+    assert_eq!(feeds.listed[..3], [1000., 990., 980.]);
+    assert!(feeds.more);
+    assert_eq!(feeds.range, Some([810., 1000.]));
+}
+
 #[test]
 fn stretches_after_an_edit_that_leaves_the_state_are_kept() {
     for (dialect, mut job, options) in jobs() {

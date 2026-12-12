@@ -5,14 +5,14 @@ use std::time::Instant;
 use chipwise_camcore::{
     axis::{Fixed, MachineAdmissible},
     chart::PlaneChart,
-    link::StandardLinker,
+    link::{LeadLog, LeadSelection, LeadShape, LeadStyle, LinkOptions, StandardLinker},
     pipeline::{self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanOptions, Projection},
     select::{Selection, Target},
 };
 use chipwise_contact::ClearanceScene;
 use chipwise_dexel::stock::{Settings, StockShape};
 use chipwise_gcode::contract::SegmentKind;
-use chipwise_geom::{Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
+use chipwise_geom::{Curve3, Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
 use chipwise_sim::motion::interpret_with_kinematics;
@@ -134,6 +134,87 @@ fn floor_fixtures_replay_canonical_and_linuxcnc() {
             ..L4Options::new("xyz")
         };
         accepted(&run_case_with_l4(&case, &options, l4).unwrap());
+    }
+}
+
+/// A lead set on a floor finish, offered as the flat finish offers it: the
+/// lead, the same lead on a vertical arc from above the floor stock, then
+/// none. Each horizontal lead arc joins its pass at a floor level, every end
+/// that went without the lead set says why, and replay finds no gouge. Zigzag
+/// rows that end against walls and offset loops on two levels take it alike.
+#[test]
+fn floor_leads_join_passes_at_the_floor_or_say_why_not() {
+    for kind in Coupon::ALL {
+        let mut case = coupon(kind).unwrap();
+        let lead = LeadShape {
+            radius: 0.5,
+            sweep: std::f64::consts::FRAC_PI_2,
+            line_length: 0.0,
+            perpendicular: false,
+            vertical_radius: 0.0,
+        };
+        let log = LeadLog::default();
+        let (finish, _) = replan_with_links(&case, coupon_options(kind), false, |links| {
+            let styles = vec![
+                LeadStyle::Shape(lead),
+                LeadStyle::Shape(LeadShape {
+                    vertical_radius: 0.5,
+                    ..lead
+                }),
+                LeadStyle::None,
+            ];
+            links.lead_in = styles.clone();
+            links.lead_out = styles;
+            links.cutting_leads = true;
+            links.lead_log = Some(log.clone());
+        })
+        .unwrap();
+        let pieces = log.pieces();
+        let mut taken = 0;
+        for piece in &pieces {
+            for (used, blocked) in [
+                (piece.lead_in, piece.lead_in_blocked),
+                (piece.lead_out, piece.lead_out_blocked),
+            ] {
+                match used {
+                    LeadSelection::Style { scale, .. } => {
+                        taken += 1;
+                        assert!(scale == 1.0 || blocked.is_some(), "{piece:?}");
+                    }
+                    _ => assert!(blocked.is_some(), "{} {piece:?}", case.id),
+                }
+            }
+        }
+        let floors = match kind {
+            Coupon::FilletedIsland => &[-1.5][..],
+            Coupon::TwoLevels => &[-0.85, -1.9][..],
+        };
+        let mut arcs = 0;
+        for span in &finish.path.spans {
+            let Span::ConstantAxis { moves, .. } = span else {
+                continue;
+            };
+            for motion in moves.iter().filter(|m| m.kind == MoveKind::Lead) {
+                let (from, to) = (motion.curve.start(), motion.curve.end());
+                if matches!(motion.curve, Curve3::Arc { .. }) && (from.z - to.z).abs() < 1e-9 {
+                    assert!(
+                        floors.iter().any(|z| (z - from.z).abs() < 1e-9),
+                        "{}: a lead arc at Z{}",
+                        case.id,
+                        from.z
+                    );
+                    arcs += 1;
+                }
+            }
+        }
+        eprintln!(
+            "{}: {} pieces, {taken} ends on their lead, {arcs} floor lead arcs",
+            case.id,
+            pieces.len()
+        );
+        assert!(taken > 0 && arcs > 0, "{}", case.id);
+        case.operations[1] = finish;
+        accepted(&run_case(&case, &RunOptions::default()).unwrap());
     }
 }
 
@@ -275,32 +356,41 @@ fn accepted(report: &CaseReport) {
 }
 
 fn replan(case: &Case, kind: Coupon) -> Result<(Operation, f64), Error> {
-    replan_with_options(
-        case,
-        FloorOptions {
-            stepover_mm: 0.9,
-            floor_allowance_mm: 0.0,
-            wall_allowance_mm: 0.0,
-            direction: FloorDirection::Climb,
-            detect_z: None,
-            pattern: match kind {
-                Coupon::FilletedIsland => FloorPattern::Parallel {
-                    angle_rad: Some(0.0),
-                    zigzag: true,
-                },
-                Coupon::TwoLevels => FloorPattern::Offset { inside_out: true },
+    replan_with_options(case, coupon_options(kind), false)
+}
+
+fn coupon_options(kind: Coupon) -> FloorOptions {
+    FloorOptions {
+        stepover_mm: 0.9,
+        floor_allowance_mm: 0.0,
+        wall_allowance_mm: 0.0,
+        direction: FloorDirection::Climb,
+        detect_z: None,
+        pattern: match kind {
+            Coupon::FilletedIsland => FloorPattern::Parallel {
+                angle_rad: Some(0.0),
+                zigzag: true,
             },
-            boundary_cleanup: false,
-            cut_over_holes_mm: 0.0,
+            Coupon::TwoLevels => FloorPattern::Offset { inside_out: true },
         },
-        false,
-    )
+        boundary_cleanup: false,
+        cut_over_holes_mm: 0.0,
+    }
 }
 
 fn replan_with_options(
     case: &Case,
     options: FloorOptions,
     precleared: bool,
+) -> Result<(Operation, f64), Error> {
+    replan_with_links(case, options, precleared, |_| {})
+}
+
+fn replan_with_links(
+    case: &Case,
+    options: FloorOptions,
+    precleared: bool,
+    links: impl FnOnce(&mut LinkOptions),
 ) -> Result<(Operation, f64), Error> {
     let error = |err: &dyn std::fmt::Display| Error::Invalid(format!("{}: {err}", case.id));
     let finish = &case.operations[1];
@@ -434,7 +524,9 @@ fn replan_with_options(
     };
     let selected = job.with_selection(&selection);
     // The 0.40 mm preparation skin can occupy a partial dexel cell.
-    let linker = StandardLinker::new(pattern.link_options(0.50, 0.50), Some(&stock));
+    let mut link_options = pattern.link_options(0.50, 0.50);
+    links(&mut link_options);
+    let linker = StandardLinker::new(link_options, Some(&stock));
     let plan_options = PlanOptions {
         local_stock_bounds: true,
         ..PlanOptions::default()

@@ -986,7 +986,25 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         "auto"
     };
 
-    let mut params = calculated_params(op, input.stock, geometry, calculated, tool);
+    // Values derived from other settings read them as planned, with this
+    // view's edits, so an edit that changes the default it implies, as wear
+    // compensation does the lead's, shows that default.
+    let edited = edit.filter(|edit| !edit.params.is_empty()).map(|edit| {
+        let mut edited = op.clone();
+        for (key, value) in &edit.params {
+            if let Some(native) = native_param(op.kind.as_str(), client_param(key)) {
+                edited.overrides.insert(native.into(), value.clone());
+            }
+        }
+        edited
+    });
+    let mut params = calculated_params(
+        edited.as_ref().unwrap_or(op),
+        input.stock,
+        geometry,
+        calculated,
+        tool,
+    );
     // Tool selection already has dedicated ID, source and description fields.
     // Keeping the native tool parameter here leaks the ID into report overrides.
     params.remove("tool");

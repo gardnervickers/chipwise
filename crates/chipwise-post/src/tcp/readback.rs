@@ -20,8 +20,8 @@ use chipwise_kinematics::{
 use chipwise_toolpath::{CompensationChange, MoveKind, RepositionReason};
 
 use super::{
-    AxisDeparture, Checks, DecodedMove, Error, ErrorKind, OperationHeights, Request, TcpMove, abc,
-    commanded_config,
+    AxisDeparture, Checks, CutFeeds, DecodedMove, Error, ErrorKind, OperationHeights, Request,
+    TcpMove, abc, commanded_config,
     curve::{Curve, arc_error_bound, plane_axes},
     emit::{Piece, Plan, Rate, SYNC_PITCH_FORMAT, Stretch, error, move_semantic},
     joints, pivot, xyz,
@@ -45,6 +45,7 @@ pub(super) struct Evidence {
     pub axis: (Option<AxisDeparture>, Option<usize>),
     pub mapping: Vec<DecodedMove>,
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
+    pub cut_feeds: Vec<CutFeeds>,
     pub operation_heights: Vec<OperationHeights>,
     pub decoded: TracedProgram,
 }
@@ -245,6 +246,7 @@ pub(super) fn verify(
     let mut incoming_blend_mm = carry.incoming_blend_mm;
     let mut mapping = Vec::with_capacity(plan.pieces.len());
     let mut spindle_speeds_rpm = vec![Vec::new(); request.lowered.ops.len()];
+    let mut cut_feeds = vec![CutFeeds::default(); request.lowered.ops.len()];
     let mut operation_heights = plan.posted.operation_heights.clone();
     // The operation and end point of the last upward fed move of a withdrawal.
     let mut fed_withdrawal = None;
@@ -353,6 +355,12 @@ pub(super) fn verify(
                 speeds.push(segment.spindle_rpm);
             }
         }
+        if motion.semantic == MoveKind::Cut
+            && segment.is_feed()
+            && let Some(feed) = segment.feed_mm_min
+        {
+            cut_feeds[motion.op].add(feed);
+        }
         mapping.push(DecodedMove {
             line: piece.line,
             move_index: piece.move_index,
@@ -422,6 +430,7 @@ pub(super) fn verify(
             axis,
             mapping,
             spindle_speeds_rpm,
+            cut_feeds,
             operation_heights,
             decoded: readback,
         },

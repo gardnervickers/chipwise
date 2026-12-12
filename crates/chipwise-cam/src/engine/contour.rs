@@ -8,7 +8,7 @@
 //! shared Selection API.
 
 use chipwise_camcore::{
-    link::{EntryStyle, LeadLog, LeadSelection, LeadShape, LeadStyle},
+    link::{EntryStyle, LeadLog, LeadShape, LeadStyle},
     pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
@@ -27,7 +27,7 @@ use super::ramp_feed::RAMP_FEED_READOUT;
 use super::spec::params::{self, Param, SettingSource};
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
-    leads::{LeadEnd, Leads, outcomes},
+    leads::{Leads, WEAR_LEAD_LINE_MM, outcomes_except, shape_set},
 };
 
 mod stock_links;
@@ -505,17 +505,10 @@ impl NextPlanner for Planner {
         }
         // Leads that were shortened or replaced go on the planning record.
         // The lead with its vertical arc is the lead that was asked for.
-        planned.record.leads = outcomes(&lead_log.pieces())
-            .into_iter()
-            .filter(|lead| {
-                let end = match lead.end {
-                    LeadEnd::In => 0,
-                    LeadEnd::Out => 1,
-                };
-                !(lifted[end]
-                    && matches!(lead.used, LeadSelection::Style { index: 1, scale } if scale == 1.0))
-            })
-            .collect();
+        planned.record.leads = outcomes_except(
+            &lead_log.pieces(),
+            lifted.map(|lifted| 1 + usize::from(lifted)),
+        );
         planned.spindle_rpm = Some(spindle);
         Ok(planned)
     }
@@ -851,12 +844,12 @@ fn leads<'a>(
     let radius = diameter.map_or(1.0, |diameter| Leads::default_radius(diameter / 2.0));
     let leads =
         Leads::read(get, radius).map_err(|message| message.trim_end_matches('.').to_owned())?;
-    if wear
-        && !Leads::shape_keys()
-            .into_iter()
-            .any(|key| get(key).is_some())
-    {
-        return Ok((Lead::Line(2.0), Lead::Line(2.0), leads.overlap));
+    if wear && !shape_set(get) {
+        return Ok((
+            Lead::Line(WEAR_LEAD_LINE_MM),
+            Lead::Line(WEAR_LEAD_LINE_MM),
+            leads.overlap,
+        ));
     }
     let lead = |shape: Option<_>| shape.map_or(Lead::None, Lead::Shape);
     Ok((lead(leads.lead_in), lead(leads.lead_out), leads.overlap))

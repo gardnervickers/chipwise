@@ -593,12 +593,17 @@ pub(crate) enum ProgramParam {
     Through,
     ParallelsClearX,
     LeadInRadius,
+    LeadInSweep,
     LeadInLine,
+    LeadInPerpendicular,
     LeadInVertical,
     LeadOutDifferent,
     LeadOutRadius,
+    LeadOutSweep,
     LeadOutLine,
+    LeadOutPerpendicular,
     LeadOutVertical,
+    LeadOverlap,
 }
 
 impl ProgramParam {
@@ -634,12 +639,17 @@ impl ProgramParam {
             Self::Through => &["through"],
             Self::ParallelsClearX => &["parallelsClearX"],
             Self::LeadInRadius => &["leadInRadius"],
+            Self::LeadInSweep => &["leadInSweep"],
             Self::LeadInLine => &["leadInLine"],
+            Self::LeadInPerpendicular => &["leadInPerpendicular"],
             Self::LeadInVertical => &["leadInVertical"],
             Self::LeadOutDifferent => &["leadOutDifferent"],
             Self::LeadOutRadius => &["leadOutRadius"],
+            Self::LeadOutSweep => &["leadOutSweep"],
             Self::LeadOutLine => &["leadOutLine"],
+            Self::LeadOutPerpendicular => &["leadOutPerpendicular"],
             Self::LeadOutVertical => &["leadOutVertical"],
+            Self::LeadOverlap => &["leadOverlap"],
         }
     }
 }
@@ -854,10 +864,23 @@ pub struct Section {
     pub end_line: Option<u64>,
     pub tool_numbers: Option<Vec<u32>>,
     pub spindle_speeds_rpm: Option<Vec<f64>>,
+    /// Programmed feeds of the operation's cutting moves.
+    pub cut_feeds: Option<CutFeeds>,
     pub bottom_z_mm: Option<f64>,
     /// Checked work-coordinate heights from the post for this operation.
     pub heights: OperationHeights,
     pub path_control: Option<PathControl>,
+}
+
+/// The programmed feeds of an operation's cutting moves, in mm/min: the
+/// first few distinct feeds in program order, whether there are more, and
+/// the range of them all.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CutFeeds {
+    pub listed: Vec<f64>,
+    pub more: bool,
+    pub range: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Deserialize)]

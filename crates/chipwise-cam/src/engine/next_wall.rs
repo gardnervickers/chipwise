@@ -267,12 +267,12 @@ impl NextPlanner for Planner {
             floor_skin_mm: (input.job().prefs().finish_allowance.values().1 - floor_clearance)
                 .max(0.0),
         };
-        let (Some(lead_in), Some(lead_out)) = (leads.lead_in, leads.lead_out) else {
+        if leads.lead_in.is_none() || leads.lead_out.is_none() {
             return Err(error(
                 "Wall finishing needs a lead-in and a lead-out arc or line, so the tool reaches depth off the wall."
                     .into(),
             ));
-        };
+        }
         let pattern = WallFinish::new(bands.clone(), options).with_mesh_reserve(reserve);
         let mut links = pattern.link_options();
         // The user's lead comes first; the pattern's tangent line stays as
@@ -280,19 +280,9 @@ impl NextPlanner for Planner {
         // Where floor stock stands under the lead, the same lead with a
         // vertical arc starts above it and cuts down to depth off the wall.
         let rise = options.lead_radius_mm.max(2.0 * options.floor_skin_mm);
-        for (styles, lead) in [
-            (&mut links.lead_in, lead_in),
-            (&mut links.lead_out, lead_out),
-        ] {
+        for styles in [&mut links.lead_in, &mut links.lead_out] {
             let line = styles[1];
-            *styles = vec![LeadStyle::Shape(lead)];
-            if lead.vertical_radius == 0.0 {
-                styles.push(LeadStyle::Shape(LeadShape {
-                    vertical_radius: rise,
-                    ..lead
-                }));
-            }
-            styles.extend([
+            *styles = vec![
                 line,
                 LeadStyle::Shape(LeadShape {
                     radius: 0.0,
@@ -301,8 +291,9 @@ impl NextPlanner for Planner {
                     perpendicular: false,
                     vertical_radius: rise,
                 }),
-            ]);
+            ];
         }
+        let lead_record = leads.offer(&mut links, |_| Some(rise));
         if let Some(clearance) = operation.overrides().get(CLEARANCE.key()) {
             let z = CLEARANCE
                 .decode(Some(clearance))
@@ -378,6 +369,7 @@ impl NextPlanner for Planner {
             used_pattern = &retry_pattern;
         }
         planned.spindle_rpm = Some(rpm);
+        planned.record.leads = lead_record.outcomes();
         if planned.path.is_some() {
             let report = used_pattern.report().expect("planned wall pattern");
             let bands: Vec<_> = report

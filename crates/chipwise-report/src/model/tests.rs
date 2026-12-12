@@ -500,6 +500,45 @@ fn current_post_sections_supply_all_programmed_spindle_speeds() {
     assert!(rpm.overridden && rpm.invalid);
 }
 
+// The feed is the programmed feed of the operation's cutting moves, as a
+// profile that roughs at one feed and finishes at another posts them, and
+// their range where the post lists only some. One with no cutting move,
+// and a stale post, show the feed setting.
+#[test]
+fn current_post_sections_supply_the_programmed_cutting_feeds() {
+    let mut value = ready();
+    value["job"]["setups"] = json!([{"id":"top", "ops":[
+        {"id":"profile", "params":{"feed":{"value":5000,"source":"calc"}}},
+        {"id":"finish", "params":{"feed":{"value":5000,"source":"calc"}}},
+        {"id":"adaptive", "params":{"feed":{"value":5000,"source":"calc"}}},
+        {"id":"drill", "params":{"feed":{"value":300,"source":"calc"}}},
+    ]}]);
+    value["post"]["sections"] = json!([
+        {"setup":"top", "op":"profile",
+            "cutFeeds":{"listed":[5000., 3539.4], "more":false, "range":[3539.4, 5000.]}},
+        {"setup":"top", "op":"finish",
+            "cutFeeds":{"listed":[3539.], "more":false, "range":[3539., 3539.]}},
+        {"setup":"top", "op":"adaptive",
+            "cutFeeds":{"listed":[4000., 4100.], "more":true, "range":[1200.2, 5000.]}},
+        {"setup":"top", "op":"drill", "cutFeeds":{"listed":[], "more":false, "range":null}},
+    ]);
+    let sheet = build(value.clone());
+    let [profile, finish, adaptive, drill] = &sheet.setups[0].ops[..] else {
+        panic!()
+    };
+    let detail = |row: &OpRow, text: &str| row.notes.iter().any(|note| note.text == text);
+    assert_eq!(profile.feed.text, "Varies");
+    assert!(detail(profile, "Programmed cutting feeds 5000, 3539 mm/min."));
+    assert_eq!(finish.feed.text, "3539");
+    assert_eq!(adaptive.feed.text, "Varies");
+    assert!(detail(adaptive, "Programmed cutting feeds from 1200 to 5000 mm/min."));
+    assert_eq!(drill.feed.text, "300");
+
+    value["post"]["rev"] = 13.into();
+    let draft = build(value);
+    assert_eq!(draft.setups[0].ops[1].feed.text, "5000");
+}
+
 #[test]
 fn current_post_sections_supply_each_operations_path_control() {
     let mut value = ready();
@@ -1122,6 +1161,24 @@ fn lead_settings_read_in_plain_words_and_the_detail_states_the_lead() {
             "leadInRadius":{"value":0,"source":"override"},
             "leadInVertical":{"value":0.5,"source":"override"},
         }},
+        {"params":{
+            "leadInRadius":{"value":3,"source":"override"},
+            "leadInSweep":{"value":45,"source":"override"},
+            "leadInLine":{"value":2,"source":"override"},
+            "leadInPerpendicular":{"value":true,"source":"override"},
+            "leadOutDifferent":{"value":true,"source":"override"},
+            "leadOutRadius":{"value":0,"source":"override"},
+            "leadOutSweep":{"value":30,"source":"override"},
+            "leadOutLine":{"value":1,"source":"override"},
+            "leadOutPerpendicular":{"value":true,"source":"override"},
+            "leadOverlap":{"value":0.5,"source":"override"},
+        }},
+        {"params":{
+            "leadInRadius":{"value":1.5,"source":"calc"},
+            "leadInSweep":{"value":90,"source":"default"},
+            "leadInPerpendicular":{"value":false,"source":"default"},
+            "leadOverlap":{"value":0,"source":"default"},
+        }},
     ]}]}}));
     let ops = &sheet.setups[0].ops;
     assert_eq!(ops[0].hint, "lead-in arc 2.0 mm");
@@ -1133,6 +1190,13 @@ fn lead_settings_read_in_plain_words_and_the_detail_states_the_lead() {
         "lead-in arc 1.25 mm, vertical lead-in arc 0.5 mm, lead-out arc 1.0 mm with a 2.0 mm line, vertical lead-out arc 0.25 mm"
     );
     assert_eq!(ops[4].hint, "");
+    // A sweep other than a quarter, a perpendicular line and an overlap are
+    // stated; a lead out with no arc has no sweep to state.
+    assert_eq!(
+        ops[5].hint,
+        "lead-in arc 3.0 mm over 45° with a 2.0 mm perpendicular line, lead-out perpendicular line 1.0 mm, overlap 0.5 mm"
+    );
+    assert_eq!(ops[6].hint, "lead-in arc 1.5 mm");
     let overrides: Vec<_> = ops[1]
         .notes
         .iter()
