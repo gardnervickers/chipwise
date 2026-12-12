@@ -7,8 +7,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { STOCK_SCALE, scalePosition } from '../../view/volume.js';
 import { S, lensSig, redraw, tagsSig, toastSig, viewport, version } from '../app/state.ts';
 import { setFocus } from '../app/select.ts';
-import { chainAction } from '../app/chains.ts';
-import { dragBottom, openOp, pickChip, pickDone, syncSnaps } from '../app/picking.ts';
+import { dragBottom, pickChip, pickDone, syncSnaps } from '../app/picking.ts';
 import { store } from '../lib/format.ts';
 import { Icon, IconButton, cx } from './kit.tsx';
 
@@ -89,14 +88,9 @@ function PickChip() {
   version.value;
   const chip = pickChip();
   if (!chip) return null;
-  const op = openOp();
   return <div class="pickchip" role="status">
     <b>{chip.what}</b><small>{chip.state}</small>
-    {chip.chain ? <>
-      <button class="btn small quiet" disabled={!chip.chain.canJoin} aria-pressed={chip.chain.joined} onClick={() => chainAction(op, 'chain-join')}>Close</button>
-      <button class="btn small primary" disabled={!chip.chain.valid} onClick={() => chainAction(op, 'chain-apply')}>{chip.chain.label}</button>
-      <button class="btn small quiet" onClick={() => chainAction(op, 'chain-cancel')}>Cancel</button>
-    </> : <button class="btn small primary" onClick={pickDone}>Done</button>}
+    <button class="btn small primary" onClick={pickDone}>Done</button>
   </div>;
 }
 

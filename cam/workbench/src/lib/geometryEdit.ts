@@ -1,0 +1,378 @@
+// What a toolpath cuts as the Geometry tab lists it: face sets and edge
+// chains, and the one item being picked. The host keeps face sets as runs
+// of its face list (`faceSetSizes`, contracts/picks.js). Pure, so node tests
+// drive every transition; ui/GeometryEditor.tsx draws it and the app does
+// the picking, saving and drawing on the part.
+import { chainsFor, hasChainSource, missingEdges, overrideChains } from '../../contracts/chains.js';
+import { faceKey as keyOf, faceSetsOf, withFaceSets } from '../../contracts/picks.js';
+
+export type FaceId = string | number;
+// Where the tool runs against a chain, where the host offers it: `inside`
+// is inside a closed chain or left of an open one along its travel,
+// `outside` outside or right, `on` centred. `offset` is in mm: positive
+// toward the chosen side, negative toward the chain; centred, positive is
+// outside a closed chain and left of an open one.
+export type Side = 'inside' | 'outside' | 'on';
+export interface Chain {edges: string[], closed: boolean, reversed?: boolean, startExtension?: number, endExtension?: number, side?: Side, offset?: number}
+export type ItemKind = 'faces' | 'chain';
+export type ExtensionKey = 'startExtension' | 'endExtension';
+
+// What the host takes for this toolpath, read from its schema targets. The
+// host places chains (side and offset) only in the setup's own frame, so an
+// indexed toolpath (one with its own tool direction) takes no placement.
+export interface Caps {faces: boolean, chains: string[], extensions: boolean, closures: string[], placement: boolean}
+export function capsOf(t: any, indexed = false): Caps {
+  return {faces:Boolean(t?.faces?.length), chains:t?.chainKinds ?? [], extensions:Boolean(t?.chainExtensions), closures:t?.chainClosures ?? [],
+    placement:t?.chainPlacement === true && !indexed};
+}
+
+export const takesChain = (caps: Caps, chain: Chain) => caps.chains.includes(chain.closed ? 'closed' : 'open');
+// An area loop bounds material; only a followed or open chain has a direction.
+export const directed = (caps: Caps, chain: Chain) => !chain.closed || !caps.closures.length;
+const extended = (chain: Chain) => Boolean(chain.startExtension || chain.endExtension);
+const placed = (chain: Chain) => chain.side != null || chain.offset != null;
+// A side or offset this toolpath cannot take (one saved before it was
+// indexed, say): it must be cleared before the chain can be applied.
+export const misplaced = (caps: Caps, chain: Chain) => placed(chain) && !caps.placement;
+const SIDES: Side[] = ['inside', 'outside', 'on'];
+
+// Where the chains in view come from: the toolpath's own list, another
+// toolpath, the automatic choice, or its face and feature picks. The last
+// are drawn by those picks, so they are not items of their own.
+export type Origin = 'own' | 'linked' | 'auto' | 'feature' | null;
+export interface Items {faceSets: FaceId[][], chains: Chain[], origin: Origin, link: string | null}
+
+export interface Known {faces?: Set<string> | null, edges?: Set<string> | null}
+
+// A face as the host reads it: 3, "3" and "face-3" are one face.
+export const faceKey = (id: FaceId): string => keyOf(id);
+const keys = (ids: Iterable<FaceId>) => new Set([...ids].map(faceKey));
+
+// Faces as the model spells them (its features' and view's ids), so a face
+// the host lists as 5 lights the model's "face-5". Faces the model lacks
+// keep their own spelling.
+export function asModel(ids: Iterable<FaceId>, model: Iterable<FaceId>): FaceId[] {
+  const spelled = new Map([...model].map((id) => [faceKey(id), id]));
+  return [...ids].map((id) => spelled.get(faceKey(id)) ?? id);
+}
+
+// The items as the host holds them: its face sets (runs of `faceSetSizes`,
+// contracts/picks.js faceSetsOf) and its chains.
+export function itemsOf(targets: any, resolved: Chain[] | null | undefined): Items {
+  const t = targets ?? {};
+  const chains: Chain[] = chainsFor({targets:t, resolvedTargets:{chains:resolved ?? []}});
+  const link = t.chainSource ?? null;
+  const origin: Origin = t.chains?.length ? 'own' : !chains.length ? null : link ? 'linked' : hasChainSource(t) ? 'feature' : 'auto';
+  return {faceSets:faceSetsOf(t), chains, origin, link};
+}
+
+// The rows of the list, in order, with what each has lost from the model.
+export interface Row {kind: ItemKind, index: number, faces?: FaceId[], chain?: Chain, missing: number}
+export function rowsOf(items: Items, known: Known = {}): Row[] {
+  const present = known.faces && keys(known.faces);
+  const lostFaces = (set: FaceId[]) => present ? set.filter((id) => !present.has(faceKey(id))).length : 0;
+  return [
+    ...items.faceSets.map((faces, index) => ({kind:'faces' as const, index, faces, missing:lostFaces(faces)})),
+    ...(items.origin === 'feature' ? [] : items.chains.map((chain, index) => ({kind:'chain' as const, index, chain, missing:missingEdges(chain, known.edges ?? null)}))),
+  ];
+}
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const signed = (v: number) => `${v > 0 ? '+' : ''}${v} mm`;
+
+// The words for a chain's placement: its side choices as this chain's shape
+// names them, and its offset's label and which way plus goes. No side, no
+// direction: the offset's sign is not read without one.
+export function placementWords(chain: Chain) {
+  const sides: [Side, string][] = chain.closed ? [['inside', 'Inside'], ['outside', 'Outside'], ['on', 'Center']] : [['inside', 'Left'], ['outside', 'Right'], ['on', 'Center']];
+  const side = sides.find(([value]) => value === chain.side)?.[1] ?? null;
+  const plus = chain.side === 'on' ? chain.closed ? 'outside' : 'left' : side?.toLowerCase() ?? null;
+  return {sides, side, offsetLabel:chain.side === 'on' ? 'Centerline offset' : 'Chain offset', plus:plus && `+ ${plus}`};
+}
+
+// What a row says: its shape and count, then what is set on it (direction,
+// extensions, side and offset) as a second line that may wrap.
+export function rowParts(row: Pick<Row, 'kind' | 'faces' | 'chain'>, caps: Caps, joined: boolean): {main: string, detail: string[]} {
+  if (row.kind === 'faces') return {main:plural(row.faces!.length, 'face'), detail:[]};
+  const c = row.chain!;
+  const shape = c.closed ? 'Closed chain' : joined ? 'Chain closed by a line' : 'Open chain';
+  const {side} = placementWords(c);
+  const detail = [c.reversed && directed(caps, c) && 'reversed', !c.closed && extended(c) && 'extended',
+    side?.toLowerCase(), c.offset != null && `offset ${signed(c.offset)}`].filter(Boolean) as string[];
+  return {main:`${shape} · ${plural(c.edges.length, 'edge')}`, detail};
+}
+
+export function rowLabel(row: Row, caps: Caps, joined: boolean) {
+  const {main, detail} = rowParts(row, caps, joined);
+  return [main, ...detail].join(' · ');
+}
+
+// The kinds Add geometry offers: only what the host takes.
+export function addChoices(caps: Caps): ItemKind[] {
+  return [...(caps.faces ? ['faces' as const] : []), ...(caps.chains.length ? ['chain' as const] : [])];
+}
+
+// ---------- reversing ----------
+
+// The same chain run the other way, every end and side where it was. An
+// open chain's start and end swap, so its extensions swap, left becomes
+// right, and a centred offset (plus is left) changes sign. A closed chain's
+// inside, outside and centred offset (plus is outside) do not depend on its
+// direction. With no side the offset's sign means nothing known, so it stays.
+export function reversedChain(chain: Chain): Chain {
+  const next: Chain = {...chain, reversed:!chain.reversed};
+  if (chain.closed) return next;
+  delete next.startExtension;
+  delete next.endExtension;
+  if (chain.endExtension != null) next.startExtension = chain.endExtension;
+  if (chain.startExtension != null) next.endExtension = chain.startExtension;
+  if (chain.side === 'inside' || chain.side === 'outside') next.side = chain.side === 'inside' ? 'outside' : 'inside';
+  else if (chain.side === 'on' && chain.offset != null) next.offset = chain.offset === 0 ? chain.offset : -chain.offset;
+  return next;
+}
+
+// ---------- the draft ----------
+
+// One item being picked: a new one (index null) or a saved one, kept as it
+// was when the edit began so applying never overwrites a changed item.
+// `steps` are the picks to go back through, latest last.
+export interface Step {faces: FaceId[], chain: Chain | null}
+export interface Draft {
+  kind: ItemKind, index: number | null, base: string | null,
+  faces: FaceId[], chain: Chain | null, steps: Step[],
+  message?: string,
+}
+export interface Editor {draft: Draft | null, hideSaved: boolean}
+export const idleEditor: Editor = {draft:null, hideSaved:false};
+
+// A repair starts from what the model still has: a face set keeps its
+// present faces, a chain with lost edges starts over. What was lost leaves
+// only when the draft is applied.
+export function startDraft(items: Items, kind: ItemKind, index: number | null = null, known: Known = {}): Draft {
+  const empty: Draft = {kind, index:null, base:null, faces:[], chain:null, steps:[]};
+  if (index == null) return empty;
+  if (kind === 'faces') {
+    const set = items.faceSets[index];
+    if (!set) return empty;
+    const present = known.faces && keys(known.faces);
+    return {...empty, index, base:JSON.stringify(set), faces:present ? set.filter((id) => present.has(faceKey(id))) : [...set]};
+  }
+  const chain = items.chains[index];
+  if (!chain) return empty;
+  return {...empty, index, base:JSON.stringify(chain), chain:missingEdges(chain, known.edges ?? null) ? null : {...chain}};
+}
+
+// The new path keeps the draft's choices. The path's own fields (edges,
+// closure, direction) are the planner's; it keeps the current travel, so
+// ends and left and right stay put. Closed, a chain has no ends to extend;
+// opening or closing it changes what its side and offset mean, so they go.
+function onPath(path: Chain, from: Chain | null): {chain: Chain, cleared: boolean} {
+  const chain: Chain = {...from} as Chain;
+  // A field the path leaves unset does not unset the draft's.
+  for (const [key, value] of Object.entries(path)) if (value !== undefined) (chain as any)[key] = value;
+  if (chain.closed) { delete chain.startExtension; delete chain.endExtension; }
+  const cleared = Boolean(from && from.closed !== chain.closed && placed(from));
+  if (cleared) { delete chain.side; delete chain.offset; }
+  return {chain, cleared};
+}
+
+const CLEARED = (closed: boolean) => `Side and offset cleared: the chain is now ${closed ? 'closed' : 'open'}.`;
+
+function stepped(draft: Draft, faces: FaceId[], path: Chain | null): Draft {
+  const steps = [...draft.steps, {faces:draft.faces, chain:draft.chain}];
+  if (!path) return {...draft, faces, chain:null, steps, message:undefined};
+  const {chain, cleared} = onPath(path, draft.chain);
+  return {...draft, faces, chain, steps, message:cleared ? CLEARED(chain.closed) : undefined};
+}
+
+// What other items hold, so a pick cannot take it twice.
+export function heldFaces(items: Items, draft: Draft | null) {
+  return keys(items.faceSets.flatMap((set, i) => draft?.kind === 'faces' && draft.index === i ? [] : set));
+}
+export function heldEdges(items: Items, draft: Draft | null) {
+  return new Set(items.chains.flatMap((c, i) => draft?.kind === 'chain' && draft.index === i ? [] : c.edges));
+}
+
+// A click's faces leave the draft when all are in it, else join it. Faces
+// another set holds (heldFaces: keys) are refused (null), as is an empty click.
+export function pickFaces(draft: Draft, ids: FaceId[], held: Set<string>): Draft | null {
+  const have = keys(draft.faces);
+  const add = ids.map(faceKey);
+  if (!add.length) return null;
+  if (add.every((id) => have.has(id))) return stepped(draft, draft.faces.filter((id) => !add.includes(faceKey(id))), draft.chain);
+  if (add.some((id) => !have.has(id) && held.has(id))) return null;
+  const fresh = ids.filter((id, i) => !have.has(add[i]) && add.indexOf(add[i]) === i);
+  return stepped(draft, [...draft.faces, ...fresh], draft.chain);
+}
+
+// The chain a pick planned (null when the pick took the last edge away).
+export function pickChain(draft: Draft, chain: Chain | null): Draft {
+  return stepped(draft, draft.faces, chain);
+}
+
+// The closing route offered for an open draft.
+export function closeDraft(draft: Draft, closing: Chain): Draft | null {
+  if (!draft.chain || draft.chain.closed || !closing?.closed) return null;
+  return stepped(draft, draft.faces, {...closing, reversed:closing.reversed ?? draft.chain.reversed});
+}
+
+// Back one pick. Choices made since stay while the chain keeps its shape;
+// across opening or closing, the step's own choices come back.
+export function undoPick(draft: Draft): Draft {
+  const step = draft.steps.at(-1);
+  if (!step) return draft;
+  const now = draft.chain, then = step.chain;
+  const chain = then && now && now.closed === then.closed ? onPath({edges:then.edges, closed:then.closed, reversed:then.reversed}, now).chain : then;
+  return {...draft, faces:step.faces, chain, steps:draft.steps.slice(0, -1), message:undefined};
+}
+
+// Reversing turns the steps back too, so undoing a pick keeps the
+// direction chosen.
+export function reverseDraft(draft: Draft): Draft {
+  if (!draft.chain) return draft;
+  const turn = (c: Chain | null) => c && reversedChain(c);
+  return {...draft, chain:turn(draft.chain), steps:draft.steps.map((s) => ({...s, chain:turn(s.chain)})), message:undefined};
+}
+
+// A typed extension: a finite, nonnegative length in mm on an open chain.
+// Anything else is refused (null); an empty box clears it.
+export function extendDraft(draft: Draft, key: ExtensionKey, text: string): Draft | null {
+  const typed = String(text).replace(',', '.').trim();
+  const value = Number(typed);
+  if (!draft.chain || draft.chain.closed || typed && (!Number.isFinite(value) || value < 0)) return null;
+  const chain = {...draft.chain};
+  if (typed) chain[key] = value;
+  else delete chain[key];
+  return {...draft, chain, message:undefined};
+}
+
+// The side chosen inline; null clears it.
+export function placeDraft(draft: Draft, side: Side | null): Draft | null {
+  if (!draft.chain || side != null && !SIDES.includes(side)) return null;
+  const chain = {...draft.chain};
+  if (side) chain.side = side;
+  else delete chain.side;
+  return {...draft, chain, message:undefined};
+}
+
+// Side and offset both cleared: the way back for a chain that has one the
+// toolpath cannot take.
+export function clearPlacement(draft: Draft): Draft {
+  if (!draft.chain || !placed(draft.chain)) return draft;
+  const chain = {...draft.chain};
+  delete chain.side;
+  delete chain.offset;
+  return {...draft, chain, message:undefined};
+}
+
+// A typed signed offset in mm; an empty box clears it. Zero is kept as typed.
+export function offsetDraft(draft: Draft, text: string): Draft | null {
+  const typed = String(text).replace(',', '.').trim();
+  const value = Number(typed);
+  if (!draft.chain || typed && !Number.isFinite(value)) return null;
+  const chain = {...draft.chain};
+  if (typed) chain.offset = value;
+  else delete chain.offset;
+  return {...draft, chain, message:undefined};
+}
+
+// The draft's shape and count only: what is set on it reads in its controls.
+export function draftLabel(draft: Draft, caps: Caps) {
+  if (draft.kind === 'faces') return draft.faces.length ? plural(draft.faces.length, 'face') : 'No faces yet';
+  return draft.chain ? rowParts({kind:'chain', chain:draft.chain}, caps, false).main : 'No edges yet';
+}
+
+// What committing the draft says: adding an item, or changing one.
+export function commitLabel(draft: Draft) {
+  return draft.index != null ? 'Apply changes' : draft.kind === 'faces' ? 'Add face set' : 'Add chain';
+}
+
+export function ready(draft: Draft, caps: Caps) {
+  if (draft.kind === 'faces') return caps.faces && draft.faces.length > 0;
+  const c = draft.chain;
+  return Boolean(c && takesChain(caps, c)
+    && (!extended(c) || caps.extensions && !c.closed)
+    && (!placed(c) || caps.placement && (c.side == null || SIDES.includes(c.side)) && (c.offset == null || Number.isFinite(c.offset))));
+}
+
+// ---------- writing the targets ----------
+
+// A change to the toolpath's targets, face sets included (`faceSetSizes`):
+// null restores the automatic choice.
+export interface TargetEdit {targets: any | null}
+export const CHANGED = 'This item changed while it was being edited.';
+
+const withSets = (t: any, sets: FaceId[][]): TargetEdit => ({targets:withFaceSets(t, sets)});
+
+// The draft as one item of the targets, every other item as it is.
+export function applyDraft(targets: any, items: Items, draft: Draft): TargetEdit | {error: string} {
+  const t = targets ?? {};
+  if (draft.kind === 'faces') {
+    const sets = items.faceSets.map((s) => [...s]);
+    if (draft.index != null && JSON.stringify(sets[draft.index]) !== draft.base) return {error:CHANGED};
+    if (!draft.faces.length) return {error:'Pick a face.'};
+    if (draft.index == null) sets.push([...draft.faces]);
+    else sets[draft.index] = [...draft.faces];
+    return withSets(t, sets);
+  }
+  const chains = [...items.chains];
+  if (draft.index != null && JSON.stringify(chains[draft.index]) !== draft.base) return {error:CHANGED};
+  if (!draft.chain) return {error:'Pick an edge.'};
+  if (draft.index == null) chains.push(draft.chain);
+  else chains[draft.index] = draft.chain;
+  return {targets:overrideChains(t, chains)};
+}
+
+export function removeRow(targets: any, items: Items, row: Pick<Row, 'kind' | 'index'>): TargetEdit {
+  const t = targets ?? {};
+  if (row.kind === 'faces') return withSets(t, items.faceSets.filter((_, i) => i !== row.index));
+  return {targets:overrideChains(t, items.chains.filter((_, i) => i !== row.index))};
+}
+
+export function reverseRow(targets: any, items: Items, index: number): TargetEdit | null {
+  const chain = items.chains[index];
+  if (!chain) return null;
+  const chains = items.chains.map((c, i) => i === index ? reversedChain(c) : c);
+  return {targets:overrideChains(targets ?? {}, chains)};
+}
+
+// How open chains close against stock, for the whole toolpath.
+export function withClosure(targets: any, caps: Caps, value: string): any | null {
+  return caps.closures.includes(value) ? {...targets, openClosure:value} : null;
+}
+
+// Chains from another toolpath (an id), or from this one (empty).
+export function linkChains(targets: any, source: string) {
+  const next = {...targets};
+  delete next.chains;
+  if (source) next.chainSource = source;
+  else delete next.chainSource;
+  return next;
+}
+
+export function copyChains(targets: any, items: Items) {
+  return items.chains.length ? overrideChains(targets ?? {}, items.chains) : null;
+}
+
+// Back to the chains the toolpath's face and feature picks give.
+export function featureChains(targets: any) {
+  const next = {...targets};
+  delete next.chains;
+  delete next.openClosure;
+  delete next.chainSource;
+  return next;
+}
+
+// ---------- on the part ----------
+
+// What the part shows: saved items (none while hidden, and not the one being
+// edited) and the draft, which is drawn in its own colour.
+export interface Scene {saved: {faces: FaceId[], chains: Chain[]}, draft: {faces: FaceId[], chain: Chain | null} | null}
+export function sceneOf(items: Items, editor: Editor): Scene {
+  const d = editor.draft;
+  const saved = editor.hideSaved ? {faces:[], chains:[]} : {
+    faces:items.faceSets.flatMap((set, i) => d?.kind === 'faces' && d.index === i ? [] : set),
+    chains:items.chains.filter((_, i) => !(d?.kind === 'chain' && d.index === i)),
+  };
+  return {saved, draft:d && {faces:d.faces, chain:d.chain}};
+}

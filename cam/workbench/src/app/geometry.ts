@@ -1,0 +1,298 @@
+// The Geometry tab's face sets and edge chains on the real part: the one
+// draft (S.geo, drawn by ui/GeometryEditor.tsx from lib/geometryEdit.ts),
+// what a click on the part does to it, saving it, and what the part shows.
+// The draft is the only copy of an item being picked: the toolpath's
+// targets change only when it is added or saved, and a save the server
+// refuses leaves the draft as it was, with why.
+import { api } from '../api.ts';
+import { hasPlan } from '../../contracts/status.js';
+import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
+import { RUNG_WORDS } from '../../contracts/ladder.js';
+import { planEdgePick, type EdgePick } from '../lib/chainRoute.ts';
+import { asModel, capsOf, faceKey, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, reverseRow, sceneOf, startDraft, undoPick,
+  type Caps, type Chain, type Draft, type Editor, type FaceId, type Items, type Known, type TargetEdit } from '../lib/geometryEdit.ts';
+import type { GeometryHover } from '../ui/GeometryEditor.tsx';
+import { S, lensSig, viewport } from './state.ts';
+import { enqueue } from './session.ts';
+import { activeChain, pauseChain } from './chains.ts';
+import { withPending } from './edits.ts';
+import { canvasPoint, facesOf, hideLens, ladderOf, pickName, pickProblem, setTargets, showPicks, targetsOf } from './picking.ts';
+import { update } from './view.ts';
+import type { Job } from '../types.ts';
+
+export function geometryEditor(op: any): Editor {
+  return S.geo?.op === op.id ? S.geo.editor : idleEditor;
+}
+
+export const geometrySaving = (op: any) => S.geoSave?.op === op.id;
+
+// An indexed toolpath (its own tool direction) takes no side or offset.
+export function geometryCaps(op: any): Caps {
+  return capsOf(S.manifest!.kind(op.kind)?.schema?.targets, withPending(op).orientation != null);
+}
+
+// The items as the host holds them, with edits still on their way.
+export function geometryItems(op: any): Items {
+  const shown = withPending(op);
+  return itemsOf(shown.targets, shown.resolvedTargets?.chains);
+}
+
+// The model's faces, as its features and the view spell them.
+function modelFaces(op: any): FaceId[] {
+  return (S.features.get(S.doc.opSetup.get(op.id)) ?? []).flatMap((f: any) => f.faces ?? []);
+}
+
+// What the model has, so lost faces and edges can be named. Nothing is
+// known lost before the setup's features arrive.
+export function geometryKnown(op: any): Known {
+  const features = S.features.get(S.doc.opSetup.get(op.id));
+  if (!features) return {};
+  return {
+    faces:new Set(modelFaces(op).map(faceKey)),
+    edges:new Set(features.filter((f: any) => f.id?.startsWith('edge-')).map((f: any) => f.id)),
+  };
+}
+
+export function geometrySources(op: any) {
+  const caps = geometryCaps(op);
+  return caps.chains.length ? chainSources(S.job, op, caps.chains) : [];
+}
+
+// Clicks on the part go to the draft while the Geometry tab is open and no
+// other selection box or pick has them.
+export function geometryLive(op: any) {
+  return Boolean(op && S.geo?.op === op.id && S.geo.editor.draft && S.geometryTab === op.id
+    && !S.cutLive && !S.live && !S.valuePick && !S.orientPick && !activeChain(op));
+}
+
+// The draft takes the clicks: every other pick on the part stops.
+function takeClicks() {
+  pauseChain();
+  S.cutLive = S.live = S.valuePick = S.orientPick = S.heightGhost = null;
+}
+
+export function setGeometryEditor(op: any, next: Editor) {
+  if (next.draft && !geometryEditor(op).draft) takeClicks();
+  if (!next.draft) S.geoHover = null;
+  S.geo = {op:op.id, editor:next};
+  S.geoAim = null;
+  showPicks();
+  update();
+}
+
+export function resumeGeometry(op: any) {
+  if (!geometryEditor(op).draft) return;
+  takeClicks();
+  update();
+}
+
+// Esc: the draft goes, saved geometry as it was. Not while it is saving.
+export function cancelGeometry(op: any) {
+  const editor = geometryEditor(op);
+  if (!editor.draft || geometrySaving(op)) return false;
+  setGeometryEditor(op, {...editor, draft:null});
+  return true;
+}
+
+// Backspace while picking: the last pick back.
+export function undoGeometryPick(op: any) {
+  if (!geometryLive(op)) return false;
+  const editor = geometryEditor(op);
+  if (editor.draft!.steps.length && !geometrySaving(op)) setGeometryEditor(op, {...editor, draft:undoPick(editor.draft!)});
+  return true;
+}
+
+export function geometryListHover(op: any, hover: GeometryHover | null) {
+  S.geoHover = hover && {op:op.id, ...hover};
+  showPicks();
+}
+
+// ---------- on the part ----------
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+// The chain picker's form of a draft chain: its direction always stated.
+const directedChain = (c: Chain | null) => c && {...c, reversed:Boolean(c.reversed)};
+
+function edgesOf(op: any) {
+  return ladderOf(S.doc.opSetup.get(op.id))?.edges ?? [];
+}
+
+// The closed route Auto close would add to the open draft, or null.
+export function closingRoute(op: any): Chain | null {
+  const draft = geometryEditor(op).draft;
+  const caps = geometryCaps(op);
+  if (!draft?.chain || draft.chain.closed || !caps.chains.includes('closed')) return null;
+  const plan = planEdgePick(edgesOf(op), directedChain(draft.chain), [...heldEdges(geometryItems(op), draft)], null);
+  return plan?.chain?.closed ? plan.chain : null;
+}
+
+// What a click here would do to the draft: the face it would take or give
+// back, or the route to the one visible edge nearest the cursor, from
+// either end of the chain. `no` says why a click would do nothing.
+interface Aim {key: string, title: string, word: string, on: boolean, no: string | null, faces?: FaceId[], plan?: EdgePick | null}
+function aimAt(op: any, detail: any): Aim | null {
+  const draft = geometryEditor(op).draft;
+  const ladder = ladderOf(S.doc.opSetup.get(op.id));
+  if (!draft || !ladder) return null;
+  const hit = viewport.pick(detail.x, detail.y);
+  const items = geometryItems(op);
+  if (draft.kind === 'faces') {
+    const face = hit?.face != null ? ladder.faceOf.get(hit.face) : null;
+    if (!face) return null;
+    const ids: FaceId[] = face.faces;
+    const have = new Set(draft.faces.map(faceKey));
+    const on = ids.every((id) => have.has(faceKey(id)));
+    const held = heldFaces(items, draft);
+    // The face must be one this toolpath takes, as its tag says elsewhere.
+    const no = on ? null : pickProblem(op, face) ?? (ids.some((id) => held.has(faceKey(id))) ? 'In another face set' : null);
+    return {key:`f${face.id}:${on}:${no}`, title:pickName(face), word:RUNG_WORDS.oneFace, on, no, faces:ids};
+  }
+  const r = viewport.canvas.getBoundingClientRect();
+  const edge = ladder.nearestEdge((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, 12, (p: any) => viewport.seen(p));
+  if (!edge) return null;
+  const reserved = [...heldEdges(items, draft)];
+  const plan = planEdgePick(ladder.edges, directedChain(draft.chain), reserved, edge.id);
+  const no = plan ? null : reserved.includes(edge.id) ? 'In another chain' : 'Not joined to this chain';
+  const word = !plan ? RUNG_WORDS.oneEdge : plan.remove ? 'in this chain' : plan.chain?.closed ? 'closes the chain' : `+${plural(plan.path.length, 'edge')}`;
+  return {key:`e${edge.id}:${plan?.path.join() ?? ''}:${plan?.remove}`, title:pickName(edge), word, on:Boolean(plan?.remove), no, plan};
+}
+
+export function geometryAim(op: any, detail: any) {
+  const aim = aimAt(op, detail);
+  if (aim) lensSig.value = {...canvasPoint(detail), kind:'tag', title:aim.title, word:aim.word, no:aim.no ?? undefined, on:aim.on};
+  else hideLens();
+  viewport.canvas.style.cursor = !aim ? 'grab' : aim.no ? 'not-allowed' : 'pointer';
+  if (aim?.key === S.geoAim?.key) return;
+  S.geoAim = aim;
+  showPicks();
+}
+
+export function geometryClick(op: any, detail: any) {
+  const editor = geometryEditor(op);
+  const draft = editor.draft;
+  if (!draft || geometrySaving(op)) return;
+  const aim = aimAt(op, detail);
+  if (!aim) return;
+  let next: Draft;
+  if (aim.no) next = {...draft, message:aim.no};
+  else if (draft.kind === 'faces') next = pickFaces(draft, aim.faces!, heldFaces(geometryItems(op), draft)) ?? {...draft, message:'In another face set'};
+  else next = pickChain(draft, aim.plan!.chain);
+  setGeometryEditor(op, {...editor, draft:next});
+  geometryAim(op, detail);
+}
+
+// The open toolpath's geometry on the part: what it has (blue; none while
+// hidden, and not the item being edited), what is pointed at, the draft
+// (orange) and the route a click or Auto close would add (purple).
+export function savedFaces(op: any) {
+  const editor = geometryEditor(op);
+  if (editor.hideSaved) return [];
+  const scene = sceneOf(geometryItems(op), editor);
+  return facesOf(S.doc.opSetup.get(op.id), {...targetsOf(op), faces:asModel(scene.saved.faces, modelFaces(op)), chains:[]});
+}
+
+export function partScene(op: any) {
+  const editor = geometryEditor(op);
+  const items = geometryItems(op);
+  const scene = sceneOf(items, editor);
+  const edges = edgesOf(op);
+  const targets = targetsOf(op);
+  const spec = S.manifest!.kind(op.kind)?.schema?.targets;
+  // An area loop has no direction; the planner owns which side an open area chain's stock is on.
+  const area = Boolean(spec?.chainClosures?.length);
+  const joined = targets.openClosure === 'join';
+  const ends = (chain: any) => joined && !chain.closed ? [chainEnds(edges, chain)].filter(Boolean) : [];
+  const drawn = (chain: any) => [...chainPreview(edges, chain, false, false).lines, ...ends(chain)];
+  // A chain shown with its start, end and direction.
+  const named = (chain: any) => {
+    const {lines, labels} = chainPreview(edges, chain, !op.orientation && area && !joined, !area);
+    return {lines:[...lines, ...ends(chain)], labels:joined && !chain.closed ? [] : labels};
+  };
+  const hover = S.geoHover?.op === op.id ? S.geoHover : null;
+  const aim = geometryLive(op) ? S.geoAim : null;
+  const draft = scene.draft;
+  const draftChain = draft?.chain ? named(draft.chain) : null;
+  // A row pointed at in the list is shown alone, hidden or not, a chain
+  // with its start, end and direction.
+  const row = hover && !hover.closing ? hover : null;
+  const pointed = row?.chain ? named(row.chain) : null;
+  const route = (ids: string[]) => edges.filter((e: any) => ids.includes(e.id)).map((e: any) => e.points);
+  const closing = hover?.closing && hover.chain && draft?.chain ? hover.chain.edges.filter((id) => !draft.chain!.edges.includes(id)) : [];
+  const model = modelFaces(op);
+  return {
+    saved:row ? asModel(row.faces ?? [], model) : savedFaces(op),
+    hover:aim && !aim.no ? asModel(aim.faces ?? [], model) : [],
+    draft:asModel(draft?.faces ?? [], model),
+    savedLines:row ? pointed?.lines ?? [] : [...scene.saved.chains, ...editor.hideSaved ? [] : targets.stockChains ?? []].flatMap(drawn),
+    labels:[...pointed?.labels ?? [], ...draftChain?.labels ?? []],
+    draftLines:draftChain?.lines ?? [],
+    proposed:route([...closing, ...aim?.plan?.path ?? []]),
+  };
+}
+
+// ---------- saving ----------
+
+// A change from the list. One that applies the draft waits for the server;
+// the rest go as any other edit to what the toolpath cuts.
+export function geometryTargets(op: any, edit: TargetEdit & {applied?: Draft}) {
+  S.geoHover = null;
+  if (edit.applied) { saveDraft(op, edit, edit.applied); return; }
+  if (edit.targets == null) {
+    void enqueue('Restore automatic target selection', (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets:null}}]));
+    update();
+    return;
+  }
+  setTargets(op, edit.targets);
+}
+
+// The arrow on a saved open chain, clicked: the chain runs the other way.
+export function reverseSavedChain(op: any, index: number) {
+  if (geometryEditor(op).draft || geometrySaving(op)) return;
+  const edit = reverseRow(targetsOf(op), geometryItems(op), index);
+  if (edit) geometryTargets(op, edit);
+}
+
+function saveDraft(op: any, edit: TargetEdit, draft: Draft) {
+  const save = {op:op.id};
+  S.geoSave = save;
+  // Where the item lands, so a plan that refuses it can bring it back.
+  const saved = itemsOf(edit.targets, null);
+  const index = draft.index ?? (draft.kind === 'faces' ? saved.faceSets : saved.chains).length - 1;
+  let message = '';
+  update();
+  void enqueue(draft.index == null ? 'Add geometry' : 'Change geometry', async (id) => {
+    try { return await api.commands(id, [{action:'edit', target:op.id, body:{targets:edit.targets}}]); }
+    catch (error: any) { message = error.message; throw error; }
+  }).then((result) => {
+    if (S.geoSave !== save) return;
+    S.geoSave = null;
+    const editor = geometryEditor(op);
+    if (result) {
+      if (editor.draft === draft) S.geo = {op:op.id, editor:{...editor, draft:null}};
+      S.geoReview = {op:op.id, rev:result.rev, kind:draft.kind, index};
+      checkGeometryReview(S.job!);
+    } else if (editor.draft === draft) {
+      S.geo = {op:op.id, editor:{...editor, draft:{...draft, message:message || 'Not saved.'}}};
+    }
+    S.geoAim = null;
+    showPicks();
+    update();
+  });
+}
+
+// A plan may refuse an edit the server took. While that revision is in
+// view, the refused item comes back as a draft with the reason, so it can be
+// fixed or cancelled.
+export function checkGeometryReview(job: Job) {
+  const review = S.geoReview;
+  if (!review) return;
+  // Not yet the saved revision, or its plan not yet made.
+  if (job.rev < review.rev || job.rev === review.rev && !hasPlan(job) && !job.planError) return;
+  S.geoReview = null;
+  const op = S.doc.ops.get(review.op);
+  if (job.rev !== review.rev || !op?.refusal || S.selected !== op.id || geometryEditor(op).draft) return;
+  const items = geometryItems(op);
+  if (!(review.kind === 'faces' ? items.faceSets : items.chains)[review.index]) return;
+  const draft = startDraft(items, review.kind, review.index, geometryKnown(op));
+  S.geo = {op:op.id, editor:{...geometryEditor(op), draft:{...draft, message:op.refusal.title || op.reason || 'The planner refused this edit.'}}};
+}

@@ -6,6 +6,7 @@ import { GLTFLoader } from '../vendor/GLTFLoader.js';
 import { atTime, heldCut, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js';
 import { StockVolume } from './volume.js';
 import { PathLayer } from './paths.js';
+import { LOOKS, LineOverlay, faceLooks } from './overlays.js';
 
 const V3 = THREE.Vector3;
 const ease = (t) => t < .5 ? 4*t*t*t : 1 - Math.pow(-2*t+2, 3)/2;
@@ -78,46 +79,6 @@ function toolModel(tool) {
 
 // Snap marker colours: the stock box orange, the model box blue, points
 // on the part's own edges green.
-// A polyline as a band 2 × `width` pixels wide: each segment is a
-// quad whose corners the vertex shader pushes apart across the segment on
-// screen. WebGL draws plain lines one pixel wide.
-// `hidden` draws only where the part covers the band, faintly; otherwise it
-// is drawn where in sight, pulled a touch toward the camera so the faces it
-// lies on do not hide it.
-function bandMaterial(color, width, hidden = false) {
-  return new THREE.ShaderMaterial({
-    uniforms:{color:{value:new THREE.Color(color)}, width:{value:width}, size:{value:new THREE.Vector2(400,300)}, alpha:{value:hidden ? .3 : 1}, pull:{value:hidden ? 0 : .0015}},
-    vertexShader:`attribute vec3 other; attribute float across; uniform float width; uniform vec2 size; uniform float pull;
-      void main() {
-        vec4 a = projectionMatrix*modelViewMatrix*vec4(position,1.), b = projectionMatrix*modelViewMatrix*vec4(other,1.);
-        vec2 d = normalize((b.xy/b.w - a.xy/a.w)*size + 1e-9);
-        gl_Position = a + vec4(vec2(-d.y,d.x)*across*width/size*a.w, -pull*a.w, 0.);
-      }`,
-    fragmentShader:`uniform vec3 color; uniform float alpha; void main() { gl_FragColor = vec4(color, alpha); }`,
-    depthTest:true, depthFunc:hidden ? THREE.GreaterDepth : THREE.LessEqualDepth, depthWrite:false, transparent:true,
-  });
-}
-
-function band(points, material) {
-  const pos = [], other = [], across = [], index = [];
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i-1], b = points[i], n = pos.length/3;
-    // Each end's offset is taken across the segment, toward the other end.
-    pos.push(...a,...a,...b,...b);
-    other.push(...b,...b,...a,...a);
-    across.push(1,-1,1,-1);
-    index.push(n,n+1,n+2,n,n+2,n+3);
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
-  geometry.setAttribute('other',new THREE.Float32BufferAttribute(other,3));
-  geometry.setAttribute('across',new THREE.Float32BufferAttribute(across,1));
-  geometry.setIndex(index);
-  const mesh = new THREE.Mesh(geometry,material);
-  mesh.frustumCulled = false;
-  return mesh;
-}
-
 const SNAP_COLORS = {stock:0xf5a524, part:0x6cc4ff, model:0x7ee081, body:0xeaf4ff, fixture:0xb89cff};
 const snapTextures = new Map();
 // One marker picture per kind, box and state: a square corner, a diamond
@@ -180,15 +141,20 @@ export class Viewport extends EventTarget {
     this.bodyMaterial = new THREE.MeshStandardMaterial({color:0x8a94a6,metalness:.1,roughness:.7,transparent:true,opacity:.35,depthWrite:false});
     this.bodyHotMaterial = new THREE.MeshStandardMaterial({color:0x8fd6ff,metalness:.1,roughness:.6,transparent:true,opacity:.6,depthWrite:false});
     this.bodyLook = {};
-    this.highlight = new THREE.MeshBasicMaterial({color:0x8fd6ff,transparent:true,opacity:.55,depthWrite:false,
+    this.highlight = new THREE.MeshBasicMaterial({color:LOOKS.saved,transparent:true,opacity:.55,depthWrite:false,
       side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
     this.hoverMaterial = this.highlight.clone();
     this.hoverMaterial.opacity = .3;
+    // Faces picked in an edit not yet kept.
+    this.draftMaterial = this.highlight.clone();
+    this.draftMaterial.color.set(LOOKS.draft);
     // Faces of the toolpath the planner is calculating now; it breathes.
     this.workingMaterial = this.highlight.clone();
     this.workingMaterial.color.set(0xffb547);
+    this.faceLook = {saved:this.highlight, hover:this.hoverMaterial, draft:this.draftMaterial, working:this.workingMaterial};
     this.working = [];
-    this.lit = [[], []];
+    this.lit = [[], [], []];
+    this.litMeshes = [];
     // Features no toolpath cuts yet: their faces outlined, dashed amber.
     this.openMaterial = new THREE.LineDashedMaterial({color:0xf5a524,dashSize:1.4,gapSize:1,transparent:true,opacity:.95});
     this.grid = new THREE.GridHelper(1200,48,0x9fc4f5,0x9fc4f5);
@@ -225,11 +191,9 @@ export class Viewport extends EventTarget {
     this.marker.renderOrder = 12;
     this.marker.visible = false;
     this.work.add(this.marker);
-    // Edges a click would take, drawn over the part.
-    this.lines = new THREE.Group();
-    this.lines.renderOrder = 11;
-    this.lineMaterial = bandMaterial(0x8fd6ff, 1.5);
-    this.hiddenLineMaterial = bandMaterial(0x8fd6ff, 1, true);
+    // Edges picked, being picked or offered, drawn over the part.
+    this.lineOverlay = new LineOverlay();
+    this.lines = this.lineOverlay.group;
     this.work.add(this.lines);
     // The line a setup's part turns about on a rotary table, when shown.
     this.axis = null;
@@ -286,7 +250,7 @@ export class Viewport extends EventTarget {
     this.renderer.setSize(w,h,false);
     this.camera.aspect = w/h;
     this.camera.updateProjectionMatrix();
-    for (const m of [this.lineMaterial, this.hiddenLineMaterial]) m?.uniforms.size.value.set(w/2,h/2);
+    this.lineOverlay.resize(w,h);
     this.dirty();
   }
 
@@ -436,6 +400,7 @@ export class Viewport extends EventTarget {
     s.part = part;
     s.group.add(part);
     this.applyOpen(s);
+    if (id === this.active) this.setHighlight(...this.lit);
   }
 
   // The bodies of the file the job does not machine, one mesh each by its
@@ -525,32 +490,28 @@ export class Viewport extends EventTarget {
     return face.mesh;
   }
 
-  setHighlight(faces = [], hover = []) {
-    this.lit = [faces, hover];
+  // Faces of the active setup's part to light: those a toolpath has (blue),
+  // the one under the pointer (faint blue) and those picked in an edit not
+  // yet kept (orange). They stay lit on whichever setup comes into view and
+  // after its part is loaded again.
+  setHighlight(faces = [], hover = [], draft = []) {
+    this.lit = [faces, hover, draft];
+    for (const m of this.litMeshes) m.visible = false;
+    this.litMeshes = [];
     const s = this.setups.get(this.active);
-    if (!s) return;
-    for (const [id, face] of s.faces) if (face.mesh) face.mesh.visible = false;
-    for (const id of this.working) { const m = this.faceMesh(s,id); if (m) { m.material = this.workingMaterial; m.visible = true; } }
-    for (const id of hover) { const m = this.faceMesh(s,id); if (m) { m.material = this.hoverMaterial; m.visible = true; } }
-    for (const id of faces) { const m = this.faceMesh(s,id); if (m) { m.material = this.highlight; m.visible = true; } }
+    if (s) for (const [id, look] of faceLooks({working:this.working, hover, saved:faces, draft})) {
+      const m = this.faceMesh(s,id);
+      if (m) { m.material = this.faceLook[look]; m.visible = true; this.litMeshes.push(m); }
+    }
     this.dirty();
   }
 
   // Polylines in the setup frame to light as edges, a few pixels wide so
-  // they read against the part; none clears them.
-  setLines(polylines = [], labels = []) {
-    for (const child of [...this.lines.children]) {
-      this.lines.remove(child);
-      if (child.isMesh) child.geometry.dispose();
-    }
-    for (const points of polylines) {
-      const line = band(points,this.lineMaterial);
-      line.renderOrder = 11;
-      const behind = new THREE.Mesh(line.geometry,this.hiddenLineMaterial);
-      behind.frustumCulled = false;
-      behind.renderOrder = 11;
-      this.lines.add(line,behind);
-    }
+  // they read against the part: those a toolpath has (blue), those picked in
+  // an edit not yet kept (orange) and those offered to take (purple,
+  // dashed). None clears them.
+  setLines(polylines = [], labels = [], draft = [], proposed = []) {
+    this.lineOverlay.set({saved:polylines, draft, proposed});
     for (const {at,text} of labels) {
       const {material,aspect} = this.chainLabel(text);
       const label = new THREE.Sprite(material);
@@ -876,6 +837,7 @@ export class Viewport extends EventTarget {
     const from = this.active && this.setups.get(this.active);
     const to = this.setup(id);
     this.active = id;
+    if (from !== to) this.setHighlight(...this.lit);
     if (!animate || !from || !from.frame || !to.frame || from === to) {
       this.transition = null;
       this.work.matrix.copy(this.restingWork(to));

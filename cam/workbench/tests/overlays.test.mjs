@@ -1,0 +1,189 @@
+// The viewport tells kept, draft and offered geometry apart: faces and
+// lines each take their own look, a face in several lists takes the most
+// current, an offered line is dashed evenly on screen, and nothing drawn
+// outlives the call that replaces it.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as THREE from 'three';
+
+import { LOOKS, LineOverlay, faceLooks, measureDashes } from '../view/overlays.js';
+import { Viewport } from '../view/viewport.js';
+
+const hex = (material) => material.uniforms.color.value.getHex();
+const bands = (overlay) => overlay.group.children.filter((c) => c.isMesh && c.material.depthFunc !== THREE.GreaterDepth);
+const behind = (overlay) => overlay.group.children.filter((c) => c.isMesh && c.material.depthFunc === THREE.GreaterDepth);
+
+test('a face in several lists takes the last of working, hover, saved, draft', () => {
+  const looks = faceLooks({working:[1, 2, 3, 4], hover:[2, 3, 4], saved:[3, 4], draft:[4, 9]});
+  assert.deepEqual(Object.fromEntries(looks), {1:'working', 2:'hover', 3:'saved', 4:'draft', 9:'draft'});
+  assert.equal(faceLooks({}).size, 0);
+});
+
+test('each kind of line has its colour, a faint hidden twin and its place in the draw order', () => {
+  const overlay = new LineOverlay();
+  const seg = (y) => [[0, y, 0], [10, y, 0], [10, y + 5, 0]];
+  overlay.set({saved:[seg(0), seg(20)], draft:[seg(40)], proposed:[seg(60)]});
+  const shown = bands(overlay), hidden = behind(overlay);
+  assert.equal(shown.length, 4);
+  assert.equal(hidden.length, 4);
+  assert.deepEqual(shown.map((m) => hex(m.material)), [LOOKS.saved, LOOKS.saved, LOOKS.draft, LOOKS.proposed]);
+  assert.equal(new Set(Object.values(LOOKS)).size, 3);
+  // Each hidden twin shares its band's geometry and colour, drawn fainter and first.
+  for (const [i, m] of hidden.entries()) {
+    assert.equal(m.geometry, shown[i].geometry);
+    assert.equal(hex(m.material), hex(shown[i].material));
+    assert.ok(m.material.uniforms.alpha.value < shown[i].material.uniforms.alpha.value);
+    assert.ok(m.renderOrder < Math.min(...shown.map((s) => s.renderOrder)));
+  }
+  assert.deepEqual(shown.map((m) => m.renderOrder), [1, 1, 2, 3]);
+  // Only the offered line is dashed, in sight and hidden alike.
+  assert.equal(overlay.group.children.filter((m) => m.material.defines.DASHED != null).length, 2);
+  assert.ok(shown[3].onBeforeRender !== THREE.Object3D.prototype.onBeforeRender);
+});
+
+test('a point is no line, and a call without a kind draws none of it', () => {
+  const overlay = new LineOverlay();
+  overlay.set({draft:[[[1, 2, 3]], []], proposed:[[[0, 0, 0], [1, 0, 0]]]});
+  assert.deepEqual(bands(overlay).map((m) => hex(m.material)), [LOOKS.proposed]);
+  overlay.set();
+  assert.equal(overlay.group.children.length, 0);
+});
+
+test('replacing or clearing lines frees their geometry and keeps the materials', () => {
+  const overlay = new LineOverlay();
+  const freed = new Set();
+  let materialsFreed = 0;
+  for (const {shown, hidden} of Object.values(overlay.materials)) for (const m of [shown, hidden]) m.addEventListener('dispose', () => materialsFreed++);
+  overlay.set({saved:[[[0, 0, 0], [1, 0, 0]]], draft:[[[0, 1, 0], [1, 1, 0]]], proposed:[[[0, 2, 0], [1, 2, 0]], [[0, 3, 0], [1, 3, 0]]]});
+  const geometries = new Set(overlay.group.children.map((m) => m.geometry));
+  assert.equal(geometries.size, 4);
+  for (const g of geometries) g.addEventListener('dispose', () => freed.add(g));
+  overlay.group.add(new THREE.Sprite());
+  overlay.set({saved:[[[0, 0, 0], [2, 0, 0]]]});
+  assert.equal(freed.size, 4);
+  assert.equal(overlay.group.children.length, 2);
+  overlay.clear();
+  assert.equal(overlay.group.children.length, 0);
+  assert.equal(materialsFreed, 0);
+});
+
+test('a resize reaches every kind of line, shown and hidden', () => {
+  const overlay = new LineOverlay();
+  overlay.resize(1000, 640);
+  for (const {shown, hidden} of Object.values(overlay.materials)) for (const m of [shown, hidden]) assert.deepEqual(m.uniforms.size.value.toArray(), [500, 320]);
+});
+
+// Every band corner's `along` value, in corner order.
+const along = (mesh) => [...mesh.geometry.attributes.along.array].map((v) => Math.round(v*100)/100);
+
+test('dashes are measured in screen pixels along the whole polyline', () => {
+  // Orthographic, 200 × 150 units across an 800 × 600 canvas: 4 px per unit.
+  const camera = new THREE.OrthographicCamera(-100, 100, 75, -75, .1, 100);
+  camera.position.set(0, 0, 50);
+  camera.updateMatrixWorld();
+  const overlay = new LineOverlay();
+  overlay.resize(800, 600);
+  overlay.set({proposed:[[[0, 0, 0], [50, 0, 0], [50, 30, 0]]]});
+  const [line] = bands(overlay);
+  line.updateMatrixWorld();
+  measureDashes(line, camera, overlay.materials.proposed.shown.uniforms.size.value);
+  assert.deepEqual(along(line), [0, 0, 200, 200, 200, 200, 320, 320]);
+  // The work frame's transform is the band's: the same polyline twice the size is twice as long on screen.
+  const parent = new THREE.Group();
+  parent.scale.setScalar(2);
+  parent.add(overlay.group);
+  parent.updateMatrixWorld();
+  line.onBeforeRender(null, null, camera);
+  assert.deepEqual(along(line), [0, 0, 400, 400, 400, 400, 640, 640]);
+});
+
+test('under perspective a receding segment is shorter on screen than an equal one across it', () => {
+  // 90° vertical field on a square 600 × 600 canvas: (x, y, -d) lands at (x/d, y/d) in NDC, 300 px per NDC unit.
+  const camera = new THREE.PerspectiveCamera(90, 1, .1, 100);
+  camera.updateMatrixWorld();
+  const overlay = new LineOverlay();
+  overlay.resize(600, 600);
+  overlay.set({proposed:[[[0, 0, -10], [10, 0, -10], [10, 0, -20]]]});
+  const [line] = bands(overlay), [hidden] = behind(overlay);
+  line.updateMatrixWorld();
+  // Measured before whichever of the pair is drawn first.
+  hidden.onBeforeRender(null, null, camera);
+  assert.deepEqual(along(line), [0, 0, 300, 300, 300, 300, 450, 450]);
+});
+
+// A viewport without a renderer: enough of its state to place setups and
+// light faces, as the constructor makes it.
+function bareViewport() {
+  const view = Object.create(Viewport.prototype);
+  const look = (color) => new THREE.MeshBasicMaterial({color});
+  Object.assign(view, {
+    work:new THREE.Group(), fixtures:new THREE.Group(), tool:new THREE.Group(), setups:new Map(), active:null,
+    layers:{stock:true, paths:true, fixtures:true}, working:[], lit:[[], [], []], litMeshes:[],
+    highlight:look(LOOKS.saved), lineOverlay:new LineOverlay(),
+  });
+  view.work.matrixAutoUpdate = view.fixtures.matrixAutoUpdate = false;
+  view.lines = view.lineOverlay.group;
+  view.faceLook = {saved:view.highlight, hover:look(0x111111), draft:look(LOOKS.draft), working:look(0x222222)};
+  return view;
+}
+
+// Loads a part of three triangles, faces 7, 8 and 9, into a setup, as the
+// server's mesh would arrive.
+async function withPart(view, id) {
+  const s = view.setup(id);
+  s.frame = {};
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0, 1,0,0, 1,1,0, 0,1,0, 0,0,1, 1,0,1, 0,1,1], 3));
+  geometry.userData.faceIds = [7, 8, 9];
+  const scene = new THREE.Group();
+  scene.add(new THREE.Mesh(geometry));
+  view.loadMesh = async () => scene;
+  await view.setPart(id, null);
+  return s;
+}
+
+const lit = (s) => Object.fromEntries([...s.faces].filter(([, f]) => f.mesh?.visible).map(([id, f]) => [id, f.mesh.material]));
+
+test('draft faces are orange over saved and hover; a call without them clears them', async () => {
+  const view = bareViewport();
+  const s = await withPart(view, 'a');
+  view.activate('a', false);
+  view.setHighlight([7, 8], [9], [8]);
+  assert.deepEqual(lit(s), {7:view.faceLook.saved, 8:view.faceLook.draft, 9:view.faceLook.hover});
+  // Existing two-list callers keep their meaning and drop the draft.
+  view.setHighlight([7], [8]);
+  assert.deepEqual(lit(s), {7:view.faceLook.saved, 8:view.faceLook.hover});
+  view.setHighlight();
+  assert.deepEqual(lit(s), {});
+});
+
+test('lit faces follow the setup in view and a part loaded again', async () => {
+  const view = bareViewport();
+  const a = await withPart(view, 'a'), b = await withPart(view, 'b');
+  view.activate('a', false);
+  view.setHighlight([7], [], [9]);
+  view.activate('b', false);
+  assert.deepEqual(lit(a), {});
+  assert.deepEqual(lit(b), {7:view.faceLook.saved, 9:view.faceLook.draft});
+  // A part loaded again has new face meshes; the faces stay lit on them,
+  // and the old meshes leave the setup.
+  const old = new Set([...b.faces.values()].map((f) => f.mesh).filter(Boolean));
+  await withPart(view, 'b');
+  assert.deepEqual(lit(b), {7:view.faceLook.saved, 9:view.faceLook.draft});
+  assert.ok(view.litMeshes.every((m) => !old.has(m) && m.parent === b.group));
+  assert.ok([...old].every((m) => m.parent === null));
+  // Another setup's part loaded again lights nothing there.
+  await withPart(view, 'a');
+  assert.deepEqual(lit(a), {});
+});
+
+test('setLines keeps its saved-lines meaning and adds draft and proposed', () => {
+  const view = bareViewport();
+  const seg = [[0, 0, 0], [5, 0, 0]];
+  view.setLines([seg]);
+  assert.deepEqual(bands(view.lineOverlay).map((m) => hex(m.material)), [LOOKS.saved]);
+  view.setLines([seg], [], [seg, seg], [seg]);
+  assert.deepEqual(bands(view.lineOverlay).map((m) => hex(m.material)), [LOOKS.saved, LOOKS.draft, LOOKS.draft, LOOKS.proposed]);
+  view.setLines();
+  assert.equal(view.lines.children.length, 0);
+});

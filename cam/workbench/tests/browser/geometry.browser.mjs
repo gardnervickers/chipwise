@@ -1,0 +1,144 @@
+// The connected geometry picker on a contour of the cube, driven with the
+// mouse at the projected middles of two opposite edges of the top face.
+// Edges come from the part as the view shows it; no IDs or positions are
+// assumed. The route between them runs along the top face, so it is planar.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+
+const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
+const url = process.env.CHIPWISE_WB_URL;
+
+test('edges join by their shortest route, and a reversed chain keeps its offset side and extended ends', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const { chromium } = require('playwright');
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
+    args:['--enable-unsafe-swiftshader', '--use-angle=swiftshader']});
+  try {
+    const page = await browser.newPage({viewport:{width:1512, height:982}});
+    page.setDefaultTimeout(5000);
+    page.on('pageerror', (error) => console.error(error));
+    const jobs = new URL('/api/jobs', url).href;
+    const buffer = await readFile(new URL('../../../fixtures/step-units/cube-mm.step', import.meta.url));
+    const opened = await page.request.post(jobs, {multipart:{
+      file:{name:'cube-mm.step', mimeType:'application/step', buffer},
+    }});
+    assert.ok(opened.ok(), await opened.text());
+    const {jobId} = await opened.json();
+    const job = `${jobs}/${jobId}`;
+    for (let i = 0; i < 90; i++) {
+      const current = await (await page.request.get(job)).json();
+      if (current.file?.modelBounds || current.file?.bounds) break;
+      assert.ok(!current.readError, current.readError);
+      await page.waitForTimeout(100);
+    }
+    const added = await page.request.post(`${job}/commands`, {data:{commands:[
+      {action:'settings', body:{machine:{profileId:'generic-mill'}}},
+      {action:'setup', body:{side:'top'}},
+      {action:'add', body:{kind:'contour', setup:'top', name:'Profile'}},
+    ]}});
+    assert.ok(added.ok(), await added.text());
+    const targets = async () => (await (await page.request.get(job)).json()).setups.flatMap((s) => s.ops).find((op) => op.name === 'Profile').targets ?? null;
+    const before = await targets();
+
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Profile/}).click();
+    const tab = page.getByRole('tab', {name:/Geometry/});
+    await tab.click();
+    const start = async () => {
+      await page.getByRole('button', {name:'Add geometry'}).click();
+      await page.getByRole('menuitem', {name:'Edges'}).click();
+    };
+    await start();
+    await page.waitForFunction(() => {
+      const {S, viewport} = window.__workbench;
+      return S.features.get(viewport.active)?.some((f) => f.id.startsWith('edge-'));
+    });
+
+    // Two edges of the highest face that share no vertex, both in sight
+    // at their middles with nothing over the canvas there.
+    const [first, far] = await page.evaluate(() => {
+      const {S, viewport} = window.__workbench;
+      const r = viewport.canvas.getBoundingClientRect();
+      const edges = S.features.get(viewport.active).filter((f) => f.id.startsWith('edge-') && f.vertices?.length === 2 && f.points?.length > 1);
+      const top = Math.max(...edges.flatMap((e) => e.points.map((p) => p[2])));
+      const shown = edges.filter((e) => e.points.every((p) => Math.abs(p[2] - top) < 1e-6)).flatMap((e) => {
+        const mid = e.points[0].map((v, k) => (v + e.points.at(-1)[k]) / 2);
+        const p = viewport.project(mid), x = r.left + p.x, y = r.top + p.y;
+        return !p.behind && viewport.seen(mid) && document.elementFromPoint(x, y) === viewport.canvas ? [{id:e.id, vertices:e.vertices, x, y}] : [];
+      });
+      for (const a of shown) for (const b of shown) if (!a.vertices.some((v) => b.vertices.includes(v))) return [a, b];
+      return [];
+    });
+    assert.ok(first && far, 'two opposite top edges in sight');
+
+    const draft = page.locator('.geo .draft');
+    const state = draft.locator('.what small');
+    const rung = page.locator('.lens .rung');
+    const shows = (text) => state.filter({hasText:text}).waitFor();
+    const take = async (edge) => { await page.mouse.move(edge.x, edge.y); await page.mouse.click(edge.x, edge.y); };
+
+    await page.mouse.move(first.x, first.y);
+    await rung.filter({hasText:'+1 edge'}).waitFor();
+    await page.mouse.click(first.x, first.y);
+    await shows('Open chain · 1 edge');
+
+    // Hover proposes the route along the top face and leaves the draft alone.
+    await page.mouse.move(far.x, far.y);
+    await rung.filter({hasText:'+2 edges'}).waitFor();
+    const plan = await page.evaluate(() => window.__workbench.S.geoAim.plan.path);
+    assert.ok(plan.includes(far.id) && !plan.includes(first.id));
+    await shows('Open chain · 1 edge');
+    await page.mouse.click(far.x, far.y);
+    await shows('Open chain · 3 edges');
+
+    // One Undo pick takes the whole route back; Auto close takes the last top edge.
+    await draft.getByRole('button', {name:'Undo pick'}).click();
+    await shows('Open chain · 1 edge');
+    await take(far);
+    await shows('Open chain · 3 edges');
+    await draft.getByRole('button', {name:'Auto close'}).click();
+    await shows('Closed chain · 4 edges');
+    await draft.getByRole('button', {name:'Undo pick'}).click();
+    await shows('Open chain · 3 edges');
+
+    await draft.getByRole('button', {name:'Cancel'}).click();
+    await draft.waitFor({state:'detached'});
+    assert.deepEqual(await targets(), before, 'Cancel saves nothing');
+
+    // Reversing turns the travel round, so the offset changes sign and the
+    // extensions swap: each stays on the same side and the same physical end.
+    await start();
+    await take(first);
+    await shows('Open chain · 1 edge');
+    await take(far);
+    await shows('Open chain · 3 edges');
+    await draft.getByRole('button', {name:'Center', exact:true}).click();
+    const offset = draft.getByLabel(/Centerline offset/);
+    const startExt = draft.getByLabel('Start extension'), endExt = draft.getByLabel('End extension');
+    for (const [input, value] of [[offset, '0.5'], [startExt, '1'], [endExt, '2']]) { await input.fill(value); await input.press('Enter'); }
+    await draft.getByRole('button', {name:'Reverse'}).click();
+    const values = async () => Promise.all([offset, startExt, endExt].map(async (input) => Number(await input.inputValue())));
+    await page.waitForFunction((input) => Number(input.value) === -0.5, await offset.elementHandle());
+    assert.deepEqual(await values(), [-0.5, 2, 1]);
+    await draft.getByRole('button', {name:'Add chain'}).click();
+
+    await page.waitForFunction(() => {
+      const {S} = window.__workbench;
+      return S.doc.ops.get(S.selected)?.targets?.chains?.length === 1 && !S.pending.has(S.selected);
+    });
+    const [saved] = (await targets()).chains;
+    assert.deepEqual(new Set(saved.edges), new Set([first.id, ...plan]), 'the saved chain is the first edge and the previewed route');
+    assert.equal(saved.closed, false);
+    assert.deepEqual([saved.startExtension, saved.endExtension], [2, 1]);
+    assert.equal(saved.side, 'on');
+    assert.equal(saved.offset, -0.5);
+
+    // The saved chain is there when the tab opens again.
+    await page.getByRole('tab', {name:/Heights/}).click();
+    await tab.click();
+    await page.locator('.geo').getByText(/3 edges/).first().waitFor();
+  } finally {
+    await browser.close();
+  }
+});

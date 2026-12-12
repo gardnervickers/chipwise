@@ -1,0 +1,254 @@
+// What one pick does to the edge chain being drawn: the route a hovered edge
+// would add, the edge a click would take away, or the route that closes the
+// chain. Routes follow B-rep vertices only and take the least total edge
+// length. Only edges drawn by finite samples of positive length are offered.
+// A route never branches the chain, passes through one of its vertices or
+// uses another chain's edges, and a loop forms only when the picked edge
+// joins the two ends or Auto close is asked for.
+import { chainPath } from '../../contracts/chains.js';
+
+export type ChainEdge = {id: string, vertices?: readonly number[], points?: readonly (readonly number[])[]};
+export type Chain = {edges: string[], closed: boolean, reversed: boolean};
+// `path` holds only the edges the pick adds, from the chain's end outward,
+// or the one it removes.
+export type EdgePick = {path: string[], chain: Chain | null, remove: boolean};
+
+type Link = {id: string, n: number, a: number, b: number, length: number};
+type Tree = {dist: Map<number, number>, hops: Map<number, number>, via: Map<number, Link>};
+type Graph = {links: Map<string, Link>, at: Map<number, Link[]>, state?: {key: string, trees: Map<number, Tree>}};
+
+// Lengths closer than this (mm) tie.
+const EPS = 1e-6;
+const graphs = new WeakMap<readonly ChainEdge[], Graph>();
+
+// `target` null asks for Auto close. Null when the pick cannot apply.
+export function planEdgePick(edges: readonly ChainEdge[], current: Chain | null, reserved: readonly string[], target: string | null): EdgePick | null {
+  const graph = graphOf(edges);
+  const ids = current?.edges ?? [];
+  if (!ids.length) {
+    const link = target == null ? undefined : graph.links.get(target);
+    if (!drawn(link) || reserved.includes(link.id)) return null;
+    return {path:[link.id], chain:canonical(graph, [link.id], null), remove:false};
+  }
+  // Taking the last edge away needs nothing known about it.
+  if (ids.length === 1 && target === ids[0]) return {path:[target], chain:null, remove:true};
+  let order: Chain;
+  try { order = chainPath(ids.map(id => graph.links.get(id) && edgeRecord(graph.links.get(id)!)).filter(Boolean), ids); } catch { return null; }
+  const trip = travel(graph, {...order, reversed:current!.reversed});
+  // Removal needs only topology, so an undrawable edge can always leave.
+  if (target != null && ids.includes(target)) {
+    const at = trip.findIndex(step => step.id === target);
+    if (!order.closed && at !== 0 && at !== trip.length - 1) return null;
+    const rest = order.closed ? [...trip.slice(at + 1), ...trip.slice(0, at)] : trip.filter(step => step.id !== target);
+    return {path:[target], chain:canonical(graph, rest.map(step => step.id), rest), remove:true};
+  }
+  // A chain that cannot be drawn whole does not grow or close.
+  if (order.closed || !ids.every(id => drawn(graph.links.get(id)))) return null;
+  const start = trip[0].from, end = trip.at(-1)!.to;
+  const trees = treesFor(graph, ids, reserved, start, end);
+  let route: string[] | null;
+  if (target == null) route = pathTo(trees.get(end)!, end, start);
+  else {
+    const link = graph.links.get(target);
+    if (!drawn(link) || reserved.includes(target)) return null;
+    route = bestRoute(graph, trees, ids, link, start, end);
+  }
+  if (!route?.length) return null;
+  const next = [...ids, ...route];
+  try { return {path:route, chain:canonical(graph, next, trip), remove:false}; } catch { return null; }
+}
+
+// The cheapest route from either end that runs through the picked edge and
+// leaves it at an unused vertex, or at the other end to close the chain.
+function bestRoute(graph: Graph, trees: Map<number, Tree>, ids: string[], link: Link, start: number, end: number) {
+  if (link.a === link.b) return null;
+  const used = new Set(ids.flatMap(id => [graph.links.get(id)!.a, graph.links.get(id)!.b]));
+  let best: {cost: number, hops: number, route: string[]} | null = null;
+  for (const [tip, other] of [[end, start], [start, end]]) {
+    const tree = trees.get(tip)!;
+    for (const [entry, exit] of [[link.a, link.b], [link.b, link.a]]) {
+      const reach = tree.dist.get(entry);
+      if (reach == null || entry === other || (used.has(exit) && exit !== other)) continue;
+      const before = pathTo(tree, tip, entry)!;
+      if (exit === tip || before.some(id => { const l = graph.links.get(id)!; return l.a === exit || l.b === exit; })) continue;
+      const candidate = {cost:reach + link.length, hops:before.length + 1, route:[...before, link.id]};
+      if (!best || ahead(graph, candidate, best)) best = candidate;
+    }
+  }
+  return best?.route ?? null;
+}
+
+function ahead(graph: Graph, x: {cost: number, hops: number, route: string[]}, y: typeof x) {
+  if (Math.abs(x.cost - y.cost) > EPS) return x.cost < y.cost;
+  if (x.hops !== y.hops) return x.hops < y.hops;
+  for (let i = 0; i < x.route.length; i++) {
+    const d = graph.links.get(x.route[i])!.n - graph.links.get(y.route[i])!.n;
+    if (d) return d < 0;
+  }
+  return false;
+}
+
+// Shortest-path trees from both ends, cached while only the hovered edge
+// changes. Each tree skips the chain's own edges and vertices, and reaches
+// the other end without passing through it.
+function treesFor(graph: Graph, ids: string[], reserved: readonly string[], start: number, end: number) {
+  const key = `${ids.join()}|${reserved.join()}`;
+  if (graph.state?.key !== key) {
+    const blocked = new Set([...ids, ...reserved]);
+    const used = new Set(ids.flatMap(id => [graph.links.get(id)!.a, graph.links.get(id)!.b]));
+    graph.state = {key, trees:new Map([[start, grow(graph, start, end, blocked, used)], [end, grow(graph, end, start, blocked, used)]])};
+  }
+  return graph.state.trees;
+}
+
+function grow(graph: Graph, source: number, terminal: number, blocked: Set<string>, used: Set<number>): Tree {
+  const dist = new Map([[source, 0]]), hops = new Map([[source, 0]]), via = new Map<number, Link>();
+  const done = new Set<number>();
+  const heap = new Heap();
+  heap.push(0, 0, source);
+  for (let top = heap.pop(); top; top = heap.pop()) {
+    const [d, h, v] = top;
+    if (done.has(v)) continue;
+    done.add(v);
+    if (v === terminal) continue;
+    for (const link of graph.at.get(v) ?? []) {
+      const w = link.a === v ? link.b : link.a;
+      if (w === v || done.has(w) || blocked.has(link.id) || (used.has(w) && w !== terminal)) continue;
+      const nd = d + link.length, nh = h + 1, cur = dist.get(w);
+      const better = cur == null || nd < cur - EPS || (nd <= cur + EPS && (nh < hops.get(w)! || (nh === hops.get(w) && link.n < via.get(w)!.n)));
+      if (!better) continue;
+      dist.set(w, nd);
+      hops.set(w, nh);
+      via.set(w, link);
+      heap.push(nd, nh, w);
+    }
+  }
+  return {dist, hops, via};
+}
+
+// Edge IDs from the tree's source to `to`, or null when unreachable.
+function pathTo(tree: Tree, source: number, to: number) {
+  if (!tree.dist.has(to)) return null;
+  const ids: string[] = [];
+  for (let v = to; v !== source;) {
+    const link = tree.via.get(v)!;
+    ids.push(link.id);
+    v = link.a === v ? link.b : link.a;
+  }
+  return ids.reverse();
+}
+
+type Step = {id: string, from: number, to: number};
+
+// The chain's edges in travel order, each with the vertex it starts from,
+// matching the resolver: from the lowest end (any vertex when closed) unless
+// reversed.
+function travel(graph: Graph, chain: Chain): Step[] {
+  const count = new Map<number, number>();
+  for (const id of chain.edges) for (const v of vertsOf(graph, id)) count.set(v, (count.get(v) ?? 0) + 1);
+  let v = Math.min(...[...count].filter(([, n]) => chain.closed || n === 1).map(([w]) => w));
+  const steps = chain.edges.map(id => {
+    const [a, b] = vertsOf(graph, id), from = v;
+    v = a === v ? b : a;
+    return {id, from, to:v};
+  });
+  return chain.reversed ? steps.reverse().map(s => ({id:s.id, from:s.to, to:s.from})) : steps;
+}
+
+// The resolver's order for these edges, reversed when needed so the edges
+// kept from `before` run the same way they did.
+function canonical(graph: Graph, ids: string[], before: Step[] | null): Chain {
+  const path = chainPath(ids.map(id => edgeRecord(graph.links.get(id)!)), ids);
+  const kept = before?.find(s => s.from !== s.to);
+  const forward = kept && travel(graph, path).find(s => s.id === kept.id);
+  return {edges:path.edges, closed:path.closed, reversed:Boolean(forward && forward.from !== kept!.from)};
+}
+
+function vertsOf(graph: Graph, id: string) {
+  const link = graph.links.get(id)!;
+  return [link.a, link.b];
+}
+
+function edgeRecord(link: Link) {
+  return {id:link.id, vertices:[link.a, link.b]};
+}
+
+// Edges that chainPath accepts, each with the length of its drawn polyline.
+// An ID listed twice names no one edge and is left out. Only drawn edges
+// join the routing graph, indexed by vertex in ID order; the rest keep their
+// topology so a chain holding them can still give them up.
+function graphOf(edges: readonly ChainEdge[]): Graph {
+  let graph = graphs.get(edges);
+  if (graph) return graph;
+  graph = {links:new Map(), at:new Map()};
+  const twice = new Set<string>();
+  for (const edge of edges) {
+    const [a, b] = edge.vertices ?? [];
+    if (!/^edge-(0|[1-9][0-9]*)$/.test(edge.id) || edge.vertices?.length !== 2 || ![a, b].every(v => Number.isSafeInteger(v) && v >= 0)) continue;
+    if (graph.links.has(edge.id)) twice.add(edge.id);
+    graph.links.set(edge.id, {id:edge.id, n:Number(edge.id.slice(5)), a, b, length:drawnLength(edge.points)});
+  }
+  for (const id of twice) graph.links.delete(id);
+  for (const link of graph.links.values()) {
+    if (!(link.length > 0)) continue;
+    for (const v of link.a === link.b ? [link.a] : [link.a, link.b]) {
+      if (!graph.at.has(v)) graph.at.set(v, []);
+      graph.at.get(v)!.push(link);
+    }
+  }
+  for (const list of graph.at.values()) list.sort((x, y) => x.n - y.n);
+  graphs.set(edges, graph);
+  return graph;
+}
+
+// The length of a polyline of two or more finite 3D points, or NaN when the
+// samples cannot draw the edge. A zero length draws nothing either.
+function drawnLength(points: ChainEdge['points']) {
+  if (!Array.isArray(points) || points.length < 2) return NaN;
+  let length = 0;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (!Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)) return NaN;
+    if (i) length += Math.hypot(p[0] - points[i - 1][0], p[1] - points[i - 1][1], p[2] - points[i - 1][2]);
+  }
+  return Number.isFinite(length) && length > 0 ? length : NaN;
+}
+
+function drawn(link: Link | undefined): link is Link {
+  return !!link && link.length > 0;
+}
+
+// A binary min-heap of [distance, hops, vertex].
+class Heap {
+  items: [number, number, number][] = [];
+  push(...item: [number, number, number]) {
+    const items = this.items;
+    items.push(item);
+    for (let i = items.length - 1; i > 0;) {
+      const p = (i - 1) >> 1;
+      if (!less(items[i], items[p])) break;
+      [items[i], items[p]] = [items[p], items[i]];
+      i = p;
+    }
+  }
+  pop() {
+    const items = this.items, top = items[0], last = items.pop();
+    if (items.length && last) {
+      items[0] = last;
+      for (let i = 0;;) {
+        const l = 2 * i + 1, r = l + 1;
+        let m = i;
+        if (l < items.length && less(items[l], items[m])) m = l;
+        if (r < items.length && less(items[r], items[m])) m = r;
+        if (m === i) break;
+        [items[i], items[m]] = [items[m], items[i]];
+        i = m;
+      }
+    }
+    return top;
+  }
+}
+
+function less(x: [number, number, number], y: [number, number, number]) {
+  return x[0] !== y[0] ? x[0] < y[0] : x[1] !== y[1] ? x[1] < y[1] : x[2] < y[2];
+}

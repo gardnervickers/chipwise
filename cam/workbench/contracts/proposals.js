@@ -6,6 +6,7 @@
 // what this job already uses on features of the same kind. No kind id is named.
 
 import { get } from '../src/lib/format.ts';
+import { faceKey, keepFaceSets } from './picks.js';
 
 // How a toolpath addresses a feature comes from the manifest: by its id, by
 // its faces, or by the edge id.
@@ -130,14 +131,16 @@ export function withTarget(manifest, targets, feature) {
   return out;
 }
 
+// Face sets keep what is left of them (contracts/picks.js).
 export function withoutTarget(manifest, targets, feature) {
   const out = structuredClone(targets ?? {});
   for (const [key, ids] of Object.entries(featureTargets(manifest, feature))) {
-    const drop = new Set(ids.map(String));
-    out[key] = (out[key] ?? []).filter((id) => !drop.has(String(id)));
+    const same = key === 'faces' ? faceKey : String;
+    const drop = new Set(ids.map(same));
+    out[key] = (out[key] ?? []).filter((id) => !drop.has(same(id)));
     if (!out[key].length) delete out[key];
   }
-  return out;
+  return keepFaceSets(targets ?? {}, out);
 }
 
 // Changing a toolpath's kind: a toolpath of the new kind takes its place in
