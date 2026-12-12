@@ -7,6 +7,13 @@ use chipwise_trig::{atan2, cos, tan};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MillingEdge {
     Cylinder,
+    /// Geometry supplied by sampled cutting surfaces.
+    Profile,
+    /// Full included angle and flat tip diameter of an axial drill.
+    Drill {
+        point_angle_rad: f64,
+        tip_diameter_mm: f64,
+    },
     /// A ball when the corner radius equals the cutter radius.
     Round {
         corner_mm: f64,
@@ -36,6 +43,19 @@ impl MillingEdge {
         }
         let cone = t.tip_diameter_mm.zip(t.included_angle_deg);
         match geometry {
+            "drill" if corner == 0. => {
+                let angle = t
+                    .included_angle_deg
+                    .ok_or_else(|| FeedsError::new("missing drill point angle"))?;
+                let tip = t.tip_diameter_mm.unwrap_or(0.);
+                if tip >= t.diameter_mm {
+                    return Err(FeedsError::new("invalid drill tip"));
+                }
+                Ok(Self::Drill {
+                    point_angle_rad: angle.to_radians(),
+                    tip_diameter_mm: tip,
+                })
+            }
             "ball" if corner == 0. || corner == r => Ok(Self::Round { corner_mm: r }),
             "chamfer" | "face" if corner == 0. && cone.is_some() => {
                 let (tip, angle) = cone.unwrap();
@@ -78,6 +98,13 @@ impl PreparedCut {
         }
         let r = self.profiles.tool.diameter_mm / 2.;
         Ok(match self.edge {
+            MillingEdge::Profile => {
+                return Err(FeedsError::new("radius requires the supplied profile"))
+            }
+            MillingEdge::Drill {
+                point_angle_rad: a,
+                tip_diameter_mm: d,
+            } => (d / 2. + z_mm * tan(a / 2.)).min(r),
             MillingEdge::Round { corner_mm: c } if z_mm < c => {
                 r - c + (z_mm * (2. * c - z_mm)).sqrt()
             }

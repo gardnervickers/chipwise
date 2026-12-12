@@ -197,9 +197,13 @@ moves and commits, and removal from rapids and non-cutting tool layers. A
 reversal, overlapping lap, or corner keeps all earlier removal. Contact at the
 sample time itself is eligible to count.
 
-A ring samples the profile boundary at its axial band midpoint. A cutting
-radial face uses concentric rings at the same Z. Side samples use the
-normal proportional to `radial − r′(z)·axis`. A probe counts only where the
+A ring samples the profile boundary at its axial band midpoint.
+`axial_mm` and `radial_mm` give the two endpoints in the directed
+profile. The signed `slope` is the local derivative dr/dz at the sample,
+including on curved edges. Side samples use the normal proportional to
+`radial − r′(z)·axis`. A cutting radial face uses concentric annuli at
+the same Z with absent slope. Increasing radius means the face points
+away from the spindle and decreasing radius means it points toward it. A probe counts only where the
 instantaneous velocity has a positive component along that normal and stock
 contains the probe. A horizontal full slot has a leading 180° angle and a straight
 wall cut at immersion `ae` has `acos(1 − ae/r)` on its material side.
@@ -220,12 +224,17 @@ incoming stock's clock. Every full-result band retains sorted intervals in
 ring's resolution check only if it contributes material at the ring's
 height. A nearby cleared sector can have material below the tool tip
 without casting doubt on the cut in a neighbouring sector.
-For contact within `eₛ` of the tip, each engaged sector centre needs
-material support `eₛ` toward the spindle. For side bands the upper
-probe follows the profile radius at the same angle, so a widening nose
-does not mistake its own interior for a cleared floor. A thin graze remains
-`Unresolved`, even when material is present below the tool. Farther up,
-an empty upper probe inside the starting blank indicates a possible
+For radial end faces and side bands advancing axially into stock,
+each engaged sector centre needs material support `eₛ` along the
+outward surface normal. A plunge cuts the material behind the face
+before the current probe time. A thin residual layer near breakthrough
+remains `Unresolved`.
+
+For lateral contact within `eₛ` of the tip the support probe goes
+toward the spindle along the profile at the same angle, so a widening
+nose does not mistake its own interior for a cleared floor. A thin
+graze remains `Unresolved`, even with material below the tool. Farther
+up, an empty upper probe inside the starting blank indicates a possible
 machined floor and marks the ring `Unresolved`. A known outer blank
 boundary is exempt there. A static grid with no known blank boundary
 cannot take that exemption. Resolution describes the sampled contact,

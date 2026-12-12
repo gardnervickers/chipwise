@@ -94,7 +94,7 @@ pub struct AngleInterval {
     pub end_rad: f64,
 }
 
-/// Whether sampled contact has axial support at the stock resolution.
+/// Whether sampled contact has material support at the stock resolution.
 /// A resolved ring still estimates the contact between sector centres.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum BandResolution {
@@ -106,6 +106,11 @@ pub enum BandResolution {
 pub struct EngagementBand {
     /// Extent represented by this ring. For a radial face both heights are equal.
     pub axial_mm: [f64; 2],
+    /// Radius at each axial endpoint in profile order. On a radial face
+    /// increasing radius points the outward normal away from the spindle.
+    pub radial_mm: [f64; 2],
+    /// Local dr/dz at the sample, absent for a radial face.
+    pub slope: Option<f64>,
     pub sample_z_mm: f64,
     pub radius_mm: f64,
     pub resolution: BandResolution,
@@ -174,6 +179,7 @@ impl Evaluated {
 #[derive(Clone, Copy)]
 struct Ring {
     axial: [f64; 2],
+    radial: [f64; 2],
     z: f64,
     r: f64,
     surface: RingKind,
@@ -507,16 +513,23 @@ impl Prepared {
                 if intervals.pending.is_some()
                     && let Some((error, inside_blank)) = dexel
                 {
-                    // Follow the meridian at the same angle. On a ball, bull
-                    // nose or cone an axial offset at fixed radius enters
-                    // the wider part of this very cutter's swept interior.
-                    let upper_center = center + axis * error;
-                    let upper_radius = match ring.surface {
-                        RingKind::Side(_) => {
-                            self.profile.radius_at(ring.z + error).unwrap_or(ring.r)
+                    // In an axial cut, stock toward the spindle has
+                    // already been swept away. Probe ahead along the
+                    // outward surface normal. For lateral contact follow
+                    // the meridian, outside the widening cutter's interior.
+                    let (dz, radius, require_support) = match ring.surface {
+                        RingKind::Face(sign) => (sign * error, ring.r, true),
+                        RingKind::Side(slope) if constant > threshold => {
+                            let dr = error / (1.0 + slope * slope).sqrt();
+                            (-slope * dr, ring.r + dr, true)
                         }
-                        RingKind::Face(_) => ring.r,
+                        RingKind::Side(_) => (
+                            error,
+                            self.profile.radius_at(ring.z + error).unwrap_or(ring.r),
+                            near_tip,
+                        ),
                     };
+                    let support_center = center + axis * dz;
                     // Only a sector contributing contact can make that contact
                     // uncertain. A neighbouring cleared sector often still has
                     // material *below* the tool tip on a same-floor side cut.
@@ -524,11 +537,10 @@ impl Prepared {
                         if !sample_inside(i, sin, cos) {
                             return false;
                         }
-                        let upper = upper_center + upper_radius * (cos * u + sin * v);
-                        // At the tip require positive support toward the shank.
-                        // Stock below the cutter cannot validate a thin graze.
-                        // Farther up, exempt the known original blank boundary.
-                        (near_tip || inside_blank(upper)) && !occupied(upper)
+                        let support = support_center + radius * (cos * u + sin * v);
+                        // Only a lateral wall above the tip may take the
+                        // known original blank boundary exemption.
+                        (require_support || inside_blank(support)) && !occupied(support)
                     });
                     resolution = if unsupported {
                         BandResolution::Unresolved
@@ -556,6 +568,11 @@ impl Prepared {
             if BANDS {
                 bands.push(EngagementBand {
                     axial_mm: ring.axial,
+                    radial_mm: ring.radial,
+                    slope: match ring.surface {
+                        RingKind::Side(slope) => Some(slope),
+                        RingKind::Face(_) => None,
+                    },
                     sample_z_mm: ring.z,
                     radius_mm: ring.r,
                     resolution,
@@ -648,10 +665,20 @@ fn rings(profile: &Profile, step: f64) -> Result<Vec<Ring>> {
             } else {
                 1.0
             };
+            let at = |i: usize| {
+                if i == count {
+                    segment.end().r
+                } else {
+                    segment.start().r
+                        + (segment.end().r - segment.start().r) * i as f64 / count as f64
+                }
+            };
             for i in 0..count {
-                let r = r_inner + (r_outer - r_inner) * (i as f64 + 0.5) / count as f64;
+                let radial = [at(i), at(i + 1)];
+                let r = radial[0].midpoint(radial[1]);
                 output.push(Ring {
                     axial: [z, z],
+                    radial,
                     z,
                     r,
                     surface: RingKind::Face(sign),
@@ -662,9 +689,22 @@ fn rings(profile: &Profile, step: f64) -> Result<Vec<Ring>> {
         let low = segment.start().z;
         let high = segment.end().z;
         let count = subdivisions(high - low, step, output.len())?;
+        // At a shared radial shoulder the profile-wide maximum can
+        // select the adjacent segment. Keep each incident radius exact.
+        let mut start = segment.start();
         for i in 0..count {
-            let at = |f: f64| low + (high - low) * f / count as f64;
-            let axial = [at(i as f64), at(i as f64 + 1.0)];
+            let end = if i + 1 == count {
+                segment.end()
+            } else {
+                let z = low + (high - low) * (i + 1) as f64 / count as f64;
+                let r = profile
+                    .radius_at(z)
+                    .ok_or(StockError::InvalidInput("Invalid ring endpoint"))?;
+                chipwise_cutter::ProfilePoint::new(r, z)
+            };
+            let axial = [start.z, end.z];
+            let radial = [start.r, end.r];
+            start = end;
             let z = axial[0].midpoint(axial[1]);
             let (r, slope) = match band.surface {
                 BandSurface::Cylinder { r, .. } => (r, 0.0),
@@ -695,6 +735,7 @@ fn rings(profile: &Profile, step: f64) -> Result<Vec<Ring>> {
             if r > 0.0 && slope.is_finite() {
                 output.push(Ring {
                     axial,
+                    radial,
                     z,
                     r,
                     surface: RingKind::Side(slope),

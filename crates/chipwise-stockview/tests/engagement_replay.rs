@@ -249,3 +249,188 @@ fn independent_full_bands_follow_the_line_clock_and_previous_removal() {
     }
     assert!(probe.sample_move_full(&stock, &moves[0], Some(2.)).is_err());
 }
+
+#[test]
+fn drill_samples_the_remaining_annulus_before_contact() {
+    let stock = DexelStock::new(
+        StockBlank::Box(bounds(p(-3., -3., -6.), p(3., 3., 0.))),
+        settings(0.1),
+    )
+    .unwrap();
+    let drill = assembly(
+        CutterShape::Drill {
+            diameter: 4.,
+            point_angle: PI / 2.,
+        },
+        6.,
+        2.,
+    );
+    let tools = table(&[("drill", drill), ("pilot", flat(1., 6.))]);
+    let plunge = |name: &str, depth: f64| {
+        path(
+            name,
+            name,
+            vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![movement(
+                    p(0., 0., 1.),
+                    p(0., 0., -depth),
+                    MoveKind::Plunge,
+                    60.,
+                )],
+            }],
+        )
+    };
+    let job = plunge("drill", 4.);
+    let pilot = commit(&stock, &plunge("pilot", 5.), &tools);
+    let density = EngagementDensity {
+        axial_step_mm: 0.26,
+        ..DENSITY
+    };
+    for (before, pilot_radius) in [(&stock, 0.), (&pilot, 1.)] {
+        let (after, samples) = before
+            .commit_with_engagement(&job, &tools, CommitOptions::default(), density)
+            .unwrap();
+        assert!(samples[0].engagement.axial_extent_mm.is_none());
+        let cut = &samples.last().unwrap().engagement;
+        assert!(matches!(
+            cut.heading,
+            EngagementHeading::Axial {
+                toward_spindle: false,
+                ..
+            }
+        ));
+        let mut area = 0.;
+        for b in &cut.bands {
+            if b.angles.is_empty() {
+                assert!(b.radius_mm < pilot_radius || b.slope == Some(0.));
+                continue;
+            }
+            assert_eq!(b.resolution, BandResolution::Resolved, "{b:?}");
+            check(b.slope.unwrap(), 1., 1e-12);
+            let [lo, hi] = b.radial_mm;
+            assert!(lo >= pilot_radius && hi > lo);
+            assert_eq!(b.angles.len(), 1);
+            check(b.angles[0].end_rad - b.angles[0].start_rad, 2. * PI, 1e-12);
+            area += PI * (hi * hi - lo * lo);
+        }
+        check(area, PI * (4. - pilot_radius * pilot_radius), 1e-12);
+        let again = after
+            .engagement_along(&job, &tools, CommitOptions::default(), density)
+            .unwrap();
+        assert!(
+            again
+                .samples()
+                .iter()
+                .all(|s| s.engagement.axial_extent_mm.is_none())
+        );
+    }
+}
+
+#[test]
+fn flat_face_plunge_and_ramp_need_material_ahead_of_the_cut() {
+    let stock = DexelStock::new(
+        StockBlank::Box(bounds(p(-5., -2., -4.), p(5., 2., 0.))),
+        settings(0.1),
+    )
+    .unwrap();
+    let tools = table(&[("flat", flat(1., 5.))]);
+    for (kind, dx) in [(MoveKind::Plunge, 0.), (MoveKind::Ramp, 3.)] {
+        let job = path(
+            "entry",
+            "flat",
+            vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![movement(p(-dx, 0., -1.), p(dx, 0., -2.), kind, 60.)],
+            }],
+        );
+        let (after, samples) = stock
+            .commit_with_engagement(&job, &tools, CommitOptions::default(), DENSITY)
+            .unwrap();
+        for s in &samples {
+            let mut area = 0.;
+            let mut side = false;
+            for b in s.engagement.bands.iter().filter(|b| !b.angles.is_empty()) {
+                assert_eq!(b.resolution, BandResolution::Resolved, "{b:?}");
+                if b.slope.is_none() {
+                    assert_eq!(b.axial_mm, [0., 0.]);
+                    let [lo, hi] = b.radial_mm;
+                    assert!(hi > lo);
+                    check(b.angles[0].end_rad - b.angles[0].start_rad, 2. * PI, 1e-12);
+                    area += PI * (hi * hi - lo * lo);
+                } else {
+                    assert_eq!(b.slope, Some(0.));
+                    side = true;
+                }
+            }
+            check(area, PI, 1e-12);
+            assert_eq!(side, kind == MoveKind::Ramp);
+        }
+        let recut = after
+            .engagement_along(&job, &tools, CommitOptions::default(), DENSITY)
+            .unwrap();
+        assert!(
+            recut
+                .samples()
+                .iter()
+                .all(|s| s.engagement.axial_extent_mm.is_none())
+        );
+    }
+    // Remaining stock beneath the contact plane is thinner than the axial probe.
+    let breakthrough = path(
+        "breakthrough",
+        "flat",
+        vec![lines(Unit3::Z, &[p(0., 0., -3.96), p(0., 0., -3.98)])],
+    );
+    let samples = stock
+        .engagement_along(&breakthrough, &tools, CommitOptions::default(), DENSITY)
+        .unwrap();
+    assert!(samples.samples()[0].engagement.summary_uses_unresolved);
+}
+
+#[test]
+fn independent_plunge_is_resolved_only_on_the_first_pass() {
+    let at = |z| Pose {
+        tip: [0., 0., z],
+        axis: [0., 0., 1.],
+    };
+    let pass = |line, t0| PoseMove {
+        from: at(1.),
+        to: at(-3.),
+        line,
+        t0,
+        t1: t0 + 4.,
+        rapid: false,
+        op: Some(0),
+        tool: Some(1),
+    };
+    let moves = [pass(5, 2.), pass(8, 9.)];
+    let tools = BTreeMap::from([(
+        1,
+        Tool::from_shape(1, CutterShape::Flat { diameter: 2. }, 4., 6., 2., &[]).unwrap(),
+    )]);
+    let (stock, _) = sweep_input(
+        ReplayInput::Poses(&moves, &tools),
+        StockSource::Shape(StockShape::Box {
+            min: [-2., -2., -4.],
+            max: [2., 2., 0.],
+        }),
+        settings(0.1),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let probe = ReplayEngagement::new(flat(1., 4.).profile(), DENSITY).unwrap();
+    let first = probe.sample_move_full(&stock, &moves[0], None).unwrap();
+    assert!(first[0].engagement.axial_extent_mm.is_none());
+    for s in &first[1..] {
+        check(s.engagement.max_angle_rad, 2. * PI, 1e-12);
+        assert!(!s.engagement.summary_uses_unresolved);
+    }
+    assert!(
+        probe
+            .sample_move_full(&stock, &moves[1], None)
+            .unwrap()
+            .iter()
+            .all(|s| s.engagement.axial_extent_mm.is_none())
+    );
+}

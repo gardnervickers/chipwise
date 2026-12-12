@@ -1,9 +1,13 @@
-//! Steady lateral milling at commanded center feed. Contact is fixed in
+//! Fixed-axis cutting at commanded center feed. Contact is fixed in
 //! path coordinates and may be reused across rates for the same swept path.
 //! See docs/feeds/command-evaluator.md for assumptions and exclusions.
 mod assessment;
 mod contact;
+mod surface;
+pub use surface::SurfaceBand;
 mod edge;
+#[cfg(test)]
+mod surface_tests;
 pub use edge::MillingEdge;
 #[cfg(test)]
 mod tests;
@@ -41,6 +45,12 @@ pub enum Contact<'a> {
     },
     /// Ordered, non-overlapping bands on the prepared cutting edge.
     Lateral(&'a [Band<'a>]),
+    /// Positive axial fraction points toward the spindle. Contact comes from
+    /// the cutting surfaces of the actual mounted tool, never its shank.
+    Surface {
+        axial_fraction: f64,
+        bands: &'a [SurfaceBand<'a>],
+    },
     /// Includes partially sampled contact with any unknown contribution.
     Unresolved,
     Unsupported,
@@ -75,6 +85,7 @@ pub struct Capacity {
     pub max_feed_mm_min: f64,
     pub power_kw: f64,
     pub torque_nm: f64,
+    pub max_thrust_n: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +113,8 @@ pub struct Loads {
     pub torque_nm: f64,
     pub mean_tangential_force_n: f64,
     pub peak_resultant_force_n: f64,
+    /// Estimated mean axial cutting-force magnitude.
+    pub thrust_force_n: f64,
     pub centroid_from_tip_mm: f64,
     pub holder_moment_n_mm: f64,
     pub deflection_mm: f64,
@@ -113,8 +126,26 @@ impl PreparedCut {
     /// with only its default spindle curve). Never shift ranges per sample.
     pub fn new(profiles: &ProfileSnapshot, range: Option<&str>) -> Result<Self, FeedsError> {
         profiles.validate()?;
+        Self::prepare(profiles, range, MillingEdge::resolve(profiles)?)
+    }
+
+    /// Use measured meridian bands as the geometry authority. The snapshot
+    /// supplies material, nominal dimensions, tooth count and spindle data.
+    /// This route cannot accept a rectangular wall or radius-free bands.
+    pub fn from_profile(
+        profiles: &ProfileSnapshot,
+        range: Option<&str>,
+    ) -> Result<Self, FeedsError> {
+        profiles.validate()?;
+        Self::prepare(profiles, range, MillingEdge::Profile)
+    }
+
+    fn prepare(
+        profiles: &ProfileSnapshot,
+        range: Option<&str>,
+        edge: MillingEdge,
+    ) -> Result<Self, FeedsError> {
         let tool = &profiles.tool;
-        let edge = MillingEdge::resolve(profiles)?;
         if tool.modulus_gpa.is_none()
             && !["hss", "carbide"].contains(&tool.tool_material.to_lowercase().as_str())
         {
@@ -154,9 +185,20 @@ impl PreparedCut {
             Contact::StraightWall { width_mm, depth_mm } => {
                 (Coverage::Resolved, Some(self.wall(width_mm, depth_mm)?))
             }
+            Contact::Surface {
+                axial_fraction,
+                bands,
+            } => (
+                Coverage::Resolved,
+                Some(self.surface(axial_fraction, bands)?),
+            ),
             Contact::Lateral(bands) => (Coverage::Resolved, Some(self.bands(bands)?)),
         };
-        if geometry.is_some_and(|g| !positive(&[g.area, g.mean, g.max, g.centroid, g.peak_ratio])) {
+        if geometry.is_some_and(|g| {
+            !positive(&[g.area, g.mean, g.max, g.effective_radius, g.peak_ratio])
+                || !g.centroid.is_finite()
+                || g.centroid < 0.
+        }) {
             return Err(FeedsError::new("contact outside numerical range"));
         }
         Ok(Station {
@@ -192,6 +234,7 @@ impl Station<'_> {
             max_feed_mm_min: machine.max_feed_mm_min,
             power_kw,
             torque_nm,
+            max_thrust_n: machine.max_thrust_n,
         };
         let loads = match self.geometry {
             Some(g) => Some(self.loads(g, motion, advance)?),
@@ -219,16 +262,26 @@ impl Station<'_> {
                 &p.material,
                 &p.machine,
                 mean_chip_mm,
-                Some(tool.helix_angle_deg),
+                (p.family.geometry != "drill").then_some(tool.helix_angle_deg),
             );
         let torque_nm = power_kw * TORQUE_CONSTANT / motion.rpm;
         let surface = motion.rpm * PI * (2.0 * g.effective_radius) / 1000.0;
         let mean_tangential_force_n = 60000.0 * power_kw / surface;
-        let peak = mean_tangential_force_n * g.peak_ratio * RESULTANT_FORCE_FACTOR;
-        let holder_moment_n_mm = peak * (tool.stickout_mm - g.centroid);
-        let deflection_mm = peak / self.model.modulus_mpa * self.model.beam.compliance(g.centroid)
-            + peak * p.machine.holder_compliance_um_per_n / 1000.0;
-        let stress_mpa = self.model.beam.stress(peak, g.centroid);
+        let tangential_peak = mean_tangential_force_n * g.peak_ratio;
+        let thrust_force_n = mean_tangential_force_n * g.thrust_ratio;
+        // The scalar cutting effort remains nonzero when opposing lips
+        // cancel the transverse beam load on a symmetric axial cut.
+        let transverse = if g.balanced {
+            0.
+        } else {
+            tangential_peak * RESULTANT_FORCE_FACTOR
+        };
+        let peak = chipwise_trig::hypot(transverse.max(tangential_peak), thrust_force_n);
+        let holder_moment_n_mm = transverse * (tool.stickout_mm - g.centroid);
+        let deflection_mm = transverse / self.model.modulus_mpa
+            * self.model.beam.compliance(g.centroid)
+            + transverse * p.machine.holder_compliance_um_per_n / 1000.0;
+        let stress_mpa = self.model.beam.stress(transverse, g.centroid);
         if !positive(&[
             g.area,
             mean_chip_mm,
@@ -238,11 +291,16 @@ impl Station<'_> {
             torque_nm,
             mean_tangential_force_n,
             peak,
+        ]) || [
             g.centroid,
             holder_moment_n_mm,
             deflection_mm,
             stress_mpa,
-        ]) {
+            thrust_force_n,
+        ]
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0.)
+        {
             return Err(FeedsError::new("load outside numerical range"));
         }
         Ok(Loads {
@@ -254,6 +312,7 @@ impl Station<'_> {
             torque_nm,
             mean_tangential_force_n,
             peak_resultant_force_n: peak,
+            thrust_force_n,
             centroid_from_tip_mm: g.centroid,
             holder_moment_n_mm,
             deflection_mm,

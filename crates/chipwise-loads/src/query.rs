@@ -5,6 +5,7 @@ use crate::{Reading, Report, Sample};
 pub enum Metric {
     PeakResultantForceN,
     MeanTangentialForceN,
+    ThrustForceN,
     SpindleUtilization,
     PowerUtilization,
     TorqueUtilization,
@@ -24,6 +25,7 @@ impl Metric {
         Some(match self {
             Self::PeakResultantForceN => load.peak_resultant_force_n,
             Self::MeanTangentialForceN => load.mean_tangential_force_n,
+            Self::ThrustForceN => load.thrust_force_n,
             Self::SpindleUtilization => reading.spindle_utilization()?,
             Self::PowerUtilization => reading.power_utilization()?,
             Self::TorqueUtilization => reading.torque_utilization()?,

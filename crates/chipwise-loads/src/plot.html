@@ -155,9 +155,10 @@ if (!rows.length) {
       " · XYZ " + s.tip_mm.map(v => v.toFixed(3)).join(" / ") + " mm · " + fmt(s.rpm, 6) + " rpm");
     const checks = {min_rpm:"minimum RPM",max_rpm:"maximum RPM",center_feed_mm_min:"center feed",
       power_kw:"power",torque_nm:"torque",min_peak_chip_mm:"minimum chip",max_peak_chip_mm:"maximum chip",
-      peak_resultant_force_n:"peak force",deflection_mm:"deflection",stress_mpa:"stress"};
+      peak_resultant_force_n:"peak force",thrust_n:"axial thrust",deflection_mm:"deflection",stress_mpa:"stress"};
     const details = r.loads && r.coverage==="resolved" ?
       ["MRR " + fmt(r.loads.mrr_cm3_min,4) + " cm³/min", "Peak chip " + fmt(r.loads.max_chip_mm*1000,4) + " µm"] : [];
+    if (r.loads?.thrust_force_n > 0) details.push("Mean thrust " + fmt(r.loads.thrust_force_n,4) + " N");
     if (r.controlling) details.push("Closest limit at commanded feed · " + checks[r.controlling]);
     if (r.reason) details.push(r.reason);
     set("detail", details.join("   /   "));

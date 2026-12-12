@@ -322,22 +322,55 @@ pub fn resolve_tool(
     Ok((family_name, family, tool_profile(tool, family)?))
 }
 
-// Recommendation families can stand in for similar cutters. For measured
-// contact, keep the actual geometry or report a gap. The physics evaluator
-// decides which of the represented families it can model.
-fn load_tool(row: &Value) -> Result<(&'static ToolFamilyProfile, ToolProfile), String> {
+/// Playback always probes the mounted cutter. Use analytical edge integrals
+/// only where its geometry is fully specified by the feeds profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadGeometry {
+    Analytic,
+    Sampled,
+}
+
+fn load_tool(
+    row: &Value,
+) -> Result<(&'static ToolFamilyProfile, ToolProfile, LoadGeometry), String> {
     use chipwise_tools::ToolKind;
 
     // Use the playback importer for unit conventions and nested geometry.
     let library = crate::engine::environment::import_library(&json!({"tools":[row]}))?;
     let cutter = library.tools.first().ok_or("Missing playback cutter")?;
-    if matches!(cutter.kind, ToolKind::ThreadMill | ToolKind::BarrelEndmill) {
-        return Err(format!(
-            "No cutting load geometry for {}",
-            cutter.kind.label()
-        ));
-    }
     let geometry = &cutter.geometry;
+    let source = match cutter.kind {
+        ToolKind::Tap | ToolKind::Reamer | ToolKind::BoringBar | ToolKind::Counterbore => {
+            return Err(format!(
+                "No cutting load geometry for {}",
+                cutter.kind.label()
+            ));
+        }
+        // Playback represents the cutting head, not individual thread teeth.
+        // Without a reduced neck its fallback is just a flat cylinder.
+        ToolKind::ThreadMill
+            if !matches!(
+                (geometry.neck_diameter, geometry.diameter, geometry.flute_length),
+                (Some(neck), Some(diameter), Some(height)) if neck > 0.0 && neck < diameter && height > 0.0
+            ) =>
+        {
+            return Err("Thread mill needs a defined cutting head and reduced neck".into());
+        }
+        ToolKind::Drill | ToolKind::SpotDrill if geometry.tip_angle.is_none() => {
+            return Err("Load estimation requires a drill point angle".into());
+        }
+        // Thread and barrel tools use end-mill cutting data, but their
+        // actual meridians must come from the mounted assembly.
+        ToolKind::ThreadMill | ToolKind::BarrelEndmill | ToolKind::Drill | ToolKind::SpotDrill => {
+            LoadGeometry::Sampled
+        }
+        ToolKind::FlatEndmill | ToolKind::SingleFluteEndmill | ToolKind::BallEndmill
+            if geometry.taper_angle.is_some_and(|a| a > 0.0) =>
+        {
+            LoadGeometry::Sampled
+        }
+        _ => LoadGeometry::Analytic,
+    };
     let (_, family, mut tool) = resolve_tool(row)?;
     tool.flutes = geometry
         .flutes
@@ -354,17 +387,27 @@ fn load_tool(row: &Value) -> Result<(&'static ToolFamilyProfile, ToolProfile), S
         tool.corner_radius_mm = geometry.corner_radius;
         if cutter.kind == ToolKind::FaceMill {
             tool.helix_angle_deg = geometry.helix_angle.unwrap_or(0.0);
+            if tool.included_angle_deg.is_some()
+                && (tool.tip_diameter_mm.is_none()
+                    || tool.corner_radius_mm.unwrap_or_default() != 0.0)
+            {
+                return Err("Face mill sweep omits the incomplete insert profile".into());
+            }
+        } else if tool.tip_diameter_mm.is_none() {
+            return Err("Load estimation requires a chamfer tip diameter".into());
         }
-    } else if geometry.taper_angle.is_some_and(|angle| angle != 0.0) {
-        // ToolProfile cannot describe a tapered flat or ball end mill.
-        return Err("Tapered cutter load geometry is unavailable".into());
     }
-    Ok((family, tool))
+    Ok((family, tool, source))
 }
 
 /// Resolve the same machine overrides, mounted tool and material as the
 /// job's cutting calculator, without running a recommendation search.
-pub fn load_profile(job: &crate::Job, number: u32) -> Result<ProfileSnapshot, String> {
+/// Pair sampled geometry with `PreparedCut::from_profile` to avoid using
+/// the recommendation family as a substitute for the mounted geometry.
+pub fn load_profile(
+    job: &crate::Job,
+    number: u32,
+) -> Result<(ProfileSnapshot, LoadGeometry), String> {
     validate_material(&job.material)?;
     let library = crate::effective_tool_library(job)?;
     let mut tools = library["tools"]
@@ -378,15 +421,18 @@ pub fn load_profile(job: &crate::Job, number: u32) -> Result<ProfileSnapshot, St
     if tools.next().is_some() {
         return Err(format!("Ambiguous tool T{number}"));
     }
-    let (family, tool) = load_tool(row).map_err(|error| format!("T{number}: {error}"))?;
-    Ok(ProfileSnapshot {
-        machine: job.machine_overrides.resolve(job.machine_definition()?)?,
-        material: profiles().materials[&job.material].clone(),
-        family: family.clone(),
-        tool,
-        strategy: None,
-        provenance: BTreeMap::new(),
-    })
+    let (family, tool, source) = load_tool(row).map_err(|error| format!("T{number}: {error}"))?;
+    Ok((
+        ProfileSnapshot {
+            machine: job.machine_overrides.resolve(job.machine_definition()?)?,
+            material: profiles().materials[&job.material].clone(),
+            family: family.clone(),
+            tool,
+            strategy: None,
+            provenance: BTreeMap::new(),
+        },
+        source,
+    ))
 }
 
 /// A cut the user sized whose only fault is that the cutter bends more
@@ -1623,25 +1669,41 @@ mod tests {
     #[test]
     fn load_profiles_keep_catalog_geometry_and_face_insert_data() {
         let job = crate::Job::default();
-        let face = load_profile(&job, 31).unwrap();
+        let analytic = |number| {
+            let (profile, source) = load_profile(&job, number).unwrap();
+            assert_eq!(source, LoadGeometry::Analytic);
+            chipwise_feeds::physics::PreparedCut::new(&profile, None).unwrap();
+            profile
+        };
+        assert_eq!(analytic(4).family.geometry, "flat");
+        let face = analytic(31);
         assert_eq!(face.family.geometry, "face");
         assert_eq!(face.tool.flutes, 3);
         assert_eq!(face.tool.helix_angle_deg, 0.0);
-        let chamfer = load_profile(&job, 11).unwrap();
+        let chamfer = analytic(11);
         assert_eq!(chamfer.family.geometry, "chamfer");
         assert_eq!(chamfer.tool.tip_diameter_mm, Some(0.5));
         assert_eq!(chamfer.tool.included_angle_deg, Some(90.0));
-        let ball = load_profile(&job, 9).unwrap();
+        let ball = analytic(9);
         assert_eq!(ball.family.geometry, "ball");
         assert!(ball.tool.ballnose);
-        let bull = load_profile(&job, 10).unwrap();
+        let bull = analytic(10);
         assert_eq!(bull.family.geometry, "bullnose");
         assert_eq!(bull.tool.corner_radius_mm, Some(1.0));
-        for profile in [face, chamfer, ball, bull] {
-            chipwise_feeds::physics::PreparedCut::new(&profile, None).unwrap();
+        let sampled = |number| {
+            let (profile, source) = load_profile(&job, number).unwrap();
+            assert_eq!(source, LoadGeometry::Sampled);
+            chipwise_feeds::physics::PreparedCut::from_profile(&profile, None).unwrap();
+            profile
+        };
+        assert_eq!(sampled(19).family.geometry, "drill");
+        assert_eq!(sampled(13).family.name, "spot_drill");
+        let thread = sampled(32);
+        assert_eq!(thread.tool.flute_length_mm, Some(0.8));
+        assert_eq!(thread.tool.flutes, 3);
+        for number in [24, 45] {
+            assert!(load_profile(&job, number).is_err());
         }
-        assert_eq!(load_profile(&job, 19).unwrap().family.geometry, "drill");
-        assert!(load_profile(&job, 32).is_err());
 
         let mut face = json!({
             "id":"inserts", "type":"face_mill", "diameter":25, "stickout":20,
@@ -1672,16 +1734,22 @@ mod tests {
             "tip_diameter":4.0, "taper_angle":12.0, "flute_length":8.0,
             "barrel":{"form":"taper","profile_radius":50.0,"contact_zone_length":5.0}
         }));
-        assert!(
-            load_profile(&job, 99)
-                .unwrap_err()
-                .contains("No cutting load geometry")
-        );
-        let row = json!({
+        let (barrel, source) = load_profile(&job, 99).unwrap();
+        assert_eq!(source, LoadGeometry::Sampled);
+        assert!(barrel.tool.diameter_mm > 4.0);
+        let mut row = json!({
             "id":"taper", "type":"end_mill", "diameter":6, "stickout":20, "flutes":3,
-            "geometry":{"taper_angle":5.0}
+            "flute_length":8.0, "geometry":{"taper_angle":5.0}
         });
-        assert!(load_tool(&row).is_err());
+        assert_eq!(load_tool(&row).unwrap().2, LoadGeometry::Sampled);
+        row["type"] = json!("ball_mill");
+        assert_eq!(load_tool(&row).unwrap().2, LoadGeometry::Sampled);
+        row["type"] = json!("thread_mill");
+        assert!(load_tool(&row).unwrap_err().contains("cutting head"));
+        row["type"] = json!("drill");
+        assert!(load_tool(&row).unwrap_err().contains("point angle"));
+        row["type"] = json!("face_mill");
+        assert!(load_tool(&row).unwrap_err().contains("incomplete insert"));
     }
 
     /// A job's cut asked again with the same inputs is the earlier answer,

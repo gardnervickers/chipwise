@@ -4,17 +4,20 @@ import { useLayoutEffect, useMemo, useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import { api } from '../api.ts';
 import { S, clockSig } from '../app/state.ts';
-import { bins, trace, LoadRequests, reading, targets, type Series } from '../lib/loads.ts';
+import { bins, trace, LoadRequests, reading, targets, thrustText, type Series } from '../lib/loads.ts';
 
 // The viewport meters share the visible timeline's scale and requests.
 const visible = signal<{timeline: any, series: Map<string, Series>, maxPct: number, maxN: number} | null>(null);
 
 const number = new Intl.NumberFormat('en-US', {maximumFractionDigits:1});
-function Meter({label, value, max, unit, title}: {label: string, value?: number | null, max: number, unit: string, title: string}) {
+function Meter({label, value, max, unit, title, thrust}: {
+  label: string, value?: number | null, max: number, unit: string, title: string, thrust?: string | null
+}) {
   return <div class="load-meter" title={title}>
     {label} <b class="num">{value == null ? '—' : number.format(value)}{unit}</b>
     <i><span style={{width:(max ? 100*(value ?? 0)/max : 0) + '%'}} /></i>
     {max > 0 && <span class="scale-max num">{number.format(max)}{unit}</span>}
+    {thrust && <div class="load-thrust">Est. thrust <span class="num">{thrust}</span></div>}
   </div>;
 }
 
@@ -54,12 +57,12 @@ export function LoadMeters({top}: {top: number}) {
   const state = series.get(span.setup);
   const sample = reading(state?.samples, span, t);
   const message = state?.error || (!state || span.pending ? 'Awaiting simulation' :
-    !state.samples ? 'Estimating…' : sample?.reason ?? (!sample ? 'No estimate' : ''));
+    !state.samples ? 'Estimating…' : sample?.partial ? 'Partial stock resolution' : sample?.reason ?? (!sample ? 'No estimate' : ''));
   return <div class="load-readings" style={{top:top + "px"}}>
       <Meter label="Est. spindle" value={sample?.spindle_pct} unit="%" max={chart.maxPct}
         title="Estimated at programmed feed. Higher of mean power and torque as a percentage of available capacity." />
       <Meter label="Est. peak force" value={sample?.force_n} unit=" N" max={chart.maxN}
-        title="Estimated peak cutter force at programmed feed" />
+        title="Estimated peak cutter force at programmed feed" thrust={thrustText(sample)} />
       {message && <span class={state?.error ? 'failed' : ''}>{message}</span>}
   </div>;
 }

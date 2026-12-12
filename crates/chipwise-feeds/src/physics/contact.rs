@@ -11,6 +11,8 @@ pub(super) struct Geometry {
     pub max: f64,
     pub centroid: f64,
     pub peak_ratio: f64,
+    pub thrust_ratio: f64,
+    pub balanced: bool,
 }
 
 impl PreparedCut {
@@ -50,12 +52,20 @@ impl PreparedCut {
                 2.0 * (immersion * (1.0 - immersion)).sqrt()
             },
             centroid: depth / 2.0,
+            thrust_ratio: 0.,
+            balanced: false,
             peak_ratio: engine::peak_ratio(tool.flutes, angle, lag),
         })
     }
 
     pub(super) fn bands(&self, bands: &[Band<'_>]) -> Result<Geometry, FeedsError> {
         let tool = &self.profiles.tool;
+        if matches!(
+            self.edge,
+            super::MillingEdge::Profile | super::MillingEdge::Drill { .. }
+        ) {
+            return Err(FeedsError::new("cutting surface geometry is required"));
+        }
         let radius = tool.diameter_mm / 2.0;
         let twist = tan(tool.helix_angle_deg.to_radians()) / radius;
         let pitch = TAU / f64::from(tool.flutes);
@@ -97,13 +107,15 @@ impl PreparedCut {
             mean: projected / measure,
             max,
             centroid: moment / projected,
+            thrust_ratio: 0.,
+            balanced: false,
             peak_ratio: (peak(&waves, pitch) / (projected / pitch)).max(1.0),
         })
     }
 }
 
 // Split at the rear seam before checking overlap, including on the trailing half.
-fn leading(arcs: &[[f64; 2]]) -> Result<Vec<[f64; 2]>, FeedsError> {
+pub(super) fn ordered_arcs(arcs: &[[f64; 2]]) -> Result<Vec<[f64; 2]>, FeedsError> {
     if arcs.is_empty() {
         return Err(FeedsError::new("empty contact band"));
     }
@@ -141,7 +153,11 @@ fn leading(arcs: &[[f64; 2]]) -> Result<Vec<[f64; 2]>, FeedsError> {
         }
         merged.push([a, b]);
     }
-    Ok(merged
+    Ok(merged)
+}
+
+fn leading(arcs: &[[f64; 2]]) -> Result<Vec<[f64; 2]>, FeedsError> {
+    Ok(ordered_arcs(arcs)?
         .into_iter()
         .filter_map(|[a, b]| {
             let (lo, hi) = (a.max(-HALF_PI), b.min(HALF_PI));

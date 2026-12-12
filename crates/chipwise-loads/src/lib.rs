@@ -6,9 +6,9 @@ mod rates;
 mod replay;
 pub use query::{Metric, Peak};
 pub use rates::{Calculator, Policy, Reading};
-pub use replay::{ReplayConfig, ReplayOptions, analyze};
+pub use replay::{ReplayConfig, ReplayOptions, analyze, analyze_with_tools};
 
-use chipwise_feeds::physics::{Band, Contact, Motion};
+use chipwise_feeds::physics::{Band, Contact, MillingEdge, Motion, SurfaceBand};
 use chipwise_stockview::{BandResolution, Engagement, EngagementDensity, EngagementHeading};
 use chipwise_toolpath::SpindleDirection;
 use serde::Serialize;
@@ -54,8 +54,59 @@ pub struct Sample {
     pub reading: Reading,
 }
 
+/// Display only. A partial estimate includes every observed strip at its
+/// sampled extent. It has no limit assessment or feed recommendation.
+#[derive(Debug)]
+pub struct Preview {
+    pub loads: Option<chipwise_feeds::physics::Loads>,
+    pub spindle_utilization: Option<f64>,
+    pub reason: Option<String>,
+    pub partial: bool,
+}
+
+impl From<Reading> for Preview {
+    fn from(reading: Reading) -> Self {
+        Self {
+            spindle_utilization: reading.spindle_utilization(),
+            loads: reading.loads,
+            reason: reading.reason,
+            partial: false,
+        }
+    }
+}
+
+enum Mode {
+    Strict,
+    Suggest,
+    Preview,
+}
+
 impl Calculator {
-    /// Read one clockwise straight milling sample without searching for a feed.
+    /// Plot mixed-resolution contact only when at least one engaged strip
+    /// is resolved. Entirely unresolved contact remains a gap.
+    pub fn preview_engagement(
+        &self,
+        engagement: &Engagement,
+        motion: Motion,
+    ) -> Result<Preview, String> {
+        let reading = measure(
+            self,
+            engagement,
+            Some(motion.rpm),
+            Some(motion.center_mm_min),
+            None,
+            Mode::Preview,
+        )?;
+        let mut preview = Preview::from(reading);
+        preview.partial = preview.loads.is_some()
+            && engagement
+                .bands
+                .iter()
+                .any(|b| !b.angles.is_empty() && b.resolution == BandResolution::Unresolved);
+        Ok(preview)
+    }
+
+    /// Read one clockwise fixed-axis sample without searching for a feed.
     /// The caller supplies the pre-cut engagement and actual tool-center rate.
     pub fn evaluate_engagement(
         &self,
@@ -68,7 +119,7 @@ impl Calculator {
             Some(motion.rpm),
             Some(motion.center_mm_min),
             None,
-            false,
+            Mode::Strict,
         )
     }
 }
@@ -82,7 +133,7 @@ fn measure(
     rpm: Option<f64>,
     feed: Option<f64>,
     unsupported: Option<&str>,
-    suggest_feeds: bool,
+    mode: Mode,
 ) -> Result<Reading, String> {
     let (Some(rpm), Some(center_mm_min)) = (rpm, feed) else {
         return Ok(Reading {
@@ -100,7 +151,7 @@ fn measure(
     let motion = Motion { rpm, center_mm_min };
     let read = |contact, reason: Option<&str>| {
         let mut reading = calc
-            .read(motion, contact, suggest_feeds)
+            .read(motion, contact, matches!(mode, Mode::Suggest))
             .map_err(|e| e.message)?;
         if let Some(reason) = reason {
             reading.reason = Some(reason.into());
@@ -110,40 +161,70 @@ fn measure(
     if let Some(reason) = unsupported {
         return read(Contact::Unsupported, Some(reason));
     }
-    if !matches!(engagement.heading,EngagementHeading::Lateral{axial_fraction,..} if axial_fraction.abs()<=1e-12)
-    {
-        return read(Contact::Unsupported, Some("motion has an axial component"));
-    }
+    let axial_fraction = match engagement.heading {
+        EngagementHeading::Lateral { axial_fraction, .. } => axial_fraction,
+        EngagementHeading::Axial { toward_spindle, .. } => {
+            if toward_spindle {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        EngagementHeading::Swing { .. } => {
+            return read(Contact::Unsupported, Some("rotating tool axis"));
+        }
+    };
+    let exact_lateral = axial_fraction.abs() <= 1e-12
+        && matches!(
+            calc.model.edge(),
+            MillingEdge::Cylinder | MillingEdge::Round { .. } | MillingEdge::Cone { .. }
+        );
     let rings = engagement.bands.iter().filter(|b| !b.angles.is_empty());
     let mut arcs = Vec::with_capacity(rings.clone().map(|b| b.angles.len()).sum());
+    let allow_partial = matches!(mode, Mode::Preview)
+        && rings
+            .clone()
+            .any(|b| b.resolution == BandResolution::Resolved);
     for b in rings.clone() {
-        if b.resolution == BandResolution::Unresolved {
+        if !allow_partial && b.resolution == BandResolution::Unresolved {
             return read(
                 Contact::Unresolved,
                 Some("Stock grid cannot resolve the cutting depth"),
             );
         }
-        // StockView probes the meridian at each interval's midpoint.
-        // Verify that radius before integrating the edge over the full band.
+        // Height and radial checks make a mismatched shape visible, including
+        // a tool with the correct envelope and a different nose.
         let [lo, hi] = b.axial_mm;
         let z = lo.midpoint(hi);
-        if lo >= hi || !b.sample_z_mm.is_finite() || (b.sample_z_mm - z).abs() > 1e-9 * z.abs() {
+        if lo > hi
+            || (lo == hi) != b.slope.is_none()
+            || !b.sample_z_mm.is_finite()
+            || (b.sample_z_mm - z).abs() > 1e-9 * z.abs()
+        {
             return read(
                 Contact::Unsupported,
-                Some("expected a lateral ring at the band midpoint"),
+                Some("invalid surface band midpoint or slope"),
             );
         }
-        let Ok(radius) = calc.model.edge_radius_mm(z) else {
+        if exact_lateral && b.slope.is_none() {
             return read(
                 Contact::Unsupported,
-                Some("ring outside the modeled cutting edge"),
+                Some("face contact during pure lateral motion"),
             );
-        };
-        if !b.radius_mm.is_finite() || (b.radius_mm - radius).abs() > 1e-9 * radius {
-            return read(
-                Contact::Unsupported,
-                Some("ring radius differs from the modeled cutting edge"),
-            );
+        }
+        if b.slope.is_some() && calc.model.edge() != MillingEdge::Profile {
+            let Ok(radius) = calc.model.edge_radius_mm(z) else {
+                return read(
+                    Contact::Unsupported,
+                    Some("ring outside the modeled cutting edge"),
+                );
+            };
+            if !b.radius_mm.is_finite() || (b.radius_mm - radius).abs() > 1e-9 * radius {
+                return read(
+                    Contact::Unsupported,
+                    Some("ring radius differs from the modeled cutting edge"),
+                );
+            }
         }
         arcs.extend(b.angles.iter().rev().map(|a| [-a.end_rad, -a.start_rad]));
     }
@@ -154,18 +235,52 @@ fn measure(
             read(Contact::Unresolved, Some("missing ring evidence"))
         };
     }
-    let mut offset = 0;
-    let bands: Vec<_> = rings
-        .map(|b| {
-            let start = offset;
-            offset += b.angles.len();
-            Band {
-                z_from_tip_mm: b.axial_mm,
-                arcs: &arcs[start..offset],
+    if calc.drill
+        && !matches!(
+            engagement.heading,
+            EngagementHeading::Axial {
+                toward_spindle: false,
+                ..
             }
-        })
-        .collect();
-    read(Contact::Lateral(&bands), None)
+        )
+    {
+        return read(
+            Contact::Unsupported,
+            Some("drill cutting requires axial motion into stock"),
+        );
+    }
+    let mut offset = 0;
+    let contact = rings.map(|b| {
+        let start = offset;
+        offset += b.angles.len();
+        (b, &arcs[start..offset])
+    });
+    if exact_lateral {
+        let bands: Vec<_> = contact
+            .map(|(b, arcs)| Band {
+                z_from_tip_mm: b.axial_mm,
+                arcs,
+            })
+            .collect();
+        read(Contact::Lateral(&bands), None)
+    } else {
+        let bands: Vec<_> = contact
+            .map(|(b, arcs)| SurfaceBand {
+                axial_mm: b.axial_mm,
+                radial_mm: b.radial_mm,
+                radius_mm: b.radius_mm,
+                slope: b.slope,
+                arcs,
+            })
+            .collect();
+        read(
+            Contact::Surface {
+                axial_fraction,
+                bands: &bands,
+            },
+            None,
+        )
+    }
 }
 
 /// The same terminal stock snapshot that produced the chronological samples.
@@ -193,6 +308,8 @@ mod tests {
             axial_mm,
             sample_z_mm: (axial_mm[0] + axial_mm[1]) / 2.0,
             radius_mm: radius,
+            radial_mm: [radius; 2],
+            slope: Some(0.0),
             resolution: BandResolution::Resolved,
             angles: vec![AngleInterval { start_rad, end_rad }],
         };
@@ -252,5 +369,18 @@ mod tests {
         let mixed = load(&engagement);
         assert_eq!(mixed.coverage, "unresolved");
         assert!(mixed.loads.is_none() && mixed.suggested_feed_mm_min.is_none());
+        let motion = Motion {
+            rpm: 3000.,
+            center_mm_min: 300.,
+        };
+        let preview = calc.preview_engagement(&engagement, motion).unwrap();
+        assert!(preview.partial && preview.spindle_utilization.unwrap() > 0.);
+        assert_eq!(
+            preview.loads.unwrap().area_mm2,
+            expected.loads.unwrap().area_mm2
+        );
+        engagement.bands[1].resolution = BandResolution::Unresolved;
+        let gap = calc.preview_engagement(&engagement, motion).unwrap();
+        assert!(!gap.partial && gap.loads.is_none() && gap.reason.is_some());
     }
 }

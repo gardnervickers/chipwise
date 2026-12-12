@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { api } from '../src/api.ts';
-import { bins, trace, LoadRequests, reading, targets } from '../src/lib/loads.ts';
+import { bins, trace, LoadRequests, reading, targets, thrustText } from '../src/lib/loads.ts';
 import { jobState } from '../src/app/state.ts';
 
 const sample = (start_s, end_s, spindle_pct, force_n) => ({start_s, end_s, spindle_pct, force_n});
@@ -58,7 +58,8 @@ test('late setup completion preserves other loads, superseded replies never inst
 
 test('wrong revision, wrong build, overlapping samples and server errors stay unavailable', async () => {
   for (const response of [{rev:9}, {setup:'other'}, {built:1},
-    {samples:[sample(1,3,0,0), sample(2,4,5,5)]}, {samples:[sample(1,2,NaN,0)]}, new Error('No cutter')]) {
+    {samples:[sample(1,3,0,0), sample(2,4,5,5)]}, {samples:[sample(1,2,NaN,0)]},
+    {samples:[{...sample(1,2,10,14), partial:'false'}]}, {samples:[{...sample(1,2,10,14), thrust_n:-1}]}, new Error('No cutter')]) {
     const data = await new Promise(resolve => new LoadRequests().sync([top], async () => {
       if (response instanceof Error) throw response;
       return {...top, samples:[], ...response};
@@ -93,4 +94,20 @@ test('graphs preserve short peaks, true zero, gaps and the nonlinear span widths
 test('overlay keeps isolated peaks and breaks the line across unmodeled intervals', () => {
   assert.equal(trace(Float64Array.of(0, 100, -1, 50), 100), 'M0 25h1V3h1M3 14h1');
   assert.equal(trace(Float64Array.of(-1, -1), 0), '');
+});
+
+test('only nonzero thrust accompanies the force meter and leaves its scale unchanged', async () => {
+  const samples = [
+    {...sample(2,3,32,12), thrust_n:123.45},
+    {...sample(3,4,0,0), thrust_n:0},
+    {...sample(4,5,null,null), thrust_n:null},
+    sample(5,6,45,15),
+    {...sample(6,7,2,1), thrust_n:0.012},
+  ];
+  const series = await new Promise(resolve => new LoadRequests().sync([top], async () => ({...top, samples}), resolve));
+  const at = t => thrustText(reading(series.get('top').samples, span, t));
+  assert.equal(at(23.5), '123.5 N');
+  for (const t of [24,25,26,28.2]) assert.equal(at(t), null);
+  assert.equal(at(27.5), '<0.1 N');
+  assert.equal(bins([span], [[0,1000]], series, 5).maxN, 15);
 });
