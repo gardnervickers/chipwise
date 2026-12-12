@@ -9,8 +9,8 @@ use chipwise_toolpath::{MoveKind, Span};
 use rayon::prelude::*;
 
 use crate::pipeline::{
-    FinishStockLimit, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass,
-    Stage, resolved_curve,
+    FinishStockEvidence, FinishStockLimit, FixedAxisCurve, OpInput, PlanEnv, PlanError,
+    PlanErrorKind, ResolvedPass, Stage, resolved_curve,
 };
 
 use super::{
@@ -134,7 +134,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 }
                 Ok(true)
             }
-            Err(error) if error.kind == PlanErrorKind::ExcessFinishStock => Ok(false),
+            Err(error) if error.kind.is_finish_stock_refusal() => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -251,13 +251,28 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         };
         let sweep_radius = floor_radius - wall_band;
         let skin = self.limits.skin_mm + tolerance;
-        let mut depth = self.limits.max_depth_mm + tolerance;
+        let mut configured_depth = self.limits.max_depth_mm;
         if let Curve3::Line { from, to } = curve
             && Unit3::new(to - from)
                 .is_some_and(|direction| direction.get().dot(axis.get()) < -1.0 + 1e-12)
         {
-            depth = skin;
+            configured_depth = self.limits.skin_mm;
         }
+        let depth = configured_depth + tolerance;
+        let finish_depth = FinishStockEvidence {
+            dimension: FinishStockLimit::Depth,
+            configured_limit_mm: configured_depth,
+            checked_limit_mm: depth,
+            observed_mm: None,
+            stock_above_tip_mm: None,
+        };
+        let finish_width = FinishStockEvidence {
+            dimension: FinishStockLimit::Width,
+            configured_limit_mm: self.limits.max_width_mm,
+            checked_limit_mm: width,
+            observed_mm: None,
+            stock_above_tip_mm: None,
+        };
         let mut axial_stock =
             self.axial_stock(curve, axis, depth, sweep_radius, MAX_AXIAL_SWEEP_SPLITS)?;
         // Stock tangent to the swept cylinder, such as a wall left by an
@@ -286,7 +301,11 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                     let thickness = floor_radius - radial;
                     return Err(self.refusal(
                         column,
-                        FinishStockLimit::Width,
+                        FinishStockEvidence {
+                            observed_mm: Some(thickness),
+                            stock_above_tip_mm: Some(height),
+                            ..finish_width
+                        },
                         format!(
                             "Incoming stock stands {height:.2} mm above the programmed tip and extends at least {thickness:.2} mm into the cutter. The wall finishing radial stock limit is {width:.2} mm. Rough this first."
                         ),
@@ -294,7 +313,10 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 }
                 return Err(self.refusal(
                     column,
-                    FinishStockLimit::Depth,
+                    FinishStockEvidence {
+                        observed_mm: Some(height),
+                        ..finish_depth
+                    },
                     format!(
                         "Incoming stock stands {height:.2} mm above the programmed tip. The stock check allows {depth:.2} mm including {tolerance:.2} mm of tolerance."
                     ),
@@ -304,13 +326,15 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 if self.wall {
                     return Err(self.refusal(
                         curve.start(),
-                        FinishStockLimit::Width,
-                        format!("Could not verify the {width:.2} mm radial stock limit along this wall. Rough this first."),
+                        finish_width,
+                        format!(
+                            "Could not verify the {width:.2} mm radial stock limit along this wall."
+                        ),
                     ));
                 }
                 return Err(self.refusal(
                     curve.start(),
-                    FinishStockLimit::Depth,
+                    finish_depth,
                     format!("Could not verify incoming stock along this cut. The stock check allows {depth:.2} mm including {tolerance:.2} mm of tolerance."),
                 ));
             }
@@ -373,7 +397,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 let bands = bands.map_err(|error| {
                     self.refusal(
                         tip,
-                        FinishStockLimit::Width,
+                        finish_width,
                         format!("Could not check finishing engagement in incoming stock. {error}"),
                     )
                 })?;
@@ -387,7 +411,10 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                     let immersion = band.radius_mm * (1.0 - angle.cos());
                     let corner_slot = angle >= 0.75 * std::f64::consts::PI;
                     if immersion > width && (band.radius_mm == radius || corner_slot) {
-                        return Err(self.refusal(tip, FinishStockLimit::Width, format!(
+                        return Err(self.refusal(tip, FinishStockEvidence {
+                            observed_mm: Some(immersion),
+                            ..finish_width
+                        }, format!(
                             "Incoming stock engages {immersion:.2} mm of cutter width at {:.2} mm above the programmed tip. The finishing width limit is {width:.2} mm above the {skin:.2} mm floor skin.",
                             band.sample_z_mm,
                         )));
@@ -398,15 +425,14 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         Ok(())
     }
 
-    fn refusal(&self, at: Point3, limit: FinishStockLimit, message: String) -> PlanError {
-        let mut error = PlanError::new(
-            &self.job.op,
-            Stage::Linking,
-            Some(at),
-            PlanErrorKind::ExcessFinishStock,
-            message,
-        );
-        error.finish_stock_limit = Some(limit);
+    fn refusal(&self, at: Point3, evidence: FinishStockEvidence, message: String) -> PlanError {
+        let kind = if evidence.observed_mm.is_some() {
+            PlanErrorKind::ExcessFinishStock
+        } else {
+            PlanErrorKind::FinishStockUnresolved
+        };
+        let mut error = PlanError::new(&self.job.op, Stage::Linking, Some(at), kind, message);
+        error.finish_stock = Some(evidence);
         error
     }
 }

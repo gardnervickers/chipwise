@@ -92,10 +92,19 @@ pub enum PlanErrorKind {
     NoAdmissibleEntry,
     /// Incoming stock exceeds the operation's finishing limits.
     ExcessFinishStock,
+    /// The finishing stock check could not establish clearance or excess.
+    FinishStockUnresolved,
     /// The underlying contact query failed.
     Contact(Box<ContactError>),
     /// Canonical toolpath validation failed.
     Validation,
+}
+
+impl PlanErrorKind {
+    /// A failed finishing stock check, whether it proved excess or could not resolve it.
+    pub fn is_finish_stock_refusal(&self) -> bool {
+        matches!(self, Self::ExcessFinishStock | Self::FinishStockUnresolved)
+    }
 }
 
 /// The dimension of a finishing stock limit.
@@ -105,6 +114,16 @@ pub enum FinishStockLimit {
     Depth,
     /// Radial stock engagement on the cutter's flank.
     Width,
+}
+
+impl FinishStockLimit {
+    /// The dimension as used in diagnostics.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Depth => "depth",
+            Self::Width => "width",
+        }
+    }
 }
 
 /// What keeps every entry from a piece, when the linker can tell.
@@ -128,6 +147,22 @@ impl EntryBlock {
             }
         }
     }
+}
+
+/// What the checker measured or was unable to clear at a finishing limit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FinishStockEvidence {
+    /// Which limit was checked.
+    pub dimension: FinishStockLimit,
+    /// Configured limit in millimetres, before tolerance.
+    pub configured_limit_mm: f64,
+    /// Effective limit in millimetres after tolerance.
+    pub checked_limit_mm: f64,
+    /// Observed depth or width in millimetres, possibly a lower bound.
+    /// Absent when excess could not be proved.
+    pub observed_mm: Option<f64>,
+    /// Height of the stock at the witness, if known separately from its width.
+    pub stock_above_tip_mm: Option<f64>,
 }
 
 /// Evidence for a link refusal. The broader error kind controls which
@@ -159,10 +194,10 @@ pub struct PlanError {
     pub location: Option<Point3>,
     /// Stable reason for programmatic handling.
     pub kind: PlanErrorKind,
+    /// Finishing limit and measurements involved in a stock refusal.
+    pub finish_stock: Option<FinishStockEvidence>,
     /// Specific link failure, independent of the explanation.
     pub link_refusal: Option<LinkRefusal>,
-    /// Finishing limit involved in a stock refusal, when known.
-    pub finish_stock_limit: Option<FinishStockLimit>,
     /// Contact that proves an assembly clearance violation at this pose.
     pub assembly_contact: Option<Box<Contact>>,
     /// Machine body or travel finding that blocked this pose or chord.
@@ -232,6 +267,7 @@ impl PlanError {
                 (code, Class::Unreachable)
             }
             K::ExcessFinishStock => ("finish_stock", Class::Excess),
+            K::FinishStockUnresolved => ("finish_stock_unresolved", Class::Inconclusive),
             K::Contact(_) => ("contact_query", Class::Inconclusive),
             K::Validation => ("validation", Class::Unsupported),
         };
@@ -248,6 +284,13 @@ impl PlanError {
             frame: Frame::Part,
             xyz: point.to_array(),
         });
+        if let Some(stock) = self.finish_stock {
+            finding.body = Some(Body::Stock);
+            finding.observed = stock.observed_mm;
+            // The finding describes the programmed limit. The setup diagnostic
+            // also names the effective threshold that allowed for tolerance.
+            finding.limit = Some(stock.configured_limit_mm);
+        }
         if let Some(hit) = self.pose_hit.as_deref() {
             finding.machine_part = Some(hit.first.clone());
             if hit.kind == PoseHitKind::Body {
@@ -302,8 +345,8 @@ impl PlanError {
             stage,
             location,
             kind,
+            finish_stock: None,
             link_refusal: None,
-            finish_stock_limit: None,
             assembly_contact: None,
             pose_hit: None,
             message: message.into(),

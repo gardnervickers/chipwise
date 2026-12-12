@@ -128,6 +128,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
         }
         "hole_part_collision" => "The part blocks this hole",
         "finish_stock" => "Too much stock for finishing",
+        "finish_stock_unresolved" => "Could not verify stock for finishing",
         "stock_clearance" => "Shank or holder cannot clear the stock",
         "tab_setup" | "tab_placement" => {
             if code == "tab_setup" {
@@ -272,6 +273,16 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
     }
     let mut result =
         json!({"code":code,"stage":stage,"title":title,"detail":detail,"actions":actions});
+    if matches!(code, "finish_stock" | "finish_stock_unresolved") {
+        for key in ["finishStockLimit", "finishStockLimitMm", "finishStockCheckedLimitMm"] {
+            if let Some(value) = diagnostic.get(key) {
+                result[key] = value.clone();
+            }
+        }
+        if code == "finish_stock" && let Some(value) = diagnostic.get("finishStockObservedMm") {
+            result["finishStockObservedMm"] = value.clone();
+        }
+    }
     if !technical.is_empty() {
         result["technical"] = json!(technical);
     }
@@ -426,6 +437,24 @@ mod tests {
         );
         assert_eq!(info["title"], "not available in this build");
         assert!(info.get("technical").is_none());
+    }
+
+    #[test]
+    fn unresolved_finishing_refusal_does_not_claim_an_excess() {
+        let labels = DiagnosticLabels::new(None, None);
+        let outcome = json!({"status":"refused","diagnostic":{
+            "code":"finish_stock_unresolved","detail":"Width query did not converge.",
+            "finishStockLimit":"width","finishStockLimitMm":0.2,
+            "finishStockCheckedLimitMm":0.21,"finishStockObservedMm":5.0,
+            "at":{"frame":"setup","xyz":[1.,2.,3.]}
+        }});
+        let info = refusal(&outcome, "wall_finish", &labels);
+        assert_eq!(info["title"], "Could not verify stock for finishing");
+        assert_eq!(info["finishStockLimit"], "width");
+        assert_eq!(info["finishStockLimitMm"], 0.2);
+        assert_eq!(info["finishStockCheckedLimitMm"], 0.21);
+        assert!(info.get("finishStockObservedMm").is_none());
+        assert_eq!(info["at"], outcome["diagnostic"]["at"]);
     }
 
     /// A machine body that hits a fixture is a machine collision, even when

@@ -141,10 +141,10 @@ fn a_floor_finish_plans_through_extra_stock_and_refuses_an_unroughed_floor() {
     );
     let refused = outcome(&planned, &floor);
     assert_eq!(refused["status"], "refused", "{refused}");
-    assert!(
-        refused["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("Incoming stock stands")),
-        "{refused}"
-    );
+    let diagnostic = &refused["diagnostic"];
+    assert_eq!(diagnostic["code"], "finish_stock_unresolved", "{refused}");
+    assert_eq!(diagnostic["finishStockLimit"], "depth");
+    assert_eq!(diagnostic["finishStockLimitMm"], 3.0);
+    assert_eq!(diagnostic["finishStockCheckedLimitMm"], 3.1);
+    assert!(diagnostic.get("finishStockObservedMm").is_none());
 }

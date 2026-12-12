@@ -1,6 +1,4 @@
-use chipwise_camcore::pipeline::{
-    EntryBlock, FinishStockLimit, LinkRefusal, PlanErrorKind, PoseHitKind,
-};
+use chipwise_camcore::pipeline::{EntryBlock, LinkRefusal, PlanErrorKind, PoseHitKind};
 use chipwise_contact::ObstacleKind;
 use chipwise_cutter::ComponentKind;
 use chipwise_ops_rotary::indexed::IndexError;
@@ -93,6 +91,10 @@ impl NextPlanError {
             } => {
                 let message = source.message.as_str();
                 let (code, detail) = match &source.kind {
+                    PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
+                    PlanErrorKind::FinishStockUnresolved => {
+                        ("finish_stock_unresolved", display.clone())
+                    }
                     _ if source.link_refusal.is_none()
                         && message.contains("exceeds the planning boundary budget of ") =>
                     {
@@ -196,7 +198,6 @@ impl NextPlanError {
                     PlanErrorKind::ThreadPilotMissing => {
                         ("thread_pilot_missing", message.to_owned())
                     }
-                    PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
                     PlanErrorKind::HoldingTabPlacement => ("tab_placement", message.to_owned()),
                     PlanErrorKind::StockSectionLimit => ("stock_section_limit", message.to_owned()),
                     PlanErrorKind::RoughingKeepOutsCoverStock => {
@@ -276,12 +277,17 @@ impl NextPlanError {
         };
         let mut diagnostic = json!({"code":code, "stage":stage, "detail":detail});
         if let Self::Pipeline { source, .. } = self
-            && let Some(limit) = source.finish_stock_limit
+            && let Some(stock) = source.finish_stock
         {
-            diagnostic["finishStockLimit"] = json!(match limit {
-                FinishStockLimit::Depth => "depth",
-                FinishStockLimit::Width => "width",
-            });
+            diagnostic["finishStockLimit"] = json!(stock.dimension.as_str());
+            diagnostic["finishStockLimitMm"] = json!(stock.configured_limit_mm);
+            diagnostic["finishStockCheckedLimitMm"] = json!(stock.checked_limit_mm);
+            if let Some(observed) = stock.observed_mm {
+                diagnostic["finishStockObservedMm"] = json!(observed);
+            }
+            if let Some(height) = stock.stock_above_tip_mm {
+                diagnostic["stockAboveTipMm"] = json!(height);
+            }
         }
         if let Self::Pipeline {
             source,

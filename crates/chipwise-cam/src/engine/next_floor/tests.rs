@@ -29,6 +29,64 @@ const COUPONS: [(&str, &[u8], usize); 3] = [
 ];
 
 #[test]
+fn flat_finish_depth_advice_uses_the_measurement_independent_of_error_wording() {
+    use chipwise_camcore::pipeline::{PlanError, Stage};
+
+    let setup = json!({"origin_model":[1.,2.,3.],"rotation":[[1,0,0],[0,1,0],[0,0,1]]});
+    let mut source = PlanError::new(
+        &OpId("floor".into()),
+        Stage::Linking,
+        Some(Point3::new(5., 7., 2.)),
+        PlanErrorKind::ExcessFinishStock,
+        "Reworded linker explanation.",
+    );
+    source.finish_stock = Some(FinishStockEvidence {
+        dimension: FinishStockLimit::Depth,
+        configured_limit_mm: 0.2,
+        checked_limit_mm: 0.23,
+        observed_mm: Some(1.17),
+        stock_above_tip_mm: None,
+    });
+    let diagnostic = floor_link_error(source.into(), &setup, false).diagnostic(&setup);
+    assert_eq!(diagnostic["code"], "finish_stock");
+    assert_eq!(diagnostic["at"], json!({"frame":"setup","xyz":[4.,5.,-1.]}));
+    assert_eq!(diagnostic["finishStockObservedMm"], 1.17);
+    assert_eq!(diagnostic["finishStockLimitMm"], 0.2);
+    assert_eq!(diagnostic["finishStockCheckedLimitMm"], 0.23);
+    let detail = diagnostic["detail"].as_str().unwrap();
+    assert!(detail.starts_with(
+        "Incoming stock stands 1.17 mm above the floor at setup X4.00, Y5.00, Z-1.00 mm."
+    ));
+    assert!(detail.contains("Rough this area first"));
+    assert!(!detail.contains("Reworded"));
+
+    let mut unresolved = PlanError::new(
+        &OpId("floor".into()),
+        Stage::Linking,
+        Some(Point3::new(5., 7., 2.)),
+        PlanErrorKind::FinishStockUnresolved,
+        "Stock query exceeds the planning boundary budget of 100 samples.",
+    );
+    unresolved.finish_stock = Some(FinishStockEvidence {
+        dimension: FinishStockLimit::Depth,
+        configured_limit_mm: 0.2,
+        checked_limit_mm: 0.23,
+        observed_mm: None,
+        stock_above_tip_mm: None,
+    });
+    let diagnostic = floor_link_error(unresolved.into(), &setup, false).diagnostic(&setup);
+    assert_eq!(diagnostic["code"], "finish_stock_unresolved");
+    assert_eq!(diagnostic["at"], json!({"frame":"setup","xyz":[4.,5.,-1.]}));
+    assert!(diagnostic.get("finishStockObservedMm").is_none());
+    assert!(
+        !diagnostic["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Rough this")
+    );
+}
+
+#[test]
 fn flat_finish_default_coupon_operations_on_precleared_stock() {
     const FLOOR_PLAN_BUDGET_MS: f64 = 5_000.0;
     let enforce_budget =
@@ -100,7 +158,16 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                     // says where the stock stood.
                     let blank = engine::stock::JobStock::new(stock_bounds, job.finish_tolerance_mm);
                     let planned = plan(&blank).expect("the top skin is within the safe limit");
-                    let notes = planned.execution.map(|e| e.notes).unwrap_or_default();
+                    let execution = planned.execution.expect("finishing stock warning");
+                    let warning = &execution.readouts[engine::FINISH_STOCK_WARNING];
+                    assert_eq!(warning["code"], "finish_stock");
+                    assert_eq!(warning["limit"], "depth");
+                    assert_eq!(warning["at"]["frame"], "setup");
+                    assert!(
+                        (warning["finishStockObservedMm"].as_f64().unwrap() - 1.).abs() < 0.005
+                    );
+                    assert_eq!(warning["findingEvidence"]["severity"], "warning");
+                    let notes = execution.notes;
                     assert!(
                         notes.iter().any(|note| note.starts_with(
                             "Finishing through more stock than a finish takes. Incoming stock stands 1.00 mm above the floor at setup"

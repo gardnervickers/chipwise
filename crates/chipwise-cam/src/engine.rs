@@ -1107,7 +1107,7 @@ pub(crate) fn run(
                     // which a finishing planner may plan again within limits.
                     Err(error)
                         if matches!(&error, NextPlanError::Pipeline { source, .. }
-                        if source.kind == PlanErrorKind::ExcessFinishStock) =>
+                        if source.kind.is_finish_stock_refusal()) =>
                     {
                         Some(Err(error))
                     }
