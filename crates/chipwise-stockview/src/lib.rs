@@ -34,7 +34,7 @@ pub use commit::{
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
     EngagementHeading, EngagementSample, EngagementSeries, EngagementSummary,
-    EngagementSummarySample,
+    EngagementSummarySample, ReplayEngagement, ReplayEngagementSample,
 };
 pub use probe::{Presence, Region};
 pub use rest::RestRegion;
