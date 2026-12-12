@@ -7,7 +7,10 @@ use std::{
 
 use chipwise_geom::array::{Pose, add, cross, dot, norm, normalize, rotate, scale, sub};
 
-use super::{Grid, MAX_SWEEPS, PoseMove, RecordedSweep, SweepMeta, append_span, check_canceled};
+use super::{
+    Grid, MAX_SWEEPS, PoseMove, RecordedSweep, SweepError, SweepMeta, append_span, check_batch,
+    check_canceled,
+};
 use crate::{
     sweep::{Outer, Sweep, Turn},
     tool::{Component, Layer, Radius},
@@ -24,7 +27,7 @@ pub(super) fn compile(
     layers: &BTreeMap<u32, Vec<Layer>>,
     grid: Grid,
     canceled: &AtomicBool,
-) -> Result<Vec<RecordedSweep>, String> {
+) -> Result<Vec<RecordedSweep>, SweepError> {
     let spacing = grid.pitch.into_iter().reduce(f64::min).unwrap();
     compile_with(moves, layers, grid, canceled, TURN_SLACK_PITCHES * spacing)
 }
@@ -37,7 +40,7 @@ fn compile_with(
     grid: Grid,
     canceled: &AtomicBool,
     turn_slack: f64,
-) -> Result<Vec<RecordedSweep>, String> {
+) -> Result<Vec<RecordedSweep>, SweepError> {
     let spacing = grid.pitch.into_iter().reduce(f64::min).unwrap();
     let mut sweeps = Vec::new();
     let mut previous_end = 0.0;
@@ -56,9 +59,7 @@ fn compile_with(
             || movement.t0 < previous_end
             || movement.t1 < movement.t0
         {
-            return Err(format!(
-                "Pose move {index} has unordered or invalid time bounds"
-            ));
+            return Err(format!("Pose move {index} has unordered or invalid time bounds").into());
         }
         previous_end = movement.t1;
         let from = validated_pose(movement.from, index)?;
@@ -68,7 +69,7 @@ fn compile_with(
                 finish_turn(&mut sweeps, last)?;
                 continue;
             }
-            return Err(format!("Pose move {index} has no selected cutter"));
+            return Err(format!("Pose move {index} has no selected cutter").into());
         };
         let tool_layers = layers
             .get(&tool)
@@ -106,7 +107,8 @@ fn compile_with(
         if angle >= std::f64::consts::PI - 1e-10 {
             return Err(format!(
                 "Pose move {index} needs an intermediate axis between opposite directions"
-            ));
+            )
+            .into());
         }
         let rotation_axis = normalize(axis).unwrap();
         tally[0] += 1;
@@ -216,7 +218,10 @@ fn compile_with(
         for (order, layer) in tool_layers.iter().enumerate() {
             let count = pieces_for(layer);
             if count > MAX_SWEEPS {
-                return Err(format!("Pose move {index} exceeds the subdivision budget"));
+                return Err(SweepError {
+                    motion: Some(index),
+                    message: "Pose move exceeds the subdivision budget".into(),
+                });
             }
             spans.extend((0..count).map(|part| (part as f64 / count as f64, order, part, count)));
         }
@@ -285,13 +290,11 @@ struct LastTurn {
 }
 
 /// Record the last pose of a turn that the next move does not carry on.
-fn finish_turn(sweeps: &mut Vec<RecordedSweep>, last: Option<LastTurn>) -> Result<(), String> {
+fn finish_turn(sweeps: &mut Vec<RecordedSweep>, last: Option<LastTurn>) -> Result<(), SweepError> {
     let Some(last) = last else {
         return Ok(());
     };
-    if sweeps.len() + last.at_last.len() > MAX_SWEEPS {
-        return Err("Program exceeds the simulator sweep budget".into());
-    }
+    check_batch(sweeps.len(), &last.at_last, 0)?;
     sweeps.extend(last.at_last);
     Ok(())
 }
@@ -361,7 +364,7 @@ fn append_ball(
     meta: SweepMeta,
     [f0, f1]: [f64; 2],
     [from, to]: [Pose; 2],
-) -> Result<(), String> {
+) -> Result<(), SweepError> {
     let center = whole_ball(layer, layers).expect("a whole ball");
     let Radius::Sphere { radius, .. } = layer.radius else {
         unreachable!("a ball layer");
@@ -382,7 +385,7 @@ fn append_ball(
         return Ok(());
     }
     if sweeps.len() == MAX_SWEEPS {
-        return Err("Program exceeds the simulator sweep budget".into());
+        return Err(SweepError::budget(meta.motion));
     }
     sweeps.push(RecordedSweep {
         sweep,
@@ -477,7 +480,7 @@ fn append_turn(
     angle: f64,
     reach: f64,
     offset: [f64; 3],
-) -> Result<(), String> {
+) -> Result<(), SweepError> {
     let centre = ring_centre(from, reach, offset);
     let radius = cylindrical(&layer).expect("a cylindrical layer");
     let halves = Turn::halves(
@@ -510,7 +513,7 @@ fn append_turn(
     ];
     for recorded in records.into_iter().flatten() {
         if sweeps.len() == MAX_SWEEPS {
-            return Err("Program exceeds the simulator sweep budget".into());
+            return Err(SweepError::budget(meta.motion));
         }
         sweeps.push(recorded);
     }
@@ -521,6 +524,46 @@ fn append_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sweep_budget_names_first_overflowing_move_in_rebound_batch() {
+        let layer = Layer {
+            low: 0.0,
+            high: 2.0,
+            radius: Radius::Linear {
+                at_low: 1.0,
+                slope: 0.0,
+            },
+            max_radius: 1.0,
+            component: Component::Cutter,
+        };
+        let pose = Pose {
+            tip: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+        };
+        let record = |motion| RecordedSweep {
+            sweep: Sweep::new(pose, pose, pose.axis, layer),
+            motion,
+            f0: 0.0,
+            f1: 1.0,
+            component: Component::Cutter,
+            collision: false,
+            rotary: true,
+        };
+        let batch = [record(1), record(1), record(4)];
+        assert!(check_batch(MAX_SWEEPS - 3, &batch, 8).is_ok());
+        let failure = check_batch(MAX_SWEEPS - 2, &batch, 8).unwrap_err();
+        assert_eq!(failure.motion, Some(12));
+        assert_eq!(
+            failure.describe(|i| (Some(3), 90 + i)),
+            "Program exceeds the simulator sweep budget at move 13, operation 4, line 102"
+        );
+        // A deferred turn end is already in program coordinates.
+        assert_eq!(
+            check_batch(MAX_SWEEPS, &batch, 0).unwrap_err().motion,
+            Some(1)
+        );
+    }
 
     #[test]
     fn planar_retrace_requires_the_same_tool_axis_and_depth() {

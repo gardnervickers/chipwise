@@ -3,7 +3,7 @@
 import { render } from 'preact';
 import { App } from './ui/App.tsx';
 import { Viewport } from '../view/viewport.js';
-import { S, redraw, setViewport } from './app/state.ts';
+import { S, lensSig, redraw, setViewport } from './app/state.ts';
 import { boot } from './app/session.ts';
 import { onTick } from './app/plan.ts';
 import { click, grabAt, hover, onGrab, placeTags } from './app/picking.ts';
@@ -22,6 +22,8 @@ viewport.addEventListener('click', ({detail}: any) => {
   // What a click does next has changed: say so without waiting for the mouse to move.
   S.hover = null;
   hover(detail);
+  // The lens describes the next pick on pointer movement.
+  lensSig.value = null;
 });
 viewport.addEventListener('grab', ({detail}: any) => onGrab(detail));
 viewport.addEventListener('render', () => { if (S.planeTags?.length) placeTags(); });

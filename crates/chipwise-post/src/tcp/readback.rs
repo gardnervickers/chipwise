@@ -287,7 +287,41 @@ pub(super) fn verify(
                 ));
             }
         }
-        check_piece(request, plan, piece, segment, &mut checks, bound)?;
+        if piece.index_steps == 1 {
+            check_piece(request, plan, piece, segment, &mut checks, bound)?;
+        } else {
+            // The decoder saw one rigid turn. Compare each interval of
+            // that actual turn to its own lowered chord, including the
+            // normal pivot-error budget. Never chord across the whole bar.
+            if segment.start_work != segment.end_work {
+                return Err(fail(
+                    Some(segment.line),
+                    "Table index moved the carriage".into(),
+                ));
+            }
+            let at = |n| {
+                pivot::angles_at(
+                    segment.start_rotary(),
+                    segment.end_rotary(),
+                    n as f64 / piece.index_steps as f64,
+                )
+            };
+            let mut leg = segment.clone();
+            for step in 0..piece.index_steps {
+                let [a, b, c] = at(step);
+                leg.start_a = a;
+                leg.start_bc = [b, c];
+                let [a, b, c] = at(step + 1);
+                leg.end_a = a;
+                leg.end_bc = [b, c];
+                let chord = Piece {
+                    move_index: piece.move_index + step,
+                    index_steps: 1,
+                    ..*piece
+                };
+                check_piece(request, plan, &chord, &leg, &mut checks, bound)?;
+            }
+        }
         if !plan.multi {
             // The lift at the start of a same-tool transfer establishes its
             // traverse plane. The operation's own retract occurs in its path.
@@ -321,6 +355,7 @@ pub(super) fn verify(
         mapping.push(DecodedMove {
             line: piece.line,
             move_index: piece.move_index,
+            index_steps: piece.index_steps,
             start_fraction: piece.fraction[0],
             end_fraction: piece.fraction[1],
             spline: piece.spline.is_some(),

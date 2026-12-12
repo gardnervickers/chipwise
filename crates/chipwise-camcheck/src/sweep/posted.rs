@@ -140,7 +140,6 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
     let mut axis_rad_max: (f64, Option<Location>) = (0.0, None);
     for (actual, map) in decoded_moves.into_iter().zip(&post.decoded_moves) {
         let canonical = inputs[map.move_index];
-        let reference = planned[map.move_index];
         let operation = &posted.lowered.ops[canonical.op].0;
         let tool = actual
             .tool
@@ -208,7 +207,12 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             .chain([0.25, 0.5, 0.75].into_iter().map(|f| (f, sample_pose(f))))
         {
             let expected_f = map.start_fraction + (map.end_fraction - map.start_fraction) * f;
-            let mut expected = reference.pose(part.as_ref(), expected_f);
+            // A single non-TCP index line may cover several verified
+            // equal-angle chords. Sample the matching local interval.
+            let scaled = expected_f * map.index_steps as f64;
+            let step = (scaled as usize).min(map.index_steps - 1);
+            let reference = planned[map.move_index + step];
+            let mut expected = reference.pose(part.as_ref(), scaled - step as f64);
             if let Some((spline, _)) = spline {
                 expected.tip = spline.curve.point(expected_f).to_array();
             }

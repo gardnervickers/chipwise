@@ -15,7 +15,7 @@ const viewport = {
   active:'top', setups:new Map(), tool:{}, layers:{}, picking:false,
   clearSetups() {}, placeSetup() {}, setPart() {}, layoutMachine() {}, home() {}, setOpen() {},
   setBodyLook() {}, setMarker() {}, showTool() {}, setWorking() {}, setEditing() {}, previewTool() {},
-  setAxis() {}, setErrors() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, setLines() {},
+  emphasize() {}, setHighlight() {}, setAxis() {}, setErrors() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, setLines() {},
   setPaths() {}, setTimeline() {}, setPlayhead() {}, showPath() {}, putPath() {},
 };
 setViewport(viewport);
@@ -193,4 +193,45 @@ test('a ready event during a stalled read is retained and the plan survives the 
   assert.equal(S.published, 5);
   assert.equal(planning(), null);
   assert.equal(S.offline, null);
+});
+
+test('Duplicate at angle opens each copy and applies the chosen angle to it alone', async t => {
+  const {opAction} = await import('../src/app/edits.ts');
+  const {activeDial, commitAngle} = await import('../src/app/angle.ts');
+  const schema = S.manifest.kind('k').schema;
+  schema.app_supported = [{chart:'tilted', axis:'fixed'}];
+  t.after(() => { delete schema.app_supported; });
+  let job = {...snapshot('indexed', 1, false), rotaryAxes:['A']};
+  const ops = () => job.setups[0].ops;
+  const publish = (operations, op) => {
+    job = {...job, rev:job.rev + 1, setups:[{...job.setups[0], ops:operations}]};
+    return {job, op};
+  };
+  const sources = [];
+  t.mock.method(api, 'job', async () => job);
+  t.mock.method(api, 'axisPreview', async (_id, _op, {orientation}) => ({
+    rev:job.rev, inTravel:true, orientation,
+    dial:{direction:[1,0,0], point:[0,0,0], sign:1, table:true, travel:null},
+  }));
+  t.mock.method(api, 'duplicateOp', async (_id, source) => {
+    sources.push(source);
+    const copy = {...ops().find(op => op.id === source), id:'copy' + ops().length};
+    return publish([...ops(), copy], copy);
+  });
+  t.mock.method(api, 'editOp', async (_id, target, patch) => {
+    const edited = {...ops().find(op => op.id === target), ...patch};
+    return publish(ops().map(op => op.id === target ? edited : op), edited);
+  });
+  await attach('indexed');
+  for (const angle of [90, 180, 270]) {
+    const copy = 'copy' + ops().length;
+    opAction(ops().at(-1), 'duplicate-angle');
+    await turn();
+    assert.equal(activeDial()?.op, copy);
+    commitAngle(angle);
+    await turn();
+    assert.equal(ops().at(-1).orientation.a, angle);
+  }
+  assert.deepEqual(sources, ['hole','copy1','copy2']);
+  assert.deepEqual(ops().map(op => op.orientation?.a ?? 0), [0,90,180,270]);
 });

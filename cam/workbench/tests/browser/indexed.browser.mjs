@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { hasPlan } from '../../contracts/status.js';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
@@ -35,7 +36,7 @@ test('drag and type A on the bearing block, then duplicate roughing for four sid
       throw new Error('the job did not publish the requested edit');
     };
     const settled = (check = () => true) =>
-      readWhen((job) => job.planRevision === job.rev && !job.planning && check(job));
+      readWhen((job) => hasPlan(job) && check(job));
     const edit = async (method, path, body, rev) => {
       const response = await page.request.fetch(api.href + path, {
         method, data:body, headers:{'If-Match':String(rev), Prefer:'respond-async'},
@@ -90,7 +91,7 @@ test('drag and type A on the bearing block, then duplicate roughing for four sid
     for (const angle of [90, 180, 270]) {
       await rows.nth(ids.length - 1).click({button:'right'});
       await page.getByRole('menuitem', {name:'Duplicate at angle'}).click();
-      const copied = await settled((job) => job.setups[0].ops.length === ids.length + 1);
+      const copied = await readWhen((job) => job.setups[0].ops.length === ids.length + 1);
       const id = copied.setups[0].ops.at(-1).id;
       ids.push(id);
       await dial.waitFor({state:'visible'});

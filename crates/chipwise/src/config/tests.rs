@@ -1291,6 +1291,50 @@ fn only_shop_tools_limits_the_library_to_the_shop() {
 }
 
 #[test]
+fn facing_offers_only_row_patterns() {
+    let patterns = |kind: &str| {
+        let schema = catalog::operation_schema(&json!({"id":kind, "nativeKind":kind}));
+        let pattern = schema["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "pattern")
+            .unwrap();
+        pattern["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|choice| choice["value"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(patterns("facing"), ["parallel", "zigzag"]);
+    assert_eq!(
+        patterns("flat_finish"),
+        ["parallel", "zigzag", "offset", "offset-outside-in"]
+    );
+}
+
+#[test]
+fn facing_keeps_the_automatic_mill_on_a_bad_stickout() {
+    let part = example_part();
+    let mut draft = Draft::new("coupon.step", &part.sha256);
+    draft.engine.operations.push(Operation {
+        id: "face".into(),
+        setup: "top".into(),
+        calculated: Some(json!({"tool":"fm25","stickout_mm":6.})),
+        ..Operation::new(OpKind::Facing)
+    });
+    let reason = draft
+        .edit_op(Some(&part), "face", &json!({"params":{"stickout":30.}}))
+        .unwrap_err();
+    assert!(reason.contains("25.000 mm"), "{reason}");
+    assert_eq!(
+        draft.engine.operations[0].calculated.as_ref().unwrap()["tool"],
+        "fm25"
+    );
+}
+
+#[test]
 fn an_invalid_stickout_preserves_the_tool_and_a_shorter_tool_resets_the_pin() {
     let part = example_part();
     let mut draft = Draft::new("coupon.step", &part.sha256);

@@ -1234,11 +1234,18 @@ impl OperationChain<'_> {
         link_options.exact_link_corners = job.post_options.path_mode != chipwise_post::PathMode::Off;
         raise_transfers_over_keep_outs(&mut link_options, op, resolved_setup, operation.id())
             .map_err(invalid)?;
+        // When the last facing row puts the shank below the blank top,
+        // the linker needs to replay earlier levels. The analytic blank
+        // used for ordinary shallow facing cannot accept those cuts.
+        let deep_face = operation.kind() == spec::targets::FACING
+            && self.inputs.operation_setup.unwrap_or(resolved_setup)["stock"]["max"][2]
+                .as_f64()
+                .is_some_and(|top| top - op.depth >= assembly.cutter().flute_length());
         let rolling_blank;
         let stock: &dyn StockView = match self.stock {
             Some(stock) => stock,
             None if op.pattern.prepared_posted_step().is_some()
-                || (self.seeds_rolling_stock
+                || ((self.seeds_rolling_stock || deep_face)
                     && link_options.stock_linking
                         == chipwise_camcore::link::StockLinking::Rolling) =>
             {

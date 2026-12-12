@@ -367,7 +367,7 @@ impl<'a> Library<'a> {
         operation: &Operation,
         target: &Value,
         wanted: &Value,
-        stock_top: f64,
+        [stock_bottom, stock_top]: [f64; 2],
         material: &str,
         machine: &MachineProfile,
         coolant: CoolantMode,
@@ -400,16 +400,37 @@ impl<'a> Library<'a> {
         let bore_diameter = diameter(target) - 2.0 * bore_wall_stock(wanted);
         let bore = |tool: &Value| diameter(tool) < bore_diameter - 0.05;
         let flat_floor = target["bottom"] == "flat";
-        let bore_depth = target["bore_top_z"]
+        // A pilot may precede the counterbore. Measure from the part mouth
+        // and include any through-stock travel.
+        // The planner still checks actual incoming stock at each hole.
+        let bore_depth = target["top_z"]
             .as_f64()
-            .or_else(|| target["top_z"].as_f64())
+            .or_else(|| target["bore_top_z"].as_f64())
             .zip(
                 wanted[setting::FLOOR_Z.native]
                     .as_f64()
                     .or_else(|| target["bottom_z"].as_f64())
                     .or_else(|| target["floor_z"].as_f64()),
             )
-            .map_or(0., |(top, bottom)| (top - bottom).max(0.));
+            .map_or(0., |(top, bottom)| {
+                let through = (target["bottom"] == "through" || target["through"] == true)
+                    && target["bottom_z"]
+                        .as_f64()
+                        .is_none_or(|exit| bottom <= exit);
+                let extra = if through {
+                    cutting::bore_exit_travel(
+                        bottom,
+                        target["exit_clear_mm"].as_f64(),
+                        stock_bottom,
+                        wanted[setting::BREAKTHROUGH.native]
+                            .as_f64()
+                            .unwrap_or(self.breakthrough),
+                    )
+                } else {
+                    0.
+                };
+                (top - bottom + extra).max(0.)
+            });
         let mill_reaches_bore = |tool: &Value| {
             tool["flute_length"].as_f64().is_some_and(|length| {
                 length > bore_depth + 0.001
@@ -794,7 +815,18 @@ impl<'a> Library<'a> {
                         let point = cutting::drill_tip_length(tool).unwrap_or(f64::INFINITY);
                         tool["flute_length"].as_f64().unwrap_or(0.) >= stock_top - top + point
                     })
-                    .or_else(|| self.preferred(shapes, |_| true)),
+                    .or_else(|| {
+                        // If no spot drill reaches from the original blank,
+                        // earlier cuts may still have exposed this mouth.
+                        // Prefer the deepest flutes available for that cut.
+                        let longest = self
+                            .tools
+                            .iter()
+                            .filter(|tool| tool["type"] == "spot_drill" && self.holdable(tool))
+                            .filter_map(|tool| tool["flute_length"].as_f64())
+                            .reduce(f64::max)?;
+                        self.preferred(shapes, |tool| tool["flute_length"] == longest)
+                    }),
                 CutModel::Chamfer => {
                     self.preferred(shapes, |tool| cutting::chamfer_slope(tool).is_ok())
                 }
@@ -1417,6 +1449,9 @@ impl CutContext<'_> {
         let stock_top = self.setup["stock"]["max"][2]
             .as_f64()
             .ok_or("missing setup stock top")?;
+        let stock_bottom = self.setup["stock"]["min"][2]
+            .as_f64()
+            .ok_or("missing setup stock bottom")?;
         let machine_tap_mode = self.tap_mode(operation)?;
         let tap_wanted = machine_tap_mode.as_ref().map(|mode| {
             let mut wanted = wanted.clone();
@@ -1427,7 +1462,7 @@ impl CutContext<'_> {
             operation,
             target,
             tap_wanted.as_ref().unwrap_or(wanted),
-            stock_top,
+            [stock_bottom, stock_top],
             self.job_material,
             self.machine,
             coolant,
@@ -1456,9 +1491,6 @@ impl CutContext<'_> {
             None
         };
         let wanted = fractional_stepover.as_ref().unwrap_or(wanted);
-        let stock_bottom = self.setup["stock"]["min"][2]
-            .as_f64()
-            .ok_or("missing setup stock bottom")?;
         let breakthrough = wanted[setting::BREAKTHROUGH.native]
             .as_f64()
             .unwrap_or(self.tools.breakthrough);
@@ -2135,7 +2167,7 @@ mod bore_tools {
                     &Operation::new(OpKind::Holes),
                     &target,
                     &wanted,
-                    0.,
+                    [0., 0.],
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
@@ -2168,6 +2200,43 @@ mod bore_tools {
     }
 
     #[test]
+    fn recessed_pilots_include_the_seat_and_stock_below_the_exit() {
+        let data = cutting::default_library();
+        let library = Library::new(&data).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let pick = |kind, target: Value, wanted: Value| {
+            library
+                .select(
+                    &Operation::new(kind),
+                    &target,
+                    &wanted,
+                    [-66., 0.],
+                    cutting::DEFAULT_MATERIAL,
+                    &machine,
+                    CoolantMode::Flood,
+                    0.,
+                    0.,
+                )
+                .map(|(tool, _, _)| id(tool))
+                .unwrap()
+        };
+        // A 12 mm plate with a 6.5 mm seat and 5 mm of stock below.
+        // The Ø4 cutter has 12 mm of flute, the Ø6 has 22 mm.
+        let pilot = json!({"diameter":6.6, "top_z":-49., "bore_top_z":-55.5, "bottom_z":-61., "bottom":"through"});
+        assert_eq!(pick(OpKind::Holes, pilot.clone(), json!({})), "em6");
+        assert_eq!(pick(OpKind::Holes, pilot, json!({"tool":"em4"})), "em4");
+        let spot = json!({"diameter":6.6,"top_z":-55.5});
+        assert_eq!(pick(OpKind::Spot, spot.clone(), json!({})), "spot-long");
+        assert_eq!(pick(OpKind::Spot, spot, json!({"tool":"spot1"})), "spot1");
+        // For an unstepped 8 mm through hole, stock below the exit
+        // alone takes the required reach past the Ø4 cutter's 12 mm.
+        let mut hole = json!({"diameter":6.6,"top_z":-53., "bottom_z":-61., "bottom":"through"});
+        assert_eq!(pick(OpKind::Holes, hole.clone(), json!({})), "em6");
+        hole["exit_clear_mm"] = json!(2.);
+        assert_eq!(pick(OpKind::Holes, hole, json!({})), "em4");
+    }
+
+    #[test]
     fn a_deep_bore_prefers_a_smaller_mill_with_axial_reach() {
         let mut data = cutting::default_library();
         let tools = data["tools"].as_array_mut().unwrap();
@@ -2188,7 +2257,7 @@ mod bore_tools {
                     &Operation::new(OpKind::Holes),
                     &json!({"diameter":6.6, "top_z":0., "bottom_z":-22.5, "bottom":"through"}),
                     &wanted,
-                    0.,
+                    [0., 0.],
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
@@ -2220,7 +2289,7 @@ mod bore_tools {
                     &operation,
                     &geometry,
                     &wanted,
-                    0.0,
+                    [0., 0.],
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
@@ -2257,7 +2326,7 @@ mod trace_tools {
                 &operation,
                 &geometry,
                 &json!({}),
-                0.0,
+                [0., 0.],
                 cutting::DEFAULT_MATERIAL,
                 &machine,
                 CoolantMode::Flood,

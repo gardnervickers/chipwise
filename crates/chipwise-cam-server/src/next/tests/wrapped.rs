@@ -1044,7 +1044,7 @@ async fn shaft_heights_are_radii_about_the_rotary() {
 /// cut halfway from each side. It verifies and posts. Each cut the bar turns to shows the safe cylinder
 /// it turns inside.
 #[tokio::test]
-#[ignore = "STEP sample default plan"]
+#[ignore = "release oracle: full bearing block, four indexed roughers, bores and rotary finish"]
 async fn bearing_blocks_are_cut_from_round_bar() {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());

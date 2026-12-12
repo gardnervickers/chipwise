@@ -4,11 +4,11 @@ use crate::{
     SharedStock, StockBlank, StockCache, StockError, StockModel, checked_occupancy,
     native_point_batches, nonnegative, positive,
 };
-use chipwise_cutter::{Assembly, BandSurface, ComponentKind, CutterShape, SegmentRole};
+use chipwise_cutter::Assembly;
 use chipwise_dexel::{
     stock::{
         Collision, PoseMove, Settings, StockShape,
-        planning::{self, CutTiles, OrientedBox, PlanningStock, ProfileSlab, SlabRadius},
+        planning::{self, CutTiles, OrientedBox, PlanningStock, ProfileSlab},
     },
     tool::{Component, RevolvedTool},
 };
@@ -624,15 +624,65 @@ impl DexelStock {
         self.apply_with_replay(path, tools, options, true, None)
     }
 
-    /// Whether a tool shoulder of this radius, this far above the tip,
-    /// stays out of the stock over a move. Proved on the box round the
-    /// swept disc in the part's frame, or failing that, when the tool axis
-    /// is fixed, on the thin box square to the tool: round a tilted disc
-    /// the first reaches into stock the disc never meets.
-    fn shoulder_clear(&self, movement: &PoseMove, height: f64, radius: f64) -> bool {
-        self.excludes_box(shoulder_bounds(movement, height, radius))
-            || shoulder_plate(movement, height, radius)
-                .is_some_and(|plate| self.state.sim.excludes_oriented_box(plate))
+    /// A shoulder whose role differs from its adjacent side must stay
+    /// clear. Only replay a prefix if the incoming snapshot cannot prove
+    /// this. Each motion must pass before it can contribute any removal.
+    fn check_shoulders(
+        &self,
+        path: &Toolpath,
+        assembly: &Assembly,
+        poses: &[PoseMove],
+        tools: &BTreeMap<u32, Vec<ProfileSlab>>,
+        cutting_inset: Option<f64>,
+    ) -> Result<()> {
+        let shoulders = ambiguous_shoulders(assembly);
+        if shoulders.is_empty() {
+            return Ok(());
+        }
+        let blocked = || StockError::UnsupportedProfile {
+            tool: path.tool.clone(),
+            detail: concat!(
+                "A tool shoulder may touch stock and the simulator cannot ",
+                "distinguish its cutting role from the adjacent side"
+            )
+            .into(),
+        };
+        let mut previous = None;
+        let mut first = 0;
+        for (index, pose) in poses.iter().enumerate() {
+            let clear = |stock: &PlanningStock| {
+                shoulders.iter().all(|&(height, radius)| {
+                    let bounds = shoulder_bounds(pose, height, radius);
+                    stock.excludes_box(bounds.min.to_array(), bounds.max.to_array())
+                        || shoulder_plate(pose, height, radius)
+                            .is_some_and(|plate| stock.excludes_oriented_box(plate))
+                })
+            };
+            let stock = previous.as_ref().unwrap_or(&self.state.sim);
+            if clear(stock) {
+                continue;
+            }
+            if index == first {
+                return Err(blocked());
+            }
+            // Keep this proof private. The authoritative sweep below still
+            // replays every move once and reports contacts on original items.
+            let prefix = planning::sweep_prepared_with_cutting_inset(
+                &poses[first..index],
+                shape(self.state.blank),
+                tools,
+                self.state.settings,
+                stock,
+                cutting_inset,
+            )
+            .map_err(StockError::Simulation)?;
+            if !prefix.collisions.is_empty() || !clear(&prefix.stock) {
+                return Err(blocked());
+            }
+            previous = Some(prefix.stock);
+            first = index;
+        }
+        Ok(())
     }
 
     fn apply_with_replay(
@@ -663,13 +713,11 @@ impl DexelStock {
             let (slabs, bound) = timed("profile preparation", || {
                 slabs(
                     assembly,
-                    replay_share(path, options, ToleranceStage::Tessellation),
-                    |height, radius| {
-                        replay
-                            .moves
-                            .iter()
-                            .all(|motion| self.shoulder_clear(&motion.pose, height, radius))
-                    },
+                    // The replay profile has a fixed chord bound. It must
+                    // fit the remaining tessellation allowance.
+                    (options.budget.share(ToleranceStage::Tessellation)
+                        - path.tolerance.used(ToleranceStage::Tessellation))
+                    .max(0.0),
                 )
             })
             .map_err(|detail| StockError::UnsupportedProfile {
@@ -687,10 +735,11 @@ impl DexelStock {
             {
                 self.state.sim.track_plane_tiles();
             }
+            let poses = replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>();
+            let slabs = BTreeMap::from([(1, slabs)]);
+            self.check_shoulders(path, assembly, &poses, &slabs, cutting_inset)?;
             let result = timed("sweep", || {
-                let poses = replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>();
                 let shape = shape(self.state.blank);
-                let slabs = BTreeMap::from([(1, slabs)]);
                 if let Some(tiles) = tiles {
                     planning::sweep_prepared_reusing(
                         &poses,
@@ -1341,14 +1390,8 @@ impl Lowering {
     }
 }
 
-fn slabs(
-    assembly: &Assembly,
-    tolerance: f64,
-    shoulder_clear: impl Fn(f64, f64) -> bool,
-) -> std::result::Result<(Vec<ProfileSlab>, f64), String> {
-    let mut slabs = Vec::new();
-    let mut bound: f64 = 0.0;
-    let components = assembly.components();
+fn ambiguous_shoulders(assembly: &Assembly) -> Vec<(f64, f64)> {
+    let mut shoulders = Vec::new();
     let segments = assembly.profile().segments();
     for (i, disc) in segments.iter().enumerate() {
         let start = disc.start();
@@ -1361,122 +1404,22 @@ fn slabs(
         } else {
             segments[..i].iter().rev().find(|s| s.start().z < s.end().z)
         };
-        if side.is_none_or(|s| s.role() != disc.role())
-            && !shoulder_clear(start.z, start.r.max(end.r))
-        {
-            return Err("A tool shoulder may touch stock and the simulator cannot distinguish its cutting role from the adjacent side".into());
+        if side.is_none_or(|s| s.role() != disc.role()) {
+            shoulders.push((start.z, start.r.max(end.r)));
         }
     }
-    if matches!(assembly.cutter().shape(), CutterShape::Barrel { .. }) {
-        let exact = RevolvedTool::from(assembly)
-            .slabs()
-            .map_err(|error| error.to_string())?;
-        return Ok((exact, 0.0));
-    }
-    for ((band, segment), kind) in assembly
-        .profile()
-        .bands()
-        .into_iter()
-        .zip(assembly.profile().segments())
-        .zip(
-            components
-                .iter()
-                .flat_map(|c| std::iter::repeat_n(c.kind, c.segments.len())),
-        )
-    {
-        let component = if band.role == SegmentRole::Cutting {
-            Component::Cutter
-        } else if matches!(kind, ComponentKind::Holder | ComponentKind::SpindleNose) {
-            Component::Holder
-        } else {
-            Component::Shank
-        };
-        let mut add = |low, high, radius| {
-            if high > low
-                && !matches!(
-                    radius,
-                    SlabRadius::Linear {
-                        low: 0.0,
-                        high: 0.0
-                    }
-                )
-            {
-                slabs.push(ProfileSlab {
-                    z: [low, high],
-                    radius,
-                    component,
-                });
-            }
-        };
-        let linear = |low, high| SlabRadius::Linear { low, high };
-        match band.surface {
-            BandSurface::Disc { .. } => {}
-            BandSurface::Cylinder { z_low, z_high, r } => add(z_low, z_high, linear(r, r)),
-            BandSurface::Cone {
-                z_low,
-                z_high,
-                r_low,
-                r_high,
-            } => add(z_low, z_high, linear(r_low, r_high)),
-            BandSurface::Sphere {
-                z_low,
-                z_high,
-                center_z,
-                radius,
-            } => add(z_low, z_high, SlabRadius::Sphere { radius, center_z }),
-            BandSurface::Torus {
-                z_low,
-                z_high,
-                center_r,
-                center_z,
-                radius,
-                outer,
-            } => {
-                // Uniform meridian angle; the chord's 2D Hausdorff error
-                // remains the same under revolution about the tool axis.
-                let angle = |z: f64| ((z - center_z) / radius).clamp(-1.0, 1.0).asin();
-                let first = angle(z_low);
-                let last = angle(z_high);
-                let sign = if outer { 1.0 } else { -1.0 };
-                let radius_at_angle = |a: f64| (center_r + sign * radius * a.cos()).max(0.0);
-                let endpoint_error = (radius_at_angle(first) - segment.start().r)
-                    .abs()
-                    .max((radius_at_angle(last) - segment.end().r).abs());
-                let available = (tolerance - endpoint_error).max(0.0);
-                let step = 4.0 * (available / (2.0 * radius)).sqrt().min(1.0).asin();
-                let count = ((last - first) / step).ceil().max(1.0) as usize;
-                if count > 4096 || !step.is_finite() || step <= 0.0 || last <= first {
-                    return Err("Meridian arc exceeds the simulator profile budget".into());
-                }
-                let sample = |i: usize| {
-                    if i == 0 {
-                        return (z_low, segment.start().r);
-                    }
-                    if i == count {
-                        return (z_high, segment.end().r);
-                    }
-                    let a = first + (last - first) * i as f64 / count as f64;
-                    let (sin, cos) = a.sin_cos();
-                    (
-                        center_z + radius * sin,
-                        (center_r + sign * radius * cos).max(0.0),
-                    )
-                };
-                let (mut z, mut r) = sample(0);
-                for i in 1..=count {
-                    let (next_z, next_r) = sample(i);
-                    if next_z <= z {
-                        return Err("Meridian slab height is below numeric resolution".into());
-                    }
-                    add(z, next_z, linear(r, next_r));
-                    (z, r) = (next_z, next_r);
-                }
-                bound = bound.max(tolerance);
-            }
-        }
-    }
-    if slabs.is_empty() || !slabs.iter().any(|s| s.component == Component::Cutter) {
-        return Err("Assembly has no volumetric cutting layer".into());
+    shoulders
+}
+
+fn slabs(
+    assembly: &Assembly,
+    tolerance: f64,
+) -> std::result::Result<(Vec<ProfileSlab>, f64), String> {
+    let (slabs, bound) = RevolvedTool::from(assembly)
+        .slabs_with_bound()
+        .map_err(|error| error.to_string())?;
+    if bound > tolerance {
+        return Err("Meridian arc exceeds the simulator profile budget".into());
     }
     Ok((slabs, bound))
 }
@@ -1514,7 +1457,7 @@ fn shoulder_plate(movement: &PoseMove, height: f64, radius: f64) -> Option<Orien
 }
 
 // A radial face with a different role from its supporting slab can be
-// omitted only when it cannot touch incoming stock during any replay move.
+// omitted only when it cannot touch stock at the start of each replay move.
 fn shoulder_bounds(movement: &PoseMove, height: f64, radius: f64) -> Aabb3 {
     let from = Point3::from_array(movement.from.tip);
     let to = Point3::from_array(movement.to.tip);

@@ -261,13 +261,13 @@ pub fn post(
                     Some(departure) if !posted.checks.holds_planned_axis() => (
                         "fail",
                         format!(
-                            "TCP post readback: the program holds the tool {:.1}° from the planned axis (line {})",
+                            "The posted tool axis is {:.1}° from the planned axis (line {})",
                             departure.degrees, departure.line
                         ),
                     ),
                     _ => (
                         "pass",
-                        "TCP post readback matches lowered motion".to_owned(),
+                        "Program readback matches lowered motion".to_owned(),
                     ),
                 };
                 checks.push(json!({

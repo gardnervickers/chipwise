@@ -223,6 +223,9 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
     let title = if code == "unspecified" && !reason.is_empty() {
         detail.clear();
         match plain_title(&reason) {
+            _ if reason.ends_with("this setup has nothing it can find by itself.") => {
+                "Select geometry for this toolpath".into()
+            }
             Some(plain) => {
                 technical = crate::api::round_numbers(&reason);
                 plain.to_owned()
@@ -256,6 +259,9 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
 /// A plain title for a planner message too technical to show as it is, or
 /// `None` when the message is short and plain enough to be the title.
 fn plain_title(reason: &str) -> Option<&'static str> {
+    if let Some(message) = super::motion_message(reason) {
+        return Some(message);
+    }
     // "Mill bed cannot clear Vise base below stock": two machine or fixture
     // bodies, named. A body's name can hold the word "stock"; that is not
     // the cutter meeting stock (ux40 r2 S2).
@@ -308,8 +314,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn internal_motion_errors_and_missing_picks_have_distinct_operator_titles() {
+        let labels = DiagnosticLabels::new(None, None);
+        for (reason, title) in [
+            (
+                "Mill slot: Pick what it should cut: this setup has nothing it can find by itself.",
+                "Select geometry for this toolpath",
+            ),
+            (
+                "Mill slot: Move duration is outside the representable range",
+                "Could not calculate a valid time for a move",
+            ),
+            (
+                "Mill slot (AxisPolicy): A cutting guide needs a valid tangent from distinct points.",
+                "The cut has no usable approach direction",
+            ),
+        ] {
+            let info = refusal(&json!({"status":"refused","reason":reason}), "slot", &labels);
+            assert_eq!(info["title"], title, "{info}");
+            assert_eq!(info["detail"], "", "{info}");
+        }
+    }
+
+    #[test]
     fn a_short_cutter_shows_the_reach_on_the_operation() {
-        let detail = "This hole needs 22.50 mm of axial cutting reach. The tool has 22.00 mm. Try a smaller end mill with sufficient flute length.";
+        let detail = "This hole needs 22.50 mm of axial cutting reach. The tool has 22.00 mm. Choose an end mill with longer flutes that fits the bore.";
         let info = refusal(
             &json!({"status":"refused","diagnostic":{"code":"flute_length","detail":detail}}),
             "bore",

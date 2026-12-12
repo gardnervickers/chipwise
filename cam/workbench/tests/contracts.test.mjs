@@ -11,7 +11,7 @@ import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
 import { collisions, hasPlan, issues, pill, rechecking, stopBetween } from '../contracts/status.js';
 import { featurePlans, featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
-import { clock, template } from '../src/lib/format.ts';
+import { clock, rotaryDirection, template } from '../src/lib/format.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -307,4 +307,9 @@ test('the published plan can be reused from an earlier edit', () => {
   assert.equal(hasPlan({...reused, planning:true}), false);
   assert.equal(hasPlan({...reused, planRevision:null}), false);
   assert.equal(hasPlan({...reused, planError:{message:'Failed'}}), false);
+});
+
+test('rotary direction labels show one revolution and carry rounding across zero', () => {
+  assert.deepEqual([-450, -360, -37.5, 370.25, 359.99].map(rotaryDirection),
+    ['270', '0', '322.5', '10.3', '0']);
 });

@@ -1,5 +1,5 @@
-//! A host replays and posts a bar roughed from two sides: one roughing
-//! toolpath at each rotary angle, the second cutting what the first left.
+//! A host replays and posts a bar with one roughing toolpath per angle.
+//! Each side cuts the material the previous sides left.
 
 use chipwise::{Document, Engine, EngineOptions, Job, Part, PlanControl, PostRequest, SimControl};
 use serde_json::json;
@@ -73,6 +73,18 @@ fn replay_and_post(machine: &str, custom: bool) {
         assert!(file.text.contains("Rough A180"), "{}", file.text);
         assert!(file.text.contains("A180"), "{}", file.text);
         if !custom {
+            // The 16 mm bar sweeps 8 mm above the centreline. Keep
+            // 10 mm of withdrawal plus any higher fixture/part margin,
+            // without the extra 3.31 mm from the stock box's corners.
+            assert!(setup.posted());
+            let mut turns = setup.motion().moves.iter().filter(|m| m.from[3] != m.to[3]);
+            let index = turns.next().unwrap();
+            assert_eq!([index.from[3], index.to[3]], [0., 180.]);
+            assert_eq!(index.from[..3], index.to[..3]);
+            assert!((18.0..20.0).contains(&index.from[2]), "{:?}", index.from);
+            let park = turns.next().unwrap();
+            assert_eq!([park.from[3], park.to[3]], [180., 0.]);
+            assert!(turns.next().is_none());
             assert!(
                 file.text
                     .contains("Y0 and Z0 on the A axis. X0 at the right stock end.")
@@ -162,4 +174,128 @@ fn roughing_plans_around_the_chuck_holding_the_bar() {
         nearest > -10.0 + 2.0,
         "a cut at x {nearest} runs into the jaws"
     );
+}
+
+/// The short flat has the same indexed setup as the bearing block. The
+/// workbench starts with one operation at setup Z and duplicates the last
+/// side each time, then writes the angle chosen on that copy's dial.
+fn short_bar(angles: &[f64]) -> Document {
+    let part = Part::from_step(include_bytes!(
+        "../../../cam/fixtures/coupons/bar-flat-short.step"
+    ))
+    .unwrap();
+    let mut draft = chipwise::config::Draft::new("bar.step", part.sha256());
+    draft.settings["stock"] = json!({"mode":"cylinder","axis":"x","diameter":14.,"ends":0.});
+    draft.settings["machine"]["profileId"] = json!("pm728vt");
+    draft.settings["workholding"] = json!("none");
+    let top = draft.add_setup("top", None).unwrap();
+    draft
+        .setup_settings
+        .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
+    draft.engine.setups[0].suggest = false;
+    draft.engine.operations.push(
+        serde_json::from_value(json!({
+            "id":"44403918-f89e-53fe-b80c-ed4b06589b85", "setup":"top",
+            "kind":"roughing", "name":"Rough stock", "enabled":true, "targets":{},
+            "overrides":{"tool":"em6", "floor_z_mm":0.0}
+        }))
+        .unwrap(),
+    );
+    let mut ids = vec![draft.engine.operations[0].id.clone()];
+    for &angle in angles {
+        let source = ids.last().unwrap();
+        let result = draft
+            .edit("duplicate", Some(source), &json!({}), None, part.inner())
+            .unwrap();
+        let copy = result["opId"].as_str().unwrap();
+        assert_eq!(draft.ops[copy].duplicate_of.as_ref(), Some(source));
+        assert!(!ids.iter().any(|id| id == copy));
+        draft
+            .edit(
+                "edit",
+                Some(copy),
+                &json!({"orientation":{"kind":"rotary","a":angle}}),
+                None,
+                part.inner(),
+            )
+            .unwrap();
+        ids.push(copy.to_owned());
+    }
+    let job = draft.prepare(part.inner()).unwrap();
+    assert!(job.operations.iter().map(|op| &op.id).eq(&ids));
+    Document::new(part, job)
+}
+
+#[test]
+fn three_indexed_copies_cut_the_previous_stock_and_post() {
+    let mut document = short_bar(&[90., 180., 270.]);
+    let engine = Engine::new(EngineOptions::default());
+    let plan = engine.plan(&document, &PlanControl::default()).unwrap();
+    let paths = plan.toolpaths("top");
+    assert_eq!(paths.len(), 4, "{:?}", plan.planned().operation_outcomes);
+    for ((path, op), angle) in paths
+        .iter()
+        .zip(&document.job().operations)
+        .zip([0., 90., 180., 270.])
+    {
+        assert_eq!(path.op.0, op.id);
+        assert!(path.cutting_length() > 0.);
+        let row = plan
+            .job()
+            .operations
+            .iter()
+            .find(|row| row.id == op.id)
+            .unwrap();
+        let index = row.readouts["rotaryIndex"]["A"].as_f64().unwrap_or(0.);
+        assert_eq!(index.rem_euclid(360.), angle);
+    }
+    let verification = engine
+        .verify(&document, &plan, &SimControl::default())
+        .unwrap();
+    let posted = engine
+        .post(&document, &plan, &verification, &PostRequest::default())
+        .unwrap();
+    assert!(!posted.files.is_empty(), "held: {:?}", posted.held);
+    // The side copied to A90 must see A0's removal. With A0 switched off,
+    // that same A90 operation is now the first to cut the full round bar.
+    document.edit(|job| {
+        job.operations.truncate(2);
+        job.operations[0].enabled = false;
+    });
+    let alone = engine.plan(&document, &PlanControl::default()).unwrap();
+    let first = &alone.toolpaths("top")[0];
+    assert_eq!(first.op, paths[1].op);
+    assert!(paths[1].cutting_length() < first.cutting_length());
+}
+
+#[test]
+fn editing_the_second_index_reuses_the_first_roughing_path() {
+    use chipwise_cam::OperationPlanningSource;
+    let mut document = short_bar(&[90., 180.]);
+    let engine = Engine::new(EngineOptions::default());
+    let plan = engine.plan(&document, &PlanControl::default()).unwrap();
+    assert_eq!(plan.toolpaths("top").len(), 3);
+    document.edit(|job| {
+        job.operations[1]
+            .overrides
+            .insert("floor_z_mm".into(), json!(2.));
+    });
+    let changed = engine.plan(&document, &PlanControl::default()).unwrap();
+    let paths = changed.toolpaths("top");
+    assert_eq!(paths.len(), 3, "{:?}", changed.planned().operation_outcomes);
+    let activity = |index: usize| {
+        changed
+            .planned()
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["id"] == document.job().operations[index].id)
+            .unwrap()
+            .planning
+            .unwrap()
+            .source
+    };
+    assert_eq!(activity(0), OperationPlanningSource::Reused);
+    assert_eq!(activity(1), OperationPlanningSource::Planned);
+    assert!(paths[0] == plan.toolpaths("top")[0]);
+    assert!(paths[1] != plan.toolpaths("top")[1]);
 }

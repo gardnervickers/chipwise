@@ -1075,6 +1075,70 @@ pub fn ray_point(grid: Grid, axis: usize, a: usize, b: usize) -> Point {
     point
 }
 
+/// A failure of the sweep, with the offending move when known. The index
+/// refers to the current input, including when a compiled toolpath was reused.
+#[derive(Debug)]
+pub struct SweepError {
+    pub motion: Option<usize>,
+    pub message: String,
+}
+
+impl std::fmt::Display for SweepError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)?;
+        if let Some(index) = self.motion {
+            write!(formatter, " at move {}", index + 1)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for SweepError {}
+
+impl From<String> for SweepError {
+    fn from(message: String) -> Self {
+        Self {
+            motion: None,
+            message,
+        }
+    }
+}
+
+impl SweepError {
+    fn budget(motion: usize) -> Self {
+        Self {
+            motion: Some(motion),
+            message: "Program exceeds the simulator sweep budget".into(),
+        }
+    }
+
+    /// For callers without a named operation table, give the one-based
+    /// operation ordinal and input line where available.
+    pub fn describe(self, location: impl FnOnce(usize) -> (Option<usize>, usize)) -> String {
+        let Some(index) = self.motion else {
+            return self.message;
+        };
+        let (op, line) = location(index);
+        let mut message = self.to_string();
+        if let Some(op) = op {
+            message.push_str(&format!(", operation {}", op + 1));
+        }
+        if line > 0 {
+            message.push_str(&format!(", line {line}"));
+        }
+        message
+    }
+}
+
+// A batch can straddle the limit. Report the first record that would
+// overflow it, accounting for a cached batch's path-local move indices.
+fn check_batch(used: usize, records: &[RecordedSweep], first: usize) -> Result<(), SweepError> {
+    if let Some(record) = records.get(MAX_SWEEPS - used) {
+        return Err(SweepError::budget(first + record.motion));
+    }
+    Ok(())
+}
+
 /// Cut a blank with the sweeps of a program: the swept stock, and every
 /// contact between the stock and a part of the tool that may not cut.
 pub fn sweep_input(
@@ -1082,7 +1146,7 @@ pub fn sweep_input(
     stock: StockSource<'_>,
     settings: Settings,
     canceled: &AtomicBool,
-) -> Result<(SweptStock, Vec<Collision>), String> {
+) -> Result<(SweptStock, Vec<Collision>), SweepError> {
     sweep_input_remembering(input, stock, settings, canceled, None)
 }
 
@@ -1097,7 +1161,7 @@ pub fn sweep_input_remembering(
     settings: Settings,
     canceled: &AtomicBool,
     store: Option<&dyn ReplayTileStore>,
-) -> Result<(SweptStock, Vec<Collision>), String> {
+) -> Result<(SweptStock, Vec<Collision>), SweepError> {
     check_canceled(canceled)?;
     let compile_started = std::time::Instant::now();
     let (min, max) = match &stock {
@@ -1108,7 +1172,9 @@ pub fn sweep_input_remembering(
     let longest = (0..3).map(|i| max[i] - min[i]).reduce(f64::max).unwrap();
     let spacing = settings.spacing.unwrap_or_else(|| default_spacing(longest));
     if !settings.finish_tolerance.is_finite() || settings.finish_tolerance < 0.0 {
-        return Err("Finish tolerance must be finite and nonnegative".into());
+        return Err("Finish tolerance must be finite and nonnegative"
+            .to_string()
+            .into());
     }
     let grid = match (&stock, settings.spacing) {
         (StockSource::Transferred(transfer), None) => match transfer.axes {
@@ -1293,7 +1359,7 @@ fn append_span(
     [f0, f1]: [f64; 2],
     from: Pose,
     to: Pose,
-) -> Result<(), String> {
+) -> Result<(), SweepError> {
     let orientation = add(from.axis, to.axis);
     let length = norm(orientation);
     let translation = sub(to.tip, from.tip);
@@ -1302,7 +1368,7 @@ fn append_span(
         || !from.tip.into_iter().chain(to.tip).all(f64::is_finite)
         || !translation.into_iter().all(f64::is_finite)
     {
-        return Err(format!("Invalid tool pose on line {}", meta.line));
+        return Err(format!("Invalid tool pose on line {}", meta.line).into());
     }
     let axis = scale(orientation, length.recip());
     // A point crosses disjoint axial slabs in translation order. On an upward
@@ -1315,7 +1381,7 @@ fn append_span(
             continue;
         }
         if sweeps.len() == MAX_SWEEPS {
-            return Err("Program exceeds the simulator sweep budget".into());
+            return Err(SweepError::budget(meta.motion));
         }
         sweeps.push(RecordedSweep {
             sweep,

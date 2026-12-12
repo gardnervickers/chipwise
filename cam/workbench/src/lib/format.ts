@@ -15,6 +15,13 @@ export function num(value: unknown, digits = 2): string {
   return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
 }
 
+// A displayed direction has one revolution. Numeric inputs and posted
+// motion still use the stored rotary position.
+export function rotaryDirection(value: number): string {
+  const tenths = Math.round(value * 10);
+  return num(((tenths % 3600 + 3600) % 3600) / 10, 1);
+}
+
 export function get(object: any, path: string): any {
   return String(path).split('.').reduce((o, k) => o == null ? undefined : o[k], object);
 }

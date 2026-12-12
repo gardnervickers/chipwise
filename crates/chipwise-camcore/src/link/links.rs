@@ -175,7 +175,7 @@ impl State {
         surface: Clearance,
         pass: &ResolvedPass,
         item: PieceOrder,
-        replay_may_open_lead: bool,
+        retry_after_prefix: bool,
     ) -> Result<bool, PlanError> {
         checks
             .env
@@ -229,8 +229,7 @@ impl State {
         // that does not yet show what this batch has cut. Those cuts may be
         // what opens the space, as an earlier level of a profile does, so
         // ask for them to be replayed and this piece tried again.
-        if replay_may_open_lead && lead_in_blocked.map(|(block, _)| block) == Some(LeadBlock::Start)
-        {
+        if retry_after_prefix && lead_in_blocked.map(|(block, _)| block) == Some(LeadBlock::Start) {
             return Err(checks.no_entry(at(&pass.samples[0])));
         }
         let Some((lead, mut connection)) = selected else {
@@ -265,6 +264,12 @@ impl State {
                 "A supplied non-cutting move cannot be certified clear. Supply cutting pieces and let the linker connect them.")));
         }
         if !checks.cut_stock_clear(pass)? {
+            // A higher row in this batch may have removed the material
+            // now blocking the shank. Request the same prefix replay as a
+            // blocked lead. The first piece after replay cannot retry.
+            if retry_after_prefix {
+                return Err(checks.no_entry(at(&pass.samples[0])));
+            }
             return Err(checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
                 "The shank or holder cannot clear stock on this cutting piece. Check tool reach or rough the stock first."));
         }

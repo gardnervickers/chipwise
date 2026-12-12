@@ -24,7 +24,8 @@ use chipwise_dexel::{
         AIR, COLLISION, COLLISION_GOUGE, Collision, DENSE_CLASS_LIMIT, GOUGE, Grid, LEFTOVER,
         MachineMoves, Material, MoveSource, NEVER_CANCELED, PoseMove, REPLAY_TILE, Removal,
         ReplayInput, STOCK, Settings, StockMesh, StockShape, StockSource, StockTransfer,
-        SweptStock, THIN, UNCUT, axes, check_canceled, mesh, profile_phase, ray_point, sweep_input,
+        SweepError, SweptStock, THIN, UNCUT, axes, check_canceled, mesh, profile_phase, ray_point,
+        sweep_input,
     },
     sweep::Range,
     tool::Tool,
@@ -244,7 +245,7 @@ pub fn sweep_machine(
     settings: Settings,
     removal: Option<RemovalAuthorization>,
     canceled: &AtomicBool,
-) -> Result<Unjudged, String> {
+) -> Result<Unjudged, SweepError> {
     Ok(Unjudged::new(
         sweep_input(
             ReplayInput::Machine(moves, tools),
@@ -268,7 +269,7 @@ pub fn simulate_machine(
     settings: Settings,
     removal: Option<RemovalAuthorization>,
     canceled: &AtomicBool,
-) -> Result<Simulation, String> {
+) -> Result<Simulation, SweepError> {
     Simulation::judge(
         sweep_input(
             ReplayInput::Machine(moves, tools),
@@ -281,6 +282,7 @@ pub fn simulate_machine(
         removal,
         canceled,
     )
+    .map_err(Into::into)
 }
 
 /// Sweep explicitly timed part-frame tool poses into an initial stock shape.
@@ -355,7 +357,8 @@ pub fn simulate_poses_from_with_removal(
             stock,
             settings,
             &NEVER_CANCELED,
-        )?,
+        )
+        .map_err(|error| error.describe(|i| (moves[i].op, moves[i].line)))?,
         part,
         settings.finish_tolerance,
         removal,

@@ -53,7 +53,7 @@ pub(super) fn authored(
 
 /// A straight slot along `a`–`b`, its floor from the heights, the floor
 /// setting or `z`, and its top from the heights or the stock.
-fn straight(
+pub(super) fn straight(
     op: &Operation,
     setup: &Value,
     [a, b]: [Point2; 2],

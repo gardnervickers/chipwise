@@ -58,3 +58,43 @@ fn a_tilted_face_mill_commits_when_its_shoulder_clears_the_stock() {
         "{error}"
     );
 }
+
+#[test]
+fn a_face_mill_shoulder_clears_only_after_the_higher_row() {
+    let blank = DexelStock::new(
+        StockBlank::Box(bounds(Point3::ZERO, p(10., 10., 10.))),
+        settings(0.2),
+    )
+    .unwrap();
+    let tools = face_mill();
+    // The 5 mm shoulder would enter the blank at Z9 on the low pass.
+    // The high pass at Z7 first clears the entire ten mm wide plate.
+    let pass = |high: f64| {
+        path(
+            "rows",
+            "face",
+            vec![lines(
+                axis(Vec3::Z),
+                &[
+                    p(-20., 5., high),
+                    p(30., 5., high),
+                    p(30., 5., 4.),
+                    p(-20., 5., 4.),
+                ],
+            )],
+        )
+    };
+    let cut = blank
+        .commit(&pass(7.), &tools, CommitOptions::default())
+        .unwrap();
+    assert_eq!(cut.history().len(), 1);
+    assert!(cut.last_commit().unwrap().collisions.is_empty());
+    assert!(!cut.occupied(p(5., 5., 5.)).unwrap().inside);
+    assert!(cut.occupied(p(5., 5., 3.)).unwrap().inside);
+
+    // A skim down to Z9.5 leaves the shoulder inside material.
+    assert!(matches!(
+        blank.commit(&pass(9.5), &tools, CommitOptions::default()),
+        Err(StockError::UnsupportedProfile { .. })
+    ));
+}

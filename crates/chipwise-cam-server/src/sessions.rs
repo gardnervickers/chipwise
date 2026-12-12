@@ -1695,7 +1695,7 @@ impl JobState {
         snapshot["verification"] =
             json!({"pct":self.verification_pct, "current":self.verification.is_some()});
         if let Some(error) = &self.verification_error {
-            snapshot["verification"]["error"] = json!(error);
+            snapshot["verification"]["error"] = json!(presentation::motion_message(error).unwrap_or(error));
         }
         snapshot["planRevision"] = json!(self.current_plan().and(self.plan_revision));
         snapshot["planning"] = json!(self.working);
@@ -1712,6 +1712,7 @@ impl JobState {
                         .then(|| setup["id"].clone())
                 })
             });
+            let message = presentation::motion_message(message).unwrap_or(message);
             snapshot["planError"] = json!({"message":message, "op":operation, "setup":setup});
         }
         snapshot["readError"] = json!(self.read_error);

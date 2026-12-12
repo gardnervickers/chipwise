@@ -202,6 +202,16 @@ fn replay(
         _ if control.cancel.is_cancelled() => Error::Canceled,
         ReplayError::Unavailable(message) if message == SUPERSEDED => Error::Canceled,
         ReplayError::Unavailable(message) => Error::Simulation(message),
+        ReplayError::Located(finding) => {
+            let mut message = finding.text();
+            if let Some(op) = finding.op {
+                message.push_str(&format!(" in {op}"));
+            }
+            if let Some(line) = finding.line {
+                message.push_str(&format!(" on line {line}"));
+            }
+            Error::Simulation(message)
+        }
         ReplayError::NothingToReplay { findings } => Error::Simulation(
             findings
                 .iter()

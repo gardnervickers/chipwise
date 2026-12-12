@@ -5,7 +5,7 @@ import { api } from '../api.ts';
 import { forSetup, itemsAfter, toWork } from '../../contracts/items.js';
 import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, needsPartBody, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
-import { apply, enqueue, loadBodies, pickProduct } from './session.ts';
+import { enqueue, loadBodies, pickProduct } from './session.ts';
 import { closePanel, openPanel } from './select.ts';
 import { selectionFaces, syncSnaps } from './picking.ts';
 import { useRecord, materialRecords, materialSection } from './shop.ts';
@@ -33,9 +33,9 @@ export function pickSetupAxisDone() {
   update();
 }
 
-// A new setup: the first looks down on the part as modelled, the next ones
-// from underneath. It opens on its WCS tab.
-export async function addSetup() {
+// Open the setup on its WCS tab. The initial machine choice can still make
+// the nominal top setup, and the browser can request another model side.
+export async function addSetup(side?: string) {
   if (!S.job?.settings?.machine?.profileId) { openPanel({kind:'machine'}); return; }
   const jobId = S.jobId;
   if (!S.job.setups.length && !S.bodies) await loadBodies();
@@ -44,23 +44,21 @@ export async function addSetup() {
     openPanel({kind:'bodies', role:'part'});
     return;
   }
-  const n = S.job.setups.length;
-  void enqueue('Add a setup', async (id) => {
-    const result = await api.addSetup(id, n ? {faceUp:'bottom'} : {});
+  const create = S.manifest!.entity('setup').create;
+  const body = side ? {[create.field]:side} : {};
+  void enqueue('Add a setup', (id) => api.addSetup(id, body)).then((result) => {
     const added = result?.setup?.id ?? result?.setupId;
-    if (result?.job) apply(result.job);
-    if (added) {
-      openPanel({kind:'setup', id:added, tab:'wcs'});
-      // A turned part on a machine with a rotary starts on the 4th axis: its
-      // own round faces (not its bores) give the axis, and its section
-      // across that axis is about as wide as it is deep.
-      const setup = S.job!.setups.find((x) => x.id === added);
-      const line = setup?.rotaryAxis, axis = lineAxis(line?.direction);
-      if (axis && rotaryOf(setup).machine && ['cylinder', 'bar'].includes(line.suggestedFrom) && roundSection(modelBounds(), axis)) {
-        turnOnBar(setup!, axis, '4th-axis setup');
-      }
+    if (!added || S.jobId !== jobId) return;
+    openPanel({kind:'setup', id:added, tab:'wcs'});
+    if (side) return;
+    // A turned part on a machine with a rotary starts on the 4th axis: its
+    // own round faces give the axis, and its section across that axis is
+    // about as wide as it is deep.
+    const setup = S.job?.setups.find((x) => x.id === added);
+    const line = setup?.rotaryAxis, axis = lineAxis(line?.direction);
+    if (setup && axis && rotaryOf(setup).machine && ['cylinder', 'bar'].includes(line.suggestedFrom) && roundSection(modelBounds(), axis)) {
+      turnOnBar(setup, axis, '4th-axis setup');
     }
-    return result;
   });
 }
 
@@ -281,6 +279,10 @@ export function panelAction(act: string, v?: any) {
   }
   const setup = setupNow(setupOf());
   if (!setup) return;
+  if (act === 'restore') {
+    void enqueue('Restore suggested toolpaths', (id) => api.suggest(id, {setup:setup.id, keepEdited:true}));
+    return;
+  }
   const rot = setup.frame?.rotation;
   const stock = stockNow();
   if (act === 'tab') { S.panel = {...panel, tab:v}; disarm(); S.zeroPick = null; update(); syncSnaps(); return; }
