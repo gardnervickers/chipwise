@@ -1557,6 +1557,33 @@ fn every_trailing_piece_that_cannot_lift_out_is_taken_back() {
 }
 
 #[test]
+fn a_prefix_that_misses_the_next_row_cannot_clear_its_shank() {
+    let stock = blank(1.5);
+    // The first row skims 0.1 mm at Y0. Its removal cannot help
+    // the next row at Y2, which enters 0.6 mm with 0.25 mm flutes.
+    let high = Vec3::Z * 0.5;
+    let low = Vec3::Y * 2.;
+    let error = linked_pattern(
+        &fluted(0.8, 0.25, 0.8),
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        entry_options(Vec::new()),
+        None,
+        &Rows(vec![
+            Row::new([START + high, END + high], Unit3::Z),
+            Row::new([START + low, END + low], Unit3::Z),
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved, "{error}");
+    assert!(
+        error.message.contains("shank or holder cannot clear stock"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_piece_whose_holder_meets_stock_at_its_start_says_so() {
     // The cutter starts in the open, 0.5 mm from the blank's side, but its
     // shank is 3 mm across above flutes 0.25 mm long: it stands in the

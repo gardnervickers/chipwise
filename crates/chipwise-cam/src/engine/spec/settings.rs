@@ -56,8 +56,7 @@ macro_rules! options {
 const FLOOR_ENTRIES: &[SettingChoice] = options!(
     "auto" => "Automatic", "ramp" => "Ramp",
 );
-const PATTERNS: &[SettingChoice] =
-    options!("parallel" => "Parallel", "zigzag" => "Zig-zag", "offset" => "Offset");
+const PATTERNS: &[SettingChoice] = options!("parallel" => "Parallel", "zigzag" => "Zig-zag");
 pub(super) const FLOOR_PATTERNS: &[SettingChoice] = options!(
     "parallel" => "Parallel", "zigzag" => "Zig-zag",
     "offset" => "Offset, inside out", "offset-outside-in" => "Offset, outside in",
