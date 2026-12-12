@@ -179,7 +179,7 @@ fn sheet_heights(nc: &str, setup: &Value, text: &str, label: &str) -> (bool, boo
             );
         }
         let expected_retract = if op["name"] == "Face stock" {
-            // The final facing move withdraws from the work at feed.
+            // The final facing move withdraws from the work, at feed or rapid.
             let end_move = upward().find(|move_| move_.line == end).unwrap();
             checked_facing = true;
             Some(end_move.end_work[2])
