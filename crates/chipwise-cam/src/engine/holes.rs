@@ -155,6 +155,11 @@ impl NextPlanner for Planner {
             {
                 continue;
             }
+            // A picked spot drill that cannot cut a countersink seat whole
+            // leaves it, as the cutting data refused it, whatever the feeds.
+            if kind == HoleKind::SpotDrill && crate::job::seat_fit(tool, group).is_err() {
+                continue;
+            }
             if kind == HoleKind::Tapping && dimensions.thread.is_none() {
                 let diameter = group["start_diameter"].as_f64();
                 if group["finished_thread_diameter"] != true

@@ -620,6 +620,7 @@ pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<
                 exit_clear: None,
                 enlargements: Vec::new(),
                 csink: false,
+                seat: None,
                 thread: None,
             };
             attach_thread(&mut hole, Some(thread), &mut warnings);
@@ -633,6 +634,19 @@ pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<
                 target["hole_faces"] = drill["hole_faces"].clone();
                 thread_targets.push(target);
             }
+        }
+        // As hole_in_chart: the bore starts below any counterbore at the mouth.
+        let mouth = v3(&record["location"])?;
+        let inward = unit(v3(&record["axis"])?)?;
+        let seat_depth = record["cbore"]["depth"].as_f64().unwrap_or(0.);
+        let bore_top = add(mouth, scale(inward, seat_depth));
+        let analysed = part.analysis["features"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        if let Some((rim, diameter, angle)) = entry_seat(record, analysed, inward, bore_top) {
+            let top_z = f(&drill, "top_z")? + dot(rows[2], add(rim, scale(mouth, -1.)));
+            drill["seat"] =
+                json!({"top_z": r(top_z), "diameter": r(diameter), "included_angle": angle});
         }
         drills.push(drill);
     }
@@ -955,6 +969,44 @@ struct Entry<'a> {
     steps: Vec<(f64, f64)>,
 }
 
+/// The countersink seated on a bore's entry when entering along `axis`: its
+/// rim point, rim diameter and included angle. It is the hole record's own
+/// countersink, or a coaxial countersink the model recognizes whose cone ends
+/// where this bore begins. Either way the rim is the countersink's own
+/// location (the hole's location may be the bore below it), and a seat
+/// facing the other way belongs to the other entry.
+fn entry_seat(
+    record: &Value,
+    features: &[Value],
+    axis: V3,
+    bore_top: V3,
+) -> Option<(V3, f64, f64)> {
+    let bore = record["diameter"].as_f64()?;
+    let found = features
+        .iter()
+        .filter(|feature| feature["family"] == "countersinks")
+        .map(|feature| (&feature["record"], false));
+    std::iter::once((&record["csink"], true))
+        .chain(found)
+        .find_map(|(seat, own)| {
+            let rim = v3(&seat["location"]).ok()?;
+            let along = unit(v3(&seat["axis"]).ok()?).ok()?;
+            let meets_bore = || {
+                let base = add(rim, scale(along, seat["depth"].as_f64()?));
+                let gap = add(base, scale(bore_top, -1.));
+                let drill = seat["drill_diameter"].as_f64()?;
+                Some(dot(gap, gap).sqrt() < 0.1 && (drill - bore).abs() < 0.05)
+            };
+            (dot(along, axis) > 1. - AXIS_TOLERANCE && (own || meets_bore() == Some(true)))
+                .then_some(())?;
+            Some((
+                rim,
+                seat["major_diameter"].as_f64()?,
+                seat["included_angle"].as_f64()?,
+            ))
+        })
+}
+
 /// The enlargements between a hole's opening and its bore, widest (outermost) first.
 pub(crate) fn steps_of(record: &Value) -> Result<Vec<(f64, f64)>, String> {
     let mut steps: Vec<&Value> = record
@@ -987,26 +1039,31 @@ struct Hole {
     exit_clear: Option<Option<f64>>,
     enlargements: Vec<(f64, f64, f64)>,
     csink: bool,
+    /// A countersink seated on the entry: rim level, diameter, included angle.
+    seat: Option<(f64, f64, f64)>,
     thread: Option<Value>,
 }
 
 /// An authored or inferred internal thread on a hole.
 #[derive(Clone)]
-struct Thread {
+pub(crate) struct Thread {
     spec: String,
-    designation: String,
-    major: f64,
-    pitch: f64,
-    full_depth: Option<f64>,
+    pub(crate) designation: String,
+    pub(crate) major: f64,
+    pub(crate) pitch: f64,
+    pub(crate) full_depth: Option<f64>,
     drill: Option<f64>,
     basis: chipwise_part_insight::ThreadBasis,
     confidence: chipwise_part_insight::Confidence,
     left_hand: bool,
-    optional: bool,
+    /// Only a candidate to pick: the hole merely has a tap drill's
+    /// diameter. A Specify answer, a thread the STEP authors and a
+    /// sample's known tap drill are not optional.
+    pub(crate) optional: bool,
 }
 
 /// Resolve explicit Specify answers before using STEP annotations or diameter evidence.
-fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thread> {
+pub(crate) fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thread> {
     use chipwise_part_insight::{
         Confidence, ThreadBasis, ThreadGuess, recognize_thread_diameter, standard_tap_drill,
         thread_size,
@@ -1333,6 +1390,8 @@ fn hole_geometry<'a>(
     let tip_limit_z = (bottom_kind == "drill_point")
         .then(|| cx.drill_point_z(feature, frame, bottom))
         .flatten();
+    let seat = entry_seat(record, cx.all_features, chosen.axis, bore_top)
+        .map(|(rim, diameter, angle)| (r(frame.point(rim)[2]), r(diameter), angle));
     let mut hole = Hole {
         feature: id.clone(),
         center: json!([r(centre[0]), r(centre[1])]),
@@ -1345,6 +1404,7 @@ fn hole_geometry<'a>(
         exit_clear: None,
         enlargements,
         csink: false,
+        seat,
         thread: None,
     };
     let mut warnings = vec![];
@@ -1376,7 +1436,8 @@ fn hole_geometry<'a>(
         }
     }
     attach_thread(&mut hole, thread, &mut warnings);
-    hole.csink = truthy(record.get("csink")) && !chosen.reversed;
+    // A seat with a known size and angle is spotted; any other is not cut.
+    hole.csink = truthy(record.get("csink")) && !chosen.reversed && hole.seat.is_none();
     Ok(Ok((name, hole, warnings)))
 }
 
@@ -1453,6 +1514,7 @@ fn hole_operations(holes: &[Hole]) -> Vec<Value> {
             && a.tip_limit_z == b.tip_limit_z
             && a.bottom == b.bottom
             && a.exit_clear.flatten() == b.exit_clear.flatten()
+            && a.seat == b.seat
             && a.thread == b.thread
     };
     let mut groups: Vec<Group> = vec![];
@@ -1498,6 +1560,9 @@ fn hole_operations(holes: &[Hole]) -> Vec<Value> {
             }
             if let Some(limit) = h.tip_limit_z {
                 op["tip_limit_z"] = json!(limit);
+            }
+            if let Some((top_z, diameter, angle)) = h.seat {
+                op["seat"] = json!({"top_z": top_z, "diameter": diameter, "included_angle": angle});
             }
             if let Some(thread) = &h.thread {
                 op["thread"] = thread.clone();
@@ -3051,6 +3116,113 @@ mod drill_point_tests {
 }
 
 #[cfg(test)]
+mod seat_tests {
+    use super::*;
+
+    /// The spot target for one hole in a 10 mm plate, zeroed on its top.
+    fn spot(hole: Value, countersinks: &[Value]) -> (Value, bool) {
+        let stock = Bounds {
+            min: [0., 0., 0.],
+            max: [10., 10., 10.],
+        };
+        let frames = HashMap::from([(
+            "top",
+            Frame::new(face_rows("top"), stock, stock, stock, Origin::default()),
+        )]);
+        let mut features = vec![json!({"id": "h", "family": "holes", "record": hole})];
+        features.extend(
+            countersinks
+                .iter()
+                .map(|record| json!({"id": "c", "family": "countersinks", "record": record})),
+        );
+        let cx = Context {
+            frames: &frames,
+            preferred: &["top"],
+            triangles: None,
+            mesh_faces: None,
+            faces: &HashMap::new(),
+            part_faces: &HashMap::from([("top", -10.)]),
+            all_features: &features,
+        };
+        let (_, hole, _) = hole_geometry(&features[0], &cx, None).unwrap().unwrap();
+        let csink = hole.csink;
+        let spots = operation_geometry::spots(&hole_operations(&[hole]));
+        (spots[0].clone(), csink)
+    }
+
+    /// A Ø3.5 through bore whose record starts `start` mm below the top.
+    fn bore(start: f64) -> Value {
+        json!({"axis": [0., 0., -1.], "location": [5., 5., 10. - start],
+            "diameter": 3.5, "depth": 10. - start, "bottom": "through"})
+    }
+
+    fn countersink(major: f64, angle: f64, drill: f64) -> Value {
+        let depth = (major - drill) / 2. / chipwise_trig::tan((angle / 2f64).to_radians());
+        json!({"location": [5., 5., 10.], "axis": [0., 0., -1.], "depth": depth,
+            "major_diameter": major, "drill_diameter": drill, "included_angle": angle})
+    }
+
+    fn cut(spot: &Value) -> [Value; 4] {
+        ["top_z", "diameter", "included_angle", "depth_z"].map(|key| spot[key].clone())
+    }
+
+    #[test]
+    fn a_countersink_on_the_bore_entry_is_spotted_whole_from_its_rim() {
+        // A Ø7.5 90° seat recognized apart from its bore, which starts 2 mm
+        // down: the spot runs from the rim to Ø7.5, 3.75 mm deep.
+        let seat = countersink(7.5, 90., 3.5);
+        assert_eq!(
+            cut(&spot(bore(2.), &[seat.clone()]).0),
+            [json!(0.), json!(7.5), json!(90.), json!(-3.75)]
+        );
+        // A 120° Ø6 seat sits 0.722 mm deep: its spot ends 3/tan 60° down.
+        let shallow = countersink(6., 120., 3.5);
+        let depth = shallow["depth"].as_f64().unwrap();
+        assert_eq!(
+            cut(&spot(bore(depth), &[shallow]).0),
+            [json!(0.), json!(6.), json!(120.), json!(-1.7321)]
+        );
+        // A countersink of another drill size, or one whose cone ends
+        // elsewhere on the axis, is not this bore's seat: a plain spot.
+        assert_eq!(
+            cut(&spot(bore(2.), &[countersink(7.5, 90., 5.)]).0),
+            [json!(-2.), json!(3.5), Value::Null, json!(-2.35)]
+        );
+        assert_eq!(
+            cut(&spot(bore(2.5), &[seat]).0),
+            [json!(-2.5), json!(3.5), Value::Null, json!(-2.85)]
+        );
+    }
+
+    #[test]
+    fn a_countersink_mouth_on_the_hole_record_is_its_seat() {
+        // The record's own seat, with the bore starting below it.
+        let mut hole = bore(2.);
+        hole["csink"] = countersink(7.5, 90., 3.5);
+        let (target, unmachined) = spot(hole.clone(), &[]);
+        assert_eq!(
+            cut(&target),
+            [json!(0.), json!(7.5), json!(90.), json!(-3.75)]
+        );
+        assert!(!unmachined);
+        // A seat facing the far end, or one without its angle, is not cut
+        // from this side: a plain spot, and the seat stays unmachined.
+        let mut far = hole.clone();
+        far["csink"]["axis"] = json!([0., 0., 1.]);
+        let mut missing_angle = hole;
+        missing_angle["csink"]["included_angle"] = Value::Null;
+        for other in [far, missing_angle] {
+            let (target, unmachined) = spot(other, &[]);
+            assert_eq!(
+                cut(&target),
+                [json!(-2.), json!(3.5), Value::Null, json!(-2.35)]
+            );
+            assert!(unmachined);
+        }
+    }
+}
+
+#[cfg(test)]
 mod finish_surface_tests {
     use super::*;
 
@@ -3151,6 +3323,8 @@ fn radial_thread_uses_the_pilot_in_the_index_chart() {
     assert_eq!(target["pitch"], 0.8);
     assert_eq!(target["top_z"], -1.);
     assert_eq!(target["index_chart"], true);
+    // A tap drill's diameter alone: pickable, but not a thread the part asks for.
+    assert_eq!(target["optional_thread"], true);
 
     let mut plain = part.analysis["features"]
         .as_array()
@@ -3167,6 +3341,6 @@ fn radial_thread_uses_the_pilot_in_the_index_chart() {
         .unwrap()
         .push(plain);
     let threads = crate::verification::threaded_holes(&part);
-    assert!(threads.iter().any(|t| t.feature == "holes:7"));
+    assert!(!threads.iter().any(|t| t.feature == "holes:7"));
     assert!(!threads.iter().any(|t| t.feature == "holes:plain"));
 }

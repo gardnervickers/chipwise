@@ -1235,16 +1235,8 @@ pub(crate) fn run(
     })?;
     // A cutting path must start the spindle; an adapter that chose no speed
     // is refused here rather than posted with the spindle off.
-    if planned.spindle_rpm.is_none()
-        && planned
-            .path
-            .as_ref()
-            .is_some_and(|path| path.cutting_length() > 0.0)
-    {
-        return Err(input_error(
-            operation,
-            "This toolpath has no spindle speed. Set the spindle speed or recalculate its cutting data.",
-        ));
+    if spindle::unstarted(&planned) {
+        return Err(input_error(operation, spindle::NO_SPEED));
     }
     Ok(planned)
 }

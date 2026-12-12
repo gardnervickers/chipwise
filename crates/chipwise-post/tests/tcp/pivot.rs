@@ -1,6 +1,8 @@
 //! Posting for controllers without tool-centre-point control.
 
-use chipwise_kinematics::{LoweredItem, MachineModel, TcpMotion, TcpMove, norm, sub};
+use chipwise_kinematics::{
+    LoweredItem, LoweredReposition, MachineModel, TcpMotion, TcpMove, norm, sub,
+};
 
 use super::{ErrorKind, Job, Options, at, line, movement, mutate};
 
@@ -363,6 +365,107 @@ fn a_wrapped_table_posts_angles_modulo_a_turn_signed_by_their_direction() {
     let forward = turns(1);
     assert!(forward.iter().all(|a| (0.0..360.0).contains(a)), "{forward:?}");
     assert_eq!(forward.last(), Some(&340.0));
+}
+
+/// A half turn of the table in 72 equal 2.5° link rapids with the carriage
+/// parked at `carriage`: the tip on the part follows the turn, and each
+/// rapid's lowered path is the chord of a 2.5° arc.
+fn parked_half_turn(carriage: [f64; 3]) -> Job {
+    use chipwise_toolpath::{Clearance, MoveKind, RepositionReason};
+    let mut job = Job::new("xyza-table", Vec::new());
+    let kin = job.machine.kinematics(&job.setup).unwrap();
+    let [x, y, z] = carriage;
+    let at = |step: usize| {
+        let a = 2.5 * step as f64;
+        let [tx, ty, tz] = kin.forward([x, y, z, a, 0., 0.]).tip;
+        [tx, ty, tz, a, 0., 0.]
+    };
+    let expanded = (0..72)
+        .map(|step| TcpMove {
+            semantic: MoveKind::Link,
+            ..movement(TcpMotion::Rapid, at(step), at(step + 1))
+        })
+        .collect();
+    job.lowered.items = vec![LoweredItem::Reposition(LoweredReposition {
+        reason: RepositionReason::OrientationChange,
+        via: Clearance::Sphere {
+            center: chipwise_geom::Point3::new(0., 0., 20.),
+            radius: 20.,
+        },
+        expanded,
+    })];
+    job
+}
+
+/// The programmed blocks of each lowered move.
+fn blocks_of(post: &super::Posted, index: usize) -> Vec<&str> {
+    let lines = post.move_lines[index].lines.unwrap();
+    post.text
+        .lines()
+        .skip(lines.first - 1)
+        .take(lines.last - lines.first + 1)
+        .collect()
+}
+
+/// #474: a parked carriage 78.9 mm from the axis. The table bound measures
+/// how far the tip leaves each chord, a sagitta of 78.9 (1 - cos 1.25°) =
+/// 0.019 mm, against the 0.05 mm rapid chord, so the half turn is one index
+/// with the carriage still. The general bound, 0.056 mm, split each step in
+/// two and moved Y and Z in and out 144 times.
+#[test]
+fn a_table_turning_under_a_parked_carriage_is_one_index() {
+    let job = parked_half_turn([-8.4312, 9.3274, 98.3883]);
+    let post = job.post(PIVOT, &Options::default());
+    assert_eq!(post.checks.rapid_chord_mm, 0.05);
+    assert_eq!(post.move_lines.len(), 72);
+    let first = post.move_lines[0].lines.unwrap();
+    for (index, lines) in post.move_lines.iter().enumerate() {
+        let lines = lines.lines.unwrap();
+        assert_eq!(
+            [lines.first, lines.last],
+            [first.first, first.first],
+            "{index}"
+        );
+    }
+    let [block] = blocks_of(&post, 0)[..] else {
+        unreachable!()
+    };
+    assert!(block.starts_with("G0 "), "{block}");
+    assert_eq!(words(block, 'A'), Some(180.0), "{block}");
+    assert!(
+        ['X', 'Y', 'Z']
+            .iter()
+            .all(|&axis| words(block, axis).is_none()),
+        "{block}"
+    );
+}
+
+/// Parked 302.7 mm from the axis each 2.5° chord is 302.7 (1 - cos 1.25°) =
+/// 0.072 mm from the turn, beyond the rapid chord, so each step must split.
+#[test]
+fn a_table_turning_under_a_far_parked_carriage_splits_each_step_in_two() {
+    let job = parked_half_turn([-8.4312, 40.0, 320.0]);
+    let post = job.post(PIVOT, &Options::default());
+    assert_eq!(post.checks.rapid_chord_mm, 0.05);
+    assert_eq!(post.move_lines.len(), 72);
+    let radius = 40.0_f64.hypot(300.0);
+    for index in 0..72 {
+        let blocks = blocks_of(&post, index);
+        let [middle, end] = blocks[..] else {
+            panic!("{index}: {blocks:?}")
+        };
+        for block in [middle, end] {
+            assert!(block.starts_with("G0 "), "{block}");
+            assert!(words(block, 'X').is_none_or(|x| x == -8.4312), "{block}");
+        }
+        // Halfway the carriage holds the tip on the chord, inside the turn,
+        // and the step ends back at the parked carriage.
+        let (y, z) = (words(middle, 'Y').unwrap(), words(middle, 'Z').unwrap());
+        assert!(y.hypot(z - 20.0) < radius - 0.05, "{middle}");
+        assert_eq!(words(end, 'Y'), Some(40.0), "{end}");
+        assert_eq!(words(end, 'Z'), Some(320.0), "{end}");
+        assert_eq!(words(end, 'A'), Some(2.5 * (index + 1) as f64), "{end}");
+    }
 }
 
 #[test]

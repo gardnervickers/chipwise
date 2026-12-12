@@ -14,6 +14,7 @@
 
 use std::{cell::OnceCell, sync::Arc};
 
+use chipwise_chain::ValidatedToolpath;
 use chipwise_cutter::{Assembly, CutterShape};
 use chipwise_finding::{Class, Code, Finding, Severity};
 use chipwise_geom::{Aabb3, Curve3, Point3, tolerance::ToleranceBudget};
@@ -155,7 +156,7 @@ pub(crate) struct JobStock {
     recorded_blank: OnceCell<Result<Reported, Finding>>,
     clearance: OnceCell<Arc<dyn StockSnapshot>>,
     bounds: Bounds,
-    pending: Option<(Toolpath, Arc<Sweep>, Option<Key>)>,
+    pending: Option<(ValidatedToolpath, Arc<Sweep>, Option<Key>)>,
     blank_key: Option<StockKey>,
     committed: Option<Committed>,
 }
@@ -214,13 +215,14 @@ impl Sweep {
         }
     }
 
-    pub(super) fn validates(&self, path: &Toolpath) -> bool {
-        path.validate(&ValidateOptions {
+    /// The limits a path swept by this assembly is validated to: the job
+    /// budget, with the assembly's reach as the axis lever.
+    pub(super) fn validate_options(&self) -> ValidateOptions {
+        ValidateOptions {
             budget: self.budget,
             axis_lever: self.assembly.reach(),
             ..ValidateOptions::default()
-        })
-        .is_ok()
+        }
     }
 }
 
@@ -321,9 +323,14 @@ impl JobStock {
         self.key().and_then(digest)
     }
 
-    /// Stage a path to commit before the next operation reads the stock,
-    /// with the canonical path digest when already available.
-    pub(super) fn stage(&mut self, path: Toolpath, sweep: Arc<Sweep>, path_digest: Option<Key>) {
+    /// Stage a finalized path to commit before the next operation reads the
+    /// stock, with the canonical path digest when already available.
+    pub(super) fn stage(
+        &mut self,
+        path: ValidatedToolpath,
+        sweep: Arc<Sweep>,
+        path_digest: Option<Key>,
+    ) {
         debug_assert!(self.pending.is_none());
         self.pending = Some((path, sweep, path_digest));
     }
@@ -356,7 +363,7 @@ impl JobStock {
             Some(key) => cache.get_or_commit(key, &path.op.0, run),
             None => run(),
         };
-        let next = next.map_err(|error| (path.op.0, error))?;
+        let next = next.map_err(|error| (path.op.0.clone(), error))?;
         if let Some(previous) = self.clearance.take()
             && let Some(view) = next.stock.with_caches_from(previous.as_ref())
         {
