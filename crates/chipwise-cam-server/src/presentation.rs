@@ -24,6 +24,7 @@ mod calculator_notes;
 mod collision_clock;
 mod diagnostics;
 mod refusal;
+pub(crate) use refusal::entry_detail;
 mod row_trace;
 pub(crate) use chipwise::config::catalog::{
     display_kind, libraries, operation_display_name, rounded, rows, title, tool_description,
@@ -2742,7 +2743,8 @@ mod tests {
             &Value::Null,
             &json!({"target_faces":[26, 27], "slope_from_deg":45.0, "slope_to_deg":90.0}),
             &json!({"status":"refused","reason":reason,"diagnostic":{
-                "code":"entry_blocked","stage":"Linking","detail":"","at":at}}),
+                "code":"entry_blocked","stage":"Linking","detail":"Incoming stock stands 99 mm above the entry.",
+                "entryBlock":"holder","stockAboveTipMm":4.25,"at":at}}),
             1,
             0.,
             false,
@@ -2802,6 +2804,33 @@ mod tests {
                 .ends_with("Rough an entry first.")
         );
         assert_eq!(notes[1]["target"], json!({"op":"other"}));
+
+        let snapshot = json!({"setups":[{"id":"top","ops":[view]}],"readiness":{"notes":notes}});
+        let issues = crate::api::collect_issues(&snapshot, None);
+        let entry = issues
+            .iter()
+            .find(|issue| issue["op"]["id"] == "steep")
+            .expect("entry issue");
+        assert_eq!(
+            entry["title"],
+            "Stock is in the way at the entry, so it is not in the program"
+        );
+        let detail = entry["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("shank or holder") && detail.contains("4.25 mm"),
+            "{entry}"
+        );
+        assert!(!detail.contains("99 mm"), "{entry}");
+        assert_eq!(entry["severity"], "warn");
+        assert_eq!(entry["at"]["xyz"], at["xyz"]);
+        assert!(
+            entry["fixes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|fix| fix["field"] == "floorZ"),
+            "{entry}"
+        );
     }
 
     /// A chamfer that found edges but could cut none of them made no

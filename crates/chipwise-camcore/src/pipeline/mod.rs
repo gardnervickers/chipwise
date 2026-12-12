@@ -27,7 +27,9 @@ pub use env::{
     CancellationToken, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PoseHit, PoseHitKind,
     PoseObstacles, ProgressSink,
 };
-pub use error::{FinishStockLimit, PlanError, PlanErrorKind, Stage, point_text};
+pub use error::{
+    EntryBlock, FinishStockLimit, LinkRefusal, PlanError, PlanErrorKind, Stage, point_text,
+};
 pub use fingerprint::{
     CAMCORE_FINGERPRINT_VERSION, Fingerprint, FingerprintHasher, StockFingerprint, op_fingerprint,
     op_fingerprint_with_options, plan_fingerprint,

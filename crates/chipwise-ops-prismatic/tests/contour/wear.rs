@@ -183,6 +183,11 @@ fn absent_arc_only_and_short_wear_leads_are_refused() {
             oracle::plan(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap_err();
         assert_eq!(error.stage, Stage::Linking);
         assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry);
-        assert!(error.message.contains("linear lead-in"), "{error}");
+        assert_eq!(error.finding().code.as_str(), "plan.wear_lead_in");
     }
+    run.lead_in = Lead::Line(1.0);
+    run.lead_out = Lead::None;
+    let error =
+        oracle::plan(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap_err();
+    assert_eq!(error.finding().code.as_str(), "plan.wear_lead_out");
 }

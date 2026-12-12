@@ -768,21 +768,7 @@ fn finishing_error(
         format!(
             "The remaining stock is too large to check at this job finish tolerance. Use stock closer to the finished size, or {adjustment} if the drawing allows it."
         )
-    } else if detail.starts_with("No admissible entry, lead-in or link") {
-        let stock_height = detail
-            .split_once(" Incoming stock stands ")
-            .map_or(String::new(), |(_, height)| {
-                format!(" Incoming stock stands {height}")
-            });
-        // The linker names what blocks the piece when it knows: the holder,
-        // or lifting out of the previous piece.
-        let blocker =
-            detail
-                .split_once(" What blocks it is ")
-                .map_or(String::new(), |(_, rest)| {
-                    let sentence = rest.split(" Incoming stock stands ").next().unwrap_or(rest);
-                    format!(" What blocks it is {sentence}")
-                });
+    } else if let Some(entry) = NextPlanError::entry_detail(source.link_refusal) {
         let alternative = match kind {
             FinishKind::Parallel => {
                 "Change the pass angle to approach from an open edge, or raise Floor Z."
@@ -794,7 +780,7 @@ fn finishing_error(
             }
         };
         format!(
-            "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{blocker}{stock_height} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"
+            "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{entry} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"
         )
     } else {
         return error;
@@ -1073,14 +1059,18 @@ mod tests {
         use chipwise_toolpath::OpId;
         use serde_json::json;
 
-        let refused = |detail: &str| {
-            let source = PlanError::new(
+        let refused = |block, stock_above_tip_mm| {
+            let mut source = PlanError::new(
                 &OpId("op".into()),
                 Stage::Linking,
                 None,
                 PlanErrorKind::NoAdmissibleEntry,
-                detail,
+                "Changed explanation",
             );
+            source.link_refusal = Some(chipwise_camcore::pipeline::LinkRefusal::Entry {
+                block,
+                stock_above_tip_mm,
+            });
             let error = super::finishing_error(
                 super::NextPlanError::Pipeline {
                     linear_lead_proven: false,
@@ -1101,7 +1091,8 @@ mod tests {
             message
         };
         let holder = refused(
-            "No admissible entry, lead-in or link reaches this piece. What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first. Incoming stock stands 1.0 mm above the tool tip at this entry point.",
+            Some(chipwise_camcore::pipeline::EntryBlock::Holder),
+            Some(1.),
         );
         assert!(
             holder.starts_with(
@@ -1109,9 +1100,7 @@ mod tests {
             ),
             "{holder}"
         );
-        let plain = refused(
-            "No admissible entry, lead-in or link reaches this piece. Rough this area first.",
-        );
+        let plain = refused(None, None);
         assert!(!plain.contains("What blocks it"), "{plain}");
     }
 

@@ -107,6 +107,47 @@ pub enum FinishStockLimit {
     Width,
 }
 
+/// What keeps every entry from a piece, when the linker can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryBlock {
+    /// The tool cannot be lifted out of the end of the previous piece.
+    Withdrawal,
+    /// The shank or holder meets stock where the piece starts.
+    Holder,
+}
+
+impl EntryBlock {
+    /// Explanation shared by general linking and finishing advice.
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Self::Holder => {
+                "What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first."
+            }
+            Self::Withdrawal => {
+                "What blocks it is lifting the tool out of the end of the previous piece, where stock stands above the cutter's flutes. Use a tool with longer flutes or reach, or rough that area first."
+            }
+        }
+    }
+}
+
+/// Evidence for a link refusal. The broader error kind controls which
+/// geometric retries the linker can attempt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LinkRefusal {
+    /// No admissible approach was found. Stock height is a measurement
+    /// along the tool axis when available, in mm.
+    Entry {
+        /// Specific obstruction when the linker proved one.
+        block: Option<EntryBlock>,
+        /// Measured stock height above the tip along the tool axis, in mm.
+        stock_above_tip_mm: Option<f64>,
+    },
+    /// Compensation could not be started on a checked straight move.
+    WearLeadIn,
+    /// Compensation could not be cancelled on a checked straight move.
+    WearLeadOut,
+}
+
 /// An operation failure with the stage, part-frame location and a readable reason.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanError {
@@ -118,6 +159,8 @@ pub struct PlanError {
     pub location: Option<Point3>,
     /// Stable reason for programmatic handling.
     pub kind: PlanErrorKind,
+    /// Specific link failure, independent of the explanation.
+    pub link_refusal: Option<LinkRefusal>,
     /// Finishing limit involved in a stock refusal, when known.
     pub finish_stock_limit: Option<FinishStockLimit>,
     /// Contact that proves an assembly clearance violation at this pose.
@@ -141,6 +184,12 @@ impl PlanError {
         use chipwise_cutter::ComponentKind;
         use chipwise_finding::{At, Body, Class, Code, Finding, Frame, Severity, ToolPart};
         let (name, class) = match &self.kind {
+            _ if self.link_refusal == Some(LinkRefusal::WearLeadIn) => {
+                ("wear_lead_in", Class::Unreachable)
+            }
+            _ if self.link_refusal == Some(LinkRefusal::WearLeadOut) => {
+                ("wear_lead_out", Class::Unreachable)
+            }
             K::InvalidInput => ("invalid_input", Class::Unsupported),
             K::ThreadPilotMissing => ("thread_pilot_missing", Class::Unsupported),
             K::ThreadPitchMismatch { .. } => ("thread_pitch_mismatch", Class::Unsupported),
@@ -168,7 +217,20 @@ impl PlanError {
             },
             K::HolePartCollision => ("hole_part_collision", Class::Gouge),
             K::HoleFixtureCollision { .. } => ("hole_fixture_collision", Class::Collision),
-            K::NoAdmissibleEntry => ("entry_blocked", Class::Unreachable),
+            K::NoAdmissibleEntry => {
+                let code = match self.link_refusal {
+                    Some(LinkRefusal::Entry {
+                        block: Some(EntryBlock::Holder),
+                        ..
+                    }) => "entry_holder",
+                    Some(LinkRefusal::Entry {
+                        block: Some(EntryBlock::Withdrawal),
+                        ..
+                    }) => "entry_withdrawal",
+                    _ => "entry_blocked",
+                };
+                (code, Class::Unreachable)
+            }
             K::ExcessFinishStock => ("finish_stock", Class::Excess),
             K::Contact(_) => ("contact_query", Class::Inconclusive),
             K::Validation => ("validation", Class::Unsupported),
@@ -176,6 +238,12 @@ impl PlanError {
         let mut finding = Finding::new(Code::scoped("plan", name), class, Severity::Error);
         finding.op = Some(self.op.0.clone());
         finding.detail = Some(self.message.clone());
+        if let Some(LinkRefusal::Entry {
+            stock_above_tip_mm, ..
+        }) = self.link_refusal
+        {
+            finding.observed = stock_above_tip_mm;
+        }
         finding.at = self.location.map(|point| At {
             frame: Frame::Part,
             xyz: point.to_array(),
@@ -234,6 +302,7 @@ impl PlanError {
             stage,
             location,
             kind,
+            link_refusal: None,
             finish_stock_limit: None,
             assembly_contact: None,
             pose_hit: None,
