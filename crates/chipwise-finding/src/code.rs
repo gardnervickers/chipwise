@@ -1,8 +1,8 @@
-//! The codes this crate has a line for.
+//! Built-in finding codes.
 //!
-//! Add a code here together with its line in `text.rs`. A code is a
-//! contract with saved reviews and with hosts: reword its line freely, but
-//! never reuse the code for a different condition.
+//! Add a code here with a line in `text.rs` or a detail from its producer.
+//! A code is a contract with saved reviews and with hosts: reword its line
+//! freely, but never reuse the code for a different condition.
 
 use crate::Code;
 
@@ -50,3 +50,63 @@ pub const STOCK_FROM_BLANK: Code = Code::new("replay.stock_from_blank");
 pub const NOT_POSTED: Code = Code::new("replay.not_posted");
 /// The setup could not be replayed at all. `detail` carries the reason.
 pub const UNAVAILABLE: Code = Code::new("replay.unavailable");
+
+/// The height above the vise jaws exceeds the supported ratio to grip depth.
+pub const GRIP_HEIGHT: Code = Code::new("workholding.grip_height");
+
+/// The narrow side of the vise grip is too short.
+pub const GRIP_WIDTH: Code = Code::new("workholding.grip_width");
+
+/// The weaker jaw's sampled stock coverage falls below the threshold in percent.
+pub const JAW_COVERAGE: Code = Code::new("workholding.jaw_coverage");
+
+/// The stock backing at the vise jaws could not be checked.
+pub const JAW_COVERAGE_UNKNOWN: Code = Code::new("workholding.jaw_coverage_unknown");
+
+/// The jaws reach the part envelope with insufficient side stock.
+pub const JAW_WALL_CONTACT: Code = Code::new("workholding.jaw_wall_contact");
+
+/// The extent of jaw overlap exceeds the limit set by the side stock.
+pub const JAW_SIDE_CLEARANCE: Code = Code::new("workholding.jaw_side_clearance");
+
+/// The unsupported bar length exceeds the chuck-only support limit.
+pub const CHUCK_OVERHANG: Code = Code::new("workholding.chuck_overhang");
+
+/// No support contact could be established.
+pub const SUPPORT_MISSING: Code = Code::new("workholding.support_missing");
+
+/// The estimated supported fraction is below the threshold in percent.
+pub const SUPPORT_PERCENT: Code = Code::new("workholding.support_percent");
+
+/// The projected center of gravity lies outside the estimated support polygon.
+pub const COG_OUTSIDE: Code = Code::new("workholding.cog_outside");
+
+/// The projected center of gravity is close to the edge of the estimated support polygon.
+pub const COG_MARGIN: Code = Code::new("workholding.cog_margin");
+
+/// The center of gravity margin could not be established.
+pub const COG_UNKNOWN: Code = Code::new("workholding.cog_unknown");
+
+/// The radial cut overhang exceeds the estimated seat limit.
+pub const CUT_OVERHANG: Code = Code::new("workholding.cut_overhang");
+
+/// The axial cut overhang exceeds the estimated seat limit.
+pub const AXIAL_OVERHANG: Code = Code::new("workholding.axial_overhang");
+
+/// The dimensionless holding factor falls below its threshold.
+pub const HOLDING_FACTOR: Code = Code::new("workholding.holding_factor");
+
+/// Some cuts lack an established clamp contact or preload.
+pub const HOLDING_UNKNOWN: Code = Code::new("workholding.holding_unknown");
+
+/// Some cuts lack a cutting load estimate.
+pub const LOAD_UNKNOWN: Code = Code::new("workholding.load_unknown");
+
+/// The material's nominal holding capacity is provisional.
+pub const PROVISIONAL_CAPACITY: Code = Code::new("workholding.provisional_capacity");
+
+/// The holding factor check was skipped because there were no cuts to rate.
+pub const NO_CHECKED_CUTS: Code = Code::new("workholding.no_checked_cuts");
+
+/// The available inputs did not establish a holding factor.
+pub const HOLDING_FACTOR_UNKNOWN: Code = Code::new("workholding.holding_factor_unknown");

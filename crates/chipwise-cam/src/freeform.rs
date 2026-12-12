@@ -6,11 +6,14 @@
 //! These are numerical samples. The trim loops are polylines, and the ray
 //! solver uses sampled seeds. Neither a hit nor a miss certifies clearance.
 
+mod project;
+mod trim;
+
 pub use chipwise_geom::FaceId;
 use haecceity::{
     geom::{self, Surface},
     nurbs::NurbsSurface,
-    uv::{FaceDomain, UvLoop},
+    uv::UvLoop,
 };
 use serde::Serialize;
 
@@ -28,7 +31,7 @@ impl SourceKey {
             sha256,
             product,
             loader: specify_core::part::LOADER_VERSION,
-            evaluator: 1,
+            evaluator: 2,
         }
     }
 }
@@ -42,7 +45,7 @@ pub struct FaceKey(SourceKey, FaceId);
 pub enum FaceError {
     /// No source, invalid face, unresolved geometry or excluded body.
     Unavailable,
-    /// Only open B-spline patches are supported.
+    /// Non-spline face or trim with no unambiguous supported parameter lift.
     Unsupported,
     InvalidInput,
     OutsideTrim,
@@ -85,8 +88,8 @@ pub struct FreeformFace<'a> {
     key: FaceKey,
     surface: &'a NurbsSurface,
     reversed: bool,
-    domain: &'a FaceDomain,
-    loops: &'a [UvLoop],
+    trim: trim::TrimDomain,
+    projection: std::sync::OnceLock<project::SeedGrid>,
 }
 
 impl crate::Part {
@@ -114,12 +117,6 @@ impl crate::Part {
         let Surface::Freeform { surface, .. } = &face.surface else {
             return Err(FaceError::Unsupported);
         };
-        // A closed spline can have a trim that jumps across the parameter
-        // seam. The kernel unwraps those loops for parity but exposes only
-        // the raw segments. A raw segment would admit a false boundary.
-        if closed(surface) {
-            return Err(FaceError::Unsupported);
-        }
         if face
             .loops
             .iter()
@@ -136,26 +133,10 @@ impl crate::Part {
             key: FaceKey(source.source_key(), id),
             surface,
             reversed: face.reversed,
-            domain: part.domain(i).ok_or(Unavailable)?,
-            loops,
+            trim: trim::TrimDomain::new(surface, loops)?,
+            projection: Default::default(),
         })
     }
-}
-
-// Conservative subset of the STEP reader's closure probes. Coincident
-// end curves at all three stations are enough to decline the patch.
-fn closed(surface: &NurbsSurface) -> bool {
-    let (u0, u1, v0, v1) = surface.domain();
-    let (lo, hi) = surface.control_bounds();
-    let tolerance = 1e-9 * geom::dist(lo, hi).max(1e-300);
-    let stations = [0., 0.5, 1.];
-    stations.iter().all(|&t| {
-        let v = v0 + (v1 - v0) * t;
-        geom::dist(surface.value(u0, v), surface.value(u1, v)) <= tolerance
-    }) || stations.iter().all(|&t| {
-        let u = u0 + (u1 - u0) * t;
-        geom::dist(surface.value(u, v0), surface.value(u, v1)) <= tolerance
-    })
 }
 
 impl FreeformFace<'_> {
@@ -174,13 +155,7 @@ impl FreeformFace<'_> {
         if !(a..=b).contains(&u) || !(c..=d).contains(&v) {
             return Err(FaceError::OutsideTrim);
         }
-        let trim = if self.on_boundary(uv, [b - a, d - c]) {
-            Trim::Boundary
-        } else if self.domain.contains(u, v) {
-            Trim::Interior
-        } else {
-            return Err(FaceError::OutsideTrim);
-        };
+        let trim = self.trim.classify(uv)?;
         let (point, du, dv) = self.surface.value_and_partials(u, v);
         let cross = geom::cross(du, dv);
         if !point.iter().all(|x| x.is_finite())
@@ -202,57 +177,16 @@ impl FreeformFace<'_> {
         })
     }
 
-    // Parity alone arbitrarily assigns points on the trim to one side.
-    fn on_boundary(&self, [u, v]: [f64; 2], span: [f64; 2]) -> bool {
-        let local =
-            |(x, y): (f64, f64)| chipwise_geom::Point2::new((x - u) / span[0], (y - v) / span[1]);
-        self.loops.iter().any(|l| {
-            l.points.windows(2).any(|pair| {
-                let a = local(pair[0]);
-                let edge = local(pair[1]) - a;
-                let t = if edge.length_squared() == 0.0 {
-                    0.
-                } else {
-                    (-a.dot(edge) / edge.length_squared()).clamp(0., 1.)
-                };
-                (a + t * edge).length_squared() <= 1e-20
-            })
-        })
-    }
-
-    /// Return one resolved crossing in (0, max_distance] mm, normalizing
-    /// direction. Multiple retained hits or any grazing on the underlying
-    /// spline yield Ambiguous, even for grazing outside the trim. The solver
-    /// merges nearly coincident distances before trimming. Do not rely on
-    /// this to distinguish overlapping branches of self-intersecting faces.
+    /// Return one resolved crossing in (0, max_distance] mm. Distinct
+    /// retained parameter roots and retained grazing are ambiguous.
+    /// Numerical projection is for planning guides only.
     pub fn project(
         &self,
         origin: [f64; 3],
         direction: [f64; 3],
         max_distance: f64,
     ) -> Result<SurfaceSample, FaceError> {
-        if !origin.iter().all(|x| x.is_finite()) || !max_distance.is_finite() || max_distance <= 0.
-        {
-            return Err(FaceError::InvalidInput);
-        }
-        let dir = geom::unit(direction).ok_or(FaceError::InvalidInput)?;
-        let (hits, grazing) = self.surface.ray_hits(origin, dir, max_distance);
-        if grazing {
-            return Err(FaceError::Ambiguous);
-        }
-        let mut answer = None;
-        for (t, u, v) in hits {
-            let sample = match self.evaluate([u, v]) {
-                Err(FaceError::OutsideTrim) => continue,
-                other => other?,
-            };
-            let residual = geom::dist(sample.point, geom::add(origin, geom::scale(dir, t)));
-            if answer.is_some() || !residual.is_finite() || residual > 1e-7 {
-                return Err(FaceError::Ambiguous);
-            }
-            answer = Some(sample);
-        }
-        answer.ok_or(FaceError::Miss)
+        project::project(self, origin, direction, max_distance)
     }
 }
 
@@ -273,7 +207,7 @@ mod tests {
     #[test]
     fn freeform_trim_hole_and_reversed_singular_patch() {
         let loops = [rectangle(0., 1.), rectangle(0.25, 0.75)];
-        let domain = FaceDomain::new(&loops, (false, false));
+
         let knots = vec![0., 0., 1., 1.];
         // S(u,v)=(u,u*v,0). The edge u=0 collapses to one point.
         let patch = NurbsSurface::new(
@@ -285,14 +219,8 @@ mod tests {
             knots,
         )
         .unwrap();
-        assert!(!closed(&patch));
-        let face = FreeformFace {
-            key: FaceKey(SourceKey::new([0; 32], 0), FaceId(0)),
-            surface: &patch,
-            reversed: true,
-            domain: &domain,
-            loops: &loops,
-        };
+        let mut face = face(&patch, &loops);
+        face.reversed = true;
         assert!(matches!(face.evaluate([0., 0.5]), Err(FaceError::Singular)));
         assert!(matches!(
             face.evaluate([0.5, 0.5]),
@@ -302,18 +230,142 @@ mod tests {
         assert_eq!(face.evaluate([0.9, 0.5]).unwrap().normal, [0., 0., -1.]);
     }
 
+    pub(super) fn face<'a>(surface: &'a NurbsSurface, loops: &[UvLoop]) -> FreeformFace<'a> {
+        FreeformFace {
+            key: FaceKey(SourceKey::new([0; 32], 0), FaceId(0)),
+            surface,
+            reversed: false,
+            trim: trim::TrimDomain::new(surface, loops).unwrap(),
+            projection: Default::default(),
+        }
+    }
+
+    // Exact rational unit cylinder, four quarter arcs. The native parameter
+    // is not the polar angle. Swapping the tensor directions exercises V seams.
+    fn cylinder(swap: bool) -> NurbsSurface {
+        let ring = [
+            (1., 0.),
+            (1., 1.),
+            (0., 1.),
+            (-1., 1.),
+            (-1., 0.),
+            (-1., -1.),
+            (0., -1.),
+            (1., -1.),
+            (1., 0.),
+        ];
+        let knots = vec![0., 0., 0., 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1., 1., 1.];
+        let line = vec![0., 0., 1., 1.];
+        let row = |i: usize, j: usize| [ring[i].0, ring[i].1, j as f64];
+        let weight = |i: usize| {
+            if i % 2 == 0 {
+                1.
+            } else {
+                std::f64::consts::FRAC_1_SQRT_2
+            }
+        };
+        if swap {
+            NurbsSurface::new(
+                1,
+                2,
+                (0..2)
+                    .map(|j| (0..9).map(|i| row(i, j)).collect())
+                    .collect(),
+                vec![(0..9).map(weight).collect(); 2],
+                line,
+                knots,
+            )
+            .unwrap()
+        } else {
+            NurbsSurface::new(
+                2,
+                1,
+                (0..9).map(|i| vec![row(i, 0), row(i, 1)]).collect(),
+                (0..9).map(|i| vec![weight(i); 2]).collect(),
+                knots,
+                line,
+            )
+            .unwrap()
+        }
+    }
+
     #[test]
-    fn freeform_detects_a_closed_parameter_before_classifying_raw_edges() {
-        let row = |x| vec![[x, 0., 0.], [x, 1., 0.]];
-        let patch = NurbsSurface::new(
-            2,
-            1,
-            vec![row(0.), row(1.), row(0.)],
-            vec![vec![1.; 2]; 3],
-            vec![0., 0., 0., 1., 1., 1.],
-            vec![0., 0., 1., 1.],
-        )
-        .unwrap();
-        assert!(closed(&patch));
+    fn freeform_a_band_has_two_real_edges_and_no_seam_edge() {
+        let cylinder = cylinder(false);
+        let ring = |v| {
+            let mut ring = rectangle(0., 1.);
+            ring.points = (0..=8).map(|i| (i as f64 / 8., v)).collect();
+            ring
+        };
+        let band = face(&cylinder, &[ring(0.2), ring(0.8)]);
+        for u in [0., 0.125, 0.45, 0.75, 1.] {
+            assert_eq!(band.evaluate([u, 0.2]).unwrap().trim, Trim::Boundary);
+            assert_eq!(band.evaluate([u, 0.5]).unwrap().trim, Trim::Interior);
+            assert_eq!(band.evaluate([u, 0.9]), Err(FaceError::OutsideTrim));
+        }
+        // Both parameter ends describe the same crossing at x=1.
+        let sample = band.project([2., 0., 0.5], [-1., 0., 0.], 1.5).unwrap();
+        assert_eq!(sample.trim, Trim::Interior);
+        assert!(geom::dist(sample.point, [1., 0., 0.5]) < 1e-8);
+        // The opposite side is a second retained crossing.
+        assert_eq!(
+            band.project([2., 0., 0.5], [-1., 0., 0.], 4.),
+            Err(FaceError::Ambiguous)
+        );
+        assert!(matches!(
+            trim::TrimDomain::new(&cylinder, &[ring(0.2)]),
+            Err(FaceError::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn freeform_cylinder_seam_and_hole_agree_with_an_independent_interval_test() {
+        for swap in [false, true] {
+            let patch = cylinder(swap);
+            let uv = |u: f64, v: f64| if swap { [v, u] } else { [u, v] };
+            let crossing = |width: f64, lo: f64, hi: f64| {
+                let mut l = rectangle(0., 1.);
+                l.points = [
+                    (1. - width, lo),
+                    (width, lo),
+                    (width, hi),
+                    (1. - width, hi),
+                    (1. - width, lo),
+                ]
+                .map(|(u, v)| {
+                    let [a, b] = uv(u, v);
+                    (a, b)
+                })
+                .to_vec();
+                l
+            };
+            let face = face(&patch, &[crossing(0.2, 0.1, 0.9), crossing(0.05, 0.4, 0.6)]);
+            for i in 0..=100 {
+                for j in 0..=20 {
+                    let u = i as f64 / 100.;
+                    let v = j as f64 / 20.;
+                    let x = i.min(100 - i);
+                    let expected = if x > 20 || !(2..=18).contains(&j) || (x < 5 && j > 8 && j < 12)
+                    {
+                        Err(FaceError::OutsideTrim)
+                    } else if x == 20
+                        || j == 2
+                        || j == 18
+                        || (x <= 5 && (j == 8 || j == 12))
+                        || (x == 5 && (8..=12).contains(&j))
+                    {
+                        Ok(Trim::Boundary)
+                    } else {
+                        Ok(Trim::Interior)
+                    };
+                    let actual = face.evaluate(uv(u, v));
+                    if let Ok(sample) = actual {
+                        let [x, y, z] = sample.point;
+                        assert!((x * x + y * y - 1.).abs() < 1e-12 && (z - v).abs() < 1e-12);
+                    }
+                    assert_eq!(actual.map(|s| s.trim), expected, "swap={swap}, {u}, {v}");
+                }
+            }
+        }
     }
 }

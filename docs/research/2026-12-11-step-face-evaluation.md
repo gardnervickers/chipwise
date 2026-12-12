@@ -4,7 +4,7 @@
 
 ## Decision
 
-Expose trimmed, open spline patches to interested Rust strategies. Keep contact location, clearance and verification on the existing path. On the saddle this lets the client recover the guide offset from imported geometry while the reference remains independently defined by the equation z = xy/25. There is no need for a separate, exact copy of the CAM pipeline.
+Expose trimmed spline patches to interested Rust strategies. Keep contact location, clearance and verification on the existing path. On the saddle this lets the client recover the guide offset from imported geometry while the reference remains independently defined by the equation z = xy/25. There is no need for a separate, exact copy of the CAM pipeline.
 
 A useful next experiment would locate the residual error at each stage, first contact height, then posted motion and finally replay. The two-patch trial suggests that more accurate normals alone will not remove the entire residual.
 
@@ -14,7 +14,15 @@ Look up a FaceId on the operation's current part. The borrowed face evaluates na
 
 The exact model is supplied by the pinned STEP reader. On first request a thread-safe cell reopens the retained bytes for the selected product. It holds the Rust geometry or its load error for the lifetime of that source. Body selections share geometry and retain their original face slots. Each lookup checks membership. There is no callback into a thread-affine CAD session. Face keys include source digest, product, reader and evaluator versions and face number. The operation cache also keys the active mesh and analysis. This experiment uses ordinary uncached strategy registration.
 
-## Measurements
+## Periodic trims and overlapping branches (#402)
+
+The evaluator unwraps sampled trim edges once in normalized parameters. Both the boundary test and crossing parity use the same lifted segments. A trim may cross the U or V seam, including around a hole. A pair of winding loops can enclose a band. A segment exactly half a turn long admits two shortest lifts, so the evaluator declines it. On surfaces closed in both directions it accepts only loops contained in one period in each direction.
+
+Ray projection now refines candidates in native parameters. It discards points outside the trim before classifying grazing and comparing roots. Two parameters that meet at one spatial point can represent separate branches. The evaluator accepts a single retained branch and reports ambiguity when both remain. Equivalent seam parameters count once. The face caches a grid of up to 131,072 samples over its knot spans. Larger grids report ambiguity. The grid bounds are estimates and can miss small features.
+
+The regressions compare a rational cylinder in both parameter orders with independent interval membership, then exercise a folded cubic with two roots at the same point and a cubic with a tangent and a crossing. Evaluator version 2 invalidates old face cache keys. The clearance path continues to use the mesh.
+
+## Measurements from the original open-patch experiment
 
 Reproduce the geometry check with `nix develop -c cargo nextest run --cargo-profile quick -p chipwise --test freeform --success-output immediate`. Each independent mesh supplies triangle centroid XY stations on both faces. Project down onto the spline and compare against the analytic point and normal. Deflection is the requested tessellation setting. All maxima below are samples.
 
@@ -32,6 +40,6 @@ Compared with the earlier hard-coded-normal study, the 3 mm normal-offset progra
 ## Limits
 
 - Numerical first derivatives describe the underlying spline. Trim parity and boundary classification use sampled UV loops. A boundary sample is not a certified trim tolerance.
-- Degenerate tangents cannot supply a normal. Multiple resolved crossings are ambiguous. The reader merges near-coincident distances before trimming and reports grazing for the whole spline. This can hide branches or cause conservative refusal. Closed parameter directions are declined because a seam jump can look like an edge through the patch. See #402.
+- Degenerate tangents cannot supply a normal. Multiple resolved crossings are ambiguous. A seam relies on adjacent trim samples being less than half a period apart along the intended path. Closure is inferred from sampled end curves.
 - Sharp internal knots can have one-sided derivatives. No continuity or curvature bound is claimed. A ray miss is insufficient evidence of an unobstructed move.
 - Surface queries do not authorize stock removal. Physical machining, continuous rotary finishing, and end-to-end tessellation sensitivity remain separate tests.

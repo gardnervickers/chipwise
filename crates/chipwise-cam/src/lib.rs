@@ -433,6 +433,10 @@ pub struct Planned {
     setup_geometry: Arc<Value>,
     pub programs: Vec<SetupProgram>,
     pub operation_outcomes: Vec<OperationOutcome>,
+    /// Workholding estimates are advisory for release. The native setup
+    /// assessment separately classifies a configuration as OK, WARN or REFUSE.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workholding_findings: Vec<chipwise_finding::Finding>,
     pub warnings: Vec<String>,
     pub export: ExportEligibility,
     pub readiness: Value,
@@ -469,6 +473,7 @@ impl Planned {
                 })
                 .collect(),
             operation_outcomes: Vec::new(),
+            workholding_findings: Vec::new(),
             warnings: Vec::new(),
             export: self.export.clone(),
             readiness: Value::Null,
@@ -2484,6 +2489,7 @@ fn plan_job(
         }
     }
     let mut adequacy_notes = Vec::new();
+    let mut workholding_findings = Vec::new();
     if !outline {
         // A fresh bar is already round before the first stock commit.
         let round_blank = bar.and_then(|(start, end, radius)| {
@@ -2510,11 +2516,20 @@ fn plan_job(
                     .as_ref()
                     .map(|blank| blank as &dyn chipwise_stockview::StockSnapshot)
             });
-            if let Some(text) = workholding::grip_finding(setup, entry) {
+            if let Some(mut findings) = workholding::grip_findings(setup, entry) {
+                for finding in &mut findings {
+                    finding.setup = Some(program.setup.clone());
+                }
+                let text = findings
+                    .iter()
+                    .map(chipwise_finding::Finding::text)
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 adequacy_notes.push(json!({
                     "kind":"vise_grip", "severity":"warning", "text":text,
-                    "target":{"setup":program.setup},
+                    "target":{"setup":program.setup}, "workholdingFindings":findings,
                 }));
+                workholding_findings.extend(findings);
             }
             let Some(assessment) = workholding::assess(
                 setup,
@@ -2538,15 +2553,18 @@ fn plan_job(
                 workholding::Classification::Ok => {},
                 workholding::Classification::Warn => adequacy_notes.push(json!({
                     "kind":"workholding_adequacy_warning", "severity":"warning", "text":text, "target":target,
+                    "workholdingFindings":assessment.findings, "overhangMm":assessment.overhang_mm,
                 })),
                 workholding::Classification::Refuse => {
                     blocking_reasons.push(text.clone());
                     blockers.push(json!({
                         "kind":"workholding_adequacy_refused", "severity":"error", "text":text, "target":target,
+                        "workholdingFindings":assessment.findings, "overhangMm":assessment.overhang_mm,
                     }));
                 }
             }
             setup["workholding_adequacy"] = json!(assessment);
+            workholding_findings.extend(assessment.findings);
         }
     }
     for blocker in fixtures::plan_blockers(&geometry, &job.stock) {
@@ -2697,6 +2715,7 @@ fn plan_job(
         setup_geometry,
         programs,
         operation_outcomes,
+        workholding_findings,
         readiness,
         warnings,
         export,
