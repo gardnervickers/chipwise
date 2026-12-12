@@ -39,6 +39,7 @@ fn changing_products_reports_the_stock_pick_that_becomes_the_part() {
 
     let block = analyse_step_product(step, stock.product).unwrap();
     let (next, report) = draft.reimport(&plate, &block);
+    let next = next.expect("a dropped body role is cleared");
     assert_eq!(next.engine.setups[0].id, "top");
     assert_eq!(next.engine.bodies.stock, None);
     assert_eq!(next.engine.bodies.fixture, Some(fixture.id.clone()));
