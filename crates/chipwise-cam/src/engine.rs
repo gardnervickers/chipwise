@@ -1180,36 +1180,69 @@ pub(crate) fn run(
                     _ => None,
                 }
             });
-        // A cut that removes material level by level keeps the stretches a
-        // collision leaves only when every cut relying on one is left out
-        // too, and the linker reaches every piece left (#370). Otherwise the
-        // preview below shows where the collisions are, and posting waits.
-        let carried = refusal
+        // A cut that removes material level by level keeps what an obstacle
+        // leaves it, by a collision trim or a setup fixture's clip, only as
+        // far as nothing kept relies on a stretch left out, linked in an
+        // order the kept cuts rely on (#370). Otherwise the preview below
+        // shows where the obstacles are, and posting waits.
+        let level_by_level = carries_trims
+            && when_blocked != Blocked::Refuse
+            && matches!(dispatch, Chain::Standard | Chain::Roughing)
+            && op.pattern.prepared_posted_step().is_none();
+        let clipped = matches!(&first, Ok(planned) if !planned.fixture_leftovers.is_empty());
+        let collided = refusal
             .as_ref()
-            .filter(|refusal| {
-                carries_trims
-                    && when_blocked != Blocked::Refuse
-                    && refusal.stage == Stage::Clearance
-                    && matches!(dispatch, Chain::Standard | Chain::Roughing)
+            .is_some_and(|refusal| refusal.stage == Stage::Clearance);
+        let carried = (level_by_level && (collided || clipped)).then(|| {
+            let carrying = OpInput {
+                collision_response: if collided {
+                    CollisionResponse::Trim
+                } else {
+                    op.collision_response
+                },
+                ..op.clone()
+            };
+            let mut link_options = link_options.clone();
+            link_options.skip_unlinkable = false;
+            on_part(&carrying, link_options, &|input| {
+                chain::plan_carried(&carrying, input, inputs.contact_backend)
             })
-            .and_then(|refusal| {
-                let trimming = OpInput {
-                    collision_response: CollisionResponse::Trim,
-                    ..op.clone()
+        });
+        let mut refusal = refusal;
+        // A clip that cannot be proved is not released.
+        let mut unproved = None;
+        let carried = match carried {
+            Some(Err(error)) if inputs.cancellation.is_cancelled() => return Err(error),
+            Some(Ok(mut kept)) if kept.path.is_some() => {
+                kept.collision_refusal = refusal.clone();
+                Some(Ok(kept))
+            }
+            Some(result) if clipped => {
+                let source = match result {
+                    Err(NextPlanError::Pipeline { source, .. }) => source,
+                    _ => Box::new(chipwise_camcore::pipeline::PlanError::new(
+                        &op.op,
+                        Stage::Clearance,
+                        None,
+                        PlanErrorKind::CollisionUnresolved,
+                        "The fixtures leave out stretches every cut of this toolpath relies on.",
+                    )),
                 };
-                let mut link_options = link_options.clone();
-                link_options.skip_unlinkable = false;
-                match operation_chain.with_input(&trimming, link_options, |input| {
-                    chain::plan_carried(&trimming, input, inputs.contact_backend)
-                }) {
-                    Ok(mut kept) if kept.path.is_some() => {
-                        kept.collision_refusal = Some(refusal.clone());
-                        Some(Ok(kept))
-                    }
-                    Err(error) if inputs.cancellation.is_cancelled() => Some(Err(error)),
-                    _ => None,
-                }
-            });
+                unproved = Some(NextPlanError::Pipeline {
+                    linear_lead_proven: false,
+                    source: source.clone(),
+                    stage: format!("{:?}", Stage::Clearance),
+                    message: source.message.clone(),
+                });
+                refusal = Some(source);
+                None
+            }
+            _ => None,
+        };
+        let first = match unproved {
+            Some(error) => Err(error),
+            None => first,
+        };
         let planned = if let Some(trimmed) = trimmed {
             trimmed
         } else if let Some(carried) = carried {

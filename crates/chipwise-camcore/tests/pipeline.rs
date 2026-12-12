@@ -5,7 +5,7 @@ use chipwise_camcore::{
     pipeline::{
         CancellationToken, CollisionResponse, DirectRetractLinker, MoveFeeds, OpInput, PlanEnv,
         PlanError, PlanErrorKind, PlanOptions, ProgressSink, ResolvedOperation, SplitReason, Stage,
-        link_resolved, plan, resolve, resolve_with_options,
+        plan, resolve, resolve_with_options,
     },
     select::{Selection, Target},
 };
@@ -422,11 +422,11 @@ fn fixture_trim_returns_clear_pieces_and_fail_reports_collision_location() {
     );
 }
 
-/// A clamp blocks the middle of the upper row only. The row below and
-/// beside it would cut the material that trim leaves, at more than its own
-/// depth, so the carry leaves out the stretch where its cutter reaches that
-/// material. A row a cutter clear of both keeps its whole cut, and what is
-/// left links clear.
+/// A clamp blocks the middle of the upper row only. The upper row keeps
+/// what comes before the clamp. The row below and beside it would cut the
+/// material the rest leaves, at more than its own depth, so it stops a
+/// cutter diameter short of it. A row a cutter clear of both keeps its whole
+/// cut, and what is left links clear in an order it relies on.
 #[test]
 fn a_trimmed_row_is_carried_to_the_rows_below_that_reach_its_material() {
     let (part, assembly, chart) = (flat_part(), ball(), chart());
@@ -441,7 +441,13 @@ fn a_trimmed_row_is_carried_to_the_rows_below_that_reach_its_material() {
     let row = |id: u32, y: f64, z: f64| Pass::Poses {
         info: PassInfo::cut(id, z),
         samples: (-8..=8)
-            .map(|i| explicit(Point3::new(0.5 * f64::from(i), y, z)))
+            .map(|i| PoseSample {
+                tag: MoveTag {
+                    pass: Some(id),
+                    ..MoveTag::default()
+                },
+                ..explicit(Point3::new(0.5 * f64::from(i), y, z))
+            })
             .collect(),
     };
     let pattern = Passes(vec![row(0, 0.0, 1.0), row(1, -0.6, 0.5), row(2, -1.7, 0.5)]);
@@ -451,7 +457,13 @@ fn a_trimmed_row_is_carried_to_the_rows_below_that_reach_its_material() {
 
     job.collision_response = CollisionResponse::Trim;
     let trimmed = resolve(&job, &env).unwrap();
-    let carried = ResolvedOperation::carried(&job, &env, &PlanOptions::default()).unwrap();
+    let (path, carried) = ResolvedOperation::carried(
+        &job,
+        &mut env,
+        &DirectRetractLinker,
+        &PlanOptions::default(),
+    )
+    .unwrap();
     let extents = |resolved: &ResolvedOperation, id: u32| -> Vec<[f64; 2]> {
         resolved
             .passes
@@ -461,28 +473,38 @@ fn a_trimmed_row_is_carried_to_the_rows_below_that_reach_its_material() {
             .collect()
     };
     let upper = extents(&trimmed, 0);
-    assert_eq!(extents(&carried, 0), upper);
     let [[start, left], [right, end]] = upper[..] else {
         panic!("the clamp splits the upper row: {upper:?}");
     };
     assert_eq!([start, end], [-4.0, 4.0]);
     assert!(left < -0.5 && right > 0.5, "{upper:?}");
+    assert_eq!(extents(&carried, 0), [[-4.0, left]]);
     assert_eq!(extents(&trimmed, 1), [[-4.0, 4.0]]);
-    // The cutter of the row 0.6 mm below overlaps a cutter on the gap within
-    // a cutter diameter, with a chord error allowance, of the gap's ends.
+    // The cutter of the row 0.6 mm below overlaps a cutter on what the upper
+    // row leaves within a cutter diameter, with a chord error allowance.
     let reach: f64 = 1.0 + 2e-3;
     let spread = (reach * reach - 0.6 * 0.6).sqrt();
-    let lower = extents(&carried, 1);
-    let [[start, a], [b, end]] = lower[..] else {
-        panic!("the carry splits the row below: {lower:?}");
+    let [[start, stop]] = extents(&carried, 1)[..] else {
+        panic!("the row below keeps one stretch");
     };
-    assert_eq!([start, end], [-4.0, 4.0]);
-    assert!((a - (left - spread)).abs() < 1e-9, "{lower:?}");
-    assert!((b - (right + spread)).abs() < 1e-9, "{lower:?}");
+    assert_eq!(start, -4.0);
+    assert!((stop - (left - spread)).abs() < 1e-9, "{stop}");
     assert_eq!(extents(&carried, 2), [[-4.0, 4.0]]);
-
-    let path = link_resolved(&job, &mut env, &DirectRetractLinker, &carried).unwrap();
     assert_checked_fixed_path(&path, &scene, &assembly);
+    // The upper row is cut before the row below that relies on it.
+    let passes: Vec<_> = path
+        .spans
+        .iter()
+        .flat_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves.as_slice(),
+            _ => &[],
+        })
+        .filter(|motion| motion.kind == MoveKind::Cut)
+        .filter_map(|motion| motion.tag.pass)
+        .collect();
+    let last_upper = passes.iter().rposition(|&pass| pass == 0).unwrap();
+    let first_lower = passes.iter().position(|&pass| pass == 1).unwrap();
+    assert!(last_upper < first_lower, "{passes:?}");
 }
 
 #[test]

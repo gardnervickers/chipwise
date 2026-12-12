@@ -319,8 +319,9 @@ pub(crate) fn plan_resolved(
     .map_err(|failure| plan_error(operation, failure))
 }
 
-/// Trim each stretch a collision blocks, leave out every cut that relies on
-/// a trimmed stretch, and link what is left. `operation` must trim. The
+/// Leave out each stretch an obstacle blocks, as `operation`'s collision
+/// response and the setup's fixture clipping do, and every cut that relies
+/// on one, and link what is left in an order the kept cuts rely on. The
 /// link options decide whether a piece the linker cannot reach is left out.
 pub(crate) fn plan_carried(
     operation: &OpInput<'_>,
@@ -336,8 +337,7 @@ pub(crate) fn plan_carried(
         input,
         backend,
         |op, env, linker| {
-            let resolved = pipeline::ResolvedOperation::carried(op, env, &options)?;
-            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
+            let (path, resolved) = pipeline::ResolvedOperation::carried(op, env, linker, &options)?;
             Ok(PlannedOperation {
                 fixture_leftovers: resolved.fixture_leftovers,
                 avoidance: resolved.avoidance,
