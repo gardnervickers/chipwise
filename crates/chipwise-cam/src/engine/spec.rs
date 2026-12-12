@@ -860,7 +860,8 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::STEEP_SHALLOW_FIELDS,
         overrides: client::STEEP_SHALLOW,
         chain: Chain::Finishing,
-        // No gate coupon backs the combined pass; its cells are app_supported.
+        // The adapter resolves its frame from the setup; the library's own
+        // cells are the gate's evidence.
         app_supported: capabilities::SETUP_FIXED,
         targets: targets::SURFACE,
         cutting: cutting::PARALLEL,
@@ -890,7 +891,7 @@ static SPECS: &[StrategySpec] = &[
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
-            capabilities::UNMAPPED,
+            capabilities::STEEP_SHALLOW,
             || Box::new(next_surface::FinishingPlanner),
         )
     },

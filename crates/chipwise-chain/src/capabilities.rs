@@ -74,6 +74,9 @@ strategies! {
     Parallel => PARALLEL,
     /// Waterline surface finishing.
     Waterline => WATERLINE,
+    /// Waterline levels on steep slopes and parallel rows on shallow ones,
+    /// joined into one toolpath.
+    SteepShallow => STEEP_SHALLOW,
     /// Scallop surface finishing.
     Scallop => SCALLOP,
     /// Rest finishing.

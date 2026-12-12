@@ -157,6 +157,7 @@ fn planar_part(strategy: Strategy) -> TriMesh {
         Strategy::Floor => puck(),
         Strategy::Rest | Strategy::RestRough | Strategy::Pencil => channel(),
         Strategy::Slot => slot::part(slot::MATRIX),
+        Strategy::SteepShallow => super::steep_shallow::mesa(min, max),
         _ => Fixture::box_from_bounds("plate", min, max).unwrap().mesh,
     }
 }

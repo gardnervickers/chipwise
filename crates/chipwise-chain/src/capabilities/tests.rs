@@ -120,6 +120,15 @@ fn lookup_separates_pass_refusal_and_absence() {
         Some(RefuseCode("lower.singular"))
     );
 
+    // The composed finish passes where both its bands do and refuses with
+    // the band's own code where one cannot enter.
+    assert_eq!(lookup(SteepShallow, Cylinder, Fixed, Xyz), Some(Pass));
+    assert_eq!(
+        lookup(SteepShallow, Tilted, LeadLean, XyzaTable),
+        Some(RefuseCode("plan.entry_blocked"))
+    );
+    assert_eq!(lookup(SteepShallow, Cylinder, SolverOwned, XyzaTable), None);
+
     // Solver-owned cells: claimed on both rotaries for Trace, only on two
     // rotaries for Swarf, and never observed on three axes or other charts.
     assert_eq!(lookup(Trace, Cylinder, SolverOwned, XyzaTable), Some(Pass));

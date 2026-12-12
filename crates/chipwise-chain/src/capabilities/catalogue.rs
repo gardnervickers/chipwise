@@ -264,6 +264,31 @@ pub(super) const WATERLINE: &[Claim] = &[
     (Cylinder, LeadLean, XyzacTableTable, Pass),
 ];
 
+// Composed by the library's split, band planning and join, on a mesa whose
+// flanks take levels and whose shoulder and top take rows, both bands over
+// one region and floor on every chart. A leaned cutter on a rotary cannot
+// enter a level beside a flank still standing in the blank.
+pub(super) const STEEP_SHALLOW: &[Claim] = &[
+    (Plane, Fixed, Xyz, Pass),
+    (Plane, Fixed, XyzaTable, Pass),
+    (Plane, Fixed, XyzacTableTable, Pass),
+    (Plane, LeadLean, Xyz, Pass),
+    (Plane, LeadLean, XyzaTable, ENTRY_BLOCKED),
+    (Plane, LeadLean, XyzacTableTable, ENTRY_BLOCKED),
+    (Tilted, Fixed, Xyz, UNREACHABLE),
+    (Tilted, Fixed, XyzaTable, Pass),
+    (Tilted, Fixed, XyzacTableTable, Pass),
+    (Tilted, LeadLean, Xyz, Pass),
+    (Tilted, LeadLean, XyzaTable, ENTRY_BLOCKED),
+    (Tilted, LeadLean, XyzacTableTable, ENTRY_BLOCKED),
+    (Cylinder, Fixed, Xyz, Pass),
+    (Cylinder, Fixed, XyzaTable, Pass),
+    (Cylinder, Fixed, XyzacTableTable, Pass),
+    (Cylinder, LeadLean, Xyz, Pass),
+    (Cylinder, LeadLean, XyzaTable, Pass),
+    (Cylinder, LeadLean, XyzacTableTable, Pass),
+];
+
 pub(super) const SCALLOP: &[Claim] = &[
     (Plane, Fixed, Xyz, Pass),
     (Plane, Fixed, XyzaTable, Pass),

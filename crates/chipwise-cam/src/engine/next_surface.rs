@@ -20,6 +20,7 @@ use chipwise_ops_surface::{
     parallel::{CuttingDirection, ParallelFinish},
     ridge::{self, RidgeOptions, RidgeProbe, RidgeReport, TuneOutcome, Tuned},
     scallop::{Scallop, Source},
+    steep_shallow::{self, Bands, InvalidSplit, JoinError, Slope, SlopeSplit},
     waterline::Waterline,
 };
 use chipwise_toolpath::{OpId, ToolId};
@@ -566,31 +567,46 @@ impl NextPlanner for FinishingPlanner {
             let overlap = wanted(&SLOPE_OVERLAP)?
                 .or_else(|| SLOPE_OVERLAP.decode(SLOPE_OVERLAP.get(cut)))
                 .unwrap_or(5.0);
-            if !(0.0..=90.0).contains(&crossover) || !(0.0..=90.0).contains(&overlap) {
-                return Err(error(
-                    "Steep from and overlap must be between 0 and 90 degrees.".into(),
-                ));
-            }
-            let (steep, shallow) = slope_bands(&selection, crossover, overlap);
-            // Levels as far apart as the rows' cusp allows on the shallowest
-            // slope of the steep band: there a level spacing s along the
-            // axis leaves the same cusp as rows s / sin(slope) apart. A
-            // stepdown set on the toolpath wins.
-            let stepdown = match wanted(&STEPDOWN)? {
-                Some(stepdown) if stepdown > 0.0 => stepdown,
-                _ => {
-                    let shallowest = steep.slope.map_or(0.0, |(low, _)| low);
-                    let matched = positive(&STEPOVER)? * chipwise_trig::sin(shallowest);
-                    matched.max(positive(&STEPDOWN)?)
+            let bands = SlopeSplit::from_degrees(crossover, overlap)
+                .and_then(|split| split.bands(&selection))
+                .map_err(|invalid| {
+                    error(match invalid {
+                        InvalidSplit::Angle => {
+                            "Steep from and overlap must be between 0 and 90 degrees.".into()
+                        }
+                        InvalidSplit::Selection => {
+                            "Select a slope range within 0 to 180 degrees that intersects 0 to 90 degrees.".into()
+                        }
+                    })
+                })?;
+            let planned = steep_shallow::plan_bands(
+                &bands,
+                |slope, band| match slope {
+                    Slope::Steep => {
+                        // Levels as far apart as the rows' cusp allows on the
+                        // shallowest slope of the steep band: there a level
+                        // spacing s along the axis leaves the same cusp as
+                        // rows s / sin(slope) apart. A stepdown set on the
+                        // toolpath wins.
+                        let stepdown = match wanted(&STEPDOWN)? {
+                            Some(stepdown) if stepdown > 0.0 => stepdown,
+                            _ => {
+                                let shallowest = band.slope.map_or(0.0, |(low, _)| low);
+                                let matched = positive(&STEPOVER)? * chipwise_trig::sin(shallowest);
+                                matched.max(positive(&STEPDOWN)?)
+                            }
+                        };
+                        waterline(band, stepdown)
+                    }
+                    Slope::Shallow => parallel(band),
+                },
+                plan_cause,
+            )?;
+            match planned {
+                Bands::Both { steep, shallow } => {
+                    followed_by(steep, shallow).map_err(|join| join_error(operation, join))?
                 }
-            };
-            let steep = waterline(&steep, stepdown);
-            let shallow = parallel(&shallow);
-            match (steep, shallow) {
-                (Ok(steep), Ok(shallow)) => followed_by(steep, shallow),
-                // A band with nothing to cut leaves the other to finish.
-                (Ok(planned), Err(_)) | (Err(_), Ok(planned)) => planned,
-                (Err(error), Err(_)) => return Err(error),
+                Bands::Steep(planned) | Bands::Shallow(planned) => planned,
             }
         };
         if let Some(path) = &planned.path
@@ -611,68 +627,93 @@ impl NextPlanner for FinishingPlanner {
     }
 }
 
-/// The selection split at the crossover slope (degrees from flat): the steep
-/// band from half the overlap below it, the shallow band to half above it,
-/// each within the slopes the selection already allows.
-fn slope_bands(selection: &Selection, crossover: f64, overlap: f64) -> (Selection, Selection) {
-    let (low, high) = selection
-        .slope
-        .unwrap_or((0.0, std::f64::consts::FRAC_PI_2));
-    let split = crossover.to_radians();
-    let half = (overlap / 2.0).to_radians();
-    let band = |from: f64, to: f64| Selection {
-        slope: Some((from.max(low), to.min(high))),
-        ..selection.clone()
-    };
-    (
-        band(split - half, std::f64::consts::FRAC_PI_2),
-        band(0.0, split + half),
-    )
+/// The planning error behind a finishing failure, when planning raised it.
+fn plan_cause(error: &NextPlanError) -> Option<&PlanError> {
+    match error {
+        NextPlanError::Pipeline { source, .. } => Some(source),
+        _ => None,
+    }
 }
 
-/// One toolpath that runs `first`, then `then`, with the same cutter.
-fn followed_by(mut first: PlannedOperation, then: PlannedOperation) -> PlannedOperation {
-    first.path = match (first.path.take(), then.path) {
-        (Some(mut path), Some(next)) => {
-            // The first part ends, and the second starts, above the work;
-            // cross between them on the higher one's clearance plane.
-            if let (Some(from), Some(to)) = (path.end_pose(), next.start_pose())
-                && from != to
-            {
-                let height = |pose: &chipwise_toolpath::Pose| pose.tip.dot(from.axis.get());
-                let point = if height(&from) >= height(&to) {
-                    from.tip
-                } else {
-                    to.tip
-                };
-                path.spans.push(chipwise_toolpath::Span::Reposition {
-                    from,
-                    to,
-                    via: chipwise_toolpath::Clearance::Plane {
-                        point,
-                        normal: from.axis,
-                    },
-                    reason: chipwise_toolpath::RepositionReason::BetweenPasses,
-                });
+fn join_error(operation: super::PlanOperation<'_>, join: JoinError) -> NextPlanError {
+    NextPlanError::Strategy {
+        operation: operation.id().to_owned(),
+        stage: "Linking".into(),
+        location: None,
+        message: format!("The steep and shallow passes cannot run as one toolpath ({join:?})."),
+    }
+}
+
+/// One operation that runs `first`, then `then`, with the same cutter. The
+/// second operation's diagnostics keep pointing at its own spans and passes
+/// in the joined path, including passes no move is tagged with; one that
+/// cannot is refused.
+fn followed_by(
+    mut first: PlannedOperation,
+    mut then: PlannedOperation,
+) -> Result<PlannedOperation, JoinError> {
+    first.path = match (first.path.take(), then.path.take()) {
+        (Some(path), Some(next)) => {
+            let named = first
+                .avoidance
+                .iter()
+                .map(|avoidance| avoidance.pass)
+                .chain(first.record.leads.iter().map(|lead| lead.pass));
+            let (path, shift) = steep_shallow::join(path, next, named)?;
+            for collision in &mut then.collisions {
+                collision.span = shift.span(collision.span)?;
             }
-            path.spans.extend(next.spans);
-            path.tolerance.merge(&next.tolerance);
+            for avoidance in &mut then.avoidance {
+                avoidance.pass = shift.pass(avoidance.pass)?;
+            }
+            for lead in &mut then.record.leads {
+                lead.pass = shift.pass(lead.pass)?;
+            }
             Some(path)
         }
         (path, next) => path.or(next),
     };
+    first.chamfer_notes.extend(then.chamfer_notes);
     first.fixture_leftovers.extend(then.fixture_leftovers);
     first.avoidance.extend(then.avoidance);
+    first.preview_diagnostic = first.preview_diagnostic.or(then.preview_diagnostic);
     first.collisions.extend(then.collisions);
     first.collisions_kept |= then.collisions_kept;
     first.collision_refusal = first.collision_refusal.or(then.collision_refusal);
     first.authorized_removal.extend(then.authorized_removal);
+    first.adaptive_gaps.extend(then.adaptive_gaps);
+    first.hole_notes.extend(then.hole_notes);
+    first.spindle_rpm = first.spindle_rpm.or(then.spindle_rpm);
+    first.record.leads.extend(then.record.leads);
     match (&mut first.execution, then.execution) {
-        (Some(execution), Some(next)) => execution.notes.extend(next.notes),
+        (Some(execution), Some(next)) => {
+            merge_readouts(&mut execution.readouts, next.readouts);
+            execution.notes.extend(next.notes);
+        }
         (execution @ None, next) => *execution = next,
         _ => {}
     }
-    first
+    Ok(first)
+}
+
+/// Add `next` to `readouts`: lists run on, objects merge by key, and where
+/// both give a plain value the first one stands.
+fn merge_readouts(readouts: &mut Value, next: Value) {
+    match (readouts, next) {
+        (Value::Object(readouts), Value::Object(next)) => {
+            for (key, value) in next {
+                match readouts.get_mut(&key) {
+                    Some(existing) => merge_readouts(existing, value),
+                    None => {
+                        readouts.insert(key, value);
+                    }
+                }
+            }
+        }
+        (Value::Array(readouts), Value::Array(next)) => readouts.extend(next),
+        (readouts @ Value::Null, next) => *readouts = next,
+        _ => {}
+    }
 }
 
 fn tune_note(nominal: f64, target: f64, ridge: &RidgeReport, plans: usize) -> Option<String> {
@@ -1148,6 +1189,338 @@ mod tests {
         assert_eq!(calls.get(), 2);
     }
 
+    /// A band refusal as resolution reports it: with nothing to cut there is
+    /// no witness; anything else is located.
+    fn pipeline_error(kind: chipwise_camcore::pipeline::PlanErrorKind) -> super::NextPlanError {
+        let location = (kind != chipwise_camcore::pipeline::PlanErrorKind::RegionEmpty)
+            .then(|| chipwise_geom::Point3::new(1.0, 2.0, 3.0));
+        band_error(kind, chipwise_camcore::pipeline::Stage::Pattern, location)
+    }
+
+    fn band_error(
+        kind: chipwise_camcore::pipeline::PlanErrorKind,
+        stage: chipwise_camcore::pipeline::Stage,
+        location: Option<chipwise_geom::Point3>,
+    ) -> super::NextPlanError {
+        super::NextPlanError::from(chipwise_camcore::pipeline::PlanError::new(
+            &chipwise_toolpath::OpId("finish".into()),
+            stage,
+            location,
+            kind,
+            "No continuous cutting motion remains in the selected region.",
+        ))
+    }
+
+    /// Each band of a steep and shallow finish is planned through the host's
+    /// errors. Only a band with nothing to cut leaves the other to finish;
+    /// motion removed by clearance or fixtures, a collision, a blocked entry,
+    /// a cancellation or an input error in either band fails the finish, as
+    /// the host words it, and the steep band's failure comes first.
+    #[test]
+    fn only_a_band_with_no_motion_leaves_the_other_band_to_finish() {
+        use chipwise_camcore::{pipeline::PlanErrorKind as Kind, select::Selection};
+        use chipwise_ops_surface::steep_shallow::{Bands, Slope, SlopeSplit, plan_bands};
+
+        let bands = SlopeSplit::from_degrees(45.0, 5.0)
+            .unwrap()
+            .bands(&Selection::default())
+            .unwrap();
+        let worded = |error| {
+            super::finishing_error(
+                error,
+                crate::Bounds {
+                    min: [0.0; 3],
+                    max: [10.0; 3],
+                },
+                super::FinishKind::SteepShallow,
+                &serde_json::json!({}),
+            )
+        };
+        let plan = |steep: Result<f64, super::NextPlanError>,
+                    shallow: Result<f64, super::NextPlanError>| {
+            let mut results = [Some(steep), Some(shallow)];
+            plan_bands(
+                &bands,
+                |slope, _| {
+                    let index = usize::from(slope == Slope::Shallow);
+                    let result = results[index].take().expect("each band plans once");
+                    result
+                        .map(|allowance| super::PlannedOperation {
+                            allowance,
+                            ..Default::default()
+                        })
+                        .map_err(worded)
+                },
+                super::plan_cause,
+            )
+        };
+        let allowances = |planned: Bands<super::PlannedOperation>| match planned {
+            Bands::Both { steep, shallow } => (Some(steep.allowance), Some(shallow.allowance)),
+            Bands::Steep(steep) => (Some(steep.allowance), None),
+            Bands::Shallow(shallow) => (None, Some(shallow.allowance)),
+        };
+        let kind = |result: Result<_, super::NextPlanError>| match result {
+            Err(super::NextPlanError::Pipeline { source, .. }) => Some(source.kind),
+            _ => None,
+        };
+        let empty = || Err(pipeline_error(Kind::RegionEmpty));
+        assert_eq!(
+            plan(empty(), Ok(2.0)).ok().map(allowances),
+            Some((None, Some(2.0)))
+        );
+        assert_eq!(
+            plan(Ok(1.0), empty()).ok().map(allowances),
+            Some((Some(1.0), None))
+        );
+        assert_eq!(kind(plan(empty(), empty())), Some(Kind::RegionEmpty));
+        // Levels resolution proves outside the band's slopes leave the other
+        // band to finish. Removed motion without that proof is refused from
+        // either band, though nothing locates what removed it, as is motion
+        // that fixtures removed.
+        let stage = chipwise_camcore::pipeline::Stage::Pattern;
+        let removed = |proven: bool| {
+            let mut error = chipwise_camcore::pipeline::PlanError::new(
+                &chipwise_toolpath::OpId("finish".into()),
+                stage,
+                None,
+                Kind::MotionRemoved,
+                "No continuous cutting motion remains in the selected region.",
+            );
+            error.outside_selection = proven.then_some(chipwise_camcore::pipeline::SelectionTrim {
+                slope: 9,
+                ..Default::default()
+            });
+            Err(super::NextPlanError::from(error))
+        };
+        assert_eq!(
+            plan(removed(true), Ok(2.0)).ok().map(allowances),
+            Some((None, Some(2.0)))
+        );
+        assert_eq!(
+            plan(Ok(1.0), removed(true)).ok().map(allowances),
+            Some((Some(1.0), None))
+        );
+        assert_eq!(
+            kind(plan(removed(false), Ok(2.0))),
+            Some(Kind::MotionRemoved)
+        );
+        assert_eq!(
+            kind(plan(Ok(1.0), removed(false))),
+            Some(Kind::MotionRemoved)
+        );
+        assert_eq!(
+            kind(plan(removed(true), removed(false))),
+            Some(Kind::MotionRemoved)
+        );
+        assert_eq!(
+            kind(plan(empty(), removed(false))),
+            Some(Kind::MotionRemoved)
+        );
+        let fixtures = chipwise_camcore::pipeline::Stage::Clearance;
+        let held = || Err(band_error(Kind::MotionRemoved, fixtures, None));
+        assert_eq!(kind(plan(held(), Ok(2.0))), Some(Kind::MotionRemoved));
+        assert_eq!(kind(plan(Ok(1.0), held())), Some(Kind::MotionRemoved));
+        for failure in [
+            Kind::MotionRemoved,
+            Kind::CollisionUnresolved,
+            Kind::NoAdmissibleEntry,
+            Kind::Cancelled,
+        ] {
+            let failed = || Err(pipeline_error(failure.clone()));
+            assert_eq!(kind(plan(failed(), Ok(2.0))), Some(failure.clone()));
+            assert_eq!(kind(plan(Ok(1.0), failed())), Some(failure.clone()));
+            assert_eq!(kind(plan(empty(), failed())), Some(failure.clone()));
+        }
+        assert_eq!(
+            kind(plan(
+                Err(pipeline_error(Kind::Cancelled)),
+                Err(pipeline_error(Kind::MotionRemoved))
+            )),
+            Some(Kind::Cancelled)
+        );
+        let input = || {
+            Err(super::NextPlanError::Input {
+                operation: "finish".into(),
+                message: "stepdown_mm must be positive".into(),
+            })
+        };
+        assert!(matches!(
+            plan(input(), Ok(2.0)),
+            Err(super::NextPlanError::Input { .. })
+        ));
+        assert!(matches!(
+            plan(Ok(1.0), input()),
+            Err(super::NextPlanError::Input { .. })
+        ));
+    }
+
+    /// A band as the finishing chain returns it: two cut spans along X at
+    /// height `z` from `x`, passes `pass` and `pass + 1`, a collision on the
+    /// second span, the first pass's lead and avoidance records, a note and
+    /// a readout.
+    fn band(x: f64, z: f64, pass: u32, name: &str) -> super::PlannedOperation {
+        use chipwise_camcore::{
+            link::{LeadBlock, LeadSelection},
+            pipeline::{Avoidance, AvoidanceAction, PathCollision},
+        };
+        use chipwise_geom::{Curve3, Point3, Unit3};
+        use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag, OpId, Span, ToolId, Toolpath};
+
+        let point = |dx: f64| Point3::new(x + dx, 0.0, z);
+        let span = |from: f64, to: f64, pass: u32| Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: vec![Move {
+                curve: Curve3::line(point(from), point(to)).unwrap(),
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(500.0),
+                tag: MoveTag {
+                    pass: Some(pass),
+                    ..MoveTag::default()
+                },
+            }],
+        };
+        super::PlannedOperation {
+            path: Some(Toolpath {
+                op: OpId("finish".into()),
+                tool: ToolId("ball".into()),
+                spans: vec![span(0.0, 1.0, pass), span(1.0, 2.0, pass + 1)],
+                tolerance: Default::default(),
+            }),
+            collisions: vec![PathCollision {
+                span: 1,
+                item: 0,
+                fraction: 0.5,
+                at: point(1.5),
+                text: format!("{name} holder"),
+            }],
+            avoidance: vec![Avoidance {
+                pass,
+                action: AvoidanceAction::Lifted,
+                obstacle: None,
+                obstacle_name: String::new(),
+                machine_body: String::new(),
+                component: None,
+                start: point(0.2),
+                end: point(0.4),
+                samples: 2,
+                length_mm: 0.2,
+                max_tilt_rad: 0.0,
+                max_lift_mm: 0.1,
+            }],
+            record: super::super::PlanningRecord {
+                leads: vec![super::super::leads::LeadOutcome {
+                    pass,
+                    end: super::super::leads::LeadEnd::In,
+                    used: LeadSelection::Axial,
+                    blocked: LeadBlock::Path,
+                    obstacle: None,
+                    at: Some(point(0.0)),
+                }],
+            },
+            execution: Some(super::OperationExecution {
+                readouts: serde_json::json!({"limits": [name], (name): true}),
+                notes: vec![format!("{name} note")],
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn pass_at(path: &chipwise_toolpath::Toolpath, span: usize) -> Option<u32> {
+        match &path.spans[span] {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => moves[0].tag.pass,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Joining the bands keeps each band's collisions on the span they were
+    /// found on and its lead and avoidance records on its own passes, with
+    /// and without a crossing between the bands, and keeps every record,
+    /// note and readout of both.
+    #[test]
+    fn joined_bands_keep_each_diagnostic_on_its_own_span_and_pass() {
+        // The shallow band starts away from where the steep band ends, then
+        // exactly there.
+        for (shallow_x, crossing) in [(6.0, true), (2.0, false)] {
+            let steep = band(0.0, 5.0, 0, "steep");
+            let mut shallow = band(shallow_x, 5.0, 0, "shallow");
+            shallow.preview_diagnostic = Some(serde_json::json!({"code": "kept"}));
+            let joined = super::followed_by(steep.clone(), shallow.clone()).unwrap();
+            let path = joined.path.as_ref().unwrap();
+            let offset = 2 + usize::from(crossing);
+            assert_eq!(path.spans.len(), 2 + offset, "crossing {crossing}");
+            assert_eq!(
+                matches!(path.spans[2], chipwise_toolpath::Span::Reposition { .. }),
+                crossing
+            );
+            // Each collision still names the motion it was found on.
+            let originals = [(&steep, 0), (&shallow, 1)];
+            assert_eq!(joined.collisions.len(), 2);
+            for ((band, index), collision) in originals.iter().zip(&joined.collisions) {
+                let original = &band.collisions[0];
+                assert_eq!(collision.text, original.text);
+                let at = |path: &chipwise_toolpath::Toolpath, span: usize| match &path.spans[span] {
+                    chipwise_toolpath::Span::ConstantAxis { moves, .. } => {
+                        moves[collision.item].curve.clone()
+                    }
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(
+                    at(path, collision.span),
+                    at(band.path.as_ref().unwrap(), original.span),
+                    "band {index}"
+                );
+            }
+            // Pass IDs stay unique, and each record names its own band's pass.
+            let shallow_first = offset;
+            let shifted = pass_at(path, shallow_first).unwrap();
+            assert_eq!(pass_at(path, 0), Some(0));
+            assert!(shifted > pass_at(path, 1).unwrap(), "{shifted}");
+            assert_eq!(
+                joined
+                    .record
+                    .leads
+                    .iter()
+                    .map(|lead| lead.pass)
+                    .collect::<Vec<_>>(),
+                [0, shifted]
+            );
+            assert_eq!(
+                joined
+                    .avoidance
+                    .iter()
+                    .map(|avoidance| avoidance.pass)
+                    .collect::<Vec<_>>(),
+                [0, shifted]
+            );
+            let execution = joined.execution.as_ref().unwrap();
+            assert_eq!(
+                execution.readouts,
+                serde_json::json!({"limits": ["steep", "shallow"], "steep": true, "shallow": true})
+            );
+            assert_eq!(execution.notes, ["steep note", "shallow note"]);
+            assert_eq!(joined.preview_diagnostic, shallow.preview_diagnostic);
+        }
+        // A record may name a pass no move is tagged with. It moves with its
+        // band's passes, and one that cannot is refused rather than wrapped.
+        let mut untagged = band(6.0, 5.0, 0, "shallow");
+        untagged.record.leads[0].pass = 7;
+        let joined = super::followed_by(band(0.0, 5.0, 0, "steep"), untagged.clone()).unwrap();
+        let shifted = pass_at(joined.path.as_ref().unwrap(), 3).unwrap();
+        assert_eq!(joined.record.leads[1].pass, shifted + 7);
+        untagged.avoidance[0].pass = u32::MAX;
+        assert!(matches!(
+            super::followed_by(band(0.0, 5.0, 0, "steep"), untagged),
+            Err(super::JoinError::PassIds)
+        ));
+        // Bands planned with different cutters cannot be one toolpath.
+        let mut other = band(6.0, 5.0, 0, "shallow");
+        other.path.as_mut().unwrap().tool = chipwise_toolpath::ToolId("flat".into());
+        assert!(matches!(
+            super::followed_by(band(0.0, 5.0, 0, "steep"), other),
+            Err(super::JoinError::Tool)
+        ));
+    }
+
     #[test]
     fn a_finish_refusal_keeps_what_the_linker_says_blocks_it() {
         use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage};
@@ -1286,22 +1659,39 @@ mod tests {
             )
             .unwrap()
             .job;
-        let surface = super::super::spec::targets::STEEP_SHALLOW_FINISH;
+        use super::super::spec::OpKind;
+        // The suggested finish is parallel. Use that same setup and target
+        // for the authored steep/shallow operation whose reuse we check.
+        let suggested = job
+            .operations
+            .iter()
+            .find(|operation| operation.kind == OpKind::ParallelFinish)
+            .expect("the job should include a surface finish");
+        let setup = suggested.setup.clone();
+        let targets = suggested.targets.clone().unwrap_or_default();
         for operation in &mut job.operations {
-            operation.enabled &=
-                [super::super::spec::OpKind::Facing, surface].contains(&operation.kind);
+            operation.enabled &= operation.kind == OpKind::Facing;
         }
+        let surface = job
+            .add_operation(
+                "steepShallow",
+                &setup,
+                targets,
+                None,
+                serde_json::Map::new(),
+            )
+            .unwrap();
         let mut planner = Planner::default();
         let cold = planner.plan_preview(&part, job.clone()).unwrap();
 
-        // The suggested surface finish is one steep-and-shallow pass, and
-        // it keeps the rows and levels it can enter.
+        // The surface finish is one steep-and-shallow pass, and it keeps the
+        // rows and levels it can enter.
         let published: Vec<_> = cold
             .programs
             .iter()
             .flat_map(|setup| &setup.toolpaths)
             .map(|path| path.op.0.as_str())
-            .filter(|id| id.contains(surface.as_str()))
+            .filter(|id| *id == surface)
             .collect();
         assert_eq!(published.len(), 1, "{published:?}");
 

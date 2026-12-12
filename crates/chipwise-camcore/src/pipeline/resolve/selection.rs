@@ -19,6 +19,15 @@ pub(super) const CONTACT_SPACING_MM: f64 = 0.25;
 const MAX_CHORD_DEPTH: u8 = 24;
 type CheckOnlySamples = (Vec<PoseSample>, Vec<f64>, Vec<usize>);
 
+/// A sample outside the selection. `measured` when the contact, slope,
+/// height or chart position that excludes it was found and lies outside its
+/// limit, not when it could not be found.
+#[derive(Clone, Copy)]
+pub(super) struct Excluded {
+    pub reason: SplitReason,
+    pub measured: bool,
+}
+
 impl PassResolver<'_, '_, '_> {
     pub(super) fn contact_selection(&self) -> bool {
         let selection = self.context.job.selection();
@@ -43,33 +52,51 @@ impl PassResolver<'_, '_, '_> {
         tip_only: bool,
         explicit: bool,
     ) -> Option<SplitReason> {
+        self.excluded(sample, depth, tip_only, explicit)
+            .map(|excluded| excluded.reason)
+    }
+
+    /// Why `sample` is outside the selection, if it is, and whether the
+    /// value that excludes it was measured rather than missing.
+    pub(super) fn excluded(
+        &self,
+        sample: &PoseSample,
+        depth: f64,
+        tip_only: bool,
+        explicit: bool,
+    ) -> Option<Excluded> {
         stats::record(|work| work.selection_pose_checks += 1);
         let job = self.context.job;
         let selection = job.selection();
+        let out = |reason, measured| Some(Excluded { reason, measured });
         if let Target::Faces(faces) = &selection.target
             && !(tip_only && sample.contact.is_none())
-            && !sample.contact.is_some_and(|contact| {
+        {
+            let on = sample.contact.and_then(|contact| {
                 if explicit {
                     self.touches_face(contact.point, faces)
                 } else {
                     match sample.tag.source.as_slice() {
-                        [face] => faces.contains(&FaceId(*face)),
-                        _ => false,
+                        [face] => Some(faces.contains(&FaceId(*face))),
+                        _ => None,
                     }
                 }
-            })
-        {
-            return Some(SplitReason::OffTarget);
+            });
+            if on != Some(true) {
+                return out(SplitReason::OffTarget, on.is_some());
+            }
         }
         if let Some(range) = selection.slope {
-            let inside = sample.contact.is_some_and(|contact| {
+            let slope = sample.contact.and_then(|contact| {
                 job.chart
                     .to_chart(contact.point)
                     .and_then(|point| job.chart.nominal_axis(point, 0.0))
-                    .is_ok_and(|normal| in_range(contact.normal.angle_to(&normal), range))
+                    .ok()
+                    .map(|normal| contact.normal.angle_to(&normal))
+                    .filter(|angle| angle.is_finite())
             });
-            if !inside {
-                return Some(SplitReason::SlopeLimit);
+            if !slope.is_some_and(|angle| in_range(angle, range)) {
+                return out(SplitReason::SlopeLimit, slope.is_some());
             }
         }
         if let Some(range) = selection.height {
@@ -78,49 +105,48 @@ impl PassResolver<'_, '_, '_> {
             } else {
                 sample.contact.map(|contact| contact.point)
             };
-            if !point
+            let z = point
                 .and_then(|point| self.chart_depth(point))
-                .is_some_and(|z| in_range(z, range))
-            {
-                return Some(SplitReason::HeightLimit);
+                .filter(|z| z.is_finite());
+            if !z.is_some_and(|z| in_range(z, range)) {
+                return out(SplitReason::HeightLimit, z.is_some());
             }
         }
         let region = &self.regions[&level_key(depth)];
         if region.is_active(tip_only) {
             let Ok(point) = job.chart.to_chart(sample.tip) else {
-                return Some(SplitReason::OutsideContainment);
+                return out(SplitReason::OutsideContainment, false);
             };
-            if !region.contains(job.chart, point, self.chart_band(depth), tip_only)
-                || !self
-                    .footprint_state(region, point, pose(sample), depth, 0.0)
-                    .is_some_and(|(margin, _)| margin >= -self.part_band(depth))
-            {
-                return Some(SplitReason::OutsideContainment);
+            if !region.contains(job.chart, point, self.chart_band(depth), tip_only) {
+                return out(SplitReason::OutsideContainment, true);
+            }
+            match self.footprint_state(region, point, pose(sample), depth, 0.0) {
+                Some((margin, _)) if margin >= -self.part_band(depth) => {}
+                state => return out(SplitReason::OutsideContainment, state.is_some()),
             }
         }
         None
     }
 
-    /// Whether a contact lies on one of `faces`. A contact on an edge
-    /// touches every face that meets there, so a cutter flank finishing a
-    /// selected wall up to its rim stays on target.
-    fn touches_face(&self, point: Point3, faces: &[FaceId]) -> bool {
+    /// Whether a contact lies on one of `faces`, or `None` where no face of
+    /// the part could be found at it. A contact on an edge touches every
+    /// face that meets there, so a cutter flank finishing a selected wall up
+    /// to its rim stays on target.
+    fn touches_face(&self, point: Point3, faces: &[FaceId]) -> Option<bool> {
         let env = self.context.env;
         let reach = env.tolerance.share(ToleranceStage::Contact);
         let bvh = env.part_bvh;
-        let Some(nearest) = bvh.closest_point(point, reach) else {
-            return false;
-        };
+        let nearest = bvh.closest_point(point, reach)?;
         if faces.contains(&nearest.face) {
-            return true;
+            return Some(true);
         }
         let mut near = Vec::new();
         let bounds = Aabb3::from_points([point]).expanded(reach);
-        bvh.triangles_in_aabb(&bounds, &mut near).is_ok()
-            && near.into_iter().any(|triangle| {
-                bvh.closest_point_on_triangle(point, triangle)
-                    .is_some_and(|hit| hit.distance <= reach && faces.contains(&hit.face))
-            })
+        bvh.triangles_in_aabb(&bounds, &mut near).ok()?;
+        Some(near.into_iter().any(|triangle| {
+            bvh.closest_point_on_triangle(point, triangle)
+                .is_some_and(|hit| hit.distance <= reach && faces.contains(&hit.face))
+        }))
     }
 
     /// Whether a selection region, height band or avoid zone judges

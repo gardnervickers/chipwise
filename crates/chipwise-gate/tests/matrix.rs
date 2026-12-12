@@ -8,6 +8,8 @@ mod coupon;
 mod prismatic;
 #[path = "matrix/rotary.rs"]
 mod rotary;
+#[path = "matrix/steep_shallow.rs"]
+mod steep_shallow;
 #[path = "matrix/surface.rs"]
 mod surface;
 #[path = "matrix/twins.rs"]
@@ -107,6 +109,7 @@ fn domain(strategy: Strategy) -> Domain {
         | Strategy::Slot
         | Strategy::Parallel
         | Strategy::Waterline
+        | Strategy::SteepShallow
         | Strategy::Scallop
         | Strategy::Rest
         | Strategy::RestRough
@@ -576,6 +579,7 @@ impl<'scene> Probe<'scene> {
             | Strategy::RestRough
             | Strategy::Pencil
             | Strategy::Swarf => surface::run(self.strategy, self),
+            Strategy::SteepShallow => steep_shallow::run(self),
             Strategy::WrappedPocket
             | Strategy::WrappedTrace
             | Strategy::RotaryRough

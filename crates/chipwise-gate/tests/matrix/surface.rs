@@ -24,7 +24,7 @@ const BALL: CutterShape = CutterShape::Ball { diameter: 0.8 };
 const FLAT: CutterShape = CutterShape::Flat { diameter: 0.8 };
 const FEED: f64 = 120.0;
 
-fn skin_entry() -> LinkOptions {
+pub(super) fn skin_entry() -> LinkOptions {
     let ramp_angle = 25.0_f64.to_radians();
     LinkOptions {
         entry: vec![
