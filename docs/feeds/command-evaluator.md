@@ -1,6 +1,6 @@
 # Cutting physics at a commanded feed
 
-Design proposal for #414 and future engagement-aware scheduling (#82). The implemented starting point is [programmed.rs](../../crates/chipwise-feeds/src/programmed.rs). The band evaluator and scheduler below are proposed.
+[The Rust evaluator](../../crates/chipwise-feeds/src/physics.rs) implements fixed-axis lateral milling from known contact (#416). [Programmed replay](../../crates/chipwise-feeds/src/programmed.rs) covers the existing calculator operations (#414). Stock sampling and automatic scheduling (#82) remain future work.
 
 ## Decision
 
@@ -8,7 +8,7 @@ Keep one Rust load model. Give it the actual motion and a description of materia
 
 Today `evaluate_programmed_cut` evaluates a steady cut at explicit RPM and tool-center feed. The contour-to-center ratio is center distance divided by contour distance over the same time. A straight cut uses 1. For a helix specify which distance includes axial motion. The returned feed refers to the contour. Machine limits use the center rate. Use `command_status()` and `command_violations()` for an edited cut. The older `valid` field also includes search bounds. A positive status only describes limits supplied to this model. The STEP notice retains its separate deflection policy.
 
-The long-term interface should eliminate the need to pass a recommendation request to evaluate a command. Retain three pure operations.
+The lateral API uses the profile snapshot directly, independently of recommendation bounds. It separates three operations.
 
 | Operation | Inputs | Outputs |
 | --- | --- | --- |
@@ -22,34 +22,35 @@ Search and scheduling should use the same evaluation and assessment. Put objecti
 
 Use a fixed-axis cylindrical end mill in lateral peripheral cutting at constant spindle speed. Assume a rigid stock and tool path, equally spaced teeth, negligible runout, quasi-static forces, negligible change of engagement over one tooth period and small advance relative to cutter radius. Estimate worst phase over a revolution. The model does not predict chatter, fixture slip, elastic redistribution of stock or bottom-edge cutting.
 
-Proposed Rust types, shown without profile details or constructors.
+## Rust interface
 
 ```rust
-struct Motion {
-    rpm: PositiveRpm,
-    center_mm_min: PositiveFeed,
-}
+use chipwise_feeds::physics::{Band, Contact, Limits, Motion, PreparedCut};
 
-struct Band<'a> {
-    z_from_tip_mm: [f64; 2],
-    radius_mm: f64,
-    arcs: &'a [AngleInterval],
-}
-
-enum Contact<'a> {
-    Air,
-    StraightWall { width_mm: f64, depth_mm: f64 },
-    Lateral(&'a [Band<'a>]),
-    Unresolved(ResolutionReason),
-    Unsupported(MotionKind),
-}
-
-fn evaluate(model: &PreparedCut, motion: Motion, contact: Contact<'_>)
-    -> Result<Prediction, InputError>;
-fn assess(prediction: &Prediction, limits: &Limits) -> Assessment;
+let model = PreparedCut::new(&profiles, None)?;
+let bands = [
+    Band { z_from_tip_mm: [0.0, 1.0], arcs: &[[-0.5, 0.3], [0.6, 0.9]] },
+    Band { z_from_tip_mm: [2.0, 3.0], arcs: &[[0.2, 0.8]] },
+];
+let station = model.station(Contact::Lateral(&bands))?;
+let prediction = station.evaluate(Motion { rpm: 2000.0, center_mm_min: 180.0 })?;
+let assessment = prediction.assess(&Limits {
+    max_force_n: Some(100.0),
+    ..Limits::default()
+})?;
 ```
 
-Use checked constructors for finite dimensions, ordered non-overlapping bands and signed angular intervals. Represent zero speed, spindle stops, dwells and rapid motion separately. Keep the feeds crate independent of CAM and stock storage. A CAM adapter maps StockView samples into borrowed bands and preserves station identity, stock ancestry, coordinate frame, resolution and uncertainty. Air requires positive evidence of clearance. A missing or ambiguous sample cannot justify a speedup. For unresolved contact report unknown even when other rings are resolved unless the unresolved contribution has a conservative bound.
+These example numbers illustrate the API. For multiple spindle ranges pass a unique range name instead of `None`. A station borrows the prepared model and retains only integrated geometry. Preparing the geometry examines the events of all arcs over a tooth pitch and costs quadratic time in the number of leading intervals. Replaying rates at that station costs constant time in the number of intervals. Use `model.evaluate(motion, contact)` for a single command.
+
+Each interval follows rotation, starts within ±2π and ends at a larger unwrapped angle up to one turn later. The helix lags by `z tan(helix) / R` radians. Radius comes from the cutter. Unlisted axial spans must be known clear. Use `Unresolved` for partial evidence and `Unsupported` for motion outside the model. Only explicit `Air` returns known zero loads without a chip floor. Empty, overlapping and trailing-only contact cannot establish clearance.
+
+Machine checks always apply. Process constraints are opt-in, including deflection. Chip bounds refer to the maximum instantaneous thickness. Negative slack indicates excess in the limit's native units. The controlling check has the smallest fractional slack among known checks. Known violations take precedence over missing predictions, so inspect coverage even on failure.
+
+The current force estimate sums scalar flute loads before maximizing over phase. The stepped beam uses a single load at the volume-weighted centroid. This preserves gaps in the chip integral and phase calculation but approximates where the peak acts. The holder moment, stress and deflection are estimates. Directional envelopes require further modeling.
+
+## Stock adapter contract
+
+Station preparation validates finite dimensions, ordered non-overlapping bands and signed angular intervals. Represent zero speed, spindle stops, dwells and rapid motion separately. Keep the feeds crate independent of CAM and stock storage. A CAM adapter maps StockView samples into borrowed bands and preserves station identity, stock ancestry, coordinate frame, resolution and uncertainty. Air requires positive evidence of clearance. A missing or ambiguous sample cannot justify a speedup. For unresolved contact report unknown even when other rings are resolved unless the unresolved contribution has a conservative bound.
 
 A station belongs to a lowered move and an interval in path distance. Elapsed time changes with the schedule. Reuse contact by distance only while ordered geometry, cutter, stock snapshot and interpolation stay unchanged. Build contacts against the stock immediately before each cut, then advance stock in path order. Parallel evaluation of independent rate candidates is valid after those contacts are fixed. Multiple workers must see the same immutable snapshot and reduce ties deterministically. Invalidate the affected suffix after geometry, setup, tool or starting stock changes. If rate changes alter blending or the swept path, replay that geometry.
 
