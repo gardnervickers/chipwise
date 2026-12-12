@@ -19,6 +19,9 @@ const MIN_CELL: f64 = 0.0125;
 const MIN_FINISH_CELL: f64 = MIN_CELL / 4.0;
 const MOTION_CELL: f64 = 0.05;
 const MAX_CACHED_BOXES: usize = 16_384;
+const MAX_ABOVE_INTERVALS: usize = 64;
+/// Axial rise per unit length below which a fixed-axis line is swept whole.
+const LEVEL_TOLERANCE: f64 = 1e-6;
 
 /// Whether the stock proves a box empty: the one question every swept check
 /// asks of it, cell by cell. The cells are already grown to cover their own
@@ -329,13 +332,92 @@ fn swept_above(
     match sweep.interval(0.0, 1.0, std::iter::once((band, None)), &|_| Some(radius)) {
         Cell::Clear => StockAbove::Clear { top_bound_mm: top },
         Cell::Occupied { tip, point } => StockAbove::Occupied { tip, point },
+        // Cardinal axes keep the sweep's answer; tilted ones may still find
+        // stock by sampling.
+        Cell::Unresolved if !is_cardinal(axis) => {
+            match sampled_stock_above(stock, path, height, top, radius) {
+                Some((tip, point)) => StockAbove::Occupied { tip, point },
+                None => StockAbove::Unresolved,
+            }
+        }
         Cell::Unresolved => StockAbove::Unresolved,
     }
+}
+
+fn is_cardinal(axis: Vec3) -> bool {
+    [Vec3::X, Vec3::Y, Vec3::Z].contains(&axis.abs())
+}
+
+/// Look for stock just above `height` at evenly spaced poses, when the sweep
+/// ran out of budget or cell size before settling it. Samples can only find
+/// stock: finding none proves nothing.
+fn sampled_stock_above(
+    stock: &dyn StockView,
+    path: &dyn PoseCurve,
+    height: f64,
+    top: f64,
+    radius: f64,
+) -> Option<(ToolPose, Point3)> {
+    let travel = path.displacement_bound(0.0, 1.0);
+    if !travel.is_finite() || travel < 0.0 {
+        return None;
+    }
+    // About half a radius between poses, so neighbouring disks overlap.
+    let steps = (travel / (0.5 * radius))
+        .ceil()
+        .clamp(1.0, MAX_ABOVE_INTERVALS as f64) as usize;
+    (0..=steps).find_map(|step| {
+        let tip = path.pose(step as f64 / steps as f64);
+        let axis = tip.axis.get();
+        let (u, v) = tip.axis.any_orthonormal_pair();
+        let pad =
+            128.0 * f64::EPSILON * (1.0 + tip.tip.abs().max_element() + height.abs() + radius);
+        let base = tip.tip + axis * (height + pad);
+        let (u, v) = (u.get(), v.get());
+        let d = std::f64::consts::FRAC_1_SQRT_2;
+        let directions = [
+            u,
+            (u + v) * d,
+            v,
+            (v - u) * d,
+            -u,
+            -(u + v) * d,
+            -v,
+            (u - v) * d,
+        ];
+        let spokes = directions
+            .into_iter()
+            .flat_map(|spoke| [0.5, 0.999].map(|scale| base + spoke * (scale * radius)));
+        std::iter::once(base).chain(spokes).find_map(|point| {
+            let local = point - tip.tip;
+            let z = local.dot(axis);
+            let inside = point.is_finite()
+                && z >= height
+                && z <= top
+                && (local - axis * z).length() <= radius
+                && stock.occupied(point).is_ok_and(|sample| sample.inside)
+                && !stock
+                    .probe(
+                        &Region::CutHistoryBox(Aabb3 {
+                            min: point,
+                            max: point,
+                        }),
+                        0.0,
+                    )
+                    .is_clear();
+            inside.then_some((tip, point))
+        })
+    })
 }
 
 #[derive(Clone, Copy)]
 enum PlanarSweep {
     Line {
+        from: Point3,
+        to: Point3,
+    },
+    /// A level line on a non-Cartesian fixed axis.
+    TiltedLine {
         from: Point3,
         to: Point3,
     },
@@ -350,10 +432,13 @@ enum PlanarSweep {
 impl PlanarSweep {
     fn new(path: &dyn PoseCurve) -> Option<Self> {
         let (curve, axis) = path.fixed_curve()?;
-        let axis = axis.get().abs();
-        if ![Vec3::X, Vec3::Y, Vec3::Z].contains(&axis) {
-            return None;
+        if !is_cardinal(axis.get()) {
+            return match curve {
+                Curve3::Line { from, to } => Self::tilted_line(from, to, axis.get()),
+                _ => None,
+            };
         }
+        let axis = axis.get().abs();
         let axial = axis.max_position();
         let axes = [(axial + 1) % 3, (axial + 2) % 3];
         // Refine the entire swept volume directly when there is a tight
@@ -416,6 +501,59 @@ impl PlanarSweep {
 
     fn project(p: Point3, [u, v]: [usize; 2]) -> Point2 {
         Point2::new(p[u], p[v])
+    }
+
+    /// A line on a tilted fixed axis, admitted when level within
+    /// `LEVEL_TOLERANCE` and its run across the axis is nondegenerate. Cells
+    /// test the whole axial range of the segment, so the tolerance only
+    /// admits.
+    fn tilted_line(from: Point3, to: Point3, axis: Vec3) -> Option<Self> {
+        let segment = to - from;
+        let length = segment.length();
+        let run = (segment - axis * segment.dot(axis)).length_squared();
+        let level = segment.dot(axis).abs() <= LEVEL_TOLERANCE * length;
+        (length.is_finite() && run.is_finite() && run >= f64::MIN_POSITIVE && level)
+            .then_some(Self::TiltedLine { from, to })
+    }
+
+    /// The pose on a tilted line nearest `cell` across the axis, or `None`
+    /// when the cell lies beyond the band's axial range or radius from the
+    /// whole segment.
+    fn tilted_line_witness(
+        from: Point3,
+        to: Point3,
+        cell: Aabb3,
+        probe: &Probe,
+    ) -> Option<ToolPose> {
+        let axis = probe.pose.axis.get();
+        let center = cell.center();
+        let half = cell.extent() * 0.5;
+        let reach = probe.margin
+            + 128.0
+                * f64::EPSILON
+                * (1.0
+                    + center.abs().max(from.abs()).max(to.abs()).max_element()
+                    + probe.band.r_max);
+        // Axial interval of the cell against the whole segment's.
+        let (z, z_half) = (center.dot(axis), half.dot(axis.abs()));
+        let (s0, s1) = (from.dot(axis), to.dot(axis));
+        if z + z_half - s0.min(s1) < probe.band.z_low - reach
+            || z - z_half - s0.max(s1) > probe.band.z_high + reach
+        {
+            return None;
+        }
+        // Radial distance to the segment projected along the axis. The
+        // projection is 1-Lipschitz, so half the diagonal covers the cell.
+        let flat = |v: Vec3| v - axis * v.dot(axis);
+        let (offset, run) = (flat(center - from), flat(to - from));
+        let t = (offset.dot(run) / run.length_squared()).clamp(0.0, 1.0);
+        if (offset - run * t).length() > probe.band.r_max + half.length() + reach {
+            return None;
+        }
+        Some(ToolPose {
+            tip: from.lerp(to, t),
+            axis: probe.pose.axis,
+        })
     }
 }
 
@@ -572,6 +710,12 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
                 ToolPose {
                     tip: from.lerp(to, t),
                     axis: probe.pose.axis,
+                }
+            }
+            Some(PlanarSweep::TiltedLine { from, to }) => {
+                match PlanarSweep::tilted_line_witness(from, to, cell, probe) {
+                    Some(witness) => witness,
+                    None => return Cell::Clear,
                 }
             }
             Some(PlanarSweep::Arc {
