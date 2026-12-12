@@ -1041,31 +1041,9 @@ impl<'a> Writer<'a> {
         let shutdown = self.block("M5 M9")?;
         self.expect_spindle(shutdown, "M5", None, Some(DecodedDirection::Off));
         self.expect_coolant(shutdown, "M9");
-        if self.table_clearance().is_some() {
-            // Lowering retracts the last tool above the whole swept table.
-            // Return with TCP off so the carriage stays put during the turn.
-            if self
-                .request
-                .machine
-                .rotaries()
-                .iter()
-                .any(|axis| !axis.travel.contains(0.))
-            {
-                return Err(self.bad("The table zero is outside rotary travel"));
-            }
-            // Keep the independent length offset active through the return.
-            // Otherwise a final joint-mode turn could be replayed at the
-            // spindle gauge line instead of the withdrawn tip.
-            match self.switch {
-                Some(Switch::SeparateM { off, .. }) => self.switch_m(off)?,
-                Some(Switch::LengthG { .. }) => self.cancel()?,
-                _ => {}
-            }
-            self.rotary_position([0.; 3])?;
-            if !matches!(self.switch, Some(Switch::LengthG { .. })) {
-                self.tool_length("G49", None)?;
-            }
-        } else if self.switch.is_some() {
+        // Stay at the final checked retract. Even a zero orientation can
+        // be many absolute turns from coordinate zero.
+        if self.table_clearance().is_some() || self.switch.is_some() {
             self.cancel()?;
         }
         for block in self.desc.end {
@@ -1253,7 +1231,7 @@ impl<'a> Writer<'a> {
         );
         if position[2] + 1e-8 < floor {
             return Err(self
-                .bad("Retract above table clearance before changing tools or returning to zero"));
+                .bad("Retract above table clearance before changing tools or ending the program"));
         }
         Ok(())
     }

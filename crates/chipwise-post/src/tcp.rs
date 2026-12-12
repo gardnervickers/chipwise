@@ -284,8 +284,7 @@ pub struct Posted {
     pub tool_changes: Vec<ToolChange>,
     /// One entry per decoded non-dwell segment of the planned motion.
     pub decoded_moves: Vec<DecodedMove>,
-    /// Retracted turns before a tool's first move and the final return
-    /// to table zero. These positioning commands decode to motion only
+    /// Retracted turns before a tool's first move. These positioning commands decode to motion only
     /// when the rotaries need to turn. They have no lowered move index.
     pub rotary_position_lines: Vec<usize>,
     /// Distinct spindle speeds during decoded feed motion, indexed by operation.

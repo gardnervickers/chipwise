@@ -535,10 +535,10 @@ fn modal_readback_rejects_event_feed_offset_and_tcp_mutations_at_the_source_line
 #[test]
 fn table_indexes_at_clearance_and_approaches_the_new_tools_own_start() {
     use chipwise_toolpath::{Clearance, Pose, RepositionReason};
-    for (profile, dialect, index, home) in [
-        ("xyza-table", "linuxcnc-pivot", "G0 A28", "G0 A0"),
-        ("xyzac-table-table", "linuxcnc-tcp", "G0 C0 A28", "G0 C0 A0"),
-        ("xyzac-table-table", "iso-tcp", "G0 C0 A28", "G0 C0 A0"),
+    for (profile, dialect, index) in [
+        ("xyza-table", "linuxcnc-pivot", "G0 A28"),
+        ("xyzac-table-table", "linuxcnc-tcp", "G0 C0 A28"),
+        ("xyzac-table-table", "iso-tcp", "G0 C0 A28"),
     ] {
         let mut job = Job::new(profile, Vec::new());
         job.machine = job.machine.without_bodies();
@@ -650,8 +650,10 @@ fn table_indexes_at_clearance_and_approaches_the_new_tools_own_start() {
                 }
             }
         }
-        let return_line = *posted.rotary_position_lines.last().unwrap();
-        assert_eq!(blocks[return_line - 1], home);
+        assert_eq!(
+            posted.rotary_position_lines.len(),
+            posted.tool_changes.len()
+        );
         let simulation = decode_with_tools(
             &posted.text,
             &posted.machine_config,
@@ -668,15 +670,8 @@ fn table_indexes_at_clearance_and_approaches_the_new_tools_own_start() {
             "{:?}",
             simulation.findings
         );
-        let returned = simulation.move_at_line(return_line).unwrap();
-        assert!(
-            (returned.from[2] - 60.).abs() < 0.001,
-            "{dialect} {:?}",
-            returned.from
-        );
-        assert_eq!(returned.from[..3], returned.to[..3]);
-        assert_eq!(returned.to[3], 0.);
-        let changed = mutate(&posted.text, return_line, |_| "G0 A1".into());
+        assert_eq!(simulation.moves.last().unwrap().to[3], 47.);
+        let changed = posted.text.replace("M5 M9", "M5 M9\nG0 A0");
         assert_eq!(
             job.verify(dialect, &options(), &changed).kind,
             ErrorKind::Readback
