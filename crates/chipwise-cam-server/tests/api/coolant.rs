@@ -79,12 +79,22 @@ async fn delrin_coolant_falls_back_to_off_and_posts_with_a_setup_sheet_note() {
     );
     let reason = status["reason"].as_str().unwrap();
     assert!(reason.contains("LinuxCNC post does not declare air blast"));
-    assert!(
-        snapshot["readiness"]["notes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|note| { note["kind"] == "coolant_fallback" && note["text"] == reason })
+    let note = snapshot["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["kind"] == "coolant_fallback" && note["text"] == reason)
+        .expect("coolant fallback note");
+    let cause = &note["coolantCause"];
+    assert_eq!(
+        [
+            &cause["request"],
+            &cause["selected"],
+            &cause["actual"],
+            &cause["missing"]
+        ],
+        ["automatic", "air", "off", "post"],
+        "{note}"
     );
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(posted["export"]["eligible"], true, "{posted}");
@@ -158,6 +168,20 @@ async fn explicit_unsupported_coolant_posts_with_the_coolant_off_and_says_so() {
         .find(|issue| issue["kind"] == "unsupported_coolant" && issue["op"] == face["id"])
         .expect("typed coolant warning");
     assert_eq!(warning["severity"], "warning", "{warning}");
+    // The setting asked for air the post does not declare; the cause says
+    // so in its own fields.
+    let cause = &warning["coolantCause"];
+    assert_eq!(
+        [
+            &cause["request"],
+            &cause["selected"],
+            &cause["actual"],
+            &cause["missing"]
+        ],
+        ["setting", "air", "off", "post"],
+        "{warning}"
+    );
+    assert_eq!(cause["operation"], face["id"], "{warning}");
     let text = warning["text"].as_str().unwrap();
     assert!(
         text.starts_with(face["name"].as_str().unwrap())

@@ -105,6 +105,84 @@ pub(crate) struct CoolantSetting {
     pub reason: Option<String>,
     /// Why the machine or post cannot run a mode, for each such mode.
     pub unsupported: BTreeMap<&'static str, String>,
+    /// Why automatic coolant is not the recommended one. Shown through
+    /// `reason`; kept out of the setting's own record.
+    #[serde(skip)]
+    pub fallback: Option<CoolantCause>,
+}
+
+/// What does not declare a coolant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoolantMissing {
+    /// The machine profile.
+    Machine,
+    /// The post.
+    Post,
+    /// Neither the machine profile nor the post declares it.
+    Both,
+}
+
+/// What asked for a coolant that was not posted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoolantRequest {
+    /// Automatic coolant, from the material's recommendation.
+    Automatic,
+    /// A toolpath's coolant setting, its own or the job's it follows.
+    Setting,
+    /// The toolpath's path: its start or one of its coolant events.
+    Path,
+}
+
+/// Why the coolant posted is not the one asked for: the machine profile,
+/// the post or both do not declare it. Hosts decide and group on these
+/// fields, never on [CoolantCause::reason].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoolantCause {
+    pub request: CoolantRequest,
+    /// The coolant asked for.
+    pub selected: ToolpathCoolant,
+    /// The coolant posted instead.
+    pub actual: ToolpathCoolant,
+    pub missing: CoolantMissing,
+    /// The machine profile's name.
+    pub machine: String,
+    /// The post's display name.
+    pub post: String,
+    /// The toolpath posted without it; none for the job's automatic coolant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
+}
+
+impl CoolantCause {
+    pub(crate) fn new(
+        request: CoolantRequest,
+        selected: ToolpathCoolant,
+        actual: ToolpathCoolant,
+        missing: CoolantMissing,
+        machine: &chipwise_tools::Machine,
+        dialect: &dyn tcp::Dialect,
+    ) -> Self {
+        Self {
+            request,
+            selected,
+            actual,
+            missing,
+            machine: machine.name.clone(),
+            post: dialect.display_name().into(),
+            operation: None,
+            setup: None,
+        }
+    }
+
+    /// The plain line naming what does not declare the selected coolant.
+    pub fn reason(&self) -> String {
+        unavailable_text(self.selected, self.missing, &self.machine, &self.post)
+    }
 }
 
 pub(crate) fn coolant_setting(
@@ -177,7 +255,13 @@ fn resolve_coolant(
         ("off", ToolpathCoolant::Off),
     ]
     .into_iter()
-    .filter_map(|(id, mode)| Some((id, coolant_unavailable(mode, machine, dialect, options)?)))
+    .filter_map(|(id, mode)| {
+        let missing = coolant_unavailable(mode, machine, dialect, options)?;
+        Some((
+            id,
+            unavailable_text(mode, missing, &machine.name, dialect.display_name()),
+        ))
+    })
     .collect();
     if let Some(value) = post_override.or(explicit) {
         let source = if post_override.is_some() {
@@ -191,6 +275,7 @@ fn resolve_coolant(
             recommended,
             reason: None,
             unsupported,
+            fallback: None,
         };
     }
 
@@ -210,10 +295,21 @@ fn resolve_coolant(
         "The {material} material profile recommends {}.",
         coolant_name(toolpath_coolant(recommended))
     );
-    if let Some(reason_unavailable) = unavailable {
+    let fallback = unavailable.map(|missing| {
+        CoolantCause::new(
+            CoolantRequest::Automatic,
+            toolpath_coolant(recommended),
+            toolpath_coolant(value),
+            missing,
+            machine,
+            dialect,
+        )
+    });
+    if let Some(cause) = &fallback {
         reason.push_str(&format!(
-            " {reason_unavailable}. Automatic coolant uses {}.",
-            coolant_name(toolpath_coolant(value))
+            " {}. Automatic coolant uses {}.",
+            cause.reason(),
+            coolant_name(cause.actual)
         ));
     }
     CoolantSetting {
@@ -222,6 +318,7 @@ fn resolve_coolant(
         recommended,
         reason: Some(reason),
         unsupported,
+        fallback,
     }
 }
 
@@ -234,7 +331,8 @@ pub(crate) fn toolpath_coolant(mode: PostCoolant) -> ToolpathCoolant {
     }
 }
 
-fn coolant_name(mode: ToolpathCoolant) -> &'static str {
+/// A coolant's plain name.
+pub fn coolant_name(mode: ToolpathCoolant) -> &'static str {
     match mode {
         ToolpathCoolant::Flood => "flood",
         ToolpathCoolant::Mist => "mist",
@@ -244,12 +342,14 @@ fn coolant_name(mode: ToolpathCoolant) -> &'static str {
     }
 }
 
+/// What does not declare a coolant, `None` when the machine and the post
+/// both can give it.
 pub(crate) fn coolant_unavailable(
     mode: ToolpathCoolant,
     machine: &chipwise_tools::Machine,
     dialect: &dyn tcp::Dialect,
     options: &tcp::Options,
-) -> Option<String> {
+) -> Option<CoolantMissing> {
     use chipwise_tools::Coolant as Capability;
 
     let capability = match mode {
@@ -259,25 +359,30 @@ pub(crate) fn coolant_unavailable(
         ToolpathCoolant::Off => None,
         ToolpathCoolant::ThroughTool => Some(Capability::ThroughSpindle),
     };
-    let name = coolant_name(mode);
     let machine_missing =
         capability.is_some_and(|capability| !machine.coolant.contains(&capability));
     let post_missing = dialect.coolant_code(mode, options).is_none();
     match (machine_missing, post_missing) {
-        (true, true) => Some(format!(
-            "Neither the {} machine profile nor the {} post declares {name}",
-            machine.name,
-            dialect.display_name()
-        )),
-        (true, false) => Some(format!(
-            "The {} machine profile does not declare {name}",
-            machine.name
-        )),
-        (false, true) => Some(format!(
-            "The {} post does not declare {name}",
-            dialect.display_name()
-        )),
+        (true, true) => Some(CoolantMissing::Both),
+        (true, false) => Some(CoolantMissing::Machine),
+        (false, true) => Some(CoolantMissing::Post),
         (false, false) => None,
+    }
+}
+
+fn unavailable_text(
+    mode: ToolpathCoolant,
+    missing: CoolantMissing,
+    machine: &str,
+    post: &str,
+) -> String {
+    let name = coolant_name(mode);
+    match missing {
+        CoolantMissing::Both => {
+            format!("Neither the {machine} machine profile nor the {post} post declares {name}")
+        }
+        CoolantMissing::Machine => format!("The {machine} machine profile does not declare {name}"),
+        CoolantMissing::Post => format!("The {post} post does not declare {name}"),
     }
 }
 
@@ -540,6 +645,100 @@ mod tests {
         );
         assert_eq!(setting.recommended, PostCoolant::Flood);
         assert_eq!(setting.source, "auto");
+    }
+
+    /// Automatic coolant that falls back says, typed, what does not declare
+    /// the recommended coolant: the machine profile, the post or both, with
+    /// the coolant asked for and the one used. Its line is the setting's
+    /// reason. A recommendation that can be given, or a chosen coolant, has
+    /// no fallback.
+    #[test]
+    fn automatic_coolant_fallback_types_what_is_missing() {
+        use ToolpathCoolant as Mode;
+        use chipwise_tools::Coolant::{Air, Flood, Mist};
+        let generic = crate::catalogs::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let name = generic.name.clone();
+        let linuxcnc = tcp::lookup("linuxcnc").unwrap();
+        let air_via_m7 = tcp::Options {
+            air_via_m7: true,
+            ..tcp::Options::default()
+        };
+        let resolve = |material: &str,
+                       coolant: Coolant,
+                       declared: &[chipwise_tools::Coolant],
+                       options: &tcp::Options| {
+            let mut machine = generic.clone();
+            machine.coolant = declared.to_vec();
+            resolve_coolant(
+                material,
+                &coolant,
+                None,
+                &machine,
+                linuxcnc.as_ref(),
+                options,
+            )
+        };
+        let default = Job::default().material;
+        let defaults = tcp::Options::default();
+        for (material, declared, selected, actual, missing, reason) in [
+            (
+                default.as_str(),
+                &[Air, Mist][..],
+                Mode::Flood,
+                Mode::Mist,
+                CoolantMissing::Machine,
+                format!(
+                    "The {default} material profile recommends flood. The {name} machine profile does not declare flood. Automatic coolant uses mist."
+                ),
+            ),
+            (
+                "acetal",
+                &[Flood, Mist, Air][..],
+                Mode::Air,
+                Mode::Off,
+                CoolantMissing::Post,
+                "The acetal material profile recommends air blast. The LinuxCNC post does not declare air blast. Automatic coolant uses off."
+                    .into(),
+            ),
+            (
+                "acetal",
+                &[Flood, Mist][..],
+                Mode::Air,
+                Mode::Off,
+                CoolantMissing::Both,
+                format!(
+                    "The acetal material profile recommends air blast. Neither the {name} machine profile nor the LinuxCNC post declares air blast. Automatic coolant uses off."
+                ),
+            ),
+        ] {
+            let setting = resolve(material, Coolant::Auto, declared, &defaults);
+            let cause = setting.fallback.expect(&reason);
+            assert_eq!(
+                (cause.selected, cause.actual, cause.missing),
+                (selected, actual, missing),
+                "{reason}"
+            );
+            assert_eq!(cause.request, CoolantRequest::Automatic, "{reason}");
+            assert_eq!(toolpath_coolant(setting.value), actual, "{reason}");
+            assert_eq!(setting.reason.as_deref(), Some(reason.as_str()));
+            assert_eq!((cause.operation, cause.setup), (None, None), "{reason}");
+        }
+        // What hosts read: the cause's own fields, not the reason.
+        let cause = resolve(&default, Coolant::Auto, &[Air, Mist], &defaults)
+            .fallback
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&cause).unwrap(),
+            json!({"request":"automatic", "selected":"flood", "actual":"mist",
+                "missing":"machine", "machine":name, "post":"LinuxCNC"})
+        );
+        let air = resolve("acetal", Coolant::Auto, &[Air], &air_via_m7);
+        assert!(air.fallback.is_none());
+        assert_eq!(air.value, PostCoolant::Air);
+        // A chosen coolant the post lacks is posted off, and said so, as
+        // each toolpath is published.
+        let chosen = resolve("acetal", Coolant::Air, &[Air], &defaults);
+        assert!(chosen.fallback.is_none() && chosen.reason.is_none());
     }
 
     #[test]

@@ -53,7 +53,10 @@ pub use model::{
     SetupAxes, SetupAxis, SetupFixture, SetupHeights, Size, StepReference, Stock, StockAccuracy,
     ToolLibrary, Workholding,
 };
-pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
+pub use settings::{
+    CoolantCause, CoolantMissing, CoolantRequest, JobPreferences, MachineOverrides, ToolSelection,
+    coolant_name,
+};
 
 pub use fixtures::{Fixture, FixtureKind, Fixtures};
 
@@ -1294,7 +1297,8 @@ fn plan_job(
     });
     let mut programs = Vec::with_capacity(job.setups.len());
     let mut cutting_operations = HashSet::new();
-    // Why a published path's coolant was posted off, by operation.
+    // The coolant a published path asked for that was posted off, and what
+    // does not declare it, by operation.
     let mut coolant_off = HashMap::new();
     let mut operation_outcomes: Vec<OperationOutcome> = Vec::with_capacity(job.operations.len());
     let mut blocking_reasons = Vec::new();
@@ -2164,8 +2168,8 @@ fn plan_job(
                             pass,
                         });
                     }
-                    if let Some(reason) = planned.coolant_off {
-                        coolant_off.insert(id.clone(), reason);
+                    if let Some(missing) = planned.coolant_off {
+                        coolant_off.insert(id.clone(), missing);
                     }
                     toolpaths.push(path);
                 }
@@ -2431,7 +2435,7 @@ fn plan_job(
     // A coolant the machine or the post cannot give is a warning (Gardner,
     // 2026-12-09): the toolpath is posted with the coolant off instead, as
     // it was published, and the line says so. The setting is named first,
-    // then what the path asked for.
+    // then what the path asked for. The typed cause goes with the line.
     let mut coolant_blocked = HashSet::new();
     for program in &programs {
         for path in &program.toolpaths {
@@ -2443,16 +2447,33 @@ fn plan_job(
                         .ok()
                 })
                 .unwrap_or_else(|| settings::toolpath_coolant(effective_coolant));
-            let Some(reason) =
-                coolant_unavailable(setting).or_else(|| coolant_off.get(&id).cloned())
+            let Some((request, selected, missing)) = coolant_unavailable(setting)
+                .map(|missing| (CoolantRequest::Setting, setting, missing))
+                .or_else(|| {
+                    let &(mode, missing) = coolant_off.get(&id)?;
+                    Some((CoolantRequest::Path, mode, missing))
+                })
             else {
                 continue;
             };
             if coolant_blocked.insert(id.clone()) {
+                let cause = CoolantCause {
+                    operation: Some(id.clone()),
+                    setup: Some(program.setup.clone()),
+                    ..CoolantCause::new(
+                        request,
+                        selected,
+                        CoolantMode::Off,
+                        missing,
+                        machine,
+                        dialect.as_ref(),
+                    )
+                };
                 blockers.push(json!({
                     "kind":"unsupported_coolant", "severity":"warning",
-                    "text":format!("{reason}, so it is posted with the coolant off."),
+                    "text":format!("{}, so it is posted with the coolant off.", cause.reason()),
                     "target":{"op":id, "setup":program.setup},
+                    "coolantCause":cause,
                 }));
             }
         }
@@ -2615,10 +2636,11 @@ fn plan_job(
     }));
     if coolant.value != coolant.recommended
         && let Some(reason) = &coolant.reason
+        && let Some(cause) = &coolant.fallback
     {
         notes.push(
             json!({"kind":"coolant_fallback", "severity":"note", "text":reason,
-            "target":{"field":"coolant"}}),
+            "target":{"field":"coolant"}, "coolantCause":cause}),
         );
     }
     notes.extend(

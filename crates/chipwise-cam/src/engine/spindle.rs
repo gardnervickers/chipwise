@@ -9,7 +9,7 @@ use super::{
     PlannedOperation,
     spec::{self, CoolantLookup},
 };
-use crate::Operation;
+use crate::{CoolantMissing, Operation};
 
 /// The start a planned path asks for. `None` when its strategy chose no
 /// speed; a path that cuts is refused for that, see [`unstarted`].
@@ -21,15 +21,19 @@ pub(crate) fn start(operation: &Operation, planned: &PlannedOperation) -> Option
     })
 }
 
-/// Why the machine or the post cannot give a coolant, `None` when it can.
-/// Read only as a plan is published, after reuse, so it keys no plan.
-pub(crate) type Unavailable<'a> = &'a dyn Fn(CoolantMode) -> Option<String>;
+/// What of the machine and the post cannot give a coolant, `None` when
+/// both can. Read only as a plan is published, after reuse, so it keys no
+/// plan.
+pub(crate) type Unavailable<'a> = &'a dyn Fn(CoolantMode) -> Option<CoolantMissing>;
+
+/// A coolant posted off, and what does not declare it.
+pub(crate) type Missing = (CoolantMode, CoolantMissing);
 
 /// Why a start's coolant and the path's first own coolant event were
 /// posted off, the event by its input span.
 pub(crate) struct PostedOff {
-    start: Option<String>,
-    path: Option<(usize, String)>,
+    start: Option<Missing>,
+    path: Option<(usize, Missing)>,
 }
 
 /// A coolant the machine or the post cannot give is posted off (Gardner,
@@ -42,11 +46,9 @@ pub(crate) fn post_available(
     unavailable: Unavailable<'_>,
 ) -> PostedOff {
     let off = |mode: &mut CoolantMode| {
-        let reason = unavailable(*mode);
-        if reason.is_some() {
-            *mode = CoolantMode::Off;
-        }
-        reason
+        let missing = unavailable(*mode)?;
+        let asked = std::mem::replace(mode, CoolantMode::Off);
+        Some((asked, missing))
     };
     let start = start
         .as_mut()
@@ -67,7 +69,7 @@ impl PostedOff {
     /// Why the first coolant posted off was, in the order the published
     /// path gives them: a path event the chain kept ahead of the start
     /// comes first.
-    pub(crate) fn reason(self, published: &ValidatedToolpath) -> Option<String> {
+    pub(crate) fn reason(self, published: &ValidatedToolpath) -> Option<Missing> {
         match (self.path, self.start) {
             (Some((at, path)), Some(start)) => Some(if published.published_span(at) == Some(at) {
                 path
@@ -222,13 +224,20 @@ mod tests {
                 tag: MoveTag::default(),
             }],
         };
-        let reason = |mode: CoolantMode| format!("{mode:?} missing");
-        let missing = |mode: CoolantMode| matches!(mode, Mist | Air | ThroughTool);
+        // Each mode lacks something different, so the cause names which.
+        let lacks = |mode: CoolantMode| match mode {
+            Mist => Some(CoolantMissing::Machine),
+            Air => Some(CoolantMissing::Post),
+            ThroughTool => Some(CoolantMissing::Both),
+            _ => None,
+        };
+        let reason = |mode: CoolantMode| (mode, lacks(mode).unwrap());
+        let missing = |mode: CoolantMode| lacks(mode).is_some();
         let posted = |mode: CoolantMode| if missing(mode) { Off } else { mode };
         let asked = std::cell::RefCell::new(Vec::new());
         let unavailable = |mode: CoolantMode| {
             asked.borrow_mut().push(mode);
-            missing(mode).then(|| reason(mode))
+            lacks(mode)
         };
         let started = |coolant| OperationStart {
             rpm: 10_000.0,
