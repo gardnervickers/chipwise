@@ -507,10 +507,12 @@ impl LoweredSetup {
         if prior.is_none()
             && let Some(post) = post
             && (post.path_mode == Some(PathMode::Blend) || chain::controller_blends(post))
+            // The controller's own rounding of rotary motion is not swept.
+            && !chain::leave_rotary_rounding_unchecked(&env.machine, &program.toolpaths, post)
         {
-            if env.machine.rotaries().is_empty()
-                && let Some(stock) = body_stock
-            {
+            // Certification picks the moves that hold every rotary, with
+            // any number of them, and sweeps each at its own tool axis.
+            if let Some(stock) = body_stock {
                 let scene = chain::clearance_scene(&env.part, &meshes, inputs.allowance)
                     .map_err(|error| error.to_string())?;
                 chain::certify_blending(
@@ -521,7 +523,7 @@ impl LoweredSetup {
                     &inputs.tools(),
                     post,
                 );
-            } else if env.machine.rotaries().is_empty() {
+            } else {
                 chain::certify_blending_in(
                     &lowering,
                     &program.toolpaths,
@@ -529,14 +531,6 @@ impl LoweredSetup {
                     &inputs.tools(),
                     post,
                     memo.map(|memo| &memo.blends),
-                );
-            } else if chain::controller_blends(post) {
-                // The emitter never blends rotary motion, and the
-                // controller's own rounding of it is not swept.
-                chain::leave_blending_unchecked(
-                    &program.toolpaths,
-                    post,
-                    "rotary moves are not swept with corner rounding",
                 );
             }
         }

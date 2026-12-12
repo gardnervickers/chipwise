@@ -148,6 +148,146 @@ fn budgeted_blends_are_modal_and_shorten_segmented_timing() {
     assert_eq!(protected.text.matches("G64 ").count(), 1);
 }
 
+/// Two zigzag runs of six cuts at 2 mm in Z, each holding its rotaries, and
+/// one cut between them that turns from `locked` to `turned` (ABC).
+fn locked_runs(profile: &str, locked: [f64; 3], turned: [f64; 3]) -> Job {
+    let at = |x: f64, y: f64, [a, b, c]: [f64; 3]| [x, y, 2.0, a, b, c];
+    let zig = |i: usize| if i % 2 == 0 { 0.0 } else { 8.0 };
+    let mut ends: Vec<Joints> = (0..7).map(|i| at(zig(i), 0.5 * i as f64, locked)).collect();
+    ends.extend((0..7).map(|i| at(zig(i) + 1.0, 3.0 + 0.5 * i as f64, turned)));
+    let items = ends
+        .windows(2)
+        .enumerate()
+        .map(|(i, pair)| {
+            let mut item = line(pair[0], pair[1]);
+            if let chipwise_kinematics::LoweredItem::Move(motion) = &mut item {
+                motion.start_s = 2.0 * i as f64;
+            }
+            item
+        })
+        .collect();
+    Job::new(profile, items)
+}
+
+/// From #550: corners between cuts that hold every rotary blend as three-axis
+/// corners do, on a table, a mixed, a head and a table-table machine at
+/// oblique angles. The cut that turns, and the corners at either end of it,
+/// stay exact. That includes a C turn under a vertical tool, whose tool axis
+/// is the same at both ends. The prediction, the readback and the replay
+/// give each block the same allowance. Exact, the ISO post and the pivot
+/// post write no blend, and the readback refuses a blended block that turns.
+#[test]
+fn locked_rotary_corners_blend_and_turns_stay_exact() {
+    let blend = Options {
+        path_mode: Some(PathMode::Blend),
+        ..Options::default()
+    };
+    let exact = Options {
+        path_mode: Some(PathMode::Exact),
+        ..Options::default()
+    };
+    let xyz = locked_runs("xyz", [0.0; 3], [0.0; 3]);
+    let tcp = chipwise_post::tcp::lookup("linuxcnc-tcp").unwrap();
+    let three_axis = chipwise_post::tcp::controller_blend_mm(&xyz.request(), tcp.as_ref(), &blend);
+    let allowance = three_axis[1];
+    assert!(allowance > 0.0);
+    // Every corner of the XYZ program blends. The first cut after the tool
+    // change and the last cut end exact.
+    assert_eq!(three_axis[1..12], [allowance; 11]);
+    assert_eq!((three_axis[0], three_axis[12]), (0.0, 0.0));
+    let cases = [
+        ("xyz", [0.0; 3], [0.0; 3]),
+        ("xyza-table-tcp", [30.0, 0.0, 0.0], [35.0, 0.0, 0.0]),
+        ("xyzac-table-table", [-35.0, 0.0, 20.0], [-35.0, 0.0, 50.0]),
+        ("xyzac-table-table", [0.0, 0.0, 20.0], [0.0, 0.0, 50.0]),
+        ("xyzbc-head-head", [0.0, 25.0, 40.0], [0.0, 30.0, 40.0]),
+        ("xyzbc-head-table", [0.0, -30.0, 115.0], [0.0, -30.0, 140.0]),
+    ];
+    // The replay's own reading of every case, checked after all of them.
+    let mut unreplayed = Vec::new();
+    for (profile, locked, turned) in cases {
+        let job = locked_runs(profile, locked, turned);
+        let rotary = !job.machine.rotaries().is_empty();
+        // Moves 0 to 5 hold `locked`, 6 turns, 7 to 12 hold `turned`.
+        let blended = |i: usize| (1..12).contains(&i) && (!rotary || !(5..7).contains(&i));
+        let predicted =
+            chipwise_post::tcp::controller_blend_mm(&job.request(), tcp.as_ref(), &blend);
+        assert_eq!(predicted.len(), 13, "{profile}");
+        for (i, &mm) in predicted.iter().enumerate() {
+            let expected = if blended(i) { allowance } else { 0.0 };
+            assert_eq!(mm, expected, "{profile} {locked:?} move {i}");
+        }
+        let posted = job.post("linuxcnc-tcp", &blend);
+        assert_eq!(posted.path_control[0].mode, "G64", "{profile}");
+        assert_eq!(posted.path_control[0].tolerance_mm, Some(allowance));
+        assert_eq!(posted.checks.max_blend_deviation_mm, allowance);
+        assert_eq!(posted.decoded_moves.len(), 13, "{profile}");
+        // Each decoded block's allowance is the larger rounding at its two ends.
+        for motion in &posted.decoded_moves {
+            let i = motion.move_index;
+            let before = i.checked_sub(1).map_or(0.0, |before| predicted[before]);
+            assert_eq!(motion.blend_mm, before.max(predicted[i]), "{profile} {i}");
+        }
+        if rotary {
+            assert_eq!(posted.decoded_moves[6].blend_mm, 0.0, "{profile}");
+        }
+        let kin = job.machine.kinematics(&job.setup).unwrap();
+        let replay = decode_with_tools(
+            &posted.text,
+            &posted.machine_config,
+            kin.as_ref(),
+            &[],
+            None,
+            &posted.gauge_lengths,
+        );
+        let replayed: Vec<_> = replay.moves.iter().map(|m| m.blend_mm).collect();
+        let read: Vec<_> = posted.decoded_moves.iter().map(|m| m.blend_mm).collect();
+        let errors: Vec<_> = replay
+            .findings
+            .iter()
+            .filter(|f| f.severity == Severity::Error)
+            .map(|f| (f.code.clone(), f.line))
+            .collect();
+        if !errors.is_empty() || replayed != read {
+            unreplayed.push((profile, locked, errors, replayed, read));
+        }
+
+        let explicit = job.post("linuxcnc-tcp", &exact);
+        assert!(!explicit.text.contains("G64"), "{profile}");
+        assert_eq!(explicit.path_control[0].mode, "G61");
+        let mut unsupported = vec!["iso-tcp"];
+        if job.machine.rotaries().len() < 2 {
+            unsupported.push("linuxcnc-pivot");
+        }
+        for dialect in unsupported {
+            let post = chipwise_post::tcp::lookup(dialect).unwrap();
+            let none =
+                chipwise_post::tcp::controller_blend_mm(&job.request(), post.as_ref(), &blend);
+            assert_eq!(none, [0.0; 13], "{profile} {dialect}");
+            let posted = job.post(dialect, &blend);
+            assert!(!posted.text.contains("G64"), "{profile} {dialect}");
+            assert!(posted.decoded_moves.iter().all(|m| m.blend_mm == 0.0));
+        }
+
+        if let Some(axis) = job.machine.rotaries().first() {
+            // Turn the first rotary by a degree in a blended block.
+            let i = axis.name.index() - 3;
+            let line = posted.move_lines[1].lines.unwrap().first;
+            let turning = super::mutate(&posted.text, line, |block| {
+                format!("{block} {}{}", axis.name.as_str(), locked[i] + 1.0)
+            });
+            let refusal = job.verify("linuxcnc-tcp", &blend, &turning);
+            assert_eq!(refusal.kind, super::ErrorKind::Readback, "{refusal}");
+            assert!(
+                refusal.message.contains("blend allowance"),
+                "{profile}: {refusal}"
+            );
+        }
+    }
+    // The independent replay bounds each blend the readback reserves.
+    assert!(unreplayed.is_empty(), "{unreplayed:#?}");
+}
+
 #[test]
 fn tcp_clamp_uses_the_largest_safe_feed_on_the_decimal_grid() {
     let from = [100.0, 2.0, 10.0, 30.0, 0.0, 0.0];

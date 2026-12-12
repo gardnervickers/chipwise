@@ -770,8 +770,16 @@ fn check_piece(
             message,
         )
     };
+    // With rotaries, the decoded block itself must hold every joint, under
+    // the controller's TCP on commanded angles, for the rounding to be the
+    // tip's.
+    let locked = !plan.multi
+        || (!plan.pivot
+            && !plan.vector
+            && segment.interpolation == Interpolation::Tcp
+            && segment.start_rotary() == segment.end_rotary());
     if blend_mm > 0.0
-        && (plan.multi
+        && (!locked
             || piece.spline.is_some()
             || piece.cycle_code.is_some()
             || !super::blend_candidate(motion)

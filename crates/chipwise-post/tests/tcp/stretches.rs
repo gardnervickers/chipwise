@@ -72,12 +72,14 @@ fn jobs() -> Vec<(&'static str, Job, Options)> {
     };
     vec![
         ("linuxcnc-tcp", three_operations("xyz"), Options::default()),
-        ("linuxcnc-tcp", three_operations("xyz"), blend),
+        ("linuxcnc-tcp", three_operations("xyz"), blend.clone()),
         (
             "linuxcnc-tcp",
             three_operations("xyza-table-tcp"),
             Options::default(),
         ),
+        // The table holds its index through every cut, so each run blends.
+        ("linuxcnc-tcp", three_operations("xyza-table-tcp"), blend),
         (
             "linuxcnc-pivot",
             three_operations("xyza-table-tcp"),
@@ -269,6 +271,9 @@ fn kept_stretches_hold_a_locked_rapid_to_its_clearance_as_a_fresh_readback_does(
 
         certify(&mut job, true);
         let certified = format!("{:?}", fresh(&job).unwrap());
+        // A blend is written for the locked table as for three axes.
+        let blends = options.path_mode == Some(PathMode::Blend);
+        assert_eq!(certified.contains("G64 P"), blends, "{dialect}");
         // The first operation is kept from the refused post; the second
         // post keeps the other two, and the third takes all three.
         for _ in 0..2 {

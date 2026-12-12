@@ -18,8 +18,8 @@ use chipwise_geom::{
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{
-    IDENTITY, JointName, Joints, Kinematics, Lowered, LoweredItem, LoweredSpline, Point, Setup,
-    TcpMotion, TcpMove, add, norm, scale, sub,
+    IDENTITY, JointName, Joints, Kinematics, Lowered, LoweredItem, LoweredSpline, MachineModel,
+    Point, Setup, TcpMotion, TcpMove, add, norm, scale, sub,
 };
 use chipwise_toolpath::{
     CompensationChange, CompensationSide, CubicSpline, Feed, MAX_WEAR_RADIUS_MM, MachineEvent,
@@ -43,12 +43,109 @@ const MAX_INVERSE_PER_MINUTE: f64 = 99_999.0;
 pub(super) const SYNC_PITCH_FORMAT: NumberFormat = NumberFormat { decimals: 9 };
 const PATH_FORMAT: NumberFormat = NumberFormat { decimals: 9 };
 
-/// Fixed-axis XYZ feed motion eligible for controller blending.
+/// Fixed-axis feed motion eligible for controller blending: a straight cut
+/// at a G94 feed, without wear compensation or a rewind, whose physical
+/// rotary joints all stay where they are. With every joint locked, the
+/// commanded linear axes are a rigid image of the part-frame tip, so a
+/// rounding bound on them bounds the tip alike with any number of rotaries.
+/// An equal tool axis is not enough: a table can turn the part about it.
 pub fn blend_candidate(motion: &TcpMove) -> bool {
     matches!(motion.motion, TcpMotion::Linear)
         && motion.semantic == MoveKind::Cut
         && matches!(motion.feed, Feed::PerMinute(_))
         && motion.tag.as_ref().is_none_or(|tag| tag.wear.is_none())
+        && abc(motion.from) == abc(motion.to)
+        && !motion.flags.rewind
+}
+
+/// The G64 P a post may spend on blend candidates before per-operation
+/// caps, or zero where its path control cannot round them: only LinuxCNC's
+/// TCP post, with an explicit blend over an exact start. With rotaries the
+/// controller's TCP must be engaged on commanded angles, so the rounding is
+/// in the commanded tip coordinates and the joints hold the written angles.
+pub(super) fn path_blend_mm(
+    machine: &MachineModel,
+    dialect: &dyn Dialect,
+    options: &Options,
+    budget: ToleranceBudget,
+) -> f64 {
+    let rotary_tcp = || {
+        options.orientation == Orientation::Angles
+            && matches!(
+                dialect.switch(machine, options),
+                Ok(Switch::SeparateM { .. })
+            )
+    };
+    if options.path_mode == Some(PathMode::Blend)
+        && dialect.id() == "linuxcnc-tcp"
+        && start_path_control(dialect.descriptor(), options).0
+        && (machine.rotaries().is_empty() || rotary_tcp())
+    {
+        blend_tolerance_mm(budget, options.blend_tolerance_mm.unwrap_or(0.01))
+    } else {
+        0.0
+    }
+}
+
+/// Canonical sources, as (operation, span, index), a post may write as
+/// native splines. Their chords never blend, written natively or not.
+pub(super) fn spline_sources(
+    request: &Request<'_>,
+    dialect: &dyn Dialect,
+    options: &Options,
+) -> BTreeMap<(usize, u32, u32), usize> {
+    if !options.native_splines
+        || !request.machine.rotaries().is_empty()
+        || !dialect.supports_xy_cubic_splines()
+    {
+        return BTreeMap::new();
+    }
+    let (exact, baseline, _) = start_path_control(dialect.descriptor(), options);
+    if !exact && baseline != "off" {
+        return BTreeMap::new();
+    }
+    request
+        .lowered
+        .splines
+        .iter()
+        .enumerate()
+        .map(|(index, s)| ((s.op, s.source.span, s.source.index), index))
+        .collect()
+}
+
+/// The XYZ word format: the options', the profile's, or the dialect's.
+pub(super) fn linear_format(
+    machine: &MachineModel,
+    options: &Options,
+    desc: Descriptor,
+) -> NumberFormat {
+    let profile_decimals = machine
+        .machine()
+        .additional_fields
+        .get("decimals")
+        .and_then(|value| value.as_u64())
+        .and_then(|value| usize::try_from(value).ok());
+    num(options
+        .linear_decimals
+        .or(profile_decimals)
+        .unwrap_or(desc.linear_decimals))
+}
+
+/// A blend candidate written as one straight block that moves the tip on
+/// the NC grid, outside every native spline source.
+pub(super) fn blend_line(
+    motion: &TcpMove,
+    frame: Frame,
+    linear: NumberFormat,
+    splines: &BTreeMap<(usize, u32, u32), usize>,
+) -> Result<bool, String> {
+    if !blend_candidate(motion)
+        || splines.contains_key(&(motion.op, motion.source.span, motion.source.index))
+    {
+        return Ok(false);
+    }
+    let point = |joints| grid(linear, frame.work_point(xyz(joints)));
+    Ok(point(motion.from)? != point(motion.to)?)
 }
 
 /// Blend allowance after reserving the other stages and post rounding.
@@ -215,6 +312,8 @@ struct Writer<'a> {
     move_index: usize,
     at: Option<At<'a>>,
     native_splines: BTreeMap<(usize, u32, u32), &'a LoweredSpline>,
+    /// Every source of [Self::native_splines] before any is written.
+    spline_sources: BTreeMap<(usize, u32, u32), usize>,
     blend_mm: f64,
     active_blend_mm: f64,
 }
@@ -409,12 +508,7 @@ pub(super) fn emit<'a>(
             "Blend tolerance must be positive and at most 1000000 mm".into(),
         ));
     }
-    let blend_mm =
-        if options.path_mode == Some(PathMode::Blend) && dialect.id() == "linuxcnc-tcp" && !multi {
-            blend_tolerance_mm(budget, blend_cap)
-        } else {
-            0.0
-        };
+    let blend_mm = path_blend_mm(machine, dialect, options, budget);
     let precision = chipwise_kinematics::precision::PostPrecision::new(post_share);
     let linearization_mm = precision.linearization_mm();
     let rounding_mm = precision.rounding_mm();
@@ -424,16 +518,7 @@ pub(super) fn emit<'a>(
             .copied()
             .fold(o.axis_lever, f64::max)
     });
-    let profile_decimals = machine
-        .machine()
-        .additional_fields
-        .get("decimals")
-        .and_then(|value| value.as_u64())
-        .and_then(|value| usize::try_from(value).ok());
-    let linear = num(options
-        .linear_decimals
-        .or(profile_decimals)
-        .unwrap_or(desc.linear_decimals));
+    let linear = linear_format(machine, options, desc);
     let rotary = (desc.rotary_decimals..=9).map(num).find(|n| {
         (n.quantum() * 0.5 * rotaries.len() as f64).to_radians() * lever <= rounding_mm * 0.5
     });
@@ -476,28 +561,15 @@ pub(super) fn emit<'a>(
         ));
     }
     let config = machine_config(request, switch, desc, start, tools);
-    let mut native_splines =
-        if options.native_splines && !multi && dialect.supports_xy_cubic_splines() {
-            request
-                .lowered
-                .splines
-                .iter()
-                .map(|s| ((s.op, s.source.span, s.source.index), s))
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
     // Blending relies on the start blocks' exact path. Native splines run in
     // exact path, or with no path mode written in the controller's own, which
     // rounds only where a spline meets a line (#363).
-    let (exact, baseline, _) = start_path_control(desc, options);
-    let mut blend_mm = blend_mm;
-    if !exact {
-        blend_mm = 0.0;
-        if baseline != "off" {
-            native_splines.clear();
-        }
-    }
+    let (_, baseline, _) = start_path_control(desc, options);
+    let spline_sources = spline_sources(request, dialect, options);
+    let native_splines = spline_sources
+        .iter()
+        .map(|(&key, &index)| (key, &request.lowered.splines[index]))
+        .collect();
     let mut writer = Writer {
         blocks: store.map(|s| super::blocks::Run::new(&request.lowered.ops, s)),
         request,
@@ -523,6 +595,7 @@ pub(super) fn emit<'a>(
         move_index: moves.partition_point(|(item, _)| *item < stretch.items.0),
         at: first.map(|(item, motion)| At { item, motion }),
         native_splines,
+        spline_sources,
         blend_mm,
         active_blend_mm: 0.0,
         plan: Plan {
@@ -1108,20 +1181,8 @@ impl<'a> Writer<'a> {
     }
 
     fn blend_line(&self, motion: &TcpMove) -> Result<bool, Error> {
-        if !blend_candidate(motion)
-            || self.native_splines.contains_key(&(
-                motion.op,
-                motion.source.span,
-                motion.source.index,
-            ))
-        {
-            return Ok(false);
-        }
-        let point = |joints| {
-            grid(self.linear, self.plan.frame.work_point(xyz(joints)))
-                .map_err(|message| self.bad(message))
-        };
-        Ok(point(motion.from)? != point(motion.to)?)
+        blend_line(motion, self.plan.frame, self.linear, &self.spline_sources)
+            .map_err(|message| self.bad(message))
     }
 
     fn range(&self, first: usize) -> Option<Lines> {
