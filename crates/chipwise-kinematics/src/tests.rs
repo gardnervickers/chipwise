@@ -56,7 +56,7 @@ fn xyza_respects_rotation_order_pivot_and_sign() {
         sign: -1.0,
         ..rotary()
     };
-    let machine = XyzA::new(transform, axis).unwrap();
+    let machine = RotaryChain::new(transform, XYZ.map(Joint::new), vec![axis]).unwrap();
     let joints = [6.0, 1.0, 9.0, 90.0, 0.0, 0.0];
     let pose = machine.forward(joints);
     close(pose.tip, [1.0, -4.0, 3.0]);
@@ -66,7 +66,7 @@ fn xyza_respects_rotation_order_pivot_and_sign() {
 
 #[test]
 fn xyza_preserves_winding_and_right_handed_physical_rotation() {
-    let machine = XyzA::new(IDENTITY, rotary()).unwrap();
+    let machine = RotaryChain::new(IDENTITY, XYZ.map(Joint::new), vec![rotary()]).unwrap();
     let pose = machine.forward([6.0, 0.0, 9.0, 810.0, 0.0, 0.0]);
     close(pose.tip, [6.0, 9.0, 0.0]);
     close(pose.axis, [0.0, 1.0, 0.0]);
@@ -81,13 +81,14 @@ fn xyza_preserves_winding_and_right_handed_physical_rotation() {
 
 #[test]
 fn inverse_rejects_unreachable_orientation_and_rotary_travel() {
-    let machine = XyzA::new(
+    let machine = RotaryChain::new(
         IDENTITY,
-        RotaryAxis {
+        XYZ.map(Joint::new),
+        vec![RotaryAxis {
             min: -20.0,
             max: 20.0,
             ..rotary()
-        },
+        }],
     )
     .unwrap();
     let pose = Pose {
@@ -109,15 +110,15 @@ fn inverse_rejects_unreachable_orientation_and_rotary_travel() {
 fn parallel_axis_inverse_finds_the_nearest_angle_within_linear_travel() {
     let mut linear = XYZ.map(Joint::new);
     linear[0].max = Some(0.5);
-    let machine = XyzA::with_joints(
+    let machine = RotaryChain::with_work_limits(
         IDENTITY,
         linear,
-        RotaryAxis {
+        vec![RotaryAxis {
             axis: SPINDLE_AXIS,
             min: -100.0,
             max: 100.0,
             ..rotary()
-        },
+        }],
     )
     .unwrap();
     let pose = Pose {
@@ -134,18 +135,46 @@ fn parallel_axis_inverse_finds_the_nearest_angle_within_linear_travel() {
 }
 
 #[test]
+fn single_table_returns_every_disjoint_travel_interval_even_when_near_fits() {
+    let mut linear = XYZ.map(Joint::new);
+    linear[0].max = Some(0.5);
+    let axis = RotaryAxis {
+        axis: SPINDLE_AXIS,
+        min: -100.0,
+        max: 100.0,
+        ..rotary()
+    };
+    let pose = Pose {
+        tip: [1.0, 0.0, 0.0],
+        axis: SPINDLE_AXIS,
+    };
+    let near = [0.0, 1.0, 0.0, 90.0, 0.0, 0.0];
+    // X = cos(A) leaves [-100, -60] and [60, 100] degrees.
+    let chain = RotaryChain::new(IDENTITY, linear, vec![axis]).unwrap();
+    let solutions = chain
+        .inverse_with_machine_offsets(pose, near, 0.0, [0.0; 6])
+        .unwrap();
+    assert!(solutions.continuous);
+    close(solutions.best, near);
+    let mut angles: Vec<_> = solutions.candidates().map(|joint| joint[3]).collect();
+    angles.sort_by(f64::total_cmp);
+    assert_eq!(angles.len(), 2, "{angles:?}");
+    close([angles[0], angles[1]], [-60.0, 90.0]);
+}
+
+#[test]
 fn parallel_axis_inverse_joins_continuous_travel_across_zero() {
     let mut linear = XYZ.map(Joint::new);
     linear[0].min = Some(0.0);
-    let machine = XyzA::with_joints(
+    let machine = RotaryChain::with_work_limits(
         IDENTITY,
         linear,
-        RotaryAxis {
+        vec![RotaryAxis {
             axis: SPINDLE_AXIS,
             min: -100.0,
             max: 100.0,
             ..rotary()
-        },
+        }],
     )
     .unwrap();
     let pose = Pose {
@@ -374,7 +403,7 @@ fn vector_inverse_applies_machine_rotary_limits_before_winding_selection() {
         max: 480.,
         ..rotary()
     };
-    let single = XyzA::new(IDENTITY, a.clone()).unwrap();
+    let single = RotaryChain::new(IDENTITY, XYZ.map(Joint::new), vec![a.clone()]).unwrap();
     let xyz = [8., 4., 5., 90., 0., 0.];
     let pose = single.forward(xyz);
     let rebased = single
@@ -592,3 +621,5 @@ fn coincident_rotary_directions_choose_the_nearest_continuous_solution() {
     close(table.forward(inverse.best).tip, target.tip);
     close(table.forward(inverse.best).axis, target.axis);
 }
+
+mod single_a;

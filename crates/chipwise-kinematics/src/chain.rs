@@ -12,6 +12,7 @@ pub struct RotaryChain {
     rotary: Vec<RotaryAxis>,
     indices: Vec<usize>,
     table_count: usize,
+    linear_limits_in_work_frame: bool,
 }
 
 impl RotaryChain {
@@ -70,7 +71,20 @@ impl RotaryChain {
             rotary,
             indices,
             table_count,
+            linear_limits_in_work_frame: false,
         })
+    }
+
+    /// Construct a chain whose XYZ bounds apply directly to work coordinates.
+    /// A profile instead uses [Self::new] and supplies carriage offsets at inversion.
+    pub fn with_work_limits(
+        work_from_part: Transform,
+        linear: [Joint; 3],
+        rotary: Vec<RotaryAxis>,
+    ) -> Result<Self, Error> {
+        let mut chain = Self::new(work_from_part, linear, rotary)?;
+        chain.linear_limits_in_work_frame = true;
+        Ok(chain)
     }
 
     fn stages(
@@ -87,6 +101,9 @@ impl RotaryChain {
     }
 
     fn head_at(&self, joints: Joints, gauge_length: f64) -> (Point, Point) {
+        if self.table_count == self.rotary.len() {
+            return ([0.0; 3], SPINDLE_AXIS);
+        }
         let gauge_to_zero_tip = scale(SPINDLE_AXIS, -gauge_length);
         let mut tip = gauge_to_zero_tip;
         let mut direction = SPINDLE_AXIS;
@@ -158,8 +175,14 @@ impl Kinematics for RotaryChain {
         let [x, y, z, ..] = joints;
         let mut tip = add([x, y, z], offset);
         for (axis, index) in self.stages().take(self.table_count).rev() {
-            tip = pivot(tip, axis, -joints[index]);
-            direction = orient(direction, axis, -joints[index]);
+            let undo = (-axis.sign * (joints[index] % TURN)).to_radians();
+            if undo != 0.0 {
+                // Use one deterministic rotation for both the point and the vector.
+                let (sin, cos) = chipwise_trig::sin_cos(undo);
+                let unrotate = |v| math::rotate_with(v, axis.axis, sin, cos);
+                tip = add(axis.center, unrotate(sub(tip, axis.center)));
+                direction = unrotate(direction);
+            }
         }
         Pose {
             tip: self.frame.part_point(tip),
@@ -194,7 +217,8 @@ impl Kinematics for RotaryChain {
         gauge_length: f64,
         rotary_offsets: Point,
     ) -> Result<InverseSolutions, Error> {
-        self.inverse_in_frames(pose, near, gauge_length, None, rotary_offsets)
+        let offsets = self.linear_limits_in_work_frame.then_some([0.0; 3]);
+        self.inverse_in_frames(pose, near, gauge_length, offsets, rotary_offsets)
     }
 
     fn inverse_with_machine_offsets(
@@ -372,12 +396,12 @@ impl Branch {
         near: Joints,
         position: impl Fn(Joints) -> Point,
     ) -> Option<Self> {
-        // Discrete windings produce the same position. Preserve the closest
-        // representative of a continuous branch when it already fits travel.
-        if linear_contains(linear, position(self.best)) {
-            return Some(self);
-        }
-        let free = self.free_axis?;
+        // All discrete windings of this branch share the same position.
+        // A free joint can have several disconnected feasible intervals even
+        // when the nearest angle already fits the carriage limits.
+        let Some(free) = self.free_axis else {
+            return linear_contains(linear, position(self.best)).then_some(self);
+        };
         let index = free.index;
         let reference = near[index];
         let at_angle = |angle| {
@@ -391,11 +415,15 @@ impl Branch {
         let center = add(scale(zero, 0.5), scale(at_angle(180.0), 0.5));
         let cosine = sub(zero, center);
         let sine = sub(at_angle(90.0), center);
-        let windings: Arc<[WindingRange]> =
-            linear_travel_intervals(linear, center, cosine, sine, at_angle)
-                .into_iter()
-                .filter_map(|range| WindingRange::new(range, free.travel))
-                .collect();
+        let intervals = linear_travel_intervals(linear, center, cosine, sine, at_angle);
+        if matches!(intervals.as_slice(), [range] if range.end - range.start == TURN) {
+            // One connected interval across every winding, already clamped by wind().
+            return Some(self);
+        }
+        let windings: Arc<[WindingRange]> = intervals
+            .into_iter()
+            .filter_map(|range| WindingRange::new(range, free.travel))
+            .collect();
         self.best[index] = windings
             .iter()
             .map(|range| range.nearest(reference, free.travel))
@@ -483,7 +511,9 @@ fn wind(axes: &[(IkAxis, Phase)], near: Joints) -> Option<Branch> {
                 }));
             }
             Phase::Angle(angle) => {
-                let angle = (angle.to_degrees() / axis.factor).rem_euclid(TURN);
+                // Keep signed phases. Adding a turn to a tiny negative angle
+                // can round it to 360 before the winding is chosen.
+                let angle = angle.to_degrees() / axis.factor;
                 let winding = WindingRange::new(
                     AngleRange {
                         start: angle,
