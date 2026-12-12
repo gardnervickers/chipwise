@@ -207,7 +207,7 @@ mod tests {
             );
         }
         let mut part = Part {
-            chamfer_surface: None,
+            model: None,
             sha256: String::new(),
             bbox: crate::Bounds {
                 min: [-5., -5., 0.],

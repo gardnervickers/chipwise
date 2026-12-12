@@ -1029,6 +1029,14 @@ impl<'a> SurfaceTargets<'a> {
         let mut faces = targets.faces.clone();
         let mut edges = targets.edges.clone();
         for id in &targets.features {
+            if let Some(model) = &self.part.model {
+                let members = model
+                    .feature_faces(id)
+                    .filter(|members| !members.is_empty())
+                    .ok_or_else(|| format!("Feature {id} has no resolved finishing faces"))?;
+                faces.extend(members.iter().copied().map(u64::from));
+                continue;
+            }
             let feature = self.part.analysis["features"]
                 .as_array()
                 .into_iter()

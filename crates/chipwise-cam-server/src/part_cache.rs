@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::write_atomic;
 
 // Bump when STEP recognition or tessellation changes incompatibly.
-const DIRECTORY: &str = ".chipwise-cache/parts-v2";
+const DIRECTORY: &str = ".chipwise-cache/parts-v3";
 const BUILD: &str = env!("CHIPWISE_CAM_BUILD_FINGERPRINT");
 
 #[derive(Deserialize)]
@@ -32,7 +32,13 @@ struct CachedPartRef<'a> {
 
 /// The part cached under `key`: the STEP's SHA-256, with `.N` when a
 /// product of an assembly was picked.
-pub(crate) fn load(workspace: &Path, key: &str, sha: &str, source: &[u8]) -> Option<Part> {
+pub(crate) fn load(
+    workspace: &Path,
+    key: &str,
+    sha: &str,
+    product: Option<usize>,
+    source: &[u8],
+) -> Option<Part> {
     let bytes = fs::read(workspace.join(DIRECTORY).join(format!("{key}.json"))).ok()?;
     let CachedPart {
         build,
@@ -43,26 +49,18 @@ pub(crate) fn load(workspace: &Path, key: &str, sha: &str, source: &[u8]) -> Opt
     } = serde_json::from_slice(&bytes).ok()?;
     if build != BUILD
         || sha256 != sha
-        || !["faces", "features"]
-            .iter()
-            .all(|key| analysis[*key].is_array())
-        || !["positions", "indices", "faces", "edges"]
-            .iter()
-            .all(|key| mesh[*key].is_array())
+        || product.is_some_and(|product| analysis["product"].as_u64() != Some(product as u64))
     {
         return None;
     }
-    let product = analysis["product"].as_u64().unwrap_or(0) as usize;
-    Some(Part {
-        chamfer_surface: Some(chipwise_cam::ChamferSurface::new(
-            std::sync::Arc::new(source.to_vec()),
-            product,
-        )),
+    Part::from_cached_import(
+        std::sync::Arc::new(source.to_vec()),
         sha256,
         bbox,
         analysis,
         mesh,
-    })
+    )
+    .ok()
 }
 
 pub(crate) fn save(workspace: &Path, key: &str, part: &Part) -> io::Result<()> {
@@ -76,4 +74,91 @@ pub(crate) fn save(workspace: &Path, key: &str, part: &Part) -> io::Result<()> {
         mesh: &part.mesh,
     })?;
     write_atomic(&directory.join(format!("{key}.json")), &bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const PLATE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/drilled-plate.step");
+
+    #[test]
+    fn cached_import_rebuilds_checked_topology_and_host_refs() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut part = chipwise_cam::analyse_step(PLATE).unwrap();
+        let ids = (0..part.mesh["faces"].as_array().unwrap().len())
+            .map(|slot| format!("host-{slot}"))
+            .collect();
+        part.set_host_face_ids(ids).unwrap();
+        let sha = &part.sha256;
+        let slot = (0..part.mesh["faces"].as_array().unwrap().len())
+            .find(|&slot| part.face_reference(slot).is_some())
+            .unwrap();
+        let edge = (0..part.mesh["edges"].as_array().unwrap().len())
+            .find(|&slot| part.edge_reference(slot).is_some())
+            .unwrap();
+        save(workspace.path(), sha, &part).unwrap();
+        let cached = load(workspace.path(), sha, sha, Some(0), PLATE).unwrap();
+        assert_eq!(cached.face_reference(slot), part.face_reference(slot));
+        assert_eq!(cached.edge_reference(edge), part.edge_reference(edge));
+        let original = chipwise_cam::engine::environment::part_mesh(&part).unwrap();
+        let restored = chipwise_cam::engine::environment::part_mesh(&cached).unwrap();
+        assert_eq!(original.triangles(), restored.triangles());
+        assert_eq!(original.face_of(), restored.face_of());
+        assert!(load(workspace.path(), sha, sha, Some(1), PLATE).is_none());
+    }
+
+    #[test]
+    fn structurally_invalid_import_caches_are_misses() {
+        let workspace = tempfile::tempdir().unwrap();
+        let part = chipwise_cam::analyse_step(PLATE).unwrap();
+        let sha = &part.sha256;
+        save(workspace.path(), sha, &part).unwrap();
+        let path = workspace.path().join(DIRECTORY).join(format!("{sha}.json"));
+        let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+
+        for (section, record, slot, bad) in [
+            ("mesh", "indices", 0, json!(u32::MAX)),
+            ("mesh", "faces", 0, json!([1, 2])),
+            ("mesh", "edge_face_ids", 0, json!([u32::MAX])),
+            (
+                "analysis",
+                "features",
+                0,
+                json!({"id":"bad","family":"holes","faces":[u32::MAX]}),
+            ),
+            (
+                "analysis",
+                "faces",
+                0,
+                original["analysis"]["faces"][1].clone(),
+            ),
+        ] {
+            let mut cache = original.clone();
+            cache[section][record][slot] = bad;
+            fs::write(&path, serde_json::to_vec(&cache).unwrap()).unwrap();
+            assert!(
+                load(workspace.path(), sha, sha, None, PLATE).is_none(),
+                "{section}.{record}"
+            );
+        }
+        let mut no_identity = original.clone();
+        no_identity["analysis"]
+            .as_object_mut()
+            .unwrap()
+            .remove("geometry_identity");
+        fs::write(&path, serde_json::to_vec(&no_identity).unwrap()).unwrap();
+        assert!(load(workspace.path(), sha, sha, None, PLATE).is_none());
+
+        let mut duplicated = original;
+        let identities = duplicated["analysis"]["geometry_identity"]["faces"]
+            .as_array_mut()
+            .unwrap();
+        let entity = identities[0].clone();
+        assert!(!entity.is_null());
+        identities[1] = entity;
+        fs::write(&path, serde_json::to_vec(&duplicated).unwrap()).unwrap();
+        assert!(load(workspace.path(), sha, sha, None, PLATE).is_none());
+    }
 }

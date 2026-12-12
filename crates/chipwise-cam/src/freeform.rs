@@ -105,7 +105,7 @@ impl crate::Part {
         {
             return Err(Unavailable);
         }
-        let source = self.chamfer_surface.as_ref().ok_or(Unavailable)?;
+        let source = self.chamfer_surface().ok_or(Unavailable)?;
         let part = source.geometry().map_err(|_| Unavailable)?;
         if slots.len() != part.faces.len() || part.unresolved_faces().contains(&i) {
             return Err(Unavailable);

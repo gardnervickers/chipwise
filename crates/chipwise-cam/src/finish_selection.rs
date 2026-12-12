@@ -547,7 +547,7 @@ mod tests {
         const ONE_BOUNDARY: &str = "An operation can have only one boundary.";
         const SLOPE: &str = "Finishing slope must be between 0 and 90 degrees.";
         let part = Part {
-            chamfer_surface: None,
+            model: None,
             sha256: "test-part".into(),
             bbox: crate::Bounds {
                 min: [0.; 3],

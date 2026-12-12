@@ -7,7 +7,7 @@ fn plan_for_part(part: &Part, job: Job) -> Result<Planned, String> {
 
 fn example_part() -> Part {
     Part {
-        chamfer_surface: None,
+        model: None,
         sha256: "test-part".into(),
         bbox: Bounds {
             min: [-60., -40., 0.],

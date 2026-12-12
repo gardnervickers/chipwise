@@ -141,7 +141,7 @@ fn a_composed_lead_is_offered_again_with_a_vertical_arc() {
 /// A part with one L-shaped edge, 8 mm along X then 4 mm along Y.
 fn edge_part() -> Part {
     Part {
-        chamfer_surface: None,
+        model: None,
         sha256: String::new(),
         bbox: crate::Bounds {
             min: [0.; 3],

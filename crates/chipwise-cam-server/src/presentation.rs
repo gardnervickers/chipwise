@@ -2698,7 +2698,7 @@ mod tests {
             "{suggested}"
         );
         let part = Part {
-            chamfer_surface: None,
+            model: None,
             sha256: String::new(),
             bbox: chipwise_cam::Bounds {
                 min: [0.; 3],
@@ -2867,7 +2867,7 @@ mod tests {
             ..Operation::new(OpKind::ParallelFinish)
         });
         let part = Part {
-            chamfer_surface: None,
+            model: None,
             sha256: String::new(),
             bbox: chipwise_cam::Bounds {
                 min: [0.; 3],
