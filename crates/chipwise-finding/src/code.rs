@@ -61,6 +61,16 @@ pub const STOCK_FROM_BLANK: Code = Code::new("replay.stock_from_blank");
 pub const NOT_POSTED: Code = Code::new("replay.not_posted");
 /// The setup could not be replayed at all. `detail` carries the reason.
 pub const UNAVAILABLE: Code = Code::new("replay.unavailable");
+/// The program needs more stock sweeps than the simulator runs, so the
+/// replay stopped at the located move and settled nothing after it.
+/// `limit` is the most sweeps the simulator runs, a count.
+pub const SWEEP_BUDGET: Code = Code::new("replay.sweep_budget");
+
+/// No replay covers the current revision of the setup's program, so
+/// nothing about it is verified yet.
+pub const VERIFICATION_PENDING: Code = Code::new("release.verification_pending");
+/// The program about to leave differs from the one the replay decoded.
+pub const PROGRAM_DIFFERS: Code = Code::new("release.program_differs");
 
 /// The height above the vise jaws exceeds the supported ratio to grip depth.
 pub const GRIP_HEIGHT: Code = Code::new("workholding.grip_height");

@@ -33,7 +33,7 @@ use chipwise_cam::{
 };
 use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind, SweepOptions};
 use chipwise_dexel::{
-    stock::{Settings, StockShape, StockTransfer, SweepError, SweptStock},
+    stock::{Settings, StockShape, StockTransfer, SweepCause, SweepError, SweptStock},
     tool::Tool,
 };
 use chipwise_finding::{At, Class, Code, Finding, Severity, code};
@@ -68,16 +68,41 @@ use crate::{
 };
 
 /// Why a setup has no replay.
+///
+/// Every reason but cancellation is a finding, located where the layer
+/// that failed knows the place, so a host reads why from typed fields.
 #[derive(Clone, Debug)]
 pub enum ReplayError {
-    Unavailable(String),
-    /// The setup could not be swept, at a known move of the current program.
-    Located(Box<Finding>),
+    /// The host canceled the replay. Nothing of it stands.
+    Canceled,
+    /// The setup could not be replayed, and this says why.
+    Failed(Box<Finding>),
     /// None of the setup's toolpaths could be lowered. Each has its own
     /// located finding.
-    NothingToReplay {
-        findings: Vec<Finding>,
-    },
+    NothingToReplay { findings: Vec<Finding> },
+}
+
+impl ReplayError {
+    /// An error made while `canceled` was set is the cancellation, whatever
+    /// the layer that stopped said. Any other is given its setup.
+    fn settled(self, setup: &str, canceled: &AtomicBool) -> Self {
+        match self {
+            _ if canceled.load(Ordering::Relaxed) => Self::Canceled,
+            Self::Failed(mut finding) => {
+                finding.setup.get_or_insert_with(|| setup.to_owned());
+                Self::Failed(finding)
+            }
+            other => other,
+        }
+    }
+}
+
+/// A setup that could not be replayed for a reason no layer located.
+pub fn unavailable(reason: impl Into<String>) -> Finding {
+    Finding {
+        detail: Some(reason.into()),
+        ..Finding::new(code::UNAVAILABLE, Class::Inconclusive, Severity::Error)
+    }
 }
 
 fn sweep_error(
@@ -86,36 +111,40 @@ fn sweep_error(
     ops: &[chipwise_toolpath::OpId],
     moves: &[chipwise_sim::motion::JointMove],
 ) -> ReplayError {
-    let Some(movement) = error.motion.and_then(|i| moves.get(i)) else {
-        return ReplayError::Unavailable(error.message);
+    let mut finding = match error.cause {
+        SweepCause::Budget => Finding {
+            limit: Some(chipwise_dexel::stock::MAX_SWEEPS as f64),
+            ..Finding::new(code::SWEEP_BUDGET, Class::Inconclusive, Severity::Error)
+        },
+        SweepCause::Failed => unavailable(error.message),
     };
-    ReplayError::Located(Box::new(Finding {
-        setup: Some(setup.to_owned()),
-        op: movement.op.and_then(|i| ops.get(i)).map(|op| op.0.clone()),
-        line: (movement.line > 0).then_some(movement.line),
-        source: movement.source.map(|source| chipwise_finding::Span {
+    finding.setup = Some(setup.to_owned());
+    if let Some(movement) = error.motion.and_then(|i| moves.get(i)) {
+        finding.op = movement.op.and_then(|i| ops.get(i)).map(|op| op.0.clone());
+        finding.line = (movement.line > 0).then_some(movement.line);
+        finding.source = movement.source.map(|source| chipwise_finding::Span {
             span: source.span,
             index: source.index,
-        }),
-        t: Some(movement.t0),
-        detail: Some(error.message),
-        ..Finding::new(code::UNAVAILABLE, Class::Inconclusive, Severity::Error)
-    }))
+        });
+        finding.t = Some(movement.t0);
+    }
+    ReplayError::Failed(Box::new(finding))
 }
 
 impl From<String> for ReplayError {
     fn from(message: String) -> Self {
-        Self::Unavailable(message)
+        Self::Failed(Box::new(unavailable(message)))
     }
 }
 
 impl From<&str> for ReplayError {
     fn from(message: &str) -> Self {
-        Self::Unavailable(message.into())
+        Self::Failed(Box::new(unavailable(message)))
     }
 }
 
-/// What the replay was asked to stop for.
+/// What a stage says when it stops for cancellation. Its words are never
+/// matched: an error made while canceled is [ReplayError::Canceled].
 pub const SUPERSEDED: &str = "Simulation revision was superseded";
 
 /// One setup's posted program, replayed against its stock.
@@ -323,7 +352,9 @@ impl Replay {
             let (stock, transform) = &handover.stock;
             StockTransfer::new(&**stock, *transform).map(|transfer| (transfer, &handover.coverage))
         });
-        program?.replay(transfer, memo, canceled, timing)
+        program
+            .and_then(|program| program.replay(transfer, memo, canceled, timing))
+            .map_err(|error| error.settled(setup_id, canceled))
     }
 }
 
@@ -376,7 +407,7 @@ impl<'a> ReplayProgram<'a> {
             .map_err(|err| format!("Stock bounds for {setup_id}: {err}"))?;
         let mesh_deflection = part.mesh["deflection_mm"].as_f64().unwrap_or(0.);
         if canceled.load(Ordering::Relaxed) {
-            return Err(SUPERSEDED.into());
+            return Err(ReplayError::Canceled);
         }
         let tolerance = planned.job.finish_tolerance_mm;
         let program = planned
@@ -400,7 +431,7 @@ impl<'a> ReplayProgram<'a> {
         ) {
             Ok((posted, lowered)) => Ok((posted, lowered)),
             Err(_) if canceled.load(Ordering::Relaxed) => {
-                return Err(SUPERSEDED.into());
+                return Err(ReplayError::Canceled);
             }
             Err(failure) => Err(failure),
         };
@@ -765,6 +796,11 @@ impl Playback {
     }
 
     pub fn build(input: PlaybackInput<'_>) -> Result<Self, ReplayError> {
+        let (setup, canceled) = (input.setup, input.canceled);
+        Self::play(input).map_err(|error| error.settled(setup, canceled))
+    }
+
+    fn play(input: PlaybackInput<'_>) -> Result<Self, ReplayError> {
         let PlaybackInput {
             setup: setup_id,
             part,
@@ -779,7 +815,7 @@ impl Playback {
         let Bounds { min, max } = serde_json::from_value(setup["stock"].clone())
             .map_err(|err| format!("Stock bounds for {setup_id}: {err}"))?;
         if canceled.load(Ordering::Relaxed) {
-            return Err(SUPERSEDED.into());
+            return Err(ReplayError::Canceled);
         }
         let program = planned
             .programs
@@ -1184,7 +1220,7 @@ fn lower_for_view(
     loop {
         if let Some(error) = failure.take() {
             if canceled.load(Ordering::Relaxed) {
-                return Err("Simulation revision was superseded".into());
+                return Err(ReplayError::Canceled);
             }
             let failed = match &error {
                 ChainError::Lowering(lowering) => lowering.operation(),
@@ -1195,16 +1231,10 @@ fn lower_for_view(
             let planned_collision = posting
                 && matches!(error, ChainError::Input(_))
                 && has_collision(planned, &program.setup);
-            let mut finding = error.finding();
-            finding.setup = Some(program.setup.clone());
-            if finding.op.is_none() {
-                finding.op = failed
-                    .and_then(|index| program.toolpaths.get(index))
-                    .map(|path| path.op.0.clone());
-            }
+            let finding = post::failure_finding(&error, &program);
             let cause = finding.id();
             if !planned_collision && !findings.iter().any(|known| known.id() == cause) {
-                findings.push(finding);
+                findings.push(finding.clone());
             }
             match (&error, failed) {
                 // Posting failed; lowering on its own may still succeed.
@@ -1223,7 +1253,8 @@ fn lower_for_view(
                         return Err(ReplayError::NothingToReplay { findings });
                     }
                 }
-                _ => return Err(ReplayError::Unavailable(error.to_string())),
+                // Nothing to leave out: the failure is the setup's.
+                _ => return Err(ReplayError::Failed(Box::new(finding))),
             }
         }
         posting = false;
@@ -1543,19 +1574,93 @@ mod tests {
         let ops = ["face", "rotary"].map(|id| chipwise_toolpath::OpId(id.into()));
         let error = super::SweepError {
             motion: Some(0),
-            message: "Program exceeds the simulator sweep budget".into(),
+            cause: super::SweepCause::Budget,
+            message: "words nobody reads".into(),
         };
-        let super::ReplayError::Located(finding) =
+        let super::ReplayError::Failed(finding) =
             super::sweep_error(error, "setup", &ops, &[movement])
         else {
-            panic!("missing sweep location")
+            panic!("missing sweep finding")
         };
-        assert_eq!(finding.code, code::UNAVAILABLE);
+        assert_eq!(finding.code, code::SWEEP_BUDGET);
+        assert_eq!(finding.class, Class::Inconclusive);
         assert!(finding.blocks_post());
+        assert_eq!(
+            finding.limit,
+            Some(chipwise_dexel::stock::MAX_SWEEPS as f64)
+        );
+        assert_eq!(finding.setup.as_deref(), Some("setup"));
         assert_eq!(finding.op.as_deref(), Some("rotary"));
         assert_eq!(finding.line, Some(853));
         assert_eq!(finding.source.unwrap().index, 7);
         assert_eq!(finding.t, Some(9.5));
+        assert!(finding.detail.is_none());
+    }
+
+    /// A sweep that fails for another reason, or at no known move, is the
+    /// setup's unavailable replay with the kernel's words as its detail and
+    /// no invented place or time.
+    #[test]
+    fn a_sweep_failure_without_a_move_is_typed_and_unlocated() {
+        let ops = [chipwise_toolpath::OpId("face".into())];
+        for (motion, cause) in [
+            (None, super::SweepCause::Budget),
+            (Some(4), super::SweepCause::Failed),
+        ] {
+            let error = super::SweepError {
+                motion,
+                cause,
+                message: "kernel words".into(),
+            };
+            let super::ReplayError::Failed(finding) = super::sweep_error(error, "top", &ops, &[])
+            else {
+                panic!("missing sweep finding")
+            };
+            let expected = match cause {
+                super::SweepCause::Budget => code::SWEEP_BUDGET,
+                super::SweepCause::Failed => code::UNAVAILABLE,
+            };
+            assert_eq!(finding.code, expected);
+            assert_eq!(finding.setup.as_deref(), Some("top"));
+            assert_eq!((finding.op.as_ref(), finding.line, finding.t), (None, None, None));
+            assert!(finding.blocks_post());
+        }
+    }
+
+    /// Whatever words a stage stopped with, an error made after the host
+    /// canceled is the cancellation; otherwise it is a finding on the setup
+    /// that keeps a setup a layer already named.
+    #[test]
+    fn an_error_is_settled_by_the_cancel_flag_and_not_by_its_words() {
+        use std::sync::atomic::AtomicBool;
+
+        use super::{ReplayError, SUPERSEDED};
+        let settled = |error: ReplayError, canceled: bool| {
+            error.settled("top", &AtomicBool::new(canceled))
+        };
+        assert!(matches!(
+            settled("Stock simulation canceled".into(), true),
+            ReplayError::Canceled
+        ));
+        assert!(matches!(
+            settled(ReplayError::NothingToReplay { findings: vec![] }, true),
+            ReplayError::Canceled
+        ));
+        // The sentence a stage says on cancellation is only words.
+        let ReplayError::Failed(finding) = settled(SUPERSEDED.into(), false) else {
+            panic!("an uncanceled error is a finding")
+        };
+        assert_eq!(finding.code, code::UNAVAILABLE);
+        assert_eq!(finding.setup.as_deref(), Some("top"));
+        assert_eq!(finding.detail.as_deref(), Some(SUPERSEDED));
+        let named = ReplayError::Failed(Box::new(Finding {
+            setup: Some("bottom".into()),
+            ..super::unavailable("x")
+        }));
+        let ReplayError::Failed(finding) = settled(named, false) else {
+            panic!("an uncanceled error is a finding")
+        };
+        assert_eq!(finding.setup.as_deref(), Some("bottom"));
     }
 
     #[test]

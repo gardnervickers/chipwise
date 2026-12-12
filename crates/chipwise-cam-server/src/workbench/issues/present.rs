@@ -551,6 +551,12 @@ fn explain(
             reason.as_deref().map(sentence).unwrap_or_default(),
         );
     }
+    if row["code"] == "replay.sweep_budget" {
+        return (
+            "Can't simulate this setup to the end".into(),
+            sentence(&plain(text, op_name, None)),
+        );
+    }
     if row["kind"] == "machine_fit" {
         // Every setup reports the same fit; one row says it for the job.
         issue["setup"] = Value::Null;

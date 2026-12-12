@@ -47,10 +47,13 @@ type SetupCell = Arc<OnceLock<SetupResult>>;
 type PlaybackResult = Result<Arc<SetupPlayback>, SimulationError>;
 type PlaybackCell = Arc<OnceLock<PlaybackResult>>;
 
+/// Why a setup has no replay or playback: [ReplayError] with the rows of a
+/// setup none of whose toolpaths could be lowered.
 #[derive(Clone, Debug)]
 pub(crate) enum SimulationError {
-    Unavailable(String),
-    Located(Box<Finding>),
+    /// The revision was superseded. Nothing of it is shown.
+    Canceled,
+    Failed(Box<Finding>),
     /// None of the setup's toolpaths could be lowered. Each has its own
     /// located problem row.
     NothingToReplay {
@@ -60,21 +63,21 @@ pub(crate) enum SimulationError {
 
 impl From<String> for SimulationError {
     fn from(message: String) -> Self {
-        Self::Unavailable(message)
+        Self::Failed(Box::new(chipwise::replay::unavailable(message)))
     }
 }
 
 impl From<&str> for SimulationError {
     fn from(message: &str) -> Self {
-        Self::Unavailable(message.into())
+        message.to_owned().into()
     }
 }
 
 impl From<ReplayError> for SimulationError {
     fn from(error: ReplayError) -> Self {
         match error {
-            ReplayError::Unavailable(message) => Self::Unavailable(message),
-            ReplayError::Located(finding) => Self::Located(finding),
+            ReplayError::Canceled => Self::Canceled,
+            ReplayError::Failed(finding) => Self::Failed(finding),
             ReplayError::NothingToReplay { findings } => Self::NothingToReplay {
                 issues: findings.iter().map(issue).collect(),
             },
@@ -85,8 +88,8 @@ impl From<ReplayError> for SimulationError {
 impl std::fmt::Display for SimulationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unavailable(message) => formatter.write_str(message),
-            Self::Located(finding) => formatter.write_str(&finding.text()),
+            Self::Canceled => formatter.write_str(chipwise::replay::SUPERSEDED),
+            Self::Failed(finding) => formatter.write_str(&finding.text()),
             Self::NothingToReplay { .. } => {
                 formatter.write_str("none of this setup's toolpaths can run on the machine")
             }
@@ -167,9 +170,7 @@ impl Simulations {
         planned: &Planned,
     ) -> PlaybackResult {
         if !self.is_current() {
-            return Err(SimulationError::Unavailable(
-                "Simulation revision was superseded".into(),
-            ));
+            return Err(SimulationError::Canceled);
         }
         let entry = self
             .playbacks
@@ -228,9 +229,7 @@ impl Simulations {
         planned: &Planned,
     ) -> SetupResult {
         if !self.is_current() {
-            return Err(SimulationError::Unavailable(
-                "Simulation revision was superseded".into(),
-            ));
+            return Err(SimulationError::Canceled);
         }
         let entry = self
             .setups

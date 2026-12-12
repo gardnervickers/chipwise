@@ -37,16 +37,6 @@ impl ChainError {
     }
 }
 
-impl ChainError {
-    /// One plain line that says why, without the layer's provenance dump.
-    pub fn line(&self) -> String {
-        match self {
-            Self::Input(reason) => reason.clone(),
-            located => located.finding().text(),
-        }
-    }
-}
-
 impl std::fmt::Display for ChainError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
