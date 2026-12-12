@@ -1700,6 +1700,7 @@ async fn suggestions_are_listed_before_they_are_added() {
             .collect::<Vec<_>>()
     };
     assert!(enabled(&planned).is_empty());
+    assert_eq!(planned["setups"][0]["canRestoreSuggestions"], false);
     let preview = get(&job.path("/setups/top/auto-toolpaths/preview")).await;
     let suggested: Vec<String> = preview["suggested"]
         .as_array()
@@ -1726,6 +1727,17 @@ async fn suggestions_are_listed_before_they_are_added() {
         suggested[1..].iter().all(|id| now.contains(id)),
         "{now:?} {suggested:?}"
     );
+    assert_eq!(planned["setups"][0]["canRestoreSuggestions"], true);
+    let restored = job
+        .edit(
+            "POST",
+            "/suggest",
+            json!({"setup":"top","keepEdited":true}),
+            rev(&planned),
+        )
+        .await;
+    assert_eq!(restored["diff"]["added"], json!([skipped]));
+    assert_eq!(restored["job"]["setups"][0]["canRestoreSuggestions"], false);
 }
 
 /// A hole on the 30° face of `angled-hole.step` is picked for a spot drill

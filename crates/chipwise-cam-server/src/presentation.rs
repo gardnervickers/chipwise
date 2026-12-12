@@ -214,6 +214,7 @@ pub(crate) fn snapshot(
             let mut view = json!({"id":setup.id, "name":name, "side":face, "axes":setup.axes, "threeAxis":setup.three_axis, "chuck":setup.chuck,
                 "rotaryReversed":setup.rotary_reversed,
                 "wcs":setup.work_offset,
+                "canRestoreSuggestions":job.operations.iter().any(|op| op.setup == setup.id && draft.is_deleted(&op.id)),
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
                 "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
                 "workholding":workholding_setting});
