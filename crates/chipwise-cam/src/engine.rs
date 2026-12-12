@@ -567,6 +567,21 @@ pub trait NextPlanner: Send + Sync {
     ) {
     }
 
+    /// The gate observations this provider declares for itself, read once
+    /// each time it is registered. Claims attached with
+    /// [NextRegistry::declare_evidence] replace them for that registration.
+    fn evidence(&self) -> Option<ProviderClaims> {
+        None
+    }
+
+    /// What the planner is known as when it declares no claims. Only this
+    /// crate's placeholder overrides it, as no other crate can make one.
+    #[doc(hidden)]
+    fn unclaimed(&self) -> Unclaimed {
+        Unclaimed(ProviderEvidence::Unobserved)
+    }
+
+    /// The implementing type, for tests that match planners.
     #[cfg(test)]
     fn planner_type(&self) -> &'static str {
         std::any::type_name::<Self>()
@@ -579,6 +594,99 @@ pub trait NextPlanner: Send + Sync {
     ) -> Result<PlannedOperation, NextPlanError>;
 }
 
+pub use chipwise_chain::capabilities::{Cell, Claim, Expect};
+
+/// Gate observations a registered provider declares: what it did on each
+/// chart, axis mode and machine cell of the gate it was run through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderClaims {
+    /// The provider and configuration the claims were observed with.
+    pub provider: &'static str,
+    pub claims: &'static [Claim],
+}
+
+/// What is known of the planner registered for a kind: its observed
+/// outcome on each gate cell, not the cells the application offers
+/// ([spec::StrategySpec::app_supported]). Evidence belongs to one
+/// registration. Every registration of a kind replaces it, whatever the
+/// planner or its reuse identity, so no planner inherits another's claims.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderEvidence {
+    /// No planner is registered for the kind.
+    Missing,
+    /// The built-in stand-in for a planner the host supplies. It refuses
+    /// every operation, so there is nothing to observe.
+    Placeholder,
+    /// A working planner no gate has observed: a built-in with no library
+    /// strategy, or a registered provider that declared nothing.
+    Unobserved,
+    /// The built-in planner, observed as this library strategy.
+    Library(spec::Strategy),
+    /// Observations a registered provider declared.
+    Declared(ProviderClaims),
+}
+
+impl ProviderEvidence {
+    /// Every observed claim. Empty unless the evidence is observed.
+    pub fn claims(self) -> &'static [Claim] {
+        match self {
+            Self::Library(strategy) => strategy.claims(),
+            Self::Declared(declared) => declared.claims,
+            Self::Missing | Self::Placeholder | Self::Unobserved => &[],
+        }
+    }
+
+    /// The observed outcome on a cell, or `None` when it has no claim.
+    pub fn lookup(self, (chart, axis, machine): Cell) -> Option<Expect> {
+        self.claims()
+            .iter()
+            .find(|claim| (claim.0, claim.1, claim.2) == (chart, axis, machine))
+            .map(|claim| claim.3)
+    }
+
+    /// The passing cells, in the order the claims list them.
+    pub fn supported(self) -> impl Iterator<Item = Cell> {
+        self.claims()
+            .iter()
+            .filter(|claim| claim.3 == Expect::Pass)
+            .map(|&(chart, axis, machine, _)| (chart, axis, machine))
+    }
+}
+
+/// [ProviderEvidence::Unobserved], or [ProviderEvidence::Placeholder] for
+/// the stand-in this crate registers. Its field is private, so a planner of
+/// another crate can only be unobserved.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct Unclaimed(ProviderEvidence);
+
+impl Unclaimed {
+    pub(crate) const PLACEHOLDER: Self = Self(ProviderEvidence::Placeholder);
+}
+
+/// The evidence a planner is registered with: its own claims, unless it is
+/// the placeholder, which has nothing to observe.
+fn registered_evidence(planner: &dyn NextPlanner) -> ProviderEvidence {
+    match (planner.unclaimed().0, planner.evidence()) {
+        (ProviderEvidence::Unobserved, Some(claims)) => ProviderEvidence::Declared(claims),
+        (unclaimed, _) => unclaimed,
+    }
+}
+
+/// The evidence a built-in planner is registered with: the claims of the
+/// library strategy its spec names, if any.
+fn builtin_evidence(strategy: &spec::StrategySpec, planner: &dyn NextPlanner) -> ProviderEvidence {
+    match strategy.capabilities.library {
+        Some(name) => ProviderEvidence::Library(
+            *spec::Strategy::ALL
+                .iter()
+                .find(|library| library.name() == name)
+                .expect("a spec names a library strategy"),
+        ),
+        None => registered_evidence(planner),
+    }
+}
+
 #[derive(Default)]
 pub struct NextRegistry {
     planners: BTreeMap<String, RegisteredPlanner>,
@@ -589,6 +697,7 @@ pub struct NextRegistry {
 pub(crate) struct RegisteredPlanner {
     planner: Box<dyn NextPlanner>,
     reuse: ProviderReuse,
+    evidence: ProviderEvidence,
 }
 
 #[derive(Clone, Copy)]
@@ -628,11 +737,14 @@ impl NextRegistry {
             planners: spec::specs()
                 .iter()
                 .map(|strategy| {
+                    let planner = (strategy.planner)();
+                    let evidence = builtin_evidence(strategy, planner.as_ref());
                     (
                         strategy.native_kind.into(),
                         RegisteredPlanner {
-                            planner: (strategy.planner)(),
+                            planner,
                             reuse: ProviderReuse::Builtin,
+                            evidence,
                         },
                     )
                 })
@@ -716,10 +828,54 @@ impl NextRegistry {
         );
     }
 
+    /// Attach gate observations to the planner registered for `kind`, in
+    /// place of any it carries. They hold until the kind is registered
+    /// again. Plans and their reuse do not depend on them. A kind with no
+    /// planner, or only the placeholder, has nothing to attach them to.
+    pub fn declare_evidence(
+        &mut self,
+        kind: &str,
+        claims: ProviderClaims,
+    ) -> Result<(), NextPlanError> {
+        // Declarations reach exactly the planners lookups resolve.
+        let key = self.lookup_key(kind);
+        match key.and_then(|key| self.planners.get_mut(key)) {
+            Some(registered) if registered.evidence != ProviderEvidence::Placeholder => {
+                registered.evidence = ProviderEvidence::Declared(claims);
+                Ok(())
+            }
+            _ => Err(NextPlanError::UnsupportedKind { kind: kind.into() }),
+        }
+    }
+
+    /// The evidence of the planner registered for a kind or its alias.
+    pub fn evidence(&self, kind: &str) -> ProviderEvidence {
+        self.registration(kind)
+            .map_or(ProviderEvidence::Missing, |registered| registered.evidence)
+    }
+
     fn install(&mut self, kind: String, planner: Box<dyn NextPlanner>, reuse: ProviderReuse) {
-        self.planners
-            .insert(kind, RegisteredPlanner { planner, reuse });
+        // An alias replaces its operation's planner, as lookups resolve it.
+        let kind = self.key(&kind);
+        let evidence = registered_evidence(planner.as_ref());
+        self.planners.insert(
+            kind,
+            RegisteredPlanner {
+                planner,
+                reuse,
+                evidence,
+            },
+        );
         self.bump_revision();
+    }
+
+    /// The key a kind is registered under: its operation's native kind in
+    /// a registry with the built-in kinds, else the name as given.
+    fn key(&self, kind: &str) -> String {
+        match spec::spec(kind) {
+            Some(strategy) if self.production => strategy.native_kind.as_str().to_owned(),
+            _ => kind.to_owned(),
+        }
     }
 
     fn bump_revision(&mut self) {
@@ -800,12 +956,17 @@ impl NextRegistry {
     }
 
     fn registration(&self, kind: &str) -> Option<&RegisteredPlanner> {
-        let key = if self.production {
-            spec::spec(kind)?.native_kind.as_str()
+        self.planners.get(self.lookup_key(kind)?)
+    }
+
+    /// The key lookups resolve a kind to. A registry with the built-in
+    /// kinds resolves only those.
+    fn lookup_key<'k>(&self, kind: &'k str) -> Option<&'k str> {
+        if self.production {
+            Some(spec::spec(kind)?.native_kind.as_str())
         } else {
-            kind
-        };
-        self.planners.get(key)
+            Some(kind)
+        }
     }
 }
 
@@ -1504,6 +1665,322 @@ fn stock_error(operation: &str, error: String) -> NextPlanError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod provider_evidence {
+    use super::{
+        Expect, NextPlanError, NextPlanInput, NextPlanner, NextRegistry, PlanChain,
+        PlannedOperation, ProviderClaims, ProviderEvidence, spec,
+    };
+    use spec::{
+        AxisMode::Fixed,
+        ChartKind::{Plane, Tilted},
+        Machine::{Xyz, XyzaTable},
+        Strategy,
+    };
+
+    const OWN: ProviderClaims = ProviderClaims {
+        provider: "own",
+        claims: &[
+            (Plane, Fixed, Xyz, Expect::Pass),
+            (Tilted, Fixed, Xyz, Expect::RefuseCode("plan.index")),
+        ],
+    };
+    const ATTACHED: ProviderClaims = ProviderClaims {
+        provider: "attached",
+        claims: &[(Tilted, Fixed, XyzaTable, Expect::Pass)],
+    };
+
+    /// A provider that declares nothing.
+    struct Bare;
+
+    impl NextPlanner for Bare {
+        fn plan(
+            &self,
+            _: NextPlanInput<'_>,
+            _: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            Err(NextPlanError::UnsupportedKind {
+                kind: "bare".into(),
+            })
+        }
+    }
+
+    /// A provider that carries its own claims.
+    struct Carries;
+
+    impl NextPlanner for Carries {
+        fn evidence(&self) -> Option<ProviderClaims> {
+            Some(OWN)
+        }
+
+        fn plan(
+            &self,
+            _: NextPlanInput<'_>,
+            _: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            Err(NextPlanError::UnsupportedKind {
+                kind: "carries".into(),
+            })
+        }
+    }
+
+    /// A stand-in that also declares claims. Being the placeholder wins.
+    struct StandIn;
+
+    impl NextPlanner for StandIn {
+        fn unclaimed(&self) -> super::Unclaimed {
+            super::Unclaimed::PLACEHOLDER
+        }
+
+        fn evidence(&self) -> Option<ProviderClaims> {
+            Some(OWN)
+        }
+
+        fn plan(
+            &self,
+            _: NextPlanInput<'_>,
+            _: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            Err(NextPlanError::UnsupportedKind {
+                kind: "stand-in".into(),
+            })
+        }
+    }
+
+    /// Each public registration path, by index, under one fixed identity.
+    fn register(
+        registry: &mut NextRegistry,
+        path: usize,
+        kind: &str,
+        planner: impl NextPlanner + 'static,
+    ) {
+        match path {
+            0 => registry.register(kind, planner),
+            1 => registry.register_cacheable(kind, planner, "same identity"),
+            2 => registry.register_operation_strategy(kind, planner, "same identity"),
+            _ => registry.register_recorded_strategy(kind, planner, "same identity"),
+        }
+    }
+    const PATHS: usize = 4;
+
+    #[test]
+    fn provider_evidence_of_builtins_is_the_named_library_strategy() {
+        let registry = NextRegistry::with_builtin_strategies();
+        let mut placeholders = Vec::new();
+        for strategy in spec::specs() {
+            let kind = strategy.native_kind.as_str();
+            let evidence = registry.evidence(kind);
+            match strategy.capabilities.library {
+                Some(name) => {
+                    let ProviderEvidence::Library(library) = evidence else {
+                        panic!("{kind}: {evidence:?}");
+                    };
+                    assert_eq!(library.name(), name, "{kind}");
+                    assert_eq!(evidence.claims(), library.claims(), "{kind}");
+                    assert!(
+                        evidence
+                            .supported()
+                            .eq(strategy.capabilities.supported.iter().copied()),
+                        "{kind}"
+                    );
+                    for &(chart, axis, machine, expect) in library.claims() {
+                        assert_eq!(evidence.lookup((chart, axis, machine)), Some(expect));
+                    }
+                }
+                None => match evidence {
+                    ProviderEvidence::Placeholder => placeholders.push(kind),
+                    ProviderEvidence::Unobserved => {}
+                    other => panic!("{kind} has no library strategy but {other:?}"),
+                },
+            }
+            for ui in strategy.ui_kinds {
+                assert_eq!(registry.evidence(ui.kind), evidence, "{}", ui.kind);
+            }
+        }
+        assert_eq!(placeholders, ["roughing"]);
+        assert!(registry.evidence("roughing").claims().is_empty());
+        assert_eq!(registry.evidence("no_such_kind"), ProviderEvidence::Missing);
+        let empty = NextRegistry::default();
+        for strategy in spec::specs() {
+            assert_eq!(
+                empty.evidence(strategy.native_kind.as_str()),
+                ProviderEvidence::Missing
+            );
+        }
+    }
+
+    #[test]
+    fn provider_evidence_is_replaced_by_every_registration_path() {
+        let facing = Strategy::Facing;
+        for path in 0..PATHS {
+            let mut registry = NextRegistry::with_builtin_strategies();
+            assert_eq!(
+                registry.evidence("facing"),
+                ProviderEvidence::Library(facing)
+            );
+            // A replacement inherits nothing from the built-in.
+            register(&mut registry, path, "facing", Bare);
+            assert_eq!(
+                registry.evidence("facing"),
+                ProviderEvidence::Unobserved,
+                "{path}"
+            );
+            registry.declare_evidence("facing", ATTACHED).unwrap();
+            assert_eq!(
+                registry.evidence("facing"),
+                ProviderEvidence::Declared(ATTACHED)
+            );
+            // The same planner and identity again is a new registration.
+            register(&mut registry, path, "facing", Bare);
+            assert_eq!(
+                registry.evidence("facing"),
+                ProviderEvidence::Unobserved,
+                "{path}"
+            );
+            // A provider's own claims arrive with it, and an attached
+            // declaration lasts only until the next registration.
+            register(&mut registry, path, "facing", Carries);
+            assert_eq!(
+                registry.evidence("facing"),
+                ProviderEvidence::Declared(OWN),
+                "{path}"
+            );
+            registry.declare_evidence("facing", ATTACHED).unwrap();
+            assert_eq!(
+                registry.evidence("facing"),
+                ProviderEvidence::Declared(ATTACHED)
+            );
+            register(&mut registry, path, "facing", Carries);
+            assert_eq!(
+                registry.evidence("facing"),
+                ProviderEvidence::Declared(OWN),
+                "{path}"
+            );
+            // The placeholder is replaced the same way.
+            register(&mut registry, path, "roughing", Bare);
+            assert_eq!(
+                registry.evidence("roughing"),
+                ProviderEvidence::Unobserved,
+                "{path}"
+            );
+            // Other kinds keep their own evidence.
+            assert_eq!(
+                registry.evidence("parallel_finish"),
+                ProviderEvidence::Library(Strategy::Parallel)
+            );
+        }
+    }
+
+    #[test]
+    fn provider_evidence_follows_aliases_to_their_operation() {
+        for path in 0..PATHS {
+            let mut registry = NextRegistry::with_builtin_strategies();
+            let kinds: Vec<String> = registry.kinds().map(str::to_owned).collect();
+            assert_eq!(
+                registry.evidence("spot_drill"),
+                ProviderEvidence::Library(Strategy::Holes)
+            );
+            register(&mut registry, path, "spot_drill", Carries);
+            for kind in ["spot", "spot_drill"] {
+                assert_eq!(
+                    registry.evidence(kind),
+                    ProviderEvidence::Declared(OWN),
+                    "{kind}"
+                );
+                assert_eq!(
+                    registry.planner(kind).unwrap().planner_type(),
+                    std::any::type_name::<Carries>()
+                );
+            }
+            registry.declare_evidence("spot", ATTACHED).unwrap();
+            assert_eq!(
+                registry.evidence("spot_drill"),
+                ProviderEvidence::Declared(ATTACHED)
+            );
+            // Kinds sharing the library strategy are separate registrations.
+            assert_eq!(
+                registry.evidence("drilling"),
+                ProviderEvidence::Library(Strategy::Holes)
+            );
+            assert!(registry.kinds().eq(kinds.iter().map(String::as_str)));
+        }
+        // Without the built-in kinds a name is only itself.
+        let mut custom = NextRegistry::default();
+        custom.register("spot_drill", Carries);
+        assert_eq!(
+            custom.evidence("spot_drill"),
+            ProviderEvidence::Declared(OWN)
+        );
+        assert_eq!(custom.evidence("spot"), ProviderEvidence::Missing);
+    }
+
+    #[test]
+    fn provider_evidence_declarations_need_a_planner_and_key_no_plans() {
+        let mut registry = NextRegistry::with_builtin_strategies();
+        let revision = registry.revision;
+        for kind in ["roughing", "no_such_kind"] {
+            assert!(matches!(
+                registry.declare_evidence(kind, OWN),
+                Err(NextPlanError::UnsupportedKind { .. })
+            ));
+        }
+        assert_eq!(registry.evidence("roughing"), ProviderEvidence::Placeholder);
+        registry.declare_evidence("facing", OWN).unwrap();
+        assert_eq!(registry.revision, revision, "evidence keys no plan");
+        registry.register("facing", Bare);
+        assert_ne!(registry.revision, revision);
+        let mut empty = NextRegistry::default();
+        assert!(empty.declare_evidence("facing", OWN).is_err());
+        assert_eq!(empty.evidence("facing"), ProviderEvidence::Missing);
+    }
+
+    /// The placeholder is known by its type, on any kind and registration
+    /// path, and never becomes missing, unobserved or declared.
+    #[test]
+    fn provider_evidence_keeps_missing_placeholder_and_unobserved_apart() {
+        use ProviderEvidence::{Declared, Missing, Placeholder, Unobserved};
+        for path in 0..PATHS {
+            for mut registry in [
+                NextRegistry::default(),
+                NextRegistry::with_builtin_strategies(),
+            ] {
+                let builtin = registry.uses_builtin_strategies();
+                assert_eq!(registry.evidence("no_such_kind"), Missing);
+                // A built-in registry resolves only its kinds and their
+                // aliases; another name stays missing even once registered.
+                let kinds = if builtin {
+                    register(&mut registry, path, "no_such_kind", Bare);
+                    assert_eq!(registry.evidence("no_such_kind"), Missing);
+                    assert!(registry.declare_evidence("no_such_kind", OWN).is_err());
+                    ["facing", "spot"]
+                } else {
+                    ["facing", "no_such_kind"]
+                };
+                for kind in kinds {
+                    register(&mut registry, path, kind, spec::adaptive::Unavailable);
+                    assert_eq!(registry.evidence(kind), Placeholder, "{kind} {path}");
+                    assert!(registry.declare_evidence(kind, OWN).is_err());
+                    assert_eq!(registry.evidence(kind), Placeholder, "{kind} {path}");
+                    register(&mut registry, path, kind, StandIn);
+                    assert_eq!(registry.evidence(kind), Placeholder, "{kind} {path}");
+                    register(&mut registry, path, kind, Bare);
+                    assert_eq!(registry.evidence(kind), Unobserved, "{kind} {path}");
+                    registry.declare_evidence(kind, ATTACHED).unwrap();
+                    assert_eq!(registry.evidence(kind), Declared(ATTACHED), "{kind} {path}");
+                    register(&mut registry, path, kind, spec::adaptive::Unavailable);
+                    assert_eq!(registry.evidence(kind), Placeholder, "{kind} {path}");
+                    assert!(registry.evidence(kind).claims().is_empty());
+                }
+                assert_eq!(
+                    registry.evidence("roughing"),
+                    if builtin { Placeholder } else { Missing }
+                );
+                assert_eq!(registry.evidence("other_kind"), Missing);
+            }
+        }
+    }
+}
 
 /// The application surface planners use a fixed axis, including when
 /// indexed. A lift follows that same axis. No automatic re-indexing.

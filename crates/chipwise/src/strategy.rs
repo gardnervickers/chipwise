@@ -12,13 +12,19 @@
 //! pattern. Express its region and depths in the new chart. The strategy
 //! supplies the geometry and desired axes. The chain still checks the actual
 //! machine motion, links, and removal against the current job.
+//!
+//! Each registered planner carries the gate evidence of that registration
+//! ([Registry::evidence]). A provider declares its own observations with
+//! [Strategy::evidence] or [Registry::declare_evidence]; registering a kind
+//! again drops them, so a replacement never inherits another's claims.
 
 pub use chipwise_cam::{
     engine::{
-        NextPlanError as StrategyError, NextPlanInput as StrategyInput, NextPlanner as Strategy,
-        NextRegistry as Registry, PlanChain, PlannedOperation,
+        Cell, Claim, Expect, NextPlanError as StrategyError, NextPlanInput as StrategyInput,
+        NextPlanner as Strategy, NextRegistry as Registry, PlanChain, PlannedOperation,
+        ProviderClaims, ProviderEvidence,
     },
-    spec::OpKind,
+    spec::{AxisMode, ChartKind, Machine, OpKind},
 };
 /// Kernel contracts used when implementing a custom strategy.
 pub use chipwise_camcore::{axis, chart, link, pattern, pipeline, select};
@@ -39,8 +45,11 @@ pub fn defaults() -> Registry {
     registry.register_recorded_strategy(
         OpKind::Roughing,
         NativeAdapter::new(PolygonFlow, Settings::default()),
-        "Wavefront PolygonFlow default settings",
+        evidence::POLYGON_FLOW.provider,
     );
+    registry
+        .declare_evidence(OpKind::Roughing.as_str(), evidence::POLYGON_FLOW)
+        .expect("roughing was just registered");
     registry
 }
 
@@ -52,3 +61,4 @@ pub fn builtin(kind: OpKind) -> &'static dyn Strategy {
 }
 
 pub mod curvature;
+pub mod evidence;
