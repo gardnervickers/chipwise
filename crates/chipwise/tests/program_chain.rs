@@ -8,7 +8,7 @@ use chipwise::{
     post::post_setup_for_replay,
     replay::{Replay, ReplayInput, ReplayMemo},
 };
-use chipwise_cam::Planned;
+use chipwise_cam::{Planned, ValidatedToolpath};
 use chipwise_toolpath::{Feed, MachineEvent, OpId, Span, Toolpath};
 use serde_json::json;
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
@@ -35,11 +35,18 @@ fn three_facings(machine: &str) -> (Document, Planned) {
         .unwrap();
     let planned = plan.planned();
     let face = planned.programs[0].toolpaths[0].clone();
-    let paths = [FACE, SECOND, THIRD].map(|id| Toolpath {
-        op: OpId(id.into()),
-        ..face.clone()
+    let limits = planned.programs[0].toolpaths.options()[0];
+    let paths = [FACE, SECOND, THIRD].map(|id| {
+        let path = Toolpath {
+            op: OpId(id.into()),
+            ..face.clone()
+        };
+        ValidatedToolpath::restore(path, &limits).unwrap()
     });
-    let mut chain = planned.with_toolpaths(BTreeMap::from([("top".into(), paths.to_vec())]));
+    let mut chain = planned.with_toolpaths(BTreeMap::from([(
+        "top".into(),
+        paths.into_iter().collect(),
+    )]));
     let operation = chain.job.operations[0].clone();
     for id in [SECOND, THIRD] {
         let mut copy = operation.clone();
@@ -75,6 +82,20 @@ fn respin(path: &mut Toolpath) {
         _ => None,
     });
     *spindle.expect("the facing toolpath starts its spindle") *= 0.75;
+}
+
+/// Edit the first toolpath of the setup and publish it again under the
+/// limits it passed.
+fn edit_first(planned: &mut Planned, edit: fn(&mut Toolpath)) {
+    let paths = &mut planned.programs[0].toolpaths;
+    let limits = paths.options().to_vec();
+    let mut edited = paths.to_vec();
+    edit(&mut edited[0]);
+    *paths = edited
+        .into_iter()
+        .zip(&limits)
+        .map(|(path, limits)| ValidatedToolpath::restore(path, limits).unwrap())
+        .collect();
 }
 
 /// The posted NC and the replay's report, and how many toolpaths the
@@ -158,7 +179,7 @@ fn check_chain(machine: &str, indexed: bool) {
 
     // A slower first toolpath ends where it did: the two after it are kept
     // and joined on its later clock.
-    slower(&mut planned.programs[0].toolpaths[0]);
+    edit_first(&mut planned, slower);
     let decoded = memo.trace_stats()["decoded_stretch"].hits;
     let posted = memo.trace_stats()["posted_stretch"].hits;
     let checked = memo.trace_stats()["clearance_findings"].hits;
@@ -183,7 +204,7 @@ fn check_chain(machine: &str, indexed: bool) {
     // A slower spindle on the first toolpath changes what the second is
     // entered with. The second starts its own spindle, so the third is
     // entered as before.
-    respin(&mut planned.programs[0].toolpaths[0]);
+    edit_first(&mut planned, respin);
     expect(compare(part, &planned, &memo), 1);
 }
 

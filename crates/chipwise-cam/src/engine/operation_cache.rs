@@ -418,7 +418,7 @@ impl OperationCache {
         inputs: JobInputs<'_>,
         stock: &mut JobStock,
         coolant: Unavailable<'_>,
-    ) -> (Result<PlannedOperation, NextPlanError>, OperationPlanning) {
+    ) -> (Published, OperationPlanning) {
         let started = Instant::now();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.plan_guarded(registration, operation, target, inputs, stock, coolant)
@@ -430,12 +430,15 @@ impl OperationCache {
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "unknown cause".into());
             (
-                Err(NextPlanError::Strategy {
-                    operation: operation.id.clone(),
-                    stage: "planner".into(),
-                    location: None,
-                    message: format!("the planner failed internally ({message})"),
-                }),
+                (
+                    Err(NextPlanError::Strategy {
+                        operation: operation.id.clone(),
+                        stage: "planner".into(),
+                        location: None,
+                        message: format!("the planner failed internally ({message})"),
+                    }),
+                    None,
+                ),
                 OperationPlanning::planned(started.elapsed()),
             )
         })
@@ -449,7 +452,7 @@ impl OperationCache {
         inputs: JobInputs<'_>,
         stock: &mut JobStock,
         coolant: Unavailable<'_>,
-    ) -> (Result<PlannedOperation, NextPlanError>, OperationPlanning) {
+    ) -> (Published, OperationPlanning) {
         let mut setup = inputs.setup.clone();
         // The published job stores the same offset with an explicit source
         // on the next edit. The mount and offset value determine the path.
@@ -691,7 +694,7 @@ impl OperationCache {
                         message: crate::PLAN_CANCELED.into(),
                     })
                 });
-                return (result, OperationPlanning::planned(start.elapsed()));
+                return ((result, None), OperationPlanning::planned(start.elapsed()));
             }
             if let Err(NextPlanError::Pipeline {
                 source,
@@ -732,7 +735,10 @@ impl OperationCache {
             if inputs.cancellation.is_cancelled()
                 && let Err(error) = result
             {
-                return (Err(error), OperationPlanning::planned(start.elapsed()));
+                return (
+                    (Err(error), None),
+                    OperationPlanning::planned(start.elapsed()),
+                );
             }
             let stamped = settings.stamped();
             let result = result.and_then(|planned| {
@@ -785,7 +791,7 @@ impl OperationCache {
 }
 
 /// A plan as it publishes: stamped values written in and its path
-/// finalized. The path stays a `ValidatedToolpath` until it is staged.
+/// finalized. The path stays a `ValidatedToolpath` through publishing.
 struct Prepared {
     /// The plan with its path taken out.
     planned: PlannedOperation,
@@ -843,27 +849,33 @@ fn prepare(
     })
 }
 
+/// A published plan, with its path taken out, beside that path as it was
+/// validated. A plan without a path, or one refused, publishes none.
+pub(crate) type Published = (
+    Result<PlannedOperation, NextPlanError>,
+    Option<ValidatedToolpath>,
+);
+
 /// Hand a prepared plan on, staging its path as the incoming stock of the
 /// next operation. Called once the plan has read all it will of the stock.
-fn publish(
-    prepared: Result<Prepared, NextPlanError>,
-    stock: &mut JobStock,
-) -> Result<PlannedOperation, NextPlanError> {
+fn publish(prepared: Result<Prepared, NextPlanError>, stock: &mut JobStock) -> Published {
     let Prepared {
-        mut planned,
+        planned,
         path,
         path_digest,
-    } = prepared?;
+    } = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => return (Err(error), None),
+    };
     // A plan without a path is skipped: it has no motion to start.
     let Some((path, sweep)) = path else {
-        return Ok(planned);
+        return (Ok(planned), None);
     };
     // Only a path without known contacts can supply stock for a later operation.
     if planned.collisions.is_empty() && !planned.collisions_kept {
         stock.stage(path.clone(), sweep, path_digest);
     }
-    planned.path = Some(path.into_unvalidated());
-    Ok(planned)
+    (Ok(planned), Some(path))
 }
 
 /// Take the plan's path and finalize it with the start the operation asks

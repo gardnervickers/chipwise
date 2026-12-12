@@ -1301,7 +1301,8 @@ mod tests {
             let top = &setups[0];
             let original = current.playback(1, top, &part, &planned).unwrap();
             let mut edited = planned;
-            edited.programs.last_mut().unwrap().toolpaths.pop().unwrap();
+            let paths = &mut edited.programs.last_mut().unwrap().toolpaths;
+            paths.remove(paths.len() - 1);
             let next = Simulations::new(Arc::default(), memo);
             let replay = next.get(2, top, &part, &edited).unwrap();
             assert!(Arc::ptr_eq(&replay.stock, &prior.completed(top).unwrap().stock));

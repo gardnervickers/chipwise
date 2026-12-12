@@ -1564,13 +1564,13 @@ pub(crate) struct BuiltPaths {
     pub setups: HashMap<String, String>,
 }
 
-/// An operation id, its setup's work frame, its toolpath (none when it was
-/// refused) and what the published operation will say of it: `refused`,
-/// `refusal` and `errors`.
+/// An operation id, its setup's work frame, its toolpath as validated (none
+/// when it was refused) and what the published operation will say of it:
+/// `refused`, `refusal` and `errors`.
 pub(crate) type BuiltPath = (
     String,
     crate::geometry::Frame,
-    Option<Arc<chipwise_toolpath::Toolpath>>,
+    Option<Arc<chipwise_cam::ValidatedToolpath>>,
     Value,
 );
 
@@ -1603,7 +1603,8 @@ impl JobState {
                 .map(|outline| outline.planned.clone())
                 .or_else(|| self.plan.clone())
                 .ok_or_else(too_early)?;
-            let mut toolpaths: BTreeMap<String, Vec<_>> = BTreeMap::new();
+            // Each path keeps the limits it was validated under.
+            let mut toolpaths: BTreeMap<String, chipwise_cam::ValidatedPaths> = BTreeMap::new();
             for (op, _, path, _) in &self.built.ops {
                 if let Some(path) = path
                     && let Some(setup) = self.built.setups.get(op)

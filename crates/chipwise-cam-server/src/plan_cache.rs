@@ -84,6 +84,12 @@ impl PlanCache {
         }
     }
 
+    /// The stored plan for `key` and its ordered input, or `None` for a
+    /// miss. An entry is used only when its name, checksum, ordered input
+    /// and whole payload check out: every published toolpath is validated
+    /// again under the limits it was stored with, so an entry with a path or
+    /// limit that is missing, extra or fails is a miss, never a plan with
+    /// limits made up for it. Nothing else is revalidated.
     pub fn load(&self, key: &str, ordered: [u8; 32]) -> Option<Planned> {
         self.matching(key).ok()?.into_iter().find_map(|(_, path)| {
             let (input, reconciled) = entry_keys(path.file_name()?.to_str()?)?;
@@ -475,6 +481,127 @@ mod tests {
             bytes(&cache.load(&canonical(&a), ordered(&a)).unwrap())
         );
         assert!(cache.load(&canonical(&b), ordered(&b)).is_none());
+    }
+
+    /// A stored plan restores each published toolpath under exactly the
+    /// limits it was validated with. An entry whose checksum matches but
+    /// whose paths or limits do not hold, on the first or the last path of
+    /// the setup, is a miss.
+    #[test]
+    fn a_checksum_valid_entry_with_unchecked_paths_or_limits_is_a_miss() {
+        use chipwise_geom::{Curve3, Point3};
+        use chipwise_toolpath::{Feed, Move, MoveKind, Span, Toolpath};
+
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let job = Planner::default()
+            .with_suggested_setups(&part, Job::default())
+            .unwrap();
+        let plan = Planner::default()
+            .plan_preview_with_registry(&part, job, crate::sessions::application_registry())
+            .unwrap();
+        let (setup, program) = plan
+            .programs
+            .iter()
+            .enumerate()
+            .find(|(_, program)| program.toolpaths.len() > 1)
+            .expect("the cube has several toolpaths");
+        let last = program.toolpaths.len() - 1;
+        let workspace = tempfile::tempdir().unwrap();
+        let cache = PlanCache::new(workspace.path());
+        let key = format!("{:064x}", 7);
+        let keys = PlanKeys {
+            input: key.clone(),
+            reconciled: key.clone(),
+            overwrite: true,
+        };
+        let ordered = OrderedInputs {
+            input: [1; 32],
+            reconciled: [1; 32],
+        };
+        assert!(cache.store_plan(keys, ordered, &plan).unwrap());
+        let loaded = cache.load(&key, [1; 32]).unwrap();
+        assert_eq!(loaded.programs.len(), plan.programs.len());
+        for (loaded, stored) in loaded.programs.iter().zip(&plan.programs) {
+            assert_eq!(loaded.toolpaths, stored.toolpaths);
+            assert_eq!(loaded.toolpaths.options(), stored.toolpaths.options());
+        }
+
+        let file = cache.directory.join(format!("{key}-{key}.plan"));
+        let name = format!("{key}-{key}.plan");
+        let stored: Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()[DIGEST_LEN..]).unwrap();
+        // The entry rewritten with `edit` applied to the setup's program and
+        // a checksum that matches the new bytes.
+        let rewrite = |edit: &dyn Fn(&mut Value)| {
+            let mut payload = stored.clone();
+            edit(&mut payload["plan"]["programs"][setup]);
+            let bytes = serde_json::to_vec(&payload).unwrap();
+            fs::write(&file, [&checksum(&name, &bytes)[..], &bytes].concat()).unwrap();
+            cache.load(&key, [1; 32])
+        };
+        assert!(
+            rewrite(&|_| {}).is_some(),
+            "rewritten unchanged, still a hit"
+        );
+        let path = |program: &Value, index: usize| -> Toolpath {
+            serde_json::from_value(program["toolpaths"][index].clone()).unwrap()
+        };
+        for index in [0, last] {
+            let miss = |what: &str, edit: &dyn Fn(&mut Value)| {
+                assert!(rewrite(edit).is_none(), "path {index}: {what}");
+            };
+            miss("no spans", &|program| {
+                program["toolpaths"][index]["spans"] = json!([]);
+            });
+            miss("a gap after its motion", &|program| {
+                let mut moved = path(program, index);
+                let end = moved.end_pose().unwrap();
+                let from = end.tip + Point3::new(5.0, 0.0, 0.0);
+                moved.spans.push(Span::ConstantAxis {
+                    axis: end.axis,
+                    moves: vec![Move {
+                        curve: Curve3::Line {
+                            from,
+                            to: from + Point3::X,
+                        },
+                        kind: MoveKind::Rapid,
+                        feed: Feed::Rapid,
+                        tag: Default::default(),
+                    }],
+                });
+                program["toolpaths"][index] = serde_json::to_value(moved).unwrap();
+            });
+            for (field, value) in [
+                ("continuity", json!(-1.0)),
+                ("axis_lever", json!(-1.0)),
+                // A limit it is no longer within: no move is a metre long.
+                ("continuity", json!(1000.0)),
+                ("continuity", Value::Null),
+            ] {
+                miss(&format!("{field} {value}"), &|program| {
+                    program["toolpath_limits"][index][field] = value.clone();
+                });
+            }
+            miss("its limits removed", &|program| {
+                program["toolpath_limits"]
+                    .as_array_mut()
+                    .unwrap()
+                    .remove(index);
+            });
+        }
+        assert!(
+            rewrite(&|program| {
+                program
+                    .as_object_mut()
+                    .unwrap()
+                    .shift_remove("toolpath_limits");
+            })
+            .is_none()
+        );
+        assert!(rewrite(&|_| {}).is_some());
     }
 
     #[test]

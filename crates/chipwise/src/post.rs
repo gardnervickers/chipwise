@@ -432,21 +432,27 @@ mod tests {
     /// layer locates keeps its words only as detail.
     #[test]
     fn a_refusal_is_a_finding_on_its_setup_and_the_toolpath_it_names() {
-        use chipwise_cam::{SetupProgram, chain::ChainError};
+        use chipwise_cam::{SetupProgram, ValidatedToolpath, chain::ChainError};
         use chipwise_finding::{Class, code};
         use chipwise_kinematics::LoweringError;
-        use chipwise_toolpath::{OpId, ToolId, Toolpath, ValidationCode, ValidationError};
+        use chipwise_toolpath::{
+            MachineEvent, OpId, Span, ToolId, Toolpath, ValidateOptions, ValidationCode,
+            ValidationError,
+        };
 
-        let path = |op: &str| Toolpath {
-            op: OpId(op.into()),
-            tool: ToolId("t1".into()),
-            spans: Vec::new(),
-            tolerance: Default::default(),
+        let path = |op: &str| {
+            let path = Toolpath {
+                op: OpId(op.into()),
+                tool: ToolId("t1".into()),
+                spans: vec![Span::Event(MachineEvent::Comment(op.into()))],
+                tolerance: Default::default(),
+            };
+            ValidatedToolpath::restore(path, &ValidateOptions::default()).unwrap()
         };
         let program = SetupProgram {
             setup: "top".into(),
             work_offset: "G54".into(),
-            toolpaths: vec![path("face"), path("pocket")],
+            toolpaths: [path("face"), path("pocket")].into_iter().collect(),
             allowances: Default::default(),
             authorized_removal: Default::default(),
             rotary_indexes: Default::default(),

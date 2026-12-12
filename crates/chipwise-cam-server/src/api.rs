@@ -820,9 +820,14 @@ async fn built_toolpaths(
     let body = toolpath_body(move |writer| {
         geometry::write_built_toolpaths(
             writer,
-            paths
-                .iter()
-                .map(|(op, frame, path, result, _)| (op.as_str(), *frame, path.as_deref(), result)),
+            paths.iter().map(|(op, frame, path, result, _)| {
+                (
+                    op.as_str(),
+                    *frame,
+                    path.as_deref().map(|path| &**path),
+                    result,
+                )
+            }),
         )
     });
     Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())

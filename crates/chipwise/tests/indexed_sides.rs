@@ -2,6 +2,7 @@
 //! Each side cuts the material the previous sides left.
 
 use chipwise::{Document, Engine, EngineOptions, Job, Part, PlanControl, PostRequest, SimControl};
+use chipwise_toolpath::{RepositionReason, Span};
 use serde_json::json;
 
 /// A 12 mm bar with a flat along one side, roughed from 16 mm bar.
@@ -256,6 +257,41 @@ fn three_indexed_copies_cut_the_previous_stock_and_post() {
         let index = row.readouts["rotaryIndex"]["A"].as_f64().unwrap_or(0.);
         assert_eq!(index.rem_euclid(360.), angle);
     }
+    // Every side after the first turns to its index once its leading events
+    // are done, and holds under the limits it was published with.
+    let turns = |plan: &chipwise::Plan| -> Vec<bool> {
+        let program = plan
+            .planned()
+            .programs
+            .iter()
+            .find(|program| program.setup == "top")
+            .unwrap();
+        program
+            .toolpaths
+            .iter()
+            .zip(program.toolpaths.options())
+            .map(|(path, limits)| {
+                assert_eq!(path.validate(limits), Ok(()), "{}", path.op.0);
+                let events = path
+                    .spans
+                    .iter()
+                    .take_while(|span| matches!(span, Span::Event(_)))
+                    .count();
+                let turn = |span: &Span| {
+                    matches!(
+                        span,
+                        Span::Reposition {
+                            reason: RepositionReason::OrientationChange,
+                            ..
+                        }
+                    )
+                };
+                assert!(path.spans[events + 1..].iter().all(|span| !turn(span)));
+                turn(&path.spans[events])
+            })
+            .collect()
+    };
+    assert_eq!(turns(&plan), [false, true, true, true]);
     let verification = engine
         .verify(&document, &plan, &SimControl::default())
         .unwrap();
@@ -273,6 +309,8 @@ fn three_indexed_copies_cut_the_previous_stock_and_post() {
     let first = &alone.toolpaths("top")[0];
     assert_eq!(first.op, paths[1].op);
     assert!(paths[1].cutting_length() < first.cutting_length());
+    // With nothing before it, A90 no longer turns into its index.
+    assert_eq!(turns(&alone), [false]);
 }
 
 #[test]

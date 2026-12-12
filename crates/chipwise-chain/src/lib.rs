@@ -36,6 +36,8 @@ mod execution;
 pub use execution::*;
 mod finalize;
 pub use finalize::{OperationStart, ValidatedToolpath, finalize_operation};
+mod publication;
+pub use publication::{BoundaryError, BoundaryInsertion, ValidatedPaths};
 
 /// Ordered stages of the chain and of the checks that follow it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

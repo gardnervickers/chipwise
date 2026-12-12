@@ -31,7 +31,7 @@ fn face_mill_rechecks_shank_clearance_after_earlier_levels() {
         "{:?}",
         planned.operation_outcomes
     );
-    let [path] = planned.programs[0].toolpaths.as_slice() else {
+    let [path] = &planned.programs[0].toolpaths[..] else {
         panic!("Expected one facing path: {:?}", planned.operation_outcomes);
     };
     let levels = cut_levels(path);
@@ -66,7 +66,7 @@ fn facing_one_way_returns_above_oversize_stock() {
     }
 
     let planned = planner.plan_preview(&part, job).unwrap();
-    let [path] = planned.programs[0].toolpaths.as_slice() else {
+    let [path] = &planned.programs[0].toolpaths[..] else {
         panic!("Expected one facing path: {:?}", planned.operation_outcomes);
     };
     let moves: Vec<_> = path
@@ -143,7 +143,7 @@ fn facing_committed_stock_matches_posted_replay() {
 
     let planned = planner.plan_with_final_stock(&part, job.clone()).unwrap();
     let program = &planned.programs[0];
-    let [rough, finish] = program.toolpaths.as_slice() else {
+    let [rough, finish] = &program.toolpaths[..] else {
         panic!(
             "Expected two facing paths, {:?}",
             planned.operation_outcomes

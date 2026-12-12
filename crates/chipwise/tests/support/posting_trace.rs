@@ -1,5 +1,5 @@
 use chipwise::{post::post_setup_for_replay, replay::ReplayMemo};
-use chipwise_cam::{Part, Planned, SetupProgram};
+use chipwise_cam::{Part, Planned, SetupProgram, ValidatedToolpath};
 use chipwise_toolpath::{MachineEvent, Span};
 use std::{
     collections::BTreeMap,
@@ -39,9 +39,16 @@ pub(super) fn check(part: &Part, planned: &Planned) {
     assert_eq!(renamed.text, post(program, "renamed", None).unwrap().text);
 
     let mut edited = program.clone();
-    edited.toolpaths[0]
+    let limits = edited.toolpaths.options().to_vec();
+    let mut paths = edited.toolpaths.to_vec();
+    paths[0]
         .spans
         .push(Span::Event(MachineEvent::Dwell { seconds: 1.125 }));
+    edited.toolpaths = paths
+        .into_iter()
+        .zip(&limits)
+        .map(|(path, limits)| ValidatedToolpath::restore(path, limits).unwrap())
+        .collect();
     let dwell = post(&edited, "original", Some(&memo)).unwrap();
     assert_ne!(first.text, dwell.text);
     assert_eq!(dwell.text, post(&edited, "original", None).unwrap().text);

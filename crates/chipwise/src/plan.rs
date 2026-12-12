@@ -160,7 +160,7 @@ impl Plan {
             .programs
             .iter()
             .find(|program| program.setup == setup)
-            .map_or(&[], |program| &program.toolpaths)
+            .map_or(&[], |program| &program.toolpaths[..])
     }
 
     /// The stock a setup starts from, in the part frame, when the setups

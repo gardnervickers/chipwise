@@ -125,8 +125,8 @@ fn a_job_plans_on_a_stock_model_written_outside_the_core() {
     assert_eq!(source(&again, &facing), OperationPlanningSource::Reused);
     assert_eq!(source(&again, &profile), OperationPlanningSource::Planned);
     assert_eq!(
-        serde_json::to_value(&again.programs[0].toolpaths).unwrap(),
-        serde_json::to_value(&planned.programs[0].toolpaths).unwrap()
+        serde_json::to_value(&again.programs[0].toolpaths[..]).unwrap(),
+        serde_json::to_value(&planned.programs[0].toolpaths[..]).unwrap()
     );
     assert_eq!(builder.0.lock().unwrap().len(), 1);
 }
