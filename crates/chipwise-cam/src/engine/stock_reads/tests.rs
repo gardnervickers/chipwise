@@ -12,13 +12,17 @@ use super::*;
 /// A 30 x 20 x 10 mm block. The planner under test reads around X 7; the
 /// other cut is at X 23.
 fn block() -> DexelStock {
+    block_at(0.5)
+}
+
+fn block_at(pitch: f64) -> DexelStock {
     DexelStock::new(
         StockBlank::Box(Aabb3 {
             min: Point3::ZERO,
             max: Point3::new(30.0, 20.0, 10.0),
         }),
         DexelSettings {
-            spacing: Some(0.5),
+            spacing: Some(pitch),
             finish_tolerance: 0.01,
         },
     )
@@ -270,7 +274,10 @@ fn local_pages_verify_a_trace_across_branches_without_replaying() {
             min: p,
             max: p + Point3::splat(0.1),
         };
-        assert_eq!(stock.probe(&Region::Box(bounds), 0.0), Presence::Unknown);
+        assert_eq!(
+            stock.probe(&Region::Box(bounds), 0.0).presence,
+            Presence::Unknown
+        );
         stock.occupied_batch(&[p, Point3::splat(-1.0)]);
         stock.section(&frame, Some(domain), 0.5).unwrap();
         stock.section_above(&frame, Some(domain), 0.5).unwrap();
@@ -523,10 +530,13 @@ fn only_a_matching_key_skips_material_questions() {
         calls.fetch_add(1, Ordering::Relaxed);
         true
     });
-    recorder.cutting_history_covers_box(Aabb3 {
-        min: Point3::ZERO,
-        max: Point3::ONE,
-    });
+    recorder.probe(
+        &Region::CutHistoryBox(Aabb3 {
+            min: Point3::ZERO,
+            max: Point3::ONE,
+        }),
+        0.0,
+    );
     let key = stock.material_fingerprint();
     let log = reads.finish().unwrap().planned_in(1., key);
     assert_eq!(log.held_by(&stock, Some(key)), Some(HeldBy::Material));
@@ -634,10 +644,52 @@ fn contour_box_checks_fit_the_read_budget_and_still_notice_a_slot() {
     let probes = log(&blank, |stock| {
         // About as many probes as the Bracket outside profile.
         for _ in 0..80_000 {
-            assert_eq!(stock.probe(&region, 0.), Presence::Unknown);
+            assert_eq!(stock.probe(&region, 0.).presence, Presence::Unknown);
         }
     })
     .expect("a contour fits in the existing evidence budget");
     assert!(probes.holds(&blank));
     assert!(!probes.holds(&cut(&blank, 7.)));
+}
+
+#[test]
+fn a_travel_probe_records_contact_and_column_work_across_cuts() {
+    let blank = block();
+    let region = Region::FlatCutterSweep {
+        from: Point3::new(7.0, 7.0, 8.0),
+        to: Point3::new(7.0, 13.0, 8.0),
+        axis: Unit3::Z,
+        radius: 1.0,
+        flute: 4.0,
+    };
+    let reads = log(&blank, |stock| {
+        let result = stock.probe(&region, 0.01);
+        assert!(result.columns_tested > 0);
+        assert!(matches!(
+            result.presence,
+            Presence::Material {
+                fraction: Some(_),
+                ..
+            }
+        ));
+    })
+    .unwrap();
+    assert!(reads.holds(&blank));
+    assert!(reads.holds(&cut(&blank, 23.0)));
+    let cleared = cut(&blank, 7.0);
+    assert!(cleared.probe(&region, 0.01).is_clear());
+    assert!(!reads.holds(&cleared));
+
+    // Both slots prove clearance. Their different pitches change the
+    // prepared audit's column count alone.
+    let finer = cut(&block_at(0.25), 7.0);
+    let checks = log(&cleared, |stock| {
+        let original = stock.probe(&region, 0.01);
+        let other = finer.probe(&region, 0.01);
+        assert_eq!(original.presence, other.presence);
+        assert_ne!(original.columns_tested, other.columns_tested);
+    })
+    .unwrap();
+    assert!(checks.holds(&cleared));
+    assert!(!checks.holds(&finer));
 }

@@ -21,11 +21,10 @@ use crate::traces::input_key;
 use chipwise_contact::ContactBackend;
 use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point2, Point3, TriMesh, Unit3};
 use chipwise_stockview::{
-    Bitmap, CommitOptions, CommitRecord, ContactHeights, CutterColumnAudit, Engagement,
-    EngagementBand, EngagementDensity, FlatCutterSweep, Grid2, HeightField, Occupancy, PlaneFrame,
-    PlaneSection, Pose, Presence, Profile, Region, RestRegion, RoundFootprint, SourceLog,
-    StockDistance, StockError, StockReadTiles, StockScenes, StockSnapshot, StockView, ToolTable,
-    Toolpath,
+    CommitOptions, CommitRecord, ContactHeights, Engagement, EngagementBand, EngagementDensity,
+    Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Presence, ProbeResult, Profile,
+    Region, RestRegion, RoundFootprint, SourceLog, StockDistance, StockError, StockReadTiles,
+    StockScenes, StockSnapshot, StockView, ToolTable, Toolpath,
 };
 
 mod inputs;
@@ -777,16 +776,6 @@ impl StockView for Recorder<'_> {
         self.ask_local(|stock| stock.sampling_pitch(), |_| true)
     }
 
-    fn section_on(
-        &self,
-        chart: &dyn ChartGeometry,
-        depth: f64,
-        domain: Aabb2,
-        pitch: f64,
-    ) -> Answer<Arc<Bitmap>> {
-        self.opaque().section_on(chart, depth, domain, pitch)
-    }
-
     fn material_intervals_on(
         &self,
         chart: &dyn ChartGeometry,
@@ -922,7 +911,7 @@ impl StockView for Recorder<'_> {
         self.opaque().logged_clearance_scenes(backend, log)
     }
 
-    fn probe(&self, region: &Region, tolerance: f64) -> Presence {
+    fn probe(&self, region: &Region, tolerance: f64) -> ProbeResult {
         let region = *region;
         let answer = self.inner().probe(&region, tolerance);
         // A contour can ask tens of thousands of these questions. Keep a
@@ -931,12 +920,19 @@ impl StockView for Recorder<'_> {
         fn verifier(
             region: impl Fn() -> Region + Send + Sync + 'static,
             tolerance: f64,
-            answer: Presence,
+            answer: ProbeResult,
         ) -> Check {
             let ask = move |stock: &dyn StockView| stock.probe(&region(), tolerance);
-            match answer {
-                Presence::Clear => Box::new(move |stock| ask(stock) == Presence::Clear),
-                Presence::Unknown => Box::new(move |stock| ask(stock) == Presence::Unknown),
+            let columns_tested = answer.columns_tested;
+            match answer.presence {
+                Presence::Clear => Box::new(move |stock| {
+                    let actual = ask(stock);
+                    actual.is_clear() && actual.columns_tested == columns_tested
+                }),
+                Presence::Unknown => Box::new(move |stock| {
+                    let actual = ask(stock);
+                    actual.presence == Presence::Unknown && actual.columns_tested == columns_tested
+                }),
                 Presence::Material { .. } => Box::new(move |stock| {
                     let actual = ask(stock);
                     actual == answer
@@ -948,8 +944,18 @@ impl StockView for Recorder<'_> {
             Region::Box(bounds) => verifier(move || Region::Box(bounds), tolerance, answer),
             _ => verifier(move || region, tolerance, answer),
         };
-        self.reads()
-            .push_local(check, 0, |tiles| tiles.probe(&region));
+        match region {
+            // Equal material does not imply equal cutting history.
+            Region::CutHistoryBox(_) => {
+                self.reads().seen.cutting.store(true, Ordering::Relaxed);
+                self.reads().push_replay(check);
+            }
+            // Prepared travel also observes the number of columns examined.
+            Region::FlatCutterSweep { .. } => self.reads().push_replay(check),
+            _ => self
+                .reads()
+                .push_local(check, 0, |tiles| tiles.probe(&region)),
+        }
         answer
     }
 
@@ -959,15 +965,6 @@ impl StockView for Recorder<'_> {
 
     fn entry_support_height(&self, axis: Unit3) -> Option<f64> {
         self.ask(move |stock| stock.entry_support_height(axis))
-    }
-
-    fn cutting_history_covers_box(&self, bounds: Aabb3) -> bool {
-        self.reads().seen.cutting.store(true, Ordering::Relaxed);
-        let expected = self.inner().cutting_history_covers_box(bounds);
-        self.reads().push_replay(Box::new(move |stock| {
-            stock.cutting_history_covers_box(bounds) == expected
-        }));
-        expected
     }
 
     fn commit(
@@ -1001,15 +998,6 @@ impl StockView for Recorder<'_> {
                 && stock.last_commit().map(|value| commit_answer(value, full)) == expected
         }));
         record
-    }
-
-    fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
-        let audit = self.inner().audit_flat_cutter(motion);
-        let expected = input_key(&audit);
-        self.reads().push_replay(Box::new(move |stock| {
-            expected.is_some() && input_key(&stock.audit_flat_cutter(motion)) == expected
-        }));
-        audit
     }
 }
 

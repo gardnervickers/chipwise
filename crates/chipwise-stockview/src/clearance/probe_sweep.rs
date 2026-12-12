@@ -12,7 +12,9 @@ use std::sync::OnceLock;
 
 use chipwise_contact::{ContactBackend, PoseCurve, SweepOptions, SweepStatus};
 use chipwise_cutter::{Assembly, SegmentRole};
-use chipwise_geom::{Curve3, Unit3, Vec3};
+use chipwise_geom::Curve3;
+#[cfg(test)]
+use chipwise_geom::{Unit3, Vec3};
 
 use super::sweep::swept_stock_clear;
 use crate::{Presence, Region, StockView};
@@ -21,10 +23,6 @@ use crate::{Presence, Region, StockView};
 /// nanometre. It has to exceed the rounding of the test, so that a tool
 /// resting exactly on a plane it cut is clear of that plane.
 const PROBE_TOLERANCE_MM: f64 = 1e-6;
-/// A tool axis this close to a part axis is taken as that axis. A setup
-/// rotation leaves rounding in the zero and unit components.
-const AXIS_ROUNDING: f64 = 1e-9;
-
 /// Whether the swept assembly stays clear of stock, with the meaning of
 /// [swept_stock_clear]: every band is widened by `margin` in all directions,
 /// and with `cutting` only the non-cutting bands have to clear.
@@ -93,7 +91,7 @@ fn exact_line(
     let (Curve3::Line { from, to }, axis) = path.fixed_curve()? else {
         return None;
     };
-    let axis = part_axis(axis).unwrap_or(axis);
+    let axis = crate::probe::sweep_axis(axis);
     let bands: Vec<_> = assembly
         .bounding_cylinders()
         .into_iter()
@@ -123,7 +121,7 @@ fn exact_line(
             radius: band.r_max + margin,
             flute: band.z_high - band.z_low + 2.0 * margin,
         };
-        match stock.probe(&region, PROBE_TOLERANCE_MM) {
+        match stock.probe(&region, PROBE_TOLERANCE_MM).presence {
             Presence::Clear => {}
             found @ Presence::Material { .. } if is_cylinder(assembly, band.z_low, band.z_high) => {
                 return Some(found);
@@ -134,23 +132,6 @@ fn exact_line(
         }
     }
     Some(answer)
-}
-
-fn part_axis(axis: Unit3) -> Option<Unit3> {
-    let snapped = axis.get().to_array().map(|component| {
-        if component.abs() < AXIS_ROUNDING {
-            0.0
-        } else if (component.abs() - 1.0).abs() < AXIS_ROUNDING {
-            component.signum()
-        } else {
-            component
-        }
-    });
-    let exact = snapped.iter().filter(|c| c.abs() == 1.0).count() == 1
-        && snapped.iter().filter(|c| **c == 0.0).count() == 2;
-    exact
-        .then(|| Unit3::new(Vec3::from_array(snapped)))
-        .flatten()
 }
 
 /// Whether the assembly has one radius over the whole band.

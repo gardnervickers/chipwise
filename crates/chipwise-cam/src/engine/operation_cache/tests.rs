@@ -772,10 +772,15 @@ fn a_plan_that_read_the_cutting_history_is_reused_only_on_the_same_cuts() {
         ) -> Result<PlannedOperation, NextPlanError> {
             let bounds = input.stock_bounds;
             let covered = input.chain.stock.is_some_and(|stock| {
-                stock.cutting_history_covers_box(Aabb3 {
-                    min: Point3::from_array(bounds.min),
-                    max: Point3::from_array(bounds.max),
-                })
+                stock
+                    .probe(
+                        &chipwise_stockview::Region::CutHistoryBox(Aabb3 {
+                            min: Point3::from_array(bounds.min),
+                            max: Point3::from_array(bounds.max),
+                        }),
+                        0.0,
+                    )
+                    .is_clear()
             });
             let mut planned = self.0.plan(input, chain)?;
             planned.allowance = if covered { 1.0 } else { 0.0 };
