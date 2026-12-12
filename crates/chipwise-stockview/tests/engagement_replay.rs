@@ -8,8 +8,9 @@ use chipwise_dexel::{
 };
 use chipwise_geom::{Unit3, array::Pose};
 use chipwise_stockview::{
-    AnalyticStock, BlankMesh, CommitOptions, DexelStock, EngagementDensity, EngagementHeading,
-    EngagementSummary, ReplayEngagement, StockBlank, StockError, StockSnapshot, box_snapshot,
+    AnalyticStock, BandResolution, BlankMesh, CommitOptions, DexelStock, EngagementDensity,
+    EngagementHeading, EngagementSummary, ReplayEngagement, StockBlank, StockError, StockSnapshot,
+    box_snapshot,
 };
 use chipwise_toolpath::{Feed, MoveKind, Span};
 use std::{collections::BTreeMap, f64::consts::PI, sync::atomic::AtomicBool};
@@ -170,6 +171,29 @@ fn independent_full_bands_follow_the_line_clock_and_previous_removal() {
     )
     .unwrap();
     let probe = ReplayEngagement::new(flat(1., 3.).profile(), DENSITY).unwrap();
+    // A pitch-sized axial step places the lowest side sample below the
+    // nominal tip error. It is nevertheless fully supported in the slot.
+    let fine = ReplayEngagement::new(
+        flat(1., 3.).profile(),
+        EngagementDensity {
+            axial_step_mm: 0.1,
+            ..DENSITY
+        },
+    )
+    .unwrap();
+    let slot = fine.sample_move_full(&stock, &moves[0], None).unwrap();
+    let active = slot[5]
+        .engagement
+        .bands
+        .iter()
+        .filter(|b| !b.angles.is_empty())
+        .collect::<Vec<_>>();
+    check(active[0].sample_z_mm, 0.05, 1e-12);
+    assert!(
+        active
+            .iter()
+            .all(|b| b.resolution == BandResolution::Resolved)
+    );
     for movement in &moves {
         let summary = probe.sample_move(&stock, movement).unwrap();
         let fixed = probe.sample_move_full(&stock, movement, None).unwrap();

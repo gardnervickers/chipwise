@@ -3,6 +3,8 @@
 //! See docs/feeds/command-evaluator.md for assumptions and exclusions.
 mod assessment;
 mod contact;
+mod edge;
+pub use edge::MillingEdge;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -37,7 +39,7 @@ pub enum Contact<'a> {
         width_mm: f64,
         depth_mm: f64,
     },
-    /// Ordered, non-overlapping bands at the prepared cutter radius.
+    /// Ordered, non-overlapping bands on the prepared cutting edge.
     Lateral(&'a [Band<'a>]),
     /// Includes partially sampled contact with any unknown contribution.
     Unresolved,
@@ -54,6 +56,7 @@ pub enum Coverage {
 
 pub struct PreparedCut {
     profiles: ProfileSnapshot,
+    edge: MillingEdge,
     beam: Cantilever,
     modulus_mpa: f64,
 }
@@ -87,7 +90,7 @@ pub struct Prediction {
 
 /// Mean energy law with wear and calibration. The peak is the scalar
 /// tooth sum times the engine's resultant factor. Moment, deflection and
-/// stress approximate the load at the volume-weighted axial centroid.
+/// stress approximate the load at the tangential-force-weighted axial centroid.
 /// These are estimates, not directional force or bending envelopes.
 #[derive(Default, Clone, Copy, Debug, serde::Serialize)]
 pub struct Loads {
@@ -111,14 +114,7 @@ impl PreparedCut {
     pub fn new(profiles: &ProfileSnapshot, range: Option<&str>) -> Result<Self, FeedsError> {
         profiles.validate()?;
         let tool = &profiles.tool;
-        if profiles.family.geometry != "flat"
-            || tool.ballnose
-            || tool.corner_radius_mm.unwrap_or_default() != 0.0
-        {
-            return Err(FeedsError::new(
-                "lateral model requires a cylindrical flat end mill",
-            ));
-        }
+        let edge = MillingEdge::resolve(profiles)?;
         if tool.modulus_gpa.is_none()
             && !["hss", "carbide"].contains(&tool.tool_material.to_lowercase().as_str())
         {
@@ -144,6 +140,7 @@ impl PreparedCut {
         }
         Ok(Self {
             profiles: snapshot,
+            edge,
             beam: Cantilever::new(tool),
             modulus_mpa: engine::tool_modulus_gpa(tool) * 1000.0,
         })
@@ -225,7 +222,7 @@ impl Station<'_> {
                 Some(tool.helix_angle_deg),
             );
         let torque_nm = power_kw * TORQUE_CONSTANT / motion.rpm;
-        let surface = motion.rpm * PI * tool.diameter_mm / 1000.0;
+        let surface = motion.rpm * PI * (2.0 * g.effective_radius) / 1000.0;
         let mean_tangential_force_n = 60000.0 * power_kw / surface;
         let peak = mean_tangential_force_n * g.peak_ratio * RESULTANT_FORCE_FACTOR;
         let holder_moment_n_mm = peak * (tool.stickout_mm - g.centroid);

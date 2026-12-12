@@ -94,7 +94,8 @@ pub struct AngleInterval {
     pub end_rad: f64,
 }
 
-/// Whether the ring is separated from the axial resolution limit.
+/// Whether sampled contact has axial support at the stock resolution.
+/// A resolved ring still estimates the contact between sector centres.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum BandResolution {
     Resolved,
@@ -185,6 +186,7 @@ enum RingKind {
 }
 
 pub(crate) struct Prepared {
+    profile: Profile,
     rings: Vec<Ring>,
     angles: Vec<(f64, f64, f64)>,
     extent: f64,
@@ -249,16 +251,18 @@ impl Prepared {
         flank_height: Option<f64>,
     ) -> Result<Evaluated> {
         let blank = model.dexel_blank();
-        let inside_blank = |point| blank.is_some_and(|blank| blank.contains(point));
+        // Without an analytic boundary (for example a mesh-seeded grid)
+        // a static query cannot rule out a machined floor at an empty probe.
+        let inside_blank = |point| blank.is_none_or(|blank| blank.contains(point));
         self.evaluate::<BATCH, BANDS>(
             pose,
             heading.get(),
             Vec3::ZERO,
             flank_height,
             model.analytic(),
-            blank.map(|_| {
+            (blank.is_some() || model.native_dimensions().is_some()).then(|| {
                 (
-                    model.pitch() / 2.0_f64.sqrt(),
+                    model.sampling_error(),
                     &inside_blank as &dyn Fn(Point3) -> bool,
                 )
             }),
@@ -318,6 +322,7 @@ impl Prepared {
         };
         let (lo, hi) = profile.z_range();
         Ok(Self {
+            profile: profile.clone(),
             rings,
             angles,
             extent: lo.abs().max(hi.abs()) + profile.max_radius(),
@@ -414,6 +419,12 @@ impl Prepared {
             let forward_test = |sin: f64, cos: f64| constant + a * cos + b * sin > threshold;
             let on_ring = |sin: f64, cos: f64| center + ring.r * (cos * u + sin * v);
             let mut intervals = Intervals::default();
+            let near_tip = dexel.is_some_and(|(e, _)| ring.z - self.lowest <= e);
+            let mut resolution = if near_tip {
+                BandResolution::Unresolved
+            } else {
+                BandResolution::Resolved
+            };
             if constant + a.hypot(b) <= threshold {
                 // No leading surface at this ring.
             } else if let Some(blank) = analytic {
@@ -492,28 +503,43 @@ impl Prepared {
                 } else if previous {
                     intervals.append::<BANDS>(start, PI);
                 }
+
+                if intervals.pending.is_some()
+                    && let Some((error, inside_blank)) = dexel
+                {
+                    // Follow the meridian at the same angle. On a ball, bull
+                    // nose or cone an axial offset at fixed radius enters
+                    // the wider part of this very cutter's swept interior.
+                    let upper_center = center + axis * error;
+                    let upper_radius = match ring.surface {
+                        RingKind::Side(_) => {
+                            self.profile.radius_at(ring.z + error).unwrap_or(ring.r)
+                        }
+                        RingKind::Face(_) => ring.r,
+                    };
+                    // Only a sector contributing contact can make that contact
+                    // uncertain. A neighbouring cleared sector often still has
+                    // material *below* the tool tip on a same-floor side cut.
+                    let unsupported = self.angles.iter().enumerate().any(|(i, &(_, sin, cos))| {
+                        if !sample_inside(i, sin, cos) {
+                            return false;
+                        }
+                        let upper = upper_center + upper_radius * (cos * u + sin * v);
+                        // At the tip require positive support toward the shank.
+                        // Stock below the cutter cannot validate a thin graze.
+                        // Farther up, exempt the known original blank boundary.
+                        (near_tip || inside_blank(upper)) && !occupied(upper)
+                    });
+                    resolution = if unsupported {
+                        BandResolution::Unresolved
+                    } else {
+                        BandResolution::Resolved
+                    };
+                }
             }
             if flank_height.is_some() && intervals.pending.is_none() {
                 continue;
             }
-            let resolution = if dexel.is_some_and(|(axial_resolution, inside_blank)| {
-                let offset = axis * axial_resolution;
-                // The lower probe is only needed after an empty upper probe.
-                // One occupied lower probe ends the ring resolution search.
-                ring.z - self.lowest <= axial_resolution
-                    || self.angles.iter().any(|&(_, sin, cos)| {
-                        if !forward_test(sin, cos) {
-                            return false;
-                        }
-                        let point = on_ring(sin, cos);
-                        let upper = point + offset;
-                        inside_blank(upper) && !occupied(upper) && occupied(point - offset)
-                    })
-            }) {
-                BandResolution::Unresolved
-            } else {
-                BandResolution::Resolved
-            };
             if intervals.pending.is_some() {
                 intervals.finish::<BANDS>();
                 let span = intervals.width;

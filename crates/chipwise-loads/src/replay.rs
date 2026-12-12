@@ -2,7 +2,7 @@
 //! StockView owns the lowering, sampling clock and material removal.
 use crate::{Analysis, Calculator, Policy, Report};
 use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
-use chipwise_feeds::{ProfileSnapshot, ToolProfile};
+use chipwise_feeds::{ProfileSnapshot, physics::MillingEdge};
 use chipwise_geom::{Aabb3, Curve3, Point3};
 use chipwise_stockview::{
     CommitOptions, EngagementDensity, StockSnapshot, ToolTable, box_snapshot,
@@ -31,9 +31,10 @@ pub struct ReplayConfig {
     pub rpm: Option<f64>,
 }
 
-// PreparedCut validates flat geometry. Match its exposed length, shoulder
-// and shank. No holder envelope is inferred from scalar cutting data.
-fn assembly(tool: &ToolProfile) -> Result<Assembly, String> {
+// Use the edge already resolved by the feed model for the stock sweep.
+// No holder envelope is inferred from scalar cutting data.
+fn assembly(calc: &Calculator) -> Result<Assembly, String> {
+    let tool = &calc.tool;
     let flute = tool
         .flute_length_mm
         .ok_or("stock replay requires flute_length_mm")?
@@ -43,7 +44,25 @@ fn assembly(tool: &ToolProfile) -> Result<Assembly, String> {
         .unwrap_or(flute)
         .min(tool.stickout_mm);
     let diameter = tool.diameter_mm;
-    let cutter = Cutter::new(CutterShape::Flat { diameter }, flute).map_err(|e| e.to_string())?;
+    let shape = match calc.model.edge() {
+        MillingEdge::Cylinder => CutterShape::Flat { diameter },
+        MillingEdge::Round { corner_mm } if corner_mm == diameter / 2.0 => {
+            CutterShape::Ball { diameter }
+        }
+        MillingEdge::Round { corner_mm } => CutterShape::Bull {
+            diameter,
+            corner_radius: corner_mm,
+        },
+        MillingEdge::Cone {
+            tip_diameter_mm,
+            half_angle_rad,
+        } => CutterShape::Chamfer {
+            diameter,
+            tip_diameter: tip_diameter_mm,
+            half_angle: half_angle_rad,
+        },
+    };
+    let cutter = Cutter::new(shape, flute).map_err(|e| e.to_string())?;
     Assembly::new(
         cutter,
         AssemblyGeometry {
@@ -59,6 +78,40 @@ fn assembly(tool: &ToolProfile) -> Result<Assembly, String> {
         None,
     )
     .map_err(|e| e.to_string())
+}
+
+fn agrees(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * b
+}
+
+// Check even an air pass. There may be no engaged rings to reveal a
+// different cutter or an incorrect radius at the nose.
+fn matches_edge(shape: &CutterShape, expected_diameter: f64, edge: MillingEdge) -> bool {
+    let (diameter, corner) = match *shape {
+        CutterShape::Flat { diameter } => (diameter, 0.0),
+        CutterShape::Ball { diameter } => (diameter, diameter / 2.0),
+        CutterShape::Bull {
+            diameter,
+            corner_radius,
+        } => (diameter, corner_radius),
+        CutterShape::Chamfer {
+            diameter,
+            tip_diameter,
+            half_angle,
+        } => {
+            return matches!(edge, MillingEdge::Cone {tip_diameter_mm, half_angle_rad}
+                if agrees(diameter, expected_diameter)
+                    && agrees(tip_diameter, tip_diameter_mm)
+                    && agrees(half_angle, half_angle_rad));
+        }
+        _ => return false,
+    };
+    agrees(diameter, expected_diameter)
+        && match edge {
+            MillingEdge::Cylinder => corner == 0.0,
+            MillingEdge::Round { corner_mm } => agrees(corner, corner_mm),
+            MillingEdge::Cone { .. } => false,
+        }
 }
 
 /// Use the source command rather than dividing a lowered chord by its time.
@@ -129,7 +182,7 @@ pub fn analyze(
         return Err("expected tool ID matching the supplied profile".into());
     }
     let mut tools = ToolTable::new();
-    tools.insert(id.clone(), assembly(&profiles.tool)?);
+    tools.insert(id.clone(), assembly(&calc)?);
     let stock = box_snapshot(
         Aabb3 {
             min: Point3::from_array(config.min_mm),
@@ -189,11 +242,10 @@ impl Calculator {
             .get(id)
             .ok_or_else(|| format!("missing assembly for {}", id.0))?;
         let cutter = tool.cutter();
-        let matches = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b;
-        if !matches!(cutter.shape(), CutterShape::Flat {diameter} if matches(*diameter, self.tool.diameter_mm))
-            || !matches(tool.stickout(), self.tool.stickout_mm)
+        if !matches_edge(cutter.shape(), self.tool.diameter_mm, self.model.edge())
+            || !agrees(tool.stickout(), self.tool.stickout_mm)
             || self.tool.flute_length_mm.is_some_and(|flute| {
-                !matches(
+                !agrees(
                     cutter.flute_length().min(tool.stickout()),
                     flute.min(tool.stickout()),
                 )

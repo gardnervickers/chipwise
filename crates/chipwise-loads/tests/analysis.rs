@@ -107,7 +107,10 @@ fn incomplete_inputs_never_get_suggestions() {
         unreachable!()
     };
     moves.truncate(1);
+    // A genuinely thin layer, entirely within the first stock uncertainty band.
     stock.pitch_mm = 0.25;
+    stock.axial_step_mm = 0.05;
+    stock.max_mm[2] = moves[0].curve.start().to_array()[2] + 0.06;
     let report = analyze(&p, None, policy(), &doc, stock).unwrap().report;
     assert!(
         report
@@ -226,5 +229,91 @@ fn standalone_wall_needs_no_toolpath_and_invalid_dimensions_fail() {
     assert_eq!(v["reading"]["loads"]["mrr_cm3_min"], 1.08);
     for bad in ["0", "NaN", "7"] {
         assert!(!wall(bad).status.success());
+    }
+}
+
+#[test]
+fn profile_assemblies_sweep_the_actual_nose_and_reject_wrong_stock_tools() {
+    use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+    use chipwise_loads::ReplayOptions;
+    use chipwise_stockview::ToolTable;
+
+    let (mut p, mut doc, mut stock) = input();
+    let Span::ConstantAxis { moves, .. } = &mut doc.toolpaths[0].spans[0] else {
+        unreachable!()
+    };
+    moves.truncate(1);
+    stock.path_step_mm = 1.0;
+    stock.angular_samples = 72;
+    p.tool.diameter_mm = 6.0;
+    // A full slot 2 mm deep. Cross-sections are a rectangle, a rectangle
+    // with two filleted corners, a circular segment, or a trapezoid.
+    let filleted = 12.0 - 2.0 + std::f64::consts::FRAC_PI_2;
+    let cases = [
+        ("face_mill", "face", None, false, 12.0),
+        ("face_mill", "face", None, true, 8.0),
+        ("face_mill", "face", Some(1.0), false, filleted),
+        ("bullnose_endmill", "bullnose", Some(1.0), false, filleted),
+        // Circle radius 3 mm, chord one mm below its center.
+        ("ball_endmill", "ball", None, false, 8.250207631320782),
+        ("chamfer_mill", "chamfer", None, true, 8.0),
+    ];
+    for (family, geometry, corner, cone, exact) in cases {
+        p.family.name = family.into();
+        p.tool.family = family.into();
+        p.family.geometry = geometry.into();
+        p.family.ballnose = geometry == "ball";
+        p.tool.ballnose = p.family.ballnose;
+        p.tool.corner_radius_mm = corner;
+        p.tool.included_angle_deg = cone.then_some(90.);
+        p.tool.tip_diameter_mm = cone.then_some(2.);
+        let analysis = analyze(&p, None, Policy::default(), &doc, stock).unwrap();
+        let row = analysis.report.at_distance(17.).unwrap();
+        assert_eq!(
+            row.reading.coverage, "resolved",
+            "{geometry} corner={corner:?} cone={cone}: {:?}",
+            row.reading.reason
+        );
+        let loads = row.reading.loads.unwrap();
+        assert!(
+            (loads.area_mm2 / exact - 1.).abs() < 0.01,
+            "{geometry} corner={corner:?} cone={cone}: {loads:?}"
+        );
+        assert!(loads.peak_resultant_force_n > 0.);
+        let volume = analysis.report.stock_removed_mm3.unwrap();
+        assert!(
+            (volume / (24. * exact) - 1.).abs() < 0.03,
+            "{geometry} corner={corner:?} cone={cone}: swept {volume} mm³, expected {}",
+            24. * exact
+        );
+
+        // A same-diameter cutter with a different nose must fail even on a recut.
+        let tool = Assembly::new(
+            Cutter::new(
+                CutterShape::Bull {
+                    diameter: 6.,
+                    corner_radius: 0.5,
+                },
+                19.,
+            )
+            .unwrap(),
+            AssemblyGeometry {
+                stickout: 25.,
+                shank_diameter: 6.,
+                neck: None,
+                gauge_length: None,
+                spindle_nose: None,
+            },
+            None,
+        )
+        .unwrap();
+        let mut tools = ToolTable::new();
+        let path = &doc.toolpaths[0];
+        tools.insert(path.tool.clone(), tool);
+        let calc = Calculator::new(&p, None, Policy::default()).unwrap();
+        assert!(
+            calc.analyze_path(path, &tools, analysis.stock, ReplayOptions::default())
+                .is_err()
+        );
     }
 }

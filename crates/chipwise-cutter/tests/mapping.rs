@@ -128,6 +128,11 @@ fn maps_every_kind_to_the_expected_revolved_envelope() {
         if kind == ToolKind::Dovetail {
             native.geometry.tip_angle = None;
         }
+        if kind == ToolKind::FaceMill {
+            native.geometry.tip_angle = None;
+            native.geometry.tip_diameter = None;
+            native.geometry.corner_radius = None;
+        }
         let mapped = Cutter::from_tool(&native).unwrap();
         let shape = match mapped.cutter.shape() {
             CutterShape::Flat { .. } => "flat",
@@ -402,4 +407,39 @@ fn maps_fusion_fixture_tools_or_reports_named_missing_dimensions() {
         }
         assert!(mapped > 0, "{}", library.name);
     }
+}
+
+#[test]
+fn face_insert_envelopes_use_the_cutting_diameter_at_depth() {
+    let mut face = tool(ToolKind::FaceMill);
+    face.geometry.tip_diameter = Some(6.);
+    // A simultaneous taper and corner blend needs a richer profile.
+    let incomplete = Cutter::from_tool(&face).unwrap();
+    assert!(matches!(
+        incomplete.cutter.shape(),
+        CutterShape::Flat { .. }
+    ));
+    assert!(
+        incomplete
+            .notes
+            .iter()
+            .any(|n| n.field == "geometry.tip_diameter")
+    );
+    face.geometry.corner_radius = None;
+    let cone = Cutter::from_tool(&face).unwrap();
+    let profile = cone.cutter.profile();
+    assert!((profile.radius_at(1.).unwrap() - 4.).abs() < 1e-9);
+    assert_eq!(profile.radius_at(3.), Some(5.));
+    face.geometry.tip_angle = None;
+    assert!(Cutter::from_tool(&face).is_err());
+    face.geometry.taper_angle = Some(45.);
+    assert_eq!(
+        Cutter::from_tool(&face).unwrap().cutter.shape(),
+        cone.cutter.shape()
+    );
+    face.geometry.taper_angle = None;
+    face.geometry.tip_diameter = None;
+    face.geometry.corner_radius = Some(1.);
+    let rounded = Cutter::from_tool(&face).unwrap();
+    assert!((rounded.cutter.profile().radius_at(0.4).unwrap() - 4.8).abs() < 1e-9);
 }
