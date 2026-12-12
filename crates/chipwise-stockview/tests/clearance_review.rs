@@ -101,6 +101,51 @@ fn planar_arc_stock_certificate_covers_endpoint_correction() {
     }
 }
 
+/// Stock above a tilted finishing row is reported past a stretch the sweep
+/// cannot settle (#278), and stock the band only touches stays unresolved.
+/// The band's lowest rim point at `HEIGHT` meets the top of an exact block
+/// when the tip sits at `limit`; rows run above, at and down through it.
+#[test]
+fn stock_above_a_tilted_row_is_found_past_a_grazing_start() {
+    const HEIGHT: f64 = 0.1;
+    const RADIUS: f64 = 0.5;
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds(p(-10.0, -10.0, -10.0), p(10.0, 10.0, 0.0))),
+        0.005,
+    )
+    .unwrap();
+    let tool = flat(RADIUS, 2.0);
+    let (normal, _) = tilted();
+    let axis = normal.get();
+    let limit = RADIUS * (1.0 - axis.z * axis.z).sqrt() - HEIGHT * axis.z;
+    let row = |from: f64, to: f64| {
+        let pose = |x, z| ToolPose {
+            tip: p(x, 0.0, z),
+            axis: normal,
+        };
+        LinearMove::new(pose(0.0, from), pose(4.0, to), &tool).unwrap()
+    };
+    let above = |from, to| swept_stock_above(&stock, &row(from, to), HEIGHT, RADIUS);
+
+    let below = above(limit + 0.01, limit + 0.01);
+    assert!(!matches!(below, StockAbove::Occupied { .. }), "{below:?}");
+    // Touching stock can be neither proved clear nor shown inside the band.
+    assert_eq!(above(limit, limit), StockAbove::Unresolved);
+
+    let result = above(limit, limit - 0.05);
+    let StockAbove::Occupied { tip, point } = result else {
+        panic!("expected stock below the descending row's rim, got {result:?}");
+    };
+    assert!(stock.occupied(point).unwrap().inside);
+    assert!(tip.axis == normal && tip.tip.y.abs() <= 1e-12 && (0.0..=4.0).contains(&tip.tip.x));
+    let local = point - tip.tip;
+    let z = local.dot(axis);
+    assert!(
+        z >= HEIGHT && (local - axis * z).length() <= RADIUS,
+        "witness {point:?} above {tip:?}"
+    );
+}
+
 #[test]
 fn finishing_sweep_certifies_a_cut_above_the_native_cell_center() {
     let blank = DexelStock::new(
@@ -611,4 +656,63 @@ fn boxes_just_outside_a_curved_dexel_blank_are_excluded() {
     }
     // Uncut stock inside the blank is never excluded.
     assert_eq!(missed, 64);
+}
+
+/// A level row along a diagonal under a compound tilt is swept whole: a
+/// speck of stock 5 µm outside the swept cylinder, halfway along, is proved
+/// clear, and the same speck just inside it is found.
+#[test]
+fn diagonal_row_under_a_compound_tilt_is_swept_whole() {
+    const HEIGHT: f64 = 0.1;
+    const RADIUS: f64 = 0.5;
+    const LENGTH: f64 = 4.0;
+    const HALF: f64 = 0.0005;
+    let normal = axis(p(1.0, -1.0, 2.0));
+    let (a, d) = (normal.get(), p(1.0, 1.0, 0.0).normalize());
+    // Unit normal to both the row and the tool axis; the row stays level.
+    let w = a.cross(d);
+    assert!(a.dot(d).abs() < 1e-15 && (w.length() - 1.0).abs() < 1e-12);
+    let tool = flat(RADIUS, 2.0);
+    let pose = |tip| ToolPose { tip, axis: normal };
+    let from = p(1.0, 2.0, 3.0);
+    let to = from + d * LENGTH;
+    // The axis-aligned speck spans HALF * (|w.x| + |w.y| + |w.z|) across the
+    // row and HALF * (|a.x| + |a.y| + |a.z|) along the axis.
+    let across = HALF * w.abs().element_sum();
+    let along = HALF * a.abs().element_sum();
+    let at = 0.3;
+    assert!(at - along > HEIGHT);
+    for (lateral, clear) in [(RADIUS + 0.006, true), (RADIUS - 0.006, false)] {
+        // Known distance from the row's axis line: wholly outside or wholly
+        // inside the radius by more than 5 µm.
+        let gap = if clear {
+            lateral - across - RADIUS
+        } else {
+            RADIUS - lateral - across
+        };
+        assert!(gap > 0.005, "{gap}");
+        let center = from + d * (0.5 * LENGTH) + a * at + w * lateral;
+        let half = p(HALF, HALF, HALF);
+        let stock =
+            AnalyticStock::new(StockBlank::Box(bounds(center - half, center + half)), 0.005)
+                .unwrap();
+        for (start, end) in [(from, to), (to, from)] {
+            let row = LinearMove::new(pose(start), pose(end), &tool).unwrap();
+            let result = swept_stock_above(&stock, &row, HEIGHT, RADIUS);
+            if clear {
+                assert!(matches!(result, StockAbove::Clear { .. }), "{result:?}");
+                continue;
+            }
+            let StockAbove::Occupied { tip, point } = result else {
+                panic!("expected the speck inside the row's sweep, got {result:?}");
+            };
+            assert!(stock.occupied(point).unwrap().inside);
+            let local = point - tip.tip;
+            let z = local.dot(a);
+            assert!(
+                tip.axis == normal && z >= HEIGHT && (local - a * z).length() <= RADIUS,
+                "witness {point:?} above {tip:?}"
+            );
+        }
+    }
 }
