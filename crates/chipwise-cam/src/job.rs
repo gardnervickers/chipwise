@@ -2361,10 +2361,6 @@ mod trace_tools {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/cutting_capture.rs"]
-mod cutting_capture;
-
-#[cfg(test)]
 #[path = "../tests/support/plastic_finish.rs"]
 mod plastic_finish;
 

@@ -3245,7 +3245,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/support/display_capture.rs"]
-mod display_capture;

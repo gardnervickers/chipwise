@@ -24,8 +24,11 @@ to memory.
    `chipwise-build`, with `--cargo-profile quick` (incremental; seconds per
    rebuild where `ci` takes minutes). Do not run preflight or the full suite: the lane runs
    preflight with your targeted tests when it lands the branch. If a golden
-   moves on purpose, name it in the handoff; the lane re-blesses goldens on
-   every landing. Ratchet allowlists are never blessed.
+   moves on purpose, re-bless it in your branch (`UPDATE_GOLDEN=1` on that
+   golden's focused test) in a commit of its own whose message says in one
+   line why it moved. The lane never blesses goldens or edits allowances: a
+   golden that moves only at land time, or an allowance asking to shrink,
+   comes back to you red.
 2. Run `scripts/ratchets.sh` through `chipwise-build` (it builds with `quick`;
    the lane sets `CHIPWISE_CARGO_PROFILE=ci`). It builds only the
    allowance ratchets (kind and setting literals, trig calls, stock names,
@@ -44,7 +47,11 @@ to memory.
    `node --test`, `tsc -p`, `python -m pytest -q`, `scripts/ratchets.sh`), and
    the lane subtracts the slow list from every nextest filter.
    Keep the branch mergeable onto current `main`; a branch that conflicts is
-   returned unless the conflict is a trivial union (see Integrator).
+   returned.
+5. The lane lands the branch as one squashed commit. Its message is your
+   newest non-merge commit's message plus a `Landed-from: <name> (<sha>)`
+   trailer, and its author is kept. Write that newest message as the description of the whole change.
+   After it lands, start further work from the new `main`.
 
 ## Integrator
 
@@ -63,18 +70,18 @@ tests). Branches land through `integration-logs/land-batch.sh`, run as the
   origin and records any issue in `lane-issues.tsv` so `bin/lane-github` can
   report the result there. Test-speed branches go at the top;
 - each round takes the queued branches in order, skipping any that shares a
-  file with one already picked, and merges them onto the latest `main` with
-  `--no-ff`. A branch that does not merge cleanly moves to
-  `land-conflict.txt` and goes back to its owner. A trivial union, such as two
-  tests appended at the same place or two imports, may be merged on a
-  lane branch instead;
+  file with one already picked, and squashes each onto the latest `main` as
+  one commit (Gardner, 2026-12-12: main reads as one commit per change, with
+  no lane merge or plumbing commits). A branch that does not merge cleanly
+  moves to `land-conflict.txt` and goes back to its owner;
 - it runs one scoped `scripts/preflight.sh` (measured against the
   pre-merge `origin/main`) and then every picked branch's command, and pushes
   `main` if all pass. The push is not forced;
 - on red with several branches, they go back to the front of the queue and
   the next round takes half as many (`land-max`), until the failing branch is
   alone; a branch that fails alone moves to `land-red.txt` and its log goes to
-  its owner. Results are in `integration-logs/land.log`, one log per round.
+  its owner. The lane never re-blesses goldens or shrinks allowances on a
+  red round. Results are in `integration-logs/land.log`, one log per round.
 
 After a branch lands, the slow tier runs on the newest `main`: the Rust slow
 tier on the shop Mac and the plan budgets on this box (`slow-runner6.sh`,

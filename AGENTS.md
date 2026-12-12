@@ -37,7 +37,7 @@ All builds and tests on the NixOS box go through the shared cached build tree. N
 
 The full suite runs in under 5 minutes ([#140](https://github.com/gardnervickers/chipwise/issues/140)).
 
-- **Small coupons with known answers.** Each test uses the smallest geometry that shows the behaviour: built in the test, the cube in `cam/fixtures/step-units/`, or a coupon a few centimetres across with one feature under `cam/fixtures/coupons/` (with the script that writes it). It asserts an answer known independently of the code: a closed-form value, a containment or conservation property, a count, an explicit refusal. Pin a golden only for a format.
+- **Small coupons with known answers.** Each test uses the smallest geometry that shows the behaviour: built in the test, the cube in `cam/fixtures/step-units/`, or a coupon a few centimetres across with one feature under `cam/fixtures/coupons/` (with the script that writes it). It asserts an answer known independently of the code: a closed-form value, a containment or conservation property, a count, an explicit refusal. Pin a golden only for a format or a deliberate list (kind names, spec tables). Never capture whole sample parts as goldens: they move with every toolpath change, get re-blessed unread, and catch nothing.
 - **A few seconds at most.** Test at the lowest level that decides the behaviour: the calculator, a planner called with only the operation under test, a post fed hand-built moves. Server tests check only what the server adds. Do not plan a part to check something downstream of planning.
 - **Whole parts are a short, capped list.** One integration test per sample in `cam/samples/`, planning its default job once and holding every assertion that needs that part. No material or settings variants; those go on coupons. Adding to the list means removing or speeding up something else.
 - **No whole-sample byte-identical proofs.** Toolpaths may change between versions; coupon tests carry the guarantees.
@@ -48,19 +48,22 @@ The full suite runs in under 5 minutes ([#140](https://github.com/gardnervickers
 ## Handing off a branch
 
 1. Run your focused tests through `chipwise-build` with `quick`.
-2. Run `scripts/ratchets.sh` through `chipwise-build`. A count over its allowance is yours to fix; one under it the lane lowers.
+2. Run `scripts/ratchets.sh` through `chipwise-build`. A count over its allowance is yours to fix, and so is one under it: lower the allowance in your branch.
 3. Push your feature branch with `robo-git push origin HEAD:<branch>`. Never push `main`.
-4. Queue it. The command is the exact focused check covering the change: `cargo nextest run --cargo-profile ci -p <crate> -E '<filter>'`, `node --test <files>`, `tsc -p <dir>`, `python -m pytest -q <files>` or `scripts/ratchets.sh`, joined by `&&`. The lane subtracts the slow list from every nextest filter and refuses anything else. The SHA is `git rev-parse` of the pushed head. Name any golden that must move.
+4. If your change moves a golden, re-bless it with `UPDATE_GOLDEN=1` on that golden's focused test, and commit it on its own with a one-line reason ("Re-bless operation-kind-names: new Stock accuracy setting"). Review the diff first: a golden that moved for a reason you did not intend is a bug.
+5. Write the newest commit's message as the description of the whole change. The lane lands the branch as one squashed commit with that message.
+6. Queue it. The command is the exact focused check covering the change: `cargo nextest run --cargo-profile ci -p <crate> -E '<filter>'`, `node --test <files>`, `tsc -p <dir>`, `python -m pytest -q <files>` or `scripts/ratchets.sh`, joined by `&&`. The lane subtracts the slow list from every nextest filter and refuses anything else. The SHA is `git rev-parse` of the pushed head.
    - On the lane host: `~/src/github.com/gardnervickers/chipwise-wt/bin/lane-enqueue <branch> <sha> "<command>"`. It checks the SHA is the branch head and the command's form, then queues it and prints its name.
    - From anywhere: comment `lane-handoff: <branch> <sha> -- <command>` on the issue and add the label `lane:ready`. Within two minutes the lane queues it (label `lane:queued`) and later comments the landing commit or the failing tests. Only comments from lane authors are read.
-5. Set the issue to `status:review`. Never edit the lane's queue file by hand.
+7. Set the issue to `status:review`. Never edit the lane's queue file by hand.
 
 ## Landing
 
 Work reaches `main` only through the integration lane ([docs/integration.md](docs/integration.md)).
 
-- The lane lands in batches of branches that share no files, merged onto the latest `main`, with one scoped preflight plus each branch's handoff command. A red batch is split in halves until the failing branch is alone.
-- The lane fixes golden moves and allowance shrinks itself; only real failures go back to the owner. A landing takes minutes, and no change waits in the queue for hours.
+- The lane lands in batches of branches that share no files, each squashed into one commit on the latest `main`, with one scoped preflight plus each branch's handoff command. A red batch is split in halves until the failing branch is alone. A landing takes minutes, and no change waits in the queue for hours.
+- The lane never blesses goldens or edits allowances. A golden that moves only at land time, or an allowance asking to shrink, goes back to the owner as red.
+- Merges of `main` into a branch disappear in the squash. Once a branch lands, start further work from the new `main`.
 - Slow-tier and whole-part tests run after merge on the shop Mac, never during landing.
 
 ## Ownership and overlaps

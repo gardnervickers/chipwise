@@ -68,10 +68,6 @@ use std::{
 };
 use uuid::Uuid;
 
-#[cfg(test)]
-#[path = "../tests/support/plan_template_capture.rs"]
-mod plan_template_capture;
-
 pub struct Part {
     /// Original geometry retained for lazy interior chamfer clearance.
     pub chamfer_surface: Option<ChamferSurface>,
