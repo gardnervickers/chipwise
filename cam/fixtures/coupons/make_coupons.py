@@ -37,6 +37,8 @@ tilted-plate.step - drilled-plate.step's plate with a second 5 mm through hole
                   9 mm along its width, turned 30 degrees about X through
                   the middle of its underside: a part modelled off the model
                   axes, whose box and blank are tilted to it.
+tilted-pocket.step - 24 x 20 x 6 plate and a closed 16 x 14 x 2 pocket with
+                  4 mm corners, both rotated 28 degrees about X.
 deep-pocket.step - 50 x 40 x 12 plate with a closed 34 x 24 x 10 pocket, 4 mm
                   corners: its floor lies below the top of the vise jaws.
 boss-pocket.step - 50 x 40 x 12 plate with a closed 34 x 24 x 4 pocket, 4 mm
@@ -261,6 +263,13 @@ def tilted_plate():
     return BRepBuilderAPI_Transform(plate, turn, True).Shape()
 
 
+def tilted_pocket():
+    plate = cut(box(0, 0, 0, 24, 20, 6), rounded(0, 0, 4, 16, 14, 4, 4))
+    turn = gp_Trsf()
+    turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), math.radians(28))
+    return BRepBuilderAPI_Transform(plate, turn, True).Shape()
+
+
 def deep_pocket():
     return cut(box(0, 0, 0, 50, 40, 12), rounded(0, 0, 2, 34, 24, 4, 11))
 
@@ -451,7 +460,8 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "rot-groove": rot_groove, "rot-slot": rot_slot,
            "bodies-assembly": bodies, "one-part-assembly": one_part_assembly,
            "instances-assembly": instances_assembly,
-           "boss-wall-pocket": boss_wall_pocket, "prongs": prongs, "motor-seats": motor_seats}
+           "boss-wall-pocket": boss_wall_pocket, "prongs": prongs, "motor-seats": motor_seats,
+           "tilted-pocket": tilted_pocket}
 
 # Coupons written as an assembly, and OpenCascade's write.step.assembly mode for
 # each: 2 makes one product per solid of a compound; 1 also wraps a lone solid

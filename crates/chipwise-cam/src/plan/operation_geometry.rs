@@ -93,6 +93,43 @@ impl Section<'_> {
     }
 }
 
+/// Whole-blank roughing in an oriented operation has no facing, hole or
+/// slot pass reserved in that chart. Include the highest flat too.
+pub fn indexed_roughing_floors(
+    part: &crate::Part,
+    setup: &Value,
+    floor: f64,
+) -> Result<Vec<chipwise_ops_prismatic::adaptive::PlanarFloor>, String> {
+    let frame = setup_frame(setup)?;
+    let triangles = mesh_triangles(&part.mesh)?;
+    let faces = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
+        .collect();
+    let section = Section {
+        triangles: frame.triangles(&triangles),
+        ranges: part.mesh["faces"]
+            .as_array()
+            .ok_or("Missing mesh face ranges")?,
+        faces: &faces,
+        frame: &frame,
+    };
+    Ok(section
+        .levels(floor, &[], &[])
+        .into_iter()
+        .map(|level| chipwise_ops_prismatic::adaptive::PlanarFloor {
+            z: level.z,
+            faces: level
+                .faces
+                .into_iter()
+                .map(|face| chipwise_geom::FaceId(face as u32))
+                .collect(),
+        })
+        .collect())
+}
+
 /// How far a plane's mesh vertices may stand from its level and still be
 /// a floor. Mesh positions are stored to 0.1 µm per coordinate, so a plane
 /// tilted to a frame, such as a 30° face seen from its own index, spreads
