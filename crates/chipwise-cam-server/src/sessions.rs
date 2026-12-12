@@ -435,16 +435,20 @@ impl App {
             .part(0, &sha, product, &bytes)
             .map_err(ApiError::invalid)?
             .part;
-        let (mut draft, report) = draft.reimport(&old, &new);
-        draft.engine.step.product = product;
+        let (candidate, mut report) = draft.reimport(&old, &new);
         // The new model stays in the part cache, so its mesh can be shown
         // over the old part before the change is applied.
         let key = match product {
             Some(product) => format!("{sha}.{product}"),
             None => sha.clone(),
         };
+        report["canApply"] = json!(candidate.is_some());
         let mut result = json!({"report": report, "preview": {"model": key}});
         if apply {
+            let mut draft = candidate.ok_or_else(|| ApiError::invalid(
+                "Remove or replace the detached geometry picks before applying this model."
+            ))?;
+            draft.engine.step.product = product;
             draft.engine.step.filename = check_filename(&filename).map_err(ApiError::invalid)?;
             draft.engine.step.sha256 = sha.clone();
             self.store_step(&sha, &bytes)?;

@@ -114,6 +114,7 @@ pub struct PartModel {
     mesh: PartMesh,
     recognition: Arc<Recognition>,
     edge_faces: Arc<[Vec<usize>]>,
+    polylines: Arc<[Vec<[f64; 3]>]>,
     active_faces: Vec<bool>,
     identity: Arc<GeometryIdentity>,
     face_slots: Arc<HashMap<ImportedEntity, usize>>,
@@ -182,20 +183,17 @@ impl PartModel {
         let buffers = PartMesh::read(mesh)?;
         let slots = buffers.ranges.len();
         let edge_faces: Vec<Vec<usize>> = read(mesh, "edge_face_ids")?;
-        let display_edges = mesh["edges"]
-            .as_array()
-            .ok_or("STEP mesh has no display edges")?;
-        if display_edges.iter().any(|edge| {
-            edge.as_array().is_none_or(|coordinates| {
-                !coordinates.len().is_multiple_of(3)
-                    || coordinates
-                        .iter()
-                        .any(|v| v.as_f64().is_none_or(|v| !v.is_finite()))
+        let polylines: Vec<_> = read::<Vec<Vec<f64>>>(mesh, "edges")?
+            .into_iter()
+            .map(|edge| {
+                let (points, tail) = edge.as_chunks::<3>();
+                if !tail.is_empty() || edge.iter().any(|v| !v.is_finite()) {
+                    return Err("Invalid STEP display edge positions");
+                }
+                Ok(points.to_vec())
             })
-        }) {
-            return Err("Invalid STEP display edge positions".into());
-        }
-        let edge_count = display_edges.len();
+            .collect::<Result<_, _>>()?;
+        let edge_count = polylines.len();
         if identity.faces.len() != slots
             || binding.face_count != slots
             || identity.edges.len() != edge_count
@@ -235,6 +233,7 @@ impl PartModel {
                 feature_slots,
             }),
             edge_faces: edge_faces.into(),
+            polylines: polylines.into(),
             active_faces,
             identity: Arc::new(identity),
             face_slots: Arc::new(face_slots),
@@ -258,6 +257,7 @@ impl PartModel {
             mesh: self.mesh.restricted(&active_faces),
             recognition: self.recognition.clone(),
             edge_faces: self.edge_faces.clone(),
+            polylines: self.polylines.clone(),
             active_faces,
             identity: self.identity.clone(),
             face_slots: self.face_slots.clone(),
@@ -300,6 +300,45 @@ impl PartModel {
 
     pub(crate) fn edge_faces(&self) -> &[Vec<usize>] {
         &self.edge_faces
+    }
+
+    pub(crate) fn faces(&self) -> impl Iterator<Item = &Face> {
+        self.recognition
+            .faces
+            .iter()
+            .filter(|face| self.active_faces[face.id])
+    }
+
+    pub(crate) fn polylines(&self) -> impl Iterator<Item = Option<&[[f64; 3]]>> {
+        self.polylines
+            .iter()
+            .enumerate()
+            .map(|(slot, points)| self.machinable_edge(slot).then_some(points.as_slice()))
+    }
+
+    /// Recognition ids contain face numbers. Reissue only a unique feature
+    /// of the same family with exactly the remapped source faces.
+    pub(crate) fn remap_feature<'a>(
+        &self,
+        id: &str,
+        next: &'a Self,
+        faces: &std::collections::BTreeMap<usize, usize>,
+    ) -> Option<&'a str> {
+        let source = &self.recognition.features[*self.recognition.feature_slots.get(id)?];
+        let mut expected = self
+            .feature_faces(id)?
+            .iter()
+            .map(|&face| u32::try_from(*faces.get(&(face as usize))?).ok())
+            .collect::<Option<Vec<_>>>()?;
+        if expected.is_empty() {
+            return None;
+        }
+        expected.sort_unstable();
+        let mut candidates = next.recognition.features.iter().filter(|f| {
+            f.family == source.family && f.faces == expected && next.feature_faces(&f.id).is_some()
+        });
+        let matched = candidates.next()?;
+        candidates.next().is_none().then_some(matched.id.as_str())
     }
 
     pub(crate) fn feature_faces(&self, id: &str) -> Option<&[u32]> {
