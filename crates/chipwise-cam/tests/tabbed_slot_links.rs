@@ -8,11 +8,16 @@
 //! Issue #237: the same trim left a 0.1 mm piece at a slot corner, split
 //! by the clamps on both sides. It cut nothing worth an entry, and is now
 //! dropped with the rest of the trimmed cut.
+//!
+//! Issue #370: a cut keeps only what relies on nothing a trim leaves, so
+//! under the clamps the finishing loops are left out whole and none of
+//! their leads is tried. Where a finish is cut and stock blocks its leads,
+//! as on the profile coupon alone, the toolpath says so (#178).
 
 use chipwise_cam::{Job, Planned};
 use chipwise_geom::Point3;
 use chipwise_toolpath::{MoveKind, Span};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[path = "support/coupon.rs"]
 mod coupon;
@@ -63,9 +68,26 @@ fn s7_profile() -> (Planned, String) {
     (planned, profile)
 }
 
-#[test]
-fn a_tabbed_profile_under_clamps_links_against_incoming_stock() {
-    s7_profile();
+/// The profile's readouts.
+fn readouts<'a>(planned: &'a Planned, profile: &str) -> &'a Value {
+    &planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == profile)
+        .unwrap()
+        .readouts
+}
+
+/// The notes in the readouts' `list` that start with `start`.
+fn notes<'a>(readouts: &'a Value, list: &str, start: &str) -> Vec<&'a str> {
+    readouts[list]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|note| note.as_str())
+        .filter(|note| note.starts_with(start))
+        .collect()
 }
 
 /// Each run of cutting moves between entries, links and retracts, as its
@@ -99,11 +121,14 @@ fn cut_runs(planned: &Planned, op: &str) -> Vec<(Point3, f64)> {
     runs
 }
 
-/// The clamps trim the profile's floor pass at two slot corners. What the
-/// trim keeps there is too short to cut anything; the plan leaves it out
-/// and names the clamps that trimmed it.
+/// Under the clamps the profile links against incoming stock. The clamps
+/// trim its passes near the slot corners; what the trim keeps there is too
+/// short to cut anything, and the plan names the clamps. Every finishing
+/// loop relies on a stretch the trim leaves in a ring beside it, so none
+/// is cut: no cut reaches the floor, the depth readout and note say so,
+/// and since no finishing lead is tried, none is said to meet stock.
 #[test]
-fn trimming_under_clamps_keeps_no_sliver_of_the_profile() {
+fn a_tabbed_profile_under_clamps_keeps_only_what_relies_on_no_trim() {
     let (planned, profile) = s7_profile();
     let result = outcome(&planned, &profile);
     let short: Vec<_> = cut_runs(&planned, &profile)
@@ -121,27 +146,66 @@ fn trimming_under_clamps_keeps_no_sliver_of_the_profile() {
         trimmed_by.iter().any(|name| name.starts_with("clamp")),
         "{result}"
     );
+
+    let readouts = readouts(&planned, &profile);
+    let depth = &readouts["contourDepth"];
+    let floor = depth["floorZ"].as_f64().expect("the floor");
+    let deepest = depth["deepestLevelZ"].as_f64().expect("a level cut");
+    assert!(deepest > floor + 1e-3, "{depth}");
+    assert!(
+        depth["deepestLoopZ"]
+            .as_f64()
+            .is_none_or(|z| z > floor + 1e-3),
+        "{depth}"
+    );
+    let floor_note = format!("the floor at Z {floor:.3} mm");
+    let note = notes(readouts, "operationNotes", "The ");
+    assert!(
+        note.iter()
+            .any(|note| note.contains("complete level loop") && note.contains(&floor_note)),
+        "{note:?}"
+    );
+    assert_eq!(notes(readouts, "limitNotes", "Lead-"), Vec::<&str>::new());
+    assert!(
+        readouts["planningRecord"]["leads"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{readouts}"
+    );
 }
 
-/// The profile's leads cannot start where the slot still holds stock. The
-/// toolpath says so for each end, where the first such pass is, and that
-/// stock was in the way (#178).
+/// The profile coupon's outside profile, alone, cuts its finish down to
+/// the floor. Its roughing rings clear a band outside the finishing skin,
+/// and the lead set here is too long to start in it: its outer end stands
+/// in the stock beyond. The toolpath says so for each end, where the first
+/// such pass is, and that stock was in the way (#178).
 #[test]
 fn leads_left_out_say_where_and_that_stock_was_in_the_way() {
-    let (planned, profile) = s7_profile();
-    let op = planned
-        .job
+    let coupon = Coupon::open(PROFILE);
+    let profile = coupon.suggestion("top", "outside_profile");
+    let mut job = coupon.job(vec![suggested(&profile)]);
+    let op = job
         .operations
-        .iter()
+        .iter_mut()
         .find(|op| op.id == profile)
         .unwrap();
-    let notes: Vec<_> = op.readouts["limitNotes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|note| note.as_str())
-        .filter(|note| note.starts_with("Lead-"))
-        .collect();
+    for (key, value) in [
+        ("lead_in_radius_mm", json!(5.0)),
+        ("lead_in_sweep_deg", json!(10.0)),
+        ("lead_in_line_mm", json!(8.0)),
+        ("lead_in_perpendicular", json!(true)),
+    ] {
+        op.overrides.insert(key.into(), value);
+    }
+    let planned = coupon.plan_with(&mut chipwise_cam::Planner::default(), job);
+    let result = outcome(&planned, &profile);
+    assert_eq!(result["status"], "planned", "{result}");
+    let readouts = readouts(&planned, &profile);
+    let depth = &readouts["contourDepth"];
+    let floor = depth["floorZ"].as_f64().expect("the floor");
+    let deepest = depth["deepestLoopZ"].as_f64().expect("a complete loop");
+    assert!((deepest - floor).abs() < 1e-3, "{depth}");
+    let notes = notes(readouts, "limitNotes", "Lead-");
     assert_eq!(notes.len(), 2, "{notes:?}");
     for note in notes {
         assert!(
@@ -150,6 +214,6 @@ fn leads_left_out_say_where_and_that_stock_was_in_the_way() {
             "{note}"
         );
     }
-    let record = &op.readouts["planningRecord"]["leads"];
+    let record = &readouts["planningRecord"]["leads"];
     assert_eq!(record[0]["obstacle"], "stock", "{record}");
 }

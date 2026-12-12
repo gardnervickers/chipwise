@@ -84,10 +84,9 @@ impl ResolvedOperation {
     /// blocks, as a collision trim or setup fixture clipping does, and link
     /// only the cuts proved to meet no more material than authored.
     ///
-    /// A pass relies on every pass above it and on the passes at its level
-    /// the linker cuts before it when it links the trimmed passes, the order
-    /// their engagement is planned for: a stretch left out of one leaves the
-    /// material its cutter
+    /// A pass relies on the passes the linker cuts before it when it links
+    /// the trimmed passes, the order their engagement is planned for, at any
+    /// level: a stretch left out of one leaves the material its cutter
     /// would have swept. Each pass keeps what comes before its own first
     /// stretch left out, and before its cutter first comes within a cutter
     /// diameter of a stretch left out of a pass it relies on. The rest of
@@ -95,8 +94,11 @@ impl ResolvedOperation {
     /// it too. The linked path must cut every kept pass after the kept passes
     /// it relies on and overlaps. Where even the authored cut leaves a
     /// stretch out, its shape is unknown: its pass keeps what comes before
-    /// it, and no pass that might rely on it is cut. Refuses, located, when
-    /// the tool axis varies, a pass changes level while cutting, the authored
+    /// it, and no pass that might rely on it is cut. A pass may cut at more
+    /// than one height, as over a holding tab, though each cut keeps to one.
+    /// A kept move may run along several authored moves in turn, and a
+    /// curved one is kept whole or not at all. Refuses, located, when the
+    /// tool axis varies, a cut changes level along its move, the authored
     /// cuts cannot account for every kept cut or the linker orders a kept
     /// pass too soon.
     pub fn carried(
@@ -118,7 +120,7 @@ impl ResolvedOperation {
         };
         let authored = resolve_passes(&authoring_job, env, &authoring, true, None)?;
         // The order the linker cuts the trimmed passes in is the one their
-        // engagement at a level is planned for.
+        // engagement is planned for.
         let reference = link_resolved(job, env, linker, &trimmed)?;
         let rank: HashMap<u32, usize> = cuts_by_pass(&reference)
             .into_iter()
@@ -193,6 +195,15 @@ struct Chord {
     kept: Vec<[f64; 2]>,
 }
 
+/// Where a kept move runs along its pass, as path lengths, and whether it
+/// curves, so that it is kept whole or not at all.
+#[derive(Clone, Copy, Debug)]
+struct Mapped {
+    from: f64,
+    to: f64,
+    curved: bool,
+}
+
 /// An authored pass in path order.
 struct Pass {
     id: u32,
@@ -243,8 +254,9 @@ impl Footprint {
 
 /// The pieces of `trimmed` proved to rely on nothing `authored` has and
 /// `trimmed` lacks, for a cutter of `radius`, and the order they need.
-/// At a level, a pass relies on the passes `rank` puts before it; one it
-/// does not rank, left out whole, comes first.
+/// A pass relies on the passes `rank` puts before it. One it does not rank,
+/// left out whole, takes its authored place where `rank` keeps the authored
+/// order, and comes first where it does not.
 fn carry(
     authored: &[ResolvedPass],
     trimmed: &[ResolvedPass],
@@ -333,7 +345,8 @@ fn carry(
         }
     }
 
-    // Each trimmed chord as a stretch of one authored chord of its pass.
+    // Each trimmed move as a stretch of a run of consecutive authored chords
+    // of its pass: the two resolutions may sample one edge differently.
     let mut cursors = HashMap::<u32, usize>::new();
     let mut stretches = Vec::with_capacity(trimmed.len());
     for piece in trimmed {
@@ -347,79 +360,88 @@ fn carry(
         let cursor = cursors.entry(piece.info.id).or_insert(0);
         let mut mapped = Vec::with_capacity(piece.samples.len().saturating_sub(1));
         for (k, pair) in piece.samples.windows(2).enumerate() {
-            let curve = piece
+            // A move resolved without a curve, or as a line, runs between its tips.
+            let kept = piece
                 .curves
                 .get(k)
                 .copied()
-                .filter(|curve| !matches!(curve, Curve3::Line { .. }));
-            let found = (*cursor..chords.len()).find_map(|j| {
-                let chord = &chords[j];
-                let span = match (curve, chord.curve) {
-                    (None, None) => {
-                        let start = on_line(chord.from, chord.to, pair[0].tip)?;
-                        let end = on_line(chord.from, chord.to, pair[1].tip)?;
-                        (end + PARAMETER >= start).then_some([start, end.max(start)])
-                    }
-                    (Some(a), Some(b)) if a == b => Some([0.0, 1.0]),
-                    _ => None,
-                }?;
-                Some((j, span))
-            });
-            let Some((j, span)) = found else {
+                .filter(|&curve| curved(curve))
+                .unwrap_or(Curve3::Line {
+                    from: pair[0].tip,
+                    to: pair[1].tip,
+                });
+            let found =
+                (*cursor..chords.len()).find_map(|j| Some((j, along_chords(kept, &chords[j..])?)));
+            let Some((j, spans)) = found else {
                 return Err(Stop::Unknown {
                     at: Some(pair[0].tip),
                     why: "A kept cut is not part of the authored cut, so what it relies on is unknown.",
                 });
             };
-            *cursor = j;
-            chords[j].kept.push(span);
-            mapped.push((j, span));
+            *cursor = j + spans.len() - 1;
+            for (i, &span) in spans.iter().enumerate() {
+                chords[j + i].kept.push(span);
+            }
+            // Where the move runs along the pass, and whether it curves.
+            let first = &chords[j];
+            let last = &chords[*cursor];
+            mapped.push(Mapped {
+                from: first.s + spans[0][0] * first.length,
+                to: last.s + spans[spans.len() - 1][1] * last.length,
+                curved: curved(kept),
+            });
         }
         stretches.push((pass, mapped));
     }
 
-    // Each pass's level is the height of its cuts; entries may come down to it.
-    let mut levels = Vec::with_capacity(passes.len());
+    // Each cut keeps to one height; entries may come down to it. A pass may
+    // cut at more than one, as over a holding tab it ramps up to and down
+    // from.
     for pass in &mut passes {
-        let mut cuts = pass
-            .chords
-            .iter()
-            .filter(|chord| chord.kind == MoveKind::Cut)
-            .flat_map(|chord| [chord.from, chord.to])
-            .map(height);
-        let level = cuts.next().unwrap_or(f64::NEG_INFINITY);
-        if let Some(chord) = pass
-            .chords
-            .iter()
-            .filter(|chord| chord.kind == MoveKind::Cut)
-            .find(|chord| {
-                [chord.from, chord.to]
-                    .map(height)
-                    .iter()
-                    .any(|h| (h - level).abs() > LEVEL_MM)
-            })
-        {
+        if let Some(chord) = pass.chords.iter().find(|chord| {
+            chord.kind == MoveKind::Cut && (height(chord.to) - height(chord.from)).abs() > LEVEL_MM
+        }) {
             return Err(Stop::Unknown {
                 at: Some(chord.from),
-                why: "A pass changes level while it cuts, so the cuts relying on it are unknown.",
+                why: "A cut changes level along its move, so the cuts relying on it are unknown.",
             });
         }
         for chord in &mut pass.chords {
             chord.kept = merged(std::mem::take(&mut chord.kept));
         }
-        levels.push(level);
     }
-    // Passes above come first, then each level in the order it is cut, so
-    // every pass is decided after all the passes it relies on.
+    // In the order the passes are cut, so every pass is decided after all
+    // the passes it relies on. Where the linker cuts the passes it reaches
+    // in their authored order, that is the order, and a pass it does not
+    // reach takes its authored place. Otherwise where such a pass would be
+    // cut is unknown, and it comes first.
     let mut sequence: Vec<usize> = (0..passes.len()).collect();
-    sequence.sort_by_key(|&i| {
-        let ranked = rank.get(&passes[i].id).map_or(0, |rank| rank + 1);
-        (
-            -(levels[i] / LEVEL_MM).round() as i64,
-            ranked,
-            passes[i].order,
-        )
-    });
+    let mut ranked: Vec<_> = passes
+        .iter()
+        .filter_map(|pass| Some((*rank.get(&pass.id)?, pass.order)))
+        .collect();
+    ranked.sort_unstable();
+    if ranked.windows(2).all(|pair| pair[0].1 <= pair[1].1) {
+        sequence.sort_by_key(|&i| passes[i].order);
+    } else {
+        sequence.sort_by_key(|&i| {
+            (
+                rank.get(&passes[i].id).map_or(0, |rank| rank + 1),
+                passes[i].order,
+            )
+        });
+    }
+
+    // Where each pass's kept curved moves run: each is kept whole or not.
+    let mut curved = vec![Vec::new(); passes.len()];
+    for (pass, mapped) in &stretches {
+        curved[*pass].extend(
+            mapped
+                .iter()
+                .filter(|kept| kept.curved)
+                .map(|kept| [kept.from, kept.to]),
+        );
+    }
 
     // Two cutters overlap when their centres are closer than this.
     let reach = 2.0 * radius + 2.0 * FLATTEN_MM;
@@ -476,6 +498,14 @@ fn carry(
                 break;
             }
         }
+        // A curved move the pass would stop inside is not cut at all, so
+        // the pass stops where it starts.
+        if let Some(&[from, _]) = curved[index]
+            .iter()
+            .find(|&&[from, to]| from < until && until < to - PARAMETER)
+        {
+            until = from;
+        }
         kept_until[index] = until;
         let [mut before, mut after] = [Vec::new(), Vec::new()];
         for chord in pass.chords.iter().filter(|chord| chord.kind.is_cutting()) {
@@ -490,7 +520,11 @@ fn carry(
                 let [a, b] = [pair[0], pair[1]];
                 if split >= 1.0 {
                     before.push([a, b]);
-                } else if split <= 0.0 || chord.curve.is_some() {
+                } else if split <= 0.0 {
+                    after.push([a, b]);
+                } else if chord.curve.is_some() {
+                    // Part of the curve may be cut and part left.
+                    before.push([a, b]);
                     after.push([a, b]);
                 } else {
                     let middle = a.lerp(b, split);
@@ -515,28 +549,23 @@ fn carry(
 
     let mut kept_pieces = Vec::with_capacity(trimmed.len());
     for (piece, (pass, mapped)) in trimmed.iter().zip(&stretches) {
-        let chords = &passes[*pass].chords;
         let until = kept_until[*pass];
-        // The chords of the piece kept, and how far along the last one.
+        // The moves of the piece kept, and how far along the last one. A
+        // pass is kept to the start of a curved chord or past its end, so a
+        // curved move is kept whole or not at all.
         let mut end = None;
-        for (k, &(index, [t0, t1])) in mapped.iter().enumerate() {
-            let chord = &chords[index];
-            let at = if chord.curve.is_some() {
-                if chord.s + chord.length <= until {
+        for (k, &Mapped { from, to, curved }) in mapped.iter().enumerate() {
+            let at = if curved {
+                if to <= until + PARAMETER { 1.0 } else { 0.0 }
+            } else if to > from {
+                if to <= until + PARAMETER {
                     1.0
-                } else {
-                    0.0
-                }
-            } else if chord.length > 0.0 {
-                let t = (until - chord.s) / chord.length;
-                if t1 <= t + PARAMETER {
-                    1.0
-                } else if t0 >= t {
+                } else if from >= until {
                     0.0
                 } else {
-                    (t - t0) / (t1 - t0)
+                    (until - from) / (to - from)
                 }
-            } else if chord.s < until {
+            } else if from < until {
                 1.0
             } else {
                 0.0
@@ -653,6 +682,145 @@ fn on_line(from: Point3, to: Point3, point: Point3) -> Option<f64> {
         0.0
     };
     (from.lerp(to, t).distance(point) <= ON_CHORD_MM).then_some(t)
+}
+
+/// Whether a move curves, so that it is kept whole or not at all.
+fn curved(curve: Curve3) -> bool {
+    !matches!(curve, Curve3::Line { .. })
+}
+
+/// Where along `chord` the kept move passes through `point`, if it lies on
+/// the chord and the chord runs along the move. A full circle passes its
+/// start twice; an `end` of the move there is at its end.
+fn on_chord(kept: Curve3, chord: &Chord, point: Point3, end: bool) -> Option<f64> {
+    match (kept, chord.curve) {
+        (Curve3::Line { .. }, None) => on_line(chord.from, chord.to, point),
+        (kept, Some(authored)) if same_turn(authored, kept) => along(authored, point, end),
+        _ => None,
+    }
+}
+
+/// The stretches of the first of `chords` and those after it that the kept
+/// move covers, if it starts on the first and runs along them in turn
+/// without a gap or a turn back to its end, and is as long as they are. The
+/// length tells apart a curve that would turn round more than once.
+fn along_chords(kept: Curve3, chords: &[Chord]) -> Option<Vec<[f64; 2]>> {
+    let mut spans: Vec<[f64; 2]> = Vec::new();
+    for (i, chord) in chords.iter().enumerate() {
+        let start = if i == 0 {
+            on_chord(kept, chord, kept.start(), false)?
+        } else {
+            // The next chord carries on where the last one ended, the same
+            // way.
+            if chord.from.distance(chords[i - 1].to) > ON_CHORD_MM {
+                return None;
+            }
+            on_chord(kept, chord, chord.from, false)?;
+            0.0
+        };
+        if let Some(end) =
+            on_chord(kept, chord, kept.end(), true).filter(|end| end + PARAMETER >= start)
+        {
+            spans.push([start, end.max(start)]);
+            let covered: f64 = spans
+                .iter()
+                .zip(chords)
+                .map(|([a, b], chord)| (b - a) * chord.length)
+                .sum();
+            return ((covered - kept.length()).abs() <= ON_CHORD_MM).then_some(spans);
+        }
+        // The move runs on through the chord's end.
+        match kept {
+            Curve3::Line { from, to } => on_line(from, to, chord.to),
+            curve => along(curve, chord.to, false),
+        }?;
+        spans.push([start, 1.0]);
+    }
+    None
+}
+
+/// Whether two arcs or two helices turn the same way about one axis line,
+/// as a stretch of one does about the other's.
+fn same_turn(authored: Curve3, kept: Curve3) -> bool {
+    if kept == authored {
+        return true;
+    }
+    let ((
+        Curve3::Arc {
+            center: a, normal, ..
+        },
+        Curve3::Arc {
+            center: k,
+            normal: turn,
+            ..
+        },
+    )
+    | (
+        Curve3::Helix {
+            center: a, normal, ..
+        },
+        Curve3::Helix {
+            center: k,
+            normal: turn,
+            ..
+        },
+    )) = (authored, kept)
+    else {
+        return false;
+    };
+    let n = normal.get();
+    let offset = k - a;
+    n.distance(turn.get()) <= 1e-9 && (offset - n * offset.dot(n)).length() <= ON_CHORD_MM
+}
+
+/// The fraction of the length of an arc or helix at which it passes
+/// through `point`, if it does. A full circle passes its start twice; an
+/// `end` of a stretch there is at its end.
+fn along(curve: Curve3, point: Point3, end: bool) -> Option<f64> {
+    let (Curve3::Arc {
+        from,
+        to,
+        center,
+        normal,
+    }
+    | Curve3::Helix {
+        from,
+        to,
+        center,
+        normal,
+        ..
+    }) = curve
+    else {
+        return None;
+    };
+    let length = curve.length();
+    let sweep = curve.sweep()?;
+    if !(length > 0.0 && sweep > 0.0) {
+        return None;
+    }
+    let n = normal.get();
+    let rise = (to - from).dot(n);
+    let fraction = if end && point.distance(to) <= ON_CHORD_MM {
+        1.0
+    } else if rise.abs() > ON_CHORD_MM {
+        // A helix rises steadily, which tells its turns apart.
+        (point - from).dot(n) / rise
+    } else {
+        let flat = |p: Point3| {
+            let r = p - center;
+            r - n * r.dot(n)
+        };
+        let (r0, r) = (flat(from), flat(point));
+        let mut angle = chipwise_trig::atan2(n.dot(r0.cross(r)), r0.dot(r));
+        if angle < 0.0 {
+            angle += std::f64::consts::TAU;
+        }
+        angle / sweep
+    };
+    let fraction = (-PARAMETER..=1.0 + PARAMETER)
+        .contains(&fraction)
+        .then_some(fraction.clamp(0.0, 1.0))?;
+    (curve.point_at(fraction * length).distance(point) <= ON_CHORD_MM).then_some(fraction)
 }
 
 /// Sorted, disjoint intervals covering the same parameters.
@@ -919,6 +1087,47 @@ mod tests {
         assert_eq!(carried.relies, [(2, 1)]);
     }
 
+    /// The linker cuts the lower pass before the one above it, as a profile
+    /// cuts one ring through its levels before the next. The lower pass's
+    /// engagement is planned without the upper cut, so what the upper
+    /// leaves out costs it nothing; the upper relies on the lower.
+    #[test]
+    fn a_lower_pass_cut_first_relies_on_nothing_the_upper_leaves() {
+        let authored = [row(0, &XS, 0.0, 1.0), row(1, &XS, 0.0, 0.0)];
+        let [left, right] = trimmed_row(0, 0.0, 1.0);
+        let trimmed = [left, right, authored[1].clone()];
+        let rank = HashMap::from([(1, 0), (0, 5)]);
+
+        let carried = super::carry(&authored, &trimmed, &rank, RADIUS, &|| Ok(())).unwrap();
+
+        assert_extents(&carried, 1, &[[0.0, 20.0]]);
+        assert_extents(&carried, 0, &[[0.0, 8.0]]);
+        assert_eq!(carried.relies, [(1, 0)]);
+    }
+
+    /// The middle pass is left out whole, and even its authored cut leaves a
+    /// stretch of unknown shape. Where the linker cuts the others in their
+    /// authored order, it would have been cut between them: the pass before
+    /// it keeps all, the one after is held. Where the linker reorders them,
+    /// when it would have been cut is unknown, and nothing is kept.
+    #[test]
+    fn a_pass_the_linker_never_reaches_takes_its_place_only_in_authored_order() {
+        let [left, right] = trimmed_row(1, 0.0, 1.0);
+        let mut left = left;
+        left.split_after = Some(SplitReason::SweepCollision);
+        let authored = [row(0, &XS, 50.0, 2.0), left, right, row(2, &XS, 100.0, 0.0)];
+        let trimmed = [authored[0].clone(), authored[3].clone()];
+        let carry = |rank| super::carry(&authored, &trimmed, &rank, RADIUS, &|| Ok(())).unwrap();
+
+        let in_order = carry(HashMap::from([(0, 0), (2, 1)]));
+        assert_extents(&in_order, 0, &[[0.0, 20.0]]);
+        assert_extents(&in_order, 2, &[]);
+
+        let reordered = carry(HashMap::from([(2, 0), (0, 1)]));
+        assert_extents(&reordered, 0, &[]);
+        assert_extents(&reordered, 2, &[]);
+    }
+
     #[test]
     fn a_pass_trimmed_from_its_start_is_left_out_whole() {
         let step = 1.5;
@@ -985,6 +1194,295 @@ mod tests {
             unknown(carry(&ramp, &ramp)),
             Some(Point3::new(4.0, 0.0, 1.0))
         );
+    }
+
+    /// The stretch of `curve` between fractions `t0` and `t1` of its length,
+    /// as setup fixture clipping keeps it.
+    fn stretch(curve: Curve3, [t0, t1]: [f64; 2]) -> Curve3 {
+        let length = curve.length();
+        let [from, to] = [t0, t1].map(|t| curve.point_at(t * length));
+        match curve {
+            Curve3::Arc { center, normal, .. } => Curve3::Arc {
+                from,
+                to,
+                center,
+                normal,
+            },
+            Curve3::Helix { center, normal, .. } => Curve3::Helix {
+                from,
+                to,
+                center: center + normal.get() * (from - center).dot(normal.get()),
+                normal,
+                turns: 0,
+            },
+            Curve3::Line { .. } => Curve3::Line { from, to },
+        }
+    }
+
+    /// A pass along `curves`, joined end to end.
+    fn pass_along(id: u32, curves: &[Curve3]) -> ResolvedPass {
+        let tips: Vec<_> = std::iter::once(curves[0].start())
+            .chain(curves.iter().map(Curve3::end))
+            .map(|tip| tip.to_array())
+            .collect();
+        let mut pass = piece(id, &tips);
+        pass.curves = curves.to_vec();
+        pass
+    }
+
+    /// The curves of a pass at height `z`, `y` across: along x to 8, a
+    /// quarter arc to (12, 4) resolved as `arcs` moves, and along y to 20.
+    /// Also the whole arc.
+    fn corner(y: f64, z: f64, arcs: usize) -> (Vec<Curve3>, Curve3) {
+        let at = |x: f64, dy: f64| Point3::new(x, y + dy, z);
+        let arc = Curve3::Arc {
+            from: at(8.0, 0.0),
+            to: at(12.0, 4.0),
+            center: at(8.0, 4.0),
+            normal: Unit3::Z,
+        };
+        let mut curves = vec![Curve3::Line {
+            from: at(0.0, 0.0),
+            to: at(8.0, 0.0),
+        }];
+        let n = arcs as f64;
+        curves.extend((0..arcs).map(|i| stretch(arc, [i as f64 / n, (i + 1) as f64 / n])));
+        curves.push(Curve3::Line {
+            from: at(12.0, 4.0),
+            to: at(12.0, 20.0),
+        });
+        (curves, arc)
+    }
+
+    /// A clamp over the corner's arc leaves its middle out, and the
+    /// authored cut has the arc as three moves. What is kept on either side
+    /// runs along them, each a stretch of the authored arc, not a new cut.
+    /// The clipped pass keeps its cut up to the arc, the pass below it stops
+    /// a cutter short of what is left, and a pass out of reach keeps all.
+    #[test]
+    fn an_arc_a_fixture_clips_is_carried_along_the_authored_arc() {
+        let (above, arc) = corner(0.0, 1.0, 3);
+        let below = pass_along(1, &corner(0.0, 0.0, 3).0);
+        let apart = pass_along(2, &corner(50.0, 0.0, 1).0);
+        let authored = [pass_along(0, &above), below.clone(), apart.clone()];
+        let rest = above[above.len() - 1];
+        let mut before = pass_along(0, &[above[0], stretch(arc, [0.0, 0.3])]);
+        before.split_after = Some(SplitReason::FixtureAvoid);
+        // From inside the second authored arc move to the end of the last.
+        let mut after = pass_along(0, &[stretch(arc, [0.5, 1.0]), rest]);
+        after.split_before = Some(SplitReason::FixtureAvoid);
+        let trimmed = [before, after, below, apart];
+
+        let carried = carry(&authored, &trimmed).unwrap();
+
+        assert_extents(&carried, 0, &[[0.0, 8.0]]);
+        assert_extents(&carried, 1, &[[0.0, 8.0 - REACH]]);
+        assert_extents(&carried, 2, &[[0.0, 12.0]]);
+        assert_eq!(carried.relies, [(0, 1)]);
+    }
+
+    /// A pass along x at height 0 ramps up over a holding tab, cuts across
+    /// its top at height 1 and ramps back down. A collision leaves out the
+    /// middle of the tab's top. The pass at 0.5 is cut before it and keeps
+    /// all, the tabbed pass keeps what comes before its gap, and the pass
+    /// cut after it stops a cutter short of what it leaves.
+    #[test]
+    fn a_pass_over_a_holding_tab_is_carried_up_to_its_gap() {
+        let ramp = |mut pass: ResolvedPass, ends: &[usize]| {
+            for &end in ends {
+                pass.samples[end].kind = MoveKind::Ramp;
+            }
+            pass
+        };
+        let tips = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [5.0, 0.0, 1.0],
+            [9.0, 0.0, 1.0],
+            [10.0, 0.0, 0.0],
+            [20.0, 0.0, 0.0],
+        ];
+        let tabbed = ramp(piece(0, &tips), &[2, 4]);
+        let between = row(2, &XS, 0.0, 0.5);
+        let below = row(1, &XS, 0.0, -1.0);
+        let authored = [between.clone(), tabbed, below.clone()];
+        let mut left = ramp(
+            piece(0, &[tips[0], tips[1], tips[2], [6.0, 0.0, 1.0]]),
+            &[2],
+        );
+        left.split_after = Some(SplitReason::PoseCollision);
+        let mut right = ramp(
+            piece(0, &[[8.0, 0.0, 1.0], tips[3], tips[4], tips[5]]),
+            &[2],
+        );
+        right.split_before = Some(SplitReason::PoseCollision);
+        let trimmed = [between, left, right, below];
+
+        let carried = carry(&authored, &trimmed).unwrap();
+
+        assert_extents(&carried, 2, &[[0.0, 20.0]]);
+        assert_extents(&carried, 0, &[[0.0, 6.0]]);
+        assert_extents(&carried, 1, &[[0.0, 6.0 - REACH]]);
+        assert_eq!(carried.relies, [(2, 0), (2, 1), (0, 1)]);
+    }
+
+    /// A kept arc move runs over two authored arc moves. Only the second is
+    /// near what a pass above leaves, so the pass would stop between them,
+    /// inside the kept move. That move is not cut, so nothing below may
+    /// rely on the first half of the arc having been cut.
+    #[test]
+    fn a_pass_stopping_inside_a_kept_arc_move_withholds_all_of_it() {
+        let (curves, arc) = corner(0.0, 1.0, 2);
+        let top = row(3, &[13.0, 16.0, 20.0], 2.0, 2.0);
+        let mut top_kept = row(3, &[16.0, 20.0], 2.0, 2.0);
+        top_kept.split_before = Some(SplitReason::PoseCollision);
+        let below = pass_along(1, &corner(0.0, 0.0, 2).0);
+        let authored = [top, pass_along(0, &curves), below.clone()];
+        let whole = pass_along(0, &[curves[0], arc, curves[curves.len() - 1]]);
+        let trimmed = [top_kept, whole, below];
+
+        let carried = carry(&authored, &trimmed).unwrap();
+
+        assert_extents(&carried, 3, &[]);
+        assert_extents(&carried, 0, &[[0.0, 8.0]]);
+        assert_extents(&carried, 1, &[[0.0, 8.0 - REACH]]);
+    }
+
+    /// The stretches of the authored moves `authored` that the kept move
+    /// `kept` runs along, from the first.
+    fn spans(authored: &[Curve3], kept: Curve3) -> Option<Vec<[f64; 2]>> {
+        let mut s = 0.0;
+        let chords: Vec<_> = authored
+            .iter()
+            .map(|&curve| {
+                let chord = super::Chord {
+                    from: curve.start(),
+                    to: curve.end(),
+                    curve: (!matches!(curve, Curve3::Line { .. })).then_some(curve),
+                    plane: Vec::new(),
+                    s,
+                    length: curve.length(),
+                    kind: MoveKind::Cut,
+                    kept: Vec::new(),
+                };
+                s += chord.length;
+                chord
+            })
+            .collect();
+        super::along_chords(kept, &chords)
+    }
+
+    fn assert_spans(found: Option<Vec<[f64; 2]>>, expected: &[[f64; 2]]) {
+        let found = found.unwrap_or_else(|| panic!("none, expected {expected:?}"));
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for ([a, b], [c, d]) in found.iter().zip(expected) {
+            assert!((a - c).abs() < 1e-9 && (b - d).abs() < 1e-9, "{found:?}");
+        }
+    }
+
+    /// A kept move is part of the authored cut where it runs along one
+    /// authored move or several in turn: an arc as one move or as three,
+    /// a full circle, two turns of a helix, a line as one move or three.
+    /// Through the same ends on another circle, the other way round, past
+    /// the authored end, across a gap or with an extra turn, it is not.
+    #[test]
+    fn a_kept_move_runs_along_authored_moves_only_where_they_go() {
+        let arc = Curve3::Arc {
+            from: Point3::new(8.0, 0.0, 0.0),
+            to: Point3::new(12.0, 4.0, 0.0),
+            center: Point3::new(8.0, 4.0, 0.0),
+            normal: Unit3::Z,
+        };
+        let thirds = [[0.0, 1.0 / 3.0], [1.0 / 3.0, 2.0 / 3.0], [2.0 / 3.0, 1.0]];
+        assert_spans(spans(&[arc], stretch(arc, [0.3, 0.6])), &[[0.3, 0.6]]);
+        assert_spans(spans(&[arc], arc), &[[0.0, 1.0]]);
+        assert_spans(
+            spans(&thirds.map(|t| stretch(arc, t)), stretch(arc, [0.2, 0.9])),
+            &[[0.6, 1.0], [0.0, 1.0], [0.0, 0.7]],
+        );
+        // A full circle passes its start twice: a stretch ending there ends
+        // the circle.
+        let circle = Curve3::Arc {
+            from: Point3::new(5.0, 0.0, 0.0),
+            to: Point3::new(5.0, 0.0, 0.0),
+            center: Point3::ZERO,
+            normal: Unit3::Z,
+        };
+        assert_spans(
+            spans(&[circle], stretch(circle, [0.75, 1.0])),
+            &[[0.75, 1.0]],
+        );
+        assert_spans(
+            spans(&[circle], stretch(circle, [0.0, 0.25])),
+            &[[0.0, 0.25]],
+        );
+        // Two turns of a helix: its rise tells the turns apart.
+        let helix = Curve3::Helix {
+            from: Point3::new(5.0, 0.0, 0.0),
+            to: Point3::new(5.0, 0.0, 4.0),
+            center: Point3::ZERO,
+            normal: Unit3::Z,
+            turns: 1,
+        };
+        assert_spans(spans(&[helix], stretch(helix, [0.6, 0.8])), &[[0.6, 0.8]]);
+        let halves = [[0.0, 0.5], [0.5, 1.0]].map(|t| stretch(helix, t));
+        assert_spans(
+            spans(&halves, stretch(helix, [0.3, 0.6])),
+            &[[0.6, 1.0], [0.0, 0.2]],
+        );
+        // One turn up the same rise: the same ends and axis, another pitch.
+        let steeper = Curve3::Helix {
+            from: Point3::new(5.0, 0.0, 0.0),
+            to: Point3::new(5.0, 0.0, 4.0),
+            center: Point3::ZERO,
+            normal: Unit3::Z,
+            turns: 0,
+        };
+        let line = |from: f64, to: f64| Curve3::Line {
+            from: Point3::new(from, 0.0, 0.0),
+            to: Point3::new(to, 0.0, 0.0),
+        };
+        let rows = [line(0.0, 4.0), line(4.0, 8.0), line(8.0, 12.0)];
+        assert_spans(
+            spans(&rows, line(2.0, 10.0)),
+            &[[0.5, 1.0], [0.0, 1.0], [0.0, 0.5]],
+        );
+
+        let wider = Curve3::Arc {
+            from: Point3::new(8.0, 0.0, 0.0),
+            to: Point3::new(12.0, 4.0, 0.0),
+            center: Point3::new(12.0, 0.0, 0.0),
+            normal: -Unit3::Z,
+        };
+        let beyond = Curve3::Arc {
+            from: Point3::new(8.0, 0.0, 0.0),
+            to: Point3::new(8.0, 8.0, 0.0),
+            center: Point3::new(8.0, 4.0, 0.0),
+            normal: Unit3::Z,
+        };
+        // Round the whole circle of the authored quarter and back to its start.
+        let round = Curve3::Arc {
+            from: Point3::new(8.0, 0.0, 0.0),
+            to: Point3::new(8.0, 0.0, 0.0),
+            center: Point3::new(8.0, 4.0, 0.0),
+            normal: Unit3::Z,
+        };
+        for (authored, kept) in [
+            (vec![arc], wider),
+            (vec![arc], stretch(arc, [0.3, 0.6]).reversed()),
+            (vec![arc], beyond),
+            (vec![arc], stretch(helix, [0.0, 0.1])),
+            (vec![arc], line(8.0, 12.0)),
+            (thirds.map(|t| stretch(arc, t)).to_vec(), beyond),
+            (vec![arc], round),
+            (vec![helix], steeper),
+            (halves.to_vec(), steeper),
+            (vec![line(0.0, 4.0), line(5.0, 8.0)], line(2.0, 6.0)),
+            (rows.to_vec(), line(10.0, 2.0)),
+            (rows.to_vec(), line(2.0, 14.0)),
+        ] {
+            assert_eq!(spans(&authored, kept), None, "{kept:?} along {authored:?}");
+        }
     }
 
     #[test]
