@@ -86,7 +86,7 @@ pub(crate) fn scope(
         settings,
         inputs,
         machine,
-        crate::catalogs::external_machine_fingerprint().ok()?,
+        job.machine_fingerprint().ok()?,
         registry_revision,
         super::uses_swarf(job),
         // A plan made on one stock model is never reused on another.
@@ -148,11 +148,17 @@ pub(crate) struct OperationCache {
 
 impl Default for OperationCache {
     fn default() -> Self {
+        Self::new(stock_cache_limit::max_bytes())
+    }
+}
+
+impl OperationCache {
+    pub(crate) fn new(max_bytes: u64) -> Self {
         Self {
             paths: TraceStore::new(usize::MAX, MAX_PATH_BYTES),
             reads: TraceStore::new(usize::MAX, MAX_PATH_BYTES),
             path_store: None,
-            commits: CommitCache::default(),
+            commits: CommitCache::new(max_bytes),
             shapes: Shapes::default(),
             last_planned: HashMap::new(),
             costly_checks: HashSet::new(),
@@ -179,21 +185,12 @@ pub(crate) struct CommitCache {
 }
 
 impl CommitCache {
-    /// Hold at most `bytes` of snapshots from now on.
-    pub(crate) fn set_max_bytes(&mut self, bytes: u64) {
-        self.max_bytes = bytes;
-    }
-}
-
-impl Default for CommitCache {
-    fn default() -> Self {
+    fn new(max_bytes: u64) -> Self {
         // Snapshot charges depend on which other entries still share the
         // same allocations. Evict below using that shared accounting.
         let entries = TraceStore::new(usize::MAX, usize::MAX);
-        let max_bytes = stock_cache_limit::max_bytes();
         Self {
-            tiles: entries
-                .is_enabled()
+            tiles: (max_bytes != 0 && entries.is_enabled())
                 // The rays it keeps are mostly those of the snapshots above.
                 .then(|| Arc::new(CutTiles::new(max_bytes as usize))),
             entries,
@@ -223,7 +220,7 @@ impl CommitCache {
         operation: &str,
         commit: impl FnOnce() -> Result<Committed, SweepFailure>,
     ) -> Result<Committed, SweepFailure> {
-        if !self.entries.is_enabled() {
+        if self.max_bytes == 0 || !self.entries.is_enabled() {
             return commit();
         }
         if let Some(result) = self.entries.get(&key, |_, _| true).cloned() {

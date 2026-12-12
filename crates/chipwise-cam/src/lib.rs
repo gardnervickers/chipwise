@@ -43,7 +43,7 @@ pub mod verification;
 mod workholding;
 
 pub use catalogs::job_library as effective_tool_library;
-pub use catalogs::{bundled_machines_only, install_machines, machines_in_directory};
+pub use catalogs::{MachineCatalog, machines_in_directory};
 pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
     BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame, Job, Operation,
@@ -531,7 +531,7 @@ fn block_unavailable(op: &Operation, unavailable: &mut Vec<(String, Value)>) {
 
 /// The widest shank the job's machine holds, when its profile says.
 fn max_shank(job: &Job) -> Option<f64> {
-    catalogs::machine_profile(&job.machine)
+    job.machine_definition()
         .ok()
         .and_then(|machine| machine.max_shank_diameter)
 }
@@ -585,7 +585,6 @@ enum PlanScope {
 }
 
 /// Caches STEP target recognition and committed operation results during job edits.
-#[derive(Default)]
 pub struct Planner {
     contact_backend: chipwise_contact::ContactBackend,
     progress: Option<PlanProgressFn>,
@@ -597,7 +596,32 @@ pub struct Planner {
     record_stock: bool,
 }
 
+impl Default for Planner {
+    fn default() -> Self {
+        Self::with_operations(Default::default())
+    }
+}
+
 impl Planner {
+    /// Construct with explicit snapshot and tile cache limits, bypassing
+    /// standalone environment settings and the host memory probe.
+    pub fn with_stock_cache_bytes(bytes: u64) -> Self {
+        Self::with_operations(engine::operation_cache::OperationCache::new(bytes))
+    }
+
+    fn with_operations(operations: engine::operation_cache::OperationCache) -> Self {
+        Self {
+            contact_backend: Default::default(),
+            progress: None,
+            built: None,
+            cancellation: Default::default(),
+            operations,
+            setups: Default::default(),
+            stock_builder: None,
+            record_stock: false,
+        }
+    }
+
     /// Plans on the stock `builder` makes from a job's blank, in place of
     /// the built-in stock model. Plans cached under one builder are not
     /// reused under another.
@@ -606,13 +630,6 @@ impl Planner {
         builder: Arc<dyn chipwise_stockview::StockBuilder>,
     ) -> Self {
         self.stock_builder = Some(builder);
-        self
-    }
-
-    /// Bounds the stock snapshots this planner's cache holds to `bytes`, in
-    /// place of a share of the machine's free memory.
-    pub fn with_stock_cache_bytes(mut self, bytes: u64) -> Self {
-        self.operations.commits.set_max_bytes(bytes);
         self
     }
 
@@ -1070,7 +1087,8 @@ fn plan_job(
     {
         return Err("tools.maxStickout must be finite and positive".into());
     }
-    let machine = catalogs::machine_profile(&job.machine)?;
+    let definition = job.machine_definition()?.clone();
+    let machine = &definition;
     let kinematics = catalogs::job_machine_model(&job)?;
     let rotary = !kinematics.rotaries().is_empty();
     let dialect = tcp::lookup(&job.postprocessor)
@@ -1084,7 +1102,7 @@ fn plan_job(
     let coolant_details = json!(coolant);
     let effective_post_options = settings::post_options(&job, effective_coolant)?;
     job.machine.clone_from(&machine.name);
-    let machine_profile = job.machine_overrides.resolve(&job.machine)?;
+    let machine_profile = job.machine_overrides.resolve(machine)?;
     let rigid_tap = job.rigid_tapping();
     rotary_plan::seat_on_rotary(&mut job, part)?;
     let stock = job.stock.bounds(part.bbox)?;
@@ -1213,13 +1231,14 @@ fn plan_job(
     // Which way the rotary turns for a positive angle. A profile's sign is
     // not measured on the machine, so it stays unverified until the job
     // states it.
-    let rotary_sign = catalogs::machine_profile(&job.machine)?
-        .rotary_axes()
-        .first()
-        .map(|rotary| match job.machine_overrides.rotary_sign {
-            Some(sign) => json!({"value":sign,"source":"job","verified":true}),
-            None => json!({"value":rotary.sign,"source":"machine","verified":false}),
-        });
+    let rotary_sign =
+        machine
+            .rotary_axes()
+            .first()
+            .map(|rotary| match job.machine_overrides.rotary_sign {
+                Some(sign) => json!({"value":sign,"source":"job","verified":true}),
+                None => json!({"value":rotary.sign,"source":"machine","verified":false}),
+            });
     geometry["job_settings"] = json!({
         "rotarySign":rotary_sign,
         "material":{"value":job.material,"source":"job"},
@@ -1765,7 +1784,7 @@ fn plan_job(
                                 ..inputs
                             },
                             &library,
-                            &job.machine,
+                            &kinematics,
                             operation_setup.as_ref().unwrap_or(&*setup),
                         ) {
                             Some(stickout::Lengthen::Operation(retry)) => *retry,

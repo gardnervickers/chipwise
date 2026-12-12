@@ -85,7 +85,7 @@ pub(crate) fn lengthened_operation(
     target: &Value,
     cutting: &CutContext<'_>,
     library: &Value,
-    machine: &str,
+    machine: &chipwise_kinematics::MachineModel,
     setup: &Value,
 ) -> Option<Lengthen> {
     // A path kept around its collisions still gets a chance to clear them.
@@ -103,8 +103,7 @@ pub(crate) fn lengthened_operation(
     let (_, axis) = environment::operation_frame(setup).ok()?;
     let tools = environment::import_library(library).ok()?;
     let tool = environment::tool_definition(&tools, operation, tool_id).ok()?;
-    let model = crate::catalogs::machine_model(machine).ok()?;
-    let assembly = environment::assembly_for_machine(&tools, &tool, &model).ok()?;
+    let assembly = environment::assembly_for_machine(&tools, &tool, machine).ok()?;
     // Whole tenths keep the posted length readable.
     let wanted = (clearing_stickout(source, &assembly, axis, current)? * 10.0).ceil() / 10.0;
     let available = library["tools"]

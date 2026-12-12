@@ -17,9 +17,10 @@ pub struct EngineOptions {
     /// The stock model plans run on: it makes each job's first snapshot
     /// from its blank. The built-in model when `None`.
     pub stock: Option<Arc<dyn StockBuilder>>,
-    /// The most memory, in bytes, the engine's cache of stock snapshots may
-    /// hold. When `None` the engine asks the operating system how much
-    /// memory is free and takes a quarter, between 512 MiB and 4 GiB.
+    /// Machine profiles beside the bundled ones. Empty by default.
+    pub machines: crate::machines::Catalog,
+    /// Byte limit for the snapshot cache and separately for its tile cache.
+    /// Defaults to 512 MiB each. Zero disables both.
     pub stock_cache_bytes: Option<u64>,
     /// A frozen set of operation planners. Start with [crate::strategy::defaults]
     /// and replace the kinds the host supplies. None uses the workbench set.
@@ -32,6 +33,7 @@ pub struct Engine {
     // The planner's caches are warm across edits of one document. Plans
     // through one engine run one at a time.
     planner: Mutex<Planner>,
+    machines: crate::machines::Catalog,
     strategies: Arc<Registry>,
     pub(crate) replay: crate::replay::ReplayMemo,
 }
@@ -69,18 +71,14 @@ pub struct PlanControl {
 
 impl Engine {
     pub fn new(options: EngineOptions) -> Self {
-        // A host installs its machines before its first engine; from here
-        // on the catalog is fixed, and the environment is never read for it.
-        chipwise_cam::bundled_machines_only();
-        let mut planner = Planner::default();
-        if let Some(bytes) = options.stock_cache_bytes {
-            planner = planner.with_stock_cache_bytes(bytes);
-        }
+        let mut planner =
+            Planner::with_stock_cache_bytes(options.stock_cache_bytes.unwrap_or(512 * 1024 * 1024));
         if let Some(stock) = options.stock {
             planner = planner.with_stock_builder(stock);
         }
         Self {
             planner: Mutex::new(planner),
+            machines: options.machines,
             strategies: options
                 .strategies
                 .unwrap_or_else(|| Arc::clone(shared_defaults())),
@@ -104,7 +102,10 @@ impl Engine {
             }) as Box<dyn Fn(chipwise_cam::PlanProgress<'_>) + Send>
         }));
         planner.set_stock_record(control.record_stock);
-        let (part, job) = (document.part().inner(), document.job().clone());
+        let (part, mut job) = (document.part().inner(), document.job().clone());
+        // A document may have been made from another engine's plan. Always
+        // bind the new planning run, and retain its catalog through posting.
+        job.machine_catalog = Some(self.machines.clone());
         let planned = if control.keep_final_stock {
             planner.plan_with_final_stock_with_registry(part, job, &self.strategies)
         } else {
