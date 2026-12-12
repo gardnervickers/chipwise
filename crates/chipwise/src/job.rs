@@ -22,14 +22,31 @@ impl Part {
     /// Read and analyse a STEP file.
     pub fn from_step(bytes: &[u8]) -> Result<Self, Error> {
         chipwise_cam::analyse_step(bytes)
-            .map(|part| Self { inner: Arc::new(part) })
+            .map(|part| Self {
+                inner: Arc::new(part),
+            })
+            .map_err(Error::InvalidPart)
+    }
+
+    /// Import with a tighter ceiling on nominal face tessellation deflection.
+    /// The limit is in mm; the minimum supported limit is 0.0001 mm.
+    /// Mesh positions keep kernel precision. This never coarsens the
+    /// default mesh or changes the source digest.
+    /// Save this setting separately from the job when reproducing an import.
+    pub fn from_step_with_mesh_limit(bytes: &[u8], limit_mm: f64) -> Result<Self, Error> {
+        chipwise_cam::analyse_step_with_mesh_limit(bytes, limit_mm)
+            .map(|part| Self {
+                inner: Arc::new(part),
+            })
             .map_err(Error::InvalidPart)
     }
 
     pub(crate) fn from_host_step(bytes: &[u8], ids: Vec<String>) -> Result<Self, Error> {
         let mut part = chipwise_cam::analyse_step(bytes).map_err(Error::InvalidPart)?;
         part.set_host_face_ids(ids).map_err(Error::InvalidPart)?;
-        Ok(Self { inner: Arc::new(part) })
+        Ok(Self {
+            inner: Arc::new(part),
+        })
     }
 
     pub fn face_reference(&self, index: usize) -> Option<FaceReference> {

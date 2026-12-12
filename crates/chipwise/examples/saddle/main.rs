@@ -180,13 +180,12 @@ fn run(
     target: Option<f64>,
 ) -> Result<Value, Box<dyn Error>> {
     edited(
-        prepare(part, machine, tool, raster, coupon, target)?,
+        prepare(part, machine, tool, raster, coupon, target, None)?,
         part,
-        false,
     )
 }
 
-fn edited(mut candidate: Candidate<'_>, part: &Part, probe: bool) -> Result<Value, Box<dyn Error>> {
+fn edited(mut candidate: Candidate<'_>, part: &Part) -> Result<Value, Box<dyn Error>> {
     candidate
         .doc
         .edit(|job| job.step.filename = "renamed.step".into());
@@ -199,17 +198,16 @@ fn edited(mut candidate: Candidate<'_>, part: &Part, probe: bool) -> Result<Valu
         part,
         Some(Edit {
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
-            probe,
         }),
     )
 }
 
 struct Edit {
     elapsed_ms: f64,
-    probe: bool,
 }
 
 struct Candidate<'a> {
+    capture: Option<probe::Capture>,
     engine: Engine,
     doc: Document,
     plan: chipwise::Plan,
@@ -229,6 +227,7 @@ fn prepare<'a>(
     raster: Raster,
     coupon: Coupon,
     target: Option<f64>,
+    capture: Option<probe::Capture>,
 ) -> Result<Candidate<'a>, Box<dyn Error>> {
     let start = Instant::now();
     let expected_radius = match tool {
@@ -262,7 +261,7 @@ fn prepare<'a>(
         settings["ramp_mm_min"] = json!(plunge);
         settings["spindle_rpm"] = json!(4000.);
     }
-    let job: Job = serde_json::from_value(json!({
+    let mut job: Job = serde_json::from_value(json!({
         "machine":machine,"material":"aluminum","workholding":"none",
         "stock":{"kind":"relative","xMin":0.,"xMax":0.,"yMin":0.,"yMax":0.,"zMin":0.,"zMax":0.},
         "setups":[{"id":"top","suggest":false,"work_offset":"G54",
@@ -270,9 +269,24 @@ fn prepare<'a>(
         "operations":[{"id":"47c64c77-c46b-4f1d-94c1-b5fe700bb133","setup":"top","kind":kind.as_str(),
           "enabled":true,"targets":{"faces":coupon.faces()},"overrides":settings}]
     }))?;
+    if let Some(capture) = &capture {
+        capture.configure(&mut job)?;
+    }
     let doc = Document::new(part.clone(), job);
     let mut opts = EngineOptions::default();
-    if !matches!(raster, Standard | Scallop) {
+    if let Some(capture) = &capture {
+        let mut registry = strategy::defaults();
+        registry.register(
+            kind,
+            probe::Observed {
+                trial: trial.clone(),
+                capture: capture.clone(),
+                radius: expected_radius,
+                top: part.bounds().max[2],
+            },
+        );
+        opts.strategies = Some(Arc::new(registry));
+    } else if !matches!(raster, Standard | Scallop) {
         let mut registry = strategy::defaults();
         registry.register(KIND, trial.clone());
         opts.strategies = Some(Arc::new(registry));
@@ -290,6 +304,7 @@ fn prepare<'a>(
         .into());
     }
     Ok(Candidate {
+        capture,
         engine,
         doc,
         plan: cold,
@@ -310,6 +325,7 @@ fn measure(
     edit: Option<Edit>,
 ) -> Result<Value, Box<dyn Error>> {
     let Candidate {
+        capture,
         engine,
         doc,
         plan,
@@ -424,13 +440,12 @@ fn measure(
         "machine_s":setup.replay().machine_total, "moves":setup.motion().moves.len(),
         "files":post.files.len(),"stock":stock,"surface":surface,"radius_mm":radius
     });
-    if edit.probe {
-        result["probe"] = probe::diagnostics(
+    if let Some(capture) = capture {
+        result["probe"] = capture.diagnostics(
             part,
             &plan,
             setup,
             &trial,
-            radius,
             feed.ok_or("no measured peak feed")?,
             &result["surface"][2],
         )?;
@@ -441,7 +456,7 @@ fn measure(
 #[allow(dead_code)]
 fn main() -> Result<(), Box<dyn Error>> {
     match std::env::args().nth(1).as_deref() {
-        Some("--probe") => return probe::run(std::env::args().nth(2).as_deref()),
+        Some("--probe") => return probe::run(std::env::args().skip(2)),
         Some("--study") => return study::run(false),
         Some("--live-study") => return study::run(true),
         Some("--capture") => return study::capture(),
