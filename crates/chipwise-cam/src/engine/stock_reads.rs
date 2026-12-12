@@ -848,6 +848,31 @@ impl StockView for Recorder<'_> {
         )
     }
 
+    fn section_near(
+        &self,
+        frame: &PlaneFrame,
+        clip: Option<Aabb2>,
+        pitch: f64,
+        band: f64,
+    ) -> Answer<Arc<PlaneSection>> {
+        let frame = *frame;
+        let ask = move |stock: &dyn StockView| stock.section_near(&frame, clip, pitch, band);
+        let answer = ask(self.inner());
+        // Equal material does not imply equal cutting history, which
+        // proves the floors this read leaves out.
+        self.reads().seen.cutting.store(true, Ordering::Relaxed);
+        if !self.reads().recording() {
+            return answer;
+        }
+        match input_key(&answer) {
+            Some(expected) => self
+                .reads()
+                .push_replay(Box::new(move |stock| input_key(&ask(stock)) == Some(expected))),
+            None => self.reads().opaque(),
+        }
+        answer
+    }
+
     fn sampling_error(&self) -> f64 {
         self.ask_local(|stock| stock.sampling_error(), |_| true)
     }
