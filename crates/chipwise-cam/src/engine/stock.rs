@@ -26,10 +26,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{
-    operation_cache::{CommitCache, Key, combine, digest},
-    stock_error,
-};
+use super::operation_cache::{CommitCache, Key, combine, digest};
 use crate::Bounds;
 
 /// The planning stock's ray pitch is coarser than the job tolerance asks
@@ -151,11 +148,11 @@ type Reported = (Arc<dyn StockSnapshot>, Option<Arc<Finding>>);
 
 pub(crate) struct JobStock {
     builder: Arc<dyn StockBuilder>,
-    initial: OnceCell<Result<Reported, String>>,
+    initial: OnceCell<Result<Reported, Finding>>,
     /// The blank, built for a record of the stock before any operation
     /// needed it. Kept apart from `initial` so that recording changes
     /// nothing the plan reports.
-    recorded_blank: OnceCell<Result<Reported, String>>,
+    recorded_blank: OnceCell<Result<Reported, Finding>>,
     clearance: OnceCell<Arc<dyn StockSnapshot>>,
     bounds: Bounds,
     pending: Option<(Toolpath, Arc<Sweep>, Option<Key>)>,
@@ -186,14 +183,15 @@ pub(super) struct StockKey {
 
 #[derive(Clone)]
 pub(crate) enum SweepFailure {
-    Invalid(String),
+    /// The stock model could not build or cut the stock.
+    Invalid(Finding),
     Contacts(Vec<StockContact>),
 }
 
 impl SweepFailure {
     pub(super) fn heap_bytes(&self) -> usize {
         match self {
-            Self::Invalid(message) => message.capacity(),
+            Self::Invalid(finding) => finding.detail.as_ref().map_or(0, String::capacity),
             Self::Contacts(hits) => hits.capacity() * size_of::<StockContact>(),
         }
     }
@@ -264,7 +262,10 @@ impl JobStock {
         mesh: &chipwise_stockview::BlankMesh,
         tolerance: f64,
     ) -> Result<(), String> {
-        let Built { stock, coarse } = self.builder.build_mesh(mesh, tolerance)?;
+        let Built { stock, coarse } = self
+            .builder
+            .build_mesh(mesh, tolerance)
+            .map_err(|refusal| refusal.text())?;
         if let Some(key) = &mut self.blank_key {
             key.paths = combine(key.paths, mesh.surface_fingerprint());
         }
@@ -355,16 +356,7 @@ impl JobStock {
             Some(key) => cache.get_or_commit(key, &path.op.0, run),
             None => run(),
         };
-        let next = next.map_err(|error| {
-            let id = path.op.0;
-            let error = match error {
-                SweepFailure::Invalid(detail) => {
-                    SweepFailure::Invalid(stock_error(&id, detail).to_string())
-                }
-                contacts => contacts,
-            };
-            (id, error)
-        })?;
+        let next = next.map_err(|error| (path.op.0, error))?;
         if let Some(previous) = self.clearance.take()
             && let Some(view) = next.stock.with_caches_from(previous.as_ref())
         {
@@ -412,7 +404,7 @@ impl JobStock {
         &self,
         blank: StockBlank,
         tolerance: f64,
-    ) -> Result<Arc<dyn StockSnapshot>, String> {
+    ) -> Result<Arc<dyn StockSnapshot>, Finding> {
         self.initial_snapshot(blank, tolerance)
             .map(|(stock, _)| self.query_snapshot(stock))
     }
@@ -426,7 +418,7 @@ impl JobStock {
             .unwrap_or_else(|| snapshot.clone())
     }
 
-    fn initial_snapshot(&self, blank: StockBlank, tolerance: f64) -> Result<&Reported, String> {
+    fn initial_snapshot(&self, blank: StockBlank, tolerance: f64) -> Result<&Reported, Finding> {
         self.initial
             .get_or_init(|| match self.recorded_blank.get() {
                 Some(built) => built.clone(),
@@ -436,7 +428,7 @@ impl JobStock {
             .map_err(Clone::clone)
     }
 
-    fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Reported, String> {
+    fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Reported, Finding> {
         let Built { stock, coarse } = self.builder.build(blank, tolerance)?;
         Ok((stock, coarse.map(Arc::new)))
     }
@@ -584,7 +576,7 @@ impl JobStock {
             Some(tiles) => incoming.commit_reusing(&fixed, &tools, options, tiles),
             None => incoming.commit_with_contacts(&fixed, &tools, options),
         }
-        .map_err(|error| SweepFailure::Invalid(error.to_string()))?;
+        .map_err(|error| SweepFailure::Invalid(error.finding()))?;
         let tolerance = sweep.budget.total();
         let contacts: Vec<_> = contacts
             .into_iter()
@@ -667,14 +659,14 @@ impl StockBuilder for Dexels {
         Sha256::digest(b"chipwise-cam dexel stock, coarsened at most twofold").into()
     }
 
-    fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, String> {
+    fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, Finding> {
         discretize(blank, tolerance)
     }
     fn build_mesh(
         &self,
         mesh: &chipwise_stockview::BlankMesh,
         tolerance: f64,
-    ) -> Result<Built, String> {
+    ) -> Result<Built, Finding> {
         let (min, max) = mesh.bounds();
         discretize_source(
             StockBlank::Box(Aabb3 {
@@ -687,7 +679,7 @@ impl StockBuilder for Dexels {
     }
 }
 
-fn discretize(blank: StockBlank, tolerance: f64) -> Result<Built, String> {
+fn discretize(blank: StockBlank, tolerance: f64) -> Result<Built, Finding> {
     discretize_source(blank, tolerance, None)
 }
 
@@ -695,27 +687,28 @@ fn discretize_source(
     blank: StockBlank,
     tolerance: f64,
     mesh: Option<&chipwise_stockview::BlankMesh>,
-) -> Result<Built, String> {
-    let refused = |error: String| {
-        format!("Cannot represent in-process stock at the {tolerance} mm job tolerance: {error}")
+) -> Result<Built, Finding> {
+    let refused = |error: chipwise_stockview::StockError| {
+        let mut finding = error.finding();
+        finding.detail = Some(format!(
+            "Cannot represent in-process stock at the {tolerance} mm job tolerance: {error}"
+        ));
+        finding
     };
-    let exact = AnalyticStock::new(blank, tolerance).map_err(|e| refused(e.to_string()))?;
+    let exact = AnalyticStock::new(blank, tolerance).map_err(refused)?;
     let requested = requested_pitch(StockModel::bounds(&exact), tolerance);
     // A blank too large for the stock model at that pitch gets the finest
     // pitch that fits, up to a limit, and the job is told.
-    let pitch = DexelStock::fitted_spacing(blank, requested).map_err(|e| refused(e.to_string()))?;
-    if pitch > requested * MAX_COARSENING {
-        return Err(refused(format!(
-            "{STOCK_TOO_LARGE} It fits at a tolerance of {:.2} mm or coarser.",
-            fitting_tolerance(pitch)
-        )));
+    let pitch = DexelStock::fitted_spacing(blank, requested).map_err(refused)?;
+    let accepted = requested * MAX_COARSENING;
+    if pitch > accepted {
+        return Err(too_large(pitch, accepted, tolerance));
     }
     let settings = DexelSettings {
         spacing: Some(pitch),
         finish_tolerance: tolerance,
     };
-    let stock = DexelStock::from_blank(blank, mesh, settings)
-        .map_err(|error| refused(error.to_string()))?;
+    let stock = DexelStock::from_blank(blank, mesh, settings).map_err(refused)?;
     let pitch = stock.spacing().into_iter().fold(0.0, f64::max);
     let coarse = (pitch > requested * (1.0 + 1e-9)).then(|| coarse_resolution(pitch, requested));
     Ok(Built {
@@ -724,8 +717,23 @@ fn discretize_source(
     })
 }
 
-/// Marks a refusal for size in the reason an operation carries.
-pub(super) const STOCK_TOO_LARGE: &str = "The stock is too large to model at this tolerance.";
+/// The blank needs a ray pitch of `pitch_mm` to fit the stock model, coarser
+/// than the `accepted_mm` the job tolerance allows.
+fn too_large(pitch_mm: f64, accepted_mm: f64, tolerance: f64) -> Finding {
+    Finding {
+        observed: Some(pitch_mm),
+        limit: Some(accepted_mm),
+        detail: Some(format!(
+            "The stock is too large to model at the {tolerance} mm job tolerance. It fits at a tolerance of {:.2} mm or coarser.",
+            fitting_tolerance(pitch_mm)
+        )),
+        ..Finding::new(
+            chipwise_finding::code::STOCK_TOO_LARGE,
+            Class::Inconclusive,
+            Severity::Error,
+        )
+    }
+}
 
 /// The smallest tolerance, rounded up to 0.01 mm, at which a stock that
 /// needs this pitch is accepted.
@@ -778,7 +786,7 @@ mod blank_key_tests {
             fn identity(&self) -> [u8; 32] {
                 [7; 32]
             }
-            fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, String> {
+            fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, Finding> {
                 Dexels.build(blank, tolerance)
             }
         }
@@ -858,7 +866,7 @@ mod size_tests {
             fn identity(&self) -> [u8; 32] {
                 Dexels.identity()
             }
-            fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, String> {
+            fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, Finding> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Dexels.build(blank, tolerance)
             }
@@ -883,23 +891,19 @@ mod size_tests {
     fn a_blank_far_too_large_is_refused_with_the_tolerance_that_fits() {
         let (bounds, blank) = long_blank(1000.0);
         let stock = JobStock::new(bounds, 0.1);
-        let Err(reason) = stock.initial_query_view(blank, 0.1) else {
+        let Err(refusal) = stock.initial_query_view(blank, 0.1) else {
             panic!("a 1000 mm blank at 0.1 mm should be refused");
         };
-        assert!(
-            reason.ends_with(
-                "The stock is too large to model at this tolerance. \
-                 It fits at a tolerance of 0.18 mm or coarser."
-            ),
-            "{reason}"
-        );
-        let diagnostic = super::super::refusal::stock_diagnostic(&reason);
-        assert_eq!(diagnostic["code"], "stock_too_large");
-        assert!(
-            diagnostic["detail"]
-                .as_str()
-                .unwrap()
-                .contains("0.18 mm or coarser")
+        assert_eq!(refusal.code, chipwise_finding::code::STOCK_TOO_LARGE);
+        assert!(refusal.blocks_post());
+        // The pitch the blank needs and the coarsest the tolerance accepts.
+        let accepted = refusal.limit.unwrap();
+        assert!((accepted - 2.0 * 0.1 * 2.0_f64.sqrt()).abs() < 1e-12);
+        assert!(refusal.observed.unwrap() > accepted);
+        assert_eq!(
+            refusal.text(),
+            "The stock is too large to model at the 0.1 mm job tolerance. \
+             It fits at a tolerance of 0.18 mm or coarser."
         );
         // The tolerance it names is accepted.
         let fitting = JobStock::new(bounds, 0.18);

@@ -320,6 +320,12 @@ pub enum NextPlanError {
         location: Option<[f64; 3]>,
         message: String,
     },
+    /// The stock model could not build or cut the stock this operation
+    /// plans on, as the model reported it.
+    Stock {
+        operation: String,
+        refusal: Box<chipwise_finding::Finding>,
+    },
 }
 
 impl From<chipwise_camcore::pipeline::PlanError> for NextPlanError {
@@ -404,6 +410,14 @@ impl fmt::Display for NextPlanError {
                 }
                 Ok(())
             }
+            Self::Stock {
+                operation,
+                refusal,
+            } => write!(
+                f,
+                "{operation}: Could not model stock for this operation. {}. Later operations use the last good stock.",
+                refusal.text().trim_end_matches('.')
+            ),
         }
     }
 }
@@ -1324,7 +1338,10 @@ impl OperationChain<'_> {
                 rolling_blank = self
                     .job_stock()
                     .initial_query_view(env.stock.blank(), env.tolerance.total())
-                    .map_err(invalid)?;
+                    .map_err(|refusal| NextPlanError::Stock {
+                        operation: operation.id().to_owned(),
+                        refusal: Box::new(refusal),
+                    })?;
                 rolling_blank.as_ref()
             }
             None => &env.stock,

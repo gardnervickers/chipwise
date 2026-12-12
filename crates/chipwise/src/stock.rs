@@ -8,4 +8,6 @@
 //! A host that brings its own stock model gives the engine a
 //! [StockBuilder] in [crate::EngineOptions::stock].
 
-pub use chipwise_stockview::{Built, StockBlank, StockBuilder, StockSnapshot, StockView};
+pub use chipwise_stockview::{
+    Built, StockBlank, StockBuilder, StockSnapshot, StockView, stock_refusal,
+};

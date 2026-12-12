@@ -1067,19 +1067,24 @@ fn oversize_stock_is_refused_at_the_authored_tolerance() {
     let refused = test.plan_final(&mut Planner::default(), &job);
     test.assert_paths(&refused, &[]);
     assert!(refused.committed_stock().is_none());
-    let reason = refused
+    let outcome = refused
         .operation_outcomes
         .iter()
         .find(|outcome| outcome["id"] == test.ids[0])
-        .unwrap()["reason"]
-        .as_str()
         .unwrap();
+    let reason = outcome["reason"].as_str().unwrap();
     assert!(
         reason.contains("0.001 mm job tolerance")
-            && reason.contains("too large to model at this tolerance")
             && reason.contains("It fits at a tolerance of 0.02 mm or coarser"),
         "{reason}"
     );
+    // The refusal is carried as the stock model's finding, not its words.
+    assert_eq!(outcome["diagnostic"]["code"], "stock_too_large");
+    assert_eq!(outcome["diagnostic"]["stage"], "Stock");
+    let finding = outcome.planning_finding.as_ref().unwrap();
+    assert_eq!(finding.code, chipwise_finding::code::STOCK_TOO_LARGE);
+    assert_eq!(finding.op.as_deref(), Some(test.ids[0].as_str()));
+    assert!(finding.observed.unwrap() > finding.limit.unwrap());
 }
 
 #[test]
@@ -1173,7 +1178,11 @@ fn a_plan_cached_under_one_stock_builder_is_not_reused_under_another() {
         fn identity(&self) -> [u8; 32] {
             [7; 32]
         }
-        fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, String> {
+        fn build(
+            &self,
+            blank: StockBlank,
+            tolerance: f64,
+        ) -> Result<Built, chipwise_finding::Finding> {
             Dexels.build(blank, tolerance)
         }
     }

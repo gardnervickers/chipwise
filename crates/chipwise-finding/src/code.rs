@@ -19,6 +19,17 @@ pub const LOWER: &str = "lower";
 /// Their line is the post's own detail.
 pub const POST: &str = "post";
 
+/// Scope of the conditions a stock model names, such as
+/// `stock.boundary_triangles`: it could not build or cut the in-process
+/// stock. Their line is the model's own detail.
+pub const STOCK: &str = "stock";
+
+/// The stock model cannot hold the blank at a pitch the job tolerance
+/// accepts. `observed` is the pitch the blank needs and `limit` the coarsest
+/// the tolerance accepts, both in millimetres; `detail` names the tolerance
+/// at which it fits.
+pub const STOCK_TOO_LARGE: Code = Code::new("stock.too_large");
+
 /// The cutter removes material inside the part beyond the tolerance.
 pub const GOUGE: Code = Code::new("replay.gouge");
 /// An apparent gouge no deeper than the part mesh's own deflection.

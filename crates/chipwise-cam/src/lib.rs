@@ -2286,7 +2286,7 @@ fn plan_job(
             .iter_mut()
             .find(|outcome| outcome["id"] == id)
             .expect("stock producer has an outcome");
-        let reason = match failure {
+        let error = match failure {
             engine::stock::SweepFailure::Contacts(contacts) => {
                 outcome.value["stockOmission"] = json!(
                     "Simulation shows this cut. Because it collides with stock, later toolpaths ignore its stock removal."
@@ -2322,12 +2322,16 @@ fn plan_job(
                 }));
                 continue;
             }
-            engine::stock::SweepFailure::Invalid(reason) => reason,
+            engine::stock::SweepFailure::Invalid(refusal) => engine::NextPlanError::Stock {
+                operation: id.clone(),
+                refusal: Box::new(refusal),
+            },
         };
+        let reason = error.to_string();
         outcome.value["status"] = json!("refused");
         outcome.value["reason"] = json!(reason);
-        outcome.value["diagnostic"] = engine::refusal::stock_diagnostic(&reason);
-        outcome.planning_finding = planning_finding(&outcome.value, None);
+        outcome.value["diagnostic"] = error.diagnostic(&Value::Null);
+        outcome.planning_finding = planning_finding(&outcome.value, Some(error.finding()));
         if let Some(fields) = outcome.value.as_object_mut() {
             fields.shift_remove("fixture_leftovers");
             fields.shift_remove("wall_leftovers");

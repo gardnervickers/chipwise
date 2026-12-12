@@ -125,23 +125,26 @@ impl NextPlanner for Planner {
                         .apply_point(PointIn::new(Point3::new(x, y, band.floor_z)))
                         .into_inner()
                 });
-                let refuse = |message: String| NextPlanError::Pipeline {
+                let refuse = |kind, message: String| NextPlanError::Pipeline {
                     linear_lead_proven: false,
                     source: Box::new(PlanError::new(
                         &OpId(operation.id().to_owned()),
                         Stage::Pattern,
                         witness,
-                        PlanErrorKind::RegionEmpty,
+                        kind,
                         message.clone(),
                     )),
                     stage: "Wall geometry".into(),
                     message,
                 };
                 if band.draft_mm > tolerance {
-                    return Err(refuse(format!(
-                        "Wall draft shifts the profile {:.3} mm, beyond the {:.3} mm finishing tolerance for a fixed-axis wall. Select a surface finishing strategy.",
-                        band.draft_mm, tolerance
-                    )));
+                    return Err(refuse(
+                        PlanErrorKind::RegionEmpty,
+                        format!(
+                            "Wall draft shifts the profile {:.3} mm, beyond the {:.3} mm finishing tolerance for a fixed-axis wall. Select a surface finishing strategy.",
+                            band.draft_mm, tolerance
+                        ),
+                    ));
                 }
                 let floor = depth_override.map_or(band.floor_z, |z| z.max(band.floor_z));
                 if depth_override.is_some_and(|z| z < band.floor_z - LIMIT_EPSILON_MM)
@@ -159,13 +162,21 @@ impl NextPlanner for Planner {
                         .as_f64()
                         .is_some_and(|limit| 2.0 * cutter_radius > limit)
                 {
-                    island_runs(
+                    let runs = island_runs(
                         &contour,
                         pocket,
                         2.0 * cutter_radius + radial_allowance_mm,
                         tolerance,
                     )
-                    .map_err(error)?
+                    .map_err(error)?;
+                    if runs.is_empty() {
+                        return Err(refuse(
+                            PlanErrorKind::CutterTooLarge,
+                            "No room between the island and the pocket wall. Select a smaller cutter."
+                                .into(),
+                        ));
+                    }
+                    runs
                 } else {
                     vec![contour]
                 };
@@ -485,8 +496,9 @@ pub(super) fn link_error(mut error: NextPlanError, setup: &Value) -> NextPlanErr
 }
 
 /// Where the gap closes, keep the part of the island with room for the
-/// cutter and its first radial pass. The linker still checks the actual
-/// stock on each resulting pass and its approach.
+/// cutter and its first radial pass, none when there is no room anywhere.
+/// The linker still checks the actual stock on each resulting pass and its
+/// approach.
 fn island_runs(
     island: &Contour2,
     pocket: &Value,
@@ -515,11 +527,6 @@ fn island_runs(
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         runs.push(Contour2::new(segments, false, tol).map_err(|e| e.to_string())?);
-    }
-    if runs.is_empty() {
-        return Err(
-            "No room between the island and the pocket wall. Select a smaller cutter.".into(),
-        );
     }
     Ok(runs)
 }

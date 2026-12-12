@@ -577,7 +577,8 @@ These fields are additive in the serialized result.
    The parameters remain distances along the original lifted guide.
    Both sides of an axis corner can share the same guide distance.
    A fully discarded pass has no retained piece for its ID. An operation
-   with no retained motion reports `RegionEmpty`. The caller supplies a
+   whose pattern made no motion reports `RegionEmpty`; one whose motion
+   was all discarded reports `MotionRemoved`. The caller supplies a
    scene containing the part at the operation's allowance and the
    relevant non-cutting obstacles.
 5. Optionally smooth each checked piece with

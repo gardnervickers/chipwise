@@ -81,7 +81,8 @@ the historical client-kind rule.
 An enabled operation with a planner refusal or an unavailable strategy
 includes `refusal:{code,stage,title,detail,at?,actions}`. The original planner
 message remains in `reason`. Codes are `entry_blocked`, `stock_too_large`,
-`stock_section_limit`, `tool_clearance`, `empty_region`, `wear_lead`,
+`stock_section_limit`, `tool_clearance`, `empty_region`, `cutter_too_large`,
+`motion_removed`, `wear_lead`,
 `breakthrough_fixture`, `unreachable`, `no_strategy`, and `unspecified`
 when the planner gives no specific cause. When supplied,
 `at:{frame:"setup",xyz:[x,y,z]}` is in millimetres in the operation's owning

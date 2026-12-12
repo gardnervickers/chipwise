@@ -402,7 +402,10 @@ fn plan(
     let mut resolved = match result {
         Ok(resolved) => resolved,
         Err(error)
-            if error.kind == PlanErrorKind::RegionEmpty && error.stage != Stage::Clearance =>
+            if matches!(
+                error.kind,
+                PlanErrorKind::RegionEmpty | PlanErrorKind::MotionRemoved
+            ) && error.stage != Stage::Clearance =>
         {
             if let Some(at) = error.location {
                 notes.push(SkipNote {
