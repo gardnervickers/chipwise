@@ -102,6 +102,7 @@ impl<'a> Writer<'a> {
         self.plan.pieces.push(Piece {
             line,
             move_index: self.move_index,
+            index_steps: 1,
             fraction: [0.0, 1.0],
             rate,
             arc_plane: None,
