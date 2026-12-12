@@ -11,16 +11,29 @@ use chipwise_geom::{
     glam::{DMat4, DQuat},
     tolerance::ToleranceBudget,
 };
-use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
+use chipwise_kinematics::{MachineModel, Setup, profiles};
 
 use super::{
-    AxisMode, ChartKind, Domain, Observation, Probe, Strategy, XYZ,
-    compare::compare,
+    AxisMode, ChartKind, Domain, Observation, Passed, Probe, Strategy, XYZ,
+    compare::{Twin, equivalent},
     coupon::{Blank, Coupon},
     in_domain, panic_message,
 };
 
-const CYCLIC: DQuat = DQuat::from_xyzw(0.5, 0.5, 0.5, 0.5);
+/// A turn that permutes the axes, X to Y to Z to X.
+pub(super) const CYCLIC: DQuat = DQuat::from_xyzw(0.5, 0.5, 0.5, 0.5);
+
+/// `setup` for the part frame moved by `twin`: its work frame of a moved
+/// point is `setup`'s of the point, so the machine holds the same work.
+pub(super) fn compensated(setup: &Setup, twin: &Twin) -> Setup {
+    let work = DMat4::from_cols_array(&setup.work_from_part).transpose();
+    Setup {
+        work_from_part: (work * twin.inverse().to_matrix())
+            .transpose()
+            .to_cols_array(),
+        ..setup.clone()
+    }
+}
 
 #[test]
 fn rotated_twins_cut_the_same_work() {
@@ -55,6 +68,41 @@ fn rounded_blank_twins_cut_the_same_work() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
+/// The compensated mounting of a moved frame takes each moved point to
+/// where the original mounting takes the point, for a turn with a shift
+/// on a mounting that already has both.
+#[test]
+fn compensated_mountings_hold_the_same_work() {
+    let mounted = Rigid::<chipwise_geom::Part, chipwise_geom::Part>::from_rotation_translation(
+        DQuat::from_rotation_z(0.3),
+        Vec3::new(1.0, 2.0, -4.0),
+    )
+    .unwrap();
+    let setup = Setup {
+        work_from_part: mounted.to_matrix().transpose().to_cols_array(),
+        ..Setup::default()
+    };
+    let twin = Rigid::from_rotation_translation(
+        DQuat::from_axis_angle(Vec3::new(1.0, 2.0, 3.0).normalize(), 0.7),
+        Vec3::new(12.5, -7.25, 3.0),
+    )
+    .unwrap();
+    let work = |setup: &Setup, point: Point3| {
+        DMat4::from_cols_array(&setup.work_from_part)
+            .transpose()
+            .transform_point3(point)
+    };
+    let moved = compensated(&setup, &twin);
+    for point in [Point3::ZERO, Point3::new(3.0, -1.0, 2.5)] {
+        let turned = twin
+            .apply_point(chipwise_geom::PointIn::new(point))
+            .into_inner();
+        let error = work(&moved, turned).distance(work(&setup, point));
+        assert!(error < 1e-12, "{point}: off {error:e}");
+        assert!(work(&setup, turned).distance(work(&setup, point)) > 1.0);
+    }
+}
+
 /// Compare each strategy's turned twins, built with `blank`, against its
 /// identity job.
 fn twin_mismatches(strategies: &[Strategy], twins: &[(&str, DQuat)], blank: Blank) -> Vec<String> {
@@ -82,12 +130,13 @@ fn twin_mismatches(strategies: &[Strategy], twins: &[(&str, DQuat)], blank: Blan
             mismatches.push(format!("{strategy:?} identity: {detail}"));
         }
         for &(name, rotation) in twins {
+            let twin = Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
             // A missing reference is already reported; still report the twin's own failure.
             let outcome =
                 lower(strategy, rotation, blank, &clamp, &machine, tolerance).and_then(|rotated| {
-                    reference
-                        .as_ref()
-                        .map_or(Ok(()), |reference| compare(reference, &rotated, rotation))
+                    reference.as_ref().map_or(Ok(()), |reference| {
+                        equivalent(reference, &rotated, &twin, &machine)
+                    })
                 });
             if let Err(detail) = outcome {
                 mismatches.push(format!("{strategy:?} {name}: {detail}"));
@@ -106,25 +155,17 @@ fn lower(
     clamp: &TriMesh,
     machine: &MachineModel,
     tolerance: ToleranceBudget,
-) -> Result<Lowered, String> {
+) -> Result<Passed, String> {
     let coupon = Coupon::plane_permuted(strategy, tolerance, rotation, blank);
     let bvh = Bvh::new(&coupon.part);
-    let clamp = clamp
-        .transformed::<chipwise_geom::Part>(
-            &Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap(),
-        )
-        .unwrap();
+    let twin = Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
+    let clamp = clamp.transformed(&twin).unwrap();
     let fixtures = [FixtureMesh {
         name: "clamp",
         mesh: &clamp,
         clearance_mm: 0.1,
     }];
-    let setup = Setup {
-        work_from_part: DMat4::from_quat(rotation.conjugate())
-            .transpose()
-            .to_cols_array(),
-        ..Setup::default()
-    };
+    let setup = compensated(&Setup::default(), &twin);
     let fixed = Fixed(coupon.axis);
     let probe = Probe {
         strategy,
@@ -147,7 +188,7 @@ fn lower(
     match std::panic::catch_unwind(AssertUnwindSafe(|| probe.run()))
         .unwrap_or_else(|payload| Observation::Panic(panic_message(payload)))
     {
-        Observation::Pass(lowered) => Ok(*lowered),
+        Observation::Pass(passed) => Ok(*passed),
         observation => Err(observation.detail()),
     }
 }

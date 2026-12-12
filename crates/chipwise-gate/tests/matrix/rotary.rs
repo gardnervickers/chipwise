@@ -15,17 +15,18 @@ use std::{
     sync::atomic::Ordering,
 };
 
+use chipwise_camcheck::Fixture;
 use chipwise_camcore::{
     axis::{AxisPolicy, ChartNormal, SolverAxes},
     chart::ChartGeometry,
     pattern::{LineDirection, Pattern},
     pipeline::{self, PlanError, PlanErrorKind, PlanOptions, Stage as PlanStage},
 };
-use chipwise_chain::{self as chain, Failure, PlanInput, Stage, capabilities::Expect};
+use chipwise_chain::{self as chain, Failure, FixtureMesh, PlanInput, Stage, capabilities::Expect};
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{
-    Bvh, FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, Polyline2, Region2, Rigid,
-    SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget,
+    Bvh, FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, PointIn, Polyline2, Region2, Rigid,
+    SurfaceHint, TriMesh, Unit3, UnitIn, Vec3, VecIn, glam::DQuat, tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{
     Admissible, Joints, Lowered, LoweredItem, MachineModel, MoveFlags, Setup, Source, TcpMotion,
@@ -39,11 +40,13 @@ use chipwise_ops_rotary::{
     wrapped::{WrapFrame, WrappedPocket, pocket},
 };
 use chipwise_stockview::{AnalyticStock, StockBlank};
-use chipwise_toolpath::{Feed, MoveKind, OpId, Span, Toolpath};
+use chipwise_toolpath::{Feed, MoveKind, OpId, Toolpath};
 
 use super::{
     AxisMode, ChartKind, Claim, Domain, MACHINES, Machine, Observation, Observed, Probe, Strategy,
-    cell_failure, claimed_cells, in_domain, panic_message, refusal_code,
+    cell_failure, claimed_cells,
+    compare::{Twin, cutting_poses},
+    in_domain, panic_message, refusal_code,
 };
 
 /// The axis cases of the rotary domain, both required on every machine.
@@ -72,36 +75,7 @@ impl Wrap {
     /// Cutting poses of the canonical path, as the grid's axis checks read
     /// them. Entries and links, which may ramp through air, are not cuts.
     pub(super) fn canonical_gap(self, probe: &Probe<'_>, path: &Toolpath) -> Option<&'static str> {
-        let mut poses = Vec::new();
-        for span in &path.spans {
-            match span {
-                Span::ConstantAxis { axis, moves } => {
-                    for motion in moves.iter().filter(|m| m.kind == MoveKind::Cut) {
-                        poses.push((motion.curve.start(), axis.get()));
-                        poses.push((motion.curve.end(), axis.get()));
-                    }
-                }
-                Span::Spline {
-                    axis,
-                    curve,
-                    kind: MoveKind::Cut,
-                    ..
-                } => {
-                    poses.push((curve.start(), axis.get()));
-                    poses.push((curve.end(), axis.get()));
-                }
-                // Each sample's kind is that of the segment arriving at it.
-                Span::Simultaneous { samples, .. } => {
-                    for pair in samples.windows(2) {
-                        if pair[1].kind == MoveKind::Cut {
-                            poses.extend(pair.iter().map(|s| (s.tip, s.axis.get())));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        (!self.holds(probe, probe.setup, poses)).then_some(RADIAL_LOST)
+        (!self.holds(probe, probe.setup, cutting_poses(path))).then_some(RADIAL_LOST)
     }
 
     /// Lowered cutting poses must follow the radial field as the canonical
@@ -199,6 +173,8 @@ const ECCENTRICITY: f64 = 0.3;
 const ENVELOPE: f64 = LOBE + ECCENTRICITY;
 // Depth engraved into the plain bar.
 const ENGRAVE: f64 = 0.2;
+// Half the chuck's square section, inside the shaft's smaller radius.
+const CHUCK: f64 = 1.5;
 
 const FLAT: CutterShape = CutterShape::Flat { diameter: 0.8 };
 const BALL: CutterShape = CutterShape::Ball { diameter: 0.8 };
@@ -210,9 +186,15 @@ const PLUNGE: f64 = 80.0;
 /// A strategy's part cut from the bar, turned with the bar about the
 /// machine's part rotary, and the wrap frame its passes are planned in.
 struct Bar {
+    strategy: Strategy,
     part: TriMesh,
     stock: AnalyticStock,
     frame: WrapFrame,
+    /// The direction the frame's arc zero faces.
+    seam: Unit3,
+    /// A stub chuck beyond the bar's near end, inside its section, mounted
+    /// with it. Only the twins hold the bar in it.
+    chuck: TriMesh,
     turn: DQuat,
     /// Unused: every rotary pattern carries its own extent.
     region: Region2,
@@ -258,7 +240,7 @@ impl Bar {
         };
         let axis = part_rotary(machine, setup);
         let turn = DQuat::from_rotation_arc(Vec3::X, axis.get());
-        let mount = Rigid::from_rotation_translation(turn, Vec3::ZERO).unwrap();
+        let mount: Twin = Rigid::from_rotation_translation(turn, Vec3::ZERO).unwrap();
         // Arc zero faces the spindle where the bar is square to it, and
         // starts square to both where the bar stands along the spindle.
         let seam = Unit3::new(turn * Vec3::Z).unwrap();
@@ -267,12 +249,86 @@ impl Bar {
             end: turn * (HALF_LENGTH * Vec3::X),
             radius: BAR,
         };
+        let jaw = Vec3::new(0.0, CHUCK, CHUCK);
+        let near_end = -HALF_LENGTH * Vec3::X;
+        let chuck = Fixture::box_from_bounds(
+            "chuck",
+            near_end - 0.9 * Vec3::X - jaw,
+            near_end - 0.2 * Vec3::X + jaw,
+        )
+        .unwrap()
+        .mesh;
         Self {
-            part: part.transformed::<chipwise_geom::Part>(&mount).unwrap(),
+            strategy,
+            part: part.transformed(&mount).unwrap(),
             stock: AnalyticStock::new(blank, tolerance.total()).unwrap(),
             frame: WrapFrame::on_cylinder(Point3::ZERO, axis, reference, seam).unwrap(),
+            seam,
+            chuck: chuck.transformed(&mount).unwrap(),
             turn,
             region: Region2::rectangle(Point2::new(-1.0, -1.0), Point2::new(1.0, 1.0)).unwrap(),
+        }
+    }
+
+    /// This bar with its part frame moved by `twin`: the part, its blank and
+    /// chuck, and the wrap frame with its seam, and so its chart, together.
+    fn moved(&self, twin: &Twin, tolerance: ToleranceBudget) -> Self {
+        let point = |p| twin.apply_point(PointIn::new(p)).into_inner();
+        let unit = |u| twin.apply_unit(UnitIn::new(u)).into_inner();
+        let StockBlank::Cylinder { start, end, radius } = self.stock.blank() else {
+            unreachable!("bars are cut from round stock")
+        };
+        let blank = StockBlank::Cylinder {
+            start: point(start),
+            end: point(end),
+            radius,
+        };
+        let (origin, axis, seam) = (
+            point(self.frame.origin()),
+            unit(self.frame.axis()),
+            unit(self.seam),
+        );
+        Self {
+            strategy: self.strategy,
+            part: self.part.transformed(twin).unwrap(),
+            stock: AnalyticStock::new(blank, tolerance.total()).unwrap(),
+            frame: WrapFrame::on_cylinder(origin, axis, self.frame.radius(), seam).unwrap(),
+            seam,
+            chuck: self.chuck.transformed(twin).unwrap(),
+            turn: DQuat::from_mat4(&twin.to_matrix()) * self.turn,
+            region: self.region.clone(),
+        }
+    }
+
+    /// The probe of `axis` on this bar, with no policy or wrap yet: each
+    /// mode sets its own.
+    fn probe<'a>(
+        &'a self,
+        axis: AxisMode,
+        bvh: &'a Bvh<'a>,
+        fixtures: &'a [FixtureMesh<'a>],
+        machine: &'a MachineModel,
+        setup: &'a Setup,
+        tolerance: ToleranceBudget,
+    ) -> Probe<'a> {
+        let chart = self.frame.chart();
+        Probe {
+            strategy: self.strategy,
+            kind: ChartKind::Cylinder,
+            chart,
+            axis: chart.lift(Point2::ZERO, 0.0).unwrap().normal,
+            axis_case: axis,
+            policy: &SolverAxes,
+            part: &self.part,
+            bvh,
+            fixtures,
+            stock: &self.stock,
+            region: &self.region,
+            rotation: self.turn,
+            machine,
+            setup,
+            tolerance,
+            wrap: None,
         }
     }
 }
@@ -659,25 +715,7 @@ fn rotary_capability_matrix() {
                 let cell = (strategy, ChartKind::Cylinder, axis, *catalogued);
                 // Every cell of the domain is required.
                 let claim = claims[&cell];
-                let chart = bar.frame.chart();
-                let probe = Probe {
-                    strategy,
-                    kind: ChartKind::Cylinder,
-                    chart,
-                    axis: chart.lift(Point2::ZERO, 0.0).unwrap().normal,
-                    axis_case: axis,
-                    policy: &SolverAxes,
-                    part: &bar.part,
-                    bvh,
-                    fixtures: &[],
-                    stock: &bar.stock,
-                    region: &bar.region,
-                    rotation: bar.turn,
-                    machine,
-                    setup: &setup,
-                    tolerance,
-                    wrap: None,
-                };
+                let probe = bar.probe(axis, bvh, &[], machine, &setup, tolerance);
                 let observed = modes(strategy)
                     .iter()
                     .map(|mode| (mode.name, observe_mode(probe, bar, mode)))
@@ -1041,3 +1079,11 @@ fn modes_that_differ_need_a_claim_for_each_mode() {
             .is_some()
     );
 }
+
+/// Each rotary job re-expressed in a part frame moved by a rigid transform,
+/// with its mounting turned back so the machine holds the same work, must
+/// cut that work the same way: canonical and lowered motion, feeds, tool
+/// axes and rotary winding. The bar is held in its chuck, and the part,
+/// blank, chuck and wrap frame with its seam move together.
+#[path = "rotary/twins.rs"]
+mod twins;
