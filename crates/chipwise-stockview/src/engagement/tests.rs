@@ -355,6 +355,7 @@ fn chronological_packets_match_point_probes_across_thread_counts() {
         profile,
         DENSITY,
         axial_resolution,
+        None,
         full_sample,
     )
     .unwrap();
@@ -445,7 +446,7 @@ fn stock_batch_timing() {
         .build()
         .unwrap();
     pool.install(|| {
-        let scalar = || along_with::<false, true, _>(&sim, blank, &moves, profile, DENSITY, axial_resolution, full_sample).unwrap();
+        let scalar = || along_with::<false, true, _>(&sim, blank, &moves, profile, DENSITY, axial_resolution, None, full_sample).unwrap();
         let batch = || along(&sim, blank, &moves, profile, DENSITY, axial_resolution).unwrap();
         assert_eq!(scalar(), batch());
         let mut trials = [[0.0; 7]; 2];
@@ -612,4 +613,53 @@ fn stock_summary_batch_timing() {
         });
         println!("snapshot engagement (600 poses, 1 thread, median of 9 alternating runs): engagement_batch {full:.3} ms, summary {summary:.3} ms, full with batched probes {packet_full:.3} ms");
     });
+}
+
+#[test]
+fn adaptive_probes_are_ordered_independently_of_worker_count() {
+    let (sim, moves) = chronological_fixture(32, true);
+    let tool = flat(2.0, 4.0);
+    let density = EngagementDensity {
+        path_step_mm: Some(0.6),
+        angular_samples: 24,
+        ..DENSITY
+    };
+    let run = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                along_adaptive(
+                    &sim,
+                    StockBlank::Box(BLANK),
+                    &moves,
+                    tool.cutter().profile(),
+                    density,
+                    0.18,
+                    0.1,
+                )
+                .unwrap()
+            })
+    };
+    let samples = run(1);
+    assert_eq!(samples, run(4));
+    assert!(samples.windows(2).all(|s| s[0].time_s < s[1].time_s));
+    for group in samples.chunk_by(|a, b| a.lowered_move == b.lowered_move) {
+        let sum: f64 = group.iter().map(|s| s.interval_fraction).sum();
+        assert!((sum - 1.0).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn refinement_cannot_exceed_the_shared_path_budget() {
+    let budget = std::sync::atomic::AtomicUsize::new(0);
+    let result = adaptive::refine(
+        1,
+        0.1,
+        &budget,
+        |_| panic!("must reserve before probing"),
+        |_, _| (),
+    );
+    assert!(matches!(result, Err(StockError::LimitExceeded(_))));
 }

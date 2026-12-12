@@ -36,3 +36,36 @@ Both commands always check machine limits and default to the tool's deflection l
 By default the search can only hold or reduce feed. Allow increases by supplying both `--feed-cap` (mm/min) and `--max-chip`. At fixed RPM the calculator bisects on upper bounds for chip exponents from zero to one and rechecks the chip floor separately. A missing suggestion can mean a conflict, unsupported motion, unknown contact or air. The controlling margin is measured at the commanded feed. A user feed cap may bind before any modeled limit.
 
 These are pointwise estimates. They do not account for unsampled peaks, braking, controller blending, chatter, holder collisions or actual machine response. No posted code is generated or modified.
+
+## Adaptive sampling and simulated load meter
+
+Fixed travel spacing remains the default. To refine the example replay, add
+`"adaptive_step_mm": 0.05` alongside `"path_step_mm": 0.4` in the stock
+JSON. The finer step must be positive and no larger than the base step.
+The [benchmark](../../docs/research/2026-12-12-adaptive-engagement.md)
+compares this setting with a uniform 0.05 mm replay.
+
+StockView retains every base midpoint and probes half a fine step from
+both ends of each lowered cutting move longer than the target spacing.
+It bisects gaps where any signed interval or engaged ring resolution changes
+until the neighbors agree or their spacing reaches the target. Every probe
+queries the original stock history at its own time. Probes do not split or
+reschedule the motion. The existing per-path sample and ring budgets include
+all additional probes. Exceeding a budget fails the analysis.
+
+Each sample represents the interval halfway to its neighbors, clipped to
+the move boundaries. Use `distance_mm` for integrated quantities on supported
+lines. Counting samples biases comparisons toward rapidly changing contact.
+The chart shows the estimated distance over any checked limit when every
+sample has known load and distance.
+
+Scrub the report or select **Jump to peak force**. Peak cutter force is
+compared with the optional `--max-force` value. The other two bars compare
+mean power and torque with the modeled spindle capacities at that RPM.
+A tick marks 100%. Missing limits or loads have no percentage. These
+predictions are quasi-static estimates, independent of measured motor current.
+
+Matching probes can straddle an unseen feature. Reduce the base step to
+look for short islands, and refine angular and axial resolution independently.
+The target controls refinement of observed changes only. Even the dense
+reference cannot certify continuous coverage.

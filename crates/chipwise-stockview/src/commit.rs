@@ -542,6 +542,42 @@ impl DexelStock {
         self.replay_engagement(path, tools, options, density, crate::engagement::along)
     }
 
+    /// Preserve the uniform probes and refine changes in signed contact
+    /// down to the target spacing. Matching probes do not prove clearance
+    /// between samples. The stock sweep is identical to fixed sampling.
+    pub fn commit_with_adaptive_engagement(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        density: EngagementDensity,
+        step_mm: f64,
+    ) -> Result<(Self, Vec<EngagementSample>)> {
+        positive(
+            step_mm,
+            "Adaptive engagement step must be positive and finite",
+        )?;
+        if density.path_step_mm == Some(step_mm) {
+            return self.commit_with_engagement(path, tools, options, density);
+        }
+        if !density.path_step_mm.is_some_and(|base| step_mm < base) {
+            return Err(StockError::InvalidInput(
+                "Adaptive step requires an equal or larger base path step",
+            ));
+        }
+        self.replay_engagement(
+            path,
+            tools,
+            options,
+            density,
+            |sim, blank, moves, profile, density, resolution| {
+                crate::engagement::along_adaptive(
+                    sim, blank, moves, profile, density, resolution, step_mm,
+                )
+            },
+        )
+    }
+
     /// Query compact engagement samples on the incoming stock's timeline.
     /// Material at a sample is the original blank minus the interior swept
     /// strictly before its time by prior commits and the candidate's prefix.

@@ -13,6 +13,7 @@ use std::{
     sync::Arc,
 };
 
+mod adaptive;
 mod probes;
 mod replay;
 pub use replay::{ReplayEngagement, ReplayEngagementSample};
@@ -112,6 +113,8 @@ pub struct Engagement {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EngagementSample {
+    /// Fraction of this lowered move represented by this sample.
+    pub interval_fraction: f64,
     pub span: usize,
     pub item: usize,
     pub lowered_move: usize,
@@ -687,6 +690,28 @@ pub(crate) fn along(
         profile,
         density,
         axial_resolution,
+        None,
+        full_sample,
+    )
+}
+
+pub(crate) fn along_adaptive(
+    sim: &PlanningStock,
+    blank: StockBlank,
+    moves: &[Motion],
+    profile: &Profile,
+    density: EngagementDensity,
+    axial_resolution: f64,
+    step: f64,
+) -> Result<Vec<EngagementSample>> {
+    along_with::<true, true, _>(
+        sim,
+        blank,
+        moves,
+        profile,
+        density,
+        axial_resolution,
+        Some(step),
         full_sample,
     )
 }
@@ -706,7 +731,8 @@ pub(crate) fn along_summary(
         profile,
         density,
         axial_resolution,
-        |motion, lowered_move, time_s, _, result| EngagementSummarySample {
+        None,
+        |motion, lowered_move, time_s, _, result, _| EngagementSummarySample {
             span: motion.span,
             item: motion.item,
             lowered_move,
@@ -723,8 +749,10 @@ fn full_sample(
     time_s: f64,
     pose: Pose,
     result: Evaluated,
+    interval_fraction: f64,
 ) -> EngagementSample {
     EngagementSample {
+        interval_fraction,
         span: motion.span,
         item: motion.item,
         lowered_move,
@@ -741,9 +769,12 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
     profile: &Profile,
     density: EngagementDensity,
     axial_resolution: f64,
-    sample: impl Fn(&Motion, usize, f64, Pose, Evaluated) -> T + Sync,
+    adaptive_step: Option<f64>,
+    sample: impl Fn(&Motion, usize, f64, Pose, Evaluated, f64) -> T + Sync,
 ) -> Result<Vec<T>> {
     let prepared = Prepared::new(profile, density, false)?;
+    let per_pose = prepared.rings.len().max(1) * density.angular_samples;
+    let limit = 1_000_000.min(32_000_000 / per_pose);
     let mut series = Vec::new();
     let mut count = 0usize;
     for (i, motion) in moves.iter().enumerate() {
@@ -766,12 +797,7 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
             .path_step_mm
             .map_or(1, |step| (travel / step).ceil().max(1.0) as usize);
         count = count.saturating_add(poses);
-        if count > 1_000_000
-            || count
-                .saturating_mul(prepared.rings.len())
-                .saturating_mul(density.angular_samples)
-                > 32_000_000
-        {
+        if count > limit {
             return Err(StockError::LimitExceeded(
                 "Engagement exceeds the path sample budget",
             ));
@@ -791,6 +817,7 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
     if series.is_empty() {
         return Ok(Vec::new());
     }
+    let spare = std::sync::atomic::AtomicUsize::new(limit - count);
     let replay = sim.engagement_replay();
     let inside_blank = |point| blank.contains(point);
     let batches = series
@@ -800,54 +827,63 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
             |(i, motion, from, translation, a, rotation_axis, angle, travel, poses)| {
                 let m = motion.pose;
                 let omega = rotation_axis.map_or(Vec3::ZERO, |axis| axis * angle);
+                let probe = |f: f64| {
+                    let direction =
+                        rotation_axis.map_or(a, |axis| DQuat::from_axis_angle(axis, angle * f) * a);
+                    let axis = Unit3::new(direction)
+                        .ok_or(StockError::InvalidInput("Invalid engagement tool axis"))?;
+                    let pose = Pose {
+                        tip: from + f * translation,
+                        axis,
+                    };
+                    let time_s = m.t0 + (m.t1 - m.t0) * f;
+                    let engagement = prepared.evaluate::<BATCH, BANDS>(
+                        pose,
+                        translation / travel,
+                        omega.cross(axis.get()) / travel,
+                        None,
+                        None,
+                        Some((axial_resolution, &inside_blank)),
+                        Probes {
+                            point: |point: Point3| {
+                                blank.contains(point)
+                                    && !replay.removed_before(point.to_array(), time_s)
+                            },
+                            batch: BATCH.then_some(|points: &[Point3], flags: &mut [bool]| {
+                                let mut native = [[0.0; 3]; 64];
+                                let mut active = 0_u64;
+                                for (i, (&point, native)) in
+                                    points.iter().zip(&mut native).enumerate()
+                                {
+                                    if blank.contains(point) {
+                                        *native = point.to_array();
+                                        active |= 1 << i;
+                                    }
+                                }
+                                let occupied = active
+                                    & !replay.removed_before_mask(
+                                        &native[..points.len()],
+                                        time_s,
+                                        active,
+                                    );
+                                for (i, present) in flags.iter_mut().enumerate() {
+                                    *present = occupied & (1 << i) != 0;
+                                }
+                            }),
+                        },
+                    )?;
+                    Ok((time_s, pose, engagement))
+                };
+                let emit = |(time_s, pose, engagement), weight| {
+                    sample(motion, i, time_s, pose, engagement, weight)
+                };
+                if let Some(step) = adaptive_step.filter(|step| *step / travel < 1.0 / poses as f64)
+                {
+                    return adaptive::refine(poses, step / travel, &spare, probe, emit);
+                }
                 (0..poses)
                     .map(|j| {
-                        let f = (j as f64 + 0.5) / poses as f64;
-                        let direction = rotation_axis
-                            .map_or(a, |axis| DQuat::from_axis_angle(axis, angle * f) * a);
-                        let axis = Unit3::new(direction)
-                            .ok_or(StockError::InvalidInput("Invalid engagement tool axis"))?;
-                        let pose = Pose {
-                            tip: from + f * translation,
-                            axis,
-                        };
-                        let time_s = m.t0 + (m.t1 - m.t0) * f;
-                        let engagement = prepared.evaluate::<BATCH, BANDS>(
-                            pose,
-                            translation / travel,
-                            omega.cross(axis.get()) / travel,
-                            None,
-                            None,
-                            Some((axial_resolution, &inside_blank)),
-                            Probes {
-                                point: |point: Point3| {
-                                    blank.contains(point)
-                                        && !replay.removed_before(point.to_array(), time_s)
-                                },
-                                batch: BATCH.then_some(|points: &[Point3], flags: &mut [bool]| {
-                                    let mut native = [[0.0; 3]; 64];
-                                    let mut active = 0_u64;
-                                    for (i, (&point, native)) in
-                                        points.iter().zip(&mut native).enumerate()
-                                    {
-                                        if blank.contains(point) {
-                                            *native = point.to_array();
-                                            active |= 1 << i;
-                                        }
-                                    }
-                                    let occupied = active
-                                        & !replay.removed_before_mask(
-                                            &native[..points.len()],
-                                            time_s,
-                                            active,
-                                        );
-                                    for (i, present) in flags.iter_mut().enumerate() {
-                                        *present = occupied & (1 << i) != 0;
-                                    }
-                                }),
-                            },
-                        )?;
-                        Ok(sample(motion, i, time_s, pose, engagement))
+                        probe((j as f64 + 0.5) / poses as f64).map(|p| emit(p, 1.0 / poses as f64))
                     })
                     .collect::<Result<Vec<_>>>()
             },

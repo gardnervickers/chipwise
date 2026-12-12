@@ -20,6 +20,9 @@ pub struct ReplayConfig {
     pub pitch_mm: f64,
     pub axial_step_mm: f64,
     pub path_step_mm: f64,
+    /// Optional finer travel spacing at observed contact changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_step_mm: Option<f64>,
     pub angular_samples: usize,
     /// Initial clockwise speed only. Toolpath spindle events take precedence.
     pub rpm: Option<f64>,
@@ -126,9 +129,13 @@ pub(crate) fn replay(
             spindle_rpm: rpm,
             ..Default::default()
         };
-        let (next, samples) = stock
-            .commit_with_engagement(path, &tools, options, density)
-            .map_err(|e| format!("{op}: {e}"))?;
+        let (next, samples) = match config.adaptive_step_mm {
+            Some(step) => {
+                stock.commit_with_adaptive_engagement(path, &tools, options, density, step)
+            }
+            None => stock.commit_with_engagement(path, &tools, options, density),
+        }
+        .map_err(|e| format!("{op}: {e}"))?;
         // Walk all spans, including trailing events and operations that have
         // no cutting samples. Only the original commands advance spindle state.
         removed += next
@@ -167,10 +174,10 @@ pub(crate) fn replay(
                 } else {
                     reason
                 };
-                // Only a supported line has a uniform path-length weight.
+                // Supported lines each lower to one move. Use its actual sample weights.
                 let distance = match span {
                     Span::ConstantAxis { moves, .. } if unsupported.is_none() => {
-                        Some(moves[sample.item].curve.length() / group.len() as f64)
+                        Some(moves[sample.item].curve.length())
                     }
                     _ => None,
                 };
@@ -196,7 +203,7 @@ pub(crate) fn replay(
                         rpm,
                         feed_mm_min: rate,
                         reading,
-                        distance_mm: distance,
+                        distance_mm: distance.map(|length| length * s.interval_fraction),
                     });
                 }
             }
