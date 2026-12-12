@@ -49,6 +49,7 @@ type PlaybackCell = Arc<OnceLock<PlaybackResult>>;
 #[derive(Clone, Debug)]
 pub(crate) enum SimulationError {
     Unavailable(String),
+    Located(Box<Finding>),
     /// None of the setup's toolpaths could be lowered. Each has its own
     /// located problem row.
     NothingToReplay {
@@ -72,6 +73,7 @@ impl From<ReplayError> for SimulationError {
     fn from(error: ReplayError) -> Self {
         match error {
             ReplayError::Unavailable(message) => Self::Unavailable(message),
+            ReplayError::Located(finding) => Self::Located(finding),
             ReplayError::NothingToReplay { findings } => Self::NothingToReplay {
                 issues: findings.iter().map(issue).collect(),
             },
@@ -83,6 +85,7 @@ impl std::fmt::Display for SimulationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unavailable(message) => formatter.write_str(message),
+            Self::Located(finding) => formatter.write_str(&finding.text()),
             Self::NothingToReplay { .. } => {
                 formatter.write_str("none of this setup's toolpaths can run on the machine")
             }

@@ -7,7 +7,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use chipwise_geom::array::Pose;
 use serde::{Deserialize, Serialize};
 
-use super::{Grid, RecordedSweep, SweepMeta, append_span, check_canceled};
+use super::{Grid, RecordedSweep, SweepError, SweepMeta, append_span, check_batch, check_canceled};
 use crate::tool::Layer;
 
 /// Identifies the move or sample in its canonical motion span.
@@ -39,7 +39,11 @@ pub trait MachineMoves {
 
     /// Add the spans of every move in program order. A move's index in
     /// [Self::records] is its [SweepSpan::motion].
-    fn compile(&self, sweeps: &mut SweepCompiler<'_>, canceled: &AtomicBool) -> Result<(), String>;
+    fn compile(
+        &self,
+        sweeps: &mut SweepCompiler<'_>,
+        canceled: &AtomicBool,
+    ) -> Result<(), SweepError>;
 
     /// Times for the moves of [Self::records], kept with the result.
     fn clock(&self) -> Arc<dyn MoveClock>;
@@ -92,8 +96,8 @@ impl SweepCompiler<'_> {
         &mut self,
         first: usize,
         digest: impl FnOnce() -> Option<[u8; 32]>,
-        build: impl FnOnce(&mut Self) -> Result<(), String>,
-    ) -> Result<(), String> {
+        build: impl FnOnce(&mut Self) -> Result<(), SweepError>,
+    ) -> Result<(), SweepError> {
         use crate::tool::Radius;
         use sha2::{Digest, Sha256};
         let Some(store) = self.compiled else {
@@ -149,9 +153,7 @@ impl SweepCompiler<'_> {
         }
         let key = hash.finalize().into();
         if let Some(hit) = store.lookup(&key) {
-            if self.sweeps.len() + hit.0.len() > super::MAX_SWEEPS {
-                return Err("Program exceeds the simulator sweep budget".into());
-            }
+            check_batch(self.sweeps.len(), &hit.0, first)?;
             self.sweeps.extend(hit.0.iter().map(|record| RecordedSweep {
                 motion: record.motion + first,
                 ..*record
@@ -207,12 +209,18 @@ impl SweepCompiler<'_> {
     /// Sweep one layer of the tool along one span. Spans of one move are
     /// added in time order; at one time, layers meet stock first on the
     /// side the tool moves toward.
-    pub fn layer_span(&mut self, tool: usize, layer: usize, span: SweepSpan) -> Result<(), String> {
+    pub fn layer_span(
+        &mut self,
+        tool: usize,
+        layer: usize,
+        span: SweepSpan,
+    ) -> Result<(), SweepError> {
         let Some(layer) = self.tools.get(tool).and_then(|layers| layers.get(layer)) else {
             return Err(format!(
                 "No simulation geometry at tool index {tool} on line {}",
                 span.line
-            ));
+            )
+            .into());
         };
         let meta = SweepMeta {
             motion: span.motion,
@@ -232,12 +240,13 @@ impl SweepCompiler<'_> {
     }
 
     /// Sweep every layer of the tool along one span.
-    pub fn span(&mut self, tool: usize, span: SweepSpan) -> Result<(), String> {
+    pub fn span(&mut self, tool: usize, span: SweepSpan) -> Result<(), SweepError> {
         let Some(layers) = self.tools.get(tool) else {
             return Err(format!(
                 "No simulation geometry at tool index {tool} on line {}",
                 span.line
-            ));
+            )
+            .into());
         };
         let meta = SweepMeta {
             motion: span.motion,
@@ -257,7 +266,7 @@ impl SweepCompiler<'_> {
     }
 
     /// Stop with the kernel's cancellation error when `canceled` is set.
-    pub fn check_canceled(&self, canceled: &AtomicBool) -> Result<(), String> {
-        check_canceled(canceled)
+    pub fn check_canceled(&self, canceled: &AtomicBool) -> Result<(), SweepError> {
+        check_canceled(canceled).map_err(Into::into)
     }
 }

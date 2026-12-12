@@ -350,7 +350,8 @@ fn sweep_continuation(
     // Prepared replay times compilation as part of the stock view's sweep total.
     let profiling = prepared.is_none() && std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
     let start = profiling.then(std::time::Instant::now);
-    let sweeps = pose::compile(moves, &layers, grid, &NEVER_CANCELED)?;
+    let sweeps = pose::compile(moves, &layers, grid, &NEVER_CANCELED)
+        .map_err(|error| error.describe(|index| (moves[index].op, moves[index].line)))?;
     if let Some(start) = start {
         eprintln!(
             "planning stock: {} moves compiled to {} slabs in {:.3} ms",
