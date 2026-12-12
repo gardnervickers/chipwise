@@ -96,6 +96,14 @@ roll-out back to it, so every link starts and ends standing clear of the
 stock. A closed lap holds its roll-out until the next pass is known, so a
 spiral carries on without stepping out.
 
+The stock grid loses only what the emitted path cuts. A run is emitted
+from the first step that removed any material to the last, not only over
+the steps engaged enough to count, since the roll-in and roll-out stand
+shallower than the march. What a run with no engaged step removed is put
+back. Otherwise a ridge too thin to count as engagement, such as the last
+of a spiral's centre, is gone from the grid while it stands on the part,
+and no later pass is planned for it (#562).
+
 Why this shape: a free heading search (the old kernel) can wander and tangle
 because nothing ties it to the front. Precomputed offset rings (the offset
 core) cannot see their own cut, so they clip at walls and spike in corners.

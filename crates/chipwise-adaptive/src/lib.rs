@@ -1339,24 +1339,51 @@ impl Planner {
     ) -> Option<P> {
         let roll = (ROLL_LENGTH / STEP) as usize;
         let air_gap = 3.0 * self.r;
-        // Engaged runs, merged across short stretches of air.
-        let mut runs: Vec<(usize, usize)> = Vec::new();
+        // Runs of samples that removed material, merged across short
+        // stretches of air. The march took out every such sample's material,
+        // engaged or not, so a run is emitted from the first of them to the
+        // last: its roll-in and roll-out stand shallower than the march and
+        // would leave a crumb the stock no longer holds. Only runs with an
+        // engaged sample are cut.
+        let mut runs: Vec<(usize, usize, bool)> = Vec::new();
         let mut k = 0;
         while k < engaged.len() {
-            if !engaged[k] {
+            if marched.removed[k] <= 0.0 {
                 k += 1;
                 continue;
             }
             let first = k;
-            while k < engaged.len() && engaged[k] {
+            let mut cuts = false;
+            while k < engaged.len() && marched.removed[k] > 0.0 {
+                cuts |= engaged[k];
                 k += 1;
             }
             let last = k - 1;
             match runs.last_mut() {
                 Some(run) if marched.advance[run.1 + 1..first].iter().sum::<f64>() <= air_gap => {
                     run.1 = last;
+                    run.2 |= cuts;
                 }
-                _ => runs.push((first, last)),
+                _ => runs.push((first, last, cuts)),
+            }
+        }
+        let dropped = runs.iter().any(|run| !run.2);
+        let runs: Vec<(usize, usize)> = runs
+            .into_iter()
+            .filter(|run| run.2)
+            .map(|(first, last, _)| (first, last))
+            .collect();
+        // What a run that is not cut removed stays in the stock: it is put
+        // back, and what is cut, from where a carried pass began, is taken
+        // out again.
+        if dropped {
+            self.material = before.clone();
+            for (n, &(first, last)) in runs.iter().enumerate() {
+                let from = if n == 0 && carry { 0 } else { first };
+                for p in &marched.points[from..=last] {
+                    let f = self.fine(*p);
+                    self.material.disc_clear(f[0], f[1], self.r / self.c);
+                }
             }
         }
         let mut pos = pos;
@@ -1765,5 +1792,132 @@ impl Planner {
             points,
         });
         Some(end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #562: a straight pass along y = 0.7 with a tool of radius 1 over
+    /// three strips of stock beside it: a crumb at x 0.5 to 1, the stock it
+    /// cuts at x 8 to 12, and a crumb at x 20 to 20.5, each more than three
+    /// radii of air apart. The march removes some of each, but only the
+    /// middle counts as engagement. The grid keeps both crumbs and loses
+    /// only the middle strip's reach; a pass carried on from the one
+    /// before is emitted from its first step, so it cuts the first crumb
+    /// and the grid loses that too.
+    #[test]
+    fn a_run_that_is_not_cut_stays_in_the_stock() {
+        let (r, c, origin) = (1.0, 0.05, [-3.0, -3.0]);
+        let cg = c * COARSE as f64;
+        let (cw, ch) = ((40.0 / cg) as usize, (10.0 / cg) as usize);
+        let fine = |p: P| [(p[0] - origin[0]) / c, (p[1] - origin[1]) / c];
+        let strip = |x0: f64, x1: f64, y0: f64, y1: f64| {
+            [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(fine).to_vec()
+        };
+        let mut before = Bitmap::new(cw * COARSE, ch * COARSE);
+        before.fill_even_odd(&[
+            strip(0.5, 1.0, 1.6, 1.7),
+            strip(8.0, 12.0, 1.5, 2.0),
+            strip(20.0, 20.5, 1.6, 1.7),
+        ]);
+        let has = |stock: &Bitmap, p: P| {
+            let f = fine(p);
+            stock.disc_count(f[0], f[1], 0.75) > 0
+        };
+        let samples: Vec<Sample> = (0..=120)
+            .map(|k| Sample {
+                g: [0.25 * k as f64, 0.0],
+                n: [0.0, 1.0],
+                step: 0.25,
+            })
+            .collect();
+        // The march: each step clears its disc beyond the last one's.
+        let mut marched_stock = before.clone();
+        let mut marched = Marched {
+            points: Vec::new(),
+            lambdas: Vec::new(),
+            removed: Vec::new(),
+            advance: Vec::new(),
+        };
+        for (k, s) in samples.iter().enumerate() {
+            let p = [s.g[0], 0.7];
+            let cells = match marched.points.last() {
+                Some(&q) => marched_stock.crescent_clear(fine(p), fine(q), r / c),
+                None => marched_stock.disc_clear(fine(p)[0], fine(p)[1], r / c),
+            };
+            marched.removed.push(cells as f64 * c * c);
+            marched.advance.push(if k == 0 { 0.0 } else { 0.25 });
+            marched.lambdas.push(0.7);
+            marched.points.push(p);
+        }
+        let near = |x0: f64, x1: f64| {
+            let points = &marched.points;
+            move |k: usize| (x0 - r..=x1 + r).contains(&points[k][0])
+        };
+        let (first_crumb, middle, last_crumb) = (near(0.5, 1.0), near(8.0, 12.0), near(20.0, 20.5));
+        // Both crumbs lose stock to the march, and only the middle engages.
+        let removed = |within: &dyn Fn(usize) -> bool| {
+            (0..samples.len())
+                .filter(|&k| within(k))
+                .map(|k| marched.removed[k])
+                .sum::<f64>()
+        };
+        assert!(removed(&first_crumb) > 0.0 && removed(&last_crumb) > 0.0);
+        let engaged: Vec<bool> = (0..samples.len())
+            .map(|k| middle(k) && marched.removed[k] > 0.0)
+            .collect();
+        for carry in [false, true] {
+            let mut planner = Planner {
+                r,
+                w: 0.5,
+                standoff: 0.0,
+                wall_clearance: 0.0,
+                c,
+                cg,
+                origin,
+                material: marched_stock.clone(),
+                domain: Domain::new(cw, ch, &[], 1.0),
+                blocked: vec![false; cw * ch],
+                components: Vec::new(),
+                cw,
+                ch,
+                helix_discs: Vec::new(),
+                entry_from: 0,
+                scratch: link::Scratch::default(),
+                rollout: None,
+                out: Output::default(),
+            };
+            let dm = Field {
+                width: cw,
+                height: ch,
+                values: vec![0.0; cw * ch],
+            };
+            let pos = carry.then_some([0.0, 0.0]);
+            planner.emit(
+                &samples, false, &marched, &engaged, pos, carry, &dm, 0.0, &before,
+            );
+            let stock = &planner.material;
+            assert!(has(&before, [0.75, 1.65]) && has(&before, [20.25, 1.65]));
+            // The crumb a carried pass ran through is cut; the other stays.
+            assert_eq!(has(stock, [0.75, 1.65]), !carry, "carry {carry}");
+            assert!(has(stock, [20.25, 1.65]), "carry {carry}");
+            // The middle strip is cut within the tool's reach, not beyond.
+            assert!(!has(stock, [10.0, 1.6]) && has(stock, [10.0, 1.8]));
+            let cuts: Vec<P> = planner
+                .out
+                .motions
+                .iter()
+                .filter(|m| m.kind == Kind::Cut)
+                .flat_map(|m| m.points.clone())
+                .collect();
+            // Nothing is emitted within reach of the last crumb, and no step
+            // but the engaged ones is loaded.
+            assert!(cuts.iter().all(|p| p[0] < 20.0 - r - 0.1), "carry {carry}");
+            assert_eq!(cuts.iter().any(|p| p[0] < 1.0 + r), carry);
+            let loaded = engaged.iter().filter(|e| **e).count();
+            assert_eq!(planner.out.load.len(), loaded);
+        }
     }
 }
