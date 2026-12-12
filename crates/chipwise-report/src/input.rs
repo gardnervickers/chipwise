@@ -370,6 +370,9 @@ pub struct NoteTarget {
     /// [NoteTarget::FEATURE_SKIPPED].
     #[serde(rename = "warningCode", deserialize_with = "null_to_default")]
     pub warning_code: String,
+    /// The replay finding referred to when only the snapshot is available.
+    #[serde(rename = "findingCode", deserialize_with = "lenient")]
+    pub finding_code: Option<chipwise_finding::Code>,
     pub text: String,
 }
 

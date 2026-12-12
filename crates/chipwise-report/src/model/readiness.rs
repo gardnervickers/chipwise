@@ -121,8 +121,11 @@ pub(super) fn leaves_stock(problem: &Problem) -> bool {
 
 /// The plan's own note of stock it leaves. One raised as a warning, as a
 /// fixture that keeps the tool off a cut, names a defect and stays.
-fn plan_leftover(note: &NoteDetails) -> bool {
-    note.kind == "left" && note.severity != "warning"
+fn plan_leftover(note: &NoteDetails, target: Option<&NoteTarget>) -> bool {
+    match target.and_then(|target| target.finding_code.as_ref()) {
+        Some(found) => *found == code::EXCESS && note.severity != "error",
+        None => note.kind == "left" && !matches!(note.severity.as_str(), "warning" | "error"),
+    }
 }
 
 /// A readiness target that repeats a verification row the sheet lists, or
@@ -279,13 +282,19 @@ pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
             continue;
         };
         // The coolant fact includes its fallback note.
-        if details.kind == "coolant_fallback" || plan_leftover(details) {
+        if details.kind == "coolant_fallback"
+            || (details.targets().is_empty() && plan_leftover(details, None))
+        {
             continue;
         }
         let targets = details.targets();
         let listed: Vec<_> = targets
             .iter()
-            .filter(|target| !skipped_feature(target) && !repeats_problem(target, problems))
+            .filter(|target| {
+                !skipped_feature(target)
+                    && !plan_leftover(details, Some(target))
+                    && !repeats_problem(target, problems)
+            })
             .collect();
         if listed.len() < targets.len() {
             // The heading counts targets the sheet does not list here, so

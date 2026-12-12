@@ -67,6 +67,8 @@ A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featur
 Planner warnings in `readiness.notes` carry a stable `warningCode` on each
 target. An operation warning has `op`, a feature warning has `feature`, and
 a job warning has neither. For grouped notes, read each entry in `targets`.
+Replay targets carry `findingCode` alongside `problem` so a standalone
+setup sheet can distinguish an uncut thread from ordinary residual stock.
 The Issues list omits feature coverage records (`feature_skipped`) while
 retaining diagnostics such as an unreadable thread depth on the same feature.
 

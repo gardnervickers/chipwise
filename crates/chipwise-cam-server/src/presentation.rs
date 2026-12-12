@@ -448,6 +448,13 @@ pub(crate) fn snapshot(
                 } else if let Some(setup) = problem["setup"].as_str() {
                     target.insert("setup".into(), json!(setup));
                 }
+                // A snapshot can be rendered without the verification payload.
+                if let Some(code) = problem["findingEvidence"]["code"]
+                    .as_str()
+                    .or_else(|| problem["code"].as_str())
+                {
+                    target.insert("findingCode".into(), json!(code));
+                }
                 if !problem["id"].is_null() {
                     target.insert("problem".into(), problem["id"].clone());
                 }
@@ -2246,6 +2253,45 @@ mod tests {
     use super::*;
     use chipwise_cam::spec::OpKind;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn replay_targets_keep_their_codes_in_a_snapshot() {
+        let draft = Draft::new("part.step", "");
+        let verification = json!({"rev":1,"current":true,"problems":[
+            {"id":1,"kind":"left","severity":"note","text":"Same","code":"replay.thread_not_cut"},
+            {"id":2,"kind":"left","severity":"note","text":"Same","findingEvidence":{"code":"replay.excess"}}
+        ]});
+        let snapshot_at = |rev| {
+            snapshot(
+                "job",
+                rev,
+                &draft,
+                None,
+                None,
+                false,
+                false,
+                &MotionSummary::default(),
+                Some(&verification),
+                false,
+                None,
+                None,
+            )
+        };
+        let older = snapshot_at(2);
+        assert!(rows(&older["readiness"]["notes"]).all(|n| n["kind"] != "left"));
+        let view = snapshot_at(1);
+        let targets = rows(&view["readiness"]["notes"])
+            .flat_map(|note| rows(&note["targets"]))
+            .collect::<Vec<_>>();
+        for (id, code) in [(1, "replay.thread_not_cut"), (2, "replay.excess")] {
+            assert!(
+                targets
+                    .iter()
+                    .any(|t| t["problem"] == id && t["findingCode"] == code),
+                "{targets:?}"
+            );
+        }
+    }
 
     #[test]
     fn switched_off_evidence_follows_each_target_across_grouping() {

@@ -296,3 +296,18 @@ fn operation_rows_replace_only_covered_operation_summaries() {
     let model = report(input);
     assert_eq!(model.checks.len(), 3);
 }
+
+#[test]
+fn snapshot_only_uses_replay_codes_on_each_target() {
+    let mut input = posted(
+        json!([
+            {"kind":"left","severity":"warning","text":"Residual","target":{"findingCode":"replay.excess","problem":1}},
+            {"kind":"left","severity":"note","text":"Missing thread","target":{"findingCode":"replay.thread_not_cut","problem":2}}
+        ]),
+        json!([]),
+    );
+    input.as_object_mut().unwrap().remove("verify");
+    let sheet = report(input);
+    assert_eq!(sheet.checks.len(), 1);
+    assert_eq!(sheet.checks[0].text, "Missing thread.");
+}
