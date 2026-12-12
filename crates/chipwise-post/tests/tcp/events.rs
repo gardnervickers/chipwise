@@ -141,14 +141,15 @@ fn block_and_jaw() -> SetupEnvelope {
             Aabb3 {
                 min: Point3::new(-26., -14., -12.),
                 max: Point3::new(-20., 14., 6.),
-            },
+            }
+            .into(),
             2.,
         )],
     }
 }
 
-/// The greatest height along `axis` of every corner of the envelope, with
-/// the distance kept from the jaw.
+/// The greatest height along `axis` of every corner of the stock and point
+/// of the jaw's hull, with the distance kept from the jaw.
 fn highest_corner(envelope: &SetupEnvelope, axis: Unit3) -> f64 {
     let corners = |bounds: Aabb3| {
         (0..8).map(move |corner| {
@@ -165,7 +166,11 @@ fn highest_corner(envelope: &SetupEnvelope, axis: Unit3) -> f64 {
     envelope
         .obstacles
         .iter()
-        .flat_map(|&(bounds, margin)| corners(bounds).map(move |height| height + margin))
+        .flat_map(|(hull, margin)| {
+            hull.points()
+                .iter()
+                .map(move |&point| axis.get().dot(point) + margin)
+        })
         .chain(corners(envelope.stock))
         .fold(f64::NEG_INFINITY, f64::max)
 }

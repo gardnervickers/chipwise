@@ -5,7 +5,7 @@ use chipwise_finding::{Class, Finding, Severity, code};
 use chipwise_geom::{Aabb3, Vec3};
 use chipwise_kinematics::{
     Joints, LoweringError,
-    lower::{LowerControl, OperationStore, SetupEnvelope, lower_reusing, lower_with_control},
+    lower::{Hull, LowerControl, OperationStore, SetupEnvelope, lower_reusing, lower_with_control},
 };
 use chipwise_stockview::{StockBlank, StockSnapshot};
 use sha2::{Digest as _, Sha256};
@@ -187,21 +187,13 @@ pub fn lower_program(
             .iter()
             .all(|axis| axis.side == chipwise_tools::RotarySide::Table)
     {
-        let SetupEnvelope {
-            stock, obstacles, ..
-        } = envelope.clone()?;
+        let bounds = envelope.as_ref().map_err(Clone::clone)?;
         if axes.is_empty() {
             options.xyz_entry_clearance_z =
-                Some(xyz_setup_top(input.setup, stock, obstacles) + options.rewind_distance_mm);
+                Some(xyz_setup_top(input.setup, bounds) + options.rewind_distance_mm);
         } else {
             options.table_clearance_z = Some(
-                table_sweep_top(
-                    input.machine,
-                    input.setup,
-                    stock,
-                    input.stock.enclosing_blank(),
-                    obstacles,
-                ) + options.rewind_distance_mm,
+                table_sweep_top(input.machine, input.setup, bounds) + options.rewind_distance_mm,
             );
         }
     }
@@ -260,8 +252,9 @@ pub fn lower_program(
     })
 }
 
-/// Boxes around the stock and each obstacle of the scene, with the round
-/// bar the stock was cut from when it has one.
+/// A box around the stock, with the round bar the stock was cut from when
+/// it has one, and a hull of each obstacle of the scene: the points of a
+/// closed mesh that hold it, or else the corners of its box.
 pub fn setup_envelope(
     stock: &dyn StockView,
     scene: &ClearanceScene<'_>,
@@ -278,14 +271,20 @@ pub fn setup_envelope(
     let obstacles = scene
         .obstacles()
         .map(|obstacle| {
-            let bounds = obstacle
-                .source
+            let source = obstacle.source;
+            let bounds = source
                 .bounds()
                 .ok_or_else(|| format!("Missing clearance bounds for {}", obstacle.name))?;
-            Ok((
-                bounds,
-                obstacle.required_clearance + obstacle.allowance.max(0.0),
-            ))
+            let margin = obstacle.required_clearance + obstacle.allowance.max(0.0);
+            // A closed mesh whose occupancy changes only at its boundary
+            // holds its material inside the hull of its vertices. Any other
+            // source is held only by its box.
+            let hull = source
+                .fingerprint_mesh()
+                .filter(|_| source.signed_distance_is_lipschitz())
+                .and_then(|mesh| Hull::new(mesh.vertices().to_vec()))
+                .unwrap_or_else(|| bounds.into());
+            Ok((hull, margin))
         })
         .collect::<Result<Vec<_>, String>>()?;
     let bar = match stock.enclosing_blank() {
@@ -299,27 +298,10 @@ pub fn setup_envelope(
     })
 }
 
-/// Highest projected stock or obstacle point in the work frame.
-pub fn xyz_setup_top(
-    setup: &Setup,
-    stock: Aabb3,
-    obstacles: impl IntoIterator<Item = (Aabb3, f64)>,
-) -> f64 {
+/// Highest stock or obstacle point of the setup in work Z.
+pub fn xyz_setup_top(setup: &Setup, envelope: &SetupEnvelope) -> f64 {
     let [x, y, z, offset] = setup.work_from_part[8..12].try_into().unwrap();
-    let normal = Vec3::new(x, y, z);
-    let support = |bounds: Aabb3| {
-        normal.dot(Vec3::new(
-            if x < 0.0 { bounds.min.x } else { bounds.max.x },
-            if y < 0.0 { bounds.min.y } else { bounds.max.y },
-            if z < 0.0 { bounds.min.z } else { bounds.max.z },
-        ))
-    };
-    obstacles
-        .into_iter()
-        .fold(support(stock), |top, (bounds, margin)| {
-            top.max(support(bounds) + margin)
-        })
-        + offset
+    Unit3::new(Vec3::new(x, y, z)).map_or(f64::INFINITY, |axis| envelope.top(axis)) + offset
 }
 
 /// Resolved controller configuration and program labels.
@@ -542,73 +524,74 @@ impl PoseClearance for AssemblyClearance<'_> {
     }
 }
 
-/// Upper bound on the machine-aligned work Z of the mounted material
-/// through every table turn. A single axis sweeps circles. For a trunnion,
-/// bound the inner sweep by a sphere and move its centre about the outer
-/// pivot. Maxima of this convex bound occur at corners of the source box.
-fn table_sweep_top(
-    machine: &MachineModel,
-    setup: &Setup,
-    stock: Aabb3,
-    enclosure: Option<StockBlank>,
-    obstacles: impl IntoIterator<Item = (Aabb3, f64)>,
-) -> f64 {
+/// Upper bound on the machine-aligned work Z of the mounted setup through
+/// every table turn. A single axis sweeps circles. For a trunnion, bound
+/// the inner sweep by a sphere and move its centre about the outer pivot.
+/// This bound at a point is convex, so over a hull it peaks at one of the
+/// hull's points.
+fn table_sweep_top(machine: &MachineModel, setup: &Setup, envelope: &SetupEnvelope) -> f64 {
     let axes = machine.rotaries();
     let inner = &axes[0];
     let pivot = Vec3::from_array(inner.pivot);
-    let m = setup.work_from_part;
-    let height = |point: Vec3| {
-        let work = Vec3::from_array(std::array::from_fn(|i| {
-            let row = &m[4 * i..];
-            Vec3::new(row[0], row[1], row[2]).dot(point) + row[3]
-        }));
-        let delta = work - pivot;
-        let direction = inner.direction.get();
+    let direction = inner.direction.get();
+    let outer = axes.get(1).map(|axis| Vec3::from_array(axis.pivot));
+    let Ok(frame) = chipwise_kinematics::WorkFrame::new(setup.work_from_part) else {
+        return f64::INFINITY;
+    };
+    let height = |point: Point3| {
+        let delta = Vec3::from_array(frame.work_point(point.to_array())) - pivot;
         let centre = pivot + direction * direction.dot(delta);
         let radius = delta.cross(direction).length();
-        if let Some(outer) = axes.get(1) {
-            let base = Vec3::from_array(outer.pivot);
-            base.z + centre.distance(base) + radius
-        } else {
-            centre.z + radius * direction.cross(Vec3::Z).length()
+        match outer {
+            Some(base) => base.z + centre.distance(base) + radius,
+            None => centre.z + radius * direction.cross(Vec3::Z).length(),
         }
     };
-    // Rotating the corners of a round bar's box invents a square
-    // section. On one table the maximum height of a point through all
-    // turns is convex and 1-Lipschitz (a maximum of rigid projections).
-    // The axis segment is bounded by its ends, the bar by the segment
-    // plus its radius. This also covers a tilted or eccentric bar.
-    let bar = match enclosure {
-        Some(StockBlank::Cylinder { start, end, radius }) if axes.len() == 1 => {
-            Some(height(start).max(height(end)) + radius)
-        }
-        _ => None,
-    };
-    let box_top = |bounds: Aabb3| {
-        (0..8)
-            .map(move |corner| {
-                let point = std::array::from_fn(|i| {
-                    if corner & (1 << i) == 0 {
-                        bounds.min[i]
-                    } else {
-                        bounds.max[i]
-                    }
-                });
-                height(Vec3::from_array(point))
-            })
+    let hull_top = |hull: &Hull| {
+        hull.points()
+            .iter()
+            .map(|&point| height(point))
             .fold(f64::NEG_INFINITY, f64::max)
     };
-    let top = box_top(stock);
-    let top = bar.map_or(top, |height| top.min(height));
-    obstacles
-        .into_iter()
-        .fold(top, |z, (bounds, margin)| z.max(box_top(bounds) + margin))
+    // Rotating the corners of a round bar's box invents a square section.
+    // The true height of a point through all turns is a maximum of rigid
+    // projections, so convex and 1-Lipschitz: over the bar it peaks within
+    // the radius of an end of its axis, where `height` bounds it. Only the
+    // true height is carried off the axis. On one table `height` is that
+    // height, but on a trunnion it adds two radii, which grow by up to √2
+    // times the distance moved, so `height` itself is not carried. The same
+    // holds an obstacle's margin.
+    let bar = envelope
+        .bar
+        .map(|(start, end, radius)| height(start).max(height(end)) + radius);
+    // A stock box that holds the whole bar adds nothing to it, and its
+    // corners would only tie the bound to the part frame.
+    let boxed = || hull_top(&envelope.stock.into());
+    let stock = match (envelope.bar, bar) {
+        (Some(round), Some(bar)) if holds_bar(envelope.stock, round) => bar,
+        (_, Some(bar)) => bar.min(boxed()),
+        _ => boxed(),
+    };
+    envelope
+        .obstacles
+        .iter()
+        .fold(stock, |z, (hull, margin)| z.max(hull_top(hull) + margin))
+}
+
+/// Whether `bounds` holds the bar from `start` to `end` of `radius` mm.
+fn holds_bar(bounds: Aabb3, (start, end, radius): (Point3, Point3, f64)) -> bool {
+    let along = (end - start).normalize_or_zero();
+    let reach = (Vec3::ONE - along * along).max(Vec3::ZERO).sqrt() * radius;
+    let (low, high) = (start.min(end) - reach, start.max(end) + reach);
+    let rounding = 1e-9 * (1.0 + low.abs().max(high.abs()).max_element());
+    (0..3).all(|i| bounds.min[i] <= low[i] + rounding && bounds.max[i] >= high[i] - rounding)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chipwise_cutter::{AssemblyGeometry, Cutter, CutterShape};
+    use chipwise_geom::{FaceId, FaceInfo, MeshBuildOptions, SurfaceHint, TriMesh, glam::DQuat};
     use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag, OpId, ToolId};
 
     /// A 40 x 20 x 20 mm block about the part origin.
@@ -879,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn round_bar_index_keeps_the_real_sweep_height_and_fixture_margin() {
+    fn table_sweep_of_a_round_bar_keeps_the_real_height_and_fixture_margin() {
         let mut machine = chipwise_kinematics::profiles::named("xyza-table").unwrap();
         machine.zero_on_a_axis();
         let stock = chipwise_stockview::AnalyticStock::new(
@@ -891,15 +874,13 @@ mod tests {
             0.01,
         )
         .unwrap();
-        let bounds = stock.material_bounds().unwrap();
-        let top = |fixtures: Vec<_>| {
-            table_sweep_top(
-                &machine,
-                &Setup::default(),
-                bounds,
-                stock.enclosing_blank(),
-                fixtures,
-            )
+        let envelope = setup_envelope(&stock, &ClearanceScene::new()).unwrap();
+        let top = |obstacles| {
+            let envelope = SetupEnvelope {
+                obstacles,
+                ..envelope.clone()
+            };
+            table_sweep_top(&machine, &Setup::default(), &envelope)
         };
         // Eccentricity 5 mm plus the 13 mm radius.
         assert_eq!(top(vec![]), 18.);
@@ -907,7 +888,7 @@ mod tests {
             min: Point3::new(-55., -12., -16.),
             max: Point3::new(-49., 12., 16.),
         };
-        assert_eq!(top(vec![(jaw, 2.)]), 22.);
+        assert_eq!(top(vec![(jaw.into(), 2.)]), 22.);
     }
 
     #[test]
@@ -922,7 +903,403 @@ mod tests {
             min: Point3::new(0., -12., -5.),
             max: Point3::new(5., 0., 0.),
         };
-        let top = super::table_sweep_top(&machine, &Default::default(), stock, None, [(jaw, 2.)]);
+        let envelope = SetupEnvelope {
+            stock,
+            bar: None,
+            obstacles: vec![(jaw.into(), 2.)],
+        };
+        let top = super::table_sweep_top(&machine, &Default::default(), &envelope);
         assert_eq!(top, 15.);
+    }
+
+    /// A rigid motion of the part frame: a turn, then a shift.
+    #[derive(Clone, Copy)]
+    struct Motion {
+        turn: DQuat,
+        shift: Vec3,
+    }
+
+    impl Motion {
+        const NONE: Self = Self {
+            turn: DQuat::IDENTITY,
+            shift: Vec3::ZERO,
+        };
+
+        fn apply(self, point: Point3) -> Point3 {
+            self.turn * point + self.shift
+        }
+
+        /// The mounting that holds the moved part where `setup` held it.
+        fn compensate(self, setup: &Setup) -> Setup {
+            let mut m = setup.work_from_part;
+            for i in 0..3 {
+                let row = self.turn * Vec3::new(m[4 * i], m[4 * i + 1], m[4 * i + 2]);
+                m[4 * i..4 * i + 3].copy_from_slice(&row.to_array());
+                m[4 * i + 3] -= row.dot(self.shift);
+            }
+            Setup {
+                work_from_part: m,
+                ..setup.clone()
+            }
+        }
+    }
+
+    /// A table machine, its mounting, an eccentric bar skew to the table,
+    /// where the chuck's own frame lies in the part frame, and the part
+    /// frame direction of the inner table axis.
+    struct Rig {
+        name: &'static str,
+        machine: MachineModel,
+        setup: Setup,
+        bar: (Point3, Point3, f64),
+        chuck: fn(Point3) -> Point3,
+        table: Vec3,
+    }
+
+    fn rigs() -> [Rig; 2] {
+        let mut single = chipwise_kinematics::profiles::named("xyza-table").unwrap();
+        single.zero_on_a_axis();
+        [
+            Rig {
+                name: "A table",
+                machine: single,
+                setup: Setup::default(),
+                bar: (Point3::new(-50., 3., 4.), Point3::new(50., -2., 6.), 13.),
+                // The chuck stands along part X behind the bar.
+                chuck: |p| Point3::new(p.z - 80., p.x, p.y),
+                table: Vec3::X,
+            },
+            Rig {
+                name: "trunnion",
+                machine: bodiless("xyzac-table-table"),
+                setup: Setup {
+                    work_from_part: [
+                        1., 0., 0., 4., 0., 1., 0., -3., 0., 0., 1., 10., 0., 0., 0., 1.,
+                    ],
+                    ..Setup::default()
+                },
+                bar: (Point3::new(2., -1., 0.), Point3::new(-3., 4., 60.), 15.),
+                // The chuck stands along part Z under the bar.
+                chuck: |p| p - Vec3::Z * 45.,
+                table: Vec3::Z,
+            },
+        ]
+    }
+
+    /// The jaws: centre angle and half width in degrees, and reach in mm.
+    const JAWS: [(f64, f64, f64); 3] = [(0., 6., 38.), (100., 9., 36.), (230., 4., 37.)];
+
+    /// A three-jaw chuck 30 mm long in its own frame: a 30 mm body with
+    /// unequal jaws, standing on Z. The first jaw reaches `extra` mm
+    /// further. Without `closed` one side panel is missing.
+    fn chuck(extra: f64, closed: bool, place: impl Fn(Point3) -> Point3) -> TriMesh {
+        let outline: Vec<_> = (0..72)
+            .map(|step| {
+                let angle = 5. * step as f64;
+                let reach = JAWS
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (centre, half, _))| {
+                        let off = (angle - centre).rem_euclid(360.);
+                        off.min(360. - off) <= *half
+                    })
+                    .map_or(30., |(jaw, &(.., reach))| {
+                        reach + if jaw == 0 { extra } else { 0. }
+                    });
+                let ray = DQuat::from_rotation_z(angle.to_radians()) * Vec3::X * reach;
+                (ray.x, ray.y)
+            })
+            .collect();
+        let n = outline.len() as u32;
+        let mut vertices = vec![place(Point3::ZERO), place(Point3::Z * 30.)];
+        for z in [0., 30.] {
+            vertices.extend(outline.iter().map(|&(x, y)| place(Point3::new(x, y, z))));
+        }
+        let [bottom, top] = [2, 2 + n].map(|first| move |i: u32| first + i % n);
+        let mut triangles = Vec::new();
+        for i in 0..n {
+            triangles.extend([[0, bottom(i + 1), bottom(i)], [1, top(i), top(i + 1)]]);
+            if closed || i > 0 {
+                triangles.extend([
+                    [bottom(i), bottom(i + 1), top(i + 1)],
+                    [bottom(i), top(i + 1), top(i)],
+                ]);
+            }
+        }
+        let face_of = vec![FaceId(0); triangles.len()];
+        let faces = vec![FaceInfo {
+            id: FaceId(0),
+            hint: SurfaceHint::Freeform,
+        }];
+        TriMesh::new(
+            vertices,
+            triangles,
+            face_of,
+            faces,
+            MeshBuildOptions::default(),
+        )
+        .unwrap()
+    }
+
+    /// The rig's bar and chuck, moved by `motion`, with a 2 mm margin.
+    fn moved(rig: &Rig, motion: Motion, extra: f64, closed: bool) -> (SetupEnvelope, TriMesh) {
+        let (start, end, radius) = rig.bar;
+        let stock = chipwise_stockview::AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: motion.apply(start),
+                end: motion.apply(end),
+                radius,
+            },
+            0.01,
+        )
+        .unwrap();
+        let mesh = chuck(extra, closed, |p| motion.apply((rig.chuck)(p)));
+        let envelope = {
+            let mut scene = ClearanceScene::new();
+            scene
+                .add_mesh("chuck", chipwise_contact::ObstacleKind::Fixture, &mesh, 2.)
+                .unwrap();
+            setup_envelope(&stock, &scene).unwrap()
+        };
+        (envelope, mesh)
+    }
+
+    /// Clocking the chuck and bar 50° about the table axis, and an oblique
+    /// turn and shift of the whole part frame.
+    fn motions(rig: &Rig) -> [(&'static str, Motion); 2] {
+        [
+            (
+                "clocked",
+                Motion {
+                    turn: DQuat::from_axis_angle(rig.table, 50f64.to_radians()),
+                    shift: Vec3::ZERO,
+                },
+            ),
+            (
+                "oblique",
+                Motion {
+                    turn: DQuat::from_axis_angle(
+                        Vec3::new(1., 2., -0.5).normalize(),
+                        37f64.to_radians(),
+                    ),
+                    shift: Vec3::new(12., -7., 5.),
+                },
+            ),
+        ]
+    }
+
+    /// The envelope with each obstacle held only by the corners of the
+    /// part-frame box around its hull.
+    fn boxed(envelope: &SetupEnvelope) -> SetupEnvelope {
+        let obstacles = envelope
+            .obstacles
+            .iter()
+            .map(|(hull, margin)| {
+                let points = hull.points();
+                let min = points.iter().fold(points[0], |low, &p| low.min(p));
+                let max = points.iter().fold(points[0], |high, &p| high.max(p));
+                (Aabb3 { min, max }.into(), *margin)
+            })
+            .collect();
+        SetupEnvelope {
+            obstacles,
+            ..envelope.clone()
+        }
+    }
+
+    /// Clocking the chuck and bar 50° about the table axis, or moving the
+    /// whole part frame obliquely, with the mounting compensated, moves
+    /// nothing on the machine. The table sweep and the envelope's top along
+    /// each direction stay where they were, on one table and on a
+    /// trunnion. The same chuck held by its part-frame box moves with the
+    /// frame, and a jaw that really reaches 1 mm further raises the sweep.
+    #[test]
+    fn table_sweep_and_envelope_tops_follow_the_part_not_its_frame() {
+        let directions: Vec<Vec3> = (0..27)
+            .map(|i| {
+                Vec3::new(
+                    (i % 3) as f64 - 1.,
+                    (i / 3 % 3) as f64 - 1.,
+                    (i / 9) as f64 - 1.,
+                )
+            })
+            .filter_map(|v| v.try_normalize())
+            .collect();
+        for rig in rigs() {
+            let sweep = |setup: &Setup, envelope: &SetupEnvelope| {
+                table_sweep_top(&rig.machine, setup, envelope)
+            };
+            let (base, _) = moved(&rig, Motion::NONE, 0., true);
+            let at_rest = sweep(&rig.setup, &base);
+            let boxed_at_rest = sweep(&rig.setup, &boxed(&base));
+            for (name, motion) in motions(&rig) {
+                let context = format!("{} {name}", rig.name);
+                let (envelope, _) = moved(&rig, motion, 0., true);
+                let setup = motion.compensate(&rig.setup);
+                let top = sweep(&setup, &envelope);
+                assert!((top - at_rest).abs() < 1e-6, "{context}: {top} {at_rest}");
+                for &u in &directions {
+                    let turned = Unit3::new(motion.turn * u).unwrap();
+                    let expected =
+                        base.top(Unit3::new(u).unwrap()) + turned.get().dot(motion.shift);
+                    let top = envelope.top(turned);
+                    assert!(
+                        (top - expected).abs() < 1e-6,
+                        "{context} {u}: {top} {expected}"
+                    );
+                }
+                // The box's corners move with the frame.
+                let corners = sweep(&setup, &boxed(&envelope));
+                assert!(
+                    (corners - boxed_at_rest).abs() > 0.1,
+                    "{context}: {corners}"
+                );
+            }
+            let (longer, _) = moved(&rig, Motion::NONE, 1., true);
+            let raised = sweep(&rig.setup, &longer);
+            assert!(raised - at_rest > 0.5, "{}: {raised} {at_rest}", rig.name);
+            if rig.name == "A table" {
+                // The longest jaw's 38 mm reach and the 2 mm margin.
+                assert!((at_rest - 40.).abs() < 1e-6, "{at_rest}");
+                assert!((raised - 41.).abs() < 1e-6, "{raised}");
+            }
+        }
+    }
+
+    /// The highest work Z of each point turned about the machine's table
+    /// axes, inner first, at sampled angles: independent of the bound.
+    fn sampled_sweep(machine: &MachineModel, setup: &Setup, points: &[Point3]) -> f64 {
+        let m = setup.work_from_part;
+        let axes: Vec<_> = machine
+            .rotaries()
+            .iter()
+            .map(|axis| (Vec3::from_array(axis.pivot), axis.direction.get()))
+            .collect();
+        // Every degree on one table, every 5° and 10° on two.
+        let steps = if axes.len() == 1 { [360, 1] } else { [72, 36] };
+        let [inner, outer] = [0, 1].map(|index| {
+            (0..steps[index])
+                .map(|step| {
+                    axes.get(index).map_or(DQuat::IDENTITY, |&(_, direction)| {
+                        let angle = std::f64::consts::TAU * step as f64 / steps[index] as f64;
+                        DQuat::from_axis_angle(direction, angle)
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let pivot = |index: usize| axes.get(index).map_or(Vec3::ZERO, |axis| axis.0);
+        let mut top = f64::NEG_INFINITY;
+        for &point in points {
+            let work = Vec3::from_array(std::array::from_fn(|i| {
+                Vec3::new(m[4 * i], m[4 * i + 1], m[4 * i + 2]).dot(point) + m[4 * i + 3]
+            }));
+            for &first in &inner {
+                let turned = pivot(0) + first * (work - pivot(0));
+                for &second in &outer {
+                    top = top.max((pivot(1) + second * (turned - pivot(1))).z);
+                }
+            }
+        }
+        top
+    }
+
+    /// The sweep bound holds every sampled height of the bar's surface and
+    /// of the chuck with its margin, through table turns sampled by turning
+    /// each point about the machine's axes, on one table and on a trunnion,
+    /// in the original, clocked and oblique frames. On one table, where the
+    /// bound is exact, the samples come within their spacing of it. The bar
+    /// alone sweeps lower than the corners of its box on both.
+    #[test]
+    fn table_sweep_top_holds_independently_sampled_swept_heights() {
+        for rig in rigs() {
+            let single = rig.machine.rotaries().len() == 1;
+            for (name, motion) in [("at rest", Motion::NONE)].into_iter().chain(motions(&rig)) {
+                let context = format!("{} {name}", rig.name);
+                let (envelope, mesh) = moved(&rig, motion, 0., true);
+                let setup = motion.compensate(&rig.setup);
+                let (start, end, radius) = envelope.bar.unwrap();
+                let along = (end - start).normalize();
+                let (across, _) = Unit3::new(along).unwrap().any_orthonormal_pair();
+                let surface: Vec<_> = (0..=10)
+                    .flat_map(|station| {
+                        (0..72).map(move |step| {
+                            let turn =
+                                DQuat::from_axis_angle(along, step as f64 * 5f64.to_radians());
+                            start
+                                + (end - start) * (station as f64 / 10.)
+                                + turn * across.get() * radius
+                        })
+                    })
+                    .collect();
+                let bar = SetupEnvelope {
+                    obstacles: Vec::new(),
+                    ..envelope.clone()
+                };
+                let bound = table_sweep_top(&rig.machine, &setup, &bar);
+                let round = sampled_sweep(&rig.machine, &setup, &surface);
+                assert!(round <= bound + 1e-9, "{context} bar: {round} {bound}");
+                if single {
+                    assert!(bound - round < 0.1, "{context} bar: {round} {bound}");
+                }
+                let corners = SetupEnvelope {
+                    bar: None,
+                    ..bar.clone()
+                };
+                let corners = table_sweep_top(&rig.machine, &setup, &corners);
+                assert!(bound < corners - 1., "{context}: {bound} {corners}");
+
+                let bound = table_sweep_top(&rig.machine, &setup, &envelope);
+                let sampled =
+                    (sampled_sweep(&rig.machine, &setup, mesh.vertices()) + 2.).max(round);
+                assert!(sampled <= bound + 1e-9, "{context}: {sampled} {bound}");
+                if single {
+                    assert!(bound - sampled < 0.01, "{context}: {sampled} {bound}");
+                }
+            }
+        }
+    }
+
+    /// A closed mesh is held by the hull of its points: along each
+    /// direction the envelope reaches its highest vertex and the margin,
+    /// even after repeated changes of direction. A mesh missing a panel proves
+    /// nothing about where its material ends and keeps its box.
+    #[test]
+    fn setup_envelope_holds_a_closed_mesh_by_its_hull_and_an_open_one_by_its_box() {
+        let [rig, _] = rigs();
+        for (name, motion) in [("at rest", Motion::NONE)].into_iter().chain(motions(&rig)) {
+            let (closed, mesh) = moved(&rig, motion, 0., true);
+            let (open, _) = moved(&rig, motion, 0., false);
+            let (hull, _) = &closed.obstacles[0];
+            assert_eq!(hull.points(), mesh.vertices(), "{name}");
+            let bounds = mesh.bounds();
+            for i in 0..64 {
+                let cell = Vec3::new((i % 4) as f64, (i / 4 % 4) as f64, (i / 16) as f64);
+                let u = Unit3::new(cell - 1.5).unwrap();
+                let vertex = mesh
+                    .vertices()
+                    .iter()
+                    .map(|&p| u.get().dot(p))
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let corner = Hull::from(bounds).support(u);
+                let reach = |envelope: &SetupEnvelope| {
+                    let (hull, margin) = &envelope.obstacles[0];
+                    hull.support(u) + margin
+                };
+                assert!((reach(&closed) - vertex - 2.).abs() < 1e-6, "{name} {u:?}");
+                assert_eq!(reach(&open), corner + 2., "{name} {u:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn envelope_support_distinguishes_nearby_axes_across_clones() {
+        let hull = Hull::new(vec![Vec3::X * 10_000., -Vec3::X * 100.]).unwrap();
+        let other = hull.clone();
+        let axis = |x| Unit3::new(Vec3::new(x, 0., 1.)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(hull.support(Unit3::Z), 0.);
+            assert_eq!(other.support(axis(1e-12)), 1e-8);
+            assert_eq!(hull.support(axis(-1e-12)), 1e-10);
+        }
     }
 }
