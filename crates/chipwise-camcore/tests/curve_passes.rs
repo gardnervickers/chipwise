@@ -13,8 +13,9 @@ use chipwise_camcore::{
     pattern::{ContourPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent, Tab, TraceCurve},
     pipeline::{
         CollisionResponse, DirectRetractLinker, Linker, MoveFeeds, OpInput, PlanEnv, PlanError,
-        PlanErrorKind, PlanOptions, Projection, ResolvedOperation, ResolvedPass, SplitReason,
-        Stage, link_resolved, plan, resolve, resolve_with_options,
+        PlanErrorKind, PlanOptions, PlanWork, Projection, ResolvedOperation, ResolvedPass,
+        SmoothingOptions, SplitReason, Stage, link_resolved, plan, plan_with_stats, resolve,
+        resolve_with_options, resolve_with_stats,
     },
     select::{Avoid, AvoidGeometry, Selection},
 };
@@ -1221,10 +1222,45 @@ fn supplied_line(
     supplied
 }
 
-// Link each form of the supplied cut with the raw direct linker and through
-// `link_resolved` with both linkers. A blocked cut must fail at linking on its
-// chord within `reach` of `obstacle`, which a connector at either clear end
-// cannot satisfy.
+// Link `supplied` with both raw linkers, the standard linker's report and
+// `link_resolved` with both linkers.
+fn built_in_routes(
+    job: &OpInput<'_>,
+    env: &mut PlanEnv<'_>,
+    supplied: &ResolvedOperation,
+) -> [(&'static str, Result<(), PlanError>); 5] {
+    let standard = StandardLinker::new(LinkOptions::default(), None);
+    [
+        (
+            "raw direct",
+            DirectRetractLinker
+                .link(&supplied.passes, job, env)
+                .map(drop),
+        ),
+        (
+            "raw standard",
+            standard.link(&supplied.passes, job, env).map(drop),
+        ),
+        (
+            "standard with report",
+            standard
+                .link_with_report(&supplied.passes, job, env)
+                .map(drop),
+        ),
+        (
+            "link_resolved direct",
+            link_resolved(job, env, &DirectRetractLinker, supplied).map(drop),
+        ),
+        (
+            "link_resolved standard",
+            link_resolved(job, env, &standard, supplied).map(drop),
+        ),
+    ]
+}
+
+// Link each form of the supplied cut on every built-in route. A blocked cut
+// must fail at linking on its chord within `reach` of `obstacle`, which a
+// connector at either clear end cannot satisfy.
 fn assert_supplied_straight_cut(
     job: &OpInput<'_>,
     env: &mut PlanEnv<'_>,
@@ -1233,7 +1269,6 @@ fn assert_supplied_straight_cut(
     tilted: Unit3,
     blocked: Option<(Point3, f64)>,
 ) {
-    let standard = StandardLinker::new(LinkOptions::default(), None);
     for explicit in [true, false] {
         for end_axis in [Unit3::Z, tilted] {
             let supplied = supplied_line(resolved, ends, end_axis, explicit);
@@ -1243,23 +1278,7 @@ fn assert_supplied_straight_cut(
                     assert!(clearance(env.scene, env.assembly, pose, 0.003).unwrap().ok);
                 }
             }
-            let results = [
-                (
-                    "raw direct",
-                    DirectRetractLinker
-                        .link(&supplied.passes, job, env)
-                        .map(drop),
-                ),
-                (
-                    "link_resolved direct",
-                    link_resolved(job, env, &DirectRetractLinker, &supplied).map(drop),
-                ),
-                (
-                    "link_resolved standard",
-                    link_resolved(job, env, &standard, &supplied).map(drop),
-                ),
-            ];
-            for (linker, result) in results {
+            for (linker, result) in built_in_routes(job, env, &supplied) {
                 let case = format!("{linker}, explicit line {explicit}, end axis {end_axis:?}");
                 let Some((obstacle, reach)) = blocked else {
                     result.unwrap_or_else(|error| panic!("{case}: {error:?}"));
@@ -1386,29 +1405,13 @@ fn assert_refused(
     kind: PlanErrorKind,
     near: Option<(Point3, f64)>,
 ) -> Vec<PlanError> {
-    let standard = StandardLinker::new(LinkOptions::default(), None);
-    let results = [
-        (
-            "raw direct",
-            DirectRetractLinker
-                .link(&supplied.passes, job, env)
-                .map(drop),
-        ),
-        (
-            "link_resolved direct",
-            link_resolved(job, env, &DirectRetractLinker, supplied).map(drop),
-        ),
-        (
-            "link_resolved standard",
-            link_resolved(job, env, &standard, supplied).map(drop),
-        ),
-        (
-            "link_resolved custom",
-            link_resolved(job, env, &Trusting, supplied).map(drop),
-        ),
-    ];
-    results
+    let custom = (
+        "link_resolved custom",
+        link_resolved(job, env, &Trusting, supplied).map(drop),
+    );
+    built_in_routes(job, env, supplied)
         .into_iter()
+        .chain([custom])
         .map(|(route, result)| {
             let error = result.expect_err(route);
             assert_eq!(error.stage, Stage::Linking, "{route}: {error:?}");
@@ -1423,12 +1426,8 @@ fn assert_refused(
 }
 
 fn assert_linked(job: &OpInput<'_>, env: &mut PlanEnv<'_>, supplied: &ResolvedOperation) {
-    let standard = StandardLinker::new(LinkOptions::default(), None);
-    DirectRetractLinker
-        .link(&supplied.passes, job, env)
-        .unwrap();
-    for linker in [&DirectRetractLinker as &dyn Linker, &standard] {
-        link_resolved(job, env, linker, supplied).unwrap();
+    for (route, result) in built_in_routes(job, env, supplied) {
+        result.unwrap_or_else(|error| panic!("{route}: {error:?}"));
     }
 }
 
@@ -1666,10 +1665,6 @@ fn checked_passes_forwarded_with_another_jobs_avoid_zones_are_held_to_them() {
         ..Selection::default()
     };
     let [none, across, over] = [Selection::default(), clamp(1.0), clamp(-1.0)];
-    let forward = |selection| Forwarding {
-        selection,
-        inner: &DirectRetractLinker,
-    };
     // Fresh planning and supplied pieces both offer checked passes.
     let routes = |env: &mut PlanEnv<'_>, linker: &dyn Linker| {
         [
@@ -1680,28 +1675,345 @@ fn checked_passes_forwarded_with_another_jobs_avoid_zones_are_held_to_them() {
             ),
         ]
     };
-    for selection in [&none, &across] {
-        for (route, result) in routes(&mut env, &forward(selection)) {
-            result.unwrap_or_else(|error| panic!("{route}: {error:?}"));
+    let standard = StandardLinker::new(LinkOptions::default(), None);
+    for (name, inner) in [
+        ("direct", &DirectRetractLinker as &dyn Linker),
+        ("standard", &standard),
+    ] {
+        let forward = |selection| Forwarding { selection, inner };
+        for selection in [&none, &across] {
+            for (route, result) in routes(&mut env, &forward(selection)) {
+                result.unwrap_or_else(|error| panic!("{name} {route}: {error:?}"));
+            }
+        }
+        for (route, result) in routes(&mut env, &forward(&over)) {
+            let case = format!("{name} {route}");
+            let error = result.expect_err(&case);
+            assert_eq!(error.stage, Stage::Linking, "{case}: {error:?}");
+            assert_eq!(
+                error.kind,
+                PlanErrorKind::CollisionUnresolved,
+                "{case}: {error:?}"
+            );
+            assert!(
+                error.message.contains("forwarded clamp"),
+                "{case}: {error:?}"
+            );
+            let at = error.location.unwrap();
+            assert!(
+                at.distance(Point3::new(0.0, -1.0, 0.0)) < 0.6,
+                "{case}: {error:?}"
+            );
         }
     }
-    for (route, result) in routes(&mut env, &forward(&over)) {
-        let error = result.expect_err(route);
-        assert_eq!(error.stage, Stage::Linking, "{route}: {error:?}");
-        assert_eq!(
-            error.kind,
-            PlanErrorKind::CollisionUnresolved,
-            "{route}: {error:?}"
-        );
-        assert!(
-            error.message.contains("forwarded clamp"),
-            "{route}: {error:?}"
-        );
-        let at = error.location.unwrap();
-        assert!(
-            at.distance(Point3::new(0.0, -1.0, 0.0)) < 0.6,
-            "{route}: {error:?}"
-        );
+}
+
+// A forwarder with its own avoid zones, whose pipeline job also has one.
+// Both zones are checked once each: the pipeline's by resolution or the
+// supplied-cut audit, the forwarded one by the linker.
+#[test]
+fn forwarded_and_pipeline_avoid_zones_are_both_held() {
+    let chart = upright();
+    let part = under_work();
+    let assembly = ball();
+    let bvh = Bvh::new(&part);
+    let clear_scene = scene(&part, None);
+    let mut env = env(&part, &bvh, &clear_scene, &assembly);
+    let pattern = TraceCurve::new(
+        Polyline2::new(vec![Point2::new(-1.5, -1.0), Point2::new(1.5, -1.0)]).unwrap(),
+        0.0,
+    );
+    let base = job(&chart, &pattern, &Fixed(Unit3::Z), Projection::CheckOnly);
+    let zone = |name: &str, y: f64| Avoid {
+        name: name.into(),
+        geometry: AvoidGeometry::Volume(cuboid(
+            Point3::new(-0.2, y - 0.2, 0.6),
+            Point3::new(0.2, y + 0.2, 1.5),
+        )),
+        clearance: 0.05,
+    };
+    let selection = |avoid| Selection {
+        avoid,
+        ..Selection::default()
+    };
+    // The pipeline job's zone stands across from the cut.
+    let pipeline = selection(vec![zone("pipeline zone", 1.0)]);
+    let selected = base.with_selection(&pipeline);
+    let job = selected.as_input();
+    let resolved = resolve(&job, &env).unwrap();
+    let [clear, over] = [
+        selection(vec![zone("forwarded zone", 2.0)]),
+        selection(vec![zone("forwarded zone", -1.0)]),
+    ];
+    let standard = StandardLinker::new(LinkOptions::default(), None);
+    for inner in [&DirectRetractLinker as &dyn Linker, &standard] {
+        let routes = |env: &mut PlanEnv<'_>, selection| {
+            let linker = Forwarding { selection, inner };
+            [
+                ("fresh", plan(&job, env, &linker).map(drop)),
+                (
+                    "supplied",
+                    link_resolved(&job, env, &linker, &resolved).map(drop),
+                ),
+            ]
+        };
+        for (route, result) in routes(&mut env, &clear) {
+            result.unwrap_or_else(|error| panic!("{route}: {error:?}"));
+        }
+        for (route, result) in routes(&mut env, &over) {
+            let error = result.expect_err(route);
+            assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved, "{route}");
+            assert!(
+                error.message.contains("forwarded zone"),
+                "{route}: {error:?}"
+            );
+        }
+    }
+}
+
+/// An external linker that forwards the pipeline's checked passes to `inner`
+/// in the same scene and job, on another part mesh.
+struct OnPart<'a> {
+    part: &'a TriMesh,
+    bvh: &'a Bvh<'a>,
+    inner: &'a dyn Linker,
+}
+
+impl Linker for OnPart<'_> {
+    fn link(
+        &self,
+        _: &[ResolvedPass],
+        _: &OpInput<'_>,
+        _: &mut PlanEnv<'_>,
+    ) -> Result<Vec<Span>, PlanError> {
+        panic!("the pipeline offers these passes through link_resolved");
+    }
+
+    fn link_resolved(
+        &self,
+        passes: chipwise_camcore::pipeline::ResolvedPasses<'_, '_>,
+        job: &OpInput<'_>,
+        env: &mut PlanEnv<'_>,
+    ) -> Result<Vec<Span>, PlanError> {
+        let mut moved = PlanEnv {
+            part: self.part,
+            part_bvh: self.bvh,
+            scene: env.scene,
+            pose_obstacles: env.pose_obstacles,
+            assembly: env.assembly,
+            admissible: env.admissible,
+            tolerance: env.tolerance,
+            stock: env.stock,
+            cancellation: env.cancellation.clone(),
+            progress: env.progress,
+        };
+        self.inner.link_resolved(passes, job, &mut moved)
+    }
+}
+
+// The coupon's base with an upward square of face 1, `half` from its centre
+// `at` to each side.
+fn with_patch(at: Point3, half: f64) -> TriMesh {
+    let base = under_work();
+    let mut vertices = base.vertices().to_vec();
+    let offset = vertices.len() as u32;
+    vertices.extend(
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(x, y)| Point3::new(at.x + x * half, at.y + y * half, at.z)),
+    );
+    let mut triangles = base.triangles().to_vec();
+    triangles.extend([
+        [offset, offset + 1, offset + 2],
+        [offset, offset + 2, offset + 3],
+    ]);
+    let mut face_of = base.face_of().to_vec();
+    face_of.extend([FaceId(1); 2]);
+    let mut faces = base.faces().to_vec();
+    faces.push(FaceInfo {
+        id: FaceId(1),
+        hint: SurfaceHint::Freeform,
+    });
+    TriMesh::new(
+        vertices,
+        triangles,
+        face_of,
+        faces,
+        MeshBuildOptions::default(),
+    )
+    .unwrap()
+}
+
+// A face avoid zone is made of the part's faces, which the scene does not
+// hold. Passes forwarded on another part with the same scene, zones and
+// face IDs are held to the faces of the part they are linked on.
+#[test]
+fn checked_passes_forwarded_on_another_part_are_held_to_its_face_zones() {
+    let chart = upright();
+    let assembly = ball();
+    let pattern = TraceCurve::new(
+        Polyline2::new(vec![Point2::new(-1.5, -1.0), Point2::new(1.5, -1.0)]).unwrap(),
+        0.0,
+    );
+    let base = job(&chart, &pattern, &Fixed(Unit3::Z), Projection::CheckOnly);
+    // Face 1 lies 0.02 below the cut's tips: across from the cut on the
+    // planned part, under its middle on the forwarded one.
+    let patch = |y| with_patch(Point3::new(0.0, y, -0.02), 0.2);
+    let (part, copy, moved) = (patch(1.0), patch(1.0), patch(-1.0));
+    let bvhs = [&part, &copy, &moved].map(Bvh::new);
+    let planned_scene = scene(&part, None);
+    let mut env = env(&part, &bvhs[0], &planned_scene, &assembly);
+    let standard = StandardLinker::new(LinkOptions::default(), None);
+    for geometry in [
+        AvoidGeometry::Faces(vec![FaceId(1)]),
+        AvoidGeometry::ProtectedFaces(vec![FaceId(1)]),
+    ] {
+        let selection = Selection {
+            avoid: vec![Avoid {
+                name: "moved face".into(),
+                geometry,
+                clearance: 0.05,
+            }],
+            ..Selection::default()
+        };
+        let selected = base.with_selection(&selection);
+        let job = selected.as_input();
+        let resolved = resolve(&job, &env).unwrap();
+        for (name, inner) in [
+            ("direct", &DirectRetractLinker as &dyn Linker),
+            ("standard", &standard),
+        ] {
+            let on = |index: usize| OnPart {
+                part: [&part, &copy, &moved][index],
+                bvh: &bvhs[index],
+                inner,
+            };
+            let routes = |env: &mut PlanEnv<'_>, linker: &dyn Linker| {
+                [
+                    ("fresh", plan(&job, env, linker).map(drop)),
+                    (
+                        "supplied",
+                        link_resolved(&job, env, linker, &resolved).map(drop),
+                    ),
+                ]
+            };
+            // The same part, and an equal copy of it, link.
+            for index in [0, 1] {
+                for (route, result) in routes(&mut env, &on(index)) {
+                    result.unwrap_or_else(|error| panic!("{name} {route} {index}: {error:?}"));
+                }
+            }
+            // Only the copy's faces are swept again at linking.
+            let mut avoid_sweeps = |index| {
+                let (_, stats) =
+                    plan_with_stats(&job, &mut env, &on(index), &PlanOptions::default()).unwrap();
+                stats.work.avoid_swept_checks
+            };
+            let (same, copied) = (avoid_sweeps(0), avoid_sweeps(1));
+            assert!(same < copied, "{name}: {same} {copied}");
+            for (route, result) in routes(&mut env, &on(2)) {
+                let case = format!("{name} {route}");
+                let error = result.expect_err(&case);
+                assert_eq!(error.stage, Stage::Linking, "{case}: {error:?}");
+                assert_eq!(
+                    error.kind,
+                    PlanErrorKind::CollisionUnresolved,
+                    "{case}: {error:?}"
+                );
+                assert!(error.message.contains("moved face"), "{case}: {error:?}");
+                let at = error.location.unwrap();
+                assert!(
+                    at.distance(Point3::new(0.0, -1.0, 0.0)) < 0.6,
+                    "{case}: {error:?}"
+                );
+            }
+        }
+    }
+}
+
+// Linking work on a fresh plan that cannot depend on the number of moves in
+// its one straight cut, since resolution already checked each of them in
+// the same scene and avoid zones.
+fn fresh_linking_work(
+    job: &OpInput<'_>,
+    env: &mut PlanEnv<'_>,
+    linker: &dyn Linker,
+    options: &PlanOptions,
+) -> (usize, PlanWork) {
+    let (resolved, resolution) = resolve_with_stats(job, env, options).unwrap();
+    let (_, total) = plan_with_stats(job, env, linker, options).unwrap();
+    let [pass] = resolved.passes.as_slice() else {
+        panic!("expected one resolved piece");
+    };
+    let (mut total, resolution) = (total.work, resolution.work);
+    total.swept_checks -= resolution.swept_checks;
+    total.avoid_swept_checks -= resolution.avoid_swept_checks;
+    total.avoid_scenes -= resolution.avoid_scenes;
+    (pass.samples.len(), total)
+}
+
+#[test]
+fn fresh_plans_do_not_sweep_their_checked_cuts_again_at_linking() {
+    let chart = upright();
+    let part = under_work();
+    let assembly = ball();
+    let bvh = Bvh::new(&part);
+    let clear_scene = scene(&part, None);
+    let mut env = env(&part, &bvh, &clear_scene, &assembly);
+    // The same straight cut as one chord and as many collinear chords.
+    let polyline = |count: usize| {
+        let points = (0..=count)
+            .map(|i| Point2::new(-1.5 + 3.0 * i as f64 / count as f64, -1.0))
+            .collect();
+        TraceCurve::new(Polyline2::new(points).unwrap(), 0.0)
+    };
+    let (few, many) = (polyline(1), polyline(8));
+    let avoid = Selection {
+        avoid: vec![Avoid {
+            name: "clamp across".into(),
+            geometry: AvoidGeometry::Volume(cuboid(
+                Point3::new(-0.2, 0.8, 0.6),
+                Point3::new(0.2, 1.2, 1.5),
+            )),
+            clearance: 0.05,
+        }],
+        ..Selection::default()
+    };
+    let standard = StandardLinker::new(LinkOptions::default(), None);
+    let smoothing = PlanOptions {
+        smoothing: Some(SmoothingOptions {
+            max_turn_per_mm: 0.1,
+        }),
+        ..PlanOptions::default()
+    };
+    for (name, linker) in [
+        ("direct", &DirectRetractLinker as &dyn Linker),
+        ("standard", &standard),
+    ] {
+        for selection in [&Selection::default(), &avoid] {
+            for options in [&PlanOptions::default(), &smoothing] {
+                let work = [&few, &many].map(|pattern| {
+                    let base = job(&chart, pattern, &Fixed(Unit3::Z), Projection::CheckOnly);
+                    let selected = base.with_selection(selection);
+                    fresh_linking_work(&selected.as_input(), &mut env, linker, options)
+                });
+                let case = format!(
+                    "{name}, {} avoid zones, smoothing {}",
+                    selection.avoid.len(),
+                    options.smoothing.is_some()
+                );
+                let [(few_samples, few_work), (many_samples, many_work)] = work;
+                assert!(few_samples < many_samples, "{case}");
+                assert_eq!(few_work.swept_checks, many_work.swept_checks, "{case}");
+                assert_eq!(
+                    few_work.avoid_swept_checks, many_work.avoid_swept_checks,
+                    "{case}"
+                );
+                // Linking builds the job's avoid scenes at most once.
+                for work in [few_work, many_work] {
+                    assert!(work.avoid_scenes <= selection.avoid.len(), "{case}");
+                }
+            }
+        }
     }
 }
 

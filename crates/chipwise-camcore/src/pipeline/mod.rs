@@ -243,21 +243,25 @@ fn finish_plan(
     let spans = measure_stage(
         &mut stats,
         |times| &mut times.linking_ms,
-        || match resolution {
-            Resolution::Current(options)
-                if options.smoothing.is_none()
-                    && !job.fit_located_arcs
-                    && job.selection().avoid.is_empty() =>
-            {
-                // Unmodified chart curves and any joined runs were already checked.
-                linker.link_resolved(ResolvedPasses::new(&resolved.passes, env), job, env)
-            }
-            Resolution::Current(_) => linker.link(&resolved.passes, job, env),
-            Resolution::Supplied => {
-                // Supplied pieces may be edited or come from another scene.
-                linker::check_supplied_cuts(&resolved.passes, job, env)?;
-                linker.link_resolved(ResolvedPasses::new(&resolved.passes, env), job, env)
-            }
+        || {
+            let shortcuts = match resolution {
+                Resolution::Supplied => {
+                    // Supplied pieces may be edited or come from another scene.
+                    linker::check_supplied_cuts(&resolved.passes, job, env)?;
+                    true
+                }
+                // Smoothed and fitted motion, and avoid zones, keep the
+                // linker's own entry screen and link sweeps.
+                Resolution::Current(options) => {
+                    options.smoothing.is_none()
+                        && !job.fit_located_arcs
+                        && job.selection().avoid.is_empty()
+                }
+            };
+            // Resolution swept every cutting move it returns, smoothed, fitted
+            // and joined ones too, in this scene and the job's avoid zones.
+            let passes = ResolvedPasses::new(&resolved.passes, job, env, shortcuts);
+            linker.link_resolved(passes, job, env)
         },
     )?;
     env.progress(0.95, Stage::Validation);
@@ -313,7 +317,10 @@ pub(crate) fn validation_options(env: &PlanEnv<'_>) -> ValidateOptions {
     }
 }
 
-pub(crate) use linker::{FixedAxisCurve, resolved_curve, resolved_spans, validate_resolved_curves};
+pub(crate) use linker::{
+    CutAudit, FixedAxisCurve, Owed, audit_cuts, resolved_curve, resolved_spans,
+    validate_resolved_curves,
+};
 
 pub use env::Projection;
 
