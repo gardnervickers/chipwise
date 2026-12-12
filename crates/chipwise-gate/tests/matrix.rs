@@ -1,7 +1,5 @@
 //! Capability probes on small chart-local coupons through planning and machine lowering.
 
-#[path = "matrix/claims.rs"]
-mod claims;
 #[path = "matrix/compare.rs"]
 mod compare;
 #[path = "matrix/coupon.rs"]
@@ -15,8 +13,8 @@ mod twins;
 
 use std::{
     any::Any,
-    collections::{BTreeMap, HashMap},
-    fmt::{self, Write},
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt::Write,
     panic::AssertUnwindSafe,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -25,103 +23,125 @@ use chipwise_camcore::{
     axis::{
         AxisCtx, AxisPolicy, AxisPolicyError, AxisRequest, Fixed, LeadLean, PassPoint, SolverAxes,
     },
-    chart::Chart,
-    link::LinkOptions,
+    chart::{Chart, ChartGeometry, ChartPoint, LiftedPolyline, Metric2},
+    link::{LinkOptions, StockLinking},
     pattern::Pattern,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
     select::Selection,
 };
 use chipwise_chain::{
     self as chain, Failure, FixtureMesh, LowerInput, LowerTool, PlanInput, Stage,
+    capabilities::{AxisMode, ChartKind, Expect, Machine, Strategy},
 };
 use chipwise_contact::ClearanceScene;
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
-use chipwise_geom::{Bvh, Region2, TriMesh, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
+use chipwise_geom::{
+    Bvh, GeomError, Point2, Point3, Polyline2, Region2, TriMesh, Unit3, Vec3, glam::DQuat,
+    tolerance::ToleranceBudget,
+};
 use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
-use chipwise_stockview::StockView;
+use chipwise_ops_prismatic::{
+    floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern},
+    holes::{Hole, HoleKind, Holes},
+};
+use chipwise_stockview::{
+    AnalyticStock, DexelSettings, DexelStock, StockError, StockModel, StockView,
+};
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath, ValidateOptions, ValidationError};
 
-use claims::CLAIMS;
 use coupon::Coupon;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Strategy {
-    Facing,
-    Contour,
-    StockContour,
-    Trace,
-    Holes,
-    Floor,
-    Wall,
-    Chamfer,
-    Parallel,
-    Waterline,
-    Scallop,
-    Rest,
-    RestRough,
-    Pencil,
-    Swarf,
-}
-
-const STRATEGIES: [Strategy; 15] = [
-    Strategy::Facing,
-    Strategy::Contour,
-    Strategy::StockContour,
-    Strategy::Trace,
-    Strategy::Holes,
-    Strategy::Floor,
-    Strategy::Wall,
-    Strategy::Chamfer,
-    Strategy::Parallel,
-    Strategy::Waterline,
-    Strategy::Scallop,
-    Strategy::Rest,
-    Strategy::RestRough,
-    Strategy::Pencil,
-    Strategy::Swarf,
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum ChartKind {
-    Plane,
-    Tilted,
-    Cylinder,
-}
-
+// The gate's own grid, independent of the catalogue it checks. The profile
+// names are the gate's references to the real profiles.
 const CHARTS: [ChartKind; 3] = [ChartKind::Plane, ChartKind::Tilted, ChartKind::Cylinder];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Axis {
-    Fixed,
-    LeadLean,
-    SolverOwned,
-}
-
-// Every strategy/chart/machine still needs a Fixed and LeadLean claim.
-const REQUESTED_AXES: [Axis; 2] = [Axis::Fixed, Axis::LeadLean];
-const CYLINDER_AXES: [Axis; 3] = [Axis::Fixed, Axis::LeadLean, Axis::SolverOwned];
 const XYZ: &str = "xyz";
 const XYZA: &str = "xyza-table";
 const XYZAC: &str = "xyzac-table-table";
-const MACHINES: [&str; 3] = [XYZ, XYZA, XYZAC];
+const MACHINES: [(Machine, &str); 3] = [
+    (Machine::Xyz, XYZ),
+    (Machine::XyzaTable, XYZA),
+    (Machine::XyzacTableTable, XYZAC),
+];
 
-/// A refusal claim names the exact typed finding code it expects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Expect {
-    Pass,
-    RefuseCode(&'static str),
-}
-
-impl fmt::Display for Expect {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Pass => f.write_str("pass"),
-            Self::RefuseCode(code) => write!(f, "refusal code {code}"),
+/// Axis cases probed on a chart, each marked whether every strategy must
+/// claim it. Only the cylinder has solver-owned probes, and they are optional.
+fn probed_axes(kind: ChartKind) -> &'static [(AxisMode, bool)] {
+    match kind {
+        ChartKind::Plane | ChartKind::Tilted => {
+            &[(AxisMode::Fixed, true), (AxisMode::LeadLean, true)]
         }
+        ChartKind::Cylinder => &[
+            (AxisMode::Fixed, true),
+            (AxisMode::LeadLean, true),
+            (AxisMode::SolverOwned, false),
+        ],
     }
 }
 
-type Claim = (Strategy, ChartKind, Axis, &'static str, Expect);
+type Claim = (ChartKind, AxisMode, Machine, Expect);
+type Cell = (Strategy, ChartKind, AxisMode, Machine);
+
+/// Match each probed cell to its claim. Every required cell is probed, with
+/// `None` when no claim covers it, and an optional cell only when claimed.
+/// Also returns the errors found without probing: a strategy listed twice, a
+/// duplicate claim and a claim no probe would check.
+fn claimed_cells<'a>(
+    strategies: &[Strategy],
+    claims: impl Fn(Strategy) -> &'a [Claim],
+) -> (HashMap<Cell, Option<Expect>>, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut listed = Vec::new();
+    let mut declared = HashMap::new();
+    for &strategy in strategies {
+        if listed.contains(&strategy) {
+            errors.push(format!("{strategy:?} listed twice"));
+            continue;
+        }
+        listed.push(strategy);
+        for &(chart, axis, machine, expect) in claims(strategy) {
+            let cell = (strategy, chart, axis, machine);
+            if declared.insert(cell, expect).is_some() {
+                errors.push(format!("duplicate row for {cell:?}"));
+            }
+        }
+    }
+    let mut probed = HashMap::new();
+    for strategy in listed {
+        for kind in CHARTS {
+            for &(axis, required) in probed_axes(kind) {
+                for (machine, _) in MACHINES {
+                    let cell = (strategy, kind, axis, machine);
+                    let claim = declared.remove(&cell);
+                    if required || claim.is_some() {
+                        probed.insert(cell, claim);
+                    }
+                }
+            }
+        }
+    }
+    errors.extend(
+        declared
+            .keys()
+            .map(|cell| format!("no probe for claimed {cell:?}")),
+    );
+    errors.sort();
+    (probed, errors)
+}
+
+/// Why a probed cell fails the gate, if it does. A required cell without a
+/// claim always fails, naming what its probe observed so the row is written
+/// from evidence.
+fn cell_failure(cell: Cell, claim: Option<Expect>, actual: &Observation) -> Option<String> {
+    match claim {
+        Some(expect) => actual
+            .mismatch(expect)
+            .map(|mismatch| format!("{cell:?} {mismatch}")),
+        None => Some(format!(
+            "add a row for {cell:?}, observed {}",
+            actual.detail()
+        )),
+    }
+}
 
 const NO_PATH: &str = "planning succeeded without a path";
 const NO_CUTS: &str = "planning succeeded without cutting moves";
@@ -226,12 +246,14 @@ struct Probe<'scene> {
     kind: ChartKind,
     chart: &'scene dyn Chart,
     axis: Unit3,
-    axis_case: Axis,
+    axis_case: AxisMode,
     policy: &'scene dyn AxisPolicy,
     part: &'scene TriMesh,
     bvh: &'scene Bvh<'scene>,
     fixtures: &'scene [FixtureMesh<'scene>],
-    stock: &'scene dyn StockView,
+    /// The coupon's uncut blank. Planning reads it as is, or the in-process
+    /// stock built on it when the pattern certifies against rolling stock.
+    stock: &'scene AnalyticStock,
     region: &'scene Region2,
     rotation: DQuat,
     machine: &'scene MachineModel,
@@ -313,6 +335,19 @@ impl<'scene> Probe<'scene> {
             parameters: Default::default(),
         };
         configure(&mut job);
+        // Rolling finish-stock limits certify each pass against the stock its
+        // predecessors left, which only a model that commits cuts can hold.
+        // The app always plans on one; the coupon's exact blank cannot.
+        let committed;
+        let stock: &dyn StockView = if rolls_stock(&links) {
+            committed = match in_process_stock(self.stock, self.tolerance) {
+                Ok(stock) => stock,
+                Err(error) => return Observation::Configure(error),
+            };
+            &committed
+        } else {
+            self.stock
+        };
         let input = PlanInput {
             part: self.part,
             fixtures: self.fixtures,
@@ -320,7 +355,7 @@ impl<'scene> Probe<'scene> {
             machine: self.machine,
             setup: self.setup,
             tolerance: self.tolerance,
-            stock: self.stock,
+            stock,
             link_options: links,
             cancellation: Default::default(),
         };
@@ -359,8 +394,8 @@ impl<'scene> Probe<'scene> {
             MoveKind::Cut
         };
         let axis_gap = match self.axis_case {
-            Axis::Fixed if !has_fixed_cuts(&path, self.axis) => Some(FIXED_AXIS_IGNORED),
-            Axis::SolverOwned if !has_cylindrical_solver_axes(&path, self.strategy) => {
+            AxisMode::Fixed if !has_fixed_cuts(&path, self.axis) => Some(FIXED_AXIS_IGNORED),
+            AxisMode::SolverOwned if !has_cylindrical_solver_axes(&path, self.strategy) => {
                 Some(SOLVER_AXES_LOST)
             }
             _ => None,
@@ -371,7 +406,7 @@ impl<'scene> Probe<'scene> {
             setup: self.setup,
             tolerance: self.tolerance,
             scene: &scene,
-            stock: self.stock,
+            stock,
             tools: &tools,
         }) {
             Ok(lowered) => {
@@ -380,7 +415,7 @@ impl<'scene> Probe<'scene> {
                     Observation::Gap(LOST_CUTS)
                 } else if let Some(gap) = axis_gap {
                     Observation::Gap(gap)
-                } else if self.axis_case == Axis::SolverOwned
+                } else if self.axis_case == AxisMode::SolverOwned
                     && !self.has_lowered_solver_axes(&lowered)
                 {
                     Observation::Gap(LOWERED_SOLVER_AXES_LOST)
@@ -420,7 +455,8 @@ impl<'scene> Probe<'scene> {
             | Strategy::Holes
             | Strategy::Floor
             | Strategy::Wall
-            | Strategy::Chamfer => prismatic::run(self.strategy, self),
+            | Strategy::Chamfer
+            | Strategy::Slot => prismatic::run(self.strategy, self),
             Strategy::Parallel
             | Strategy::Waterline
             | Strategy::Scallop
@@ -430,6 +466,38 @@ impl<'scene> Probe<'scene> {
             | Strategy::Swarf => surface::run(self.strategy, self),
         }
     }
+}
+
+/// Whether `links` certify passes against the stock their predecessors left,
+/// so planning runs on [in_process_stock] rather than the exact blank.
+fn rolls_stock(links: &LinkOptions) -> bool {
+    links.finish_stock.is_some() && links.stock_linking == StockLinking::Rolling
+}
+
+/// The app's dexel stock on the coupon's uncut blank, at the pitch the app's
+/// stock builder asks for: the tolerance times sqrt(2), or a 128th of the
+/// blank's longest side when that is finer. The rule is restated here because
+/// the gate does not depend on the app. Its scope is a coupon: a blank a few
+/// centimetres across always fits the model at that pitch, so the app's
+/// fitting and coarsening of large blanks never apply, and a blank that does
+/// not fit fails as an invalid probe rather than running coarser.
+fn in_process_stock(
+    stock: &AnalyticStock,
+    tolerance: ToleranceBudget,
+) -> Result<DexelStock, Failure> {
+    let configure = |error: StockError| Failure {
+        stage: Stage::Configure,
+        detail: error.to_string(),
+        plan_error: None,
+        finding: Some(Box::new(error.finding())),
+    };
+    let size = StockModel::bounds(stock).extent().max_element();
+    let tolerance = tolerance.total();
+    let settings = DexelSettings {
+        spacing: Some((tolerance * 2.0_f64.sqrt()).min(size / 128.0)),
+        finish_tolerance: tolerance,
+    };
+    DexelStock::from_blank(stock.blank(), None, settings).map_err(configure)
 }
 
 fn plan_and_link<'scene>(
@@ -499,17 +567,11 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
 
 #[test]
 fn strategy_capability_matrix() {
-    let mut claims = HashMap::new();
-    for &(strategy, chart, axis, machine, expect) in CLAIMS {
-        let cell = (strategy, chart, axis, machine);
-        assert!(
-            claims.insert(cell, expect).is_none(),
-            "duplicate row for {cell:?}"
-        );
-    }
+    // Claim errors fail the gate after every probe has still run.
+    let (claims, mut failures) = claimed_cells(Strategy::ALL, Strategy::claims);
 
     let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
-    let machines = MACHINES.map(|name| profiles::named(name).unwrap());
+    let machines = MACHINES.map(|(machine, name)| (machine, profiles::named(name).unwrap()));
     let setup = Setup::default();
     let headings = [
         "Z Fixed",
@@ -524,10 +586,8 @@ fn strategy_capability_matrix() {
     for heading in headings {
         write!(&mut table, " | {heading:<17}").unwrap();
     }
-    let mut mismatches = Vec::new();
-    for strategy in STRATEGIES {
-        let name = format!("{strategy:?}");
-        write!(&mut table, "\n{name:<14}").unwrap();
+    for &strategy in Strategy::ALL {
+        write!(&mut table, "\n{:<14}", strategy.name()).unwrap();
         for kind in CHARTS {
             let coupon = Coupon::new(strategy, kind, tolerance);
             let bvh = Bvh::new(&coupon.part);
@@ -539,27 +599,20 @@ fn strategy_capability_matrix() {
                 },
                 evaluated: AtomicBool::new(false),
             };
-            let axes: &[Axis] = if kind == ChartKind::Cylinder {
-                &CYLINDER_AXES
-            } else {
-                &REQUESTED_AXES
-            };
-            for &axis in axes {
+            for &(axis, _) in probed_axes(kind) {
                 let mut results = String::new();
                 let policy: &dyn AxisPolicy = match axis {
-                    Axis::Fixed => &fixed,
-                    Axis::LeadLean => &lead_lean,
-                    Axis::SolverOwned => &SolverAxes,
+                    AxisMode::Fixed => &fixed,
+                    AxisMode::LeadLean => &lead_lean,
+                    AxisMode::SolverOwned => &SolverAxes,
+                    AxisMode::Radial => unreachable!("the gate has no radial probe"),
                 };
-                for (name, machine) in MACHINES.into_iter().zip(&machines) {
-                    let cell = (strategy, kind, axis, name);
-                    let expected = match claims.remove(&cell) {
-                        Some(expected) => expected,
-                        None if axis == Axis::SolverOwned => {
-                            results.push('-');
-                            continue;
-                        }
-                        None => panic!("add a row for {cell:?}"),
+                for (catalogued, machine) in &machines {
+                    let cell = (strategy, kind, axis, *catalogued);
+                    // Only an optional cell without a claim goes unprobed.
+                    let Some(&claim) = claims.get(&cell) else {
+                        results.push('-');
+                        continue;
                     };
                     lead_lean.evaluated.store(false, Ordering::Relaxed);
                     let probe = Probe {
@@ -581,7 +634,7 @@ fn strategy_capability_matrix() {
                     };
                     let actual = std::panic::catch_unwind(AssertUnwindSafe(|| probe.run()))
                         .unwrap_or_else(|payload| Observation::Panic(panic_message(payload)));
-                    let actual = if axis == Axis::LeadLean
+                    let actual = if axis == AxisMode::LeadLean
                         && matches!(actual, Observation::Pass(_))
                         && !lead_lean.evaluated.load(Ordering::Relaxed)
                     {
@@ -590,9 +643,7 @@ fn strategy_capability_matrix() {
                         actual
                     };
                     results.push(actual.symbol());
-                    if let Some(mismatch) = actual.mismatch(expected) {
-                        mismatches.push(format!("{cell:?} {mismatch}"));
-                    }
+                    failures.extend(cell_failure(cell, claim, &actual));
                 }
                 write!(&mut table, " | {results:<17}").unwrap();
             }
@@ -601,14 +652,210 @@ fn strategy_capability_matrix() {
     eprintln!(
         "Machine order within each cell: {}\n\
          P = Pass, R = typed Refuse, U = Refuse without a finding, F/L/G = Gap, \
-         ? = invalid probe, - = no claim\n\
+         ? = invalid probe, - = optional cell without a claim\n\
          F = {FIXED_AXIS_IGNORED}\n\
          L = {LEAD_LEAN_IGNORED}\n\
          {table}",
-        MACHINES.join(", "),
+        MACHINES.map(|(_, name)| name).join(", "),
     );
-    assert!(claims.is_empty(), "claims outside the matrix: {claims:?}");
-    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn catalogue_names_profiles_and_supported_cells() {
+    let mut listed = HashSet::new();
+    for &strategy in Strategy::ALL {
+        assert!(listed.insert(strategy), "{strategy:?} listed twice");
+        assert_eq!(strategy.name(), format!("{strategy:?}"));
+        let passing: Vec<_> = strategy
+            .claims()
+            .iter()
+            .filter(|claim| claim.3 == Expect::Pass)
+            .map(|&(chart, axis, machine, _)| (chart, axis, machine))
+            .collect();
+        let supported = strategy.supported();
+        let unique: HashSet<_> = supported.iter().collect();
+        assert_eq!(unique.len(), supported.len(), "{strategy:?} repeats a cell");
+        assert_eq!(
+            unique,
+            passing.iter().collect(),
+            "{strategy:?} supports exactly its passing claims"
+        );
+    }
+    // The catalogue's profile names must load the profiles the gate probes.
+    for (machine, name) in MACHINES {
+        assert_eq!(machine.profile(), name);
+        profiles::named(machine.profile()).unwrap();
+    }
+}
+
+#[test]
+fn every_declared_cell_is_probed_once() {
+    use AxisMode::{Fixed, LeadLean, Radial, SolverOwned};
+    use ChartKind::{Cylinder, Plane, Tilted};
+    use Machine::{Xyz, XyzaTable, XyzacTableTable};
+
+    let strategy = Strategy::ALL[0];
+    let mut complete = Vec::new();
+    for kind in CHARTS {
+        for axis in [Fixed, LeadLean] {
+            for (machine, _) in MACHINES {
+                complete.push((kind, axis, machine, Expect::Pass));
+            }
+        }
+    }
+    complete.push((Cylinder, SolverOwned, XyzacTableTable, Expect::Pass));
+    let (probed, errors) = claimed_cells(&[strategy], |_| complete.as_slice());
+    assert_eq!(errors, Vec::<String>::new());
+    assert_eq!(probed.len(), 19);
+    assert!(probed.values().all(Option::is_some));
+    assert!(probed.contains_key(&(strategy, Cylinder, SolverOwned, XyzacTableTable)));
+    assert!(!probed.contains_key(&(strategy, Cylinder, SolverOwned, XyzaTable)));
+
+    // A missing required cell, a repeated cell with another expectation, and
+    // claims on axis cases the gate does not probe. The missing cell is still
+    // probed; the others fail without a probe.
+    let mut broken = complete.clone();
+    broken.retain(|claim| claim.0 != Tilted || claim.1 != LeadLean || claim.2 != Xyz);
+    broken.push((Plane, Fixed, Xyz, Expect::RefuseCode("plan.unreachable")));
+    broken.push((Cylinder, Radial, XyzaTable, Expect::Pass));
+    broken.push((Plane, SolverOwned, Xyz, Expect::Pass));
+    let name = format!("{strategy:?}");
+    let (probed, errors) = claimed_cells(&[strategy], |_| broken.as_slice());
+    assert_eq!(
+        errors,
+        [
+            format!("duplicate row for ({name}, Plane, Fixed, Xyz)"),
+            format!("no probe for claimed ({name}, Cylinder, Radial, XyzaTable)"),
+            format!("no probe for claimed ({name}, Plane, SolverOwned, Xyz)"),
+        ]
+    );
+    assert_eq!(probed.len(), 19);
+    assert_eq!(probed[&(strategy, Tilted, LeadLean, Xyz)], None);
+
+    // A strategy listed twice is refused once, and probed once, whether or
+    // not it has claims.
+    let unclaimed: &[Claim] = &[];
+    for rows in [complete.as_slice(), unclaimed] {
+        let (probed, errors) = claimed_cells(&[strategy, strategy], |_| rows);
+        assert_eq!(errors, [format!("{name} listed twice")]);
+        assert_eq!(probed.len(), if rows.is_empty() { 18 } else { 19 });
+    }
+}
+
+#[test]
+fn missing_coverage_reports_the_observed_outcome_and_fails() {
+    use AxisMode::{Fixed, LeadLean, SolverOwned};
+    use ChartKind::{Cylinder, Tilted};
+    use Machine::{XyzaTable, XyzacTableTable};
+    use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage as PlanStage};
+
+    // Strategies with no claims at all: every required cell is probed with no
+    // expectation, no optional cell is, and nothing fails before probing.
+    let [first, .., last] = Strategy::ALL else {
+        unreachable!("the matrix lists several strategies")
+    };
+    let unclaimed: &[Claim] = &[];
+    let (probed, errors) = claimed_cells(&[*first, *last], |_| unclaimed);
+    assert_eq!(errors, Vec::<String>::new());
+    assert_eq!(probed.len(), 2 * 18);
+    assert!(probed.values().all(Option::is_none));
+    assert!(!probed.keys().any(|cell| cell.2 == SolverOwned));
+
+    // A claimed strategy beside one missing a single required cell: only that
+    // cell lacks an expectation, and the unclaimed solver cells stay unprobed.
+    let mut complete = Vec::new();
+    for kind in CHARTS {
+        for axis in [Fixed, LeadLean] {
+            for (machine, _) in MACHINES {
+                complete.push((kind, axis, machine, Expect::Pass));
+            }
+        }
+    }
+    let partial: Vec<_> = complete
+        .iter()
+        .copied()
+        .filter(|claim| (claim.0, claim.1, claim.2) != (Cylinder, LeadLean, XyzacTableTable))
+        .collect();
+    let (probed, errors) = claimed_cells(&[*first, *last], |strategy| {
+        if strategy == *last {
+            partial.as_slice()
+        } else {
+            complete.as_slice()
+        }
+    });
+    assert_eq!(errors, Vec::<String>::new());
+    assert_eq!(probed.len(), 2 * 18);
+    let missing: Vec<_> = probed.iter().filter(|(_, claim)| claim.is_none()).collect();
+    assert_eq!(
+        missing,
+        [(&(*last, Cylinder, LeadLean, XyzacTableTable), &None)]
+    );
+
+    // A missing cell fails whatever its probe observed, and names the outcome:
+    // a pass, the exact typed code, or the error that is neither.
+    let unsupported = PlanError::new(
+        &OpId("matrix/probe".into()),
+        PlanStage::Pattern,
+        None,
+        PlanErrorKind::UnsupportedChart,
+        "Unsupported chart",
+    );
+    let refuse = |stage, typed: bool| Failure {
+        stage,
+        detail: unsupported.to_string(),
+        finding: typed.then(|| Box::new(unsupported.finding())),
+        plan_error: Some(Box::new(unsupported.clone())),
+    };
+    let cell = (*last, Tilted, Fixed, XyzaTable);
+    let row = format!("add a row for ({last:?}, Tilted, Fixed, XyzaTable), observed");
+    let observed = |actual: Observation| cell_failure(cell, None, &actual).unwrap();
+    assert_eq!(
+        observed(Observation::Pass(Box::default())),
+        format!("{row} pass")
+    );
+    assert_eq!(
+        observed(Observation::Refuse(refuse(Stage::Plan, true))),
+        format!(
+            "{row} refusal code plan.unsupported_chart \
+             (Plan: matrix/probe (Pattern) — Unsupported chart)"
+        )
+    );
+    assert_eq!(
+        observed(Observation::Refuse(refuse(Stage::Lower, false))),
+        format!(
+            "{row} refusal without a typed finding \
+             (Lower: matrix/probe (Pattern) — Unsupported chart)"
+        )
+    );
+    assert!(
+        observed(Observation::Configure(refuse(Stage::Configure, true))).starts_with(&format!(
+            "{row} invalid probe, refusal code plan.unsupported_chart"
+        ))
+    );
+    assert_eq!(
+        observed(Observation::Gap(NO_CUTS)),
+        format!("{row} {NO_CUTS}")
+    );
+    assert_eq!(
+        observed(Observation::Panic("boom".into())),
+        format!("{row} panic: boom")
+    );
+
+    // The same observations under a matching claim pass, and under another
+    // claim report the mismatch, not missing coverage.
+    let code = Expect::RefuseCode("plan.unsupported_chart");
+    let typed = || Observation::Refuse(refuse(Stage::Plan, true));
+    let pass = Observation::Pass(Box::default());
+    assert_eq!(cell_failure(cell, Some(Expect::Pass), &pass), None);
+    assert_eq!(cell_failure(cell, Some(code), &typed()), None);
+    assert_eq!(
+        cell_failure(cell, Some(Expect::Pass), &typed()),
+        Some(format!(
+            "({last:?}, Tilted, Fixed, XyzaTable) expected pass, got refusal code \
+             plan.unsupported_chart (Plan: matrix/probe (Pattern) — Unsupported chart)"
+        ))
+    );
 }
 
 #[test]
@@ -707,4 +954,334 @@ fn refusal_claims_require_the_exact_typed_code() {
     );
     assert!(Observation::Gap(NO_CUTS).mismatch(claim).is_some());
     assert_eq!((blocked.symbol(), untyped.symbol()), ('R', 'U'));
+}
+
+#[test]
+fn removed_motion_and_an_empty_region_never_satisfy_each_other() {
+    use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage as PlanStage};
+
+    // Resolve's shared wording for both. Only the kind tells whether the
+    // pattern made no motion or clearance removed all it made.
+    const MESSAGE: &str = "No continuous cutting motion remains in the selected region.";
+    let refuse = |stage, kind| {
+        let error = PlanError::new(&OpId("matrix/probe".into()), stage, None, kind, MESSAGE);
+        Observation::Refuse(Failure {
+            stage: Stage::Plan,
+            detail: error.to_string(),
+            finding: Some(Box::new(error.finding())),
+            plan_error: Some(Box::new(error)),
+        })
+    };
+    let empty = Expect::RefuseCode("plan.empty_region");
+    let removed = Expect::RefuseCode("plan.motion_removed");
+    let generated_none = refuse(PlanStage::Pattern, PlanErrorKind::RegionEmpty);
+    // Cut clearance reports at the pattern stage, a fixture trim at clearance.
+    for stage in [PlanStage::Pattern, PlanStage::Clearance] {
+        let cleared = refuse(stage, PlanErrorKind::MotionRemoved);
+        assert_eq!(cleared.mismatch(removed), None, "{stage:?}");
+        assert_eq!(
+            cleared.mismatch(empty),
+            Some(format!(
+                "expected refusal code plan.empty_region, got refusal code plan.motion_removed \
+                 (Plan: matrix/probe ({stage:?}) — {MESSAGE})"
+            ))
+        );
+    }
+    assert_eq!(generated_none.mismatch(empty), None);
+    assert_eq!(
+        generated_none.mismatch(removed).as_deref(),
+        Some(
+            "expected refusal code plan.motion_removed, got refusal code plan.empty_region \
+             (Plan: matrix/probe (Pattern) — No continuous cutting motion remains in the \
+             selected region.)"
+        )
+    );
+}
+
+/// The strategies that plan only on a planar stock-section chart.
+const PLANAR_ONLY: [Strategy; 9] = [
+    Strategy::Facing,
+    Strategy::Holes,
+    Strategy::Floor,
+    Strategy::Wall,
+    Strategy::Chamfer,
+    Strategy::Slot,
+    Strategy::Rest,
+    Strategy::RestRough,
+    Strategy::Pencil,
+];
+
+/// A planar coupon's chart behind a chart that does not name its geometry,
+/// as a host's own chart would. Its coordinates are `scale` times the plane's,
+/// and `uniform` is whether it says its metric is constant.
+struct CustomChart<'a> {
+    plane: &'a dyn Chart,
+    scale: f64,
+    uniform: bool,
+}
+
+impl CustomChart<'_> {
+    fn stretch(&self, at: ChartPoint) -> ChartPoint {
+        let square = self.scale * self.scale;
+        let Metric2 { uu, uv, vv } = at.metric;
+        ChartPoint {
+            metric: Metric2 {
+                uu: uu * square,
+                uv: uv * square,
+                vv: vv * square,
+            },
+            ..at
+        }
+    }
+}
+
+impl ChartGeometry for CustomChart<'_> {
+    fn to_chart(&self, p: Point3) -> Result<Point2, GeomError> {
+        Ok(self.plane.to_chart(p)? / self.scale)
+    }
+
+    fn lift(&self, q: Point2, depth: f64) -> Result<ChartPoint, GeomError> {
+        Ok(self.stretch(self.plane.lift(q * self.scale, depth)?))
+    }
+
+    fn uniform_metric(&self) -> bool {
+        self.uniform
+    }
+}
+
+impl Chart for CustomChart<'_> {
+    fn lift_polyline(
+        &self,
+        path: &Polyline2,
+        depth: f64,
+        tolerance: f64,
+    ) -> Result<LiftedPolyline, GeomError> {
+        let path = Polyline2::new(path.points().iter().map(|&q| q * self.scale).collect())?;
+        let mut lifted = self.plane.lift_polyline(&path, depth, tolerance)?;
+        for (q, at) in &mut lifted.vertices {
+            *q /= self.scale;
+            *at = self.stretch(*at);
+        }
+        Ok(lifted)
+    }
+}
+
+/// What `run` observes on a Fixed probe on xyz over `coupon`, with its
+/// chart read as `chart`.
+fn observe_fixed(
+    strategy: Strategy,
+    kind: ChartKind,
+    coupon: &Coupon,
+    chart: &dyn Chart,
+    tolerance: ToleranceBudget,
+    run: impl FnOnce(&Probe<'_>) -> Observation,
+) -> Observation {
+    let machine = profiles::named(XYZ).unwrap();
+    let setup = Setup::default();
+    let bvh = Bvh::new(&coupon.part);
+    let fixed = Fixed(coupon.axis);
+    let probe = Probe {
+        strategy,
+        kind,
+        chart,
+        axis: coupon.axis,
+        axis_case: AxisMode::Fixed,
+        policy: &fixed,
+        part: &coupon.part,
+        bvh: &bvh,
+        fixtures: &[],
+        stock: &coupon.stock,
+        region: &coupon.region,
+        rotation: coupon.rotation,
+        machine: &machine,
+        setup: &setup,
+        tolerance,
+    };
+    std::panic::catch_unwind(AssertUnwindSafe(|| run(&probe)))
+        .unwrap_or_else(|payload| Observation::Panic(panic_message(payload)))
+}
+
+/// Why `actual` is not an unsupported-chart refusal found while generating
+/// the pattern, if it is not.
+fn not_unsupported_at_pattern(actual: &Observation) -> Option<String> {
+    use chipwise_camcore::pipeline::Stage as PlanStage;
+
+    actual
+        .mismatch(Expect::RefuseCode("plan.unsupported_chart"))
+        .or_else(|| match actual {
+            Observation::Refuse(Failure {
+                plan_error: Some(error),
+                ..
+            }) if error.stage == PlanStage::Pattern => None,
+            _ => Some(format!("refused outside the pattern: {}", actual.detail())),
+        })
+}
+
+/// Every planar-only strategy refuses a chart it cannot section as an
+/// unsupported chart while generating its pattern, whatever that chart is:
+/// the plane coupon's chart unnamed, stretched to twice its coordinates, or
+/// not saying its metric is constant, beside the cylinder rows of the matrix.
+/// Facing reads a chart by what it is, so it plans on the unnamed plane as
+/// on the named one and refuses only the two it cannot section.
+#[test]
+fn custom_charts_are_unsupported_unless_the_strategy_can_section_them() {
+    let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
+    let mut failures = Vec::new();
+    for strategy in PLANAR_ONLY {
+        let coupon = Coupon::new(strategy, ChartKind::Plane, tolerance);
+        for (scale, uniform) in [(1.0, true), (2.0, true), (1.0, false)] {
+            let chart = CustomChart {
+                plane: coupon.chart.as_ref(),
+                scale,
+                uniform,
+            };
+            let actual = observe_fixed(
+                strategy,
+                ChartKind::Plane,
+                &coupon,
+                &chart,
+                tolerance,
+                |probe| probe.run(),
+            );
+            let sections = strategy == Strategy::Facing && scale == 1.0 && uniform;
+            let failure = if sections {
+                actual.mismatch(Expect::Pass)
+            } else {
+                not_unsupported_at_pattern(&actual)
+            };
+            failures.extend(failure.map(|failure| {
+                format!("{strategy:?} at scale {scale}, uniform {uniform}: {failure}")
+            }));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+const MATRIX_FLAT: CutterShape = CutterShape::Flat { diameter: 0.8 };
+const MATRIX_BALL: CutterShape = CutterShape::Ball { diameter: 0.8 };
+
+fn floor_with(probe: &Probe<'_>, stepover_mm: f64, cutter: CutterShape) -> Observation {
+    let pattern = FloorFinish::new(FloorOptions {
+        stepover_mm,
+        wall_allowance_mm: 0.0,
+        floor_allowance_mm: 0.02,
+        pattern: FloorPattern::Parallel {
+            angle_rad: Some(0.0),
+            zigzag: false,
+        },
+        boundary_cleanup: false,
+        direction: FloorDirection::Climb,
+        detect_z: Some(0.0),
+        cut_over_holes_mm: 0.0,
+    });
+    probe.plan(&pattern, cutter, pattern.link_options(0.30, 0.27), |op| {
+        op.region = None;
+        op.projection = Projection::CheckOnlyAnalytic;
+    })
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "the public gate planning callback returns the hole planner's PlanError"
+)]
+fn spot_with(probe: &Probe<'_>, retract_mm: f64) -> Observation {
+    let diameter = 0.8;
+    let mouth = probe.chart.lift(Point2::ZERO, 0.24).unwrap().point;
+    let pattern = Holes {
+        holes: vec![Hole {
+            mouth,
+            axis: probe.axis,
+            depth_mm: 0.12,
+            diameter_mm: diameter,
+            through: false,
+            thread_pitch_mm: None,
+            thread: None,
+            tip_depth_mm: Some(0.12),
+        }],
+        axis: probe.axis,
+        kind: HoleKind::SpotDrill,
+        tool_diameter_mm: diameter,
+        point_angle_rad: None,
+        spot_diameter_mm: None,
+        peck_mm: None,
+        chip_break_mm: None,
+        dwell_s: None,
+        bore_stop: false,
+        tap_pitch_mm: None,
+        tap_lead_mm: None,
+        tap_pilot_diameter_mm: None,
+        helix_pitch_mm: None,
+        bore_finish_allowance_mm: None,
+        thread_mill: None,
+        breakthrough_mm: 0.0,
+        axial_stock_mm: 0.0,
+        radial_stock_mm: 0.0,
+        retract_mm,
+        initial_clearance_mm: None,
+        r_plane: None,
+    };
+    probe.plan_with(
+        &pattern,
+        CutterShape::Drill {
+            diameter,
+            point_angle: std::f64::consts::FRAC_PI_2,
+        },
+        LinkOptions::default(),
+        |op| op.region = None,
+        |op, input| {
+            chain::with_planning_environment(op, input, |job, env, linker| {
+                Ok(pattern.plan(job, env, linker)?.path)
+            })
+        },
+    )
+}
+
+/// Floor finishing and hole cycles check their own parameters before the
+/// chart, so on the cylinder coupon a zero stepover, a ball cutter for a
+/// floor, or a zero retract is still an invalid input, while the same
+/// operations with valid parameters are an unsupported chart.
+#[test]
+fn invalid_parameters_on_a_cylinder_chart_stay_invalid_input() {
+    let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
+    let invalid = Expect::RefuseCode("plan.invalid_input");
+    let cases: [(
+        Strategy,
+        &str,
+        Option<Expect>,
+        &dyn Fn(&Probe<'_>) -> Observation,
+    ); 5] = [
+        (Strategy::Floor, "valid", None, &|probe| {
+            floor_with(probe, 0.55, MATRIX_FLAT)
+        }),
+        (Strategy::Floor, "zero stepover", Some(invalid), &|probe| {
+            floor_with(probe, 0.0, MATRIX_FLAT)
+        }),
+        (Strategy::Floor, "ball cutter", Some(invalid), &|probe| {
+            floor_with(probe, 0.55, MATRIX_BALL)
+        }),
+        (Strategy::Holes, "valid", None, &|probe| {
+            spot_with(probe, 0.45)
+        }),
+        (Strategy::Holes, "zero retract", Some(invalid), &|probe| {
+            spot_with(probe, 0.0)
+        }),
+    ];
+    let mut failures = Vec::new();
+    for (strategy, case, expect, run) in cases {
+        let coupon = Coupon::new(strategy, ChartKind::Cylinder, tolerance);
+        let actual = observe_fixed(
+            strategy,
+            ChartKind::Cylinder,
+            &coupon,
+            coupon.chart.as_ref(),
+            tolerance,
+            run,
+        );
+        let failure = match expect {
+            Some(expect) => actual.mismatch(expect),
+            None => not_unsupported_at_pattern(&actual),
+        };
+        failures.extend(failure.map(|failure| format!("{strategy:?} with {case}: {failure}")));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

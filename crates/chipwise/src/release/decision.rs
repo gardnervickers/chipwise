@@ -5,14 +5,12 @@
 use std::collections::BTreeSet;
 
 use chipwise_cam::{Planned, SetupProgram};
-use chipwise_finding::{Class, Code, Finding};
+use chipwise_finding::{Class, Code, Finding, FindingEvidence, Severity, code};
 use chipwise_post::tcp;
 use serde::{Deserialize, Serialize};
 
 use super::{Hold, Problem, blocks_post, can_accept, plan_holds};
 use crate::{post::program_identity, program::has_collision, replay::Replay};
-
-pub const VERIFICATION_PENDING: &str = "Run verification for the current job revision";
 
 /// Evidence kept independently of the host's text, groups and display coordinates.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,7 +73,7 @@ pub struct OperationDecision {
     pub planning_finding: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupDecision {
     pub setup: String,
@@ -83,16 +81,102 @@ pub struct SetupDecision {
     pub replayed_identity: Option<String>,
     pub program_identity: Option<String>,
     pub coverage: Option<Coverage>,
+    /// Each distinct line of `holds`, for showing.
     pub reasons: Vec<String>,
+    /// Everything that holds the program, each by its own cause. A host
+    /// decides and locates from these, never from the lines.
+    pub holds: Vec<HeldBy>,
     pub eligible: bool,
+}
+
+/// One thing that holds a setup's program.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HeldBy {
+    /// What holds it.
+    #[serde(flatten)]
+    pub cause: HoldCause,
+    /// The line shown for it.
+    pub text: String,
+}
+
+/// What holds a program, apart from how it is worded.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum HoldCause {
+    /// A blocker the planner or the host reports, by its kind ([Hold]).
+    Blocker { kind: String },
+    /// A finding: a blocking replay finding nobody accepted, the post's
+    /// refusal, or a missing or different replay.
+    Finding { finding: FindingEvidence },
+}
+
+impl HeldBy {
+    fn finding(&self) -> Option<&Finding> {
+        match &self.cause {
+            HoldCause::Finding { finding } => Some(&finding.finding),
+            HoldCause::Blocker { .. } => None,
+        }
+    }
+
+    /// No replay covers the program yet.
+    pub fn is_verification_pending(&self) -> bool {
+        self.finding()
+            .is_some_and(|finding| finding.code == code::VERIFICATION_PENDING)
+    }
+}
+
+impl SetupDecision {
+    /// No replay covers this program yet.
+    pub fn awaits_verification(&self) -> bool {
+        self.holds.iter().any(HeldBy::is_verification_pending)
+    }
+
+    /// Something besides a missing replay holds this program.
+    pub fn held_for_cause(&self) -> bool {
+        self.holds.iter().any(|held| !held.is_verification_pending())
+    }
+
+    /// The findings among the holds.
+    pub fn findings(&self) -> impl Iterator<Item = &Finding> {
+        self.holds.iter().filter_map(HeldBy::finding)
+    }
 }
 
 /// What the post could produce, before deciding whether to hand it over.
 #[doc(hidden)]
 pub enum Candidate<'a> {
     Posted(&'a tcp::Posted),
-    Failed(&'a str),
+    /// The post's refusal, as [crate::post::failure_finding] gives it.
+    Failed(&'a Finding),
     NoMotion,
+}
+
+/// A hold repeated exactly is held once; equal words from different causes,
+/// or from findings in different places, are different holds.
+fn add_hold(holds: &mut Vec<HeldBy>, cause: HoldCause, text: String) {
+    let held = HeldBy { cause, text };
+    if !holds.contains(&held) {
+        holds.push(held);
+    }
+}
+
+/// Each distinct line of the holds, in order.
+fn lines(holds: &[HeldBy]) -> Vec<String> {
+    let mut lines = Vec::<String>::new();
+    for held in holds {
+        if !lines.contains(&held.text) {
+            lines.push(held.text.clone());
+        }
+    }
+    lines
+}
+
+/// A hold about whether the evidence belongs to this program.
+fn stale(code: Code, setup: &str) -> Finding {
+    Finding {
+        setup: Some(setup.to_owned()),
+        ..Finding::new(code, Class::Stale, Severity::Error)
+    }
 }
 
 /// The host checks freshness before supplying evidence. Extra holds are
@@ -106,18 +190,18 @@ pub fn decide(
     accepted: &BTreeSet<String>,
     extra: &[Hold],
 ) -> SetupDecision {
-    let mut reasons = Vec::new();
-    let mut hold = |reason: String| {
-        if !reasons.contains(&reason) {
-            reasons.push(reason);
-        }
+    let mut holds = Vec::<HeldBy>::new();
+    let mut hold = |cause, text| add_hold(&mut holds, cause, text);
+    let blocker = |kind: &str| HoldCause::Blocker { kind: kind.into() };
+    let finding = |finding: &Finding| HoldCause::Finding {
+        finding: finding.into(),
     };
     for reason in plan_holds(planned)
         .iter()
         .chain(extra)
         .filter(|h| h.holds(&setup.setup))
     {
-        hold(reason.text.clone());
+        hold(blocker(&reason.kind), reason.text.clone());
     }
     let mut emitted = BTreeSet::new();
     let program_identity = match candidate {
@@ -131,32 +215,39 @@ pub fn decide(
             );
             Some(program_identity(&program.text))
         }
-        Candidate::Failed(reason) => {
-            hold(format!("Setup {}: {reason}", setup.setup));
+        Candidate::Failed(refusal) => {
+            hold(
+                finding(refusal),
+                format!("Setup {}: {}", setup.setup, refusal.text()),
+            );
             None
         }
         Candidate::NoMotion => None,
     };
     if has_collision(planned, &setup.setup) {
-        hold("Resolve the toolpath collision before posting.".into());
+        hold(
+            blocker("collision"),
+            "Resolve the toolpath collision before posting.".into(),
+        );
     }
     if let Some(replay) = replay {
-        for finding in &replay.findings {
-            let problem = Problem::of(finding);
-            let reviewed = can_accept(&problem) && accepted.contains(&finding.id());
+        for found in &replay.findings {
+            let problem = Problem::of(found);
+            let reviewed = can_accept(&problem) && accepted.contains(&found.id());
             if blocks_post(&problem.accepted(reviewed)) {
-                hold(finding.text());
+                hold(finding(found), found.text());
             }
         }
         if program_identity.is_some() && replay.program != program_identity {
-            hold(format!(
-                "Setup {}: this program differs from the one verification replayed. Verify again.",
-                setup.setup
-            ));
+            let differs = stale(code::PROGRAM_DIFFERS, &setup.setup);
+            let text = format!("Setup {}: {}", setup.setup, differs.text());
+            hold(finding(&differs), text);
         }
     } else if !setup.toolpaths.is_empty() {
-        hold(VERIFICATION_PENDING.into());
+        let pending = stale(code::VERIFICATION_PENDING, &setup.setup);
+        hold(finding(&pending), pending.text());
     }
+    let reasons = lines(&holds);
     let operations = planned
         .job
         .operations
@@ -197,10 +288,108 @@ pub fn decide(
     SetupDecision {
         setup: setup.setup.clone(),
         operations,
-        eligible: program_identity.is_some() && reasons.is_empty(),
+        eligible: program_identity.is_some() && holds.is_empty(),
         program_identity,
         replayed_identity: replay.and_then(|r| r.program.clone()),
         coverage: replay.map(|r| r.coverage.clone()),
         reasons,
+        holds,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_finding::{At, Frame};
+
+    use super::*;
+
+    fn decision(holds: Vec<HeldBy>) -> SetupDecision {
+        SetupDecision {
+            setup: "top".into(),
+            operations: Vec::new(),
+            replayed_identity: None,
+            program_identity: None,
+            coverage: None,
+            reasons: lines(&holds),
+            holds,
+            eligible: false,
+        }
+    }
+
+    fn found(finding: &Finding) -> HoldCause {
+        HoldCause::Finding {
+            finding: finding.into(),
+        }
+    }
+
+    /// A program waiting only on its replay reads as checking; any other
+    /// hold reads as held. Both are read from each hold's cause, so a
+    /// blocker worded exactly as the missing replay is still a blocker,
+    /// though the two show as one line.
+    #[test]
+    fn a_missing_replay_is_told_from_other_holds_by_cause_not_words() {
+        let pending = stale(code::VERIFICATION_PENDING, "top");
+        let line = pending.text();
+        let mut holds = Vec::new();
+        add_hold(&mut holds, found(&pending), line.clone());
+        let waiting = decision(holds.clone());
+        assert!(waiting.awaits_verification() && !waiting.held_for_cause());
+
+        let blocker = HoldCause::Blocker {
+            kind: "fixture".into(),
+        };
+        add_hold(&mut holds, blocker, line.clone());
+        let both = decision(holds);
+        assert_eq!(both.reasons, [line]);
+        assert_eq!(both.holds.len(), 2);
+        assert!(both.awaits_verification() && both.held_for_cause());
+
+        let refused = Finding {
+            setup: Some("top".into()),
+            ..Finding::new(
+                Code::scoped(code::POST, "unsupported_machine"),
+                Class::Unsupported,
+                Severity::Error,
+            )
+        };
+        let mut holds = Vec::new();
+        add_hold(&mut holds, found(&refused), "Setup top: no TCP".into());
+        let refused = decision(holds);
+        assert!(!refused.awaits_verification() && refused.held_for_cause());
+        assert_eq!(refused.findings().count(), 1);
+        assert!(!decision(Vec::new()).held_for_cause());
+    }
+
+    /// Two findings worded alike in different places are two holds, each
+    /// with its own identity, shown as one line; the same finding held
+    /// twice is one hold.
+    #[test]
+    fn findings_with_the_same_words_in_different_places_are_held_apart() {
+        let gouge = |z| Finding {
+            setup: Some("top".into()),
+            op: Some("finish".into()),
+            at: Some(At {
+                frame: Frame::Setup,
+                xyz: [1.0, 2.0, z],
+            }),
+            ..Finding::new(code::GOUGE, Class::Gouge, Severity::Error)
+        };
+        let (high, low) = (gouge(-1.0), gouge(-4.0));
+        assert_eq!(high.text(), low.text());
+        let mut holds = Vec::new();
+        for finding in [&high, &low, &high] {
+            add_hold(&mut holds, found(finding), finding.text());
+        }
+        let held = decision(holds);
+        assert_eq!(held.reasons, [high.text()]);
+        let ids: Vec<_> = held.findings().map(Finding::id).collect();
+        assert_eq!(ids, [high.id(), low.id()]);
+        assert!(held.held_for_cause());
+
+        let value = serde_json::to_value(&held.holds[1]).unwrap();
+        assert_eq!(value["type"], "finding");
+        assert_eq!(value["finding"]["id"], low.id());
+        assert_eq!(value["finding"]["at"]["xyz"][2], -4.0);
+        assert_eq!(value["text"], low.text());
     }
 }

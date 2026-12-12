@@ -525,8 +525,7 @@ fn offset(
 fn validate(ctx: &PatternCtx<'_>, settings: &Settings, edges: &[Edge]) -> Result<(), PlanError> {
     let positive = |number: f64| number.is_finite() && number > 0.0;
     let nonnegative = |number: f64| number.is_finite() && number >= 0.0;
-    if !matches!(ctx.chart.standard(), Some(StandardChart::Plane(_)))
-        || !positive(settings.width)
+    if !positive(settings.width)
         || !settings.tip_offset.is_none_or(nonnegative)
         || !settings.max_pass_width.is_none_or(positive)
         || !nonnegative(settings.stock_to_leave)
@@ -534,7 +533,16 @@ fn validate(ctx: &PatternCtx<'_>, settings: &Settings, edges: &[Edge]) -> Result
         return Err(error(
             ctx,
             None,
-            "Supply a planar chart, positive chamfer and pass widths, and nonnegative tip offset and stock to leave.",
+            "Supply positive chamfer and pass widths, and nonnegative tip offset and stock to leave.",
+        ));
+    }
+    if !matches!(ctx.chart.standard(), Some(StandardChart::Plane(_))) {
+        return Err(PlanError::new(
+            ctx.op,
+            Stage::Pattern,
+            None,
+            PlanErrorKind::UnsupportedChart,
+            "Chamfering requires a planar chart.",
         ));
     }
     for edge in edges {
@@ -592,4 +600,87 @@ fn error(ctx: &PatternCtx<'_>, at: Option<Point3>, message: impl Into<String>) -
         PlanErrorKind::InvalidInput,
         message,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::FRAC_PI_4;
+
+    use chipwise_camcore::chart::{Chart, CylinderChart, PlaneChart};
+    use chipwise_cutter::{Cutter, CutterShape};
+    use chipwise_geom::{Rigid, Unit3, glam::DQuat, tolerance::ToleranceBudget};
+    use chipwise_toolpath::OpId;
+
+    use super::*;
+
+    /// Chamfering offsets its edges in a named plane. Its settings are
+    /// checked before the chart, so they are invalid on any chart; a cylinder
+    /// is an unsupported chart; and each edge is read only on a plane.
+    #[test]
+    fn chamfer_unsupported_chart_after_invalid_parameters() {
+        let plane = PlaneChart::new(
+            Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+        );
+        let cylinder = CylinderChart::new(Point3::ZERO, Unit3::X, 2.0, 0.0).unwrap();
+        let cutter = Cutter::new(
+            CutterShape::Chamfer {
+                diameter: 1.2,
+                tip_diameter: 0.16,
+                half_angle: FRAC_PI_4,
+            },
+            2.0,
+        )
+        .unwrap();
+        let op = OpId("chamfer".into());
+        let tolerance = ToleranceBudget::finishing();
+        let cancellation = Default::default();
+        let settings = Settings {
+            width: 0.24,
+            tip_offset: Some(0.1),
+            max_pass_width: None,
+            stock_to_leave: 0.0,
+        };
+        let zero_width = Settings {
+            width: 0.0,
+            ..settings.clone()
+        };
+        let edge = Edge {
+            id: "south".into(),
+            curve: Seg2::Line {
+                from: Point2::new(-1.6, -1.5),
+                to: Point2::new(1.6, -1.5),
+            },
+            top: 0.0,
+            faces: vec![],
+            modeled: None,
+            wall_draft: 0.0,
+        };
+        let unplaced = Edge {
+            top: f64::NAN,
+            ..edge.clone()
+        };
+        let refusal = |chart: &dyn Chart, settings: &Settings, edge: &Edge| {
+            let ctx = PatternCtx {
+                op: &op,
+                chart,
+                region: None,
+                cutter: &cutter,
+                tolerance: &tolerance,
+                stock: None,
+                depth: 0.0,
+                cancellation: &cancellation,
+            };
+            validate(&ctx, settings, std::slice::from_ref(edge))
+                .err()
+                .map(|error| (error.stage, error.kind, error.location))
+        };
+        let invalid = Some((Stage::Pattern, PlanErrorKind::InvalidInput, None));
+        let unsupported = Some((Stage::Pattern, PlanErrorKind::UnsupportedChart, None));
+        assert_eq!(refusal(&plane, &settings, &edge), None);
+        assert_eq!(refusal(&plane, &zero_width, &edge), invalid);
+        assert_eq!(refusal(&plane, &settings, &unplaced), invalid);
+        assert_eq!(refusal(&cylinder, &settings, &edge), unsupported);
+        assert_eq!(refusal(&cylinder, &zero_width, &edge), invalid);
+        assert_eq!(refusal(&cylinder, &settings, &unplaced), unsupported);
+    }
 }

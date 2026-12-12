@@ -15,6 +15,8 @@ mod edits;
 mod finish;
 #[path = "api/libraries.rs"]
 mod libraries;
+#[path = "api/loads.rs"]
+mod loads;
 #[path = "api/post.rs"]
 mod post;
 #[allow(dead_code)] // tests/sample_parts.rs uses the rest.

@@ -34,12 +34,12 @@ pub use commit::{
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
     EngagementHeading, EngagementSample, EngagementSeries, EngagementSummary,
-    EngagementSummarySample, ReplayEngagement, ReplayEngagementSample,
+    EngagementSummarySample, ReplayBandSample, ReplayEngagement, ReplayEngagementSample,
 };
 pub use probe::{Presence, ProbeResult, Region};
 pub use rest::RestRegion;
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
-pub use snapshot::{Built, StockBuilder, StockSnapshot, stock_refusal};
+pub use snapshot::{Built, StockBuilder, StockSnapshot, box_snapshot, stock_refusal};
 pub use views::{Bitmap, DropField, Grid2, HeightField};
 
 pub use chipwise_cutter::{Assembly, Profile};
@@ -82,7 +82,11 @@ pub enum StockError {
     Toolpath(Vec<chipwise_toolpath::ValidationError>),
     UnknownTool(ToolId),
     MissingSpindleSpeed,
-    UnsupportedProfile { tool: ToolId, detail: String },
+    UnsupportedProfile {
+        tool: ToolId,
+        detail: String,
+    },
+    UnsupportedEngagement,
     AnalyticCommit,
     Geometry(String),
     Simulation(String),
@@ -103,6 +107,9 @@ impl fmt::Display for StockError {
             Self::UnknownTool(tool) => write!(f, "No assembly for tool {}", tool.0),
             Self::MissingSpindleSpeed => f.write_str("Per-revolution feed requires spindle RPM"),
             Self::UnsupportedProfile { tool, detail } => write!(f, "Tool {}: {detail}", tool.0),
+            Self::UnsupportedEngagement => {
+                f.write_str("This stock snapshot cannot replay chronological cutter engagement")
+            }
             Self::AnalyticCommit => {
                 f.write_str("Convert with DexelStock::from_analytic before committing")
             }
@@ -144,6 +151,7 @@ impl StockError {
             Self::UnknownTool(_) => ("unknown_tool", Class::Unsupported),
             Self::MissingSpindleSpeed => ("missing_spindle_speed", Class::Unsupported),
             Self::UnsupportedProfile { .. } => ("unsupported_profile", Class::Unsupported),
+            Self::UnsupportedEngagement => ("unsupported_engagement", Class::Unsupported),
             Self::AnalyticCommit => ("analytic_commit", Class::Unsupported),
             Self::Geometry(_) => ("geometry", Class::Unsupported),
             Self::Simulation(_) => ("simulation", Class::Inconclusive),

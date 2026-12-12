@@ -4,10 +4,11 @@
 // marks are the dangers the replay found, each a click away.
 import { useMemo, useRef, useState, useLayoutEffect } from 'preact/hooks';
 import { moveCss, moveLabel } from '../../view/moves.js';
-import { S, clockSig, version } from '../app/state.ts';
+import { S, clockSig, redraw, version } from '../app/state.ts';
 import { SPEEDS, collisionStops, scrubTo, setSpeed, showMark, stepSpeed, togglePlay } from '../app/plan.ts';
 import { clock } from '../lib/format.ts';
 import { Icon, cx } from './kit.tsx';
+import { Loads } from './Loads.tsx';
 
 const W = 1000;
 const whole = new Intl.NumberFormat('en-US', {maximumFractionDigits:0});
@@ -115,6 +116,7 @@ function Track({timeline, L}: {timeline: any, L: Layout}) {
           <rect class="pf" x={L.x[j][0]} y={26} height={2} width={j < k ? L.x[j][1] - L.x[j][0] : j === k ? Math.max(0, head - L.x[j][0]) : 0} />
         </g>)}
         {burn && <path d={burn} fill="rgba(245,165,36,.28)" stroke="#f5a524" stroke-width="1.5" vector-effect="non-scaling-stroke" />}
+        {S.showLoads && <Loads timeline={timeline} x={L.x} width={width} units={W} />}
       </svg>
       <div class="ticks">{ticks.map((tk) => <span key={tk.k} class={tk.k === k ? 'on' : ''} style={{left:`${(tk.mid / W * 100).toFixed(2)}%`, maxWidth:`${Math.max(24, tk.room).toFixed(0)}px`}} title={tk.title}>{tk.label}</span>)}</div>
       <div class="marks">{marks.map((m) => {
@@ -154,6 +156,8 @@ export function Timeline() {
       <span class="now">{label}</span>
       <Motion motion={motion} />
       <span class="num clock">{timeline.total ? `${clock(t)} / ${clock(timeline.total)}` : ''}</span>
+      <button class="toggle-loads" aria-pressed={S.showLoads} title={S.showLoads ? "Hide estimated loads" : "Show estimated spindle load and peak cutter force"}
+        onClick={() => { S.showLoads = !S.showLoads; redraw(); }}>Loads</button>
       <span class="speed" role="group" aria-label="Playback speed">
         <button onClick={() => stepSpeed(-1)} disabled={S.speed === SPEEDS[0]} title="Slower ( [ key )" aria-label="Slower">−</button>
         <select value={String(S.speed)} title="Playback speed. 1× is real machine time." aria-label="Playback speed"

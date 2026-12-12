@@ -281,3 +281,67 @@ fn a_crease_shorter_than_the_ball_radius_is_not_a_pencil_pass() {
         );
     }
 }
+
+/// Pencil checks its cutter and spacing before it reads the residue's plane,
+/// so a zero stepover or a flat cutter is invalid on any chart, while a
+/// cylinder chart with valid parameters is unsupported, located at the
+/// chart origin.
+#[test]
+fn pencil_invalid_parameters_before_an_unsupported_chart() {
+    use chipwise_camcore::{
+        chart::{Chart, ChartGeometry, CylinderChart},
+        pipeline::{PlanErrorKind, Stage},
+    };
+    use chipwise_geom::Unit3;
+
+    let part = channel(0.3).unwrap();
+    let bvh = Bvh::new(&part);
+    let plane = support::chart();
+    let cylinder = CylinderChart::new(Point3::ZERO, Unit3::X, 2.0, 0.0).unwrap();
+    let ball = Cutter::new(CutterShape::Ball { diameter: 1.4 }, 3.0).unwrap();
+    let flat = Cutter::new(CutterShape::Flat { diameter: 1.4 }, 3.0).unwrap();
+    let notes = Mutex::new(Vec::new());
+    let refusal = |chart: &dyn Chart, cutter: &Cutter, stepover_mm| {
+        let error = Pencil {
+            part: &bvh,
+            settings: support::reference(),
+            offset_passes: 0,
+            stepover_mm,
+            cut_feed: 100.0,
+            notes: &notes,
+        }
+        .generate(&PatternCtx {
+            chart,
+            ..support::context(&plane, cutter)
+        })
+        .unwrap_err();
+        (error.stage, error.kind)
+    };
+    let invalid = (Stage::Pattern, PlanErrorKind::InvalidInput);
+    for chart in [&plane as &dyn Chart, &cylinder] {
+        assert_eq!(refusal(chart, &ball, 0.0), invalid);
+        assert_eq!(refusal(chart, &flat, 0.2), invalid);
+    }
+    let error = Pencil {
+        part: &bvh,
+        settings: support::reference(),
+        offset_passes: 0,
+        stepover_mm: 0.2,
+        cut_feed: 100.0,
+        notes: &notes,
+    }
+    .generate(&PatternCtx {
+        chart: &cylinder,
+        ..support::context(&plane, &ball)
+    })
+    .unwrap_err();
+    assert_eq!(error.finding().code.as_str(), "plan.unsupported_chart");
+    assert_eq!(
+        (error.stage, error.kind, error.location),
+        (
+            Stage::Pattern,
+            PlanErrorKind::UnsupportedChart,
+            Some(cylinder.lift(Point2::ZERO, 0.0).unwrap().point)
+        )
+    );
+}

@@ -2,8 +2,10 @@
 
 use std::fmt;
 
+use chipwise_finding::Finding;
+
 /// Why a library call did not produce its result.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
     /// The host canceled the call. Nothing from the interrupted work is kept.
@@ -19,8 +21,9 @@ pub enum Error {
     Catalog(String),
     /// A result was made from another document snapshot or another plan.
     Stale,
-    /// A setup could not be replayed.
-    Simulation(String),
+    /// A setup could not be replayed. Each finding says why, located where
+    /// the layer that failed knows the place.
+    Simulation(Vec<Finding>),
     /// Posting is refused while these stand: each is a blocking finding or
     /// a plan-level reason, as one line.
     Blocked(Vec<String>),
@@ -64,11 +67,25 @@ impl fmt::Display for Error {
             Self::Blocked(reasons) => {
                 write!(formatter, "Posting is blocked: {}", reasons.join("; "))
             }
+            Self::Simulation(findings) => {
+                for (index, finding) in findings.iter().enumerate() {
+                    if index > 0 {
+                        formatter.write_str("; ")?;
+                    }
+                    formatter.write_str(&finding.text())?;
+                    if let Some(op) = &finding.op {
+                        write!(formatter, " in {op}")?;
+                    }
+                    if let Some(line) = finding.line {
+                        write!(formatter, " on line {line}")?;
+                    }
+                }
+                Ok(())
+            }
             Self::InvalidPart(message)
             | Self::InvalidJob(message)
             | Self::Plan(message)
             | Self::Catalog(message)
-            | Self::Simulation(message)
             | Self::Post(message) => formatter.write_str(message),
         }
     }

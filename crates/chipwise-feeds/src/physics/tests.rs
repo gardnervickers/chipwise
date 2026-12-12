@@ -211,3 +211,99 @@ fn reused_station_preserves_volume_and_load_height() {
     close(c.centroid_from_tip_mm, 11.0);
     assert!(c.holder_moment_n_mm < a.holder_moment_n_mm && c.deflection_mm < a.deflection_mm);
 }
+
+fn edge_profile(geometry: &str) -> ProfileSnapshot {
+    let mut p = profiles();
+    p.family.geometry = geometry.into();
+    p.tool.family = geometry.into();
+    p.family.name = geometry.into();
+    p.family.ballnose = geometry == "ball";
+    p.tool.ballnose = p.family.ballnose;
+    p.tool.diameter_mm = 8.;
+    p.tool.corner_radius_mm = None;
+    p.tool.tip_diameter_mm = None;
+    p.tool.included_angle_deg = None;
+    p.tool.helix_angle_deg = 0.;
+    p.tool.flutes = 3;
+    p
+}
+
+fn slot(p: &ProfileSnapshot, depth: f64) -> Prediction {
+    PreparedCut::new(p, None)
+        .unwrap()
+        .evaluate(
+            MOTION,
+            Contact::Lateral(&[Band {
+                z_from_tip_mm: [0., depth],
+                arcs: &[[-PI / 2., PI / 2.]],
+            }]),
+        )
+        .unwrap()
+}
+
+#[test]
+fn square_and_angled_inserts_preserve_volume_and_thin_the_chip() {
+    let mut p = edge_profile("face");
+    let square = slot(&p, 1.);
+    let advance = square.advance_per_tooth_mm;
+    close(advance, MOTION.center_mm_min / (3. * MOTION.rpm));
+    let full = square.loads.unwrap();
+    close(full.area_mm2, 8.);
+    close(full.max_chip_mm, advance);
+    p.tool.tip_diameter_mm = Some(4.);
+    p.tool.included_angle_deg = Some(90.);
+    let taper = slot(&p, 1.).loads.unwrap();
+    // Radius 2 to 3, 45 degree entering angle.
+    close(taper.area_mm2, 5.);
+    close(taper.max_chip_mm, advance / 2f64.sqrt());
+    close(taper.mean_chip_mm, advance * 2f64.sqrt() / PI);
+    close(
+        taper.mean_tangential_force_n,
+        60_000. * taper.power_kw / (MOTION.rpm * PI * 0.005),
+    );
+    // The top millimetre is cylindrical, so the maximum recovers.
+    let both = slot(&p, 3.).loads.unwrap();
+    close(both.area_mm2, 20.);
+    close(both.max_chip_mm, advance);
+    close(both.centroid_from_tip_mm, 1.5);
+}
+
+#[test]
+fn spherical_and_toroidal_edges_integrate_to_circular_sections() {
+    let ball = edge_profile("ball");
+    let cut = slot(&ball, 4.);
+    let loads = cut.loads.unwrap();
+    close(loads.area_mm2, 8. * PI);
+    close(
+        loads.mean_chip_mm,
+        cut.advance_per_tooth_mm * 4. / (PI * PI),
+    );
+    close(loads.max_chip_mm, cut.advance_per_tooth_mm);
+    close(
+        slot(&ball, 1.).loads.unwrap().max_chip_mm,
+        cut.advance_per_tooth_mm * 7f64.sqrt() / 4.,
+    );
+    let mut bull = edge_profile("bullnose");
+    bull.tool.corner_radius_mm = Some(1.);
+    close(slot(&bull, 2.).loads.unwrap().area_mm2, 14. + PI / 2.);
+    assert!(PreparedCut::new(&bull, None)
+        .unwrap()
+        .station(Contact::StraightWall {
+            width_mm: 1.,
+            depth_mm: 1.
+        })
+        .is_err());
+}
+
+#[test]
+fn incomplete_or_conflicting_edges_cannot_inherit_a_cylinder() {
+    for geometry in ["drill", "bullnose", "chamfer"] {
+        assert!(PreparedCut::new(&edge_profile(geometry), None).is_err());
+    }
+    let mut p = edge_profile("face");
+    p.tool.included_angle_deg = Some(90.);
+    assert!(PreparedCut::new(&p, None).is_err());
+    p.tool.tip_diameter_mm = Some(4.);
+    p.tool.corner_radius_mm = Some(0.3);
+    assert!(PreparedCut::new(&p, None).is_err());
+}

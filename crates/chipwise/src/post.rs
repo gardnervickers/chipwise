@@ -87,6 +87,22 @@ pub fn post_setup_reusing(
     .map(|(posted, _)| posted)
 }
 
+/// Why lowering or posting `program` failed, as an error finding on its
+/// setup and, where the layer that failed names one, on its toolpath.
+pub fn failure_finding(error: &ChainError, program: &SetupProgram) -> chipwise_finding::Finding {
+    let mut finding = error.finding();
+    finding.setup = Some(program.setup.clone());
+    if finding.op.is_none() {
+        finding.op = match error {
+            ChainError::Lowering(lowering) => lowering.operation(),
+            _ => None,
+        }
+        .and_then(|index| program.toolpaths.get(index))
+        .map(|path| path.op.0.clone());
+    }
+    finding
+}
+
 /// A setup lowered and certified for one post and its requested options.
 /// Lowering certifies blends against the stock, the slowest part of posting,
 /// so an export with the replay's options reuses the replay's lowering.
@@ -408,6 +424,69 @@ mod tests {
         assert_eq!(
             header_comment(&"x".repeat(100)).map(|line| line.len()),
             Some(80)
+        );
+    }
+
+    /// A refusal to lower or post is the failing layer's own finding, on
+    /// its setup and on the toolpath the layer names by index; a reason no
+    /// layer locates keeps its words only as detail.
+    #[test]
+    fn a_refusal_is_a_finding_on_its_setup_and_the_toolpath_it_names() {
+        use chipwise_cam::{SetupProgram, chain::ChainError};
+        use chipwise_finding::{Class, code};
+        use chipwise_kinematics::LoweringError;
+        use chipwise_toolpath::{OpId, ToolId, Toolpath, ValidationCode, ValidationError};
+
+        let path = |op: &str| Toolpath {
+            op: OpId(op.into()),
+            tool: ToolId("t1".into()),
+            spans: Vec::new(),
+            tolerance: Default::default(),
+        };
+        let program = SetupProgram {
+            setup: "top".into(),
+            work_offset: "G54".into(),
+            toolpaths: vec![path("face"), path("pocket")],
+            allowances: Default::default(),
+            authorized_removal: Default::default(),
+            rotary_indexes: Default::default(),
+            incoming_stock: Default::default(),
+            stock_before: Default::default(),
+            entry_stock: None,
+        };
+        let invalid = |op| {
+            ChainError::Lowering(LoweringError::InvalidToolpath {
+                op,
+                error: Box::new(ValidationError {
+                    code: ValidationCode::EmptySpans,
+                    span: None,
+                    item: None,
+                    location: None,
+                    message: "no spans".into(),
+                }),
+            })
+        };
+        let finding = super::failure_finding(&invalid(1), &program);
+        assert_eq!(finding.code.as_str(), "lower.invalid_toolpath");
+        assert_eq!(finding.setup.as_deref(), Some("top"));
+        assert_eq!(finding.op.as_deref(), Some("pocket"));
+        assert!(finding.blocks_post());
+        // An index past the program names no toolpath rather than a wrong one.
+        assert_eq!(super::failure_finding(&invalid(2), &program).op, None);
+
+        let input = ChainError::Input("Tool t9 has no tool number".into());
+        let finding = super::failure_finding(&input, &program);
+        assert_eq!(finding.code, code::NOT_POSTED);
+        assert_eq!(finding.class, Class::Unsupported);
+        assert_eq!(finding.setup.as_deref(), Some("top"));
+        assert_eq!(finding.op, None);
+        assert_eq!(finding.detail.as_deref(), Some("Tool t9 has no tool number"));
+        assert!(finding.blocks_post());
+        // Rewording the reason keeps the finding's identity.
+        let reworded = ChainError::Input("Tool t9: no number".into());
+        assert_eq!(
+            super::failure_finding(&reworded, &program).id(),
+            finding.id()
         );
     }
 }

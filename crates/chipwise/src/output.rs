@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     Document, Engine, Error, Plan,
     post::{
-        PostHeader, clean_stem, lookup, post_setup_reusing, program_file_name, program_number,
-        resolved_options, setup_index,
+        PostHeader, clean_stem, failure_finding, lookup, post_setup_reusing, program_file_name,
+        program_number, resolved_options, setup_index,
     },
     release::{self, Candidate, ReplayEvidence, SetupDecision},
     verify::Verification,
@@ -43,7 +43,7 @@ pub struct HeldSetup {
 }
 
 /// What a post released, and the setups it held.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Posted {
     pub files: Vec<ProgramFile>,
@@ -160,10 +160,10 @@ impl Engine {
                 },
                 replay.and_then(|r| r.lowering.as_ref()),
             )
-            .map_err(|error| error.line());
+            .map_err(|error| failure_finding(&error, program));
             let decision = assess(match &posted {
                 Ok(candidate) => Candidate::Posted(candidate),
-                Err(reason) => Candidate::Failed(reason),
+                Err(finding) => Candidate::Failed(finding),
             });
             if decision.eligible {
                 files.push(ProgramFile {

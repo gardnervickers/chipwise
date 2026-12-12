@@ -1056,7 +1056,12 @@ pub(crate) fn run(
         if when_blocked == Blocked::Refuse {
             link_options.skip_unlinkable = false;
         }
-        let attempt = |op: &OpInput<'_>, link_options| {
+        // Planning and its collision preview see the same part.
+        let on_part = |op: &OpInput<'_>,
+                       link_options,
+                       plan: &dyn Fn(
+            chain::PlanInput<'_, '_>,
+        ) -> Result<PlannedOperation, NextPlanError>| {
             operation_chain.with_input(op, link_options, |input| {
                 let input = if operation.kind() == spec::targets::EDGE_CHAMFER
                     && let Some(surface) = part.chamfer_surface()
@@ -1071,6 +1076,11 @@ pub(crate) fn run(
                 } else {
                     input
                 };
+                plan(input)
+            })
+        };
+        let attempt = |op: &OpInput<'_>, link_options| {
+            on_part(op, link_options, &|input| {
                 if op.pattern.prepared_posted_step().is_some() {
                     return chain::preview_prepared(op, input, inputs.contact_backend);
                 }
@@ -1215,7 +1225,7 @@ pub(crate) fn run(
                 Chain::Custom(_) => strategy.and_then(|strategy| strategy.preview),
             };
             let preview = if let Some(previewed) = previewed {
-                match operation_chain.with_input(op, link_options.clone(), |input| {
+                match on_part(op, link_options.clone(), &|input| {
                     previewed(op, input, inputs.contact_backend)
                 }) {
                     Err(error) if inputs.cancellation.is_cancelled() => return Err(error),

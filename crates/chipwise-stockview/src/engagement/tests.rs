@@ -73,6 +73,7 @@ fn chronological_fixture(count: usize, tilted: bool) -> (PlanningStock, Vec<Moti
         .into_iter()
         .enumerate()
         .map(|(item, pose)| Motion {
+            distance_mm: [item as f64, (item + 1) as f64],
             pose,
             ends: [pose.from, pose.to].map(|end| Pose {
                 tip: chipwise_geom::Point3::from_array(end.tip),
@@ -350,11 +351,12 @@ fn chronological_packets_match_point_probes_across_thread_counts() {
     let axial_resolution = 0.25 / 2.0_f64.sqrt();
     let scalar = along_with::<false, true, _>(
         &sim,
-        blank,
+        Some(blank),
         &moves,
         profile,
         DENSITY,
         axial_resolution,
+        None,
         full_sample,
     )
     .unwrap();
@@ -364,7 +366,16 @@ fn chronological_packets_match_point_probes_across_thread_counts() {
             .build()
             .unwrap();
         let batched = pool
-            .install(|| along(&sim, blank, &moves, profile, DENSITY, axial_resolution))
+            .install(|| {
+                along(
+                    &sim,
+                    Some(blank),
+                    &moves,
+                    profile,
+                    DENSITY,
+                    axial_resolution,
+                )
+            })
             .unwrap();
         assert_eq!(scalar, batched);
         for (scalar, batched) in scalar.iter().zip(&batched) {
@@ -372,7 +383,16 @@ fn chronological_packets_match_point_probes_across_thread_counts() {
             assert_eq!(bits(&scalar.engagement), bits(&batched.engagement));
         }
         let summaries = pool
-            .install(|| along_summary(&sim, blank, &moves, profile, DENSITY, axial_resolution))
+            .install(|| {
+                along_summary(
+                    &sim,
+                    Some(blank),
+                    &moves,
+                    profile,
+                    DENSITY,
+                    axial_resolution,
+                )
+            })
             .unwrap();
         assert_eq!(summaries.samples().len(), scalar.len());
         for (summary, original) in summaries.samples().iter().zip(&scalar) {
@@ -445,8 +465,8 @@ fn stock_batch_timing() {
         .build()
         .unwrap();
     pool.install(|| {
-        let scalar = || along_with::<false, true, _>(&sim, blank, &moves, profile, DENSITY, axial_resolution, full_sample).unwrap();
-        let batch = || along(&sim, blank, &moves, profile, DENSITY, axial_resolution).unwrap();
+        let scalar = || along_with::<false, true, _>(&sim, Some(blank), &moves, profile, DENSITY, axial_resolution, None, full_sample).unwrap();
+        let batch = || along(&sim, Some(blank), &moves, profile, DENSITY, axial_resolution).unwrap();
         assert_eq!(scalar(), batch());
         let mut trials = [[0.0; 7]; 2];
         for trial in 0..trials[0].len() {
@@ -612,4 +632,112 @@ fn stock_summary_batch_timing() {
         });
         println!("snapshot engagement (600 poses, 1 thread, median of 9 alternating runs): engagement_batch {full:.3} ms, summary {summary:.3} ms, full with batched probes {packet_full:.3} ms");
     });
+}
+
+#[test]
+fn adaptive_probes_are_ordered_independently_of_worker_count() {
+    let (sim, moves) = chronological_fixture(32, true);
+    let tool = flat(2.0, 4.0);
+    let density = EngagementDensity {
+        path_step_mm: Some(0.6),
+        angular_samples: 24,
+        ..DENSITY
+    };
+    let run = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                along_adaptive(
+                    &sim,
+                    Some(StockBlank::Box(BLANK)),
+                    &moves,
+                    tool.cutter().profile(),
+                    density,
+                    0.18,
+                    0.1,
+                )
+                .unwrap()
+            })
+    };
+    let samples = run(1);
+    assert_eq!(samples, run(4));
+    assert!(samples.windows(2).all(|s| s[0].time_s < s[1].time_s));
+    for group in samples.chunk_by(|a, b| a.lowered_move == b.lowered_move) {
+        let sum: f64 = group.iter().map(|s| s.interval_fraction).sum();
+        assert!((sum - 1.0).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn refinement_cannot_exceed_the_shared_path_budget() {
+    let budget = std::sync::atomic::AtomicUsize::new(0);
+    let result = adaptive::refine(
+        1,
+        0.1,
+        &budget,
+        |_| panic!("must reserve before probing"),
+        |_, _| (),
+    );
+    assert!(matches!(result, Err(StockError::LimitExceeded(_))));
+}
+
+#[test]
+fn tip_support_requires_stock_above_each_engaged_sector() {
+    // A prior pass clears the negative angles from its floor upwards.
+    // Changing that floor by less than a cell can turn a supported wall
+    // into a mixture of wall and a residual sliver on the cleared side.
+    let tool = flat(1.0, 2.0);
+    let density = EngagementDensity {
+        angular_samples: 48,
+        axial_step_mm: 0.1,
+        path_step_mm: None,
+    };
+    let cutter = Prepared::new(tool.profile(), density, false).unwrap();
+    let engagement = |floor: f64, top: f64| {
+        let inside = |point: Point3| point.z <= top;
+        let occupied = |point: Point3| inside(point) && (point.y >= 0.0 || point.z < floor);
+        cutter
+            .evaluate::<false, true>(
+                Pose {
+                    tip: Point3::ZERO,
+                    axis: Unit3::Z,
+                },
+                Vec3::X,
+                Vec3::ZERO,
+                None,
+                None,
+                Some((0.125, &inside)),
+                Probes {
+                    point: occupied,
+                    batch: None::<fn(&[Point3], &mut [bool])>,
+                },
+            )
+            .unwrap()
+            .into_full()
+    };
+    let engaged = |e: &Engagement| {
+        e.bands
+            .iter()
+            .filter(|b| !b.angles.is_empty())
+            .map(|b| b.resolution)
+            .collect::<Vec<_>>()
+    };
+    // Same-floor material below the cutter alone is irrelevant. The last
+    // ring at 0.95 also straddles the known top of the blank, not a floor.
+    let wall = engagement(0.0, 1.0);
+    assert_eq!(engaged(&wall), vec![BandResolution::Resolved; 10]);
+    check(wall.max_angle_rad, PI / 2.0, 0.003);
+    // A thin remnant overlaps an otherwise supported wall. Keep the
+    // sampled sliver visible. The summary is for the resolved rings.
+    let mixed = engagement(0.08, 1.0);
+    let rings = engaged(&mixed);
+    assert_eq!(rings[0], BandResolution::Unresolved);
+    assert!(rings[1..].iter().all(|r| *r == BandResolution::Resolved));
+    assert!(!mixed.summary_uses_unresolved);
+    check(mixed.max_angle_rad, PI / 2.0, 0.003);
+    let thin = engagement(0.0, 0.08);
+    assert_eq!(engaged(&thin), vec![BandResolution::Unresolved]);
+    assert!(thin.summary_uses_unresolved);
 }

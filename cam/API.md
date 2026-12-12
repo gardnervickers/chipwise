@@ -414,7 +414,14 @@ is an error on its own toolpath, with a `lower.*` or `post.*` code and its
 place when the failing layer knows it. A toolpath that cannot be lowered at
 all is left out of that replay and the rest of the setup still simulates; a
 move that hits a machine body keeps its nominal motion and is marked. Only a
-setup with nothing left to replay reports `replay.unavailable`. Each
+setup with nothing left to replay reports `replay.unavailable`; a program
+that needs more sweeps than the simulator runs reports `replay.sweep_budget`
+at the move where it stopped. A superseded replay reports nothing. Each
+export decision lists its `holds`, each with its line and its cause: a
+planner or host `blocker` by `kind`, or a `finding` with its id and place
+(a blocking replay finding, the post's own refusal, also on that setup's
+`-post` check, `release.verification_pending` or `release.program_differs`).
+`reasons` are their distinct lines. Each
 verification report lists `programs`: the identity of every replayed setup
 program, a SHA-256 of its NC without comments. `POST /post` returns each
 file's `programIdentity` and blocks a file whose identity differs from the

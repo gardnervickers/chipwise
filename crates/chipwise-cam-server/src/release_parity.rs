@@ -69,6 +69,14 @@ fn hosts_agree_on_emitted_motion_omission_and_changed_instructions() {
             panic!("one setup")
         };
         assert_eq!(decision.eligible, !change, "{decision:?}");
+        // Changed instructions hold the setup by a typed finding in both
+        // hosts, not by the line that says so.
+        let differs: Vec<_> = decision
+            .findings()
+            .filter(|finding| finding.code == chipwise_finding::code::PROGRAM_DIFFERS)
+            .collect();
+        assert_eq!(differs.len(), usize::from(change), "{decision:?}");
+        assert_eq!(decision.held_for_cause(), change);
         assert_eq!(
             decision.replayed_identity == decision.program_identity,
             !change
@@ -174,6 +182,13 @@ fn hosts_agree_on_the_setup_held_by_an_overlapping_fixture() {
         top.reasons.iter().any(|s| s.contains("overlaps the stock")),
         "{top:?}"
     );
+    // The planner's blocker holds by its kind, and holds nothing else.
+    let fixture = chipwise::release::HoldCause::Blocker {
+        kind: "fixture".into(),
+    };
+    assert!(top.holds.iter().any(|held| held.cause == fixture), "{top:?}");
+    assert!(top.held_for_cause() && !top.awaits_verification());
+    assert!(bottom.holds.is_empty(), "{bottom:?}");
     assert!(!top.eligible && bottom.eligible, "{top:?} {bottom:?}");
     assert_eq!(web.files.len(), 1);
     assert_eq!(web.files[0].1, library.files[0].text);

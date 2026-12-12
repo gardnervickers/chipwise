@@ -713,6 +713,139 @@ fn chamfer_requests_a_missing_tool_only_for_selected_edges() {
     assert_eq!(error.diagnostic(&Value::Null)["code"], "no_tool");
 }
 
+/// What a stubbed chain answers a chamfer: a trimmed path, nothing left,
+/// or a collision refusal, and whether the collision reproduces on a
+/// complete route when the chamfer is planned to refuse.
+#[derive(Clone, Copy)]
+enum Trimmed {
+    Partly,
+    Nothing,
+    Refused,
+}
+
+/// Plans one chamfer edge against the stub and returns the result and the
+/// collision responses the chain was asked for, `true` for a refusal.
+fn chamfer_with(
+    trimmed: Trimmed,
+    reproduces: bool,
+) -> (Result<PlannedOperation, NextPlanError>, Vec<bool>) {
+    use chipwise_camcore::pipeline::PathCollision;
+    use chipwise_toolpath::{Feed, Move, Toolpath};
+
+    let at = Point3::new(4., 0., 0.);
+    let path = |op: &OpInput<'_>| Toolpath {
+        op: op.op.clone(),
+        tool: op.tool.clone(),
+        spans: vec![Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: vec![Move {
+                curve: Curve3::Line {
+                    from: Point3::new(0., 0., 0.),
+                    to: Point3::new(10., 0., 0.),
+                },
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(100.),
+                tag: Default::default(),
+            }]
+            .into(),
+        }],
+        tolerance: Default::default(),
+    };
+    let refusal = |op: &OpInput<'_>| {
+        PlanError::new(
+            &op.op,
+            Stage::Clearance,
+            Some(at),
+            PlanErrorKind::CollisionUnresolved,
+            "Holder cannot clear the part.",
+        )
+    };
+    let asked = std::cell::RefCell::new(Vec::new());
+    let planned = crate::engine::next_floor::tests::plan_with_stub(
+        &Planner,
+        &json!({"top_z": 0., "chamfer_paths": [{"edge_id":"edge","start":[0.,0.],"end":[10.,0.]}]}),
+        Some(&json!({"id": "chamfer-mill", "diameter": 6.})),
+        &json!({"calculated": {"feed_mm_min": 100., "plunge_mm_min": 50., "spindle_rpm": 1000.}}),
+        &|op, _| {
+            let fail = op.collision_response == CollisionResponse::Fail;
+            asked.borrow_mut().push(fail);
+            if fail {
+                // The chain's preview keeps the whole path, each collision
+                // located, or keeps the refusal when no route reproduces it.
+                if !reproduces {
+                    return Err(refusal(op).into());
+                }
+                return Ok(PlannedOperation {
+                    collisions: vec![PathCollision {
+                        span: 0,
+                        item: 0,
+                        fraction: 0.4,
+                        at,
+                        text: "Holder cannot clear the part.".into(),
+                    }],
+                    collision_refusal: Some(Box::new(refusal(op))),
+                    ..PlannedOperation::with_path(path(op), 0.)
+                });
+            }
+            match trimmed {
+                Trimmed::Partly => Ok(PlannedOperation::with_path(path(op), 0.)),
+                Trimmed::Nothing => Ok(PlannedOperation {
+                    chamfer_notes: vec![SkipNote {
+                        edge: "edge".into(),
+                        at,
+                        reason: SkipReason::Clearance,
+                        detail: None,
+                    }],
+                    ..Default::default()
+                }),
+                Trimmed::Refused => Err(refusal(op).into()),
+            }
+        },
+    );
+    (planned, asked.into_inner())
+}
+
+/// #77: a collision never takes a whole chamfer away. One that leaves it
+/// nothing to cut, whether by trimming every stretch or by refusing to
+/// link, keeps the whole path with the collision located, which blocks
+/// only posting. A chamfer the trims leave something of keeps its trimmed
+/// path and is never planned to refuse.
+#[test]
+fn a_chamfer_collisions_leave_nothing_of_keeps_its_whole_path() {
+    for trimmed in [Trimmed::Nothing, Trimmed::Refused] {
+        let (planned, asked) = chamfer_with(trimmed, true);
+        let planned = planned.unwrap();
+        assert!(planned.path.is_some());
+        assert_eq!(planned.collisions.len(), 1);
+        assert!(planned.collision_refusal.is_some());
+        assert_eq!(asked.last(), Some(&true), "{asked:?}");
+        assert_eq!(planned.spindle_rpm, Some(1000.));
+    }
+
+    let (planned, asked) = chamfer_with(Trimmed::Partly, true);
+    let planned = planned.unwrap();
+    assert!(planned.path.is_some());
+    assert!(planned.collisions.is_empty());
+    assert_eq!(asked, [false]);
+
+    // Without a collision on a complete route the trimmed outcome stands:
+    // nothing cut, the stretch named, and the refusal for a refusal.
+    let (planned, asked) = chamfer_with(Trimmed::Nothing, false);
+    let planned = planned.unwrap();
+    assert!(planned.path.is_none() && planned.collisions.is_empty());
+    assert!(
+        planned
+            .chamfer_notes
+            .iter()
+            .any(|note| note.reason == SkipReason::Clearance)
+    );
+    assert_eq!(asked.last(), Some(&true), "{asked:?}");
+    let Err(error) = chamfer_with(Trimmed::Refused, false).0 else {
+        panic!("an unreproduced refusal is kept");
+    };
+    assert!(collision_refusal(&error), "{error}");
+}
+
 #[test]
 fn chamfer_parameter_errors() {
     super::super::trace::params_tests::assert_param_errors(

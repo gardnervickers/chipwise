@@ -440,31 +440,10 @@ pub enum Chain {
     Custom(CustomChain),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ChartKind {
-    Plane,
-    Tilted,
-    Cylinder,
-}
+pub use chipwise_chain::capabilities::{AxisMode, ChartKind, Machine, Strategy};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AxisMode {
-    Fixed,
-    LeadLean,
-    /// Contact geometry determines the tool direction at each solved pose.
-    SolverOwned,
-    /// The guide policy follows the radial field, including any contact offset.
-    Radial,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Machine {
-    Xyz,
-    XyzaTable,
-    XyzacTableTable,
-}
-
-/// Passing cells for the backing library strategy in the gate's coupon matrix.
+/// The backing library strategy's name and passing cells, projected from its
+/// claims in the shared capability matrix.
 /// See [StrategySpec::app_supported] for the modes exposed by the application.
 pub struct Capabilities {
     pub library: Option<&'static str>,
@@ -1228,7 +1207,7 @@ static SPECS: &[StrategySpec] = &[
                 ],
                 CLEARANCE_LAST,
             ),
-            capabilities::UNMAPPED,
+            capabilities::SLOT,
             || Box::new(next_slot::Planner),
         )
     },
@@ -1297,6 +1276,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::CHAMFER_FIELDS,
         overrides: client::CHAMFER,
         chain: Chain::Custom(chamfer::checked_path),
+        preview: Some(chamfer::preview_path),
         targets: targets::CHAMFER,
         cutting: cutting::CHAMFER,
         naming: naming::CHAMFER,

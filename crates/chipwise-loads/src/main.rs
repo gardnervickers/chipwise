@@ -16,6 +16,7 @@ const HELP: &str =
 chipwise-loads path --profile FILE --stock FILE --path FILE [--plot NEW.html]
 
 Both commands print JSON. Profile is a normalized Chipwise ProfileSnapshot.
+Use path for flat, face, ball, bullnose or chamfer mills. Wall requires a cylindrical edge.
 Options: --range NAME --min-chip MM --max-chip MM --max-force N
          --max-deflection MM --max-stress MPA --feed-cap MM/MIN
 Use --max-chip and --feed-cap together to allow local feed increases.

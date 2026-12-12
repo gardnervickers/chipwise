@@ -6,6 +6,7 @@ use std::f64::consts::{FRAC_PI_2 as HALF_PI, PI, TAU};
 #[derive(Clone, Copy)]
 pub(super) struct Geometry {
     pub area: f64,
+    pub effective_radius: f64,
     pub mean: f64,
     pub max: f64,
     pub centroid: f64,
@@ -26,6 +27,11 @@ impl PreparedCut {
     }
 
     pub(super) fn wall(&self, width: f64, depth: f64) -> Result<Geometry, FeedsError> {
+        if self.edge != super::MillingEdge::Cylinder {
+            return Err(FeedsError::new(
+                "profiled cutting edges require axial contact bands",
+            ));
+        }
         self.check_height([0.0, depth])?;
         let tool = &self.profiles.tool;
         let immersion = width / tool.diameter_mm;
@@ -36,6 +42,7 @@ impl PreparedCut {
         let lag = 2.0 * depth * tan(tool.helix_angle_deg.to_radians()) / tool.diameter_mm;
         Ok(Geometry {
             area: width * depth,
+            effective_radius: tool.diameter_mm / 2.,
             mean: 2.0 * immersion / angle,
             max: if immersion >= 0.5 {
                 1.0
@@ -55,6 +62,7 @@ impl PreparedCut {
         let mut last = 0.0;
         let (mut projected, mut measure, mut moment, mut max) = (0.0, 0.0, 0.0, 0.0_f64);
         let mut waves = Vec::new();
+        let mut area = 0.;
         for band in bands {
             let [lo, hi] = band.z_from_tip_mm;
             self.check_height([lo, hi])?;
@@ -63,13 +71,18 @@ impl PreparedCut {
             }
             last = hi;
             let height = hi - lo;
+            let strip = self.strip(lo, hi);
             for [a, b] in leading(band.arcs)? {
                 let span = b - a;
-                let weight = height * 2.0 * sin(span / 2.0) * cos((a + b) / 2.0);
+                // Normal chip thickness scales by dz/ds. The extra edge
+                // length cancels this factor in force and removed volume.
+                let integral = 2.0 * sin(span / 2.0) * cos((a + b) / 2.0);
+                let weight = height * integral;
+                area += strip.radius_integral * integral;
                 projected += weight;
-                measure += height * span;
+                measure += strip.length * span;
                 moment += weight * (lo + height / 2.0);
-                max = max.max(cos(0.0_f64.clamp(a, b)));
+                max = max.max(strip.max_radial_normal * cos(0.0_f64.clamp(a, b)));
                 waves.push(Wave::new(a, span, lo, height, twist, pitch));
             }
         }
@@ -79,7 +92,8 @@ impl PreparedCut {
             ));
         }
         Ok(Geometry {
-            area: projected * radius,
+            area,
+            effective_radius: area / projected,
             mean: projected / measure,
             max,
             centroid: moment / projected,

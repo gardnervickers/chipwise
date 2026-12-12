@@ -9,7 +9,7 @@ use crate::{
     CancellationToken, Document, Engine, Error, Plan, Rev,
     frame::setup_frame,
     program::has_collision,
-    replay::{Handover, Previous, Replay, ReplayError, ReplayInput, SUPERSEDED},
+    replay::{Handover, Previous, Replay, ReplayError, ReplayInput},
 };
 
 /// How the host stops one [Engine::simulate] or [Engine::verify] call.
@@ -200,24 +200,8 @@ fn replay(
     })
     .map_err(|error| match error {
         _ if control.cancel.is_cancelled() => Error::Canceled,
-        ReplayError::Unavailable(message) if message == SUPERSEDED => Error::Canceled,
-        ReplayError::Unavailable(message) => Error::Simulation(message),
-        ReplayError::Located(finding) => {
-            let mut message = finding.text();
-            if let Some(op) = finding.op {
-                message.push_str(&format!(" in {op}"));
-            }
-            if let Some(line) = finding.line {
-                message.push_str(&format!(" on line {line}"));
-            }
-            Error::Simulation(message)
-        }
-        ReplayError::NothingToReplay { findings } => Error::Simulation(
-            findings
-                .iter()
-                .map(Finding::text)
-                .collect::<Vec<_>>()
-                .join("; "),
-        ),
+        ReplayError::Canceled => Error::Canceled,
+        ReplayError::Failed(finding) => Error::Simulation(vec![*finding]),
+        ReplayError::NothingToReplay { findings } => Error::Simulation(findings),
     })
 }

@@ -18,9 +18,13 @@ The lateral API uses the profile snapshot directly, independently of recommendat
 
 Search and scheduling should use the same evaluation and assessment. Put objectives, material advice, finish preferences, compensation and fallback rules in their callers. A chip target can generate a feed. Replaying that feed cannot apply thinning a second time. Use typed limit identifiers internally and format diagnostics only when exporting a result.
 
-## First supported case
+## Supported cutting geometry
 
-Use a fixed-axis cylindrical end mill in lateral peripheral cutting at constant spindle speed. Assume a rigid stock and tool path, equally spaced teeth, negligible runout, quasi-static forces, negligible change of engagement over one tooth period and small advance relative to cutter radius. Estimate worst phase over a revolution. The model does not predict chatter, fixture slip, elastic redistribution of stock or bottom-edge cutting.
+The model describes a fixed-axis milling edge in straight lateral cutting at constant spindle speed. The cutting envelope can be cylindrical, conical with a cylindrical shoulder, or circularly blended into the flank. The same integration handles flat end mills, square and profiled face mills, ball noses, bull noses and chamfer mills. The simple width/depth input requires a cylinder. Other profiles need actual angular contact by height. Assume a rigid stock and tool path, equally spaced teeth, negligible runout, quasi-static forces, negligible change of engagement over one tooth period and small advance relative to cutter radius. Estimate worst phase over a revolution. The model does not predict chatter, fixture slip, elastic redistribution of stock or bottom-edge cutting.
+
+For an insert cutter, the flute count is the number of cutting inserts. With no other insert data the face mill has a square shoulder. CAM defaults its helix to zero. A conical rim requires a tip diameter and cone angle. A half angle α measured from the axis gives an entering angle of 90° − α. A rounded edge requires its corner radius. An angle and a corner blend together require more geometry than this model accepts. No individual insert runout or insert-specific force coefficients are inferred.
+
+For each height z, let r(z) be the radius and ds the meridional length. The radial component q = dz/ds scales chip thickness to q times the tooth advance times cos θ. The added edge length cancels q in the projected force integral. We integrate r(z) dz for removed area and ds for mean chip thickness over each signed contact interval. The maximum uses the greatest radial normal within the interval. The effective radius for converting mean power to force is the projected-force-weighted mean of r(z), assuming one specific energy at the station mean chip thickness. The helix has constant lead based on nominal radius. Engagement angles are sampled at each band midpoint. Narrow contacts can be missed. These are quasi-static estimates, particularly near a ball tip where cutting speed approaches zero.
 
 ## Rust interface
 
@@ -46,7 +50,7 @@ Each interval follows rotation, starts within ±2π and ends at a larger unwrapp
 
 Machine checks always apply. Process constraints are opt-in, including deflection. Chip bounds refer to the maximum instantaneous thickness. Negative slack indicates excess in the limit's native units. The controlling check has the smallest fractional slack among known checks. Known violations take precedence over missing predictions, so inspect coverage even on failure.
 
-The current force estimate sums scalar flute loads before maximizing over phase. The stepped beam uses a single load at the volume-weighted centroid. This preserves gaps in the chip integral and phase calculation but approximates where the peak acts. The holder moment, stress and deflection are estimates. Directional envelopes require further modeling.
+The current force estimate sums scalar flute loads before maximizing over phase. The stepped beam uses a single load at the tangential-force-weighted centroid. This preserves gaps in the chip integral and phase calculation but approximates where the peak acts. The holder moment, stress and deflection are estimates. Directional envelopes require further modeling.
 
 ## Stock adapter contract
 
