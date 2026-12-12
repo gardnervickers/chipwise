@@ -50,8 +50,9 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{
-    Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, ResolvedPasses, SplitReason,
-    Stage, resolved_spans, stats, validate_resolved_curves, validation_options,
+    Linker, OpInput, PathCollision, PlanEnv, PlanError, PlanErrorKind, ResolvedPass,
+    ResolvedPasses, SplitReason, Stage, resolved_spans, stats, validate_resolved_curves,
+    validation_options,
 };
 use crate::select::obstacles::AvoidMeshes;
 
@@ -333,17 +334,19 @@ impl<'a> StandardLinker<'a> {
         env: &PlanEnv<'_>,
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
         self.link_pieces(passes, job, env, CutArcAudit::DuringLinking)
+            .map(|(spans, report, _)| (spans, report))
     }
 
     /// Leave fixed-scene cutting arc checks to the preview's final sweep.
-    /// Avoid zones, stock, emitted connectors and entries still use the
-    /// normal linker checks.
+    /// A cut whose shank and holder cannot be certified clear of the stock
+    /// is kept, with a finding where on its emitted moves. Avoid zones,
+    /// emitted connectors, entries and exits still use the normal checks.
     pub(crate) fn link_for_preview(
         &self,
         passes: &[ResolvedPass],
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
-    ) -> Result<(Vec<Span>, LinkReport), PlanError> {
+    ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
         self.link_pieces(passes, job, env, CutArcAudit::OnPreviewPath)
     }
 
@@ -353,7 +356,7 @@ impl<'a> StandardLinker<'a> {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
         arc_audit: CutArcAudit,
-    ) -> Result<(Vec<Span>, LinkReport), PlanError> {
+    ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
         let result = self.link_once(passes, job, env, arc_audit);
         if self.options.prefer_local_link
             && result.as_ref().is_err_and(|error| {
@@ -384,7 +387,7 @@ impl<'a> StandardLinker<'a> {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
         arc_audit: CutArcAudit,
-    ) -> Result<(Vec<Span>, LinkReport), PlanError> {
+    ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
         let verified_arcs = arc_audit == CutArcAudit::AlreadyChecked;
         job_check(passes, job, env, &self.options)?;
         let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking, env.tolerance.total())?;
@@ -553,6 +556,7 @@ impl<'a> StandardLinker<'a> {
         )
         .map_err(|err| contact_error(job, witness, err))?;
         let mut state = links::State::default();
+        state.findings = (arc_audit == CutArcAudit::OnPreviewPath).then(Vec::new);
         let mut snapshot: Option<Arc<dyn StockView>> = None;
         let mut stock_commits = 0;
         let profile = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
@@ -913,6 +917,16 @@ impl<'a> StandardLinker<'a> {
                         profile.commit_time += start.elapsed();
                     }
                     match result {
+                        // A preview's uncertified cut may meet the stock in
+                        // the replay, and what a shank or holder removes
+                        // there must open no route. Later pieces are linked
+                        // against the stock from before this batch, which
+                        // holds all the material it leaves.
+                        Ok(next)
+                            if state.has_findings_from(from)
+                                && next
+                                    .last_commit()
+                                    .is_some_and(|record| !record.collisions.is_empty()) => {}
                         Ok(next) => {
                             if let Some(collision) = next
                                 .last_commit()
@@ -967,6 +981,7 @@ impl<'a> StandardLinker<'a> {
                     )))
                 })
                 .collect();
+            state.shift_findings(notes.len());
             state.spans.splice(0..0, notes);
         }
         if !state.entry_refusals.is_empty() && state.reports.is_empty() {
@@ -1012,6 +1027,7 @@ impl<'a> StandardLinker<'a> {
                 schedule.len(),
                 common.message
             );
+            state.shift_findings(1);
             state
                 .spans
                 .insert(0, Span::Event(MachineEvent::Comment(note)));
@@ -1027,6 +1043,7 @@ impl<'a> StandardLinker<'a> {
             profile.log(&job.op.0, stock_commits, count.load(Ordering::Relaxed));
         }
 
+        let findings = state.findings.unwrap_or_default();
         let path = Toolpath {
             op: job.op.clone(),
             tool: job.tool.clone(),
@@ -1054,6 +1071,7 @@ impl<'a> StandardLinker<'a> {
                 swept_queries: count.load(Ordering::Relaxed),
                 stock_commits,
             },
+            findings,
         ))
     }
 }
@@ -1097,7 +1115,7 @@ impl Linker for StandardLinker<'_> {
             CutArcAudit::DuringLinking
         };
         self.link_pieces(passes.as_slice(), job, env, arc_audit)
-            .map(|(spans, _)| spans)
+            .map(|(spans, ..)| spans)
     }
 }
 

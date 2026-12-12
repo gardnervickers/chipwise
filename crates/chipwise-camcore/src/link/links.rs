@@ -9,8 +9,8 @@ use chipwise_toolpath::{
 
 use crate::pattern::PassSection;
 use crate::pipeline::{
-    EntryBlock, LinkRefusal, PlanError, PlanErrorKind, ResolvedPass, SplitReason, resolved_curve,
-    stats,
+    EntryBlock, LinkRefusal, PathCollision, PlanError, PlanErrorKind, ResolvedPass, SplitReason,
+    resolved_curve, stats,
 };
 
 use super::{
@@ -36,6 +36,9 @@ pub(super) struct State {
     pub(super) entry_refusals: Vec<PlanError>,
     /// Pieces left out by `skip_unlinkable`, with the refusal for each.
     pub(super) left_out: Vec<PlanError>,
+    /// For a preview, where a linked cut could not be certified clear of the
+    /// stock, on the spans emitted so far. `None` refuses such a piece.
+    pub(super) findings: Option<Vec<PathCollision>>,
     end: Option<Endpoint>,
     recent_cuts: VecDeque<(ToolPose, ToolPose)>,
     section: Option<PassSection>,
@@ -71,10 +74,35 @@ impl State {
     pub(super) fn restore(&mut self, checkpoint: Checkpoint, cut_track: &super::check::CutTrack) {
         cut_track.rewind(checkpoint.cut_track);
         self.spans.truncate(checkpoint.spans);
+        if let Some(findings) = &mut self.findings {
+            findings.retain(|hit| hit.span < checkpoint.spans);
+        }
         self.reports.truncate(checkpoint.reports);
         self.end = checkpoint.end;
         self.recent_cuts = checkpoint.recent_cuts;
         self.section = checkpoint.section;
+    }
+
+    fn record_findings(&mut self, found: impl IntoIterator<Item = PathCollision>) {
+        self.findings
+            .as_mut()
+            .expect("only a preview keeps an uncertified cut")
+            .extend(found);
+    }
+
+    /// Whether a preview located an uncertified cut on a span from `from` on.
+    pub(super) fn has_findings_from(&self, from: usize) -> bool {
+        self.findings
+            .iter()
+            .flatten()
+            .any(|hit| hit.span >= from)
+    }
+
+    /// Move each finding after `count` spans put in front of the path.
+    pub(super) fn shift_findings(&mut self, count: usize) {
+        for hit in self.findings.iter_mut().flatten() {
+            hit.span += count;
+        }
     }
 }
 
@@ -268,7 +296,11 @@ impl State {
                 .unwrap_or_else(|| checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
                 "A supplied non-cutting move cannot be certified clear. Supply cutting pieces and let the linker connect them.")));
         }
-        if !checks.cut_stock_clear(pass)? {
+        // A preview keeps a cut it cannot certify clear of the stock and
+        // locates where on the emitted moves. Its entry and exit are still
+        // checked like any other.
+        let locate_cut_stock = !checks.cut_stock_clear(pass)?;
+        if locate_cut_stock && (retry_after_prefix || self.findings.is_none()) {
             // A higher row in this batch may have removed the material
             // now blocking the shank. Request the same prefix replay as a
             // blocked lead. The first piece after replay cannot retry.
@@ -343,16 +375,30 @@ impl State {
                 })
             };
             let axis = pass.samples[0].axis;
-            let cuts =
-                pass.samples
-                    .windows(2)
-                    .enumerate()
-                    .map(|(index, pair)| chipwise_toolpath::Move {
-                        curve: resolved_curve(pass, index, pair),
-                        kind: pair[1].kind,
-                        feed: pair[1].feed,
-                        tag: pair[1].tag.clone(),
-                    });
+            let cuts: Vec<_> = pass
+                .samples
+                .windows(2)
+                .enumerate()
+                .map(|(index, pair)| chipwise_toolpath::Move {
+                    curve: resolved_curve(pass, index, pair),
+                    kind: pair[1].kind,
+                    feed: pair[1].feed,
+                    tag: pair[1].tag.clone(),
+                })
+                .collect();
+            let span = self.spans.len();
+            let lead_in = lead.motions(true).count();
+            if locate_cut_stock {
+                let cut = Span::ConstantAxis {
+                    axis,
+                    moves: cuts.clone(),
+                };
+                let found = checks.cut_stock_findings(std::slice::from_ref(&cut), span)?;
+                self.record_findings(found.into_iter().map(|hit| PathCollision {
+                    item: hit.item + lead_in,
+                    ..hit
+                }));
+            }
             self.spans.push(Span::ConstantAxis {
                 axis,
                 moves: lead_moves(lead, true, wear)
@@ -363,10 +409,15 @@ impl State {
         } else {
             self.spans
                 .extend(lead.motions(true).map(|m| motion_span(m, checks.job, &tag)));
+            let cuts = self.spans.len();
             if let Some(span) = super::in_piece::air_transfers(checks, pass, upper)? {
                 self.spans.push(span);
             } else {
                 cut_spans(pass, checks.job, checks.env, &mut self.spans);
+            }
+            if locate_cut_stock {
+                let found = checks.cut_stock_findings(&self.spans[cuts..], cuts)?;
+                self.record_findings(found);
             }
             self.spans
                 .extend(out.motions(false).map(|m| motion_span(m, checks.job, &tag)));

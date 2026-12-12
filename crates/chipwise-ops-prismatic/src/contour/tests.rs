@@ -144,7 +144,7 @@ fn full_and_partial_collapse_have_a_location_or_a_note() {
             .all(|note| note.boundary == 0 && note.chains == 0)
     );
     let error = prepare(&profile(vec![inside])).unwrap_err();
-    assert_eq!(error.kind, PlanErrorKind::RegionEmpty);
+    assert_eq!(error.kind, PlanErrorKind::CutterTooLarge);
     assert_eq!(error.location.unwrap().z, -1.0);
 }
 

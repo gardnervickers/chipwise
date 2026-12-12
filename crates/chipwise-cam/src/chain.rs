@@ -157,6 +157,31 @@ pub(crate) fn preview_linked_cuts(
     })
 }
 
+/// [preview_linked_cuts] for a chain whose pattern authorizes the removal it
+/// cuts into the part, such as an engraved groove, in the same scene.
+pub(crate) fn preview_authorized_cuts(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: ContactBackend,
+) -> Result<PlannedOperation, NextPlanError> {
+    let options = pipeline::PlanOptions {
+        trim_setup_fixtures: false,
+        ..chipwise_chain::planning_options(&input.link_options)
+    };
+    let ((path, collisions), removal) = chipwise_chain::with_authorized_removal_with_backend(
+        operation,
+        input,
+        backend,
+        |op, env, linker| pipeline::preview_linked_cuts(op, env, linker, &options),
+    )
+    .map_err(|failure| plan_error(operation, failure))?;
+    Ok(PlannedOperation {
+        collisions,
+        authorized_removal: removal,
+        ..PlannedOperation::with_path(path, operation.allowance)
+    })
+}
+
 pub(crate) fn plan_roughing(
     operation: &OpInput<'_>,
     input: PlanInput<'_, '_>,

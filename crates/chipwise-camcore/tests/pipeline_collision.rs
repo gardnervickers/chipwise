@@ -601,9 +601,10 @@ fn lift_fallback_reports_remaining_stock_without_a_contact_witness() {
         CollisionResponse::Trim,
     ];
     let job = coupon.job(&policy, CollisionResponse::Sequence(&chain));
+    // The pattern made motion; trimming removed all of it.
     assert_eq!(
         resolve(&job, &env).unwrap_err().kind,
-        PlanErrorKind::RegionEmpty
+        PlanErrorKind::MotionRemoved
     );
 }
 

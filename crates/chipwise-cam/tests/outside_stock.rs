@@ -34,10 +34,17 @@ impl StockBuilder for Voxels {
         identity
     }
 
-    fn build(&self, blank: StockBlank, _tolerance: f64) -> Result<Built, String> {
+    fn build(
+        &self,
+        blank: StockBlank,
+        _tolerance: f64,
+    ) -> Result<Built, chipwise_finding::Finding> {
         self.0.lock().unwrap().push(blank);
         let StockBlank::Box(bounds) = blank else {
-            return Err("The voxel stock models a box blank only.".into());
+            return Err(chipwise_stockview::stock_refusal(
+                "unsupported_blank",
+                "The voxel stock models a box blank only.",
+            ));
         };
         Ok(Built {
             stock: Arc::new(VoxelStock::new(bounds, PITCH)),

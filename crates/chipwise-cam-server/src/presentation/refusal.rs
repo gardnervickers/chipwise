@@ -140,9 +140,13 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             actions.push(field("Review tab placement…", "tabPlacement"));
             "Holding tabs could not be generated"
         }
-        "wall_corner_fit" => {
+        "cutter_too_large" => {
+            actions.push(field("Choose a smaller cutter…", "toolId"));
+            "Cutter is too large for the selection"
+        }
+        "motion_removed" => {
             actions.push(field("Review cutter…", "toolId"));
-            "Cutter cannot reach the selected wall"
+            "No pass clears the part, fixtures and stock"
         }
         "wear_lead" => {
             let title = match diagnostic["leadSide"].as_str() {
@@ -480,6 +484,33 @@ mod tests {
         assert_eq!(presented["boundaryBudget"], budget);
         assert_eq!(presented["code"], "stock_too_large");
     }
+    /// A cutter too large for its selection points at the cutter; motion
+    /// removed by clearance keeps the planner's cause as its detail.
+    #[test]
+    fn empty_motion_codes_have_their_own_titles() {
+        let labels = DiagnosticLabels::new(None, None);
+        for (code, title, detail) in [
+            (
+                "cutter_too_large",
+                "Cutter is too large for the selection",
+                "Every contour offset collapsed.",
+            ),
+            (
+                "motion_removed",
+                "No pass clears the part, fixtures and stock",
+                "No continuous cutting motion can be certified clear of setup fixtures: vise.",
+            ),
+        ] {
+            let outcome = json!({"status":"refused","reason":"Finish: words",
+                "diagnostic":{"code":code,"detail":detail}});
+            let info = refusal(&outcome, "contour", &labels);
+            assert_eq!(info["code"], code);
+            assert_eq!(info["title"], title);
+            assert_eq!(info["detail"], detail);
+            assert_eq!(info["actions"][0]["field"], "toolId");
+        }
+    }
+
     #[test]
     fn unresolved_finishing_refusal_does_not_claim_an_excess() {
         let labels = DiagnosticLabels::new(None, None);

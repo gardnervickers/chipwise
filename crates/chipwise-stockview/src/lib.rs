@@ -39,7 +39,7 @@ pub use engagement::{
 pub use probe::{Presence, ProbeResult, Region};
 pub use rest::RestRegion;
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
-pub use snapshot::{Built, StockBuilder, StockSnapshot};
+pub use snapshot::{Built, StockBuilder, StockSnapshot, stock_refusal};
 pub use views::{Bitmap, DropField, Grid2, HeightField};
 
 pub use chipwise_cutter::{Assembly, Profile};
@@ -116,6 +116,41 @@ impl std::error::Error for StockError {
         match self {
             Self::BoundaryBudget(budget) => Some(budget),
             _ => None,
+        }
+    }
+}
+
+impl StockError {
+    /// The error as a finding a host decides on by its code: `stock.` and
+    /// the variant, with a boundary budget named by its unit and limit. The
+    /// error's words are the detail.
+    pub fn finding(&self) -> chipwise_finding::Finding {
+        use chipwise_finding::{Class, Code, Finding, Severity, code};
+        let (name, class) = match self {
+            Self::InvalidInput(_) => ("invalid_input", Class::Unsupported),
+            Self::LimitExceeded(_) => ("limit_exceeded", Class::Inconclusive),
+            Self::BoundaryBudget(budget) => {
+                return Finding {
+                    limit: Some(budget.limit() as f64),
+                    detail: Some(self.to_string()),
+                    ..Finding::new(
+                        Code::scoped(code::STOCK, &format!("boundary_{}", budget.unit())),
+                        Class::Inconclusive,
+                        Severity::Error,
+                    )
+                };
+            }
+            Self::Toolpath(_) => ("invalid_toolpath", Class::Unsupported),
+            Self::UnknownTool(_) => ("unknown_tool", Class::Unsupported),
+            Self::MissingSpindleSpeed => ("missing_spindle_speed", Class::Unsupported),
+            Self::UnsupportedProfile { .. } => ("unsupported_profile", Class::Unsupported),
+            Self::AnalyticCommit => ("analytic_commit", Class::Unsupported),
+            Self::Geometry(_) => ("geometry", Class::Unsupported),
+            Self::Simulation(_) => ("simulation", Class::Inconclusive),
+        };
+        Finding {
+            detail: Some(self.to_string()),
+            ..Finding::new(Code::scoped(code::STOCK, name), class, Severity::Error)
         }
     }
 }

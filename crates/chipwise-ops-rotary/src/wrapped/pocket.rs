@@ -1202,7 +1202,7 @@ impl Pattern for WrappedPocket {
                 return Err(Self::error(
                     ctx,
                     location,
-                    PlanErrorKind::RegionEmpty,
+                    PlanErrorKind::CutterTooLarge,
                     format!(
                         "The {:.3} mm cutter does not fit the pocket at radius {:.3} mm.",
                         2.0 * cutter,

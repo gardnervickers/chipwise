@@ -428,5 +428,8 @@ A `StockBuilder` makes a job's first snapshot from its blank, and is where
 an application's model is chosen. The application caches plans on what the
 builder returns, so the builder must build the same snapshot for the same
 blank and tolerance, and its `identity` must differ from that of any builder
-that would build another. A model's `commit_with_contacts` can lower the
+that would build another. A builder refuses a blank with a
+`chipwise_finding::Finding` (`stock_refusal` makes one): the application
+decides on its code, `stock.too_large` for a blank too large at the job
+tolerance, and shows its text. A model's `commit_with_contacts` can lower the
 toolpath with `lowered` and place its collisions with `Lowered::contacts`.

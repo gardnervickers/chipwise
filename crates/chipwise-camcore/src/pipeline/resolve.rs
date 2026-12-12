@@ -453,7 +453,7 @@ pub(super) fn resolve_passes(
         stats.work.passes = passes.len();
     }
     if passes.is_empty() {
-        return Err(empty(job));
+        return Err(empty(job, PlanErrorKind::RegionEmpty));
     }
     let mut prepared = Vec::with_capacity(passes.len());
     let pattern_deviation = region.map_or(0.0, |region| region.deviation_mm);
@@ -839,7 +839,7 @@ pub(super) fn resolve_passes(
                 &job.op,
                 Stage::Clearance,
                 None,
-                PlanErrorKind::RegionEmpty,
+                PlanErrorKind::MotionRemoved,
                 format!(
                     "No continuous cutting motion can be certified clear of setup fixtures: {}.",
                     fixture_leftovers.into_iter().collect::<Vec<_>>().join(", ")
@@ -858,7 +858,7 @@ pub(super) fn resolve_passes(
                 ),
             ));
         }
-        let mut error = empty(job);
+        let mut error = empty(job, PlanErrorKind::MotionRemoved);
         if let Some(witness) = avoidance.first() {
             error.location = Some(witness.start);
             let component = witness
@@ -1721,12 +1721,14 @@ fn sample_guide(
     path
 }
 
-fn empty(job: &OpInput<'_>) -> PlanError {
+/// No motion left: none generated ([PlanErrorKind::RegionEmpty]) or none
+/// kept through resolution ([PlanErrorKind::MotionRemoved]).
+fn empty(job: &OpInput<'_>, kind: PlanErrorKind) -> PlanError {
     PlanError::new(
         &job.op,
         Stage::Pattern,
         None,
-        PlanErrorKind::RegionEmpty,
+        kind,
         "No continuous cutting motion remains in the selected region.",
     )
 }

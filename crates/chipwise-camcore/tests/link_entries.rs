@@ -1,21 +1,22 @@
 use chipwise_camcore::{
-    axis::{Admissible, SolverAxes},
+    axis::{Admissible, Fixed, SolverAxes},
     chart::PlaneChart,
     link::{
         ClearanceChoice, EntrySelection, EntryStyle, LeadBlock, LeadLog, LeadObstacle,
         LeadSelection, LeadShape, LeadSide, LeadStyle, LinkOptions, LinkReport, StandardLinker,
         StockLinking,
     },
-    pattern::{Pass, PassInfo, Pattern, PatternCtx},
+    pattern::{ChartPath, Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
-        CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, resolve,
+        CollisionResponse, LinkRefusal, MoveFeeds, OpInput, PathCollision, PlanEnv, PlanError,
+        PlanErrorKind, PlanOptions, Projection, Stage, preview_linked_cuts, resolve,
     },
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{
-    Aabb3, Bvh, Curve3, FaceId, FaceInfo, Point3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3,
-    glam::DQuat, tolerance::ToleranceBudget,
+    Aabb3, Bvh, Curve3, FaceId, FaceInfo, Point2, Point3, Rigid, SurfaceHint, TriMesh, Unit3,
+    Vec3, glam::DQuat, plane2d::Seg2, tolerance::ToleranceBudget,
 };
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, DexelSettings, DexelStock, StockBlank, StockView, ToolTable,
@@ -242,15 +243,59 @@ fn linked_on_part(
     part: TriMesh,
     budget: ToleranceBudget,
 ) -> Result<(Toolpath, LinkReport), PlanError> {
+    on_coupon(
+        assembly,
+        fixtures,
+        tilt,
+        incoming_stock,
+        pattern,
+        &part,
+        budget,
+        |job, env| {
+            let resolved = resolve(job, env)?;
+            // Every coupon starts at the origin or straight above it.
+            let start = resolved.passes[0].samples[0].tip - tilt * START;
+            assert!(start.cross(tilt * Vec3::Z).length() < 1e-9);
+            let (spans, report) =
+                StandardLinker::new(options, stock).link_with_report(&resolved.passes, job, env)?;
+            let path = Toolpath {
+                op: job.op.clone(),
+                tool: job.tool.clone(),
+                spans,
+                tolerance: resolved.tolerance,
+            };
+            path.validate(&ValidateOptions {
+                budget,
+                axis_lever: assembly.reach(),
+                ..ValidateOptions::default()
+            })
+            .unwrap();
+            Ok((path, report))
+        },
+    )
+}
+
+/// Run `link` on the coupon's job and planning environment.
+#[allow(clippy::too_many_arguments)]
+fn on_coupon<T>(
+    assembly: &Assembly,
+    fixtures: &[Aabb3],
+    tilt: DQuat,
+    incoming_stock: Option<&dyn StockView>,
+    pattern: &dyn Pattern,
+    part: &TriMesh,
+    budget: ToleranceBudget,
+    link: impl FnOnce(&OpInput<'_>, &PlanEnv<'_>) -> T,
+) -> T {
     let fixture_meshes: Vec<_> = fixtures.iter().map(|b| box_mesh(*b, tilt)).collect();
     let mut scene = ClearanceScene::new();
-    scene.add_part("finished floor", &part, 0.0, 0.0).unwrap();
+    scene.add_part("finished floor", part, 0.0, 0.0).unwrap();
     for (index, fixture) in fixture_meshes.iter().enumerate() {
         scene
             .add_mesh(format!("wall {index}"), ObstacleKind::Fixture, fixture, 0.0)
             .unwrap();
     }
-    let bvh = Bvh::new(&part);
+    let bvh = Bvh::new(part);
     let chart = PlaneChart::new(Rigid::from_rotation_translation(tilt, Vec3::ZERO).unwrap());
     let job = OpInput {
         op: OpId("entry coupon".into()),
@@ -277,7 +322,7 @@ fn linked_on_part(
         parameters: Default::default(),
     };
     let env = PlanEnv {
-        part: &part,
+        part,
         part_bvh: &bvh,
         scene: &scene,
         pose_obstacles: None,
@@ -288,25 +333,7 @@ fn linked_on_part(
         cancellation: Default::default(),
         progress: None,
     };
-    let resolved = resolve(&job, &env)?;
-    // Every coupon starts at the origin or straight above it.
-    let start = resolved.passes[0].samples[0].tip - tilt * START;
-    assert!(start.cross(tilt * Vec3::Z).length() < 1e-9);
-    let (spans, report) =
-        StandardLinker::new(options, stock).link_with_report(&resolved.passes, &job, &env)?;
-    let path = Toolpath {
-        op: job.op,
-        tool: job.tool,
-        spans,
-        tolerance: resolved.tolerance,
-    };
-    path.validate(&ValidateOptions {
-        budget: budget,
-        axis_lever: assembly.reach(),
-        ..ValidateOptions::default()
-    })
-    .unwrap();
-    Ok((path, report))
+    link(&job, &env)
 }
 
 fn fixed_moves(path: &Toolpath) -> impl Iterator<Item = &Move> {
@@ -1654,6 +1681,290 @@ fn a_prefix_that_misses_the_next_row_cannot_clear_its_shank() {
     assert_eq!(finding.class, chipwise_finding::Class::Inconclusive);
     assert_eq!(finding.body, Some(chipwise_finding::Body::Stock));
     assert!(finding.observed.is_none());
+}
+
+/// One row from x 0 to x 6 at z 0 through a bar of stock spanning `bar` in
+/// x and rising to `top`, cut with 0.25 mm flutes under a `shank` mm shank.
+/// Returns the strict link and the preview of the same row.
+fn row_through_bar(
+    bar: [f64; 2],
+    top: f64,
+    shank: f64,
+) -> (
+    Result<(Toolpath, LinkReport), PlanError>,
+    Result<(Toolpath, Vec<PathCollision>), PlanError>,
+) {
+    let stock = fine_stock(bounds([bar[0], -3.0, -1.5], [bar[1], 3.0, top]));
+    let tool = fluted(0.8, 0.25, shank);
+    let row = Row::new([START, END], Unit3::Z);
+    let strict = linked_pattern(
+        &tool,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        entry_options(Vec::new()),
+        None,
+        &row,
+    );
+    let part = box_mesh(bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]), DQuat::IDENTITY);
+    let linker = StandardLinker::new(entry_options(Vec::new()), Some(&stock));
+    let preview = on_coupon(
+        &tool,
+        &[],
+        DQuat::IDENTITY,
+        None,
+        &row,
+        &part,
+        BUDGET,
+        |job, env| preview_linked_cuts(job, env, &linker, &PlanOptions::default()),
+    );
+    (strict, preview)
+}
+
+/// A box of stock sampled finely enough to place a contact within 0.3 mm.
+fn fine_stock(blank: Aabb3) -> DexelStock {
+    DexelStock::new(
+        StockBlank::Box(blank),
+        DexelSettings {
+            spacing: Some(0.15),
+            ..DexelSettings::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_preview_keeps_a_cut_whose_shank_meets_stock_and_locates_where() {
+    // The shank first reaches the bar when its rim does, half its diameter
+    // before the bar's near face; the flutes cut the bar below it.
+    for (bar, shank) in [([2.0, 4.0], 0.8), ([3.5, 5.0], 1.6)] {
+        let contact = bar[0] - shank / 2.0;
+        let (strict, preview) = row_through_bar(bar, 0.6, shank);
+        let error = strict.unwrap_err();
+        assert_eq!(
+            error.link_refusal,
+            Some(LinkRefusal::CutStockClearance),
+            "{error}"
+        );
+        let (path, hits) = preview.unwrap();
+        // The whole row is kept, entered and left as the linker certified.
+        let cut: f64 = fixed_moves(&path)
+            .filter(|movement| movement.kind == MoveKind::Cut)
+            .map(|movement| movement.curve.length())
+            .sum();
+        assert!((cut - END.x).abs() < 1e-9, "{cut}");
+        let [hit] = hits.as_slice() else {
+            panic!("one finding on the one cut, got {hits:?}");
+        };
+        assert!(hit.text.contains("shank and holder"), "{}", hit.text);
+        let Span::ConstantAxis { moves, .. } = &path.spans[hit.span] else {
+            panic!("the finding is on a fixed-axis span");
+        };
+        let movement = &moves[hit.item];
+        assert_eq!(movement.kind, MoveKind::Cut);
+        let curve = movement.curve;
+        assert!(
+            curve
+                .point_at(curve.length() * hit.fraction)
+                .distance(hit.at)
+                < 1e-9
+        );
+        // Within the stock's sampling of where the rim reaches the bar.
+        assert!(
+            (hit.at.x - contact).abs() <= 0.3,
+            "the finding at x {} for contact at x {contact}",
+            hit.at.x
+        );
+    }
+    // A bar the flutes cut whole is no collision: the link is certified and
+    // a preview of it finds nothing to show.
+    let (strict, preview) = row_through_bar([2.0, 4.0], 0.2, 0.8);
+    strict.unwrap();
+    assert_eq!(
+        preview.unwrap_err().kind,
+        PlanErrorKind::CollisionUnresolved
+    );
+}
+
+/// A cut at z 0 from the origin, right-handed about +Z round (3, 0) through
+/// (3, -3): half a turn to (6, 0), or a whole turn back to the origin.
+struct Turn {
+    whole: bool,
+}
+
+impl Pattern for Turn {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let to = if self.whole {
+            Point2::ZERO
+        } else {
+            Point2::new(6.0, 0.0)
+        };
+        Ok(vec![Pass::Chart {
+            info: PassInfo::cut(1, 0.0),
+            path: ChartPath::new(vec![Seg2::Arc {
+                center: Point2::new(3.0, 0.0),
+                from: Point2::ZERO,
+                to,
+                ccw: true,
+            }]),
+            projection: Some(Projection::CheckOnly),
+        }])
+    }
+}
+
+#[test]
+fn a_preview_locates_where_a_shank_first_meets_stock_on_a_turn() {
+    // A slab below y `edge` under the bottom of the turn. The 0.8 mm shank
+    // first reaches it where the tip, on the circle of radius 3 about
+    // (3, 0), is its 0.4 mm radius above the edge. Between the ends of any
+    // stretch of the turn before that the straight chord runs inside the
+    // circle, and on a whole turn the two ends of the move coincide.
+    for (whole, edge) in [(false, -2.6), (true, -2.0)] {
+        let stock = fine_stock(bounds([0.5, -6.0, -1.5], [5.5, edge, 0.6]));
+        let tool = fluted(0.8, 0.25, 0.8);
+        let part = box_mesh(bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]), DQuat::IDENTITY);
+        let linker = StandardLinker::new(entry_options(Vec::new()), Some(&stock));
+        let upright = Fixed(Unit3::Z);
+        let (strict, preview) = on_coupon(
+            &tool,
+            &[],
+            DQuat::IDENTITY,
+            None,
+            &Turn { whole },
+            &part,
+            BUDGET,
+            |job, env| {
+                let job = OpInput {
+                    policy: &upright,
+                    ..job.clone()
+                };
+                let strict = resolve(&job, env)
+                    .and_then(|resolved| linker.link_with_report(&resolved.passes, &job, env));
+                let preview = preview_linked_cuts(&job, env, &linker, &PlanOptions::default());
+                (strict, preview)
+            },
+        );
+        let error = strict.unwrap_err();
+        assert_eq!(
+            error.link_refusal,
+            Some(LinkRefusal::CutStockClearance),
+            "{error}"
+        );
+        let (path, hits) = preview.unwrap();
+        // The whole turn is kept.
+        let cut: f64 = fixed_moves(&path)
+            .filter(|movement| movement.kind == MoveKind::Cut)
+            .map(|movement| movement.curve.length())
+            .sum();
+        let turn = if whole { 6.0 } else { 3.0 } * std::f64::consts::PI;
+        assert!((cut - turn).abs() < 1e-6, "{cut} for {turn}");
+        assert!(
+            hits.iter().all(|hit| hit.text.contains("shank and holder")),
+            "{hits:?}"
+        );
+        let hit = &hits[0];
+        let Span::ConstantAxis { moves, .. } = &path.spans[hit.span] else {
+            panic!("the finding is on a fixed-axis span");
+        };
+        let curve = moves[hit.item].curve;
+        assert!(matches!(curve, Curve3::Arc { .. }), "{curve:?}");
+        assert!(
+            curve
+                .point_at(curve.length() * hit.fraction)
+                .distance(hit.at)
+                < 1e-9
+        );
+        let y = edge + 0.4;
+        let contact = Point3::new(3.0 - (9.0 - y * y).sqrt(), y, 0.0);
+        assert!(
+            hit.at.distance(contact) <= 0.35,
+            "the finding at {} for contact at {contact}",
+            hit.at
+        );
+    }
+}
+
+#[test]
+fn a_preview_locates_where_a_leaning_shank_first_meets_stock() {
+    // One row along x at z 0 whose tool leans towards +x by an angle that
+    // grows evenly from 0 at x 0 to 30 degrees at x 6, through a bar from
+    // x 3.5 standing 2 mm high. The shank's leading line reaches furthest
+    // where it leaves the bar's top, so it first touches the bar where
+    // that point is at x 3.5, well before an upright shank would.
+    let (bar, top, lean, radius) = (3.5, 2.0, 30.0_f64.to_radians(), 0.4);
+    let stock = fine_stock(bounds([bar, -3.0, -1.5], [4.5, 3.0, top]));
+    let tool = fluted(0.8, 0.25, 0.8);
+    let angle = |x: f64| lean * x / END.x;
+    let row = Row(
+        (0..=12)
+            .map(|i| {
+                let x = f64::from(i) / 2.0;
+                let (sin, cos) = angle(x).sin_cos();
+                PoseSample {
+                    tip: Point3::new(x, 0.0, 0.0),
+                    axis: Unit3::new(Vec3::new(sin, 0.0, cos)).unwrap(),
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(120.0),
+                    contact: None,
+                    tag: Default::default(),
+                }
+            })
+            .collect(),
+    );
+    let part = box_mesh(bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]), DQuat::IDENTITY);
+    let linker = StandardLinker::new(entry_options(Vec::new()), Some(&stock));
+    let (strict, preview) = on_coupon(
+        &tool,
+        &[],
+        DQuat::IDENTITY,
+        None,
+        &row,
+        &part,
+        BUDGET,
+        |job, env| {
+            let strict = resolve(job, env)
+                .and_then(|resolved| linker.link_with_report(&resolved.passes, job, env));
+            let preview = preview_linked_cuts(job, env, &linker, &PlanOptions::default());
+            (strict, preview)
+        },
+    );
+    let error = strict.unwrap_err();
+    assert_eq!(
+        error.link_refusal,
+        Some(LinkRefusal::CutStockClearance),
+        "{error}"
+    );
+    let (path, hits) = preview.unwrap();
+    assert!(
+        hits.iter().all(|hit| hit.text.contains("shank and holder")),
+        "{hits:?}"
+    );
+    let hit = &hits[0];
+    let Span::Simultaneous { samples, .. } = &path.spans[hit.span] else {
+        panic!("the finding is on a simultaneous span");
+    };
+    // The move into sample `item`, at the fraction of the way along it.
+    let [from, to] = [&samples[hit.item - 1], &samples[hit.item]];
+    assert!(from.tip.lerp(to.tip, hit.fraction).distance(hit.at) < 1e-9);
+    let reach = |x: f64| {
+        let (sin, cos) = angle(x).sin_cos();
+        x + sin * (top + radius * sin) / cos + radius * cos
+    };
+    let (mut low, mut high) = (0.0, bar);
+    for _ in 0..60 {
+        let middle = 0.5 * (low + high);
+        if reach(middle) < bar {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    assert!(bar - radius - low > 0.4, "the lean moves the contact to {low}");
+    assert!(
+        (hit.at.x - low).abs() <= 0.3,
+        "the finding at x {} for contact at x {low}",
+        hit.at.x
+    );
 }
 
 #[test]

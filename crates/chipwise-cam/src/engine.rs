@@ -320,6 +320,12 @@ pub enum NextPlanError {
         location: Option<[f64; 3]>,
         message: String,
     },
+    /// The stock model could not build or cut the stock this operation
+    /// plans on, as the model reported it.
+    Stock {
+        operation: String,
+        refusal: Box<chipwise_finding::Finding>,
+    },
 }
 
 impl From<chipwise_camcore::pipeline::PlanError> for NextPlanError {
@@ -404,6 +410,14 @@ impl fmt::Display for NextPlanError {
                 }
                 Ok(())
             }
+            Self::Stock {
+                operation,
+                refusal,
+            } => write!(
+                f,
+                "{operation}: Could not model stock for this operation. {}. Later operations use the last good stock.",
+                refusal.text().trim_end_matches('.')
+            ),
         }
     }
 }
@@ -1158,13 +1172,17 @@ pub(crate) fn run(
             trimmed
         } else if let Some(refusal) = refusal {
             // Preserve the authored cuts if the standard linker can supply
-            // every connection. Bespoke chains retain their removal and fitting rules.
-            let preview = if matches!(
-                dispatch,
-                Chain::Standard | Chain::Finishing | Chain::Roughing
-            ) {
+            // every connection. A bespoke chain is previewed only by its own
+            // preview, which keeps its removal rules.
+            let previewed = match dispatch {
+                Chain::Standard | Chain::Finishing | Chain::Roughing => {
+                    Some(chain::preview_linked_cuts as spec::CustomChain)
+                }
+                Chain::Custom(_) => strategy.and_then(|strategy| strategy.preview),
+            };
+            let preview = if let Some(previewed) = previewed {
                 match operation_chain.with_input(op, link_options.clone(), |input| {
-                    chain::preview_linked_cuts(op, input, inputs.contact_backend)
+                    previewed(op, input, inputs.contact_backend)
                 }) {
                     Err(error) if inputs.cancellation.is_cancelled() => return Err(error),
                     result => result.ok(),
@@ -1316,7 +1334,10 @@ impl OperationChain<'_> {
                 rolling_blank = self
                     .job_stock()
                     .initial_query_view(env.stock.blank(), env.tolerance.total())
-                    .map_err(invalid)?;
+                    .map_err(|refusal| NextPlanError::Stock {
+                        operation: operation.id().to_owned(),
+                        refusal: Box::new(refusal),
+                    })?;
                 rolling_blank.as_ref()
             }
             None => &env.stock,

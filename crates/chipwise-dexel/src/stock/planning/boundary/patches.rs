@@ -131,6 +131,38 @@ impl NativePatches {
     }
 
     pub(super) fn mesh(&self, sim: &SweptStock, budget: &Arc<PatchBudget>) -> Option<StockMesh> {
+        let fresh = self.contour_missing(sim)?.0;
+        let slabs = fresh.iter().enumerate().map(|(index, slab)| {
+            slab.as_ref()
+                .or_else(|| self.slabs.get(index).map(|cached| &cached.slab))
+                .expect("each missing slab was built")
+        });
+        let mesh = contour::join(sim.grid, slabs.collect(), MAX_TRIANGLES)?;
+        self.publish(fresh, budget);
+        Some(mesh)
+    }
+
+    /// The triangle count of [Self::mesh], or `None` exactly when it fails,
+    /// without joining the slabs. Missing slabs are kept as [Self::mesh]
+    /// keeps them, so a later mesh only joins.
+    pub(super) fn triangles(&self, sim: &SweptStock, budget: &Arc<PatchBudget>) -> Option<usize> {
+        let (fresh, triangles) = self.contour_missing(sim)?;
+        self.publish(fresh, budget);
+        Some(triangles)
+    }
+
+    /// Publish only after the complete native contour fits its budget.
+    fn publish(&self, fresh: Vec<Option<contour::Slab>>, budget: &Arc<PatchBudget>) {
+        for (index, slab) in fresh.into_iter().enumerate() {
+            if let Some(slab) = slab.and_then(|slab| budget.retain(slab)) {
+                self.slabs.get_or_init(index, || slab);
+            }
+        }
+    }
+
+    /// The slabs not yet kept, and the triangles of every slab. `None` when
+    /// they exceed the budget that [contour::join] applies to the same sum.
+    fn contour_missing(&self, sim: &SweptStock) -> Option<(Vec<Option<contour::Slab>>, usize)> {
         let grid = sim.grid;
         let [nx, ny, nz] = grid.dims;
         let layers = nz + 1;
@@ -189,19 +221,7 @@ impl NativePatches {
                     Some(())
                 })?;
         }
-        let slabs = fresh.iter().enumerate().map(|(index, slab)| {
-            slab.as_ref()
-                .or_else(|| self.slabs.get(index).map(|cached| &cached.slab))
-                .expect("each missing slab was built")
-        });
-        let mesh = contour::join(grid, slabs.collect(), MAX_TRIANGLES)?;
-        // Publish only after the complete native contour fits its budget.
-        for (index, slab) in fresh.into_iter().enumerate() {
-            if let Some(slab) = slab.and_then(|slab| budget.retain(slab)) {
-                self.slabs.get_or_init(index, || slab);
-            }
-        }
-        Some(mesh)
+        Some((fresh, MAX_TRIANGLES - remaining.into_inner()))
     }
 }
 

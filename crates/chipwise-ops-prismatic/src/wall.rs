@@ -329,7 +329,12 @@ impl WallFinish {
             let prepared = match profile.prepare_levels(ctx, &steps, Projection::CheckOnlyAnalytic)
             {
                 Ok(prepared) => prepared.passes,
-                Err(error) if error.kind == PlanErrorKind::RegionEmpty => {
+                Err(error)
+                    if matches!(
+                        error.kind,
+                        PlanErrorKind::RegionEmpty | PlanErrorKind::CutterTooLarge
+                    ) =>
+                {
                     leftovers.push(WallLeftover {
                         band: band_index,
                         at: boundary.contour.segments()[0].point_at(0.5).extend(floor),
@@ -375,7 +380,7 @@ impl WallFinish {
                 leftovers
                     .first()
                     .map(|leftover| (leftover.at.truncate(), leftover.at.z)),
-                PlanErrorKind::RegionEmpty,
+                PlanErrorKind::CutterTooLarge,
                 "No part of the selected wall is reachable with this cutter. Select a smaller cutter.",
             ));
         }
@@ -723,13 +728,9 @@ mod tests {
             |_| {},
         );
         let error = plan(&pattern).unwrap_err();
-        assert_eq!(error.kind, PlanErrorKind::RegionEmpty);
+        assert_eq!(error.kind, PlanErrorKind::CutterTooLarge);
         assert!(error.location.is_some());
-        assert!(
-            error
-                .message
-                .starts_with("No part of the selected wall is reachable")
-        );
+        assert_eq!(error.finding().code.as_str(), "plan.cutter_too_large");
         pattern.bands.push(WallBand {
             boundary: open_boundary(),
             top: 0.0,

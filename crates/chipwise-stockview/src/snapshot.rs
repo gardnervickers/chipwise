@@ -142,9 +142,12 @@ pub trait StockBuilder: Send + Sync {
     fn identity(&self) -> [u8; 32];
 
     /// The uncut stock for `blank`, resolving features of about `tolerance`
-    /// millimetres. The error is shown to the user as the reason the job's
-    /// operations cannot be planned.
-    fn build(&self, blank: StockBlank, tolerance: f64) -> std::result::Result<Built, String>;
+    /// millimetres. A refusal is the reason the job's operations cannot be
+    /// planned: the application decides on its code
+    /// ([chipwise_finding::code::STOCK_TOO_LARGE] for a blank too large at
+    /// this tolerance, a code in the `stock` scope otherwise) and shows its
+    /// text.
+    fn build(&self, blank: StockBlank, tolerance: f64) -> std::result::Result<Built, Finding>;
 
     /// Build from an actual closed mesh. A host unable to represent it
     /// must refuse the job rather than fill the body's entire envelope.
@@ -152,8 +155,25 @@ pub trait StockBuilder: Send + Sync {
         &self,
         _mesh: &chipwise_dexel::part::PartMesh,
         _tolerance: f64,
-    ) -> std::result::Result<Built, String> {
-        Err("This stock model does not support a STEP body blank".into())
+    ) -> std::result::Result<Built, Finding> {
+        Err(stock_refusal(
+            "unsupported_blank",
+            "This stock model does not support a STEP body blank",
+        ))
+    }
+}
+
+/// A stock model's refusal of a blank it cannot represent, named in the
+/// `stock` scope, with its own words.
+pub fn stock_refusal(name: &str, detail: impl Into<String>) -> Finding {
+    use chipwise_finding::{Class, Code, Severity, code};
+    Finding {
+        detail: Some(detail.into()),
+        ..Finding::new(
+            Code::scoped(code::STOCK, name),
+            Class::Unsupported,
+            Severity::Error,
+        )
     }
 }
 
