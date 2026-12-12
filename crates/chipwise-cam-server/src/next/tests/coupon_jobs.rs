@@ -553,10 +553,12 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
     assert_eq!(listed[0]["accepted"], false, "{issues}");
 }
 
-/// bar-cross-bore.step on round stock on the PM-728VT with nothing
+/// bar-cross-bore.step on round stock on a rotary table with nothing
 /// suggested: the server, its router, the job path, the snapshot and the
 /// part.
-async fn bar_on_the_rotary() -> (
+async fn bar_on_the_rotary(
+    profile: &str,
+) -> (
     std::sync::Arc<App>,
     Router,
     String,
@@ -571,7 +573,7 @@ async fn bar_on_the_rotary() -> (
         "PATCH",
         &format!("{draft_job}/settings"),
         json!({"stock":{"mode":"cylinder","axis":"x","diameter":12.4,"ends":0.5},
-            "machine":{"profileId":"pm728vt"},"workholding":"none"}),
+            "machine":{"profileId":profile},"workholding":"none"}),
         StatusCode::OK,
     )
     .await;
@@ -615,7 +617,7 @@ async fn bar_on_the_rotary() -> (
 /// are left out when some do run around it is in the planner's own test.
 #[tokio::test]
 async fn coupon_rotary_rough_refuses_faces_across_the_axis_at_once() {
-    let (_server, app, job, snapshot, part) = bar_on_the_rotary().await;
+    let (_server, app, job, snapshot, part) = bar_on_the_rotary("pm728vt").await;
     let setup = snapshot["setups"][0]["id"].clone();
     let faces = part.analysis["faces"]
         .as_array()
@@ -665,7 +667,7 @@ async fn coupon_rotary_rough_refuses_faces_across_the_axis_at_once() {
 #[tokio::test]
 async fn coupon_wrapped_engraving_on_the_bar_surface_cuts_below_it() {
     // The circle round the bar at its right-hand end.
-    let deepest = engrave_on_the_bar(|p| (p[0] - 24.0).abs() < 1e-6).await;
+    let (deepest, _) = engrave_on_the_bar("pm728vt", |p| (p[0] - 24.0).abs() < 1e-6).await;
     // 0.2 mm into the 6 mm bar.
     assert!((deepest - 5.8).abs() < 0.02, "deepest cut at R{deepest}");
 }
@@ -673,18 +675,28 @@ async fn coupon_wrapped_engraving_on_the_bar_surface_cuts_below_it() {
 #[tokio::test]
 async fn coupon_wrapped_engraving_round_the_cross_bore_rim_cuts_below_it() {
     // Where the 4 mm cross hole along Y breaks out of the bar.
-    let deepest = engrave_on_the_bar(|p| {
+    let (deepest, _) = engrave_on_the_bar("pm728vt", |p| {
         (chipwise_trig::hypot(p[0] - 12.0, p[2]) - 2.0).abs() < 0.05 && p[1] > 0.0
     })
     .await;
     assert!(deepest < 5.95, "deepest cut at R{deepest}");
 }
 
+#[tokio::test]
+async fn coupon_wrapped_engraving_turns_the_xyza_table_during_the_cut() {
+    let (deepest, turn) = engrave_on_the_bar("xyza-table", |p| (p[0] - 24.0).abs() < 1e-6).await;
+    assert!((deepest - 5.8).abs() < 0.02, "deepest cut at R{deepest}");
+    assert!(
+        (turn.abs() - 360.0).abs() < 0.1,
+        "cut turned A by {turn} degrees"
+    );
+}
+
 /// Engraves the edge on the bar's surface whose every point passes `pick`,
 /// checks each entry starts at the stock and returns the deepest cut's
-/// distance from the rotary axis.
-async fn engrave_on_the_bar(pick: impl Fn(&[f64]) -> bool) -> f64 {
-    let (server, app, job, snapshot, part) = bar_on_the_rotary().await;
+/// distance from the rotary axis and the signed A travel during cuts.
+async fn engrave_on_the_bar(profile: &str, pick: impl Fn(&[f64]) -> bool) -> (f64, f64) {
+    let (server, app, job, snapshot, part) = bar_on_the_rotary(profile).await;
     let setup = snapshot["setups"][0]["id"].clone();
     let on_bar = |p: &[f64]| chipwise_trig::hypot(p[1], p[2]);
     let edge = part.mesh["edges"]
@@ -754,7 +766,17 @@ async fn engrave_on_the_bar(pick: impl Fn(&[f64]) -> bool) -> f64 {
             }
         }
     }
-    deepest
+    let lowering = crate::program::LoweredSetup::build(&part, &plan, &plan.programs[0], None)
+        .unwrap()
+        .lowering;
+    assert_eq!(lowering.machine.machine().name, profile);
+    let turn = lowering
+        .lowered
+        .moves()
+        .filter(|m| m.semantic == chipwise_toolpath::MoveKind::Cut)
+        .map(|m| m.to[3] - m.from[3])
+        .sum();
+    (deepest, turn)
 }
 
 /// Rotary finish band ends taken from the stock and the part, as Fusion's
@@ -762,7 +784,7 @@ async fn engrave_on_the_bar(pick: impl Fn(&[f64]) -> bool) -> f64 {
 /// stops an offset short of the part's end.
 #[tokio::test]
 async fn coupon_rotary_finish_band_ends_follow_the_stock_and_the_part() {
-    let (server, app, job, snapshot, part) = bar_on_the_rotary().await;
+    let (server, app, job, snapshot, part) = bar_on_the_rotary("pm728vt").await;
     let setup = snapshot["setups"][0]["id"].clone();
     let bar = part.analysis["faces"]
         .as_array()
