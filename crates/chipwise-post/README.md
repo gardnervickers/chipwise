@@ -71,15 +71,21 @@ arrival to clear the setup with the longest tool. The tool change itself
 has no modeled travel time.
 
 On a table-only machine the app bounds the stock and fixture sweep in
-machine-aligned work coordinates. The outgoing tool retracts above that
-sweep. The new tool indexes directly at the tool-change position, takes
+machine-aligned work coordinates. For a round blank on one rotary, the
+envelope includes the bar radius plus the sweep of its centreline. The
+setup still includes every obstacle and its required margin. The outgoing
+tool retracts above that sweep. The new tool indexes directly at the tool-change position, takes
 length compensation and moves to clearance Z, then XY, before engaging
 TCP and descending. Both Z and XY commands are checked even if nominal
 readback would omit them as zero-length moves. The last tool retracts
 above the same sweep before TCP cancellation and return to rotary zero.
 Same-tool turns use checked rapid segments with the carriage endpoints at
 constant height. Under TCP their part-frame Z words can vary as the table
-turns.
+turns. A pivot post can write one rotary G0 for consecutive equal-angle
+steps when the carriage stays put, the address is unwrapped and each
+step fits the rapid chord tolerance. All contributing moves map to that
+line. Readback compares each interval of the decoded turn against the
+corresponding lowered chord.
 
 XYZ and arc centre words default to four decimals, overridable with
 `linear_decimals` or the machine profile's `decimals` field. Physical

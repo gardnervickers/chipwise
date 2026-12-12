@@ -422,6 +422,12 @@ pub trait StockView: Send + Sync {
         false
     }
 
+    /// A proven part-frame enclosure for the complete rotating stock.
+    /// Models without a tighter analytic bound use the ordinary box.
+    fn enclosing_blank(&self) -> Option<StockBlank> {
+        None
+    }
+
     /// Project the initial blank onto this part-frame axis to propose entry
     /// heights. The linker independently checks the resulting motion against
     /// the current stock. An unsupported estimate falls back to the enclosure.
@@ -1023,6 +1029,10 @@ impl<M: StockModel> StockView for M {
                     .get_or_init(|| self.mesh_within_bounds()),
                 None => self.mesh_within_bounds(),
             }
+    }
+
+    fn enclosing_blank(&self) -> Option<StockBlank> {
+        self.analytic().map(AnalyticStock::blank)
     }
 
     fn entry_support_height(&self, axis: Unit3) -> Option<f64> {

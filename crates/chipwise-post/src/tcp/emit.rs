@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 
 mod cycle;
+mod index;
 
 use std::collections::BTreeMap;
 
@@ -88,6 +89,7 @@ pub(super) enum Rate {
 pub(super) struct Piece {
     pub line: usize,
     pub move_index: usize,
+    pub index_steps: usize,
     pub fraction: [f64; 2],
     pub rate: Rate,
     pub arc_plane: Option<Plane>,
@@ -942,9 +944,7 @@ impl<'a> Writer<'a> {
                     }
                 }
                 LoweredItem::Reposition(reposition) => {
-                    for motion in &reposition.expanded {
-                        self.motion(motion)?;
-                    }
+                    self.reposition(&reposition.expanded)?;
                 }
                 LoweredItem::Cycle(cycle) => self.cycle(cycle, self.spindle)?,
                 LoweredItem::Event(event) => {
@@ -1779,6 +1779,7 @@ impl<'a> Writer<'a> {
         self.plan.pieces.push(Piece {
             line,
             move_index: self.move_index,
+            index_steps: 1,
             fraction: [0.0, 1.0],
             rate,
             arc_plane: None,
@@ -1819,6 +1820,7 @@ impl<'a> Writer<'a> {
         self.plan.pieces.push(Piece {
             line,
             move_index: self.move_index,
+            index_steps: 1,
             fraction: [0.0, 1.0],
             rate,
             arc_plane: Some(arc.plane),
@@ -1867,6 +1869,7 @@ impl<'a> Writer<'a> {
                 self.plan.pieces.push(Piece {
                     line,
                     move_index: self.move_index,
+                    index_steps: 1,
                     fraction,
                     rate: feed.map_or(Rate::Rapid, Rate::Linear),
                     arc_plane: None,
@@ -1959,6 +1962,7 @@ impl<'a> Writer<'a> {
         self.plan.pieces.push(Piece {
             line,
             move_index: self.move_index,
+            index_steps: 1,
             fraction,
             rate,
             arc_plane: None,
@@ -2101,6 +2105,7 @@ impl<'a> Writer<'a> {
             self.plan.pieces.push(Piece {
                 line,
                 move_index: self.move_index,
+                index_steps: 1,
                 fraction: [fraction[0] + span * local[0], fraction[0] + span * local[1]],
                 rate,
                 arc_plane: None,

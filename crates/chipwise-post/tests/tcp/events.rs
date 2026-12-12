@@ -605,6 +605,27 @@ fn table_indexes_at_clearance_and_approaches_the_new_tools_own_start() {
         let posted = job.post(dialect, &options());
         let blocks: Vec<_> = posted.text.lines().collect();
         assert_eq!(posted.tool_changes.len(), 2);
+        let mut grouped = posted.decoded_moves.iter().filter(|m| m.index_steps > 1);
+        if dialect == "linuxcnc-pivot" {
+            let turn = grouped.next().expect("one joint-mode index");
+            assert_eq!(blocks[turn.line - 1], "G0 A47");
+            assert_eq!(turn.index_steps, turns);
+            assert!(turns > 1);
+            for entry in &posted.move_lines[turn.move_index..turn.move_index + turns] {
+                let lines = entry.lines.unwrap();
+                assert_eq!((lines.first, lines.last), (turn.line, turn.line));
+                assert_eq!(entry.operation, 2);
+            }
+            let altered = mutate(&posted.text, turn.line, |_| "G0 A48".into());
+            assert_eq!(
+                job.verify(dialect, &options(), &altered).kind,
+                ErrorKind::Readback
+            );
+        }
+        assert!(
+            grouped.next().is_none(),
+            "TCP must keep its part-frame chords"
+        );
         for change in &posted.tool_changes {
             let line = change.line;
             assert_eq!(&blocks[line - 3..line - 1], &["G91 G28 Z0", "G90"]);

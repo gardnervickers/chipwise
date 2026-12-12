@@ -73,6 +73,18 @@ fn replay_and_post(machine: &str, custom: bool) {
         assert!(file.text.contains("Rough A180"), "{}", file.text);
         assert!(file.text.contains("A180"), "{}", file.text);
         if !custom {
+            // The 16 mm bar sweeps 8 mm above the centreline. Keep
+            // 10 mm of withdrawal plus any higher fixture/part margin,
+            // without the extra 3.31 mm from the stock box's corners.
+            assert!(setup.posted());
+            let mut turns = setup.motion().moves.iter().filter(|m| m.from[3] != m.to[3]);
+            let index = turns.next().unwrap();
+            assert_eq!([index.from[3], index.to[3]], [0., 180.]);
+            assert_eq!(index.from[..3], index.to[..3]);
+            assert!((18.0..20.0).contains(&index.from[2]), "{:?}", index.from);
+            let park = turns.next().unwrap();
+            assert_eq!([park.from[3], park.to[3]], [180., 0.]);
+            assert!(turns.next().is_none());
             assert!(
                 file.text
                     .contains("Y0 and Z0 on the A axis. X0 at the right stock end.")

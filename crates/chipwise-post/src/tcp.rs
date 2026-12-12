@@ -126,6 +126,9 @@ pub struct DecodedMove {
     pub line: usize,
     /// Index in the flattened lowered move sequence.
     pub move_index: usize,
+    /// Consecutive equal-angle index chords represented by this one
+    /// joint-mode rapid. One for ordinary motions.
+    pub index_steps: usize,
     /// Start fraction in that move, for tessellated output.
     pub start_fraction: f64,
     /// End fraction in that move, for tessellated output.

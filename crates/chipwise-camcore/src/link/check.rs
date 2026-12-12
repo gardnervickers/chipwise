@@ -2031,6 +2031,15 @@ impl<'a> Checks<'a, '_, '_> {
         };
         let withdrawal = |near_kind| {
             if kind == MoveKind::Retract {
+                // A stock probe adds a gap even when the whole column is
+                // already air. Require the full rapid proof (assembly,
+                // fixtures, machine and stock margin) to eliminate it.
+                if !self.virtual_stock && self.stock_bounds.is_some() && self.air_rapid(motion)? {
+                    return Ok(vec![Motion {
+                        kind: MoveKind::Rapid,
+                        ..motion
+                    }]);
+                }
                 let clear = self.axial_breakpoint(from, to, true)?;
                 Ok([
                     Motion::line(from.tip, clear.tip, from.axis, near_kind),

@@ -7,7 +7,7 @@ use chipwise_kinematics::{
     Joints, LoweringError,
     lower::{LowerControl, OperationStore, lower_reusing, lower_with_control},
 };
-use chipwise_stockview::StockSnapshot;
+use chipwise_stockview::{StockBlank, StockSnapshot};
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
 
@@ -222,8 +222,13 @@ pub fn lower_program(
                 Some(xyz_setup_top(input.setup, stock, obstacles) + options.rewind_distance_mm);
         } else {
             options.table_clearance_z = Some(
-                table_sweep_top(input.machine, input.setup, stock, obstacles)
-                    + options.rewind_distance_mm,
+                table_sweep_top(
+                    input.machine,
+                    input.setup,
+                    stock,
+                    input.stock.enclosing_blank(),
+                    obstacles,
+                ) + options.rewind_distance_mm,
             );
         }
     }
@@ -532,6 +537,7 @@ fn table_sweep_top(
     machine: &MachineModel,
     setup: &Setup,
     stock: Aabb3,
+    enclosure: Option<StockBlank>,
     obstacles: impl IntoIterator<Item = (Aabb3, f64)>,
 ) -> f64 {
     let axes = machine.rotaries();
@@ -554,10 +560,20 @@ fn table_sweep_top(
             centre.z + radius * direction.cross(Vec3::Z).length()
         }
     };
-    std::iter::once((stock, 0.))
-        .chain(obstacles)
-        .flat_map(|(bounds, margin)| {
-            (0..8).map(move |corner| {
+    // Rotating the corners of a round bar's box invents a square
+    // section. On one table the maximum height of a point through all
+    // turns is convex and 1-Lipschitz (a maximum of rigid projections).
+    // The axis segment is bounded by its ends, the bar by the segment
+    // plus its radius. This also covers a tilted or eccentric bar.
+    let bar = match enclosure {
+        Some(StockBlank::Cylinder { start, end, radius }) if axes.len() == 1 => {
+            Some(height(start).max(height(end)) + radius)
+        }
+        _ => None,
+    };
+    let box_top = |bounds: Aabb3| {
+        (0..8)
+            .map(move |corner| {
                 let point = std::array::from_fn(|i| {
                     if corner & (1 << i) == 0 {
                         bounds.min[i]
@@ -565,15 +581,52 @@ fn table_sweep_top(
                         bounds.max[i]
                     }
                 });
-                height(Vec3::from_array(point)) + margin
+                height(Vec3::from_array(point))
             })
-        })
-        .fold(f64::NEG_INFINITY, f64::max)
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let top = box_top(stock);
+    let top = bar.map_or(top, |height| top.min(height));
+    obstacles
+        .into_iter()
+        .fold(top, |z, (bounds, margin)| z.max(box_top(bounds) + margin))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn round_bar_index_keeps_the_real_sweep_height_and_fixture_margin() {
+        let mut machine = chipwise_kinematics::profiles::named("xyza-table").unwrap();
+        machine.zero_on_a_axis();
+        let stock = chipwise_stockview::AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: Point3::new(-50., 3., 4.),
+                end: Point3::new(50., 3., 4.),
+                radius: 13.,
+            },
+            0.01,
+        )
+        .unwrap();
+        let bounds = stock.material_bounds().unwrap();
+        let top = |fixtures: Vec<_>| {
+            table_sweep_top(
+                &machine,
+                &Setup::default(),
+                bounds,
+                stock.enclosing_blank(),
+                fixtures,
+            )
+        };
+        // Eccentricity 5 mm plus the 13 mm radius.
+        assert_eq!(top(vec![]), 18.);
+        let jaw = Aabb3 {
+            min: Point3::new(-55., -12., -16.),
+            max: Point3::new(-49., 12., 16.),
+        };
+        assert_eq!(top(vec![(jaw, 2.)]), 22.);
+    }
+
     #[test]
     fn table_clearance_covers_stock_and_fixtures_through_a_full_turn() {
         let mut machine = chipwise_kinematics::profiles::named("xyza-table").unwrap();
@@ -586,7 +639,7 @@ mod tests {
             min: Point3::new(0., -12., -5.),
             max: Point3::new(5., 0., 0.),
         };
-        let top = super::table_sweep_top(&machine, &Default::default(), stock, [(jaw, 2.)]);
+        let top = super::table_sweep_top(&machine, &Default::default(), stock, None, [(jaw, 2.)]);
         assert_eq!(top, 15.);
     }
 }
