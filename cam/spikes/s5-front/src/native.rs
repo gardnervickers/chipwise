@@ -408,16 +408,22 @@ impl LivePattern<'_> {
                     choices: Some(&self.choices),
                 };
                 let driven = clock.time(4, || {
+                    let frame = inputs::landing_frame(ctx, level.depth)?;
                     drive::level(
                         &level,
-                        model,
+                        judge,
+                        |judge, start| {
+                            let stock = judge.stock();
+                            let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
+                            drive::outside_start(stock, &frame, start, level.tool_radius, pitch)
+                        },
                         passes,
                         entries,
                         proposed,
                         &mut tail,
                         heights,
                         pass_count,
-                        &mut |from, path, pass| {
+                        &mut |judge, from, path, pass| {
                             self.recipe.check_landing(ctx, judge, &level, from, path)?;
                             prepared.offer(
                                 judge,

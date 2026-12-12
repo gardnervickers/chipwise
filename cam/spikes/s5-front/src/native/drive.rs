@@ -6,12 +6,14 @@
 //! retract. A pass no arrival reaches is skipped and reported.
 
 use chipwise_cam::engine::spec::heights::Retraction;
+use chipwise_geom::{Aabb2, Point2, Region2};
 use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
+use chipwise_stockview::{PlaneFrame, StockView};
 
 use crate::{
     polygon_flow::takes_skipped_load,
     section::{HelixEntry, LINK_MARGIN},
-    section::{Level, MoveKind, PathPoint, Point, PostedModel},
+    section::{Level, MoveKind, PathPoint, Point},
 };
 
 /// A floor route longer than a hop is tried first only when it is no
@@ -156,8 +158,8 @@ pub(super) struct Driven {
 
 /// Offers `path`, which starts where the tool is, and reports the index of
 /// the first refused point on refusal. Accepted motion is kept.
-pub(super) type Offer<'a> =
-    dyn FnMut(Option<PathPoint>, &[PathPoint], usize) -> Result<(), usize> + 'a;
+pub(super) type Offer<'a, J> =
+    dyn FnMut(&mut J, Option<PathPoint>, &[PathPoint], usize) -> Result<(), usize> + 'a;
 
 fn at([x, y]: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
     PathPoint {
@@ -482,33 +484,73 @@ fn helix(orbit: &[Point], top: f64, depth: f64) -> Result<Vec<PathPoint>, String
     Ok(path)
 }
 
-/// A pass may start with its centre outside the blank but its cutting
-/// edge on a thin rim. Land with the whole cutter outside and feed in
-/// normally to the original start. Since the centre approaches along the
-/// outward normal in reverse, every point of the blank swept by this lead
-/// is already inside the disc at the start of the cut.
-fn outside_start(to: Point, radius: f64, model: PostedModel) -> Option<Point> {
-    let offset: Point =
-        std::array::from_fn(|i| to[i] - to[i].clamp(model.blank_min[i], model.blank_max[i]));
-    let distance = offset[0].hypot(offset[1]);
-    if distance <= SAME_POINT_MM || distance >= radius {
+/// Read the judge's stock again on every arrival. Even passes on this
+/// same level can have removed the rim since the level was planned.
+pub(super) fn outside_start(
+    stock: &dyn StockView,
+    frame: &PlaneFrame,
+    to: Point,
+    radius: f64,
+    pitch: f64,
+) -> Option<Point> {
+    let centre = Point2::from_array(to);
+    // The centre moves less than one padded radius. Include the entire
+    // swept disc and project everything above the floor, including lips.
+    let clip = Aabb2 {
+        min: centre,
+        max: centre,
+    }
+    .expanded(2.0 * (radius + pitch + LINK_MARGIN));
+    let standing = stock.section_above(frame, Some(clip), pitch).ok()?;
+    rim_landing(&standing.region, centre, radius, pitch).map(|p| p.to_array())
+}
+
+/// Feed onto a rim only if the whole local footprint lies behind a
+/// supporting line through the cut start. Moving the centre out along
+/// its normal then increases the distance to every stock point, so the
+/// lead removes only material already under the first cutting disc.
+/// Concavities or another island can defeat this proof. Leave those
+/// arrivals to the regular alternatives and audit.
+fn rim_landing(standing: &Region2, centre: Point2, radius: f64, pitch: f64) -> Option<Point2> {
+    // Reserve one sampling cell here too. A clipped projection may
+    // miss the last fraction of a cell touched by the cutter.
+    if super::inputs::landing_clear(standing, centre, radius, pitch) {
         return None;
     }
-    let shift = (radius + LINK_MARGIN - distance) / distance;
-    Some(std::array::from_fn(|i| to[i] + offset[i] * shift))
+    let nearest = standing
+        .components()
+        .iter()
+        .map(|c| c.outer.closest_point(centre))
+        .min_by(|a, b| {
+            a.distance_squared(centre)
+                .total_cmp(&b.distance_squared(centre))
+        })?;
+    let outward = (centre - nearest).try_normalize()?;
+    let mut gap = f64::INFINITY;
+    for component in standing.components() {
+        let rim = component.outer.flatten_reported(LINK_MARGIN).ok()?;
+        for point in rim.polyline.points() {
+            gap = gap.min((centre - *point).dot(outward) - rim.approximation.chord_error_mm);
+        }
+    }
+    if gap <= pitch {
+        return None;
+    }
+    Some(centre + outward * (radius + pitch + LINK_MARGIN - gap))
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn level(
+pub(super) fn level<J: ?Sized>(
     level: &Level,
-    model: PostedModel,
+    judge: &mut J,
+    outside: impl Fn(&J, Point) -> Option<Point>,
     passes: Vec<Vec<Point>>,
     entries: Vec<HelixEntry>,
     proposed: Vec<Option<Vec<Point>>>,
     tail: &mut Option<PathPoint>,
     heights: Heights,
     first_pass: usize,
-    offer: &mut Offer<'_>,
+    offer: &mut Offer<'_, J>,
 ) -> Result<Driven, String> {
     let depth = level.depth;
     let mut entries = entries.into_iter().peekable();
@@ -537,7 +579,7 @@ pub(super) fn level(
                     let mut path = choice.candidate(way).to_vec();
                     let arrival = path.len();
                     path.extend_from_slice(&descent[1..]);
-                    match offer(*tail, &path, first_pass + accepted) {
+                    match offer(judge, *tail, &path, first_pass + accepted) {
                         Ok(()) => {
                             *tail = path.last().copied();
                             entered = true;
@@ -606,7 +648,7 @@ pub(super) fn level(
             let mut cut_ok = false;
             let start = piece[0];
             let arrived = tail.is_some_and(|p| p.xy() == start && p.z_chart_depth == depth);
-            let approach = outside_start(start, level.tool_radius, model).filter(|_| !arrived);
+            let approach = if arrived { None } else { outside(judge, start) };
             let to = approach.unwrap_or(start);
             let mut shifted;
             let stay_down = if let (Some(route), Some(_)) = (stay_down, approach)
@@ -633,7 +675,7 @@ pub(super) fn level(
                         .iter()
                         .map(|&point| at(point, depth, MoveKind::Cut)),
                 );
-                match offer(*tail, &path, first_pass + accepted) {
+                match offer(judge, *tail, &path, first_pass + accepted) {
                     Ok(()) => {
                         *tail = path.last().copied();
                         cut_ok = true;
@@ -716,6 +758,12 @@ pub(super) fn retract(tail: Option<PathPoint>, heights: Heights) -> Option<Vec<P
 mod tests {
     use super::*;
     use crate::section::Section;
+    use chipwise_geom::{Aabb3, Point3, Unit3};
+    use chipwise_stockview::{AnalyticStock, DexelSettings, DexelStock, StockBlank};
+
+    fn plane(z: f64) -> PlaneFrame {
+        PlaneFrame::from_axes(Point3::new(0.0, 0.0, z), Unit3::X, Unit3::Y, 1e-8).unwrap()
+    }
 
     fn level() -> Level {
         Level {
@@ -759,14 +807,16 @@ mod tests {
     fn an_outside_arrival_feeds_onto_the_rim_after_clearing_the_blank() {
         // Heat sink, 12 mm cutter. A link all the way to the first cut
         // took a sliver off the rim on the last 2% of the move (#394).
-        let model = PostedModel {
-            blank_min: [0.0, 0.0, -28.0],
-            blank_max: [65.0, 55.0, 0.0],
-            cut_feed_mm_min: 3000.0,
-            entry_feed_mm_min: 500.0,
-            ramp_feed_mm_min: 500.0,
-            flute_length_mm: 18.0,
-        };
+        let mut stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::new(0.0, 0.0, -28.0),
+                max: Point3::new(65.0, 55.0, 0.0),
+            }),
+            0.01,
+        )
+        .unwrap();
+        let outside =
+            |stock: &AnalyticStock, point| outside_start(stock, &plane(-5.0), point, 6.0, 0.1);
         let start = [-4.03125, 13.73];
         let end = [-3.85, 14.07];
         let level = Level {
@@ -774,6 +824,7 @@ mod tests {
             ..level()
         };
         for retraction in [None, Some(Retraction::Full)] {
+            let mut refused_floor = false;
             let heights = Heights {
                 retraction,
                 ..heights()
@@ -782,14 +833,15 @@ mod tests {
             let mut tail = None;
             let result = super::level(
                 &level,
-                model,
+                &mut stock,
+                outside,
                 vec![vec![[-8.0, 8.0], prior], vec![start, end]],
                 vec![],
                 vec![None, Some(vec![prior, start])],
                 &mut tail,
                 heights,
                 0,
-                &mut |_, path, pass| {
+                &mut |_, _, path, pass| {
                     if pass == 1 {
                         let (travel, cut) = path.split_at(path.len() - 2);
                         assert!(!travel.is_empty());
@@ -798,18 +850,164 @@ mod tests {
                         assert_eq!(cut[0].xy(), start);
                         assert_eq!(cut[1].kind, MoveKind::Cut);
                         assert_eq!(cut[1].xy(), end);
+                        if travel.iter().all(|p| p.z_chart_depth == level.depth) {
+                            // Refuse the shifted floor route. A lift must still
+                            // land outside and feed to the same starting disc.
+                            assert!(!refused_floor);
+                            refused_floor = true;
+                            return Err(0);
+                        }
                     }
                     Ok(())
                 },
             )
             .unwrap();
+            assert_eq!(refused_floor, retraction.is_none());
             assert_eq!(result.passes, 2);
             assert!(result.missed.is_empty());
         }
-        assert_eq!(outside_start([10.0, 5.0], 6.0, model), None);
-        assert_eq!(outside_start([-7.0, 5.0], 6.0, model), None);
-        let corner = outside_start([-3.0, -4.0], 6.0, model).unwrap();
-        assert!((corner[0].hypot(corner[1]) - 6.0 - LINK_MARGIN).abs() < 1e-9);
+        assert_eq!(outside(&stock, [10.0, 5.0]), None);
+        // A clipped projection can put a grazing edge just outside
+        // the disc. Reserve a cell there and leave clear air alone.
+        assert!(outside(&stock, [-6.01, 5.0]).is_some());
+        assert_eq!(outside(&stock, [-6.11, 5.0]), None);
+        let corner = outside(&stock, [-3.0, -4.0]).unwrap();
+        assert!((corner[0].hypot(corner[1]) - 6.1 - LINK_MARGIN).abs() < 1e-9);
+    }
+
+    #[test]
+    fn round_bar_landing_follows_the_live_projection_at_depth() {
+        let bar = AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: Point3::new(-20.0, 0.0, 0.0),
+                end: Point3::new(20.0, 0.0, 0.0),
+                radius: 10.0,
+            },
+            0.01,
+        )
+        .unwrap();
+        // At Z8, the half-width is six. A landing at Y9 is in the
+        // bounding box. Below the axis it must also clear the widest lip.
+        let land = |z, y| outside_start(&bar, &plane(z), [0.0, y], 3.0, 0.1);
+        let [x, y] = land(8.0, 7.5).unwrap();
+        assert!(x.abs() < 0.1 && (9.0..9.4).contains(&y));
+        assert!(land(8.0, 10.5).is_none());
+        assert!(land(-8.0, 7.5).is_none());
+        assert!(land(-8.0, 11.5).unwrap()[1] > 13.0);
+    }
+
+    fn slab() -> DexelStock {
+        DexelStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::new(0.0, -10.0, -6.0),
+                max: Point3::new(16.0, 10.0, 0.0),
+            }),
+            DexelSettings {
+                spacing: Some(0.1),
+                finish_tolerance: 0.01,
+            },
+        )
+        .unwrap()
+    }
+
+    /// A pass spanning this level either trims the side away or
+    /// leaves a separate strip on the far side of the slot.
+    fn slot(blank: &dyn StockView, x: f64) -> std::sync::Arc<dyn StockView> {
+        use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+        use chipwise_geom::Curve3;
+        use chipwise_stockview::{CommitOptions, ToolTable};
+        use chipwise_toolpath::{Feed, Move, OpId, Span, ToolId, Toolpath};
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 4.0 }, 6.0).unwrap();
+        let tool = Assembly::new(
+            cutter,
+            AssemblyGeometry {
+                stickout: 8.0,
+                shank_diameter: 4.0,
+                neck: None,
+                gauge_length: None,
+                spindle_nose: None,
+            },
+            None,
+        )
+        .unwrap();
+        let path = Toolpath {
+            op: OpId("slot".into()),
+            tool: ToolId("flat".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: Curve3::line(Point3::new(x, -13.0, -5.0), Point3::new(x, 13.0, -5.0))
+                        .unwrap(),
+                    kind: chipwise_toolpath::MoveKind::Cut,
+                    feed: Feed::PerMinute(600.0),
+                    tag: Default::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        let mut tools = ToolTable::new();
+        tools.insert(path.tool.clone(), tool);
+        blank
+            .commit_prepared(&path, &tools, CommitOptions::default())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_trimmed_rim_replaces_the_old_edge_but_a_second_island_blocks_the_lead() {
+        let blank = slab();
+        let trimmed = slot(&blank, 1.5);
+        let land = |x| outside_start(trimmed.as_ref(), &plane(-5.0), [x, 0.0], 3.0, 0.1);
+        assert_eq!(land(-1.0), None, "the initial rim is now air");
+        let [x, y] = land(2.0).unwrap();
+        assert!((0.1..0.5).contains(&x) && y.abs() < 0.1, "{x}, {y}");
+        let split = slot(&blank, 4.0);
+        assert_eq!(
+            outside_start(split.as_ref(), &plane(-5.0), [5.0, 0.0], 3.0, 0.1),
+            None
+        );
+    }
+
+    #[test]
+    fn a_pass_reads_the_preceding_pass_commit_on_the_same_level() {
+        use std::sync::Arc;
+        let mut stock: Arc<dyn StockView> = Arc::new(slab());
+        let level = Level {
+            tool_radius: 2.0,
+            ..level()
+        };
+        let start = [-1.0, 0.0];
+        let outside = |stock: &Arc<dyn StockView>, p| {
+            outside_start(
+                stock.as_ref(),
+                &plane(level.depth),
+                p,
+                level.tool_radius,
+                0.1,
+            )
+        };
+        assert!(outside(&stock, start).is_some());
+        let result = super::level(
+            &level,
+            &mut stock,
+            outside,
+            vec![vec![[1.5, -13.0], [1.5, 13.0]], vec![start, [2.0, 0.0]]],
+            vec![],
+            vec![],
+            &mut None,
+            heights(),
+            0,
+            &mut |stock, _, path, pass| {
+                if pass == 0 {
+                    *stock = slot(stock.as_ref(), 1.5);
+                } else {
+                    assert!(!path.iter().any(|p| p.kind == MoveKind::Lead));
+                    assert_eq!(path[path.len() - 2].xy(), start);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(result.passes, 2);
     }
 
     /// The first arrival offered from the end of a pass at depth to the

@@ -717,6 +717,7 @@ dependencies = [
  "chipwise-cutter",
  "chipwise-geom",
  "chipwise-ops-prismatic",
+ "chipwise-stockview",
  "chipwise-toolpath",
  "clipper2-rust",
  "rayon",
