@@ -1158,13 +1158,17 @@ pub(crate) fn run(
             trimmed
         } else if let Some(refusal) = refusal {
             // Preserve the authored cuts if the standard linker can supply
-            // every connection. Bespoke chains retain their removal and fitting rules.
-            let preview = if matches!(
-                dispatch,
-                Chain::Standard | Chain::Finishing | Chain::Roughing
-            ) {
+            // every connection. A bespoke chain is previewed only by its own
+            // preview, which keeps its removal rules.
+            let previewed = match dispatch {
+                Chain::Standard | Chain::Finishing | Chain::Roughing => {
+                    Some(chain::preview_linked_cuts as spec::CustomChain)
+                }
+                Chain::Custom(_) => strategy.and_then(|strategy| strategy.preview),
+            };
+            let preview = if let Some(previewed) = previewed {
                 match operation_chain.with_input(op, link_options.clone(), |input| {
-                    chain::preview_linked_cuts(op, input, inputs.contact_backend)
+                    previewed(op, input, inputs.contact_backend)
                 }) {
                     Err(error) if inputs.cancellation.is_cancelled() => return Err(error),
                     result => result.ok(),

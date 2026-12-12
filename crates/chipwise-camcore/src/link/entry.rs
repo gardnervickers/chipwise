@@ -616,7 +616,7 @@ fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanEr
 
 /// A curve cut in two at arc length `s`, or `None` where either part would
 /// not be a valid curve.
-fn split(curve: Curve3, s: f64) -> Option<(Curve3, Curve3)> {
+pub(super) fn split(curve: Curve3, s: f64) -> Option<(Curve3, Curve3)> {
     let length = curve.length();
     if !(CURVE_EPS..length - CURVE_EPS).contains(&s) {
         return None;

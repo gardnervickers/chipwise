@@ -510,6 +510,10 @@ pub struct StrategySpec {
     pub overrides: &'static [(&'static str, SettingOverride)],
     pub settings: &'static [&'static Setting],
     pub chain: Chain,
+    /// For a custom chain that resolves its passes and links them with the
+    /// standard linker, the same chain keeping the cuts a collision refuses,
+    /// each located. The built-in chains have their own.
+    pub(crate) preview: Option<CustomChain>,
     /// Seed rolling linking from the blank when there is no incoming stock view.
     pub seeds_rolling_stock: bool,
     pub parameter_condition: &'static [(&'static str, &'static str)],
@@ -552,6 +556,7 @@ impl StrategySpec {
             overrides: &[],
             settings,
             chain: Chain::Standard,
+            preview: None,
             seeds_rolling_stock: false,
             parameter_condition: &[],
             listed: true,
@@ -1384,6 +1389,7 @@ static SPECS: &[StrategySpec] = &[
         client_kinds: client_aliases!(targets::TRACE.as_str() => ClientDisplay::named("Trace")),
         inspector_fields: client::TRACE_FIELDS,
         chain: Chain::Custom(trace::engraved_path),
+        preview: Some(crate::chain::preview_authorized_cuts),
         template: Some(TemplateSpec::new(&["points", "top_z", "floor_z"])),
         ..StrategySpec::new(
             ui_kinds!("Trace", Other, targets::TRACE.as_str()),
@@ -1439,6 +1445,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::WRAPPED_TRACE_FIELDS,
         // The groove cut into the bar is authorized, as for a planar trace.
         chain: Chain::Custom(trace::engraved_path),
+        preview: Some(crate::chain::preview_authorized_cuts),
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_SOLVER,
@@ -1467,6 +1474,9 @@ static SPECS: &[StrategySpec] = &[
         client_kinds: client_aliases!(targets::ROTARY_ROUGH.as_str() => ClientDisplay::named("Rotary rough")),
         inspector_fields: client::ROTARY_ROUGH_FIELDS,
         chain: Chain::Custom(crate::chain::plan_rotary_rough),
+        // The preview links the passes as resolved, before collinear
+        // samples are merged within the fitting tolerance.
+        preview: Some(crate::chain::preview_linked_cuts),
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_SOLVER,
