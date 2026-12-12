@@ -5,7 +5,9 @@ use std::{
 
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
 use chipwise_stockview::{AnalyticStock, Built, StockBlank, StockBuilder};
-use chipwise_toolpath::{Feed, MachineEvent, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+use chipwise_toolpath::{
+    CoolantMode, Feed, MachineEvent, Move, MoveKind, OpId, Span, ToolId, Toolpath,
+};
 use serde_json::json;
 
 use super::*;
@@ -867,6 +869,422 @@ fn a_stored_path_that_would_not_publish_is_planned_again() {
     test.assert_paths(&reused, &[op.as_str()]);
     let path = &reused.programs[0].toolpaths[0];
     assert_eq!(path.spans, [comment]);
+}
+
+/// The last path each operation was shown with while it was planned.
+fn shown(planner: &mut Planner) -> Arc<Mutex<HashMap<String, Option<Toolpath>>>> {
+    let shown = Arc::new(Mutex::new(HashMap::new()));
+    planner.set_built(Some(Box::new({
+        let shown = shown.clone();
+        move |built| {
+            let path = built.path.cloned();
+            shown
+                .lock()
+                .unwrap()
+                .insert(built.operation.to_owned(), path);
+        }
+    })));
+    shown
+}
+
+/// Each published path's coolant events, by operation, after checking it
+/// is the path shown while it was planned.
+fn posted_coolant(
+    plan: &Planned,
+    shown: &Mutex<HashMap<String, Option<Toolpath>>>,
+) -> HashMap<String, Vec<CoolantMode>> {
+    let shown = std::mem::take(&mut *shown.lock().unwrap());
+    plan.programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .map(|path| {
+            let id = &path.op.0;
+            assert_eq!(shown[id].as_ref(), Some(path), "{id}: shown differs");
+            let events = path.spans.iter().filter_map(|span| match span {
+                Span::Event(MachineEvent::Coolant(mode)) => Some(*mode),
+                _ => None,
+            });
+            (id.clone(), events.collect())
+        })
+        .collect()
+}
+
+/// Each `unsupported_coolant` warning's text, by operation, after checking
+/// there is one an operation at most, naming its setup, and that none
+/// holds the post.
+fn coolant_warnings(plan: &Planned) -> HashMap<String, String> {
+    let mut warnings = HashMap::new();
+    for blocker in plan.readiness["blockers"].as_array().unwrap() {
+        if blocker["kind"] != "unsupported_coolant" {
+            continue;
+        }
+        assert_eq!(blocker["severity"], "warning");
+        let op = blocker["target"]["op"].as_str().unwrap();
+        let setup = &plan
+            .job
+            .operations
+            .iter()
+            .find(|o| o.id == op)
+            .unwrap()
+            .setup;
+        assert_eq!(blocker["target"]["setup"], **setup, "{op}");
+        let text = blocker["text"].as_str().unwrap().to_owned();
+        assert!(!plan.export.blocking_reasons.contains(&text), "{text}");
+        assert!(
+            warnings.insert(op.to_owned(), text).is_none(),
+            "{op}: twice"
+        );
+    }
+    warnings
+}
+
+fn posted_off(reason: &str) -> String {
+    format!("{reason}, so it is posted with the coolant off.")
+}
+
+/// Plans as [`CountingPlanner`], ending its path with the coolant event
+/// `test_coolant` names. `test_dry` plans a path that never cuts and so
+/// has no start.
+struct Coolants(CountingPlanner);
+
+impl NextPlanner for Coolants {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let overrides = input.operation.overrides();
+        let event = overrides
+            .get("test_coolant")
+            .map(|mode| serde_json::from_value(mode.clone()).unwrap());
+        let dry = overrides.get("test_dry") == Some(&json!(true));
+        let mut planned = self.0.plan(input, chain)?;
+        let spans = &mut planned.path.as_mut().unwrap().spans;
+        if dry {
+            *spans = vec![Span::Event(MachineEvent::Comment("dry".into()))];
+            planned.spindle_rpm = None;
+        }
+        spans.extend(event.map(|mode| Span::Event(MachineEvent::Coolant(mode))));
+        Ok(planned)
+    }
+}
+
+/// A coolant the machine or the post cannot give is posted off as a plan
+/// is published, its start's and its path's own alike, so the path shown
+/// while planning is the path posted. Which coolant the post can give is
+/// read after reuse: another post, or its M7 given to air in place of
+/// mist, plans nothing, and every result has the bytes of a plan made with
+/// every store off. Each toolpath posted with a coolant off is one
+/// warning, naming its setting when that is what the post cannot give, or
+/// else the first its path asked for.
+#[test]
+fn an_unavailable_coolant_is_posted_off_as_it_is_shown_and_keys_no_plan() {
+    let mut test = Coupon::new();
+    test.registry = NextRegistry::default();
+    test.registry
+        .register_operation_strategy("facing", Coolants(test.planner.clone()), "coolants");
+    let [first, second, third] = test.ids.each_ref().map(String::as_str);
+    let mut job = test.job.clone();
+    job.coolant = crate::Coolant::Air;
+    // The first follows the job; the second asks for flood and ends with
+    // a coolant no post gives; the third asks for mist and ends with air.
+    for (id, overrides) in [
+        (
+            second,
+            json!({"coolant":"flood","test_coolant":"through_tool"}),
+        ),
+        (third, json!({"coolant":"mist","test_coolant":"air"})),
+    ] {
+        let overrides = overrides.as_object().unwrap().clone();
+        operation(&mut job, id).overrides.extend(overrides);
+    }
+    let mut cache = Planner::default();
+    let warm_shown = shown(&mut cache);
+    let cold = test.plan(&mut cache, &job);
+    test.assert_calls(&[first, second, third]);
+    let job = cold.job.clone();
+    let through_tool = |post: &str| {
+        format!(
+            "Neither the generic-mill machine profile nor the {post} post declares through-tool coolant"
+        )
+    };
+    let air = |post: &str| format!("The {post} post does not declare air blast");
+    use CoolantMode::{Air, Flood, Mist, Off};
+    for (post, air_via_m7, coolant, warnings) in [
+        (
+            "linuxcnc",
+            false,
+            [vec![Off], vec![Flood, Off], vec![Mist, Off]],
+            [air("LinuxCNC"), through_tool("LinuxCNC"), air("LinuxCNC")],
+        ),
+        // The setting is named before what the path asked for.
+        (
+            "linuxcnc",
+            true,
+            [vec![Air], vec![Flood, Off], vec![Off, Air]],
+            [
+                String::new(),
+                through_tool("LinuxCNC"),
+                "The LinuxCNC post does not declare mist".into(),
+            ],
+        ),
+        (
+            "iso-tcp",
+            false,
+            [vec![Off], vec![Flood, Off], vec![Mist, Off]],
+            [
+                air("Generic ISO"),
+                through_tool("Generic ISO"),
+                air("Generic ISO"),
+            ],
+        ),
+        (
+            "linuxcnc",
+            false,
+            [vec![Off], vec![Flood, Off], vec![Mist, Off]],
+            [air("LinuxCNC"), through_tool("LinuxCNC"), air("LinuxCNC")],
+        ),
+    ] {
+        let case = format!("{post} air via M7 {air_via_m7}");
+        let mut job = job.clone();
+        job.postprocessor = post.into();
+        job.post_options.air_via_m7 = air_via_m7;
+        let warm = test.plan(&mut cache, &job);
+        test.assert_calls(&[]);
+        let mut fresh = uncached();
+        let fresh_shown = shown(&mut fresh);
+        let fresh = test.plan(&mut fresh, &job);
+        test.assert_calls(&[first, second, third]);
+        assert!(bytes(&warm) == bytes(&fresh), "{case}: differs from fresh");
+        let posted = posted_coolant(&warm, &warm_shown);
+        assert_eq!(posted, posted_coolant(&fresh, &fresh_shown), "{case}");
+        let found = coolant_warnings(&warm);
+        for ((id, coolant), reason) in test.ids.iter().zip(coolant).zip(warnings) {
+            assert_eq!(posted[id], coolant, "{case}: {id}");
+            let expected = (!reason.is_empty()).then(|| posted_off(&reason));
+            assert_eq!(found.get(id), expected.as_ref(), "{case}: {id}");
+        }
+    }
+
+    // A path with no start still warns for its setting; a refused plan
+    // posts nothing and does not warn.
+    let mut edited = job.clone();
+    operation(&mut edited, first)
+        .overrides
+        .insert("test_dry".into(), json!(true));
+    operation(&mut edited, second)
+        .overrides
+        .insert("test_unknown_tool".into(), json!(true));
+    let plan = test.plan(&mut cache, &edited);
+    let posted = posted_coolant(&plan, &warm_shown);
+    assert!(posted[first].is_empty());
+    assert!(!posted.contains_key(second));
+    let warnings = coolant_warnings(&plan);
+    assert_eq!(warnings.get(first), Some(&posted_off(&air("LinuxCNC"))));
+    assert!(!warnings.contains_key(second));
+    assert_eq!(warnings.get(third), Some(&posted_off(&air("LinuxCNC"))));
+
+    // A path published with a coolant posted off and then dropped because
+    // its stock failed to sweep posts nothing and does not warn. At the
+    // job's own tolerance each one warns.
+    let control = test.plan_final(&mut cache, &job);
+    test.assert_paths(&control, &[first, second, third]);
+    assert_eq!(coolant_warnings(&control).len(), 3);
+    let mut swept = job.clone();
+    swept.finish_tolerance_mm = 0.001;
+    let dropped = test.plan_final(&mut cache, &swept);
+    test.assert_paths(&dropped, &[]);
+    for id in &test.ids {
+        let outcome = dropped
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["id"] == **id)
+            .unwrap();
+        assert_eq!(outcome["status"], "refused", "{id}");
+        assert_eq!(outcome["diagnostic"]["code"], "stock_too_large", "{id}");
+    }
+    assert!(coolant_warnings(&dropped).is_empty());
+}
+
+/// Automatic coolant's reason names what cannot give the recommended
+/// coolant, the post included. For a planner keyed by the settings it read,
+/// another post that leaves the coolant as it was plans nothing again, and
+/// each operation's setting shows that post's reason as a plan made with
+/// every store off does. A post that gives the recommended coolant changes
+/// it, and plans every operation again.
+#[test]
+fn a_post_that_changes_only_the_automatic_coolant_reason_plans_nothing() {
+    let test = Coupon::recorded(CountingPlanner::default());
+    let ids = test.ids.each_ref().map(String::as_str);
+    let mut job = test.job.clone();
+    job.material = "acetal".into();
+    job.coolant = crate::Coolant::Auto;
+    let mut cache = Planner::default();
+    assert_eq!(replanned(&test.plan_final(&mut cache, &job)), ids);
+    let recommends = "The acetal material profile recommends air blast.";
+    let off = |post: &str| {
+        format!(
+            "{recommends} The {post} post does not declare air blast. Automatic coolant uses off."
+        )
+    };
+    for (post, air_via_m7, value, reason, replans) in [
+        ("iso-tcp", false, "off", off("Generic ISO"), false),
+        ("linuxcnc", false, "off", off("LinuxCNC"), false),
+        ("linuxcnc", true, "air", recommends.into(), true),
+        ("linuxcnc", false, "off", off("LinuxCNC"), false),
+    ] {
+        let case = format!("{post} air via M7 {air_via_m7}");
+        let mut job = job.clone();
+        job.postprocessor = post.into();
+        job.post_options.air_via_m7 = air_via_m7;
+        crate::engine::verify_read_reuse_for_test(true);
+        let warm = test.plan_final(&mut cache, &job);
+        crate::engine::verify_read_reuse_for_test(false);
+        let expected = if replans { &ids[..] } else { &[] };
+        assert_eq!(replanned(&warm), expected, "{case}");
+        let fresh = test.plan_final(&mut uncached(), &job);
+        assert_eq!(replanned(&fresh), ids, "{case}");
+        assert!(bytes(&warm) == bytes(&fresh), "{case}: differs from fresh");
+        for id in ids {
+            let setting = &warm
+                .job
+                .operations
+                .iter()
+                .find(|op| op.id == id)
+                .unwrap()
+                .params["coolant"];
+            assert_eq!(setting["value"], value, "{case}: {id}");
+            assert_eq!(setting["source"], "auto", "{case}: {id}");
+            assert_eq!(setting["reason"], reason, "{case}: {id}");
+        }
+    }
+}
+
+/// A draft is stored and kept without its start, so a stored draft is
+/// published with the coolant the machine and the post can give when it
+/// is read: posted off and warned of where they cannot, and as asked once
+/// they can, with no plan made again. A machine is a cutting input and
+/// plans again; going back to the first one plans nothing. Each result is
+/// the same restored from disk, reused in memory and made with every
+/// store off.
+#[test]
+fn a_stored_draft_is_published_with_the_coolant_available_when_it_is_read() {
+    let test = Coupon::new();
+    let op = test.ids[0].clone();
+    let mut job = test.job.clone();
+    for operation in &mut job.operations {
+        operation.enabled = operation.id == op;
+    }
+    let job = Planner::default()
+        .with_suggested_setups(&test.part, job)
+        .unwrap();
+    let store = Arc::new(StoredPaths::default());
+    let plan = |planner: &mut Planner, job: &Job| {
+        let shown = shown(planner);
+        let plan = planner
+            .plan_preview_with_registry(&test.part, job.clone(), NextRegistry::production())
+            .unwrap();
+        let posted = posted_coolant(&plan, &shown);
+        (plan, posted)
+    };
+    let mut warm = Planner::default();
+    let linuxcnc = "The LinuxCNC post does not declare air blast";
+    use CoolantMode::{Air, Flood, Off};
+    for (machine, coolant, post, air_via_m7, posted, reason, replans) in [
+        (
+            "generic-mill",
+            "air",
+            "linuxcnc",
+            false,
+            Off,
+            Some(linuxcnc),
+            true,
+        ),
+        ("generic-mill", "air", "linuxcnc", true, Air, None, false),
+        (
+            "generic-mill",
+            "air",
+            "iso-tcp",
+            false,
+            Off,
+            Some("The Generic ISO post does not declare air blast"),
+            false,
+        ),
+        (
+            "generic-mill",
+            "air",
+            "linuxcnc",
+            false,
+            Off,
+            Some(linuxcnc),
+            false,
+        ),
+        (
+            "compact-er11-router",
+            "air",
+            "linuxcnc",
+            true,
+            Air,
+            None,
+            true,
+        ),
+        (
+            "compact-er11-router",
+            "air",
+            "linuxcnc",
+            false,
+            Off,
+            Some(linuxcnc),
+            false,
+        ),
+        (
+            "compact-er11-router",
+            "flood",
+            "linuxcnc",
+            false,
+            Off,
+            Some("The compact-er11-router machine profile does not declare flood"),
+            true,
+        ),
+        (
+            "generic-mill",
+            "flood",
+            "linuxcnc",
+            false,
+            Flood,
+            None,
+            true,
+        ),
+        ("generic-mill", "air", "linuxcnc", true, Air, None, false),
+    ] {
+        let case = format!("{machine} {coolant} {post} air via M7 {air_via_m7}");
+        let mut job = job.clone();
+        job.machine = machine.into();
+        job.coolant = serde_json::from_value(json!(coolant)).unwrap();
+        job.postprocessor = post.into();
+        job.post_options.air_via_m7 = air_via_m7;
+        // A new planner, as after a restart: only the store remains.
+        let (restored, restored_posted) =
+            plan(&mut Planner::with_operation_paths(store.clone()), &job);
+        let writes = std::mem::take(&mut *store.writes.lock().unwrap());
+        let expected: &[&str] = if replans { &[op.as_str()] } else { &[] };
+        assert_eq!(replanned(&restored), expected, "{case}");
+        assert_eq!(writes, expected, "{case}");
+        let (reused, reused_posted) = plan(&mut warm, &job);
+        assert_eq!(replanned(&reused), expected, "{case}");
+        let (fresh, fresh_posted) = plan(&mut uncached(), &job);
+        assert!(
+            bytes(&restored) == bytes(&fresh),
+            "{case}: restored differs"
+        );
+        assert!(bytes(&reused) == bytes(&fresh), "{case}: reused differs");
+        assert_eq!(restored_posted, fresh_posted, "{case}");
+        assert_eq!(reused_posted, fresh_posted, "{case}");
+        assert_eq!(fresh_posted[&op], [posted], "{case}");
+        let warnings = coolant_warnings(&restored);
+        assert_eq!(warnings, coolant_warnings(&fresh), "{case}");
+        assert_eq!(warnings.get(&op), reason.map(posted_off).as_ref(), "{case}");
+    }
 }
 
 /// A planner reaches the job's operations, and so its own settings, only

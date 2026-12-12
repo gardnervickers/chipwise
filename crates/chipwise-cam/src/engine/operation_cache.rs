@@ -28,6 +28,7 @@ use super::{
     prepare_sweep, run,
     setting_reads::{SettingReads, Shape, Shapes, Stamped},
     spec::params::{LEAD_IN_LINE, LEAD_IN_PERPENDICULAR, LEAD_IN_RADIUS},
+    spindle::Unavailable,
     stock::{self, Committed, JobStock, StockKey, Sweep, SweepFailure},
     stock_reads::{HeldBy, Observed, ReadLog, Reads},
 };
@@ -407,7 +408,8 @@ impl OperationCache {
     }
 
     /// A planner that panics fails its own operation, not the job's whole
-    /// plan, so the operations after it still plan.
+    /// plan, so the operations after it still plan. The coolant the machine
+    /// and the post can give is read only as the plan is published.
     pub(crate) fn plan(
         &mut self,
         registration: &super::RegisteredPlanner,
@@ -415,10 +417,11 @@ impl OperationCache {
         target: &Value,
         inputs: JobInputs<'_>,
         stock: &mut JobStock,
+        coolant: Unavailable<'_>,
     ) -> (Result<PlannedOperation, NextPlanError>, OperationPlanning) {
         let started = Instant::now();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.plan_guarded(registration, operation, target, inputs, stock)
+            self.plan_guarded(registration, operation, target, inputs, stock, coolant)
         }))
         .unwrap_or_else(|payload| {
             let message = payload
@@ -445,6 +448,7 @@ impl OperationCache {
         target: &Value,
         inputs: JobInputs<'_>,
         stock: &mut JobStock,
+        coolant: Unavailable<'_>,
     ) -> (Result<PlannedOperation, NextPlanError>, OperationPlanning) {
         let mut setup = inputs.setup.clone();
         // The published job stores the same offset with an explicit source
@@ -517,7 +521,7 @@ impl OperationCache {
                     .cloned()
             {
                 verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
-                let prepared = prepare(result, operation, None);
+                let prepared = prepare(result, operation, coolant, None);
                 return (publish(prepared, stock), OperationPlanning::REUSED);
             }
         }
@@ -596,7 +600,7 @@ impl OperationCache {
                     trace.bytes - trace.reads.0.retained_bytes(),
                 );
             }
-            let prepared = prepare(result, operation, None);
+            let prepared = prepare(result, operation, coolant, None);
             return (publish(prepared, stock), OperationPlanning::REUSED);
         }
         if costly && let Some(local) = local {
@@ -630,7 +634,7 @@ impl OperationCache {
             if !restorable(&cached.planned) {
                 return None;
             }
-            let prepared = prepare(Ok(cached.clone()), operation, None).ok()?;
+            let prepared = prepare(Ok(cached.clone()), operation, coolant, None).ok()?;
             Some((cached, prepared))
         });
         let reads = match (local, registration.reuse) {
@@ -774,7 +778,7 @@ impl OperationCache {
         // Preparing reads no stock, so it runs once here and stages last.
         // The caches keep their result unstarted, refused or not: a later
         // edit of a stamped value may make it publish.
-        let prepared = restored.map_or_else(|| prepare(result, operation, store), Ok);
+        let prepared = restored.map_or_else(|| prepare(result, operation, coolant, store), Ok);
         // Staged only now, after every read of the incoming stock above.
         (publish(prepared, stock), activity)
     }
@@ -798,9 +802,10 @@ fn restorable(draft: &PlannedOperation) -> bool {
 }
 
 /// Write a result's stamped values in and finalize it by the chain with
-/// the start the operation's current settings ask for: coolant is read
-/// here, after reuse, so a coolant edit replans nothing. The result is
-/// consumed; the cache keeps its own copy, unstamped and unstarted.
+/// the start the operation's current settings ask for: coolant, and what
+/// of it the machine and the post can give, is read here, after reuse, so
+/// a coolant edit or another post replans nothing. The result is consumed;
+/// the cache keeps its own copy, unstamped and unstarted.
 ///
 /// A result that does not validate, cuts without a spindle speed or names
 /// a span its path lacks, is refused as validation of the operation, as
@@ -812,6 +817,7 @@ fn restorable(draft: &PlannedOperation) -> bool {
 fn prepare(
     result: CachedResult,
     operation: &Operation,
+    coolant: Unavailable<'_>,
     store: Option<(&dyn OperationPathStore, Key)>,
 ) -> Result<Prepared, NextPlanError> {
     let CachedOperation {
@@ -826,7 +832,7 @@ fn prepare(
     let draft = store
         .filter(|_| restorable(&planned) && planned.collision_refusal.is_none())
         .map(|(store, key)| (store, key, planned.clone()));
-    let path = finalize(&mut planned, sweep, operation)?;
+    let path = finalize(&mut planned, sweep, operation, coolant)?;
     if let Some((store, key, draft)) = draft {
         store.store(key, &draft);
     }
@@ -861,24 +867,27 @@ fn publish(
 }
 
 /// Take the plan's path and finalize it with the start the operation asks
-/// for, renumbering its collisions to the published spans, or give the
-/// refusal publishing it would. `None` for a plan without a path.
+/// for, each coolant the machine or the post cannot give posted off,
+/// renumbering its collisions to the published spans, or give the refusal
+/// publishing it would. `None` for a plan without a path.
 fn finalize(
     planned: &mut PlannedOperation,
     sweep: Option<Arc<Sweep>>,
     operation: &Operation,
+    coolant: Unavailable<'_>,
 ) -> Result<Option<(ValidatedToolpath, Arc<Sweep>)>, NextPlanError> {
     let op = OpId(operation.id.clone());
     let refusal = |location, message: String| {
         PlanError::new(&op, Stage::Validation, location, Validation, message)
     };
-    let start = super::spindle::start(operation, planned);
+    let mut start = super::spindle::start(operation, planned);
     if super::spindle::unstarted(planned) {
         return Err(refusal(None, super::spindle::NO_SPEED.into()).into());
     }
-    let Some(path) = planned.path.take() else {
+    let Some(mut path) = planned.path.take() else {
         return Ok(None);
     };
+    let posted_off = super::spindle::post_available(&mut start, &mut path, coolant);
     let Some(sweep) = sweep else {
         let message = "The toolpath has no sweep to validate it against.";
         return Err(refusal(None, message.into()).into());
@@ -911,6 +920,7 @@ fn finalize(
             )
         })?;
     }
+    planned.coolant_off = posted_off.reason(&path);
     Ok(Some((path, sweep)))
 }
 
