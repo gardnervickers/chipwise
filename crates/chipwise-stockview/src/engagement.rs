@@ -14,6 +14,8 @@ use std::{
 };
 
 mod probes;
+mod replay;
+pub use replay::{ReplayEngagement, ReplayEngagementSample};
 mod summary;
 use probes::Probes;
 pub use summary::{EngagementSeries, EngagementSummary, EngagementSummarySample};
@@ -223,15 +225,20 @@ impl Prepared {
         heading: Unit3,
         flank_height: Option<f64>,
     ) -> Result<Evaluated> {
+        let blank = model.dexel_blank();
+        let inside_blank = |point| blank.is_some_and(|blank| blank.contains(point));
         self.evaluate::<BATCH, BANDS>(
             pose,
             heading.get(),
             Vec3::ZERO,
             flank_height,
             model.analytic(),
-            model
-                .dexel_blank()
-                .map(|blank| (model.pitch() / 2.0_f64.sqrt(), blank)),
+            blank.map(|_| {
+                (
+                    model.pitch() / 2.0_f64.sqrt(),
+                    &inside_blank as &dyn Fn(Point3) -> bool,
+                )
+            }),
             Probes {
                 point: |point| model.contains(point),
                 batch: BATCH.then_some(|points: &[Point3], inside: &mut [bool]| {
@@ -302,7 +309,7 @@ impl Prepared {
         axis_velocity: Vec3,
         flank_height: Option<f64>,
         analytic: Option<&AnalyticStock>,
-        dexel: Option<(f64, StockBlank)>,
+        dexel: Option<(f64, &dyn Fn(Point3) -> bool)>,
         probes: Probes<impl Fn(Point3) -> bool, impl Fn(&[Point3], &mut [bool])>,
     ) -> Result<Evaluated> {
         if !pose.tip.is_finite() || !(pose.tip.abs() + Vec3::splat(self.extent)).is_finite() {
@@ -466,7 +473,7 @@ impl Prepared {
             if flank_height.is_some() && intervals.pending.is_none() {
                 continue;
             }
-            let resolution = if dexel.is_some_and(|(axial_resolution, blank)| {
+            let resolution = if dexel.is_some_and(|(axial_resolution, inside_blank)| {
                 let offset = axis * axial_resolution;
                 // The lower probe is only needed after an empty upper probe.
                 // One occupied lower probe ends the ring resolution search.
@@ -477,7 +484,7 @@ impl Prepared {
                         }
                         let point = on_ring(sin, cos);
                         let upper = point + offset;
-                        blank.contains(upper) && !occupied(upper) && occupied(point - offset)
+                        inside_blank(upper) && !occupied(upper) && occupied(point - offset)
                     })
             }) {
                 BandResolution::Unresolved
@@ -748,9 +755,7 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
         let translation = Point3::from_array(m.to.tip) - from;
         let a = Vec3::from_array(m.from.axis);
         let b = Vec3::from_array(m.to.axis);
-        let turn = a.cross(b);
-        let angle = turn.length().atan2(a.dot(b));
-        let rotation_axis = (angle > 1e-14).then(|| turn.normalize());
+        let (angle, rotation_axis) = axis_turn(a, b);
         let travel = translation.length() + prepared.extent * angle;
         if !travel.is_finite() || travel <= 0.0 {
             return Err(StockError::InvalidInput(
@@ -787,6 +792,7 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
         return Ok(Vec::new());
     }
     let replay = sim.engagement_replay();
+    let inside_blank = |point| blank.contains(point);
     let batches = series
         .into_par_iter()
         .with_min_len(8)
@@ -812,7 +818,7 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
                             omega.cross(axis.get()) / travel,
                             None,
                             None,
-                            Some((axial_resolution, blank)),
+                            Some((axial_resolution, &inside_blank)),
                             Probes {
                                 point: |point: Point3| {
                                     blank.contains(point)
@@ -848,4 +854,10 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
         )
         .collect::<Result<Vec<_>>>()?;
     Ok(batches.into_iter().flatten().collect())
+}
+
+fn axis_turn(a: Vec3, b: Vec3) -> (f64, Option<Vec3>) {
+    let turn = a.cross(b);
+    let angle = turn.length().atan2(a.dot(b));
+    (angle, (angle > 1e-14).then(|| turn.normalize()))
 }

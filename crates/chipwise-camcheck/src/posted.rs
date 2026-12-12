@@ -15,6 +15,7 @@ use chipwise_sim::verdict::{RemovalAuthorization, Simulation};
 
 use crate::{
     Case, Error,
+    engagement::PostedEngagement,
     gate::Gate,
     metrics::Metrics,
     sweep::{Motion, Sweep},
@@ -98,6 +99,12 @@ impl DecodedProgram {
 }
 
 impl PostedReplay {
+    /// Sample engagement against historical replay stock, with an explicit
+    /// maximum path step for convergence studies.
+    pub fn engagement(&self, case: &Case, path_step_mm: f64) -> Result<PostedEngagement, Error> {
+        crate::engagement::measure(case, self, path_step_mm)
+    }
+
     /// Measure the swept stock and attribute findings to physical NC lines.
     pub fn measure(&self, case: &Case, spacing_mm: f64) -> Result<Metrics, Error> {
         crate::sweep::posted::measure(case, self, spacing_mm, None)
