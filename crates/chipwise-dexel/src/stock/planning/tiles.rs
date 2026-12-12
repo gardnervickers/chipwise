@@ -43,6 +43,11 @@ impl<T> TileStore<T> {
         self.slots[index].get()
     }
 
+    /// The slot itself, for whoever outlives this store.
+    pub fn slot(&self, index: usize) -> Arc<OnceLock<T>> {
+        self.slots[index].clone()
+    }
+
     pub fn get_or_init(&self, index: usize, init: impl FnOnce() -> T) -> &T {
         self.slots[index].get_or_init(init)
     }

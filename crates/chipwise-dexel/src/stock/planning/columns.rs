@@ -17,6 +17,13 @@ pub(super) struct Columns {
     axis: usize,
     tiles_across: usize,
     tiles: TileStore<ColumnTile>,
+    /// For each tile, the same tile of the nearest stock this one was cut
+    /// from that computed it from other rays. A cut only removes stock, so
+    /// a column here reaches no farther than that stock's column did, and
+    /// its bounds limit the search for this one (see [reach::reach]). A
+    /// deep column whose rays changed elsewhere is then found again in a
+    /// step or two, where the whole search reads every cell of air above it.
+    earlier: Vec<Option<Arc<OnceLock<ColumnTile>>>>,
     extent: OnceLock<Option<[usize; 2]>>,
 }
 
@@ -29,41 +36,69 @@ impl Columns {
     pub(super) fn new(grid: Grid, axis: usize) -> Self {
         let (u, v) = axes(axis);
         let tiles_across = grid.dims[u].div_ceil(COLUMN_SIDE);
+        let tiles = tiles_across * grid.dims[v].div_ceil(COLUMN_SIDE);
         Self {
             axis,
             tiles_across,
-            tiles: TileStore::new(tiles_across * grid.dims[v].div_ceil(COLUMN_SIDE)),
+            tiles: TileStore::new(tiles),
+            earlier: vec![None; tiles],
             extent: OnceLock::new(),
         }
     }
 
     pub(super) fn successor(&self, changes: &RayChanges) -> Self {
+        let dirty = |tile: usize| {
+            changes.column_tile_dirty(
+                self.axis,
+                tile % self.tiles_across,
+                tile / self.tiles_across,
+            )
+        };
         Self {
             axis: self.axis,
             tiles_across: self.tiles_across,
             extent: OnceLock::new(),
-            tiles: self.tiles.successor(|tile| {
-                changes.column_tile_dirty(
-                    self.axis,
-                    tile % self.tiles_across,
-                    tile / self.tiles_across,
-                )
-            }),
+            earlier: self
+                .earlier
+                .iter()
+                .enumerate()
+                .map(|(tile, earlier)| {
+                    if dirty(tile) && self.tiles.get(tile).is_some() {
+                        Some(self.tiles.slot(tile))
+                    } else {
+                        earlier.clone()
+                    }
+                })
+                .collect(),
+            tiles: self.tiles.successor(dirty),
         }
     }
 
     pub(super) fn bounds(&self, sim: &SweptStock, [iu, iv]: [usize; 2]) -> Option<Bounds> {
         let tile = iu / COLUMN_SIDE + self.tiles_across * (iv / COLUMN_SIDE);
-        let tile = self.tile(tile);
-        let slot = &tile.cells[iu % COLUMN_SIDE + COLUMN_SIDE * (iv % COLUMN_SIDE)];
+        let cell = iu % COLUMN_SIDE + COLUMN_SIDE * (iv % COLUMN_SIDE);
+        let slot = &self.tile(tile).cells[cell];
         let mut bits = slot.load(Ordering::Relaxed);
         if bits == UNKNOWN {
             // All snapshots sharing a slot have identical input rays. Racing
             // readers publish the same complete value in one atomic store.
-            bits = Bounds::compute(sim, self.axis, [iu, iv]).map_or(EMPTY, Bounds::pack);
+            bits = match self.earlier(tile, cell) {
+                // A column with no stock before the cut has none after it.
+                Some(EMPTY) => EMPTY,
+                earlier => {
+                    let within = earlier.map(Bounds::unpack).map(|b| [b.low, b.high]);
+                    Bounds::compute(sim, self.axis, [iu, iv], within).map_or(EMPTY, Bounds::pack)
+                }
+            };
             slot.store(bits, Ordering::Relaxed);
         }
         (bits != EMPTY).then(|| Bounds::unpack(bits))
+    }
+
+    /// The packed bounds an earlier stock computed for this column, if any.
+    fn earlier(&self, tile: usize, cell: usize) -> Option<u64> {
+        let bits = self.earlier[tile].as_ref()?.get()?.cells[cell].load(Ordering::Relaxed);
+        (bits != UNKNOWN).then_some(bits)
     }
 
     fn tile(&self, index: usize) -> &ColumnTile {
@@ -180,8 +215,15 @@ pub(super) struct Bounds {
 }
 
 impl Bounds {
-    fn compute(sim: &SweptStock, axis: usize, [iu, iv]: [usize; 2]) -> Option<Self> {
-        let [low, high] = reach::reach(sim, axis, [iu, iv])?.map(|v| v as usize);
+    /// The bounds of a column, searched for only `within` the cells that the
+    /// column of an earlier stock reached, when one is known.
+    fn compute(
+        sim: &SweptStock,
+        axis: usize,
+        [iu, iv]: [usize; 2],
+        within: Option<[usize; 2]>,
+    ) -> Option<Self> {
+        let [low, high] = reach::reach(sim, axis, [iu, iv], within)?.map(|v| v as usize);
         let grid = sim.grid;
         let (u, v) = axes(axis);
         let full = |cell| {
@@ -327,7 +369,7 @@ mod tests {
                 });
                 let column = [indices[u], indices[v]];
                 let summary = stock.column_bounds(axis, column);
-                assert_eq!(summary, Bounds::compute(&stock.stock, axis, column));
+                assert_eq!(summary, Bounds::compute(&stock.stock, axis, column, None));
                 let origins = [0.0, 0.15, 0.5, 0.95].map(|fraction| {
                     std::array::from_fn::<_, 3, _>(|a| {
                         grid.min[a] + (indices[a] as f64 + fraction) * grid.pitch[a]
@@ -362,6 +404,136 @@ mod tests {
             }
         }
         cases
+    }
+
+    /// Compare the bounds a stock keeps for every one of its columns with a
+    /// search of the whole column. Returns how many columns were searched
+    /// only within the bounds an earlier stock kept, how many of those came
+    /// out with other bounds, and how many that stock had found empty.
+    fn kept_like_searched(stock: &PlanningStock) -> [usize; 3] {
+        let sim = &stock.stock;
+        let grid = sim.grid;
+        let mut counts = [0; 3];
+        for axis in 0..3 {
+            let (u, v) = axes(axis);
+            for iv in 0..grid.dims[v] {
+                for iu in 0..grid.dims[u] {
+                    let kept = stock.column_bounds(axis, [iu, iv]);
+                    let searched = Bounds::compute(sim, axis, [iu, iv], None);
+                    assert_eq!(kept, searched, "axis {axis} column {iu} {iv}");
+                    let columns = stock.columns[axis].get().expect("columns");
+                    let tile = iu / COLUMN_SIDE + columns.tiles_across * (iv / COLUMN_SIDE);
+                    let cell = iu % COLUMN_SIDE + COLUMN_SIDE * (iv % COLUMN_SIDE);
+                    if let Some(earlier) = columns.earlier(tile, cell) {
+                        counts[0] += 1;
+                        counts[1] += usize::from(earlier != kept.map_or(EMPTY, Bounds::pack));
+                        counts[2] += usize::from(earlier == EMPTY);
+                    }
+                }
+            }
+        }
+        counts
+    }
+
+    /// A pocket cut down three levels, a comb of slots, a slot through the
+    /// plate and a pass over them all, each cut made after every column of
+    /// the stock before it was read. Every column is then searched only
+    /// within the reach the earlier stock kept for it, and holds the bounds
+    /// a search of the whole column finds: over the pocket, where the reach
+    /// drops a level at a time; beside the comb, whose rays along X stand in
+    /// eight pieces and keep no slots; and in the through slot, which is
+    /// empty from then on.
+    #[test]
+    fn columns_searched_within_an_earlier_reach_match_whole_searches() {
+        let shape = StockShape::Box {
+            min: [0.; 3],
+            max: [20., 12., 6.],
+        };
+        let settings = Settings {
+            spacing: Some(0.25),
+            ..Settings::default()
+        };
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0., 8.],
+                radius: SlabRadius::Linear {
+                    low: 0.6,
+                    high: 0.6,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let pocket = |z: f64| {
+            (0..4)
+                .map(|i| {
+                    let y = 8.5 + 0.5 * i as f64;
+                    ([4., y, z], [16., y, z])
+                })
+                .collect::<Vec<_>>()
+        };
+        let comb = (0..7)
+            .map(|i| {
+                let x = 2. + 2.5 * i as f64;
+                ([x, -1., 2.], [x, 7., 2.])
+            })
+            .collect();
+        let cuts: [Vec<(Point, Point)>; 6] = [
+            pocket(4.5),
+            pocket(3.),
+            pocket(1.5),
+            comb,
+            vec![([-1., 3.5, -1.], [21., 3.5, -1.])],
+            vec![([-1., 5.5, 5.], [21., 5.5, 5.])],
+        ];
+        let mut stock = sweep(&[], shape, &slabs, settings, None).unwrap().stock;
+        assert_eq!(kept_like_searched(&stock), [0; 3]);
+        let mut line = 0;
+        let mut counts = [0; 3];
+        for (step, cuts) in cuts.into_iter().enumerate() {
+            let moves: Vec<_> = cuts
+                .into_iter()
+                .map(|(from, to)| {
+                    line += 1;
+                    let pose = |tip| Pose {
+                        tip,
+                        axis: [0., 0., 1.],
+                    };
+                    PoseMove {
+                        from: pose(from),
+                        to: pose(to),
+                        rapid: false,
+                        tool: Some(1),
+                        op: Some(step),
+                        line,
+                        t0: line as f64,
+                        t1: (line + 1) as f64,
+                    }
+                })
+                .collect();
+            // The sparse replay of a prepared audit and the dense one of an
+            // operation's commit both hand the bounds on.
+            stock = if step % 2 == 0 {
+                sweep_prepared_with_cutting_inset(&moves, shape, &slabs, settings, &stock, Some(0.))
+            } else {
+                sweep(&moves, shape, &slabs, settings, Some(&stock))
+            }
+            .unwrap()
+            .stock;
+            for (sum, n) in counts.iter_mut().zip(kept_like_searched(&stock)) {
+                *sum += n;
+            }
+        }
+        let mut rays = stock.stock.rays.iter().flat_map(|rays| rays.iter());
+        assert!(
+            rays.any(|ray| ray.material.is_some() && ray.live_check == LiveCheck::Search),
+            "no ray searched for its stock"
+        );
+        let [bounded, moved, empty] = counts;
+        assert!(
+            bounded > 10_000 && moved > 1_000 && empty > 100,
+            "{bounded} columns searched within earlier bounds, {moved} moved, {empty} empty"
+        );
     }
 
     #[test]
@@ -473,6 +645,7 @@ mod tests {
         let mut seed = 0x594a947a93df7831u64;
         let mut stocks = vec![blank];
         let mut cases = [0; 3];
+        let mut bounded = 0;
         for index in 0..12 {
             // Fork from a retained predecessor, mix dense and sparse updates,
             // and keep the parent's initialized entries alive for later reads.
@@ -516,6 +689,13 @@ mod tests {
             for (sum, n) in cases.iter_mut().zip(check(&next, &mut seed)) {
                 *sum += n;
             }
+            // Every other stock has all of its columns read. They are
+            // searched within the few bounds the stock before it read, or
+            // those of the stock before that, and the fork's within those
+            // of the stock it forked from.
+            if index % 2 == 1 {
+                bounded += kept_like_searched(&next)[0];
+            }
             stocks.push(next);
         }
         for parent in [&stocks[0], &stocks[2], &stocks[6]] {
@@ -524,6 +704,10 @@ mod tests {
         assert!(
             cases.iter().all(|&n| n > 50),
             "true, false and fallback: {cases:?}"
+        );
+        assert!(
+            bounded > 1000,
+            "{bounded} columns searched within earlier bounds"
         );
     }
 }
