@@ -13,6 +13,7 @@ const { withoutTarget } = await import('../contracts/proposals.js');
 const geo = await import('../src/app/geometry.ts');
 const { applyDraft, startDraft } = await import('../src/lib/geometryEdit.ts');
 const { api } = await import('../src/api.ts');
+const { onKey } = await import('../src/app/keys.ts');
 
 // A square floor 0..10 in X and Y, its rim as four edges, an upright wall
 // face, another floor, and an edge 30 mm away touching nothing.
@@ -254,4 +255,161 @@ test('a features-box click never takes a face set’s face again or off, and new
   const plane = features.find((f) => f.id === 'face-3');
   assert.deepEqual(withoutTarget(S.manifest, {faces:['1', 'face-2', '3'], faceSetSizes:[2, 1]}, plane), {faces:['1', 'face-2']});
   assert.deepEqual(withoutTarget(S.manifest, {faces:['1', 'face-2', '3'], faceSetSizes:[1, 2]}, plane), {faces:['1', 'face-2'], faceSetSizes:[1, 1]});
+});
+
+// ---------- the draft's own undo and redo, from the keyboard ----------
+
+// A key through the workbench's key handler: Cmd by default, Ctrl with
+// `ctrl`, none with `bare`; `focus` is the kind of element focus is in.
+function press(key, {shift = false, ctrl = false, bare = false, focus = null} = {}) {
+  const e = {key:shift && key.length === 1 ? key.toUpperCase() : key, shiftKey:shift, ctrlKey:!bare && ctrl, metaKey:!bare && !ctrl, altKey:false, prevented:false,
+    target:{closest:(sel) => focus && sel.split(',').includes(focus) ? {} : null}, preventDefault() { this.prevented = true; }};
+  onKey(e);
+  return e;
+}
+// The job's own history, as the server is asked for it.
+function jobHistory() {
+  const asked = [];
+  api.history = async (id, which) => { asked.push(which); return {}; };
+  return asked;
+}
+
+test('Cmd and Ctrl+Z step a chain draft’s picks back and forward, a routed path as one, and never the job’s history', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const asked = jobHistory();
+  const op = open();
+  start(op, 'chain');
+  // Nothing picked yet: the keys still stay with the draft.
+  assert.ok(press('z').prevented);
+  press('z', {shift:true});
+  assert.equal(draftOf(op).chain, null);
+  click(pointer(5, 0));
+  // The far side: one click routes two more edges.
+  click(pointer(5, 10));
+  const routed = draftOf(op).chain.edges;
+  assert.equal(routed.length, 3);
+  press('z');
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+  assert.deepEqual(view.lines.draft.slice(0, 1), points('edge-0'));
+  press('z', {ctrl:true});
+  assert.equal(draftOf(op).chain, null);
+  press('z', {shift:true});
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+  press('z', {shift:true, ctrl:true});
+  assert.deepEqual(draftOf(op).chain.edges, routed);
+  // Nothing left to redo: still the draft's key, not the job's.
+  press('z', {shift:true});
+  assert.deepEqual(draftOf(op).chain.edges, routed);
+  // Backspace takes a pick back as Cmd+Z does, and it redoes.
+  press('Backspace', {bare:true});
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+  // Typing in a box: its own undo, the draft untouched.
+  const typed = press('z', {focus:'input'});
+  assert.equal(typed.prevented, false);
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+  press('z', {shift:true});
+  assert.deepEqual(draftOf(op).chain.edges, routed);
+  // A choice between undo and redo stays; a new pick branches.
+  press('z');
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:{...draftOf(op), chain:{...draftOf(op).chain, startExtension:2}}});
+  press('z', {shift:true});
+  assert.deepEqual([draftOf(op).chain.edges, draftOf(op).chain.startExtension], [routed, 2]);
+  press('z');
+  click(pointer(10, 5));
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0', 'edge-1']);
+  press('z', {shift:true});
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0', 'edge-1']);
+  await flush();
+  assert.deepEqual(asked, []);
+  assert.deepEqual(op.targets, {});
+});
+
+test('the job’s undo answers the keys again wherever no draft is in view', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const asked = jobHistory();
+  const op = open();
+  start(op, 'chain');
+  click(pointer(5, 0));
+  click(pointer(10, 5));
+  // Another tab open: the draft waits, the job's undo is the key's.
+  onPickStep(null);
+  press('z');
+  await flush();
+  assert.deepEqual(asked, ['undo']);
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0', 'edge-1']);
+  onPickStep(op);
+  press('z');
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+  // Another toolpath open: its keys are the job's.
+  const other = {id:'other', kind:'trace', name:'Other', params:{}, targets:{}};
+  S.doc.ops.set(other.id, other);
+  S.doc.opSetup.set(other.id, 'top');
+  S.selected = other.id;
+  press('z', {shift:true});
+  await flush();
+  assert.deepEqual(asked, ['undo', 'redo']);
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+  S.selected = op.id;
+  // Esc drops the draft; the next one starts with nothing to redo, and the
+  // key stays with it.
+  press('Escape', {bare:true});
+  assert.equal(draftOf(op), null);
+  start(op, 'chain');
+  assert.deepEqual([draftOf(op).steps, draftOf(op).redo], [[], []]);
+  press('z', {shift:true});
+  await flush();
+  assert.deepEqual(asked, ['undo', 'redo']);
+  // Cancelled: the job's history again.
+  geo.cancelGeometry(op);
+  press('z', {shift:true});
+  await flush();
+  assert.deepEqual(asked, ['undo', 'redo', 'redo']);
+});
+
+test('face picks undo and redo through toggles; while saving the keys wait, once saved they are the job’s', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const asked = jobHistory();
+  const op = open();
+  start(op, 'faces');
+  for (const face of ['face-1', 'face-3']) { view.under = face; click(pointer(5, 5)); }
+  assert.deepEqual(draftOf(op).faces, ['face-1', 'face-3']);
+  press('z');
+  assert.deepEqual(draftOf(op).faces, ['face-1']);
+  assert.deepEqual(view.lit[2], ['face-1']);
+  // Taking face-1 off is a pick: what was undone goes.
+  view.under = 'face-1';
+  click(pointer(5, 5));
+  assert.deepEqual(draftOf(op).faces, []);
+  press('z', {shift:true});
+  assert.deepEqual(draftOf(op).faces, []);
+  press('z');
+  assert.deepEqual(draftOf(op).faces, ['face-1']);
+  press('z');
+  assert.deepEqual(draftOf(op).faces, []);
+  press('z', {shift:true});
+  assert.deepEqual(draftOf(op).faces, ['face-1']);
+
+  // Saving: no picks and no steps, and still not the job's undo.
+  let answer;
+  api.commands = (id, commands) => new Promise((resolve) => { answer = () => { op.targets = commands[0].body.targets; resolve({rev:2}); }; });
+  add(op);
+  press('z');
+  assert.deepEqual(draftOf(op).faces, ['face-1']);
+  await flush();
+  assert.deepEqual(asked, []);
+  answer();
+  await flush();
+  assert.equal(draftOf(op), null);
+  assert.deepEqual(op.targets, {faces:['face-1']});
+  press('z');
+  await flush();
+  assert.deepEqual(asked, ['undo']);
+
+  // Editing the saved set starts with nothing to step either way.
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:startDraft(geo.geometryItems(op), 'faces', 0)});
+  press('z');
+  press('z', {shift:true});
+  await flush();
+  assert.deepEqual(draftOf(op).faces, ['face-1']);
+  assert.deepEqual(asked, ['undo']);
 });

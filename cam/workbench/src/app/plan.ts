@@ -394,20 +394,23 @@ export async function syncChecks() {
 }
 
 // The sim starts again at the first toolpath the new plan changed, so what
-// plays is the new path, and plays on if a replan stopped it.
+// plays is the new path, and plays on if a replan stopped it. Playing one
+// toolpath, it starts that toolpath again when it or the stock before it
+// changed, and otherwise stays.
 function restartAtChange(prints: Map<string, string>, playing: boolean | undefined) {
   const order = S.timeline.spans.map((s: any) => s.op);
   const changed = firstChanged(order, S.prints, prints);
   S.prints = prints;
-  const span = changed && S.timeline.span(changed);
+  const first = changed && S.timeline.span(changed), scope = scoped();
+  const span = scope ? (first && first.t0 <= scope.t0 ? scope : null) : first;
   if (!span) {
     if (playing && S.timeline.total) { S.playing = true; seek(S.t, S.t > S.timeline.limit, false); }
     return;
   }
   // A row opened during planning keeps its place, including when an
   // earlier toolpath changed as a consequence of the edit.
-  if (!playing && S.selected !== changed && S.doc?.ops.has(S.selected)) return;
-  S.anchor = {op:changed, t:span.t0, f:0};
+  if (!playing && S.selected !== span.op && S.doc?.ops.has(S.selected)) return;
+  S.anchor = {op:span.op, t:span.t0, f:0};
   if (playing) S.playing = true;
   seek(span.t0, false, false);
 }
@@ -427,6 +430,10 @@ export function rebuildTimeline() {
   const timeline = Timeline.fromDocument(doc, sims, {preview, only:S.focus});
   if (S.volumes.size && !S.gen) timeline.measure(S.volumes);
   S.timeline = timeline;
+  // A toolpath played alone stays so while it is in the job, switched on
+  // and in the setup worked in; made again, it waits until it plays.
+  const kept = S.scope && doc.ops.get(S.scope);
+  if (S.scope && !(kept && kept.enabled !== false && (!S.focus || doc.opSetup.get(S.scope) === S.focus))) S.scope = S.scopeView = null;
   for (const setup of timeline.setups) {
     const layer = viewport.setups.get(setup.id)?.paths;
     layer?.setTimes(new Map(timeline.spans.filter((s: any) => s.setup === setup.id).map((s: any) => [s.op, {t0:s.local0, t1:s.local1}])));
@@ -483,16 +490,19 @@ export function stockAfterSpan(id: string) {
 // playhead that only follows a new clock: it may wait on a toolpath still
 // being made, so the view stays where it was, and the remembered place stays.
 export function seek(t: number, keep = false, follow = true) {
-  const tl = S.timeline;
-  S.t = Math.max(0, Math.min(keep ? tl.total : tl.limit, t));
+  const tl = S.timeline, scope = scoped();
+  // Playing one toolpath, the playhead stays on it, and at its end shows it
+  // done, though the next starts at the same instant.
+  S.t = scope ? Math.max(scope.t0, Math.min(scope.t1, t)) : Math.max(0, Math.min(keep ? tl.total : tl.limit, t));
   if (S.pausedAt?.t !== S.t) S.pausedAt = null;
-  const at = tl.at(S.t, keep && S.anchor?.f === 1 ? S.anchor.op : null);
+  const at = tl.at(S.t, scope ? scope.op : keep && S.anchor?.f === 1 ? S.anchor.op : null);
   const previous = S.current;
   if (at) {
     S.current = at.span.op;
     // A rebuild can place the clock before an unmade toolpath in another
     // setup. Only user playback and scrubbing should follow it there.
-    const pinned = S.panel?.kind === 'setup' ? S.panel.id
+    // A toolpath played alone shows in its own setup.
+    const pinned = scope ? null : S.panel?.kind === 'setup' ? S.panel.id
       : !follow && !S.playing ? S.adding ?? S.doc?.opSetup.get(S.selected) : null;
     if (pinned && pinned !== at.setup && S.job?.setups.some((x) => x.id === pinned)) {
       if (viewport.active !== pinned) viewport.activate(pinned, true);
@@ -506,7 +516,7 @@ export function seek(t: number, keep = false, follow = true) {
   if (open?.pending && open.setup === viewport.active) viewport.showPath(open.setup, S.selected);
   syncBusy();
   const op = S.doc?.ops.get(S.current);
-  const waiting = at?.span.pending ? at.span : tl.fence != null && S.t >= tl.limit - 1e-3 ? tl.spans.find((s: any) => s.pending) : null;
+  const waiting = scope ? null : at?.span.pending ? at.span : tl.fence != null && S.t >= tl.limit - 1e-3 ? tl.spans.find((s: any) => s.pending) : null;
   const next = waiting && S.doc?.ops.get(waiting.op);
   // A toolpath already made waits only for its simulation.
   const making = next && S.gen && !S.gen.paths.has(next.id) ? 'Making' : 'Simulating';
@@ -519,6 +529,84 @@ export function seek(t: number, keep = false, follow = true) {
     syncPlanes();
   }
   if (moves || S.current !== previous) redraw();
+}
+
+// ---------- one toolpath ----------
+
+// A span that plays as it is: made, simulated, and short of any fence.
+// Its time and moves are its setup's simulation's, never a guess from its
+// path or the snapshot.
+function playable(span: any) {
+  return Boolean(span && !span.pending && (S.timeline.fence == null || span.t1 <= S.timeline.fence) && simFor(span));
+}
+
+// The simulation the clock plays for a span: its setup's on the clock as
+// laid out (never one the clock set aside), when that has the toolpath.
+// Which toolpaths a simulation has is worked out once per simulation.
+const simOps = new WeakMap<object, Set<string>>();
+export function simFor(span: any) {
+  const sim = span && S.timeline.setups.find((s: any) => s.id === span.setup)?.timeline;
+  if (!sim?.ops) return null;
+  if (!simOps.has(sim)) simOps.set(sim, new Set(sim.ops.map((o: any) => o.id)));
+  return simOps.get(sim)!.has(span.op) ? sim : null;
+}
+
+// Something shown that is not the toolpath played alone (another setup, a
+// finding of another toolpath) plays the whole job again. `setup`: one
+// shown that may be the toolpath's own, which keeps it.
+export function leaveScope(setup?: string | null) {
+  if (!S.scope || (setup != null && S.doc?.opSetup.get(S.scope) === setup)) return;
+  S.scope = S.scopeView = null;
+  redraw();
+}
+
+// Opening a toolpath while one plays alone plays it alone when it can, or
+// waits for it while it is being made; otherwise the whole job plays.
+export function followScope(id: string) {
+  if (S.scope === id) return;
+  const span = S.timeline.span(id);
+  if (playable(span) || span?.pending) { S.scope = id; S.scopeView = null; }
+  else leaveScope();
+}
+
+// The toolpath played alone, while it can play; null when the whole job
+// (or the setup worked in) plays.
+export function scoped() {
+  const span = S.scope ? S.timeline.span(S.scope) : null;
+  return playable(span) ? span : null;
+}
+
+// Whether the toolpath at the playhead can be played alone.
+export function scopable() {
+  return playable(S.current && S.timeline.span(S.current));
+}
+
+// Plays the toolpath at the playhead alone, or the whole job again, from
+// the same instant: the view, setup, selection and camera stay as they are.
+export function setScope(on: boolean) {
+  if (on) {
+    const span = S.current && S.timeline.span(S.current);
+    if (!playable(span) || S.scope === span.op) return;
+    S.scope = span.op;
+  } else {
+    if (!S.scope) return;
+    // At the toolpath's end the job shows it done, until it plays on.
+    const span = scoped();
+    if (span) S.anchor = {op:span.op, t:S.t, f:Math.max(0, Math.min(1, (S.t - span.t0) / Math.max(1e-9, span.t1 - span.t0)))};
+    S.scope = null;
+  }
+  S.scopeView = null;
+  seek(S.t, true, false);
+  redraw();
+}
+
+// The dangers playback stops at: the toolpath's own, when one plays alone.
+let own: {list: any[], op: string, stops: any[]} | null = null;
+function playStops() {
+  const list = collisionStops(), op = scoped()?.op;
+  if (!op) return list;
+  if (own?.list !== list || own.op !== op) own = {list, op, stops:list.filter((s) => s.op === op)};
+  return own.stops;
 }
 
 // Playback speed, a multiple of real machine time: at 1× every move takes as
@@ -547,10 +635,13 @@ export function pauseForEdit() {
 }
 
 export function togglePlay() {
-  const tl = S.timeline;
-  if (!tl.total) return;
+  const tl = S.timeline, scope = scoped();
+  if (!tl.total || (S.scope && !scope)) return;
   S.firstPlan = false;
-  if (!S.playing && S.t >= tl.total - 1e-6 && !stopBetween(collisionStops(), S.t, tl.total, S.pausedAt)) seek(0);
+  // Play at the end starts over: the toolpath's own start when it plays
+  // alone, with the stock left before it.
+  const [start, end] = scope ? [scope.t0, scope.t1] : [0, tl.total];
+  if (!S.playing && S.t >= end - 1e-6 && !stopBetween(playStops(), S.t, end, S.pausedAt)) seek(start);
   S.playing = !S.playing;
   viewport.reveal();
   viewport.undive();
@@ -570,12 +661,12 @@ export function onTick(dt: number) {
   if (!S.playing) return;
   // The machine waits while the part turns over to the next setup.
   if (viewport.transition) return;
-  const at = S.timeline.at(S.t);
-  if (!at) { S.playing = false; seek(S.t); return; }
+  const at = S.timeline.at(S.t), scope = scoped();
+  if (!at || (S.scope && !scope)) { S.playing = false; seek(S.t); return; }
   // Waiting on a toolpath still being made: hold until it is.
-  if (S.t > S.timeline.limit) return;
+  if (!scope && S.t > S.timeline.limit) return;
   // Moves and dwells play in machine time; tool changes are skipped.
-  const {t, playing, stop} = S.timeline.step(S.t, dt, S.speed, collisionStops(), S.pausedAt);
+  const {t, playing, stop} = S.timeline.step(S.t, dt, S.speed, playStops(), S.pausedAt, scope?.t1);
   S.playing = playing;
   if (stop) { showCollision(stop); return; }
   seek(t);
@@ -610,6 +701,7 @@ export function renderErrors() {
 
 // Puts the playhead on a danger, opens its toolpath and lights its mark.
 export function showCollision(stop: any) {
+  if (stop.op !== S.scope) leaveScope();
   S.hotError = stop.key;
   S.selected = stop.op;
   if (stop.setup && stop.setup !== viewport.active) viewport.activate(stop.setup, true);

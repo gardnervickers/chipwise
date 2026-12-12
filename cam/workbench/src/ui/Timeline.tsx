@@ -1,14 +1,18 @@
 // The timeline under the view: the job clock as a stock burn-down. Each
 // toolpath gets a segment (width grows with the square root of its time so
 // short ones stay visible); the amber line is material still to remove; red
-// marks are the dangers the replay found, each a click away.
+// marks are the dangers the replay found, each a click away. Switched to
+// Operation, the track is the toolpath at the playhead alone (OpTrack.tsx).
 import { useMemo, useRef, useState, useLayoutEffect } from 'preact/hooks';
 import { moveCss, moveLabel } from '../../view/moves.js';
 import { S, clockSig, redraw, version } from '../app/state.ts';
-import { SPEEDS, collisionStops, scrubTo, setSpeed, showMark, stepSpeed, togglePlay } from '../app/plan.ts';
+import { SPEEDS, collisionStops, scopable, scoped, scrubTo, setScope, setSpeed, showMark, stepSpeed, togglePlay } from '../app/plan.ts';
 import { clock } from '../lib/format.ts';
-import { Icon, cx } from './kit.tsx';
+import { opClock } from '../lib/scope.ts';
+import { Icon, IconButton, cx } from './kit.tsx';
 import { Loads } from './Loads.tsx';
+import { OpTrack, zoomScope } from './OpTrack.tsx';
+import '../styles/timeline.css';
 
 const W = 1000;
 const whole = new Intl.NumberFormat('en-US', {maximumFractionDigits:0});
@@ -97,6 +101,7 @@ function Track({timeline, L}: {timeline: any, L: Layout}) {
     return d + ` L${L.x.at(-1)![1]} 28 Z`;
   }, [L, timeline]);
   const keys = (e: KeyboardEvent) => {
+    if (e.key === ' ') { e.preventDefault(); togglePlay(); return; }
     const total = timeline.limit, step = Math.max(1, total / 200), page = Math.max(step, total / 10);
     const to = ({ArrowRight:t + step, ArrowUp:t + step, ArrowLeft:t - step, ArrowDown:t - step, PageUp:t + page, PageDown:t - page, Home:0, End:total} as Record<string, number>)[e.key];
     if (to === undefined) return;
@@ -129,33 +134,55 @@ function Track({timeline, L}: {timeline: any, L: Layout}) {
   </div>;
 }
 
-// The move at the playhead: its type, the feed the machine reaches, the
-// programmed feed where that is higher, and the spindle speed.
-function Motion({motion}: {motion: any}) {
-  version.value;
-  if (!motion) return null;
-  const actual = whole.format(motion.actual), feed = whole.format(motion.feed);
-  return <span class="motion" style={{'--mc':moveCss(motion.move)} as any}>
-    <i /><b>{moveLabel(motion.move) || 'Feed'}</b>
-    {motion.feed > 0 && <span class="num">{actual} mm/min</span>}
-    {motion.feed > 0 && actual !== feed && <span class="num" title="Programmed feed">F{feed}</span>}
-    {motion.rpm > 0 && <span class="num">{whole.format(motion.rpm)} rpm</span>}
+// What is at the playhead: the toolpath and its move type, which always
+// show together, then the feed the machine reaches, the spindle speed and
+// the programmed feed where that is higher. The numbers sit on one line
+// that clips what wraps, so where room runs out the last go whole, never
+// cut; the name gives way last.
+function Info({label, motion}: {label: string, motion: any}) {
+  const actual = motion && whole.format(motion.actual), feed = motion && whole.format(motion.feed);
+  return <span class="tl-info">
+    <span class="tl-who">
+      <span class="tl-name">{label}</span>
+      {motion && <span class="tl-move" style={{'--mc':moveCss(motion.move)} as any}><i />{moveLabel(motion.move) || 'Feed'}</span>}
+    </span>
+    {motion?.feed > 0 && <span class="num">{actual} mm/min</span>}
+    {motion?.rpm > 0 && <span class="num">{whole.format(motion.rpm)} rpm</span>}
+    {motion?.feed > 0 && actual !== feed && <span class="num" title="Programmed feed">F{feed}</span>}
   </span>;
 }
 
+// The head's layout depends only on the timeline's width (timeline.css):
+// nothing played, scrubbed or switched moves the track. The clock keeps
+// the width of its longest reading, and the zoom buttons keep their place
+// while the whole job plays.
 export function Timeline() {
   version.value;
   const timeline = S.timeline;
   const L = useMemo(() => layoutOf(timeline), [timeline]);
   const {t, playing, label, motion} = clockSig.value;
+  // One toolpath plays alone while it is in the job; until it can play
+  // (made again, simulated) its track waits.
+  const single = Boolean(S.scope && S.doc?.ops.has(S.scope)), span = single ? scoped() : null;
+  const jobClock = timeline.total ? `${clock(t)} / ${clock(timeline.total)}` : '';
+  const longest = Math.max(17, 2 * clock(timeline.total).length + 3, span ? opClock(span.t1 - span.t0, span.t1 - span.t0).length : 0);
   return <div class="tl">
-    <button class="play" onClick={togglePlay} disabled={!timeline.total} aria-label={playing ? 'Pause' : 'Play the job'} title={playing ? 'Pause (Space)' : 'Play (Space)'}>
+    <button class="play" onClick={togglePlay} disabled={!timeline.total || (single && !span)} aria-label={playing ? 'Pause' : single ? 'Play the toolpath' : 'Play the job'} title={playing ? 'Pause (Space)' : 'Play (Space)'}>
       <Icon name={playing ? 'pause' : 'play'} />
     </button>
-    <div class="head">
-      <span class="now">{label}</span>
-      <Motion motion={motion} />
-      <span class="num clock">{timeline.total ? `${clock(t)} / ${clock(timeline.total)}` : ''}</span>
+    <div class="head tl-bar">
+      <span class="play-range" role="group" aria-label="Play">
+        <button aria-pressed={!single} onClick={() => setScope(false)}>{S.focus ? 'Setup' : 'Job'}</button>
+        <button aria-pressed={single} disabled={!single && !scopable()} onClick={() => setScope(true)}>Operation</button>
+      </span>
+      <Info label={label} motion={motion} />
+      <span class="num clock" style={{minWidth:`${longest}ch`}} title={single ? jobClock : undefined}>
+        {single ? span ? opClock(t - span.t0, span.t1 - span.t0) : '' : jobClock}
+      </span>
+      <span class={cx('zoom', !single && 'idle')} aria-hidden={!single}>
+        <IconButton icon="zoomOut" label="Zoom out" small disabled={!span || !S.scopeView} tabIndex={single ? 0 : -1} onClick={() => zoomScope(2)} />
+        <IconButton icon="zoomIn" label="Zoom in" small disabled={!span} tabIndex={single ? 0 : -1} onClick={() => zoomScope(.5)} />
+      </span>
       <button class="toggle-loads" aria-pressed={S.showLoads} title={S.showLoads ? "Hide estimated loads" : "Show estimated spindle load and peak cutter force"}
         onClick={() => { S.showLoads = !S.showLoads; redraw(); }}>Loads</button>
       <span class="speed" role="group" aria-label="Playback speed">
@@ -167,6 +194,6 @@ export function Timeline() {
         <button onClick={() => stepSpeed(1)} disabled={S.speed === SPEEDS.at(-1)} title="Faster ( ] key )" aria-label="Faster">+</button>
       </span>
     </div>
-    <Track timeline={timeline} L={L} />
+    {single ? <OpTrack /> : <Track timeline={timeline} L={L} />}
   </div>;
 }

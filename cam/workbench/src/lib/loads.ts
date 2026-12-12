@@ -116,10 +116,11 @@ export function thrustText(sample?: LoadSample) {
 }
 
 // The two traces use independent scales. Keep peaks, including those much
-// shorter than a pixel, and leave unavailable intervals blank.
-export function bins(spans: Span[], x: [number, number][], series: Map<string, Series>, width: number) {
+// shorter than a pixel, and leave unavailable intervals blank. `units` is
+// the drawn width in the units of `x` (by default, where the last span ends).
+export function bins(spans: Span[], x: [number, number][], series: Map<string, Series>, width: number, units = x.at(-1)?.[1] || 1) {
   const spindle = new Float64Array(width).fill(-1), force = new Float64Array(width).fill(-1);
-  const scale = width / (x.at(-1)?.[1] || 1);
+  const scale = width / units;
   let maxPct = 100, maxN = 0;
   spans.forEach((span, k) => {
     const samples = series.get(span.setup)?.samples;

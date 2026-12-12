@@ -4,6 +4,7 @@ import { useLayoutEffect, useMemo, useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import { api } from '../api.ts';
 import { S, clockSig } from '../app/state.ts';
+import { scoped } from '../app/plan.ts';
 import { bins, trace, LoadRequests, reading, targets, thrustText, type Series } from '../lib/loads.ts';
 
 // The viewport meters share the visible timeline's scale and requests.
@@ -21,7 +22,8 @@ function Meter({label, value, max, unit, title, thrust}: {
   </div>;
 }
 
-export function Loads({timeline, x, units, width}: {timeline: any, x: [number, number][], units: number, width: number}) {
+// `spans` are the spans `x` places, by default the whole clock's.
+export function Loads({timeline, spans, x, units, width}: {timeline: any, spans?: any[], x: [number, number][], units: number, width: number}) {
   const [requests] = useState(() => new LoadRequests());
   const rev = S.gen?.rev ?? S.job?.rev;
   const wanted = useMemo(() => targets(S.jobId, rev, timeline.setups, S.sims), [timeline, rev, S.jobId]);
@@ -31,9 +33,9 @@ export function Loads({timeline, x, units, width}: {timeline: any, x: [number, n
   }, [wanted]);
   useLayoutEffect(() => () => { requests.clear(); }, []);
   const chart = useMemo(() => {
-    const {spindle, force, maxPct, maxN} = bins(timeline.spans, x, series, width);
+    const {spindle, force, maxPct, maxN} = bins(spans ?? timeline.spans, x, series, width, units);
     return {maxPct, maxN, spindle:trace(spindle, maxPct), force:trace(force, maxN)};
-  }, [timeline, x, width, series]);
+  }, [timeline, spans, x, width, series, units]);
 
   useLayoutEffect(() => {
     visible.value = {timeline, series, maxPct:chart.maxPct, maxN:chart.maxN};
@@ -53,7 +55,8 @@ export function LoadMeters({top}: {top: number}) {
   if (!chart || chart.timeline !== S.timeline) return null;
   const {timeline, series} = chart;
   const {t} = clockSig.value;
-  const span = timeline.spans[timeline.index(t)];
+  // At the end of a toolpath played alone, the reading is its own.
+  const span = scoped() ?? timeline.spans[timeline.index(t)];
   const state = series.get(span.setup);
   const sample = reading(state?.samples, span, t);
   const message = state?.error || (!state || span.pending ? 'Awaiting simulation' :

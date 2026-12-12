@@ -379,10 +379,6 @@ details > summary:hover { color: var(--text); }
 .tl .play:hover:not(:disabled) { background: #93d3ff; }
 .tl .play svg { width: 16px; height: 16px; fill: currentColor; }
 .tl .head { display: flex; align-items: center; gap: 12px; min-width: 0; height: 22px; font-size: 12.5px; }
-.tl .now { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.tl .motion { display: flex; align-items: center; gap: 8px; color: var(--text-2); white-space: nowrap; overflow: hidden; }
-.tl .motion i { width: 8px; height: 8px; border-radius: 50%; background: var(--mc); }
-.tl .motion b { font-weight: 500; color: var(--text); }
 .tl .clock { margin-left: auto; color: var(--text-2); white-space: nowrap; }
 .tl .speed { display: flex; align-items: center; gap: 1px; padding: 1px; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg-0); }
 .tl .speed button { width: 22px; height: 20px; border-radius: 4px; color: var(--text-2); }

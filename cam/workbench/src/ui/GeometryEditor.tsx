@@ -8,8 +8,8 @@
 import '../styles/geometry.css';
 import type { ComponentChildren } from 'preact';
 import { useId, useRef, useState } from 'preact/hooks';
-import { addChoices, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftLabel, extendDraft, featureChains, linkChains,
-  misplaced, offsetDraft, placeDraft, placementWords, ready, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
+import { addChoices, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
+  misplaced, offsetDraft, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
   undoPick, withClosure,
   type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type Items, type Known, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
 import { hasChainSource } from '../../contracts/chains.js';
@@ -94,6 +94,8 @@ export function GeometryEditor(p: GeometryEditorProps) {
 
 // A saved item: its name opens it for editing. Its shape and count, then
 // what is set on it on a second line, so nothing that matters is cut off.
+// While another item is picked it stays readable and lights on the part
+// when pointed at or focused; only opening it waits.
 function SavedRow({row, joined, caps, busy, onHover, onEdit, onReverse, onRemove}: {row: Row, joined: boolean, caps: Caps, busy: boolean,
   onHover: (h: GeometryHover | null) => void, onEdit: () => void, onReverse: () => void, onRemove: () => void}) {
   const show = () => onHover(row.kind === 'faces' ? {faces:row.faces} : {chain:row.chain});
@@ -102,9 +104,9 @@ function SavedRow({row, joined, caps, busy, onHover, onEdit, onReverse, onRemove
   const what = row.kind === 'faces' ? 'face' : 'edge';
   const label = rowLabel(row, caps, joined);
   const {main, detail} = rowParts(row, caps, joined);
-  return <li class={cx('geo-item', row.kind)} onPointerEnter={show} onPointerLeave={hide}>
+  return <li class={cx('geo-item', row.kind, row.chain?.closed && 'closed')} onPointerEnter={show} onPointerLeave={hide}>
     <span class="sw" aria-hidden="true" />
-    <button type="button" class="what" disabled={busy} onClick={onEdit} {...lit}>
+    <button type="button" class="what" aria-disabled={busy || undefined} onClick={() => { if (!busy) onEdit(); }} {...lit}>
       <span class="main">{main}</span>{detail.length > 0 && <span class="detail">{detail.join(' · ')}</span>}
     </button>
     {row.missing > 0 && <span class="warn">{row.missing === 1 ? `1 ${what}` : `${row.missing} ${what}s`} missing</span>}
@@ -117,13 +119,15 @@ function SavedRow({row, joined, caps, busy, onHover, onEdit, onReverse, onRemove
 }
 
 // The item being picked: in place of the saved one it changes, or under the
-// list when it is new. After the first pick a chain shows its options.
+// list when it is new. Its heading says what is being done, then its count
+// and shape, with its own picks' undo and redo beside them. After the first
+// pick a chain shows its options.
 function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
   const {draft, caps, targets, items, editor, closing, saving} = p;
   const id = useId();
   const set = (next: Draft | null, refused?: string) => p.onEditor({...editor, draft:next ?? (refused ? {...draft, message:refused} : draft)});
   const chain = draft.chain;
-  const title = draft.index == null ? draft.kind === 'faces' ? 'New face set' : 'New chain' : p.row?.missing ? 'Re-pick' : 'Editing';
+  const {title, count, picked, shape} = draftParts(draft, p.row?.missing);
   const refused = chain && !takesChain(caps, chain) ? chain.closed ? 'Open chains only' : 'Closed chains only' : '';
   const stray = Boolean(chain && misplaced(caps, chain));
   const message = draft.message || refused || (stray ? 'This toolpath takes no side or offset.' : '')
@@ -138,12 +142,18 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
   const preview = (on: boolean) => p.onHover(on && canClose ? {chain:closing!, closing:true} : null);
   const words = chain && placementWords(chain);
   const Tag = p.row ? 'li' : 'div';
-  return <Tag class={cx('geo-item', 'draft', draft.kind)} aria-labelledby={id} onPointerDown={p.picking ? undefined : p.onResume}>
+  return <Tag class={cx('geo-item', 'draft', draft.kind, chain?.closed && 'closed')} aria-labelledby={`${id}-t ${id}-n`} onPointerDown={p.picking ? undefined : p.onResume}>
     <fieldset disabled={saving} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } }}>
       <div class="geo-row">
         <span class="sw" aria-hidden="true" />
-        <span class="what" id={id}>{title}<small>{draftLabel(draft, caps)}</small></span>
-        {p.picking && <span class="live-hint">Picking</span>}
+        <div class="what">
+          <div class="title"><span id={`${id}-t`}>{title}</span>{p.picking && <span class="live-hint">Picking</span>}</div>
+          <div class="tally" id={`${id}-n`}><span class={cx('tally-count', !picked && 'none')}>{count}</span>{shape && <span class="tally-shape">{shape}</span>}</div>
+        </div>
+        <span class="hist">
+          <IconButton icon="undo" small label="Undo pick" aria-keyshortcuts="Meta+Z Control+Z" disabled={!draft.steps.length} onClick={() => set(undoPick(draft))} />
+          <IconButton icon="redo" small label="Redo pick" aria-keyshortcuts="Shift+Meta+Z Shift+Control+Z" disabled={!draft.redo.length} onClick={() => set(redoPick(draft))} />
+        </span>
       </div>
       {chain && <div class="geo-opts">
         {directed(caps, chain) && <button type="button" class="btn small" onClick={() => set(reverseDraft(draft))}>Reverse</button>}
@@ -170,7 +180,6 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
       </div>}
       {message && <p class="msg" role="status">{message}</p>}
       <div class="acts">
-        <button type="button" class="btn small quiet" disabled={!draft.steps.length} onClick={() => set(undoPick(draft))}>Undo pick</button>
         <span class="grow" />
         <button type="button" class="btn small quiet" onClick={cancel}>Cancel</button>
         <button type="button" class="btn small primary" disabled={!ready(draft, caps) || saving} onClick={apply}>{commitLabel(draft)}</button>

@@ -31,6 +31,8 @@ export interface State {
   playing: boolean;
   showLoads: boolean;
   pausedAt: any;
+  scope: string | null;
+  scopeView: [number, number] | null;
   selected: string | null;
   current: string | null;
   hover: any;
@@ -78,6 +80,8 @@ export function jobState(jobId: string | null) {
     jobId, job:null, doc:null,
     features:new Map(), pickAxes:new Map(), sims:new Map(), volumes:new Map(),
     timeline:new Timeline(), t:0, playing:false, showLoads:false, pausedAt:null,
+    // The toolpath the timeline plays alone, and the window of it in view.
+    scope:null, scopeView:null,
     selected:null, current:null, hover:null,
     sceneKey:null, planKey:null, controller:null,
     phase:null, offline:null, post:{}, firstPlan:true,

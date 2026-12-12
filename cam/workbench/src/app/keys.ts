@@ -12,7 +12,7 @@ import { openTabAt } from './inspect.ts';
 import { closeDrawer, hideShop } from './shop.ts';
 import { update } from './view.ts';
 import { closeDial } from './angle.ts';
-import { cancelGeometry } from './geometry.ts';
+import { cancelGeometry, geometryHistory } from './geometry.ts';
 
 export function deletesToolpath(target: Element | null) {
   return Boolean(S.doc?.ops.has(S.selected) && !pickBox(openOp()) && !S.sel && !S.panel && target?.closest?.('.left'));
@@ -26,7 +26,13 @@ export function onKey(e: KeyboardEvent) {
   const target = e.target as HTMLElement;
   if (target.closest?.('input,select,textarea,[role="slider"]')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void saveJob(); return; }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) void redo(); else void undo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    // A face set or chain being drawn steps its own picks instead.
+    if (geometryHistory(openOp(), e.shiftKey)) return;
+    if (e.shiftKey) void redo(); else void undo();
+    return;
+  }
   if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && S.lastHover && stepRung(e.shiftKey)) { e.preventDefault(); return; }
   if (e.key === ']') { stepSpeed(1); return; }
   if (e.key === '[') { stepSpeed(-1); return; }
