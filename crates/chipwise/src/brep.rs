@@ -250,7 +250,7 @@ impl PartBuilder {
         if !report.face_order_preserved {
             return Err(invalid("the faces could not keep their order".into()));
         }
-        Ok(Part::from_step(&bytes)?.with_host_faces(self.ids))
+        Part::from_host_step(&bytes, self.ids)
     }
 }
 

@@ -9,6 +9,8 @@ use haecceity::{
 use serde::{Deserialize, Serialize};
 use specify_core::part::LoadedPart;
 
+use crate::geometry_identity::ImportedEntity;
+
 use super::{V3, Value, add, cross, dot, scale, unit};
 
 #[derive(Deserialize, Serialize)]
@@ -82,7 +84,7 @@ fn display_wires(
 
 /// Preserve display edge IDs while capturing the actual B-rep curve and its
 /// incident faces, before any setup transforms or mesh-based recognition.
-pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) {
+pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) -> Vec<Option<ImportedEntity>> {
     let part = &loaded.part;
     let incidence = part.edge_faces();
     // Use the display writer's decimal rounding, including ties. Rounding
@@ -119,6 +121,7 @@ pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) {
     // A native edge must map to exactly one display ID before it can be picked.
     let mut display_ids = vec![Vec::new(); part.edges.len()];
     let mut face_ids = Vec::new();
+    let mut entities = Vec::new();
     let mut vertices = Vec::new();
     let mut chamfers = Vec::new();
     let mut adjacent = vec![BTreeMap::<usize, Option<f64>>::new(); part.faces.len()];
@@ -173,6 +176,7 @@ pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) {
         if let Some(native) = id {
             display_ids[native].push(vertices.len());
         }
+        entities.push(id.and_then(|index| part.edge_source(index)).map(ImportedEntity::from));
         vertices.push(id.map(|i| part.edges[i].vertices));
         face_ids.push(id.map(|i| incidence[i].as_slice()).unwrap_or_default());
         chamfers.push(id.and_then(|i| geometry(part, i, &incidence[i])));
@@ -274,6 +278,7 @@ pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) {
             })
             .collect::<Vec<_>>()
     );
+    entities
 }
 
 // A face's principal axis is not its normal on a curved edge. Evaluate both

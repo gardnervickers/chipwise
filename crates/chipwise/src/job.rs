@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+pub use chipwise_cam::geometry_identity::{EdgeReference, FaceReference};
 pub use chipwise_cam::{
     BarAxis, BarBlank, Bounds, Coolant, Fixture, FixtureKind, Fixtures, Job, JobPreferences,
     MachineOverrides, Operation, OperationTargets, Origin, OriginAxis, OriginXY, OriginZ, Place,
@@ -15,25 +16,28 @@ use crate::Error;
 #[derive(Clone)]
 pub struct Part {
     inner: Arc<chipwise_cam::Part>,
-    /// The host's id for each face, by face index, when the host built the
-    /// part ([crate::brep::PartBuilder]).
-    host_faces: Option<Arc<[String]>>,
 }
 
 impl Part {
     /// Read and analyse a STEP file.
     pub fn from_step(bytes: &[u8]) -> Result<Self, Error> {
         chipwise_cam::analyse_step(bytes)
-            .map(|part| Self {
-                inner: Arc::new(part),
-                host_faces: None,
-            })
+            .map(|part| Self { inner: Arc::new(part) })
             .map_err(Error::InvalidPart)
     }
 
-    pub(crate) fn with_host_faces(mut self, ids: Vec<String>) -> Self {
-        self.host_faces = Some(ids.into());
-        self
+    pub(crate) fn from_host_step(bytes: &[u8], ids: Vec<String>) -> Result<Self, Error> {
+        let mut part = chipwise_cam::analyse_step(bytes).map_err(Error::InvalidPart)?;
+        part.set_host_face_ids(ids).map_err(Error::InvalidPart)?;
+        Ok(Self { inner: Arc::new(part) })
+    }
+
+    pub fn face_reference(&self, index: usize) -> Option<FaceReference> {
+        self.inner.face_reference(index)
+    }
+
+    pub fn edge_reference(&self, index: usize) -> Option<EdgeReference> {
+        self.inner.edge_reference(index)
     }
 
     /// SHA-256 of the source bytes, in lowercase hex. A job names its part
@@ -50,15 +54,12 @@ impl Part {
     /// The host's id of the face with this index, for a part the host built.
     /// Face indices are what picks, targets and findings name.
     pub fn host_face_id(&self, index: usize) -> Option<&str> {
-        self.host_faces.as_ref()?.get(index).map(String::as_str)
+        self.inner.host_face_id(index)
     }
 
     /// The index of the face the host gave this id.
     pub fn face_index(&self, host_id: &str) -> Option<usize> {
-        self.host_faces
-            .as_ref()?
-            .iter()
-            .position(|id| id == host_id)
+        self.inner.host_face_index(host_id)
     }
 
     /// Query a trimmed STEP spline in the part frame. The face handle

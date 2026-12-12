@@ -932,6 +932,12 @@ pub(crate) fn run(
                     .map_err(|message| input_error(operation, message.clone()))
             })
             .transpose()?;
+    let resolved_targets = operation
+        .targets()
+        .filter(|targets| targets.has_geometry_references())
+        .map(|targets| targets.resolve_geometry_references(part).map_err(|message| input_error(operation, message)))
+        .transpose()?;
+    let operation = operation.with_resolved_targets(resolved_targets.as_ref());
     let input = NextPlanInput {
         job,
         operation,
