@@ -620,6 +620,7 @@ impl SetupPlayback {
             "kinematics":playback::kinematics(self.machine.as_ref()),
             "tools":self.tools, "ops":ops,
             "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "machineTotal":replay.and_then(|replay| replay.machine_total), "timing":self.motion.timing,
+            "stockPitchMm":self.as_ref().grid().pitch,
             "volume":{"url":url,"clock":"move","key":self.volume_key.map(|key| format!("{resolution}:{}", URL_SAFE_NO_PAD.encode(key))),"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
                 "remainingMm3":self.stock.remaining_mm3(),

@@ -266,7 +266,7 @@ fn entity_kinds() -> Value {
                     "choices":choices(&[("gentle","Gentle"),("normal","Normal"),("push","Push")])})),
                 with(field("stockAccuracy","Stock accuracy","choice","simulation.accuracy",settings("simulation.accuracy")), json!({"scope":"job",
                     "default":"normal",
-                    "choices":choices(&[("normal","Normal"),("fine","Fine"),("finest","Finest")])})),
+                    "choices":choices(&[("normal","Normal"),("fine","Fine"),("finest","Finest"),("custom","Custom")])})),
             ],
         },
         "fixture": {

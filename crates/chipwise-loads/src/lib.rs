@@ -82,8 +82,8 @@ enum Mode {
 }
 
 impl Calculator {
-    /// Plot mixed-resolution contact only when at least one engaged strip
-    /// is resolved. Entirely unresolved contact remains a gap.
+    /// Estimate all observed contact for display, including a sample where
+    /// every engaged strip is unresolved. Missing evidence remains a gap.
     pub fn preview_engagement(
         &self,
         engagement: &Engagement,
@@ -181,12 +181,8 @@ fn measure(
         );
     let rings = engagement.bands.iter().filter(|b| !b.angles.is_empty());
     let mut arcs = Vec::with_capacity(rings.clone().map(|b| b.angles.len()).sum());
-    let allow_partial = matches!(mode, Mode::Preview)
-        && rings
-            .clone()
-            .any(|b| b.resolution == BandResolution::Resolved);
     for b in rings.clone() {
-        if !allow_partial && b.resolution == BandResolution::Unresolved {
+        if !matches!(mode, Mode::Preview) && b.resolution == BandResolution::Unresolved {
             return read(
                 Contact::Unresolved,
                 Some("Stock grid cannot resolve the cutting depth"),
@@ -380,7 +376,92 @@ mod tests {
             expected.loads.unwrap().area_mm2
         );
         engagement.bands[1].resolution = BandResolution::Unresolved;
-        let gap = calc.preview_engagement(&engagement, motion).unwrap();
-        assert!(!gap.partial && gap.loads.is_none() && gap.reason.is_some());
+        engagement.summary_uses_unresolved = true;
+        let uncertain = calc.preview_engagement(&engagement, motion).unwrap();
+        assert!(uncertain.partial);
+        assert_eq!(uncertain.spindle_utilization, preview.spindle_utilization);
+        assert_eq!(
+            uncertain.loads.unwrap().area_mm2,
+            expected.loads.unwrap().area_mm2
+        );
+        for mode in [Mode::Strict, Mode::Suggest] {
+            let strict = measure(
+                &calc,
+                &engagement,
+                Some(motion.rpm),
+                Some(motion.center_mm_min),
+                None,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(strict.coverage, "unresolved");
+            assert!(strict.loads.is_none() && strict.suggested_feed_mm_min.is_none());
+        }
+    }
+
+    #[test]
+    fn partial_preview_requires_real_contact_and_supported_motion() {
+        let p: ProfileSnapshot =
+            serde_json::from_str(include_str!("../examples/profile.json")).unwrap();
+        let calc = Calculator::new(&p, None, Policy::default()).unwrap();
+        let motion = Motion {
+            rpm: 3000.,
+            center_mm_min: 300.,
+        };
+        let preview =
+            |engagement: &Engagement| calc.preview_engagement(engagement, motion).unwrap();
+        let radius = p.tool.diameter_mm / 2.;
+        let mut engagement = Engagement {
+            heading: EngagementHeading::Lateral {
+                forward: Unit3::X,
+                axial_fraction: 0.,
+            },
+            bands: vec![],
+            axial_extent_mm: None,
+            max_angle_rad: 0.,
+            ap_mm: 0.,
+            ae_mm: None,
+            summary_uses_unresolved: false,
+        };
+        let gap = preview(&engagement);
+        assert!(!gap.partial && gap.loads.is_none() && gap.spindle_utilization.is_none());
+        assert_eq!(gap.reason.as_deref(), Some("missing ring evidence"));
+
+        // An observed empty ring supplies clearance evidence.
+        engagement.bands.push(EngagementBand {
+            axial_mm: [0., 0.25],
+            sample_z_mm: 0.125,
+            radius_mm: radius,
+            radial_mm: [radius; 2],
+            slope: Some(0.),
+            resolution: BandResolution::Unresolved,
+            angles: vec![],
+        });
+        let air = preview(&engagement);
+        assert!(!air.partial);
+        assert_eq!(air.loads.unwrap().power_kw, 0.);
+
+        engagement.bands[0].angles.push(AngleInterval {
+            start_rad: -0.5,
+            end_rad: 0.5,
+        });
+        engagement.axial_extent_mm = Some([0., 0.25]);
+        engagement.max_angle_rad = 1.;
+        engagement.ap_mm = 0.25;
+        engagement.summary_uses_unresolved = true;
+        let sampled = preview(&engagement);
+        assert!(sampled.partial && sampled.loads.unwrap().power_kw > 0.);
+
+        engagement.bands[0].radius_mm = radius / 2.;
+        let wrong_tool = preview(&engagement);
+        assert!(!wrong_tool.partial && wrong_tool.loads.is_none());
+        assert!(wrong_tool.reason.unwrap().contains("radius"));
+        engagement.bands[0].radius_mm = radius;
+        engagement.heading = EngagementHeading::Swing {
+            reference: Unit3::X,
+        };
+        let swing = preview(&engagement);
+        assert!(!swing.partial && swing.loads.is_none());
+        assert_eq!(swing.reason.as_deref(), Some("rotating tool axis"));
     }
 }

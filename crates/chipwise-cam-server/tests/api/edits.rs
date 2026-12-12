@@ -725,3 +725,41 @@ async fn stock_accuracy_reuses_every_toolpath_and_draws_a_finer_stock() {
         "{refused}"
     );
 }
+
+#[tokio::test]
+async fn custom_stock_accuracy_tracks_actual_grid_and_rejects_invalid_values() {
+    let job = Job::cube().await;
+    job.plan(1).await;
+    let custom = job
+        .settings(json!({"simulation":{"accuracy":{"custom":0.08}}}), 1)
+        .await;
+
+    let revision = rev(&custom);
+    let sim = get(&job.path(&format!("/sim?rev={revision}&resolution=32"))).await;
+    let pitches = sim["stockPitchMm"].as_array().unwrap();
+    assert_eq!(pitches.len(), 3);
+    for (axis, pitch) in pitches.iter().enumerate() {
+        let extent = sim["volume"]["max"][axis].as_f64().unwrap()
+            - sim["volume"]["min"][axis].as_f64().unwrap();
+        let expected = extent / (extent / 0.08 - 1e-9).ceil();
+        assert!((pitch.as_f64().unwrap() - expected).abs() < 1e-10);
+    }
+    for invalid in [json!(0), json!(-1), json!("0.2")] {
+        json_request(
+            "PATCH",
+            &job.path("/settings"),
+            json!({"simulation":{"accuracy":{"custom":invalid}}}),
+            Some(revision),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    let restored = job
+        .settings(json!({"simulation":{"accuracy":"normal"}}), revision)
+        .await;
+    for op in ops(&restored) {
+        assert_eq!(op["planning"]["source"], "reused");
+    }
+    let normal = get(&job.path(&format!("/sim?rev={}", rev(&restored)))).await;
+    assert!(normal["stockPitchMm"][0].as_f64().unwrap() > 0.15);
+}

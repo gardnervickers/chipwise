@@ -50,12 +50,8 @@ impl Model {
             LoadGeometry::Sampled => Calculator::from_profile(&profile, None, Policy::default()),
         }
         .map_err(|error| error.message)?;
-        let step_mm = (tool.diameter / 4.0).min(1.0).max(resolution);
-        let density = EngagementDensity {
-            axial_step_mm: resolution.max(0.1),
-            path_step_mm: Some(step_mm),
-            ..Default::default()
-        };
+        let density = load_density(tool.diameter, resolution);
+        let step_mm = density.path_step_mm.unwrap();
         let probe = ReplayEngagement::new(tool.revolved.profile(), density)
             .map_err(|error| error.to_string())?;
         Ok(Self {
@@ -63,6 +59,16 @@ impl Model {
             probe,
             step_mm,
         })
+    }
+}
+
+// Ring spacing follows the replay grid, even for thin finishing cuts.
+// Longitudinal spacing remains bounded by cutter size and the probe budget.
+fn load_density(diameter: f64, resolution: f64) -> EngagementDensity {
+    EngagementDensity {
+        axial_step_mm: resolution,
+        path_step_mm: Some((diameter / 4.0).min(1.0).max(resolution)),
+        ..Default::default()
     }
 }
 
@@ -301,6 +307,7 @@ pub(crate) fn loads(
             .push(gap(cursor, playback.motion.total, "Pause"));
     }
     let mut result = json!({});
+    result["stockPitchMm"] = json!(playback.as_ref().grid().pitch);
     result["samples"] = Value::Array(trace.samples);
     Ok(result)
 }
@@ -309,6 +316,13 @@ pub(crate) fn loads(
 mod tests {
     use super::*;
     use chipwise_feeds::physics::{LimitId, Loads, Margin};
+
+    #[test]
+    fn stock_accuracy_sets_ring_spacing_even_below_a_tenth() {
+        for pitch in [0.04, 0.2, 1.2] {
+            assert_eq!(load_density(6., pitch).axial_step_mm, pitch);
+        }
+    }
 
     #[test]
     fn stock_progress_uses_playback_seconds_and_commanded_feed() {

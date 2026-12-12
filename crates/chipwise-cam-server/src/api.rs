@@ -1466,15 +1466,19 @@ struct SimulationQuery {
     built: Option<u64>,
 }
 
-impl SimulationQuery {
-    /// The asked volume resolution, or the one the job's stock accuracy draws.
-    fn resolution(&self, job: &Session) -> Result<usize, ApiError> {
-        Ok(match self.resolution {
-            Some(value) => value.clamp(32, 384) as usize,
-            None => chipwise::config::stock_accuracy(&job.lock()?.draft.settings)
-                .unwrap_or_default()
-                .volume_resolution(),
-        })
+/// Use the same plan revision and replay grid as the returned simulation.
+/// An explicit display resolution never changes the swept stock.
+fn display_resolution(
+    requested: Option<i64>,
+    planned: &Planned,
+    playback: &SetupPlayback,
+) -> usize {
+    match requested {
+        Some(value) => value.clamp(32, 384) as usize,
+        None => planned
+            .job
+            .stock_accuracy
+            .volume_resolution(playback.as_ref().grid().dims),
     }
 }
 
@@ -1729,10 +1733,11 @@ async fn partial_simulation(
     job: Arc<Session>,
     query: SimulationQuery,
 ) -> Result<Response, ApiError> {
-    let resolution = query.resolution(&job)?;
+    let requested = query.resolution;
     let draft = job.lock()?.draft.clone();
     let id = id.to_owned();
     let bytes = with_partial_simulation(app, job, query, move |rev, setup, version, simulation, planned, _| {
+        let resolution = display_resolution(requested, planned, simulation);
         let url = format!(
             "/api/jobs/{id}/sim/volume?rev={rev}&setup={setup}&resolution={resolution}&built={version}"
         );
@@ -1771,12 +1776,13 @@ async fn simulation(
             .into_response());
         }
     }
-    let resolution = query.resolution(&job)?;
+    let requested = query.resolution;
     let bytes = with_playback(
         &app,
         job,
         query,
-        move |rev, setup, playback, _, checked, labels, _| {
+        move |rev, setup, playback, planned, checked, labels, _| {
+            let resolution = display_resolution(requested, planned, playback);
             let started = Instant::now();
             let url = format!(
                 "/api/jobs/{id}/sim/volume?rev={rev}&setup={setup}&resolution={resolution}"
@@ -1859,13 +1865,19 @@ async fn simulation_volume(
     Query(query): Query<SimulationQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find_job(&id).await?;
-    let resolution = query.resolution(&job)?;
+    let requested = query.resolution;
     let bytes = if wants_partial(&job, &query)? {
         with_partial_simulation(
             &app,
             job,
             query,
-            move |rev, _, _, simulation, _, canceled| simulation.volume(rev, resolution, canceled),
+            move |rev, _, _, simulation, planned, canceled| {
+                simulation.volume(
+                    rev,
+                    display_resolution(requested, planned, simulation),
+                    canceled,
+                )
+            },
         )
         .await?
         .ok_or_else(|| ApiError::invalid(NO_TOOLPATHS))?
@@ -1874,7 +1886,13 @@ async fn simulation_volume(
             &app,
             job,
             query,
-            move |rev, _, playback, _, _, _, canceled| playback.volume(rev, resolution, canceled),
+            move |rev, _, playback, planned, _, _, canceled| {
+                playback.volume(
+                    rev,
+                    display_resolution(requested, planned, playback),
+                    canceled,
+                )
+            },
             false,
         )
         .await?

@@ -203,6 +203,10 @@ details > summary:hover { color: var(--text); }
 .jobline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--text-2); }
 .jobline .open { color: var(--amber-ink); }
 .jobline .open:hover { text-decoration: underline; }
+.stock-accuracy { width: 100%; display: grid; gap: 5px; }
+.stock-accuracy > div:first-child, .stock-accuracy label { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.stock-accuracy .seg > button { padding: 0 4px; }
+.stock-accuracy .input { margin-left: auto; width: 95px; text-align: right; }
 .jobline .jf { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .tree { padding: 6px 0 12px; }
 .srow { display: grid; grid-template-columns: 18px 26px minmax(0, 1fr) auto auto; align-items: center; gap: 6px; width: 100%; padding: 6px 8px 6px 6px; text-align: left; }

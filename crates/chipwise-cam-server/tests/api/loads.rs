@@ -93,9 +93,14 @@ async fn drill_feed_in_playback_has_positive_thrust_and_spindle_load() {
     let t0 = operation["t0"].as_f64().unwrap();
     let t1 = operation["t1"].as_f64().unwrap();
     let report = get(&job.path("/sim/loads?rev=1")).await;
+    assert_eq!(report["stockPitchMm"], playback["stockPitchMm"]);
     let mut reasons = std::collections::BTreeSet::new();
     let mut engaged = false;
     for sample in report["samples"].as_array().unwrap() {
+        assert_ne!(
+            sample["reason"],
+            "Stock grid cannot resolve the cutting depth"
+        );
         if sample["start_s"].as_f64().unwrap() < t0 || sample["end_s"].as_f64().unwrap() > t1 {
             continue;
         }

@@ -8,7 +8,7 @@ import { valueOf } from '../../contracts/document.js';
 import { elapsed, rowText } from '../../contracts/progress.js';
 import { jobSummary } from '../../contracts/jobsum.js';
 import { opIsExperimental } from '../../contracts/adder.js';
-import { S, redraw, viewport, version } from '../app/state.ts';
+import { S, clockSig, redraw, viewport, version } from '../app/state.ts';
 import { enqueue } from '../app/session.ts';
 import { keptRow, planning } from '../app/plan.ts';
 import { openAdder, openPanel, select, setAddView, setFocus, showSetup, togglePanel } from '../app/select.ts';
@@ -51,6 +51,57 @@ function JobHead() {
   </div>;
 }
 
+// The simulation fits whole cells to each axis. Show the coarsest
+// actual pitch used by load estimation and expose all three on hover.
+function GridPitch() {
+  version.value;
+  const timeline = S.timeline;
+  const setup = timeline.spans[timeline.index(clockSig.value.t)]?.setup;
+  const sim = S.sims.get(setup);
+  const pitch: number[] | undefined = sim && sim.rev === S.job?.rev ? sim.timeline.stockPitchMm : undefined;
+  if (!pitch?.length) return null;
+  const mm = (n: number) => Number(n.toPrecision(4));
+  return <span class="num" title={`X × Y × Z  ${pitch.map(mm).join(' × ')} mm`}>{mm(Math.max(...pitch))} mm</span>;
+}
+
+function StockAccuracy({field, value}: {field: any, value: any}) {
+  const [editing, setEditing] = useState(false);
+  const custom = value?.custom;
+  const [text, setText] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (editing) input.current?.select(); }, [editing]);
+  const change = (v: string) => {
+    if (v === 'custom') {
+      setText('');
+      setEditing(true);
+    } else {
+      setEditing(false);
+      edit({type:'job'}, field, v);
+    }
+  };
+  const finish = (element: HTMLInputElement) => {
+    const mm = element.valueAsNumber;
+    if (Number.isFinite(mm) && mm > 0 && mm !== custom) edit({type:'job'}, field, {custom:mm});
+    setEditing(false);
+  };
+  return <div class="stock-accuracy">
+    <div><small>{field.label}</small><GridPitch /></div>
+    <Seg label={field.label} value={editing || custom != null ? 'custom' : value}
+      choices={field.choices} onPick={change} full />
+    {(editing || custom != null) && <label>Grid spacing
+      <input ref={input} class="input num" aria-label="Grid spacing in mm" type="number" step="any" min={Number.MIN_VALUE} required
+        value={editing ? text : custom} onFocus={e => {setText(e.currentTarget.value); setEditing(true);}}
+        onInput={e => setText(e.currentTarget.value)} onBlur={e => finish(e.currentTarget)}
+        onKeyDown={e => {
+          if (e.key === 'Escape') { e.currentTarget.value = ''; e.currentTarget.blur(); }
+          if (e.key === 'Enter') {
+            if (e.currentTarget.reportValidity()) e.currentTarget.blur();
+          }
+        }} /> mm
+    </label>}
+  </div>;
+}
+
 // The job in one line: tools and changes, features still waiting for a
 // toolpath (not a measure of what was machined), and the job's own choices
 // (how hard automatic feeds push).
@@ -66,6 +117,7 @@ function JobLine() {
     {n > 0 && <button class="open" onClick={() => { setAddView('fits'); openAdder(sum.open[0].setup); }}>Assign toolpaths · {plural(n, 'feature')}</button>}
     {fields.map((field: any) => {
       const value = S.typed.get(field.key)?.value ?? valueOf(get(job.settings ?? {}, field.read)) ?? field.default;
+      if (field.key === 'stockAccuracy') return <StockAccuracy key={job.jobId} field={field} value={value} />;
       return <span class="jf" key={field.key}><small>{field.label}</small>
         <Seg label={field.label} value={value}
           choices={field.choices.map((c: any) => ({value:c.value, label:c.label}))}
