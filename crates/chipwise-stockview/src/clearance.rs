@@ -14,8 +14,7 @@ pub use sweep::{
 };
 
 use crate::{
-    Result, StockBlank, StockError, StockModel, StockReadTiles,
-    section::{circle_segments, corners},
+    Result, StockBlank, StockError, StockModel, StockReadTiles, analytic::Prism, section::corners,
     views::geometry,
 };
 use chipwise_contact::{
@@ -27,11 +26,15 @@ use chipwise_geom::{Aabb3, Bvh, FaceId, FaceInfo, MeshBuildOptions, Point3, TriM
 /// A stock snapshot as a [DistanceSource]: occupancy from the model, and
 /// distances from its boundary mesh, which is built the first time a
 /// question needs it and shared by every source of the same snapshot.
+///
+/// An exact cylinder's boundary is the prism circumscribing it, and its
+/// occupancy is that prism too, so the two agree: every answer is the
+/// cylinder's, conservative by at most the tessellation tolerance.
 #[derive(Clone)]
 pub struct StockDistance<'a> {
     model: OccupancySource<'a>,
     boundary: Boundary,
-    analytic_blank: Option<StockBlank>,
+    prism: Option<Prism>,
     /// See [Self::round_enclosure].
     round: Option<(Point3, Point3, f64)>,
     log: Option<SourceLog>,
@@ -78,11 +81,13 @@ impl OccupancySource<'_> {
 impl StockDistance<'_> {
     /// Upper projection of an analytic cylinder along an axis through `origin`.
     ///
-    /// Uses the closed-form blank, including material between a circular
-    /// boundary and its inscribed boundary triangles. Other stock models can
-    /// use [DistanceSource::bounds] as their enclosing box.
+    /// Covers the cylinder and the circumscribed boundary that stands for it.
+    /// Other stock models can use [DistanceSource::bounds] as their
+    /// enclosing box.
     pub fn cylinder_support(&self, origin: Point3, direction: Unit3) -> Option<f64> {
-        let support = self.analytic_cylinder_support(origin, direction);
+        let support = self
+            .prism
+            .and_then(|prism| prism.support(origin, direction));
         self.record(
             || {
                 (
@@ -117,22 +122,6 @@ impl StockDistance<'_> {
             |_| true,
         );
         self.round
-    }
-
-    fn analytic_cylinder_support(&self, origin: Point3, direction: Unit3) -> Option<f64> {
-        let StockBlank::Cylinder { start, end, radius } = self.analytic_blank? else {
-            return None;
-        };
-        let cylinder = end - start;
-        let length = cylinder.length();
-        let axis = cylinder / length;
-        let direction = direction.get();
-        let [start, end] = [start - origin, end - origin];
-        let axial = start.dot(direction).max(end.dot(direction));
-        let radial = radius * axis.cross(direction).length();
-        let scale = start.abs().max(end.abs()).max_element() + radius + length;
-        let support = axial + radial + 64.0 * f64::EPSILON * scale;
-        support.is_finite().then_some(support)
     }
 }
 
@@ -209,6 +198,9 @@ fn source_with<'a>(
     occupancy: OccupancySource<'a>,
 ) -> Result<StockDistance<'a>> {
     let empty = model.is_empty();
+    // A cylinder too fine to tessellate has no boundary, and its source
+    // claims no clearance; its occupancy is then the exact blank.
+    let prism = model.analytic().and_then(|analytic| analytic.prism()?.ok());
     Ok(StockDistance {
         model: occupancy,
         boundary: Boundary {
@@ -227,16 +219,22 @@ fn source_with<'a>(
                     },
                 ),
         },
-        analytic_blank: model.analytic().map(crate::AnalyticStock::blank),
-        round: round_enclosure(model),
+        round: round_enclosure(model, prism.as_ref()),
+        prism,
         log: None,
     })
 }
 
-/// The exact blank's cylinder, or a sampled model's with room for what its
-/// rays represent beyond the blank: up to the sampling error along the axis
-/// and across it.
-fn round_enclosure(model: &impl StockModel) -> Option<(Point3, Point3, f64)> {
+/// The exact blank's circumscribed boundary, or a sampled model's cylinder
+/// with room for what its rays represent beyond the blank: up to the
+/// sampling error along the axis and across it.
+fn round_enclosure(
+    model: &impl StockModel,
+    prism: Option<&Prism>,
+) -> Option<(Point3, Point3, f64)> {
+    if let Some(prism) = prism {
+        return Some(prism.enclosure());
+    }
     let (blank, slack) = match model.analytic() {
         Some(analytic) => (analytic.blank(), 0.0),
         None => (model.dexel_blank()?, 2.0 * model.sampling_error()),
@@ -421,7 +419,10 @@ impl DistanceSource for StockDistance<'_> {
     }
 
     fn contains(&self, point: Point3) -> bool {
-        let inside = self.model.get().material(point);
+        let inside = match &self.prism {
+            Some(prism) => prism.signed_distance(point) <= 0.0,
+            None => self.model.get().material(point),
+        };
         self.record(
             || {
                 (
@@ -439,7 +440,14 @@ impl DistanceSource for StockDistance<'_> {
 
     fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
         let mut inside = vec![false; points.len()];
-        self.model.get().material_batch(points, &mut inside);
+        match &self.prism {
+            Some(prism) => {
+                for (&point, inside) in points.iter().zip(&mut inside) {
+                    *inside = prism.signed_distance(point) <= 0.0;
+                }
+            }
+            None => self.model.get().material_batch(points, &mut inside),
+        }
         self.record_batch(
             points,
             || {
@@ -460,6 +468,8 @@ impl DistanceSource for StockDistance<'_> {
         let asked = point.is_finite() && distance.is_finite() && distance > 0.0;
         let radius = if self.boundary.empty || !asked {
             0.0
+        } else if let Some(prism) = &self.prism {
+            prism.signed_distance(point).clamp(0.0, distance)
         } else {
             self.model.get().radius(point, distance).min(distance)
         };
@@ -586,51 +596,24 @@ impl<'a> StockScenes<'a> {
     }
 }
 
-pub(crate) fn blank_mesh(blank: StockBlank, tolerance: f64) -> Result<TriMesh> {
-    match blank {
-        StockBlank::Box(bounds) => mesh(
-            corners(bounds).to_vec(),
-            vec![
-                [0, 2, 1],
-                [1, 2, 3],
-                [4, 5, 6],
-                [5, 7, 6],
-                [0, 1, 4],
-                [1, 5, 4],
-                [2, 6, 3],
-                [3, 6, 7],
-                [0, 4, 2],
-                [2, 4, 6],
-                [1, 3, 5],
-                [3, 7, 5],
-            ],
-        ),
-        StockBlank::Cylinder { start, end, radius } => {
-            let axis =
-                Unit3::new(end - start).ok_or(StockError::InvalidInput("Invalid cylinder"))?;
-            let (u, v) = axis.any_orthonormal_pair();
-            let count = circle_segments(radius, tolerance, false)? as u32;
-            let mut vertices = vec![start, end];
-            for i in 0..count {
-                let (sin, cos) =
-                    (std::f64::consts::TAU * f64::from(i) / f64::from(count)).sin_cos();
-                let radial = radius * (u.get() * cos + v.get() * sin);
-                vertices.extend([start + radial, end + radial]);
-            }
-            let mut faces = Vec::new();
-            for i in 0..count {
-                let a = 2 + 2 * i;
-                let b = 2 + 2 * ((i + 1) % count);
-                faces.extend([
-                    [0, b, a],
-                    [1, a + 1, b + 1],
-                    [a, b, a + 1],
-                    [b, b + 1, a + 1],
-                ]);
-            }
-            mesh(vertices, faces)
-        }
-    }
+pub(crate) fn box_mesh(bounds: Aabb3) -> Result<TriMesh> {
+    mesh(
+        corners(bounds).to_vec(),
+        vec![
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 6],
+            [5, 7, 6],
+            [0, 1, 4],
+            [1, 5, 4],
+            [2, 6, 3],
+            [3, 6, 7],
+            [0, 4, 2],
+            [2, 4, 6],
+            [1, 3, 5],
+            [3, 7, 5],
+        ],
+    )
 }
 
 pub(crate) fn mesh(vertices: Vec<Point3>, triangles: Vec<[u32; 3]>) -> Result<TriMesh> {
