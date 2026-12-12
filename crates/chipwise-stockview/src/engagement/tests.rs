@@ -73,6 +73,7 @@ fn chronological_fixture(count: usize, tilted: bool) -> (PlanningStock, Vec<Moti
         .into_iter()
         .enumerate()
         .map(|(item, pose)| Motion {
+            distance_mm: [item as f64, (item + 1) as f64],
             pose,
             ends: [pose.from, pose.to].map(|end| Pose {
                 tip: chipwise_geom::Point3::from_array(end.tip),
@@ -350,7 +351,7 @@ fn chronological_packets_match_point_probes_across_thread_counts() {
     let axial_resolution = 0.25 / 2.0_f64.sqrt();
     let scalar = along_with::<false, true, _>(
         &sim,
-        blank,
+        Some(blank),
         &moves,
         profile,
         DENSITY,
@@ -365,7 +366,16 @@ fn chronological_packets_match_point_probes_across_thread_counts() {
             .build()
             .unwrap();
         let batched = pool
-            .install(|| along(&sim, blank, &moves, profile, DENSITY, axial_resolution))
+            .install(|| {
+                along(
+                    &sim,
+                    Some(blank),
+                    &moves,
+                    profile,
+                    DENSITY,
+                    axial_resolution,
+                )
+            })
             .unwrap();
         assert_eq!(scalar, batched);
         for (scalar, batched) in scalar.iter().zip(&batched) {
@@ -373,7 +383,16 @@ fn chronological_packets_match_point_probes_across_thread_counts() {
             assert_eq!(bits(&scalar.engagement), bits(&batched.engagement));
         }
         let summaries = pool
-            .install(|| along_summary(&sim, blank, &moves, profile, DENSITY, axial_resolution))
+            .install(|| {
+                along_summary(
+                    &sim,
+                    Some(blank),
+                    &moves,
+                    profile,
+                    DENSITY,
+                    axial_resolution,
+                )
+            })
             .unwrap();
         assert_eq!(summaries.samples().len(), scalar.len());
         for (summary, original) in summaries.samples().iter().zip(&scalar) {
@@ -446,8 +465,8 @@ fn stock_batch_timing() {
         .build()
         .unwrap();
     pool.install(|| {
-        let scalar = || along_with::<false, true, _>(&sim, blank, &moves, profile, DENSITY, axial_resolution, None, full_sample).unwrap();
-        let batch = || along(&sim, blank, &moves, profile, DENSITY, axial_resolution).unwrap();
+        let scalar = || along_with::<false, true, _>(&sim, Some(blank), &moves, profile, DENSITY, axial_resolution, None, full_sample).unwrap();
+        let batch = || along(&sim, Some(blank), &moves, profile, DENSITY, axial_resolution).unwrap();
         assert_eq!(scalar(), batch());
         let mut trials = [[0.0; 7]; 2];
         for trial in 0..trials[0].len() {
@@ -632,7 +651,7 @@ fn adaptive_probes_are_ordered_independently_of_worker_count() {
             .install(|| {
                 along_adaptive(
                     &sim,
-                    StockBlank::Box(BLANK),
+                    Some(StockBlank::Box(BLANK)),
                     &moves,
                     tool.cutter().profile(),
                     density,

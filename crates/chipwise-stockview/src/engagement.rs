@@ -16,7 +16,7 @@ use std::{
 mod adaptive;
 mod probes;
 mod replay;
-pub use replay::{ReplayEngagement, ReplayEngagementSample};
+pub use replay::{ReplayBandSample, ReplayEngagement, ReplayEngagementSample};
 mod summary;
 use probes::Probes;
 pub use summary::{EngagementSeries, EngagementSummary, EngagementSummarySample};
@@ -42,6 +42,22 @@ impl Default for EngagementDensity {
 }
 
 impl EngagementDensity {
+    pub(crate) fn adaptive_step(self, step_mm: f64) -> Result<Option<f64>> {
+        positive(
+            step_mm,
+            "Adaptive engagement step must be positive and finite",
+        )?;
+        if self.path_step_mm == Some(step_mm) {
+            return Ok(None);
+        }
+        if !self.path_step_mm.is_some_and(|base| step_mm < base) {
+            return Err(StockError::InvalidInput(
+                "Adaptive step requires an equal or larger base path step",
+            ));
+        }
+        Ok(Some(step_mm))
+    }
+
     pub(crate) fn validate(self) -> Result<()> {
         if !(8..=16_384).contains(&self.angular_samples) {
             return Err(StockError::InvalidInput(
@@ -115,6 +131,10 @@ pub struct Engagement {
 pub struct EngagementSample {
     /// Fraction of this lowered move represented by this sample.
     pub interval_fraction: f64,
+    /// Nearest-sample interval clipped to the move, on the stock clock.
+    pub interval_time_s: [f64; 2],
+    /// Corresponding travel within the commit, including all prior tip moves.
+    pub interval_distance_mm: [f64; 2],
     pub span: usize,
     pub item: usize,
     pub lowered_move: usize,
@@ -677,7 +697,7 @@ fn circle_meridian(z: f64, center_z: f64, radius: f64) -> (f64, f64) {
 
 pub(crate) fn along(
     sim: &PlanningStock,
-    blank: StockBlank,
+    blank: Option<StockBlank>,
     moves: &[Motion],
     profile: &Profile,
     density: EngagementDensity,
@@ -697,7 +717,7 @@ pub(crate) fn along(
 
 pub(crate) fn along_adaptive(
     sim: &PlanningStock,
-    blank: StockBlank,
+    blank: Option<StockBlank>,
     moves: &[Motion],
     profile: &Profile,
     density: EngagementDensity,
@@ -718,7 +738,7 @@ pub(crate) fn along_adaptive(
 
 pub(crate) fn along_summary(
     sim: &PlanningStock,
-    blank: StockBlank,
+    blank: Option<StockBlank>,
     moves: &[Motion],
     profile: &Profile,
     density: EngagementDensity,
@@ -743,16 +763,24 @@ pub(crate) fn along_summary(
     .map(EngagementSeries)
 }
 
+// Use the exact stored endpoints at move boundaries. In particular, a
+// short interval following a long program must not extend past its move.
+fn interpolate([lo, hi]: [f64; 2], interval: [f64; 2]) -> [f64; 2] {
+    interval.map(|f| if f == 1.0 { hi } else { lo + (hi - lo) * f })
+}
+
 fn full_sample(
     motion: &Motion,
     lowered_move: usize,
     time_s: f64,
     pose: Pose,
     result: Evaluated,
-    interval_fraction: f64,
+    interval: [f64; 2],
 ) -> EngagementSample {
     EngagementSample {
-        interval_fraction,
+        interval_fraction: interval[1] - interval[0],
+        interval_time_s: interpolate([motion.pose.t0, motion.pose.t1], interval),
+        interval_distance_mm: interpolate(motion.distance_mm, interval),
         span: motion.span,
         item: motion.item,
         lowered_move,
@@ -764,13 +792,13 @@ fn full_sample(
 
 fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
     sim: &PlanningStock,
-    blank: StockBlank,
+    blank: Option<StockBlank>,
     moves: &[Motion],
     profile: &Profile,
     density: EngagementDensity,
     axial_resolution: f64,
     adaptive_step: Option<f64>,
-    sample: impl Fn(&Motion, usize, f64, Pose, Evaluated, f64) -> T + Sync,
+    sample: impl Fn(&Motion, usize, f64, Pose, Evaluated, [f64; 2]) -> T + Sync,
 ) -> Result<Vec<T>> {
     let prepared = Prepared::new(profile, density, false)?;
     let per_pose = prepared.rings.len().max(1) * density.angular_samples;
@@ -819,7 +847,14 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
     }
     let spare = std::sync::atomic::AtomicUsize::new(limit - count);
     let replay = sim.engagement_replay();
-    let inside_blank = |point| blank.contains(point);
+    // A mesh's bounding box contains voids. Query its initial dexel votes
+    // before testing the removal history, including when the mesh is cut.
+    let inside_blank = |point: Point3| {
+        blank.map_or_else(
+            || sim.contains(point.to_array(), f64::NEG_INFINITY),
+            |shape| shape.contains(point),
+        )
+    };
     let batches = series
         .into_par_iter()
         .with_min_len(8)
@@ -846,7 +881,7 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
                         Some((axial_resolution, &inside_blank)),
                         Probes {
                             point: |point: Point3| {
-                                blank.contains(point)
+                                inside_blank(point)
                                     && !replay.removed_before(point.to_array(), time_s)
                             },
                             batch: BATCH.then_some(|points: &[Point3], flags: &mut [bool]| {
@@ -855,7 +890,7 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
                                 for (i, (&point, native)) in
                                     points.iter().zip(&mut native).enumerate()
                                 {
-                                    if blank.contains(point) {
+                                    if inside_blank(point) {
                                         *native = point.to_array();
                                         active |= 1 << i;
                                     }
@@ -883,7 +918,9 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
                 }
                 (0..poses)
                     .map(|j| {
-                        probe((j as f64 + 0.5) / poses as f64).map(|p| emit(p, 1.0 / poses as f64))
+                        probe((j as f64 + 0.5) / poses as f64).map(|p| {
+                            emit(p, [j as f64 / poses as f64, (j + 1) as f64 / poses as f64])
+                        })
                     })
                     .collect::<Result<Vec<_>>>()
             },

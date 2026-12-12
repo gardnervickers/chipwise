@@ -68,7 +68,7 @@ fn replay_agrees_with_wall_and_independent_stock_volume() {
     }
     let exact = 24.0 * (6.35 + 1.5 + 3.0) * 2.0;
     assert!((report.predicted_removed_mm3.unwrap() / exact - 1.0).abs() < 0.01);
-    assert!((report.stock_removed_mm3 / exact - 1.0).abs() < 0.01);
+    assert!((report.stock_removed_mm3.unwrap() / exact - 1.0).abs() < 0.01);
 }
 
 #[test]

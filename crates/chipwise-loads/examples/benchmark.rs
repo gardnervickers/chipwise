@@ -1,11 +1,8 @@
 //! Offline replay benchmark. One untimed calibration round per mode followed by
 //! rotating trials. Measures analyze(), excluding I/O, fingerprinting and summaries.
-use chipwise_feeds::{
-    ProfileSnapshot,
-    physics::{LimitId, Limits},
-};
+use chipwise_feeds::{ProfileSnapshot, physics::Limits};
 mod fixtures;
-use chipwise_loads::{Analysis, Policy, ReplayConfig, analyze};
+use chipwise_loads::{Analysis, Metric, Policy, ReplayConfig, analyze};
 use chipwise_toolpath::ToolpathDocument;
 use fixtures::{coupon, rib};
 use std::{collections::BTreeMap, time::Instant};
@@ -33,7 +30,7 @@ impl Run {
     fn summarize(&mut self, analysis: &Analysis) {
         let report = &analysis.report;
         self.samples = report.samples.len();
-        self.stock_mm3 = report.stock_removed_mm3;
+        self.stock_mm3 = report.stock_removed_mm3.unwrap();
         self.integrated_mm3 = report.predicted_removed_mm3.expect("complete sampling");
         for s in &report.samples {
             if s.reading.loads.unwrap().peak_resultant_force_n > FORCE_N {
@@ -41,15 +38,9 @@ impl Run {
             }
             let peak = self.peaks.entry(s.lowered_move).or_default();
             *peak = peak.max(s.reading.loads.unwrap().peak_resultant_force_n);
-            for margin in &s.reading.margins {
-                let pct = 100.0 * margin.actual.unwrap() / margin.bound;
-                match margin.id {
-                    LimitId::PowerKw => self.power_pct = self.power_pct.max(pct),
-                    LimitId::TorqueNm => self.torque_pct = self.torque_pct.max(pct),
-                    _ => {}
-                }
-            }
         }
+        self.power_pct = 100. * report.peak(Metric::PowerUtilization).unwrap().value;
+        self.torque_pct = 100. * report.peak(Metric::TorqueUtilization).unwrap().value;
     }
 
     fn print(&self, name: &str, mode: &str, dense: &Run) {

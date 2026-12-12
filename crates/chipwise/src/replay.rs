@@ -757,6 +757,13 @@ pub struct PlaybackInput<'a> {
 }
 
 impl Playback {
+    /// Contact owner in the playback stock for a zero-based motion index.
+    /// Use this with the stock clock (index + fraction) for pre-contact queries.
+    /// Original source lines can be absent or shared by several moves.
+    pub fn contact_line(index: usize) -> usize {
+        index + 1
+    }
+
     pub fn build(input: PlaybackInput<'_>) -> Result<Self, ReplayError> {
         let PlaybackInput {
             setup: setup_id,

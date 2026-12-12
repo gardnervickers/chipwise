@@ -3,7 +3,7 @@ name = "chipwise-loads"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Standalone milling loads and advisory stock replay"
+description = "Milling loads and advisory stock replay for Rust callers and the CLI"
 
 [dependencies]
 chipwise-feeds = { path = "../chipwise-feeds" }

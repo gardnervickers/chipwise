@@ -39,6 +39,7 @@ use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timing};
 
+pub(crate) mod loads;
 mod threads;
 
 type SetupResult = Result<Arc<SetupSimulation>, SimulationError>;

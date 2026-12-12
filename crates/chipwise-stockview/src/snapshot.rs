@@ -19,8 +19,22 @@ use chipwise_geom::{Aabb3, Point3};
 use chipwise_toolpath::Toolpath;
 
 use crate::{
-    CommitOptions, CutTiles, DexelStock, Result, StockBlank, StockContact, StockView, ToolTable,
+    CommitOptions, CutTiles, DexelSettings, DexelStock, EngagementDensity, EngagementSample,
+    Result, StockBlank, StockContact, StockError, StockView, ToolTable,
 };
+
+/// Start a standalone box replay at a requested pitch. Read the actual
+/// per-axis grid spacing with [StockSnapshot::spacing_mm].
+pub fn box_snapshot(bounds: Aabb3, pitch_mm: f64) -> Result<Arc<dyn StockSnapshot>> {
+    let settings = DexelSettings {
+        spacing: Some(pitch_mm),
+        ..Default::default()
+    };
+    Ok(Arc::new(DexelStock::new(
+        StockBlank::Box(bounds),
+        settings,
+    )?))
+}
 
 /// One immutable snapshot of a job's stock, as the application keeps it.
 pub trait StockSnapshot: StockView {
@@ -42,6 +56,36 @@ pub trait StockSnapshot: StockView {
     /// at, in seconds. `None` for a model without a clock.
     fn clock_s(&self) -> Option<f64> {
         None
+    }
+
+    /// Actual grid pitches along the part axes when this stock has a grid.
+    fn spacing_mm(&self) -> Option<[f64; 3]> {
+        None
+    }
+
+    /// Spindle speed inherited by the next commit, if known and running.
+    fn spindle_rpm(&self) -> Option<f64> {
+        None
+    }
+
+    /// Total commanded tip travel of the last commit, including links and rapids.
+    fn last_tip_distance_mm(&self) -> Option<f64> {
+        None
+    }
+
+    /// Commit once and measure signed contact against the stock immediately
+    /// before each cutting sample. Adaptive sampling refines contact changes
+    /// down to the given travel spacing. A model without historical queries
+    /// must refuse rather than report empty contact.
+    fn commit_with_engagement(
+        &self,
+        _path: &Toolpath,
+        _tools: &ToolTable,
+        _options: CommitOptions,
+        _density: EngagementDensity,
+        _adaptive_step_mm: Option<f64>,
+    ) -> Result<(Arc<dyn StockSnapshot>, Vec<EngagementSample>)> {
+        Err(StockError::UnsupportedEngagement)
     }
 
     /// The same material and history with the clock moved forward to
@@ -178,6 +222,33 @@ pub fn stock_refusal(name: &str, detail: impl Into<String>) -> Finding {
 }
 
 impl StockSnapshot for DexelStock {
+    fn spacing_mm(&self) -> Option<[f64; 3]> {
+        Some(self.spacing())
+    }
+
+    fn spindle_rpm(&self) -> Option<f64> {
+        self.inherited_rpm()
+    }
+
+    fn last_tip_distance_mm(&self) -> Option<f64> {
+        self.committed_distance_mm()
+    }
+
+    fn commit_with_engagement(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        density: EngagementDensity,
+        adaptive_step_mm: Option<f64>,
+    ) -> Result<(Arc<dyn StockSnapshot>, Vec<EngagementSample>)> {
+        let (next, samples) = match adaptive_step_mm {
+            Some(step) => self.commit_with_adaptive_engagement(path, tools, options, density, step),
+            None => DexelStock::commit_with_engagement(self, path, tools, options, density),
+        }?;
+        Ok((Arc::new(next), samples))
+    }
+
     fn material_fingerprint(&self) -> Option<[u8; 32]> {
         Some(DexelStock::material_fingerprint(self))
     }

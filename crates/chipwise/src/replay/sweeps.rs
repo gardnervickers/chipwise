@@ -106,7 +106,6 @@ pub(super) struct Ordered {
     op: Option<usize>,
     source: Option<MoveSource>,
     semantic: Option<MoveSemantic>,
-    line: usize,
 }
 
 pub(super) fn ordered(moves: &[JointMove]) -> Vec<Ordered> {
@@ -122,7 +121,6 @@ pub(super) fn ordered(moves: &[JointMove]) -> Vec<Ordered> {
             op: m.op,
             source: m.source,
             semantic: m.semantic,
-            line: m.line,
         })
         .collect()
 }
@@ -144,7 +142,10 @@ impl Ordered {
         movement.op = self.op;
         movement.source = self.source;
         movement.semantic = self.semantic;
-        movement.line = self.line;
+        // Unposted moves can all have line zero. Stock contact queries
+        // need a unique owner of the active sweep, even on a retrace.
+        // This private clock never changes the original or posted lines.
+        movement.line = Playback::contact_line(index);
         movement
     }
 }

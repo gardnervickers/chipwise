@@ -79,8 +79,10 @@ const knownLength = rows.every(s => Number.isFinite(s.distance_mm) && s.reading.
 set("count", rows.length.toLocaleString() + " samples · " +
   (knownLength ? fmt(over.reduce((length,s)=>length+s.distance_mm,0),4)+" mm estimated over limit" :
     over.length+" samples over limit · partial coverage"));
-set("density", "Requested pitch " + report.pitch_mm + " mm · Path step " + report.path_step_mm +
-  (report.adaptive_step_mm ? " → " + report.adaptive_step_mm : "") + " mm · Axial step " + report.axial_step_mm + " mm · " + report.angular_samples + " angles");
+const pitch = report.pitch_mm ? "Requested pitch " + report.pitch_mm + " mm · " : "";
+const step = report.path_step_mm ? "Path step " + report.path_step_mm + " mm" : "One base probe per move";
+set("density", pitch + step + (report.adaptive_step_mm ? " → " + report.adaptive_step_mm + " mm" : "") +
+    " · Axial step " + report.axial_step_mm + " mm · " + report.angular_samples + " angles");
 set("volume", "Stock removal " + fmt(report.stock_removed_mm3,5) + " mm³ · Integrated prediction " +
   (report.predicted_removed_mm3 == null ? "unavailable" : fmt(report.predicted_removed_mm3,5) + " mm³"));
 if (!rows.length) {
@@ -202,7 +204,7 @@ if (!rows.length) {
           if (!Number.isFinite(v)) {prev = null; continue;}
           const y = bottom - v/(max||1)*65;
           // A line stays inside one lowered move and one coverage state.
-          if (prev && prev.op === s.op && prev.span === s.span && prev.item === s.item &&
+          if (prev && prev.path_index === s.path_index && prev.span === s.span && prev.item === s.item &&
               prev.lowered_move === s.lowered_move && prev.reading.coverage === s.reading.coverage)
             ctx.lineTo(x(s), y);
           else ctx.moveTo(x(s),y);

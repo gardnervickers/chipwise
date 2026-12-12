@@ -2,7 +2,7 @@
 use super::{Evaluated, Pose, Result, StockError};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-type Probe = (f64, Pose, Evaluated);
+pub(super) type Probe = (f64, Pose, Evaluated);
 
 // The cutter, rings and heading are fixed on a lowered straight cut.
 // Inspect signed intervals, since equal total angles can have different loads.
@@ -19,7 +19,7 @@ pub(super) fn refine<T>(
     target_fraction: f64,
     spare: &AtomicUsize,
     probe: impl Fn(f64) -> Result<Probe>,
-    emit: impl Fn(Probe, f64) -> T,
+    emit: impl Fn(Probe, [f64; 2]) -> T,
 ) -> Result<Vec<T>> {
     let extra = |f: f64| {
         spare
@@ -65,7 +65,7 @@ pub(super) fn refine<T>(
     let mut result = Vec::with_capacity(points.len());
     while let Some((f, p)) = points.next() {
         let end = points.peek().map_or(1.0, |(next, _)| (f + next) / 2.0);
-        result.push(emit(p, end - start));
+        result.push(emit(p, [start, end]));
         start = end;
     }
     Ok(result)

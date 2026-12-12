@@ -494,3 +494,31 @@ details > summary:hover { color: var(--text); }
 .angle-handle.label-left .angle-label { left: auto; right: 100%; }
 .op-row-meta { display: grid; justify-items: end; gap: 2px; }
 .op-index { color: var(--accent); }
+
+/* Optional loads share the track's horizontal scale and pointer capture. */
+.tl .toggle-loads { padding: 2px 8px; color: var(--text-2); border: 1px solid var(--line); border-radius: var(--r); }
+.tl .toggle-loads:hover { background: var(--hover); }
+.tl .toggle-loads[aria-pressed=true] { color: var(--accent); border-color: var(--accent-2); background: var(--accent-bg); }
+.track.with-loads { height: 143px; }
+.loads { position: absolute; left: 0; right: 0; top: 46px; container-type: inline-size; }
+.load-readings { height: 28px; display: flex; align-items: center; gap: 14px; overflow: hidden; font-size: 12px; color: var(--text-2); white-space: nowrap; }
+.load-readings > span { overflow: hidden; text-overflow: ellipsis; }
+.load-readings .failed { color: var(--bad); }
+.load-meter { color: var(--accent); display: flex; align-items: center; gap: 6px; }
+.load-meter:nth-child(2) { color: var(--lab); }
+.load-meter b { min-width: 6ch; color: var(--text); font-size: 12px; font-weight: 500; text-align: right; }
+.load-meter i { width: clamp(38px, 5vw, 92px); height: 5px; background: var(--bg-3); border-radius: 2px; overflow: hidden; }
+.load-meter i span { display: block; height: 100%; background: currentColor; }
+.load-meter .scale-max { font-size: 10px; color: var(--text-2); }
+.track .loads svg { position: static; display: block; height: 69px; background: var(--bg-0); fill: none; stroke: var(--line-2); }
+.loads .spindle { stroke: var(--accent); }
+.loads .force { stroke: var(--lab); }
+.loads .limit { stroke: var(--accent); stroke-dasharray: 3 4; opacity: .55; }
+.loads .cursor { stroke: var(--text); stroke-width: 1.5; }
+@container (max-width: 540px) {
+  .load-meter .scale-max { display: none; }
+  .load-readings { gap: 8px; }
+}
+@container (max-width: 410px) {
+  .load-meter i { display: none; }
+}

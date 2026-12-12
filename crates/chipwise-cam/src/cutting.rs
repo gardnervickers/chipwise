@@ -322,6 +322,36 @@ pub fn resolve_tool(
     Ok((family_name, family, tool_profile(tool, family)?))
 }
 
+/// Resolve the same machine overrides, mounted tool and material as the
+/// job's cutting calculator, without running a recommendation search.
+pub fn load_profile(job: &crate::Job, number: u32) -> Result<ProfileSnapshot, String> {
+    validate_material(&job.material)?;
+    let library = crate::effective_tool_library(job)?;
+    let mut tools = library["tools"]
+        .as_array()
+        .ok_or("Missing job tool library")?
+        .iter()
+        .filter(|row| row["number"].as_u64() == Some(u64::from(number)));
+    let row = tools
+        .next()
+        .ok_or_else(|| format!("Missing tool T{number}"))?;
+    if tools.next().is_some() {
+        return Err(format!("Ambiguous tool T{number}"));
+    }
+    if row["type"] != "end_mill" {
+        return Err("Load model requires a flat end mill".into());
+    }
+    let (_, family, tool) = resolve_tool(row)?;
+    Ok(ProfileSnapshot {
+        machine: job.machine_overrides.resolve(job.machine_definition()?)?,
+        material: profiles().materials[&job.material].clone(),
+        family: family.clone(),
+        tool,
+        strategy: None,
+        provenance: BTreeMap::new(),
+    })
+}
+
 /// A cut the user sized whose only fault is that the cutter bends more
 /// than its limit is theirs to run (#358): the best one found is taken, and
 /// its deflection readout shows by how much. Every other limit (power,

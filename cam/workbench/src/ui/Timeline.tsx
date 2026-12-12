@@ -4,10 +4,11 @@
 // marks are the dangers the replay found, each a click away.
 import { useMemo, useRef, useState, useLayoutEffect } from 'preact/hooks';
 import { moveCss, moveLabel } from '../../view/moves.js';
-import { S, clockSig, version } from '../app/state.ts';
+import { S, clockSig, redraw, version } from '../app/state.ts';
 import { SPEEDS, collisionStops, scrubTo, setSpeed, showMark, stepSpeed, togglePlay } from '../app/plan.ts';
 import { clock } from '../lib/format.ts';
 import { Icon, cx } from './kit.tsx';
+import { Loads } from './Loads.tsx';
 
 const W = 1000;
 const whole = new Intl.NumberFormat('en-US', {maximumFractionDigits:0});
@@ -102,7 +103,7 @@ function Track({timeline, L}: {timeline: any, L: Layout}) {
     e.preventDefault();
     scrubTo(Math.max(0, Math.min(total, to)));
   };
-  return <div class={cx('track', timeline.fence != null && 'fenced')} ref={track} role="slider" tabIndex={0} aria-label="Position in the job"
+  return <div class={cx('track', timeline.fence != null && 'fenced', S.showLoads && L.spans.length > 0 && 'with-loads')} ref={track} role="slider" tabIndex={0} aria-label="Position in the job"
     aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(head / 10)} onKeyDown={keys}
     onPointerDown={(e) => { if ((e.target as HTMLElement).closest('.marks button')) return; dragging.current = true; track.current!.setPointerCapture(e.pointerId); at(e); }}
     onPointerMove={(e) => { if (dragging.current) at(e); }}
@@ -122,6 +123,7 @@ function Track({timeline, L}: {timeline: any, L: Layout}) {
         return <button key={m.key} class={m.hot ? 'hot' : ''} style={{left:`${(m.x / W * 100).toFixed(2)}%`}} title={label} aria-label={label}
           onPointerDown={(e) => e.stopPropagation()} onClick={() => showMark(m.key)} />;
       })}</div>
+      {S.showLoads && <Loads timeline={timeline} x={L.x} width={width} head={head / W} />}
       <div class="head" style={{left:`${head / W * 100}%`}} />
     </>}
   </div>;
@@ -154,6 +156,8 @@ export function Timeline() {
       <span class="now">{label}</span>
       <Motion motion={motion} />
       <span class="num clock">{timeline.total ? `${clock(t)} / ${clock(timeline.total)}` : ''}</span>
+      <button class="toggle-loads" aria-pressed={S.showLoads} title="Estimated spindle load and peak cutter force"
+        onClick={() => { S.showLoads = !S.showLoads; redraw(); }}>Loads</button>
       <span class="speed" role="group" aria-label="Playback speed">
         <button onClick={() => stepSpeed(-1)} disabled={S.speed === SPEEDS[0]} title="Slower ( [ key )" aria-label="Slower">−</button>
         <select value={String(S.speed)} title="Playback speed. 1× is real machine time." aria-label="Playback speed"

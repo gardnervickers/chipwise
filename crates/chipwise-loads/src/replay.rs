@@ -1,15 +1,18 @@
 //! Replay the nominal part-frame path on a single evolving stock snapshot.
 //! StockView owns the lowering, sampling clock and material removal.
+use crate::{Analysis, Calculator, Policy, Report};
 use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
 use chipwise_feeds::{ProfileSnapshot, ToolProfile};
 use chipwise_geom::{Aabb3, Curve3, Point3};
 use chipwise_stockview::{
-    CommitOptions, DexelSettings, DexelStock, EngagementDensity, StockBlank, ToolTable,
+    CommitOptions, EngagementDensity, StockSnapshot, ToolTable, box_snapshot,
 };
 use chipwise_toolpath::{
-    CompensationSide, Feed, MachineEvent, MoveKind, Span, SpindleDirection, ToolpathDocument,
+    CompensationSide, Feed, MachineEvent, MoveKind, Span, SpindleDirection, Toolpath,
+    ToolpathDocument,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Part-frame blank bounds and requested sampling resolution in millimetres.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -84,134 +87,262 @@ fn source(span: &Span, item: usize) -> Result<(Feed, Option<&'static str>), Stri
     })
 }
 
-pub(crate) fn replay(
+/// The commit supplies clock parameters and an optional initial RPM override.
+/// Spindle events on the path take precedence. RPM defaults to snapshot state.
+#[derive(Clone, Copy, Debug)]
+pub struct ReplayOptions {
+    pub commit: CommitOptions,
+    pub spindle_direction: SpindleDirection,
+    pub density: EngagementDensity,
+    pub adaptive_step_mm: Option<f64>,
+    pub suggest_feeds: bool,
+}
+
+impl Default for ReplayOptions {
+    fn default() -> Self {
+        Self {
+            commit: CommitOptions::default(),
+            spindle_direction: SpindleDirection::Cw,
+            density: EngagementDensity::default(),
+            adaptive_step_mm: None,
+            suggest_feeds: false,
+        }
+    }
+}
+
+/// Convenience adapter for a box blank and a single profile-derived assembly.
+pub fn analyze(
     profiles: &ProfileSnapshot,
+    range: Option<&str>,
+    policy: Policy,
     doc: &ToolpathDocument,
-    config: &ReplayConfig,
-    calc: &crate::Calculator,
-) -> Result<(DexelStock, Vec<crate::Sample>, f64), String> {
-    let mut rows = Vec::new();
-    let mut removed = 0.0;
+    config: ReplayConfig,
+) -> Result<Analysis, String> {
+    let calc = Calculator::new(profiles, range, policy).map_err(|e| e.message)?;
     let id = &doc.toolpaths.first().ok_or("empty toolpath document")?.tool;
-    if doc.toolpaths.iter().any(|p| &p.tool != id)
-        || profiles
-            .tool
-            .tool_id
-            .as_ref()
-            .is_some_and(|name| name != &id.0)
+    if profiles
+        .tool
+        .tool_id
+        .as_ref()
+        .is_some_and(|name| name != &id.0)
     {
-        return Err("expected one tool ID matching the supplied profile".into());
+        return Err("expected tool ID matching the supplied profile".into());
     }
     let mut tools = ToolTable::new();
     tools.insert(id.clone(), assembly(&profiles.tool)?);
-    let blank = StockBlank::Box(Aabb3 {
-        min: Point3::from_array(config.min_mm),
-        max: Point3::from_array(config.max_mm),
-    });
-    let mut stock = DexelStock::new(
-        blank,
-        DexelSettings {
-            spacing: Some(config.pitch_mm),
-            ..Default::default()
+    let stock = box_snapshot(
+        Aabb3 {
+            min: Point3::from_array(config.min_mm),
+            max: Point3::from_array(config.max_mm),
         },
+        config.pitch_mm,
     )
     .map_err(|e| e.to_string())?;
-    let density = EngagementDensity {
-        angular_samples: config.angular_samples,
-        axial_step_mm: config.axial_step_mm,
-        path_step_mm: Some(config.path_step_mm),
-    };
-    let mut rpm = config.rpm;
-    let mut direction = SpindleDirection::Cw;
-    for path in &doc.toolpaths {
-        let op = &path.op.0;
-        let options = CommitOptions {
-            spindle_rpm: rpm,
+    let options = ReplayOptions {
+        commit: CommitOptions {
+            spindle_rpm: config.rpm,
             ..Default::default()
-        };
-        let (next, samples) = match config.adaptive_step_mm {
-            Some(step) => {
-                stock.commit_with_adaptive_engagement(path, &tools, options, density, step)
-            }
-            None => stock.commit_with_engagement(path, &tools, options, density),
-        }
-        .map_err(|e| format!("{op}: {e}"))?;
-        // Walk all spans, including trailing events and operations that have
-        // no cutting samples. Only the original commands advance spindle state.
-        removed += next
-            .last_commit()
-            .ok_or("missing stock commit")?
-            .removed_mm3;
-        let mut groups = samples
-            .chunk_by(|a, b| (a.span, a.item) == (b.span, b.item))
-            .peekable();
-        for (index, span) in path.spans.iter().enumerate() {
-            match span {
-                Span::Event(MachineEvent::Spindle {
-                    rpm: speed,
-                    direction: dir,
-                }) => {
-                    rpm = Some(*speed);
-                    direction = *dir;
-                }
-                Span::Event(MachineEvent::SpindleStop) => rpm = None,
-                _ => {}
-            }
-            while let Some(group) = groups.next_if(|g| g[0].span == index) {
-                let sample = &group[0];
-                let (feed, reason) = source(span, sample.item)?;
-                let rate = match feed {
-                    Feed::PerMinute(rate) => Some(rate),
-                    Feed::PerRevolution(rate) => rpm.map(|speed| speed * rate),
-                    Feed::Rapid => None,
-                };
-                let unsupported = if rpm.is_none() {
-                    Some("missing or stopped spindle")
-                } else if direction != SpindleDirection::Cw {
-                    Some("counterclockwise spindle")
-                } else if rate.is_none() {
-                    Some("missing cutting feed")
-                } else {
-                    reason
-                };
-                // Supported lines each lower to one move. Use its actual sample weights.
-                let distance = match span {
-                    Span::ConstantAxis { moves, .. } if unsupported.is_none() => {
-                        Some(moves[sample.item].curve.length())
-                    }
-                    _ => None,
-                };
-                for s in group {
-                    let reading = crate::measure(
-                        calc,
-                        profiles.tool.diameter_mm / 2.0,
-                        &s.engagement,
-                        rpm,
-                        rate,
-                        unsupported,
-                    )
-                    .map_err(|e| {
-                        format!("{op} span {} item {} at {}s: {e}", s.span, s.item, s.time_s)
-                    })?;
-                    rows.push(crate::Sample {
-                        op: op.clone(),
-                        span: s.span,
-                        item: s.item,
-                        lowered_move: s.lowered_move,
-                        time_s: s.time_s,
-                        tip_mm: s.pose.tip.to_array(),
-                        rpm,
-                        feed_mm_min: rate,
-                        reading,
-                        distance_mm: distance.map(|length| length * s.interval_fraction),
-                    });
-                }
-            }
-        }
-        if groups.next().is_some() {
-            return Err(format!("{op}: engagement samples out of order"));
-        }
-        stock = next;
+        },
+        density: EngagementDensity {
+            angular_samples: config.angular_samples,
+            axial_step_mm: config.axial_step_mm,
+            path_step_mm: Some(config.path_step_mm),
+        },
+        adaptive_step_mm: config.adaptive_step_mm,
+        suggest_feeds: true,
+        ..Default::default()
+    };
+    let mut analysis = calc.analyze_paths(&doc.toolpaths, &tools, stock, options)?;
+    analysis.report.min_mm = Some(config.min_mm);
+    analysis.report.max_mm = Some(config.max_mm);
+    analysis.report.pitch_mm = Some(config.pitch_mm);
+    Ok(analysis)
+}
+
+impl Calculator {
+    /// Replay the caller's actual assembly against the supplied pre-operation stock.
+    /// The caller binds the feed profile to its own tool ID and holder calibration.
+    pub fn analyze_path(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        stock: Arc<dyn StockSnapshot>,
+        options: ReplayOptions,
+    ) -> Result<Analysis, String> {
+        self.analyze_paths(std::slice::from_ref(path), tools, stock, options)
     }
-    Ok((stock, rows, removed))
+
+    /// Replay one tool in order, preserving stock, spindle events and the clock.
+    /// To change tools, pass the returned stock and direction to the next calculator.
+    pub fn analyze_paths(
+        &self,
+        paths: &[Toolpath],
+        tools: &ToolTable,
+        mut stock: Arc<dyn StockSnapshot>,
+        options: ReplayOptions,
+    ) -> Result<Analysis, String> {
+        let id = &paths.first().ok_or("empty toolpath sequence")?.tool;
+        if paths.iter().any(|p| &p.tool != id) {
+            return Err("one calculator requires one tool ID".into());
+        }
+        let tool = tools
+            .get(id)
+            .ok_or_else(|| format!("missing assembly for {}", id.0))?;
+        let cutter = tool.cutter();
+        let matches = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b;
+        if !matches!(cutter.shape(), CutterShape::Flat {diameter} if matches(*diameter, self.tool.diameter_mm))
+            || !matches(tool.stickout(), self.tool.stickout_mm)
+            || self.tool.flute_length_mm.is_some_and(|flute| {
+                !matches(
+                    cutter.flute_length().min(tool.stickout()),
+                    flute.min(tool.stickout()),
+                )
+            })
+        {
+            return Err("assembly cutter or stickout differs from the load profile".into());
+        }
+        let initial_rpm = options.commit.spindle_rpm.or_else(|| stock.spindle_rpm());
+        let mut rpm = initial_rpm;
+        let mut direction = options.spindle_direction;
+        let mut rows = Vec::new();
+        let mut removed = Some(0.0);
+        let mut distance_offset = 0.0;
+        for (path_index, path) in paths.iter().enumerate() {
+            let op = &path.op.0;
+            let commit = CommitOptions {
+                spindle_rpm: rpm,
+                ..options.commit
+            };
+            let (next, samples) = stock
+                .commit_with_engagement(
+                    path,
+                    tools,
+                    commit,
+                    options.density,
+                    options.adaptive_step_mm,
+                )
+                .map_err(|e| format!("{op}: {e}"))?;
+            removed = removed
+                .zip(next.last_commit())
+                .map(|(v, c)| v + c.removed_mm3);
+            // Walk all spans, including trailing events and operations that have
+            // no cutting samples. Only the original commands advance spindle state.
+            let mut groups = samples
+                .chunk_by(|a, b| (a.span, a.item) == (b.span, b.item))
+                .peekable();
+            for (index, span) in path.spans.iter().enumerate() {
+                match span {
+                    Span::Event(MachineEvent::Spindle {
+                        rpm: speed,
+                        direction: dir,
+                    }) => {
+                        rpm = Some(*speed);
+                        direction = *dir;
+                    }
+                    Span::Event(MachineEvent::SpindleStop) => rpm = None,
+                    _ => {}
+                }
+                while let Some(group) = groups.next_if(|g| g[0].span == index) {
+                    let sample = &group[0];
+                    let (feed, reason) = source(span, sample.item)?;
+                    let rate = match feed {
+                        Feed::PerMinute(rate) => Some(rate),
+                        Feed::PerRevolution(rate) => rpm.map(|speed| speed * rate),
+                        Feed::Rapid => None,
+                    };
+                    let unsupported = if rpm.is_none() {
+                        Some("missing or stopped spindle")
+                    } else if direction != SpindleDirection::Cw {
+                        Some("counterclockwise spindle")
+                    } else if rate.is_none() {
+                        Some("missing cutting feed")
+                    } else {
+                        reason
+                    };
+                    // Supported lines each lower to one move. Use its actual sample weights.
+                    let distance = match span {
+                        Span::ConstantAxis { moves, .. } if unsupported.is_none() => {
+                            Some(moves[sample.item].curve.length())
+                        }
+                        _ => None,
+                    };
+                    for s in group {
+                        let reading = crate::measure(
+                            self,
+                            &s.engagement,
+                            rpm,
+                            rate,
+                            unsupported,
+                            options.suggest_feeds,
+                        )
+                        .map_err(|e| {
+                            format!("{op} span {} item {} at {}s: {e}", s.span, s.item, s.time_s)
+                        })?;
+                        rows.push(crate::Sample {
+                            op: op.clone(),
+                            path_index,
+                            interval_time_s: s.interval_time_s,
+                            interval_distance_mm: s
+                                .interval_distance_mm
+                                .map(|d| d + distance_offset),
+                            span: s.span,
+                            item: s.item,
+                            lowered_move: s.lowered_move,
+                            time_s: s.time_s,
+                            tip_mm: s.pose.tip.to_array(),
+                            rpm,
+                            feed_mm_min: rate,
+                            reading,
+                            distance_mm: distance.map(|length| length * s.interval_fraction),
+                        });
+                    }
+                }
+            }
+            if groups.next().is_some() {
+                return Err(format!("{op}: engagement samples out of order"));
+            }
+            if path_index + 1 < paths.len() {
+                distance_offset += next
+                    .last_tip_distance_mm()
+                    .ok_or("multi-path replay requires tip travel from the stock model")?;
+            }
+            stock = next;
+        }
+        // Unsampled travel can remove material. Compare volumes only on fully
+        // covered cutting sequences, including the zero loads from known air.
+        let covered = paths.iter().flat_map(|p| &p.spans).all(|span| match span {
+            Span::Event(_) => true,
+            Span::ConstantAxis { moves, .. } => moves.iter().all(|m| m.kind.is_cutting()),
+            _ => false,
+        });
+        let predicted_removed_mm3 = if covered && !rows.is_empty() {
+            rows.iter()
+                .map(|s| Some(s.distance_mm? * s.reading.loads?.area_mm2))
+                .sum()
+        } else {
+            None
+        };
+        let report = Report {
+            stock_removed_mm3: removed,
+            predicted_removed_mm3,
+            actual_spacing_mm: stock.spacing_mm(),
+            tool: self.tool.name.clone(),
+            machine: self.machine.clone(),
+            material: self.material.clone(),
+            spindle_range: self.spindle_range.clone(),
+            policy: self.policy(),
+            density: options.density,
+            adaptive_step_mm: options.adaptive_step_mm,
+            rpm: initial_rpm,
+            min_mm: None,
+            max_mm: None,
+            pitch_mm: None,
+            samples: rows,
+        };
+        Ok(Analysis {
+            report,
+            stock,
+            spindle_direction: direction,
+        })
+    }
 }

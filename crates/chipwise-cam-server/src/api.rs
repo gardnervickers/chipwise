@@ -118,6 +118,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/verify/stock", get(deviation))
         .route("/api/jobs/{id}/sim", get(simulation))
         .route("/api/jobs/{id}/sim/volume", get(simulation_volume))
+        .route("/api/jobs/{id}/sim/loads", get(simulation_loads))
         .route(
             "/api/jobs/{id}/verify/problems/{problem}/accept",
             post(accept),
@@ -1563,6 +1564,7 @@ async fn with_playback<T: Send + 'static>(
         u64,
         &str,
         &SetupPlayback,
+        &Planned,
         Option<Checked<'_>>,
         &presentation::DiagnosticLabels,
         &AtomicBool,
@@ -1628,8 +1630,16 @@ async fn with_playback<T: Send + 'static>(
                 problems: &checks.problems,
                 replay: checks.replay.as_deref(),
             });
-            response(rev, &setup, &playback, checked, &labels, cache.canceled())
-                .map_err(ApiError::invalid)
+            response(
+                rev,
+                &setup,
+                &playback,
+                &planned,
+                checked,
+                &labels,
+                cache.canceled(),
+            )
+            .map_err(ApiError::invalid)
         })
         .await;
     // The playback on screen comes first; verification shares the
@@ -1766,7 +1776,7 @@ async fn simulation(
         &app,
         job,
         query,
-        move |rev, setup, playback, checked, labels, _| {
+        move |rev, setup, playback, _, checked, labels, _| {
             let started = Instant::now();
             let url = format!(
                 "/api/jobs/{id}/sim/volume?rev={rev}&setup={setup}&resolution={resolution}"
@@ -1785,6 +1795,61 @@ async fn simulation(
         true,
     )
     .await?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+}
+
+/// Load estimates are optional. They read the exact playback sweep and
+/// never start verification or change a release decision.
+async fn simulation_loads(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(query): Query<SimulationQuery>,
+) -> Result<Response, ApiError> {
+    let job = app.find_job(&id).await?;
+    let render = |rev: u64,
+                  setup: &str,
+                  built: Option<u64>,
+                  playback: &SetupPlayback,
+                  planned: &Planned,
+                  canceled: &AtomicBool| {
+        let mut report = crate::simulation::loads::loads(playback, planned, canceled)
+            .map_err(|error| error.to_string())?;
+        report["rev"] = json!(rev);
+        report["setup"] = json!(setup);
+        if let Some(version) = built {
+            report["built"] = json!(version);
+        }
+        serde_json::to_vec(&report).map_err(|error| error.to_string())
+    };
+    let bytes = if wants_partial(&job, &query)? {
+        with_partial_simulation(
+            &app,
+            job,
+            query,
+            move |rev, setup, version, playback, planned, canceled| {
+                render(rev, setup, Some(version), playback, planned, canceled)
+            },
+        )
+        .await?
+        .ok_or_else(|| ApiError::invalid(NO_TOOLPATHS))?
+    } else {
+        if query.built.is_some() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Partial playback was replaced",
+            ));
+        }
+        with_playback(
+            &app,
+            job,
+            query,
+            move |rev, setup, playback, planned, _, _, canceled| {
+                render(rev, setup, None, playback, planned, canceled)
+            },
+            false,
+        )
+        .await?
+    };
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 
@@ -1809,7 +1874,7 @@ async fn simulation_volume(
             &app,
             job,
             query,
-            move |rev, _, playback, _, _, canceled| playback.volume(rev, resolution, canceled),
+            move |rev, _, playback, _, _, _, canceled| playback.volume(rev, resolution, canceled),
             false,
         )
         .await?

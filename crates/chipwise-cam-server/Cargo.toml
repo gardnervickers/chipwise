@@ -10,6 +10,9 @@ name = "chipwise-cam"
 path = "src/main.rs"
 
 [dependencies]
+chipwise-loads = { path = "../chipwise-loads" }
+chipwise-stockview = { path = "../chipwise-stockview" }
+chipwise-feeds = { path = "../chipwise-feeds" }
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
 chipwise-cam = { path = "../chipwise-cam" }

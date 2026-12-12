@@ -132,6 +132,7 @@ struct State {
 struct History {
     previous: Option<Arc<Self>>,
     record: CommitRecord,
+    tip_distance_mm: f64,
     index: usize,
 }
 
@@ -300,6 +301,14 @@ impl DexelStock {
         part: &chipwise_geom::TriMesh,
     ) -> Result<Vec<crate::RestRegion>> {
         crate::rest::regions(self, part, self.settings().finish_tolerance)
+    }
+
+    pub(crate) fn inherited_rpm(&self) -> Option<f64> {
+        self.spindle
+    }
+
+    pub(crate) fn committed_distance_mm(&self) -> Option<f64> {
+        self.history.as_ref().map(|h| h.tip_distance_mm)
     }
 
     pub fn time_s(&self) -> f64 {
@@ -553,18 +562,9 @@ impl DexelStock {
         density: EngagementDensity,
         step_mm: f64,
     ) -> Result<(Self, Vec<EngagementSample>)> {
-        positive(
-            step_mm,
-            "Adaptive engagement step must be positive and finite",
-        )?;
-        if density.path_step_mm == Some(step_mm) {
+        let Some(step_mm) = density.adaptive_step(step_mm)? else {
             return self.commit_with_engagement(path, tools, options, density);
-        }
-        if !density.path_step_mm.is_some_and(|base| step_mm < base) {
-            return Err(StockError::InvalidInput(
-                "Adaptive step requires an equal or larger base path step",
-            ));
-        }
+        };
         self.replay_engagement(
             path,
             tools,
@@ -618,7 +618,7 @@ impl DexelStock {
         density: EngagementDensity,
         measure: impl FnOnce(
             &PlanningStock,
-            StockBlank,
+            Option<StockBlank>,
             &[Motion],
             &crate::Profile,
             EngagementDensity,
@@ -632,7 +632,7 @@ impl DexelStock {
             .ok_or_else(|| StockError::UnknownTool(path.tool.clone()))?;
         let samples = measure(
             &next.state.sim,
-            self.blank(),
+            self.dexel_blank(),
             &replay.moves,
             assembly.profile(),
             density,
@@ -829,6 +829,7 @@ impl DexelStock {
         let history = Some(Arc::new(History {
             previous: self.history.clone(),
             index: op,
+            tip_distance_mm: replay.moves.last().map_or(0.0, |m| m.distance_mm[1]),
             record: CommitRecord {
                 op: path.op.clone(),
                 move_count: replay.moves.len(),
@@ -1085,6 +1086,7 @@ fn shape(blank: StockBlank) -> StockShape {
 }
 
 pub(crate) struct Motion {
+    pub distance_mm: [f64; 2],
     pub pose: PoseMove,
     pub ends: [Pose; 2],
     pub kind: MoveKind,
@@ -1440,7 +1442,9 @@ impl Lowering {
             tip: pose.tip.to_array(),
             axis: pose.axis.get().to_array(),
         };
+        let start_mm = replay.moves.last().map_or(0.0, |m| m.distance_mm[1]);
         replay.moves.push(Motion {
+            distance_mm: [start_mm, start_mm + length],
             ends: [from, to],
             kind,
             span: self.span,
@@ -1636,7 +1640,7 @@ mod tests {
             for value in &mut micros {
                 let start = Instant::now();
                 let samples = crate::engagement::along(
-                    &cut.state.sim, cut.blank(), &replay.moves, tool.profile(),
+                    &cut.state.sim, cut.dexel_blank(), &replay.moves, tool.profile(),
                     EngagementDensity {angular_samples:144,axial_step_mm:1.0,path_step_mm:None},
                     cut.pitch() / 2.0_f64.sqrt(),
                 ).unwrap();

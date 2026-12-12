@@ -1,17 +1,16 @@
 //! Opt-in nominal toolpath analysis. No mutation, posting or scheduling.
 #![forbid(unsafe_code)]
 pub mod plot;
+mod query;
 mod rates;
 mod replay;
+pub use query::{Metric, Peak};
 pub use rates::{Calculator, Policy, Reading};
-pub use replay::ReplayConfig;
+pub use replay::{ReplayConfig, ReplayOptions, analyze};
 
-use chipwise_feeds::{
-    ProfileSnapshot,
-    physics::{Band, Contact, Motion},
-};
-use chipwise_stockview::{BandResolution, Engagement, EngagementHeading};
-use chipwise_toolpath::ToolpathDocument;
+use chipwise_feeds::physics::{Band, Contact, Motion};
+use chipwise_stockview::{BandResolution, Engagement, EngagementDensity, EngagementHeading};
+use chipwise_toolpath::SpindleDirection;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -22,16 +21,28 @@ pub struct Report {
     pub spindle_range: Option<String>,
     pub policy: Policy,
     #[serde(flatten)]
-    pub stock: ReplayConfig,
+    pub density: EngagementDensity,
+    pub adaptive_step_mm: Option<f64>,
+    /// Initial RPM, before any events in the first path.
+    pub rpm: Option<f64>,
+    /// Requested box blank, absent for an existing stock snapshot.
+    pub min_mm: Option<[f64; 3]>,
+    pub max_mm: Option<[f64; 3]>,
+    pub pitch_mm: Option<f64>,
     pub samples: Vec<Sample>,
-    pub stock_removed_mm3: f64,
+    pub stock_removed_mm3: Option<f64>,
     pub predicted_removed_mm3: Option<f64>,
-    pub actual_spacing_mm: [f64; 3],
+    pub actual_spacing_mm: Option<[f64; 3]>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Sample {
     pub op: String,
+    /// Zero-based path in this analysis, even when operations share names.
+    pub path_index: usize,
+    /// Half-open intervals represented by this probe, including its left endpoint.
+    pub interval_time_s: [f64; 2],
+    pub interval_distance_mm: [f64; 2],
     pub span: usize,
     pub item: usize,
     pub lowered_move: usize,
@@ -43,16 +54,35 @@ pub struct Sample {
     pub reading: Reading,
 }
 
+impl Calculator {
+    /// Read one clockwise straight milling sample without searching for a feed.
+    /// The caller supplies the pre-cut engagement and actual tool-center rate.
+    pub fn evaluate_engagement(
+        &self,
+        engagement: &Engagement,
+        motion: Motion,
+    ) -> Result<Reading, String> {
+        measure(
+            self,
+            engagement,
+            Some(motion.rpm),
+            Some(motion.center_mm_min),
+            None,
+            false,
+        )
+    }
+}
+
 /// Consume only engagement from the stock immediately before this sample.
 /// StockView's positive direction is axis × forward. A clockwise spindle
 /// turns the other way, hence negate and exchange both endpoints.
 fn measure(
     calc: &Calculator,
-    radius: f64,
     engagement: &Engagement,
     rpm: Option<f64>,
     feed: Option<f64>,
     unsupported: Option<&str>,
+    suggest_feeds: bool,
 ) -> Result<Reading, String> {
     let (Some(rpm), Some(center_mm_min)) = (rpm, feed) else {
         return Ok(Reading {
@@ -69,7 +99,9 @@ fn measure(
     };
     let motion = Motion { rpm, center_mm_min };
     let read = |contact, reason: Option<&str>| {
-        let mut reading = calc.evaluate(motion, contact).map_err(|e| e.message)?;
+        let mut reading = calc
+            .read(motion, contact, suggest_feeds)
+            .map_err(|e| e.message)?;
         if let Some(reason) = reason {
             reading.reason = Some(reason.into());
         }
@@ -82,37 +114,40 @@ fn measure(
     {
         return read(Contact::Unsupported, Some("motion has an axial component"));
     }
-    let mut rings = Vec::new();
-    for b in engagement.bands.iter().filter(|b| !b.angles.is_empty()) {
+    let radius = calc.tool.diameter_mm / 2.0;
+    let rings = engagement.bands.iter().filter(|b| !b.angles.is_empty());
+    let mut arcs = Vec::with_capacity(rings.clone().map(|b| b.angles.len()).sum());
+    for b in rings.clone() {
         if b.resolution == BandResolution::Unresolved {
             return read(
                 Contact::Unresolved,
                 Some("engaged ring below stock resolution"),
             );
         }
-        if b.axial_mm[0] >= b.axial_mm[1] || (b.radius_mm - radius).abs() > 1e-9 * radius {
+        if b.axial_mm[0] >= b.axial_mm[1]
+            || !b.radius_mm.is_finite()
+            || (b.radius_mm - radius).abs() > 1e-9 * radius
+        {
             return read(Contact::Unsupported, Some("non-cylindrical contact"));
         }
-        let arcs: Vec<_> = b
-            .angles
-            .iter()
-            .rev()
-            .map(|a| [-a.end_rad, -a.start_rad])
-            .collect();
-        rings.push((b.axial_mm, arcs));
+        arcs.extend(b.angles.iter().rev().map(|a| [-a.end_rad, -a.start_rad]));
     }
-    if rings.is_empty() {
+    if arcs.is_empty() {
         return if engagement.axial_extent_mm.is_none() && !engagement.bands.is_empty() {
             read(Contact::Air, None)
         } else {
             read(Contact::Unresolved, Some("missing ring evidence"))
         };
     }
+    let mut offset = 0;
     let bands: Vec<_> = rings
-        .iter()
-        .map(|(z, arcs)| Band {
-            z_from_tip_mm: *z,
-            arcs,
+        .map(|b| {
+            let start = offset;
+            offset += b.angles.len();
+            Band {
+                z_from_tip_mm: b.axial_mm,
+                arcs: &arcs[start..offset],
+            }
         })
         .collect();
     read(Contact::Lateral(&bands), None)
@@ -121,66 +156,15 @@ fn measure(
 /// The same terminal stock snapshot that produced the chronological samples.
 pub struct Analysis {
     pub report: Report,
+    /// Final direction, including trailing spindle events. The snapshot holds RPM.
+    pub spindle_direction: SpindleDirection,
     pub stock: std::sync::Arc<dyn chipwise_stockview::StockSnapshot>,
-}
-
-pub fn analyze(
-    profiles: &ProfileSnapshot,
-    range: Option<&str>,
-    policy: Policy,
-    doc: &ToolpathDocument,
-    stock: ReplayConfig,
-) -> Result<Analysis, String> {
-    let calc = Calculator::new(profiles, range, policy).map_err(|e| e.message)?;
-    let (final_stock, samples, stock_removed_mm3) = replay::replay(profiles, doc, &stock, &calc)?;
-    // A travel move can also remove material. Only compare totals on paths
-    // where every motion was sampled and modeled as cutting or known air.
-    let covered = doc
-        .toolpaths
-        .iter()
-        .flat_map(|p| &p.spans)
-        .all(|span| match span {
-            chipwise_toolpath::Span::Event(_) => true,
-            chipwise_toolpath::Span::ConstantAxis { moves, .. } => {
-                moves.iter().all(|m| m.kind.is_cutting())
-            }
-            _ => false,
-        });
-    let predicted_removed_mm3 = if covered && !samples.is_empty() {
-        samples
-            .iter()
-            .map(|s| Some(s.distance_mm? * s.reading.loads?.area_mm2))
-            .sum::<Option<f64>>()
-    } else {
-        None
-    };
-    let report = Report {
-        stock_removed_mm3,
-        predicted_removed_mm3,
-        actual_spacing_mm: final_stock.spacing(),
-        tool: profiles.tool.name.clone(),
-        machine: profiles.machine.name.clone(),
-        material: profiles.material.name.clone(),
-        spindle_range: range.map(String::from).or_else(|| {
-            profiles
-                .machine
-                .speed_ranges
-                .first()
-                .map(|r| r.name.clone())
-        }),
-        policy: calc.policy(),
-        stock,
-        samples,
-    };
-    Ok(Analysis {
-        report,
-        stock: std::sync::Arc::new(final_stock),
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chipwise_feeds::ProfileSnapshot;
     use chipwise_geom::Unit3;
     use chipwise_stockview::{AngleInterval, EngagementBand};
 
@@ -210,7 +194,14 @@ mod tests {
             summary_uses_unresolved: false,
         };
         let load = |eng: &Engagement| {
-            measure(&calc, radius, eng, Some(3000.0), Some(300.0), None).unwrap()
+            calc.evaluate_engagement(
+                eng,
+                Motion {
+                    rpm: 3000.0,
+                    center_mm_min: 300.0,
+                },
+            )
+            .unwrap()
         };
         let expected = calc
             .evaluate(
