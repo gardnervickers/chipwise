@@ -275,8 +275,13 @@ impl State {
             if retry_after_prefix {
                 return Err(checks.no_entry(at(&pass.samples[0])));
             }
-            return Err(checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
-                "The shank or holder cannot clear stock on this cutting piece. Check tool reach or rough the stock first."));
+            let mut error = checks.error(
+                pass.samples[0].tip,
+                PlanErrorKind::CollisionUnresolved,
+                "Could not verify shank and holder clearance from stock on this cutting piece. Check tool reach and remaining stock.",
+            );
+            error.link_refusal = Some(LinkRefusal::CutStockClearance);
+            return Err(error);
         }
 
         let last = &pass.samples[pass.samples.len() - 1];

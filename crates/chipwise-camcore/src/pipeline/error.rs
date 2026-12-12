@@ -169,6 +169,8 @@ pub struct FinishStockEvidence {
 /// geometric retries the linker can attempt.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LinkRefusal {
+    /// A cutting piece was not certified clear of incoming stock above the flutes.
+    CutStockClearance,
     /// No admissible approach was found. Stock height is a measurement
     /// along the tool axis when available, in mm.
     Entry {
@@ -260,6 +262,9 @@ impl PlanError {
                 Some(hit) if hit.unresolved => ("machine_clearance", Class::Inconclusive),
                 Some(_) => ("machine_collision", Class::Collision),
                 None if self.assembly_contact.is_some() => ("assembly_contact", Class::Collision),
+                None if self.link_refusal == Some(LinkRefusal::CutStockClearance) => {
+                    ("stock_clearance", Class::Inconclusive)
+                }
                 None => ("clearance", Class::Inconclusive),
             },
             K::HolePartCollision => ("hole_part_collision", Class::Gouge),
@@ -311,6 +316,9 @@ impl PlanError {
             frame: Frame::Part,
             xyz: point.to_array(),
         });
+        if self.link_refusal == Some(LinkRefusal::CutStockClearance) {
+            finding.body = Some(Body::Stock);
+        }
         if let Some(stock) = self.finish_stock {
             finding.body = Some(Body::Stock);
             finding.observed = stock.observed_mm;
@@ -344,6 +352,7 @@ impl PlanError {
                 }
             };
             finding.observed = Some(hit.distance);
+            finding.limit = hit.required_clearance_mm();
         } else if let K::HoleFixtureCollision {
             fixture,
             contact_at,

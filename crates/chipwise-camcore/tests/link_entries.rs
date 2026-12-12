@@ -1645,10 +1645,15 @@ fn a_prefix_that_misses_the_next_row_cannot_clear_its_shank() {
     )
     .unwrap_err();
     assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved, "{error}");
-    assert!(
-        error.message.contains("shank or holder cannot clear stock"),
-        "{error}"
+    assert_eq!(
+        error.link_refusal,
+        Some(chipwise_camcore::pipeline::LinkRefusal::CutStockClearance)
     );
+    let finding = error.finding();
+    assert_eq!(finding.code.as_str(), "plan.stock_clearance");
+    assert_eq!(finding.class, chipwise_finding::Class::Inconclusive);
+    assert_eq!(finding.body, Some(chipwise_finding::Body::Stock));
+    assert!(finding.observed.is_none());
 }
 
 #[test]
