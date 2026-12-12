@@ -14,7 +14,9 @@ use chipwise_post::{
     WorkOffset,
     tcp::{self, ErrorKind, Options, Orientation, Posted, Request, ToolAssignment},
 };
-use chipwise_sim::motion::{Interpolation, MoveKind as SimMove, decode_with_tools};
+use chipwise_sim::motion::{
+    Interpolation, MoveKind as SimMove, decode_with_tools, interpret_with_kinematics,
+};
 use chipwise_toolpath::{
     CoolantMode, CycleKind, Feed, HoleCycle, HoleTarget, MachineEvent, Move, MoveKind, OpId, Span,
     SpindleDirection, ToolId, Toolpath,
@@ -490,53 +492,91 @@ fn tcp_length_and_work_frame_mutations_report_physical_lines() {
     }
 }
 
-/// A program lowered at A-30 from its first move commands no rotary word.
-/// Read back from the machine as it finds the program, every rotary at
-/// zero, it holds the tool vertical where the plan tilts it 30°.
+/// A program lowered at A-30 from its first move turns the table there at
+/// its tool change, before the tool engages, so it never assumes where the
+/// rotaries stood. The positioning block is required: without its rotary
+/// words the machine, read from home by the controller model alone, would
+/// cut 30° from the planned axis, and readback refuses the program at that
+/// block. The same holds on one rotary and on a post without TCP.
 #[test]
-fn readback_measures_the_axis_a_program_commands_from_home() {
+fn every_dialect_commands_its_entry_index_and_refuses_a_program_without_it() {
     let tilted = |y: f64, z: f64| [0., y, z, -30., 0., 0.];
     let items = vec![
         line(tilted(0., 5.), tilted(0., 1.)),
         line(tilted(0., 1.), tilted(4., -6.)),
     ];
-    let mut job = Job::new("xyzac-table-table", items);
-    for dialect in ["iso-tcp", "linuxcnc-tcp"] {
-        // Whether the post turns the table to the index before the first
-        // move is the post's business; its own readback must agree with
-        // what it wrote.
+    let mut job = Job::new("xyzac-table-table", items.clone());
+    for (profile, dialect) in [
+        ("xyzac-table-table", "iso-tcp"),
+        ("xyzac-table-table", "linuxcnc-tcp"),
+        ("xyza-table-tcp", "linuxcnc-tcp"),
+        ("xyza-table", "linuxcnc-pivot"),
+    ] {
+        let job = Job::new(profile, items.clone());
         let post = job.post(dialect, &Options::default());
-        let rotary = |line: &str| {
-            line.split_ascii_whitespace()
-                .any(|word| word.starts_with(['A', 'C']))
-        };
-        assert_eq!(
-            post.checks.holds_planned_axis(),
-            post.text.lines().any(rotary),
-            "{}",
-            post.text
+        // Read from home as well, the program holds the planned axis.
+        assert!(
+            post.checks
+                .axis_departure
+                .is_none_or(|departure| departure.degrees == 0.0),
+            "{dialect}: {:?}",
+            post.checks.axis_departure
         );
-        // The same program with every rotary word taken out, line for
-        // line: the tips still match, and read from home the tool is 30°
-        // from the planned axis at the first cutting move.
-        let untilted = post
-            .text
-            .lines()
-            .map(|line| if rotary(line) { "" } else { line })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(untilted.lines().count(), post.text.lines().count());
-        let checks = tcp::verify_text(
-            &job.request(),
-            tcp::lookup(dialect).unwrap().as_ref(),
-            &Options::default(),
-            &untilted,
-        )
-        .unwrap();
-        let departure = checks.axis_departure.expect("read from home");
-        assert!((departure.degrees - 30.0).abs() < 1e-6, "{departure:?}");
-        assert_eq!(departure.line, post.move_lines[0].lines.unwrap().first);
-        assert!(!checks.holds_planned_axis());
+        assert!(post.checks.holds_planned_axis(), "{dialect}");
+        // The block after the tool change names every rotary at the
+        // first move's angle.
+        let change = post.tool_changes[0].line;
+        let index = post.text.lines().nth(change).unwrap();
+        let rotaries = job.machine.rotaries();
+        assert!(index.starts_with("G0 "), "{dialect}: {index}");
+        for axis in rotaries {
+            let letter = axis.name.as_str().to_ascii_uppercase();
+            let angle = index
+                .split_ascii_whitespace()
+                .find_map(|word| word.strip_prefix(letter.as_str())?.parse::<f64>().ok());
+            assert_eq!(
+                angle,
+                Some(tilted(0., 5.)[axis.name.index()]),
+                "{dialect}: {index}"
+            );
+        }
+        let rotary = |word: &str| word.starts_with(['A', 'B', 'C']);
+        let stripped = mutate(&post.text, change + 1, |block| {
+            block
+                .split_ascii_whitespace()
+                .filter(|word| !rotary(word))
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        let error = job.verify(dialect, &Options::default(), &stripped);
+        assert!(
+            error
+                .message
+                .contains("Expected clearance positioning block"),
+            "{dialect}: {error}"
+        );
+        at(error, ErrorKind::Readback, Some(change + 1), 0);
+        // What the refusal prevents: read from home, the first cut runs
+        // at A0 where the plan tilts the tool 30°.
+        let kin = job.machine.kinematics(&job.setup).unwrap();
+        let config = tcp::commanded_config(&post.machine_config, None);
+        let read = interpret_with_kinematics(&stripped, &config, kin.as_ref(), &post.gauge_lengths);
+        let first = post.move_lines[0].lines.unwrap().first;
+        let cut = read
+            .segments
+            .iter()
+            .find(|segment| segment.line == first)
+            .unwrap();
+        let mut actual = [0.; 6];
+        actual[3] = cut.start_a;
+        actual[4..].copy_from_slice(&cut.start_bc);
+        let departure = chipwise_kinematics::axis_departure_deg(
+            kin.as_ref(),
+            tilted(0., 5.),
+            tilted(0., 1.),
+            actual,
+        );
+        assert!((departure - 30.0).abs() < 1e-6, "{dialect}: {departure}");
     }
     // The same program declared to start at its index assumes nothing.
     job.setup.start_joints = Some(tilted(0., 5.));
