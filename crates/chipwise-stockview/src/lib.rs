@@ -487,6 +487,9 @@ pub trait StockView: Send + Sync {
 
     /// A proven part-frame enclosure for the complete rotating stock.
     /// Models without a tighter analytic bound use the ordinary box.
+    /// It must hold every point of every snapshot cut from this one: the
+    /// linker keeps rapids out of it, cut down to the stock's box, so a
+    /// round blank's corner air is the same air in any part frame.
     fn enclosing_blank(&self) -> Option<StockBlank> {
         None
     }

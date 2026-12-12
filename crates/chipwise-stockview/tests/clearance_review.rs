@@ -5,7 +5,7 @@ use chipwise_contact::{
     clearance_batch,
 };
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, glam::DQuat};
 use chipwise_stockview::{
     AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, Region, StockAbove,
     StockBlank, StockView, swept_stock_above, swept_stock_clear,
@@ -47,6 +47,177 @@ fn clearance_scenes_are_shared_until_stock_changes() {
     let point = p(4.0, 4.0, 3.0);
     assert!(original.source.contains(point));
     assert!(!changed.source.contains(point));
+}
+
+/// A segment's span in a blank is the closed stretch of it inside, the same
+/// read from either end and in any frame. A tangent segment meets the blank
+/// at a point, and a grown blank holds everything within its growth.
+#[test]
+fn blank_segment_span_is_closed_and_turns_with_the_blank() {
+    let (start, end, radius) = (p(1.0, -2.0, 0.5), p(3.0, 1.0, 4.0), 1.3);
+    let length = (end - start).length();
+    let axis = (end - start).normalize();
+    let across = axis.any_orthonormal_vector();
+    let third = axis.cross(across);
+    let middle = start.midpoint(end);
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * (1.0 + length);
+    for rotation in [
+        DQuat::IDENTITY,
+        DQuat::from_axis_angle(Vec3::new(1.0, -2.0, 3.0).normalize(), 1.1),
+    ] {
+        let blank = StockBlank::Cylinder {
+            start: rotation * start,
+            end: rotation * end,
+            radius,
+        };
+        let span = |from: Point3, to: Point3| blank.segment_span(rotation * from, rotation * to);
+        // Along the axis from a millimetre before one cap to two past the other.
+        let (from, to) = (start - axis, end + axis * 2.0);
+        let [a, b] = span(from, to).unwrap();
+        assert!(close(a, 1.0) && close(b, 1.0 + length), "{a} {b}");
+        let [c, d] = span(to, from).unwrap();
+        assert!(close(c, 2.0) && close(d, 2.0 + length), "{c} {d}");
+        // Grazing the side at its middle, and a nanometre clear of it.
+        // Exact tangency is decided by rounding; callers pad for it.
+        let rim = middle + across * radius;
+        let graze = rim - across * 1e-12;
+        let [a, b] = span(graze - third * 2.0, graze + third * 2.0).unwrap();
+        assert!(
+            (a - 2.0).abs() <= 1e-5 && (b - 2.0).abs() <= 1e-5,
+            "{a} {b}"
+        );
+        let clear = rim + across * 1e-9;
+        assert!(span(clear - third * 2.0, clear + third * 2.0).is_none());
+        // Across the end cap just inside it, and a nanometre beyond it.
+        let cap = end - axis * 1e-12;
+        let [a, b] = span(cap - across * 2.0, cap + across * 2.0).unwrap();
+        assert!(
+            (a - (2.0 - radius)).abs() <= 1e-9 && (b - (2.0 + radius)).abs() <= 1e-9,
+            "{a} {b}"
+        );
+        let beyond = end + axis * 1e-9;
+        assert!(span(beyond - across * 2.0, beyond + across * 2.0).is_none());
+        // Ending short of the blank, and a point segment inside it.
+        assert!(span(rim + across * 2.0, rim + across * 1e-9).is_none());
+        assert_eq!(span(middle, middle), Some([0.0, 0.0]));
+        // Grown by 0.25 mm, it holds the points that far beyond its side,
+        // its caps and its rim, and not the points just past them.
+        let grown = blank.expanded(0.25);
+        let rim_out = (across + axis).normalize() * 0.25;
+        for outside in [
+            rim + across * 0.25,
+            end + axis * 0.25,
+            start - axis * 0.25,
+            end + across * radius + rim_out,
+        ] {
+            let point = rotation * outside;
+            assert!(grown.segment_span(point, point).is_some(), "{outside}");
+            assert!(blank.segment_span(point, point).is_none(), "{outside}");
+        }
+        let past = rotation * (rim + across * 0.2501);
+        assert!(grown.segment_span(past, past).is_none());
+    }
+    // A box blank spans the same way, closed at its faces.
+    let block = StockBlank::Box(Aabb3 {
+        min: p(0.0, 0.0, 0.0),
+        max: p(1.0, 2.0, 3.0),
+    });
+    assert_eq!(
+        block.segment_span(p(-1.0, 1.0, 3.0), p(2.0, 1.0, 3.0)),
+        Some([1.0, 2.0])
+    );
+    assert!(
+        block
+            .segment_span(p(-1.0, 1.0, 3.0 + 1e-9), p(2.0, 1.0, 3.0 + 1e-9))
+            .is_none()
+    );
+    assert!(
+        block
+            .expanded(0.5)
+            .segment_span(p(1.5, 2.5, 3.5), p(1.5, 2.5, 3.5))
+            .is_some()
+    );
+}
+
+/// An exact blank's extent is its own support: attained on the blank and
+/// turning with it. Its boundary mesh, here an octagon, is inscribed and
+/// phased from the part axes, so it falls short by up to 0.1 mm.
+#[test]
+fn analytic_extent_is_the_blank_support_in_any_frame() {
+    let (start, end, radius) = (p(1.0, -2.0, 0.5), p(3.0, 1.0, 4.0), 1.3);
+    let axis = (end - start).normalize();
+    let across = axis.any_orthonormal_vector();
+    let rotation = DQuat::from_axis_angle(Vec3::new(1.0, -2.0, 3.0).normalize(), 1.1);
+    let cylinder = |rotation: DQuat| {
+        AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: rotation * start,
+                end: rotation * end,
+                radius,
+            },
+            0.2,
+        )
+        .unwrap()
+    };
+    let (upright, turned) = (cylinder(DQuat::IDENTITY), cylinder(rotation));
+    let oblique = Vec3::new(-0.3, 0.8, 0.52).normalize();
+    for direction in [axis, -axis, across, -across, Vec3::Z, oblique, -oblique] {
+        let extent = upright
+            .material_extent(Unit3::new(direction).unwrap())
+            .unwrap()
+            .unwrap();
+        let radial = direction - axis * direction.dot(axis);
+        let [near, far] = if direction.dot(end) >= direction.dot(start) {
+            [start, end]
+        } else {
+            [end, start]
+        };
+        let expected = [
+            direction.dot(near) - radius * radial.length(),
+            direction.dot(far) + radius * radial.length(),
+        ];
+        // The farthest material: the far cap's rim on the radial through
+        // the direction, a nanometre inside.
+        let rim =
+            far + radial.normalize_or_zero() * (radius - 1e-9) + (near - far).normalize() * 1e-9;
+        assert!(upright.occupied(rim).unwrap().inside);
+        assert!(extent[1] >= direction.dot(rim), "{direction} {extent:?}");
+        let along_turned = turned
+            .material_extent(Unit3::new(rotation * direction).unwrap())
+            .unwrap()
+            .unwrap();
+        for i in 0..2 {
+            assert!(
+                (extent[i] - expected[i]).abs() <= 1e-12
+                    && (along_turned[i] - extent[i]).abs() <= 1e-12,
+                "{direction}: {extent:?}, turned {along_turned:?}, closed form {expected:?}"
+            );
+        }
+    }
+
+    let block = bounds(p(-1.0, 2.0, 0.5), p(2.5, 3.0, 4.0));
+    let stock = AnalyticStock::new(StockBlank::Box(block), 0.2).unwrap();
+    for direction in [Vec3::X, Vec3::NEG_Z, Vec3::new(0.6, -0.48, 0.64)] {
+        let corners = (0..8).map(|i| {
+            direction.dot(p(
+                if i & 1 == 0 { block.min.x } else { block.max.x },
+                if i & 2 == 0 { block.min.y } else { block.max.y },
+                if i & 4 == 0 { block.min.z } else { block.max.z },
+            ))
+        });
+        let expected = [
+            corners.clone().fold(f64::INFINITY, f64::min),
+            corners.fold(f64::NEG_INFINITY, f64::max),
+        ];
+        let extent = stock
+            .material_extent(Unit3::new(direction).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(
+            (0..2).all(|i| (extent[i] - expected[i]).abs() <= 1e-12),
+            "{direction}: {extent:?} != {expected:?}"
+        );
+    }
 }
 
 impl PoseCurve for AboveArc {

@@ -13,7 +13,8 @@ use chipwise_contact::{
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
 use chipwise_stockview::{
-    LocalStockClearance, Region, StockScenes, StockView, SweptSource, swept_stock_status,
+    LocalStockClearance, Region, StockBlank, StockScenes, StockView, SweptSource,
+    swept_stock_status,
 };
 use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSample, Span};
 use rayon::prelude::*;
@@ -540,6 +541,9 @@ pub(super) struct Checks<'a, 'job, 'env> {
     /// Machine bodies and travel met by link motions.
     pub(super) machine: LinkMachine,
     pub(super) stock_bounds: Option<Aabb3>,
+    /// The incoming stock's proven enclosure, where its model has one.
+    /// With `stock_bounds` it bounds the stock rapids keep out of.
+    pub(super) stock_blank: Option<StockBlank>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
     pub(super) local_stock: Option<LocalStock<'a>>,
     pub(super) entry_screen: Option<EntryScreen<'a>>,
@@ -1094,16 +1098,35 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(self.above_stock(motion, self.rapid_margin(), false) && self.air_rapid(motion)?)
     }
 
+    /// Whether `curve` may meet the incoming stock, which rapids keep out of
+    /// unless the options allow them. The stock is taken as its box cut down
+    /// to its proven blank, so turning the part does not change the answer.
+    /// The whole curve counts, not only its ends; touching is meeting.
+    pub(super) fn rapid_meets_stock(&self, curve: &Curve3) -> bool {
+        !self.options.allow_rapids_inside_stock_bound
+            && self.stock_bounds.is_some_and(|bounds| {
+                meets_stock_bound(bounds, self.stock_blank, curve, self.env.tolerance.total())
+            })
+    }
+
+    /// The greatest `axis · p` over the incoming stock rapids keep out of.
+    fn stock_reach(&self, axis: Unit3) -> Option<f64> {
+        let corner = corners(self.stock_bounds?)
+            .into_iter()
+            .map(|corner| corner.dot(axis.get()))
+            .fold(f64::NEG_INFINITY, f64::max);
+        Some(
+            self.stock_blank
+                .map_or(corner, |blank| corner.min(blank.support_height(axis))),
+        )
+    }
+
     /// Keep the original stock-bound policy even after proving stock clearance.
     pub(super) fn air_rapid(&self, motion: Motion) -> Result<bool, PlanError> {
         if self.machine_blocked(motion).is_some() {
             return Ok(false);
         }
-        if !self.options.allow_rapids_inside_stock_bound
-            && self
-                .stock_bounds
-                .is_some_and(|bounds| bounds.intersects(&motion.curve.bounds()))
-        {
+        if self.rapid_meets_stock(&motion.curve) {
             return Ok(false);
         }
         // An uncertifiable candidate keeps its fed motion.
@@ -2416,16 +2439,12 @@ impl<'a> Checks<'a, '_, '_> {
                 return Ok(self.prove_rapid(trial, far.tip, margin)?.tip == trial.tip);
             }
             // The assembly lies on the holder side of the plane through its
-            // tip normal to its axis. Once every corner of the original
-            // stock bound is at least the margin behind that plane, the
-            // rest of the move is clear without a sweep.
+            // tip normal to its axis. Once the original stock is at least
+            // the margin behind that plane, the rest of the move is clear
+            // without a sweep.
             let rest = length - distance;
-            let separated = self.stock_bounds.map_or(rest, |bounds| {
-                corners(bounds)
-                    .into_iter()
-                    .map(|corner| (corner - trial.tip).dot(near.axis.get()))
-                    .fold(f64::NEG_INFINITY, f64::max)
-                    + margin
+            let separated = self.stock_reach(near.axis).map_or(rest, |reach| {
+                reach - trial.tip.dot(near.axis.get()) + margin
             });
             let swept = separated.min(rest);
             Ok(swept <= 0.0
@@ -2569,12 +2588,7 @@ impl<'a> Checks<'a, '_, '_> {
                 }
                 continue;
             }
-            if pair[1].kind == MoveKind::Rapid
-                && !self.options.allow_rapids_inside_stock_bound
-                && self
-                    .stock_bounds
-                    .is_some_and(|stock| stock.intersects(&curve.bounds()))
-            {
+            if pair[1].kind == MoveKind::Rapid && self.rapid_meets_stock(&curve) {
                 return Ok(false);
             }
             if from.axis == to.axis {
@@ -3054,9 +3068,223 @@ fn blocked_at<R>(path: &dyn PoseCurve, status: SweepStatus<R>) -> Option<Point3>
     Some(path.pose(parameter).tip)
 }
 
+/// Whether `curve` meets `bounds` cut down to `blank`, the region a stock
+/// with that box and proven enclosure can occupy. Without a blank, the box.
+/// A circular curve is taken as its chords with `chord_error`.
+fn meets_stock_bound(
+    bounds: Aabb3,
+    blank: Option<StockBlank>,
+    curve: &Curve3,
+    chord_error: f64,
+) -> bool {
+    let reach = curve.bounds();
+    let scale = [reach.min, reach.max, bounds.min, bounds.max]
+        .map(|p| p.abs().max_element())
+        .into_iter()
+        .fold(0.0, f64::max);
+    let roundoff = 64.0 * f64::EPSILON * scale;
+    if !bounds.expanded(roundoff).intersects(&reach) {
+        return false;
+    }
+    let Some(blank) = blank else { return true };
+    // Pad both enclosures so their clipped spans overlap wherever the
+    // original curve meets both. Lines need only coordinate roundoff.
+    let line = matches!(curve, Curve3::Line { .. });
+    let pad = roundoff + if line { 0.0 } else { chord_error };
+    let boxed = StockBlank::Box(bounds.expanded(pad));
+    let blank = blank.expanded(pad);
+    let intersects = |from, to| {
+        boxed
+            .segment_span(from, to)
+            .zip(blank.segment_span(from, to))
+            .is_some_and(|([a, b], [c, d])| a.max(c) <= b.min(d))
+    };
+    if let Curve3::Line { from, to } = *curve {
+        return intersects(from, to);
+    }
+    // Bound work for an optional rapid. Keep the feed if the requested
+    // error cannot be certified within the link motion budget.
+    if !(1..=MAX_MACHINE_CHORDS as usize).contains(&curve.segments_for_chord_error(chord_error)) {
+        return true;
+    }
+    let points = curve.flatten(chord_error);
+    points.len() < 2 || points.windows(2).any(|pair| intersects(pair[0], pair[1]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chipwise_geom::{Part, PointIn, Rigid, glam::DQuat};
+
+    /// The box of a cylinder of radius `radius` from `start` to `end`, as
+    /// the linker reads it from the stock.
+    fn cylinder(start: Point3, end: Point3, radius: f64) -> (Aabb3, StockBlank) {
+        let axis = (end - start).normalize();
+        let spread = (Vec3::ONE - axis * axis).max(Vec3::ZERO).sqrt() * radius;
+        (
+            Aabb3 {
+                min: start.min(end) - spread,
+                max: start.max(end) + spread,
+            },
+            StockBlank::Cylinder { start, end, radius },
+        )
+    }
+
+    #[test]
+    fn a_rapid_meets_the_round_blank_and_not_the_air_of_its_box_under_any_rotation() {
+        const RADIUS: f64 = 1.5;
+        const TOP: f64 = 0.25;
+        let line = |from, to| Curve3::Line { from, to };
+        // Counterclockwise from one unit direction to another.
+        let arc = |center: Point3, radius: f64, from: [f64; 2], to: [f64; 2]| Curve3::Arc {
+            from: center + Vec3::new(from[0], from[1], 0.0) * radius,
+            to: center + Vec3::new(to[0], to[1], 0.0) * radius,
+            center,
+            normal: Unit3::Z,
+        };
+        let (bounds, blank) = cylinder(-Vec3::Z, Vec3::Z, RADIUS);
+        let clear = arc(Point3::ZERO, RADIUS + 0.05, [0.8, 0.6], [-0.6, -0.8]);
+        assert!(meets_stock_bound(bounds, Some(blank), &clear, 1e-18));
+        let diagonal = Vec3::new(1.0, 1.0, 0.0).normalize();
+        let tiny = 1e-9;
+        // Each case in the upright frame of an upright cylinder from z=-0.6
+        // to TOP, with whether it meets the blank.
+        let cases = [
+            // Up out of the box's corner air, where it once met the box.
+            (line(diagonal * 1.6, diagonal * 1.6 + Vec3::Z * 6.0), false),
+            // Up past the rim at the tolerance, both ways along it.
+            (
+                line(
+                    diagonal * (RADIUS + tiny),
+                    diagonal * (RADIUS + tiny) + Vec3::Z * 6.0,
+                ),
+                false,
+            ),
+            (
+                line(
+                    diagonal * (RADIUS + tiny) + Vec3::Z * 6.0,
+                    diagonal * (RADIUS + tiny),
+                ),
+                false,
+            ),
+            (
+                line(diagonal * RADIUS, diagonal * RADIUS + Vec3::Z * 6.0),
+                true,
+            ),
+            // Across, tangent to the side, and just clear of it.
+            (
+                line(
+                    Point3::new(-3.0, RADIUS, 0.0),
+                    Point3::new(3.0, RADIUS, 0.0),
+                ),
+                true,
+            ),
+            (
+                line(
+                    Point3::new(-3.0, RADIUS + tiny, 0.0),
+                    Point3::new(3.0, RADIUS + tiny, 0.0),
+                ),
+                false,
+            ),
+            // Over the end cap, touching it, and just above it.
+            (
+                line(Point3::new(-3.0, 0.0, TOP), Point3::new(3.0, 0.0, TOP)),
+                true,
+            ),
+            (
+                line(
+                    Point3::new(-3.0, 0.0, TOP + tiny),
+                    Point3::new(3.0, 0.0, TOP + tiny),
+                ),
+                false,
+            ),
+            // Through the middle, though both ends are in the air.
+            (
+                line(Point3::new(-3.0, -3.0, 0.0), Point3::new(3.0, 3.0, 0.0)),
+                true,
+            ),
+            // A chord through the corner air of the box that stops short
+            // of the blank, and one that reaches it at its end.
+            (line(diagonal * 2.0, diagonal * 1.6), false),
+            (line(diagonal * 2.0, diagonal * RADIUS), true),
+            // Arcs round the rim, clear by more than the chord error, and
+            // one whose middle dips into the blank between clear ends.
+            (
+                arc(Point3::ZERO, RADIUS + 0.05, [0.8, 0.6], [-0.6, -0.8]),
+                false,
+            ),
+            (
+                arc(Point3::new(0.0, 3.2, 0.0), 1.75, [-0.6, -0.8], [0.6, -0.8]),
+                true,
+            ),
+        ];
+        let chord_error = 0.01;
+        for rotation in [
+            DQuat::IDENTITY,
+            DQuat::from_rotation_z(40_f64.to_radians())
+                * DQuat::from_rotation_x(25_f64.to_radians()),
+            DQuat::from_rotation_y(90_f64.to_radians()),
+            DQuat::from_axis_angle(Vec3::new(1.0, -2.0, 0.5).normalize(), 2.3),
+        ] {
+            let turn =
+                Rigid::<Part, Part>::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
+            let (bounds, blank) = cylinder(
+                turn.apply_point(PointIn::new(Point3::new(0.0, 0.0, -0.6)))
+                    .into_inner(),
+                turn.apply_point(PointIn::new(Point3::new(0.0, 0.0, TOP)))
+                    .into_inner(),
+                RADIUS,
+            );
+            for (index, (curve, meets)) in cases.iter().enumerate() {
+                let curve = curve.transformed(&turn);
+                for curve in [curve, curve.reversed()] {
+                    assert_eq!(
+                        meets_stock_bound(bounds, Some(blank), &curve, chord_error),
+                        *meets,
+                        "case {index} under {rotation:?}"
+                    );
+                    // The box alone is never less strict than the blank.
+                    assert!(!*meets || meets_stock_bound(bounds, None, &curve, chord_error));
+                }
+            }
+        }
+        // The box alone sends the first case to feed upright as well.
+        let (bounds, _) = cylinder(
+            Point3::new(0.0, 0.0, -0.6),
+            Point3::new(0.0, 0.0, TOP),
+            RADIUS,
+        );
+        assert!(meets_stock_bound(bounds, None, &cases[0].0, chord_error));
+    }
+
+    #[test]
+    fn a_rapid_meets_only_the_stock_in_both_its_box_and_its_blank() {
+        // A box narrower than the blank, as a scoped stock gives, keeps
+        // rapids out of their overlap only.
+        let (_, blank) = cylinder(Point3::ZERO, Point3::new(0.0, 0.0, 1.0), 2.0);
+        let scoped = Aabb3 {
+            min: Point3::new(-1.0, -1.0, 0.0),
+            max: Point3::new(1.0, 1.0, 1.0),
+        };
+        let line = |x: f64| Curve3::Line {
+            from: Point3::new(x, -3.0, 0.5),
+            to: Point3::new(x, 3.0, 0.5),
+        };
+        assert!(meets_stock_bound(scoped, Some(blank), &line(0.5), 0.01));
+        // In the blank but beside the box.
+        assert!(!meets_stock_bound(scoped, Some(blank), &line(1.5), 0.01));
+        // A box blank is its own box.
+        let block = StockBlank::Box(scoped);
+        for x in [-1.0, 1.0] {
+            assert!(meets_stock_bound(scoped, Some(block), &line(x), 0.01));
+        }
+        assert!(!meets_stock_bound(
+            scoped,
+            Some(block),
+            &line(1.0 + 1e-9),
+            0.01
+        ));
+    }
 
     #[test]
     fn a_joint_shift_counts_the_turn_at_the_far_end_of_the_tool() {

@@ -578,6 +578,7 @@ impl<'a> StandardLinker<'a> {
             (None, None) => env.bound_vertices(env.stock_bounds()).collect(),
         };
         let stock_bounds = (!stock_support.is_empty()).then(|| Aabb3::from_points(&stock_support));
+        let stock_blank = self.stock.and_then(StockView::enclosing_blank);
         // In the absence of an occupancy source, use a solid enclosing box
         // as a conservative narrow-phase model. The support projections of
         // the supplied enclosure vertices can still certify exterior paths.
@@ -749,6 +750,7 @@ impl<'a> StandardLinker<'a> {
                     avoid: avoids.as_ref().map(LinkAvoids::new),
                     machine: Default::default(),
                     stock_bounds,
+                    stock_blank,
                     stock,
                     local_stock: local,
                     entry_screen: None,

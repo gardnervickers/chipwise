@@ -489,6 +489,75 @@ fn facing_uses_the_same_rows_after_compound_tilt() {
     }
 }
 
+/// Every row starts the cutter radius, the tolerance reserve and the air gap
+/// beyond a round blank's true silhouette and leaves past it by the radius
+/// and reserve, however the setup is turned.
+#[test]
+fn facing_rows_clear_a_round_blank_exactly_under_any_rotation() {
+    let center = Point2::new(0.35, -0.25);
+    let blank_radius = 2.6;
+    let mut upright = fixture::plate();
+    upright.stock = chipwise_dexel::stock::StockShape::Cylinder {
+        start: [center.x, center.y, fixture::MIN.z],
+        end: [center.x, center.y, 0.6],
+        radius: blank_radius,
+    };
+    let params = FacingParams {
+        stepover: 0.6,
+        angle: -0.61,
+        direction: LineDirection::OneWay,
+        cut_direction: CutDirection::Conventional,
+        ..PARAMS
+    };
+    let reserve = RADIUS + 2.0 * ToleranceBudget::finishing().total();
+    let mut rows = Vec::new();
+    for rotation in [
+        DQuat::IDENTITY,
+        // The tool axis stays on Z while the rows turn.
+        DQuat::from_rotation_z(40_f64.to_radians()),
+        // A cardinal tool axis other than Z.
+        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DQuat::from_axis_angle(Vec3::new(1.0, -2.0, 3.0).normalize(), 1.1),
+    ] {
+        let rotate = Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
+        let chart =
+            PlaneChart::new(Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap());
+        let mount = rotate.inverse();
+        let case = upright.transformed(&rotate).unwrap();
+        let stock = AnalyticStock::new(fixture::blank(case.stock), TOL).unwrap();
+        let path = build(&case, &chart, &face(&case, params), &stock, mount, params).unwrap();
+        rows.push(
+            cuts(&path)
+                .map(|(_, _, motion, _)| {
+                    [motion.curve.start(), motion.curve.end()]
+                        .map(|p| mount.apply_point(PointIn::new(p)).into_inner())
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert!(rows[0].len() >= 8, "{} rows", rows[0].len());
+    for [start, end] in &rows[0] {
+        let travel = (*end - *start).truncate().normalize();
+        let along = |point: Point3| travel.dot(point.truncate() - center);
+        assert!(
+            (along(*start) + blank_radius + reserve + 0.4).abs() <= 1e-9
+                && (along(*end) - blank_radius - reserve).abs() <= 1e-9,
+            "row {start} -> {end} enters at {} and leaves at {}",
+            along(*start),
+            along(*end)
+        );
+    }
+    for turned in &rows[1..] {
+        assert_eq!(turned.len(), rows[0].len());
+        for (a, b) in rows[0].iter().zip(turned) {
+            assert!(
+                a[0].distance(b[0]) <= 1e-6 && a[1].distance(b[1]) <= 1e-6,
+                "{a:?} != {b:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn facing_uses_committed_stock_top_and_section() {
     let case = fixture::plate();

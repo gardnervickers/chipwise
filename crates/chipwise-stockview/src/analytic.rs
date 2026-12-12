@@ -24,7 +24,8 @@ pub enum StockBlank {
 }
 
 impl StockBlank {
-    pub(crate) fn support_height(self, axis: Unit3) -> f64 {
+    /// The greatest `axis · p` over the blank.
+    pub fn support_height(self, axis: Unit3) -> f64 {
         let axis = axis.get();
         match self {
             Self::Box(bounds) => {
@@ -49,6 +50,76 @@ impl StockBlank {
             Self::Box(bounds) => bounds.contains_point(point),
             Self::Cylinder { .. } => self.signed_distance(point) <= 0.0,
         }
+    }
+
+    /// This blank grown by `distance` mm. It encloses every point within
+    /// `distance` of the blank: a cylinder gains it on its radius and at
+    /// both ends.
+    pub fn expanded(self, distance: f64) -> Self {
+        match self {
+            Self::Box(bounds) => Self::Box(bounds.expanded(distance)),
+            Self::Cylinder { start, end, radius } => {
+                let reach = (end - start).normalize() * distance;
+                Self::Cylinder {
+                    start: start - reach,
+                    end: end + reach,
+                    radius: radius + distance,
+                }
+            }
+        }
+    }
+
+    /// The distances along the segment from `from` to `to`, in mm from
+    /// `from`, between which it lies in this closed blank, or `None` when it
+    /// misses. A tangent segment meets it. A degenerate segment is its point.
+    pub fn segment_span(self, from: Point3, to: Point3) -> Option<[f64; 2]> {
+        let length = (to - from).length();
+        let Some(direction) = Unit3::new(to - from).filter(|_| length > 0.0) else {
+            return self.contains(from).then_some([0.0, 0.0]);
+        };
+        let [near, far] = self.line(from, direction)?;
+        let span = [near.max(0.0), far.min(length)];
+        (span[0] <= span[1]).then_some(span)
+    }
+
+    /// The distances along the line through `p` in direction `d` between
+    /// which it lies in this closed blank.
+    fn line(self, p: Point3, d: Unit3) -> Option<[f64; 2]> {
+        let d = d.get();
+        let mut hits = [f64::NEG_INFINITY, f64::INFINITY];
+        match self {
+            StockBlank::Box(bounds) => {
+                for i in 0..3 {
+                    slab(&mut hits, p[i], d[i], bounds.min[i], bounds.max[i])?;
+                }
+            }
+            StockBlank::Cylinder { start, end, radius } => {
+                let length = (end - start).length();
+                let axis = (end - start) / length;
+                let v = p - start;
+                let z = v.dot(axis);
+                let dz = d.dot(axis);
+                slab(&mut hits, z, dz, 0.0, length)?;
+                let r = v - axis * z;
+                let dr = d - axis * dz;
+                let a = dr.length_squared();
+                if a <= 1e-30 {
+                    if r.length() > radius {
+                        return None;
+                    }
+                } else {
+                    let center = -r.dot(dr) / a;
+                    let distance = (r + dr * center).length();
+                    if distance > radius {
+                        return None;
+                    }
+                    let half = ((radius - distance) * (radius + distance) / a).sqrt();
+                    hits[0] = hits[0].max(center - half);
+                    hits[1] = hits[1].min(center + half);
+                }
+            }
+        }
+        (hits[0] <= hits[1] && hits.into_iter().all(f64::is_finite)).then_some(hits)
     }
 
     pub(crate) fn signed_distance(self, point: Point3) -> f64 {
@@ -133,41 +204,7 @@ impl AnalyticStock {
     }
 
     pub(crate) fn line(&self, p: Point3, d: Unit3) -> Option<[f64; 2]> {
-        let d = d.get();
-        let mut hits = [f64::NEG_INFINITY, f64::INFINITY];
-        match self.blank {
-            StockBlank::Box(bounds) => {
-                for i in 0..3 {
-                    slab(&mut hits, p[i], d[i], bounds.min[i], bounds.max[i])?;
-                }
-            }
-            StockBlank::Cylinder { start, end, radius } => {
-                let length = (end - start).length();
-                let axis = (end - start) / length;
-                let v = p - start;
-                let z = v.dot(axis);
-                let dz = d.dot(axis);
-                slab(&mut hits, z, dz, 0.0, length)?;
-                let r = v - axis * z;
-                let dr = d - axis * dz;
-                let a = dr.length_squared();
-                if a <= 1e-30 {
-                    if r.length() > radius {
-                        return None;
-                    }
-                } else {
-                    let center = -r.dot(dr) / a;
-                    let distance = (r + dr * center).length();
-                    if distance > radius {
-                        return None;
-                    }
-                    let half = ((radius - distance) * (radius + distance) / a).sqrt();
-                    hits[0] = hits[0].max(center - half);
-                    hits[1] = hits[1].min(center + half);
-                }
-            }
-        }
-        (hits[0] <= hits[1] && hits.into_iter().all(f64::is_finite)).then_some(hits)
+        self.blank.line(p, d)
     }
 
     /// All angles at which the sample circle crosses one of the blank's
@@ -253,6 +290,16 @@ impl StockModel for AnalyticStock {
 
     fn mesh(&self) -> Result<Option<TriMesh>> {
         crate::clearance::blank_mesh(self.blank, self.tolerance).map(Some)
+    }
+
+    /// The blank's own support. The mesh inscribes a cylinder, phased from
+    /// the part-frame axis, so its vertices fall short of the material by up
+    /// to the tessellation tolerance and by an amount that turns with the frame.
+    fn extent_along(&self, direction: Unit3) -> Option<[f64; 2]> {
+        Some([
+            -self.blank.support_height(-direction),
+            self.blank.support_height(direction),
+        ])
     }
 }
 

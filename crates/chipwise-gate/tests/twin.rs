@@ -39,10 +39,6 @@ enum Strategy {
 
 const KNOWN_GAPS: &[(Strategy, &str)] = &[
     (
-        Strategy::Facing,
-        "Facing air stations use sampled stock extrema (chipwise-ops-prismatic/src/facing.rs:149). Cylinder boundaries and sections are tessellated from the part-frame axis (chipwise-stockview/src/clearance.rs:198 and section.rs:648).",
-    ),
-    (
         Strategy::ToyClearing,
         "In-piece compaction requires a one-component mounting column and part-axis-aligned moves (chipwise-camcore/src/link/in_piece.rs:99,148).",
     ),
@@ -119,6 +115,29 @@ static UPRIGHT_FIXTURE: LazyLock<Fixture> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// The round blank, the cutter and the facing rows of one twin coupon.
+#[derive(Clone, Copy)]
+struct Coupon {
+    /// Where the blank's axis meets the part's top, in the upright frame.
+    center: [f64; 2],
+    radius: f64,
+    top: f64,
+    diameter: f64,
+    angle: f64,
+    stepover: f64,
+    cut_direction: CutDirection,
+}
+
+const COUPON: Coupon = Coupon {
+    center: [0.0, 0.0],
+    radius: 1.5,
+    top: STOCK_TOP,
+    diameter: 0.60,
+    angle: 0.23,
+    stepover: 0.50,
+    cut_direction: CutDirection::Climb,
+};
+
 struct ClearingRows(ParallelLines);
 
 impl Pattern for ClearingRows {
@@ -140,7 +159,8 @@ impl Pattern for ClearingRows {
     }
 }
 
-fn path(strategy: Strategy, rotation: DQuat) -> TwinPath {
+fn path(strategy: Strategy, rotation: DQuat, coupon: Coupon) -> TwinPath {
+    let [cx, cy] = coupon.center;
     let rotate = Rigid::<Part, Part>::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
     let unrotate = rotate.inverse();
     let chart = PlaneChart::new(
@@ -158,10 +178,12 @@ fn path(strategy: Strategy, rotation: DQuat) -> TwinPath {
     let stock = AnalyticStock::new(
         StockBlank::Cylinder {
             start: rotate
-                .apply_point(PointIn::new(Point3::new(0.0, 0.0, -0.60)))
+                .apply_point(PointIn::new(Point3::new(cx, cy, -0.60)))
                 .into_inner(),
-            end: axis.0.get() * STOCK_TOP,
-            radius: 1.5,
+            end: rotate
+                .apply_point(PointIn::new(Point3::new(cx, cy, coupon.top)))
+                .into_inner(),
+            radius: coupon.radius,
         },
         0.01,
     )
@@ -183,9 +205,9 @@ fn path(strategy: Strategy, rotation: DQuat) -> TwinPath {
                 ToolKind::FlatEndmill
             },
             geometry: Geometry {
-                diameter: Some(0.60),
+                diameter: Some(coupon.diameter),
                 flute_length: Some(2.0),
-                shank_diameter: Some(0.60),
+                shank_diameter: Some(coupon.diameter),
                 ..Geometry::default()
             },
             stickout: Some(3.0),
@@ -201,10 +223,10 @@ fn path(strategy: Strategy, rotation: DQuat) -> TwinPath {
         params: FacingParams {
             floor: 0.0,
             stepdown: 0.30,
-            stepover: 0.50,
-            angle: 0.23,
+            stepover: coupon.stepover,
+            angle: coupon.angle,
             direction: LineDirection::OneWay,
-            cut_direction: CutDirection::Climb,
+            cut_direction: coupon.cut_direction,
             overhang: 0.05,
             lead_off: 0.0,
             finish_depth: None,
@@ -459,6 +481,18 @@ fn first_divergence(a: &[Motion], b: &[Motion]) -> Option<String> {
         })
 }
 
+/// The first move where the upright and the turned plans differ, canonical
+/// or lowered, compared in the upright frame.
+fn twin_divergence(strategy: Strategy, tilt: DQuat, coupon: Coupon) -> Option<String> {
+    let a = path(strategy, DQuat::IDENTITY, coupon);
+    let b = path(strategy, tilt, coupon);
+    first_divergence(&a.canonical, &b.canonical)
+        .map(|first| format!("canonical {first}"))
+        .or_else(|| {
+            first_divergence(&a.lowered, &b.lowered).map(|first| format!("lowered {first}"))
+        })
+}
+
 #[test]
 fn end_to_end_rotated_twins() {
     let tilt =
@@ -470,13 +504,7 @@ fn end_to_end_rotated_twins() {
         Strategy::ToyClearing,
         Strategy::Contour,
     ] {
-        let a = path(strategy, DQuat::IDENTITY);
-        let b = path(strategy, tilt);
-        let divergence = first_divergence(&a.canonical, &b.canonical)
-            .map(|first| format!("canonical {first}"))
-            .or_else(|| {
-                first_divergence(&a.lowered, &b.lowered).map(|first| format!("lowered {first}"))
-            });
+        let divergence = twin_divergence(strategy, tilt, COUPON);
         let gap = KNOWN_GAPS.iter().find(|(name, _)| *name == strategy);
         match (gap, divergence) {
             (Some((_, reason)), Some(first)) => eprintln!("{strategy:?}: {reason}\n  {first}"),
@@ -486,4 +514,24 @@ fn end_to_end_rotated_twins() {
         }
     }
     assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}
+
+/// Facing a smaller off-centre blank with two levels, a narrower cutter
+/// and conventional rows at another angle, turned about an oblique axis
+/// past a right angle, plans and lowers the same moves as upright.
+#[test]
+fn facing_twins_on_an_off_centre_blank_under_an_oblique_turn() {
+    let tilt = DQuat::from_axis_angle(Vec3::new(-0.4, 0.7, 0.3).normalize(), 2.0);
+    let coupon = Coupon {
+        center: [0.05, -0.03],
+        radius: 1.3,
+        top: 0.40,
+        diameter: 0.45,
+        angle: -0.9,
+        stepover: 0.35,
+        cut_direction: CutDirection::Conventional,
+    };
+    if let Some(first) = twin_divergence(Strategy::Facing, tilt, coupon) {
+        panic!("Facing: {first}");
+    }
 }
