@@ -7,7 +7,7 @@ import { CornerBlend } from '../CornerBlend.tsx';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { axisMap, barSize, lineAxis, needsPartBody, relativeRows, reimportLines, rotaryWords, stockKind, toSetup } from '../../../contracts/setuppanel.js';
-import { PLACES, PRESETS, clearOfEverything, forSetup, inWork } from '../../../contracts/items.js';
+import { PLACES, PRESETS, clearOfEverything, fixtureSeat, forSetup, inWork } from '../../../contracts/items.js';
 import { originWords } from '../../../contracts/snaps.js';
 import { stateOf, widgetOf } from '../../../contracts/fields.js';
 import { S, version } from '../../app/state.ts';
@@ -499,26 +499,31 @@ function Items({setup, editable}: {setup: any, editable: boolean}) {
   const change = (c: any) => changeItems(setup, c);
   return <div class="jp-items">
     {mine.length > 0 && <p class="note jp-small">{setup.wcs ?? 'Work'} work coordinates</p>}
+    {mine.length > 0 && setup.workholding?.value === 'none' && <p class="note jp-small">These blocks remain protected even with no workholding selected.</p>}
     {auto.map((item: any) => <div class="jp-item fixed" key={item.id}>
       <b>{item.name ?? 'Workholding'}</b>
       <span class="num faint">{num(item.size?.[0] ?? 0, 1)} × {num(item.size?.[1] ?? 0, 1)} mm</span>
     </div>)}
     {mine.map((item: any) => {
       const p: any = parts(inWork(item, setup));
+      const seat = fixtureSeat(item);
+      const fixed = seat === 'stockBottom' ? 'z1' : seat === 'stockTop' ? 'z0' : null;
       return <div class="jp-item" key={item.id}>
         <div class="jp-itemhead">
           <Input value={item.name ?? ''} aria-label="Name" disabled={!editable} onCommit={(value) => change({id:item.id, part:'name', value})} />
           {editable && <IconButton icon="trash" small label={`Remove ${item.name ?? 'this block'}`} onClick={() => change({op:'remove', id:item.id})} />}
         </div>
+        {item.name && item.name !== item.id && <span class="note jp-small">Fixture ID {item.id}</span>}
         {editable && <div class="jp-place"><span class="jp-lab">Place</span>
           <div class="seg full" role="group" aria-label={`Place ${item.name}`}>
             {PLACES.map(([at, short, label]: string[]) => <button type="button" key={at} title={label} onClick={() => change({op:'place', id:item.id, at})}>{short}</button>)}
           </div>
         </div>}
         <div class="jp-grid3">{PARTS.map(([k, label]) => <label key={k} class="jp-cell"><span>{label}</span>
-          <NumberBox value={p[k] == null ? '' : num(p[k], 3)} unit="mm" disabled={!editable} label={`${item.name} ${label}`}
+          <NumberBox value={p[k] == null ? '' : num(p[k], 3)} unit="mm" disabled={!editable || k === fixed} label={`${item.name} ${label}`}
             onCommit={(value) => { if (value !== (p[k] == null ? '' : num(p[k], 3))) change({id:item.id, part:k, value}); }} />
         </label>)}</div>
+        {fixed && <p class="note jp-small">{fixed === 'z1' ? 'Z to follows the stock bottom.' : 'Z from follows the stock top.'} Use a keep-out block for independent Z limits.</p>}
         {clearOfEverything(item, setup, auto) && <p class="note warn jp-small">Touches neither the stock nor the workholding.</p>}
         {!item.setup && <p class="note jp-small">Applies to every setup.</p>}
       </div>;

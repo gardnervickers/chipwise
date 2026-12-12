@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { clearOfEverything, itemsAfter } from '../contracts/items.js';
+import { clearOfEverything, inWork, itemsAfter } from '../contracts/items.js';
 
 const setup = {id:'top', wcs:'G54', stockBounds:{min:[0, 0, -20], max:[100, 60, 0]},
   fixtures:{items:[{id:'jaw', name:'Parallel', kind:'box', center:[50, -10], size:[100, 8], zMin:-25, zMax:-18}]}};
@@ -32,4 +32,33 @@ test('an item added in one setup leaves the other setup\'s items alone', () => {
   assert.deepEqual(mine.map((item) => item.setup), ['top', 'bottom', 'bottom']);
   const removed = itemsAfter(mine, bottom, {op:'remove', id:mine[1].id}).items;
   assert.deepEqual(removed.map((item) => item.setup), ['top', 'bottom']);
+});
+
+test('a seated plate follows the incoming stock, including after a flip and a quick edit', () => {
+  const side = {...setup, stockBounds:{min:[0, 0, -32], max:[125, 60, 0]},
+    frame:{originModel:[0, 60, 0], rotation:[[1,0,0],[0,-1,0],[0,0,-1]]}};
+  const [plate] = itemsAfter([], side, {op:'add', preset:'fixture-plate'}).items;
+  // Model Z 42 to 47 means work Z −47 to −42 before seating.
+  const saved = {...plate, zMin:42, zMax:47};
+  const shown = inWork(saved, side);
+  assert.deepEqual([shown.zMin, shown.zMax], [-37, -32]);
+  assert.equal(clearOfEverything(saved, side), false);
+  const edited = itemsAfter([saved], side, {id:plate.id, part:'z0', value:'-40'}).items[0];
+  assert.deepEqual([edited.zMin, edited.zMax], [32, 40]);
+  assert.equal(edited.seat, 'stockBottom');
+  const next = {...side, stockBounds:{min:[0,0,-29], max:[125,60,0]}};
+  assert.equal(inWork(edited, next).zMin, -37);
+});
+
+test('clamps follow stock top while a free keep-out keeps both Z limits', () => {
+  const [clamp] = itemsAfter([], setup, {op:'add', preset:'toe-clamps'}).items;
+  const taller = {...setup, stockBounds:{min:[0,0,-20], max:[100,60,3]}};
+  const shown = inWork(clamp, taller);
+  assert.deepEqual([shown.zMin, shown.zMax], [3, 18]);
+  const [free] = itemsAfter([], setup, {op:'add', preset:'keep-out'}).items;
+  const lower = itemsAfter([free], taller, {id:free.id, part:'z0', value:'-47'}).items;
+  const [moved] = itemsAfter(lower, taller, {id:free.id, part:'z1', value:'-42'}).items;
+  const box = inWork(moved, taller);
+  assert.deepEqual([box.zMin, box.zMax], [-47, -42]);
+  assert.equal(clearOfEverything(moved, taller), true);
 });
