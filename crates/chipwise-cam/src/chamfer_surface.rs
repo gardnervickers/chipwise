@@ -1,5 +1,5 @@
-//! Clearance surface for interior chamfers. The display tessellation thins
-//! each face independently and can leave cracks along an otherwise exact rim.
+//! Clearance surface for interior chamfers. Rebuild from STEP to check
+//! convergence and omitted triangles, which the display mesh does not record.
 use std::{
     path::Path,
     sync::{Arc, OnceLock},

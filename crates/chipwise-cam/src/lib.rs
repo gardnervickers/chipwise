@@ -158,37 +158,7 @@ fn drop_wide_bevels(analysis: &mut Value) {
 fn stitched_mesh(loaded: &part::LoadedPart) -> Result<Value, String> {
     // Use a tighter tessellation when STEP's nominal deflection exceeds 0.04 mm.
     let deflection = mesh::deflection(loaded).min(0.04);
-    let mut mesh = if deflection < mesh::deflection(loaded) {
-        mesh::mesh_with(loaded, |face, _| mesh::face_mesh(loaded, face, deflection))
-    } else {
-        api::mesh(loaded)
-    };
-    mesh["deflection_mm"] = json!(deflection);
-    // Each face is meshed on its own; join them where the B-rep says they
-    // share an edge, so every consumer sees one surface.
-    seams::stitch(
-        &mut mesh,
-        |face| {
-            let Some(brep) = loaded.part.faces.get(face) else {
-                return Vec::new();
-            };
-            let mut faces = loaded.part.neighbours(face);
-            // A closed surface, such as a revolved one, meets itself along
-            // its seam edge, which its loops use twice.
-            let mut edges = std::collections::HashSet::new();
-            if brep
-                .loops
-                .iter()
-                .flat_map(|lp| &lp.edges)
-                .any(|&(edge, _)| !edges.insert(edge))
-            {
-                faces.push(face);
-            }
-            faces
-        },
-        deflection,
-    )?;
-    Ok(mesh)
+    seams::mesh(loaded, deflection)
 }
 
 pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
