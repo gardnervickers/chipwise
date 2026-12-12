@@ -89,8 +89,9 @@ pub(crate) struct RestFrame {
 impl RestFrame {
     pub(crate) fn new(ctx: &PatternCtx<'_>) -> Result<Self, PlanError> {
         let Some(StandardChart::Plane(chart_to_part)) = ctx.chart.standard() else {
-            return Err(invalid(
+            return Err(pattern_error(
                 ctx,
+                PlanErrorKind::UnsupportedChart,
                 "Rest machining requires a planar fixed-axis chart.",
             ));
         };
@@ -469,18 +470,20 @@ pub(crate) fn require_containment_area(ctx: &PatternCtx<'_>) -> PlanError {
 }
 
 pub(crate) fn invalid(ctx: &PatternCtx<'_>, message: impl Into<String>) -> PlanError {
+    pattern_error(ctx, PlanErrorKind::InvalidInput, message)
+}
+
+fn pattern_error(
+    ctx: &PatternCtx<'_>,
+    kind: PlanErrorKind,
+    message: impl Into<String>,
+) -> PlanError {
     let location = ctx
         .chart
         .lift(Point2::ZERO, ctx.depth)
         .ok()
         .map(|point| point.point);
-    PlanError::new(
-        ctx.op,
-        Stage::Pattern,
-        location,
-        PlanErrorKind::InvalidInput,
-        message,
-    )
+    PlanError::new(ctx.op, Stage::Pattern, location, kind, message)
 }
 
 pub(crate) fn contact_error(

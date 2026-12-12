@@ -172,8 +172,11 @@ impl FloorFinish {
             }
         };
         let Some(StandardChart::Plane(frame)) = ctx.chart.standard() else {
-            return Err(invalid(
-                ctx,
+            return Err(PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::UnsupportedChart,
                 "Floor finishing requires a planar setup with a fixed tool axis.",
             ));
         };

@@ -708,6 +708,66 @@ fn facing_finishing_depth_and_invalid_stepover() {
     assert!(error.location.is_some());
 }
 
+/// A cylinder chart has no planar stock section, so facing on it is an
+/// unsupported chart, located at the floor's chart origin. Facing checks its
+/// own parameters first, so a stepover wider than the cutter or a zero
+/// stepdown is still an invalid input there, at the same place.
+#[test]
+fn facing_unsupported_chart_after_invalid_parameters() {
+    let case = fixture::plate();
+    let stock = AnalyticStock::new(
+        chipwise_stockview::StockBlank::Cylinder {
+            start: Point3::new(-1.5, 0.0, 0.0),
+            end: Point3::new(1.5, 0.0, 0.0),
+            radius: 2.81,
+        },
+        TOL,
+    )
+    .unwrap();
+    let chart = CylinderChart::new(Point3::ZERO, Unit3::X, 2.0, 0.0).unwrap();
+    let assembly = case.tools[0].assembly().unwrap();
+    let refuse = |params: FacingParams| {
+        face(&case, params)
+            .generate(&PatternCtx {
+                op: &OpId(OP.into()),
+                chart: &chart,
+                region: None,
+                cutter: assembly.cutter(),
+                tolerance: &ToleranceBudget::finishing(),
+                stock: Some(&stock),
+                depth: params.floor,
+                cancellation: &Default::default(),
+            })
+            .unwrap_err()
+    };
+    let unsupported = refuse(PARAMS);
+    assert_eq!(unsupported.stage, Stage::Pattern);
+    assert_eq!(unsupported.kind, PlanErrorKind::UnsupportedChart);
+    assert_eq!(
+        unsupported.finding().code.as_str(),
+        "plan.unsupported_chart"
+    );
+    let floor = chart.lift(Point2::ZERO, PARAMS.floor).unwrap().point;
+    assert_eq!(unsupported.location, Some(floor));
+    for invalid in [
+        FacingParams {
+            stepover: 2.1 * RADIUS,
+            ..PARAMS
+        },
+        FacingParams {
+            stepdown: 0.0,
+            ..PARAMS
+        },
+    ] {
+        let error = refuse(invalid);
+        assert_eq!(
+            (error.stage, error.kind, error.location),
+            (Stage::Pattern, PlanErrorKind::InvalidInput, Some(floor)),
+            "{invalid:?}"
+        );
+    }
+}
+
 #[test]
 fn facing_one_way_keeps_the_programmed_direction_at_a_clamp() {
     let mut case = fixture::plate();

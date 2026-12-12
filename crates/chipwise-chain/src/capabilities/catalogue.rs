@@ -15,7 +15,8 @@ const MOTION_REMOVED: Expect = RefuseCode("plan.motion_removed");
 const UNREACHABLE: Expect = RefuseCode("plan.unreachable");
 const UNSUPPORTED_CHART: Expect = RefuseCode("plan.unsupported_chart");
 
-// The cylinder proof remains ignored in ops-prismatic/tests/facing.rs:655.
+// The cylinder proof remains ignored as facing_bar_on_cylinder_chart in
+// ops-prismatic/tests/facing.rs: a periodic chart has no planar stock section.
 // Facing authors chart-normal poses and refuses a guide-only axis policy.
 pub(super) const FACING: &[Claim] = &[
     (Plane, Fixed, Xyz, Pass),
@@ -30,12 +31,12 @@ pub(super) const FACING: &[Claim] = &[
     (Tilted, LeadLean, Xyz, AXIS_POLICY_CONFLICT),
     (Tilted, LeadLean, XyzaTable, AXIS_POLICY_CONFLICT),
     (Tilted, LeadLean, XyzacTableTable, AXIS_POLICY_CONFLICT),
-    (Cylinder, Fixed, Xyz, INVALID_INPUT),
-    (Cylinder, Fixed, XyzaTable, INVALID_INPUT),
-    (Cylinder, Fixed, XyzacTableTable, INVALID_INPUT),
-    (Cylinder, LeadLean, Xyz, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzaTable, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzacTableTable, INVALID_INPUT),
+    (Cylinder, Fixed, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzacTableTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzacTableTable, UNSUPPORTED_CHART),
 ];
 
 pub(super) const CONTOUR: &[Claim] = &[
@@ -121,12 +122,12 @@ pub(super) const HOLES: &[Claim] = &[
     (Tilted, LeadLean, Xyz, AXIS_POLICY_CONFLICT),
     (Tilted, LeadLean, XyzaTable, AXIS_POLICY_CONFLICT),
     (Tilted, LeadLean, XyzacTableTable, AXIS_POLICY_CONFLICT),
-    (Cylinder, Fixed, Xyz, INVALID_INPUT),
-    (Cylinder, Fixed, XyzaTable, INVALID_INPUT),
-    (Cylinder, Fixed, XyzacTableTable, INVALID_INPUT),
-    (Cylinder, LeadLean, Xyz, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzaTable, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzacTableTable, INVALID_INPUT),
+    (Cylinder, Fixed, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzacTableTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzacTableTable, UNSUPPORTED_CHART),
 ];
 
 pub(super) const FLOOR: &[Claim] = &[
@@ -142,14 +143,16 @@ pub(super) const FLOOR: &[Claim] = &[
     (Tilted, LeadLean, Xyz, INVALID_INPUT),
     (Tilted, LeadLean, XyzaTable, INVALID_INPUT),
     (Tilted, LeadLean, XyzacTableTable, INVALID_INPUT),
-    (Cylinder, Fixed, Xyz, INVALID_INPUT),
-    (Cylinder, Fixed, XyzaTable, INVALID_INPUT),
-    (Cylinder, Fixed, XyzacTableTable, INVALID_INPUT),
-    (Cylinder, LeadLean, Xyz, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzaTable, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzacTableTable, INVALID_INPUT),
+    (Cylinder, Fixed, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzacTableTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzacTableTable, UNSUPPORTED_CHART),
 ];
 
+// The axis policy is checked before the chart, so a leaned cutter is refused
+// as an invalid axis on every chart, as on the plane.
 pub(super) const WALL: &[Claim] = &[
     (Plane, Fixed, Xyz, Pass),
     (Plane, Fixed, XyzaTable, Pass),
@@ -163,9 +166,9 @@ pub(super) const WALL: &[Claim] = &[
     (Tilted, LeadLean, Xyz, INVALID_INPUT),
     (Tilted, LeadLean, XyzaTable, INVALID_INPUT),
     (Tilted, LeadLean, XyzacTableTable, INVALID_INPUT),
-    (Cylinder, Fixed, Xyz, INVALID_INPUT),
-    (Cylinder, Fixed, XyzaTable, INVALID_INPUT),
-    (Cylinder, Fixed, XyzacTableTable, INVALID_INPUT),
+    (Cylinder, Fixed, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzacTableTable, UNSUPPORTED_CHART),
     (Cylinder, LeadLean, Xyz, INVALID_INPUT),
     (Cylinder, LeadLean, XyzaTable, INVALID_INPUT),
     (Cylinder, LeadLean, XyzacTableTable, INVALID_INPUT),
@@ -184,12 +187,12 @@ pub(super) const CHAMFER: &[Claim] = &[
     (Tilted, LeadLean, Xyz, MOTION_REMOVED),
     (Tilted, LeadLean, XyzaTable, ENTRY_BLOCKED),
     (Tilted, LeadLean, XyzacTableTable, ENTRY_BLOCKED),
-    (Cylinder, Fixed, Xyz, INVALID_INPUT),
-    (Cylinder, Fixed, XyzaTable, INVALID_INPUT),
-    (Cylinder, Fixed, XyzacTableTable, INVALID_INPUT),
-    (Cylinder, LeadLean, Xyz, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzaTable, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzacTableTable, INVALID_INPUT),
+    (Cylinder, Fixed, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzacTableTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzacTableTable, UNSUPPORTED_CHART),
 ];
 
 // A closed slot exactly the cutter's width, certified layer by layer against
@@ -211,12 +214,12 @@ pub(super) const SLOT: &[Claim] = &[
     (Tilted, LeadLean, Xyz, CLEARANCE),
     (Tilted, LeadLean, XyzaTable, INVALID_INPUT),
     (Tilted, LeadLean, XyzacTableTable, INVALID_INPUT),
-    (Cylinder, Fixed, Xyz, INVALID_INPUT),
-    (Cylinder, Fixed, XyzaTable, INVALID_INPUT),
-    (Cylinder, Fixed, XyzacTableTable, INVALID_INPUT),
-    (Cylinder, LeadLean, Xyz, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzaTable, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzacTableTable, INVALID_INPUT),
+    (Cylinder, Fixed, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzacTableTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzacTableTable, UNSUPPORTED_CHART),
 ];
 
 pub(super) const PARALLEL: &[Claim] = &[
@@ -295,12 +298,12 @@ pub(super) const REST: &[Claim] = &[
     (Tilted, LeadLean, Xyz, Pass),
     (Tilted, LeadLean, XyzaTable, Pass),
     (Tilted, LeadLean, XyzacTableTable, Pass),
-    (Cylinder, Fixed, Xyz, INVALID_INPUT),
-    (Cylinder, Fixed, XyzaTable, INVALID_INPUT),
-    (Cylinder, Fixed, XyzacTableTable, INVALID_INPUT),
-    (Cylinder, LeadLean, Xyz, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzaTable, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzacTableTable, INVALID_INPUT),
+    (Cylinder, Fixed, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzacTableTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzacTableTable, UNSUPPORTED_CHART),
 ];
 
 // Level fibres now map their local endpoints back to the caller's exactly
@@ -319,12 +322,12 @@ pub(super) const REST_ROUGH: &[Claim] = &[
     (Tilted, LeadLean, Xyz, Pass),
     (Tilted, LeadLean, XyzaTable, Pass),
     (Tilted, LeadLean, XyzacTableTable, Pass),
-    (Cylinder, Fixed, Xyz, INVALID_INPUT),
-    (Cylinder, Fixed, XyzaTable, INVALID_INPUT),
-    (Cylinder, Fixed, XyzacTableTable, INVALID_INPUT),
-    (Cylinder, LeadLean, Xyz, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzaTable, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzacTableTable, INVALID_INPUT),
+    (Cylinder, Fixed, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzacTableTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzacTableTable, UNSUPPORTED_CHART),
 ];
 
 // Pencil supplies contact-resolved poses with the selected fixed axis.
@@ -341,12 +344,12 @@ pub(super) const PENCIL: &[Claim] = &[
     (Tilted, LeadLean, Xyz, AXIS_POLICY_CONFLICT),
     (Tilted, LeadLean, XyzaTable, AXIS_POLICY_CONFLICT),
     (Tilted, LeadLean, XyzacTableTable, AXIS_POLICY_CONFLICT),
-    (Cylinder, Fixed, Xyz, INVALID_INPUT),
-    (Cylinder, Fixed, XyzaTable, INVALID_INPUT),
-    (Cylinder, Fixed, XyzacTableTable, INVALID_INPUT),
-    (Cylinder, LeadLean, Xyz, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzaTable, INVALID_INPUT),
-    (Cylinder, LeadLean, XyzacTableTable, INVALID_INPUT),
+    (Cylinder, Fixed, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, Fixed, XyzacTableTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, Xyz, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzaTable, UNSUPPORTED_CHART),
+    (Cylinder, LeadLean, XyzacTableTable, UNSUPPORTED_CHART),
 ];
 
 // Swarf supplies its own ruling axes, including the axial flanks of this cylinder.

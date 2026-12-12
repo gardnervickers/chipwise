@@ -156,7 +156,13 @@ impl Pattern for Slotting {
             )
         };
         let Some(StandardChart::Plane(frame)) = ctx.chart.standard() else {
-            return Err(invalid("Slotting requires a planar chart."));
+            return Err(PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::UnsupportedChart,
+                "Slotting requires a planar chart.",
+            ));
         };
         let Some(stock) = ctx.stock else {
             return Err(invalid("Slotting requires an incoming stock model."));
@@ -645,5 +651,77 @@ mod tests {
         ] {
             assert!(leftovers(clean, 0.0).is_empty(), "{clean:?}");
         }
+    }
+
+    /// Slotting levels its layers in a named plane and reads nothing before
+    /// the chart, so a cylinder is an unsupported chart even without stock or
+    /// with a zero stepdown, while on the plane each of those is invalid.
+    #[test]
+    fn slotting_unsupported_chart_before_invalid_parameters() {
+        use chipwise_camcore::chart::{Chart, CylinderChart, PlaneChart};
+        use chipwise_cutter::Cutter;
+        use chipwise_geom::{Aabb3, Rigid, Unit3, glam::DQuat, tolerance::ToleranceBudget};
+        use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
+        use chipwise_toolpath::OpId;
+
+        let plane = PlaneChart::new(
+            Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+        );
+        let cylinder = CylinderChart::new(Point3::ZERO, Unit3::X, 2.0, 0.0).unwrap();
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::new(-1.0, -2.0, -2.0),
+                max: Point3::new(5.0, 2.0, 0.0),
+            }),
+            0.01,
+        )
+        .unwrap();
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2.0 }, 4.0).unwrap();
+        let op = OpId("slot".into());
+        let tolerance = ToleranceBudget::finishing();
+        let cancellation = Default::default();
+        let slot = Slot {
+            a: Point2::ZERO,
+            b: Point2::new(4.0, 0.0),
+            ends: [SlotEnd::Round, SlotEnd::Round],
+            width: 2.0,
+            top: 0.0,
+            floor: -1.0,
+        };
+        let options = SlotOptions {
+            stepdown_mm: 0.5,
+            stepover_mm: 0.25,
+            rough_wall_allowance_mm: 0.1,
+            radial_allowance_mm: 0.0,
+            bottom_allowance_mm: 0.0,
+            extra_clearance_mm: 0.0,
+            chip_clearance: true,
+            ramp_angle_deg: DEFAULT_RAMP_ANGLE_DEG,
+        };
+        let no_stepdown = SlotOptions {
+            stepdown_mm: 0.0,
+            ..options
+        };
+        let refusal = |chart: &dyn Chart, stock: Option<&dyn StockView>, options| {
+            let ctx = PatternCtx {
+                op: &op,
+                chart,
+                region: None,
+                cutter: &cutter,
+                tolerance: &tolerance,
+                stock,
+                depth: slot.floor,
+                cancellation: &cancellation,
+            };
+            let error = Slotting::new(slot, options).generate(&ctx).unwrap_err();
+            (error.stage, error.kind, error.location)
+        };
+        let invalid = (Stage::Pattern, PlanErrorKind::InvalidInput, None);
+        let unsupported = (Stage::Pattern, PlanErrorKind::UnsupportedChart, None);
+        assert_eq!(refusal(&plane, None, options), invalid);
+        assert_eq!(refusal(&plane, Some(&stock), no_stepdown), invalid);
+        assert_eq!(refusal(&cylinder, None, options), unsupported);
+        assert_eq!(refusal(&cylinder, Some(&stock), no_stepdown), unsupported);
+        assert_eq!(refusal(&cylinder, Some(&stock), options), unsupported);
     }
 }

@@ -196,7 +196,10 @@ impl WallFinish {
         let invalid = |message| pattern_error(ctx, None, PlanErrorKind::InvalidInput, message);
         let options = self.options;
         if !matches!(ctx.chart.standard(), Some(StandardChart::Plane(_))) {
-            return Err(invalid(
+            return Err(pattern_error(
+                ctx,
+                None,
+                PlanErrorKind::UnsupportedChart,
                 "Wall finishing requires a planar setup with a fixed axis.",
             ));
         }
@@ -742,5 +745,46 @@ mod tests {
         assert_eq!(report.leftovers.len(), 1);
         assert_eq!(report.leftovers[0].band, 0);
         assert_eq!(report.leftovers[0].corner, None);
+    }
+
+    /// Wall bands are offset in a named plane, and the chart is read before
+    /// the bands and options. A cylinder is an unsupported chart even with no
+    /// band or a zero stepdown, each of which is invalid on the plane.
+    #[test]
+    fn wall_unsupported_chart_before_invalid_parameters() {
+        use chipwise_camcore::chart::CylinderChart;
+        use chipwise_geom::Unit3;
+
+        let cylinder = CylinderChart::new(Point3::ZERO, Unit3::X, 2.0, 0.0).unwrap();
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2.0 }, 3.0).unwrap();
+        let on_cylinder = |wall: &WallFinish| {
+            let error = wall
+                .generate(&PatternCtx {
+                    op: &OpId("test-wall".into()),
+                    chart: &cylinder,
+                    region: None,
+                    stock: None,
+                    cutter: &cutter,
+                    tolerance: &ToleranceBudget::finishing(),
+                    depth: -2.15,
+                    cancellation: &Default::default(),
+                })
+                .unwrap_err();
+            (error.stage, error.kind, error.location)
+        };
+        let on_plane = |wall: &WallFinish| {
+            let error = plan(wall).unwrap_err();
+            (error.stage, error.kind, error.location)
+        };
+        let valid = wall(open_boundary(), |_| {});
+        let no_stepdown = wall(open_boundary(), |options| options.stepdown_mm = 0.0);
+        let no_band = WallFinish::new(Vec::new(), valid.options);
+        let invalid = (Stage::Pattern, PlanErrorKind::InvalidInput, None);
+        let unsupported = (Stage::Pattern, PlanErrorKind::UnsupportedChart, None);
+        for pattern in [&no_stepdown, &no_band] {
+            assert_eq!(on_plane(pattern), invalid);
+            assert_eq!(on_cylinder(pattern), unsupported);
+        }
+        assert_eq!(on_cylinder(&valid), unsupported);
     }
 }
