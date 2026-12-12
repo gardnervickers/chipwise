@@ -78,7 +78,8 @@ tool retracts above that sweep. The new tool indexes directly at the tool-change
 length compensation and moves to clearance Z, then XY, before engaging
 TCP and descending. Both Z and XY commands are checked even if nominal
 readback would omit them as zero-length moves. The last tool retracts
-above the same sweep before TCP cancellation and return to rotary zero.
+above the same sweep before TCP cancellation. Shutdown holds the last rotary
+coordinates, including any accumulated winding.
 Same-tool turns use checked rapid segments with the carriage endpoints at
 constant height. Under TCP their part-frame Z words can vary as the table
 turns. A pivot post can write one rotary G0 for consecutive equal-angle

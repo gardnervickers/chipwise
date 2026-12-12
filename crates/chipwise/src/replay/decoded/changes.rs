@@ -138,10 +138,7 @@ pub(super) fn configure(
             config.tool_change_retract_lines.insert(line - 2);
         }
         if rotary {
-            if !source
-                .get(line)
-                .is_some_and(|block| rotary_rapid(block, false))
-            {
+            if !source.get(line).is_some_and(|block| rotary_rapid(block)) {
                 return Err(format!("Expected rotary positioning after line {line}"));
             }
             turns.push(line + 1);
@@ -187,27 +184,16 @@ pub(super) fn configure(
     if changes.next().is_some() {
         return Err("Missing tool change in posted program".into());
     }
-    if options.table_clearance_z.is_some() {
-        // The shutdown turn has no following operation. Replay the turn
-        // itself, but exclude it from the correspondence to lowered moves.
-        let (i, _) = source
-            .iter()
-            .enumerate()
-            .rfind(|(_, block)| block.starts_with("G0 "))
-            .filter(|(i, block)| rotary_rapid(block, true) && source[..*i].contains(&"M5 M9"))
-            .ok_or("Missing table return to zero after spindle shutdown")?;
-        turns.push(i + 1);
-    }
     Ok(turns)
 }
 
-fn rotary_rapid(block: &str, zero: bool) -> bool {
+fn rotary_rapid(block: &str) -> bool {
     block.strip_prefix("G0 ").is_some_and(|words| {
         !words.is_empty()
             && words.split(' ').all(|word| {
                 word.strip_prefix(['A', 'B', 'C'])
                     .and_then(|value| value.parse::<f64>().ok())
-                    .is_some_and(|value| value.is_finite() && (!zero || value == 0.))
+                    .is_some_and(f64::is_finite)
             })
     })
 }
@@ -217,12 +203,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_pure_rotary_rapid_can_be_a_table_park() {
-        assert!(rotary_rapid("G0 C0 A0", true));
-        assert!(rotary_rapid("G0 A-12.5", false));
-        assert!(!rotary_rapid("G0 A-12.5", true));
-        assert!(!rotary_rapid("G0 A0 X3", false));
-        assert!(!rotary_rapid("G1 B0", true));
+    fn only_a_pure_rotary_rapid_can_position_after_a_change() {
+        assert!(rotary_rapid("G0 C0 A0"));
+        assert!(rotary_rapid("G0 A-12.5"));
+        assert!(!rotary_rapid("G0 A0 X3"));
+        assert!(!rotary_rapid("G0 Anan"));
+        assert!(!rotary_rapid("G0 "));
+        assert!(!rotary_rapid("G1 B0"));
     }
 
     #[test]

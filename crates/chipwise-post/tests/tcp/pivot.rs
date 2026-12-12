@@ -398,3 +398,23 @@ fn six_turns_then_a_quarter_turn_preserve_winding_in_both_address_modes() {
         }
     }
 }
+
+#[test]
+fn table_shutdown_holds_the_last_index_and_winding() {
+    let at = |a| [10., 0., 40., a, 0., 0.];
+    for angle in [-12600., 300.] {
+        for wrapped in [false, true] {
+            let mut job = Job::new("xyza-table", vec![line(at(0.), at(angle))]);
+            let mut record = job.machine.machine().clone();
+            record.rotaries[0].min = -14400.;
+            record.rotaries[0].wrapped = wrapped;
+            job.machine = MachineModel::from_machine(&record).unwrap();
+            job.options.table_clearance_z = Some(25.);
+            let posted = job.post(PIVOT, &Options::default());
+            assert!(posted.text.ends_with("M5 M9\nG49\nM2\n"));
+            let last = posted.text.lines().filter_map(|s| words(s, 'A')).last();
+            let expected = if wrapped && angle < 0. { -360. } else { angle };
+            assert_eq!(last, Some(expected));
+        }
+    }
+}

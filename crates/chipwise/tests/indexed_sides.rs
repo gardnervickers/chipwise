@@ -77,14 +77,21 @@ fn replay_and_post(machine: &str, custom: bool) {
             // 10 mm of withdrawal plus any higher fixture/part margin,
             // without the extra 3.31 mm from the stock box's corners.
             assert!(setup.posted());
-            let mut turns = setup.motion().moves.iter().filter(|m| m.from[3] != m.to[3]);
-            let index = turns.next().unwrap();
+            let moves = &setup.motion().moves;
+            let mut turns = moves
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.from[3] != m.to[3]);
+            let (at, index) = turns.next().unwrap();
             assert_eq!([index.from[3], index.to[3]], [0., 180.]);
             assert_eq!(index.from[..3], index.to[..3]);
             assert!((18.0..20.0).contains(&index.from[2]), "{:?}", index.from);
-            let park = turns.next().unwrap();
-            assert_eq!([park.from[3], park.to[3]], [180., 0.]);
+            // The program ends at the checked retract: no turn back to A0,
+            // and the tool stays above the swept bar.
             assert!(turns.next().is_none());
+            assert!(moves[at..].iter().all(|m| m.to[3] == 180.));
+            let last = moves.last().unwrap();
+            assert!(last.to[2] >= 18.0, "{:?}", last.to);
             assert!(
                 file.text
                     .contains("Y0 and Z0 on the A axis. X0 at the right stock end.")
@@ -100,7 +107,7 @@ fn replay_and_post(machine: &str, custom: bool) {
             assert!(blocks[change + 3].starts_with("G0 Z"));
             assert!(blocks[change + 4].starts_with("G0 X"));
             assert!(blocks[change + 4].contains(" Y") && !blocks[change + 4].contains(" Z"));
-            assert!(file.text.ends_with("G0 A0\nG49\nM2\n"));
+            assert!(file.text.ends_with("\nM5 M9\nG49\nM2\n"), "{}", file.text);
         }
     }
 }
