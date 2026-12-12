@@ -23,11 +23,12 @@ pub use options::{
     Between, ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadLog, LeadShape, LeadSide,
     LeadStyle, LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
 };
-pub use timing::TimingLog;
 pub use prepared::{
     DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,
     PreparedTurn,
 };
+pub use stock::travel_clearance;
+pub use timing::TimingLog;
 
 use std::{
     borrow::Cow,
@@ -61,7 +62,7 @@ use self::{
     clearance::{assembly_radius, clearance_surface},
     live::LiveStock,
     order::{order, reverse_piece},
-    stock::{LocalStock, corners, travel_clearance},
+    stock::{LocalStock, corners},
 };
 
 /// Start of the one path note of an operation that keeps partial coverage,
