@@ -23,12 +23,17 @@ use chipwise_tools::ToolKind;
 use super::{
     lobe::{ECCENTRICITY, ProjectedNormal, RADIUS, part},
     operation,
-    rotary_rough::rough_lobe,
+    rotary_rough::rough_lobe_at,
     stock_entry, tool,
 };
 
 const BALL: f64 = 2.0;
 const BAR: f64 = 13.0;
+/// Case tolerance for the finish and the rough it commits. The planning stock
+/// after the rough is sampled at most tolerance·√2 apart. A 26 mm bar 2.4 mm
+/// long needs about 800 mm² / pitch² rays, which stays under the 2 000 000
+/// ray budget from 20 µm.
+const TOLERANCE: f64 = 0.02;
 /// Pose spacing for the envelope, well below the cusps measured.
 const SWEEP_MM: f64 = 0.02;
 
@@ -100,10 +105,7 @@ fn finish(rough: &Operation, pitch: f64, crests_mm: &[(&str, f64)]) -> GateRun {
         end: [1.2, 0.0, 0.0],
         radius: BAR,
     };
-    // The planning stock after the rough is sampled at most tolerance·√2
-    // apart. A 26 mm bar 2.4 mm long needs about 800 mm² / pitch² rays,
-    // which stays under the 2 000 000 ray budget from 20 µm.
-    case.tolerance_mm = 0.02;
+    case.tolerance_mm = TOLERANCE;
     let mut ball = tool(ToolKind::BallEndmill, 2.0 * BALL, 5.0);
     ball.definition.id = "gate-ball".into();
     ball.tool_number = 2;
@@ -166,7 +168,9 @@ fn gate<'a>(report: &'a GateRun, name: &str) -> &'a Gate {
 /// finer pitch's answer fails at a located point on the coarser finish.
 #[test]
 fn rough_then_ring_finish_leaves_the_analytic_crest() {
-    let (_, roughed) = rough_lobe(BAR, 0.8, 1.0, GateRun::run);
+    // The finish commits the rough under its own budget, so the rough is
+    // planned to the same tolerance.
+    let (_, roughed) = rough_lobe_at(TOLERANCE, BAR, 0.8, 1.0, GateRun::run);
     assert!(roughed.failure.is_none(), "{:?}", roughed.failure);
     let rough = Operation {
         path: roughed.canonical.unwrap(),

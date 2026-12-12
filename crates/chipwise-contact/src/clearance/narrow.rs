@@ -14,17 +14,26 @@ const MAX_CELLS: usize = 200_000;
 #[cfg(test)]
 thread_local! {
     static TRIANGLE_SUPPORT_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CELL_SUPPORT_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
 pub(super) fn without_triangle_support<T>(run: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
+    disabled(&TRIANGLE_SUPPORT_DISABLED, run)
+}
+
+#[cfg(test)]
+fn disabled<T>(
+    flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Restore(&'static std::thread::LocalKey<std::cell::Cell<bool>>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            TRIANGLE_SUPPORT_DISABLED.set(self.0);
+            self.0.set(self.1);
         }
     }
-    let _restore = Restore(TRIANGLE_SUPPORT_DISABLED.replace(true));
+    let _restore = Restore(flag, flag.replace(true));
     run()
 }
 
@@ -936,7 +945,10 @@ impl Scan<'_> {
         let (sampled, tool) = self.solid.distance(center, self.fast);
         self.sample_projection(center, face, (sampled, tool));
         let mut lower = (sampled - radius).max(bound);
-        if self.triangle_support {
+        let cell_support = self.triangle_support;
+        #[cfg(test)]
+        let cell_support = cell_support && !CELL_SUPPORT_DISABLED.get();
+        if cell_support {
             // The support plane normal to the centre's witness, outward,
             // bounds the signed distance of the whole cell for any solid:
             // a point inside leaves it before passing that plane. Near the
@@ -1276,17 +1288,17 @@ mod tests {
         }
     }
 
-    /// A long, thin triangle beside the flank of a bull nose, as the A28
-    /// audit met it (#460). With its long edge parallel to the tool axis the
-    /// flank is equally near all along it, so bounds first order in the cell
-    /// size need cells as small as the 1e-4 posted step along the whole
-    /// flank. The support plane through each cell's witness resolves it in
-    /// bounded work to the same tolerance, with the edge parallel or skewed,
-    /// the triangle leaning out of the tangent plane or in it, turned about
-    /// the axis, far off the flank, just off it or just into it.
+    /// A long, thin triangle beside a straight flank, as the A28 audit met
+    /// it (#460). With its long edge along the flank's generator the flank
+    /// is equally near all along it. The support plane through each cell's
+    /// witness resolves it in bounded work to the 1e-4 posted step, on a
+    /// bull's cylindrical flank and a tapered ball's cone, with the edge
+    /// along the generator or skewed, the triangle leaning out of the
+    /// tangent plane or in it, turned about the axis, far off the flank,
+    /// just off it or just into it.
     #[test]
     fn support_planes_resolve_a_sliver_beside_a_flank_in_few_cells() {
-        let cutter = Cutter::new(
+        let bull = Cutter::new(
             CutterShape::Bull {
                 diameter: 2.0,
                 corner_radius: 0.2,
@@ -1294,12 +1306,41 @@ mod tests {
             4.0,
         )
         .unwrap();
-        let solid = Solid::full_profile(cutter.profile()).unwrap();
+        let taper = 3.0_f64.to_radians();
+        let tapered = Cutter::new(
+            CutterShape::TaperedBall {
+                ball_diameter: 1.0,
+                half_angle: taper,
+                length: 20.0,
+            },
+            16.0,
+        )
+        .unwrap();
+        let bull = Solid::full_profile(bull.profile()).unwrap();
+        let tapered = Solid::full_profile(tapered.profile()).unwrap();
+        // A point on each flank, its outward normal and its generator. The
+        // cone's point is at z = 11, so the edge below stays clear of the
+        // ball's tangent circle.
+        let (sine, cosine) = chipwise_trig::sin_cos(taper);
+        let tangent_z = 0.5 * cosine * cosine / (1.0 + sine);
+        let cone = Point3::new(0.5 * cosine + (11.0 - tangent_z) * sine / cosine, 0.0, 11.0);
+        let flanks = [
+            ("bull", &bull, (Point3::new(1.0, 0.0, 2.0), Vec3::X, Vec3::Z)),
+            (
+                "taper",
+                &tapered,
+                (
+                    cone,
+                    Vec3::new(cosine, 0.0, -sine),
+                    Vec3::new(sine, 0.0, cosine),
+                ),
+            ),
+        ];
         let tolerance = 1e-4;
         let cutoff = -1e-4;
-        let run = |points: [Point3; 3], support: bool| {
+        let run = |solid: &Solid, points: [Point3; 3], cell_support: bool| {
             let mut scan = Scan {
-                solid: &solid,
+                solid,
                 exclusion: None,
                 precision: Precision {
                     tolerance,
@@ -1308,7 +1349,7 @@ mod tests {
                 },
                 threshold_only: false,
                 fast: true,
-                triangle_support: support,
+                triangle_support: true,
                 arithmetic: pulp::Arch::Scalar,
                 nose_center: solid.nose_center(),
                 best: None,
@@ -1316,57 +1357,84 @@ mod tests {
                 remaining: MAX_CELLS,
                 work: Some(TriangleWork::default()),
             };
-            scan.triangle(points, None);
+            if cell_support {
+                scan.triangle(points, None);
+            } else {
+                disabled(&CELL_SUPPORT_DISABLED, || scan.triangle(points, None));
+            }
             let work = scan.work.take().unwrap();
             (scan.lower, scan.upper(), work.cells, work.limited)
         };
-        // The 16 mm long edge touches the flank's circle at z = 2, `gap`
-        // off it, along the axis or `skew` across it. The apex, 0.05 mm
-        // off, leans `oblique` out of the flank's tangent plane, and the
-        // whole turns by `azimuth` about the axis.
-        let sliver = |gap: f64, skew: f64, oblique: f64, azimuth: f64| {
-            let touch = Point3::new(1.0 + gap, 0.0, 2.0);
+        // The 16 mm long edge touches the flank, `gap` off it, along the
+        // generator or `skew` across it. The apex, 0.05 mm off, leans
+        // `oblique` out of the flank's tangent plane, and the whole turns
+        // by `azimuth` about the axis.
+        let sliver = |(surface, normal, generator): (Point3, Vec3, Vec3),
+                      gap: f64,
+                      skew: f64,
+                      oblique: f64,
+                      azimuth: f64| {
+            let touch = surface + normal * gap;
             let (skew_sin, skew_cos) = chipwise_trig::sin_cos(skew);
-            let along = Vec3::new(0.0, skew_sin, skew_cos);
-            let across = Vec3::X.cross(along);
+            let along = generator * skew_cos + generator.cross(normal) * skew_sin;
+            let across = normal.cross(along);
             let (oblique_sin, oblique_cos) = chipwise_trig::sin_cos(oblique);
-            let width = (Vec3::X * oblique_sin + across * oblique_cos) * 0.05;
+            let width = (normal * oblique_sin + across * oblique_cos) * 0.05;
             let (sin, cos) = chipwise_trig::sin_cos(azimuth);
             [touch - along * 8.0, touch + along * 8.0, touch + width]
                 .map(|p| Point3::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos, p.z))
         };
 
         // The A28 clearance, and either side of the cutoff.
-        for gap in [0.36, 2e-4, -2e-4] {
-            for skew in [0.0, 28.0_f64] {
-                for oblique in [0.0, 28.0, 60.0_f64] {
-                    for azimuth in [0.0, 1.0] {
-                        let context = format!(
-                            "gap {gap}, skew {skew}°, oblique {oblique}°, azimuth {azimuth}"
-                        );
-                        let points = sliver(gap, skew.to_radians(), oblique.to_radians(), azimuth);
-                        let (lower, upper, cells, limited) = run(points, true);
-                        assert!(!limited && cells <= 5_000, "{context}: {cells} cells");
-                        // Every point of the triangle is at least `gap` off
-                        // the flank, and the edge touches it at `gap`.
-                        assert!(lower <= gap + 1e-12, "{context}: {lower}");
-                        assert!(upper >= gap - 1e-12, "{context}: {upper}");
-                        assert!(upper - lower <= tolerance, "{context}: [{lower}, {upper}]");
-                        assert_eq!(lower >= cutoff, gap > cutoff, "{context}: {lower}");
+        for (name, solid, flank) in flanks {
+            for gap in [0.36, 2e-4, -2e-4] {
+                for skew in [0.0, 28.0_f64] {
+                    for oblique in [0.0, 28.0, 60.0_f64] {
+                        for azimuth in [0.0, 1.0] {
+                            let context = format!(
+                                "{name} gap {gap}, skew {skew}°, oblique {oblique}°, \
+                                 azimuth {azimuth}"
+                            );
+                            let points = sliver(
+                                flank,
+                                gap,
+                                skew.to_radians(),
+                                oblique.to_radians(),
+                                azimuth,
+                            );
+                            let (lower, upper, cells, limited) = run(solid, points, true);
+                            assert!(!limited && cells <= 5_000, "{context}: {cells} cells");
+                            // The flank is convex, so every point of the
+                            // triangle is at least `gap` off it, and the edge
+                            // touches it at `gap`.
+                            assert!(lower <= gap + 1e-12, "{context}: {lower}");
+                            assert!(upper >= gap - 1e-12, "{context}: {upper}");
+                            assert!(upper - lower <= tolerance, "{context}: [{lower}, {upper}]");
+                            assert_eq!(lower >= cutoff, gap > cutoff, "{context}: {lower}");
+                        }
                     }
                 }
             }
         }
-        // Bounds first order in the cell size spend the budget, or many
-        // times the cells, on the edge parallel to the flank.
-        let points = sliver(0.36, 0.0, 60_f64.to_radians(), 0.0);
-        let (first_order, _, first_order_cells, first_order_limited) = run(points, false);
-        let (_, _, cells, _) = run(points, true);
-        assert!(first_order <= 0.36 + 1e-12, "{first_order}");
-        assert!(
-            first_order_limited || first_order_cells >= 8 * cells,
-            "first order {first_order_cells} cells, support planes {cells}"
-        );
+        // Against the previous solver, which lacks only the cell support
+        // plane. On the bull's flank its enclosing cylinder is the flank, so
+        // the radial bound is already exact there. On the cone the enclosing
+        // cylinders lie outside the flank below their tops, an oblique
+        // triangle's plane cuts the cone, and the edge ends above the ball,
+        // so the nose support direction is not the flank normal. All of
+        // those bounds are loose, and the remaining one, first order in the
+        // cell size, spends the budget or many times the cells along the
+        // edge.
+        for (gap, oblique, azimuth) in [(0.36, 60.0_f64, 0.0), (2e-4, 28.0, 1.0)] {
+            let points = sliver(flanks[1].2, gap, 0.0, oblique.to_radians(), azimuth);
+            let (previous, _, previous_cells, previous_limited) = run(&tapered, points, false);
+            let (_, _, cells, _) = run(&tapered, points, true);
+            assert!(previous <= gap + 1e-12, "gap {gap}: {previous}");
+            assert!(
+                previous_limited || previous_cells >= 8 * cells,
+                "gap {gap}: previous {previous_cells} cells, support planes {cells}"
+            );
+        }
     }
 
     #[test]
