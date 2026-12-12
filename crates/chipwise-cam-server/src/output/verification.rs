@@ -638,10 +638,11 @@ fn face_anchors(part: &Part, planned: &Planned) -> Vec<Feature> {
         .filter_map(|face| {
             let point = serde_json::from_value(face["centroid"].clone()).ok()?;
             let index = usize::try_from(face["id"].as_u64()?).ok()?;
-            let name = geometry::face_name(face);
+            // The region text gives the place; a native face number means
+            // nothing to a machinist.
             Some(Feature {
                 id: geometry::face_id(index),
-                name: format!("{name} (face {index})"),
+                name: geometry::face_name(face).to_owned(),
                 anchors: vec![geometry::display_model_point(planned, point)?],
             })
         })

@@ -628,7 +628,7 @@ fn geometry_without_chains(
                 .ok()
                 .and_then(|id| surface.part.mesh["faces"].get(id));
             if range.and_then(|range| range[1].as_u64()).unwrap_or(0) == 0 {
-                return Err(format!("Face {id} has no machinable STEP surface"));
+                return Err("A picked face has no machinable STEP surface".into());
             }
         }
         // What is missing, said as state: the Geometry tab shows how to pick it.
@@ -1141,7 +1141,7 @@ impl<'a> SurfaceTargets<'a> {
                     .ok()
                     .and_then(|index| incidence.get(index))
                     .filter(|owners| !owners.is_empty())
-                    .ok_or_else(|| format!("Edge {id} has no resolved finishing faces"))?;
+                    .ok_or("A picked edge has no resolved finishing faces")?;
                 faces.extend(owners.iter().map(|&index| index as u64));
             }
         }
@@ -1149,14 +1149,14 @@ impl<'a> SurfaceTargets<'a> {
             return Err("No finishing faces match the selected geometry filter".into());
         }
         if let Some(ranges) = self.part.mesh["faces"].as_array()
-            && let Some(id) = faces.iter().find(|&&id| {
+            && faces.iter().any(|&id| {
                 usize::try_from(id)
                     .ok()
                     .and_then(|i| ranges.get(i))
                     .is_none()
             })
         {
-            return Err(format!("Unknown machining face-{id}."));
+            return Err("A picked face is no longer in the model. Re-pick or remove it.".into());
         }
         Ok(faces)
     }
@@ -1259,11 +1259,11 @@ fn selected_triangles(
     for &face in faces {
         let range = ranges
             .get(usize::try_from(face).map_err(|_| "face ID is outside this part")?)
-            .ok_or_else(|| format!("face {face} is outside this part"))?;
+            .ok_or("a picked face is outside this part")?;
         let first = range[0].as_u64().ok_or("invalid surface face range")?;
         let count = range[1].as_u64().ok_or("invalid surface face range")?;
         if count == 0 {
-            return Err(format!("face {face} has no machinable surface"));
+            return Err("a picked face has no machinable surface".into());
         }
         let end = index(
             first

@@ -175,10 +175,14 @@ fn a_start_picked_on_an_edge_follows_the_part() {
     longer.mesh = json!({"edges":[[0.,0.,0., 16.,0.,0., 16.,8.,0.]]});
     let moved = start(json!({"edge": 0, "at": 0.5}), &longer, 0.0);
     assert_eq!(moved.unwrap(), Some(Point2::new(12.0, 0.0)));
-    assert_eq!(
-        start(json!({"edge": 3, "at": 0.5}), &part, 0.0).unwrap_err(),
-        "The start point's edge 3 is no longer in the part. Pick it again."
-    );
+    // An absent edge, by index or by workbench name, is refused without its
+    // native number.
+    for edge in [json!(3), json!("edge-41")] {
+        assert_eq!(
+            start(json!({"edge": edge, "at": 0.5}), &part, 0.0).unwrap_err(),
+            "The start point's edge is no longer in the part. Pick it again."
+        );
+    }
     assert_eq!(
         start(json!({"edge": 0, "at": 1.5}), &part, 0.0).unwrap_err(),
         "The picked start point must be between the ends of its edge"

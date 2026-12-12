@@ -170,7 +170,7 @@ impl NextPlanner for Planner {
             })
             .map_err(invalid)?;
             let mut strokes = Vec::with_capacity(chains.len());
-            for (edges, points) in chains {
+            for (_, points) in chains {
                 let low = points.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
                 let high = points.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max);
                 let reference = match from {
@@ -178,7 +178,7 @@ impl NextPlanner for Planner {
                     "edge" => {
                         if high - low > EDGE_LEVEL_TOLERANCE_MM {
                             return Err(invalid(format!(
-                                "Edge {edges} rises {:.3} mm along its length; trace it from the stock top",
+                                "A traced edge rises {:.3} mm along its length; trace it from the stock top",
                                 high - low
                             )));
                         }
@@ -196,7 +196,7 @@ impl NextPlanner for Planner {
                     None => reference - depth,
                 };
                 let guide = Polyline2::new(points.iter().map(|p| p.truncate()).collect())
-                    .map_err(|error| invalid(format!("Edge {edges}: {error}")))?;
+                    .map_err(|error| invalid(format!("A traced edge: {error}")))?;
                 // Picked edges start inside the part's authorized groove.
                 strokes.push(stroke(
                     guide,
@@ -312,7 +312,7 @@ fn edge_chains(
         let points: Vec<Point3> = part.mesh["edges"]
             .get(edge as usize)
             .and_then(Value::as_array)
-            .ok_or_else(|| format!("Edge {edge} is not in the part"))?
+            .ok_or("A picked edge is not in the part")?
             .chunks_exact(3)
             .map(|p| {
                 to_chart(Point3::new(
@@ -323,7 +323,7 @@ fn edge_chains(
             })
             .collect();
         if points.len() < 2 || points.iter().any(|p| !p.is_finite()) {
-            return Err(format!("Edge {edge} has no usable geometry"));
+            return Err("A picked edge has no usable geometry".into());
         }
         let near = |a: Point3, b: Point3| a.distance(b) <= CHAIN_GAP_MM;
         if let Some((names, chain)) = chains.last_mut() {

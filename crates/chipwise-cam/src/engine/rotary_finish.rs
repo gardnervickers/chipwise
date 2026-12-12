@@ -87,7 +87,7 @@ impl PickedBand {
             .map(|face| {
                 face.as_u64()
                     .and_then(|face| u32::try_from(face).ok())
-                    .ok_or_else(|| invalid(format!("Face {face} is not in the part")))
+                    .ok_or_else(|| invalid("A picked face is not in the part".into()))
             })
             .collect::<Result<_, _>>()?;
         if faces.is_empty() {
@@ -120,8 +120,7 @@ impl PickedBand {
             .partition(|&face| runs_around(mesh, face, probe.axis()));
         if faces.is_empty() {
             return Err(invalid(format!(
-                "None of the picked faces runs around the rotary axis for {verb}: {}",
-                face_list(&dropped)
+                "None of the picked faces runs around the rotary axis for {verb}"
             )));
         }
         // Measure the picked faces about the rotary: where they lie along
@@ -156,7 +155,7 @@ impl PickedBand {
                 any = true;
             }
             if !any {
-                return Err(invalid(format!("Face {face} has no surface for {verb}")));
+                return Err(invalid(format!("A picked face has no surface for {verb}")));
             }
         }
         let offset = |param: &Param<f64>, name: &str| match parameter(operation, param) {
@@ -260,8 +259,7 @@ impl PickedBand {
             return Err(super::input_error(
                 input.operation,
                 format!(
-                    "This tool cannot reach any of the picked faces from around the rotary axis for {verb}: {}. Finish them at an index or pick a smaller tool",
-                    face_list(&unreached)
+                    "This tool cannot reach any of the picked faces from around the rotary axis for {verb}. Finish them at an index or pick a smaller tool"
                 ),
             ));
         }
@@ -636,12 +634,12 @@ fn reach_map(
     .map_err(invalid)
 }
 
+/// The viewport shows which faces were picked; their native numbers mean
+/// nothing to a machinist.
 fn face_list(faces: &[u32]) -> String {
-    let names: Vec<String> = faces.iter().map(|face| format!("face {face}")).collect();
-    match names.as_slice() {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    match faces.len() {
+        1 => "1 picked face".into(),
+        n => format!("{n} picked faces"),
     }
 }
 
@@ -1191,8 +1189,8 @@ mod tests {
             .filter(|&face| runs_around(&mesh, face, Unit3::Y))
             .collect();
         assert_eq!(around, [0, 1, 3, 5]);
-        assert_eq!(face_list(&[3]), "face 3");
-        assert_eq!(face_list(&[3, 5, 7]), "face 3, face 5 and face 7");
+        assert_eq!(face_list(&[3]), "1 picked face");
+        assert_eq!(face_list(&[3, 5, 7]), "3 picked faces");
         let band = PickedBand {
             faces: vec![0],
             dropped: vec![3, 5],
@@ -1204,7 +1202,7 @@ mod tests {
         };
         assert_eq!(
             band.notes(),
-            ["Left out face 3 and face 5: not around the rotary axis"]
+            ["Left out 2 picked faces: not around the rotary axis"]
         );
         let planned = band.annotate(PlannedOperation::default());
         let execution = planned.execution.unwrap();

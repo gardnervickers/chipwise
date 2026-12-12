@@ -499,10 +499,10 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;
-    assert!(
-        refused["error"].as_str().unwrap().contains("face-9999"),
-        "{refused}"
-    );
+    // The refusal names the problem, never the native face number.
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("no longer in the model"), "{refused}");
+    assert!(!error.contains("9999"), "{refused}");
     assert_eq!(rev(&get(&job.route).await), 1);
 }
 

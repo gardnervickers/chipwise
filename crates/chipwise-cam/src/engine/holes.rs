@@ -1239,7 +1239,7 @@ fn selection(operation: PlanOperation<'_>) -> Result<Selection, String> {
             .map(|&id| {
                 u32::try_from(id)
                     .map(FaceId)
-                    .map_err(|_| format!("Face {id} is outside the part."))
+                    .map_err(|_| "A picked face is outside the part.".to_owned())
             })
             .collect::<Result<_, _>>()?;
         select.target = Target::Faces(faces);

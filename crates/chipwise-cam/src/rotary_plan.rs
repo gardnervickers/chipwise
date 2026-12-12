@@ -189,12 +189,12 @@ pub fn rotary_line(part: &Part, value: &Value) -> Result<crate::RotaryLine, Stri
         let points: Vec<[f64; 3]> = part.mesh["edges"]
             .get(edge)
             .and_then(Value::as_array)
-            .ok_or_else(|| format!("Edge {edge} is not in the part"))?
+            .ok_or("The picked edge is no longer in the model. Re-pick it.")?
             .chunks_exact(3)
             .map(|p| std::array::from_fn(|i| p[i].as_f64().unwrap_or(f64::NAN)))
             .collect();
         return edge_line(&points).ok_or_else(|| {
-            format!("Edge {edge} is neither straight nor round. Pick another edge or a face.")
+            "The picked edge is neither straight nor round. Pick another edge or a face.".into()
         });
     }
     match (setting.point, setting.direction) {
@@ -208,15 +208,16 @@ fn face_line(part: &Part, face: usize) -> Result<crate::RotaryLine, String> {
     let record = part.analysis["faces"]
         .as_array()
         .and_then(|faces| faces.iter().find(|f| f["id"].as_u64() == Some(face as u64)))
-        .ok_or_else(|| format!("Face {face} is not in the part"))?;
+        .ok_or("The picked face is no longer in the model. Re-pick it.")?;
     if record["kind"] != "cylinder" && record["kind"] != "cone" {
-        return Err(format!(
-            "Face {face} is not round. Pick a cylindrical face or an edge to turn about."
-        ));
+        return Err(
+            "The picked face is not round. Pick a cylindrical face or an edge to turn about."
+                .into(),
+        );
     }
     let read = |key: &str| {
         serde_json::from_value::<[f64; 3]>(record[key].clone())
-            .map_err(|_| format!("Face {face} has no {key}"))
+            .map_err(|_| format!("The picked face has no {key}"))
     };
     crate::RotaryLine::new(read("origin")?, read("direction")?)
 }

@@ -55,21 +55,21 @@ fn cylinder_face(part: &crate::Part, face: u64) -> Result<(Point3, Unit3, f64), 
                 .iter()
                 .find(|record| record["id"].as_u64() == Some(face))
         })
-        .ok_or_else(|| format!("Face {face} is not in the part"))?;
+        .ok_or("The picked face is no longer in the model. Re-pick it.")?;
     if record["kind"] != "cylinder" {
-        return Err(format!("Face {face} is not a cylinder to wrap on"));
+        return Err("The picked face is not a cylinder to wrap on".into());
     }
     let vector = |key: &str| -> Result<Vec3, String> {
         let [x, y, z]: [f64; 3] = serde_json::from_value(record[key].clone())
-            .map_err(|error| format!("Face {face} {key}: {error}"))?;
+            .map_err(|error| format!("The picked face's {key}: {error}"))?;
         Ok(Vec3::new(x, y, z))
     };
     let axis = Unit3::new(vector("direction")?)
-        .ok_or_else(|| format!("Face {face} has no cylinder axis"))?;
+        .ok_or("The picked face has no cylinder axis")?;
     let radius = record["radius"]
         .as_f64()
         .filter(|radius| radius.is_finite() && *radius > 0.0)
-        .ok_or_else(|| format!("Face {face} has no cylinder radius"))?;
+        .ok_or("The picked face has no cylinder radius")?;
     Ok((vector("origin")?, axis, radius))
 }
 
@@ -199,7 +199,7 @@ impl NextPlanner for Planner {
             }
             (Some(face), bound) => {
                 let face = u32::try_from(face)
-                    .map_err(|_| invalid(format!("Face {face} is not in the part")))?;
+                    .map_err(|_| invalid("The picked face is not in the part".into()))?;
                 let wires = input
                     .part
                     .wrapped_floor_chains(face as usize, bound.is_none())

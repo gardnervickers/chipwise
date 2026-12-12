@@ -49,7 +49,7 @@ pub(super) fn facing_geometry(
     let mut levels = faces.iter().map(|&id| {
         serde_json::from_value::<[f64; 3]>(part.analysis["faces"][id as usize]["centroid"].clone())
             .map(|centroid| transform(centroid)[2])
-            .map_err(|_| format!("Face-{id} has no centroid."))
+            .map_err(|_| "A picked face has no centroid.".to_owned())
     });
     let level = levels
         .next()
@@ -128,7 +128,7 @@ pub(super) fn area_faces(
             .as_array()
             .is_none_or(|faces| faces.get(id as usize).is_none())
         {
-            return Err(format!("Unknown machining face-{id}."));
+            return Err("A picked face is no longer in the model. Re-pick or remove it.".into());
         }
         if surface_pick && !horizontal.contains_key(&id) {
             return Ok(None);
@@ -207,14 +207,15 @@ pub(super) fn area_faces(
         };
         ids.extend(selected);
     }
-    for id in &ids {
-        if !horizontal.contains_key(id) {
-            return Err(format!(
-                "Face {id} is not an upward planar area in this setup."
-            ));
-        }
+    let raised = ids
+        .iter()
+        .filter(|&&id| !horizontal.contains_key(&id))
+        .count();
+    match raised {
+        0 => Ok(Some(ids.into_iter().collect())),
+        1 => Err("The picked face is not an upward planar area in this setup.".into()),
+        n => Err(format!("{n} picked faces are not upward planar areas in this setup.")),
     }
-    Ok(Some(ids.into_iter().collect()))
 }
 
 /// Some slot templates name their floor directly. Rounded slots can instead
@@ -355,7 +356,7 @@ pub(super) fn surface_geometry(
     let level = |id: u64| -> Result<f64, String> {
         let p =
             serde_json::from_value(surface.part.analysis["faces"][id as usize]["centroid"].clone())
-                .map_err(|_| format!("Face-{id} has no resolved level."))?;
+                .map_err(|_| "A picked floor has no resolved level.".to_owned())?;
         Ok(transform(p)[2])
     };
     let z = level(*floors.first().ok_or("No planar face was selected.")?)?;
@@ -579,17 +580,21 @@ fn wall_face_chains(
         }
         chains.extend(connected_rims(surface.part, picked)?);
     }
-    // Faces without a wall band are left uncut when others have one.
-    if chains.is_empty()
-        && let Some(face) = unresolved.first()
-    {
+    // Faces without a wall band, or whose band has no rim at one height, are
+    // left uncut when others resolve. The workbench shows which walls were
+    // picked; their native ids mean nothing to a machinist.
+    if chains.is_empty() && !unresolved.is_empty() {
+        let (picked, rims, them) = match unresolved.len() {
+            1 => ("The picked wall has".to_owned(), "its rim", "it"),
+            n => (format!("{n} picked walls have"), "their rims", "them"),
+        };
         if surface.setup["rotary_line"].is_object() {
             return Err(format!(
-                "Wall face-{face} has no resolved side and depth at this index. Pick its rim with Contour and set the side and bottom height, or turn the face toward the tool for Flat finish."
+                "{picked} no wall band with a rim at one height at this index. Pick {rims} with Contour and set the side and bottom height, or turn {them} toward the tool for Flat finish."
             ));
         }
         return Err(format!(
-            "Wall face-{face} has no qualified wall band in this setup."
+            "{picked} no wall band with a rim at one height in this setup. Pick {rims} with Contour and set the side and bottom height."
         ));
     }
     Ok(chains)
@@ -604,7 +609,7 @@ fn connected_rims(
     let mut ends = BTreeMap::new();
     for &id in &edges {
         let pair: [usize; 2] = serde_json::from_value(part.mesh["edge_vertices"][id].clone())
-            .map_err(|_| format!("Missing STEP vertices for edge-{id}."))?;
+            .map_err(|_| "A wall rim edge has no STEP vertices.".to_owned())?;
         for v in pair {
             vertices.entry(v).or_default().push(id);
         }
@@ -657,15 +662,13 @@ pub(super) fn chamfer_chains(
                 .map(&transform)
                 .collect::<Vec<_>>();
             if points.iter().any(|p| (p[2] - points[0][2]).abs() > 0.001) {
-                return Err(format!(
-                    "Chamfer edge-{id} does not lie at one height in this setup."
-                ));
+                return Err("A chamfer edge does not lie at one height in this setup.".into());
             }
             // ChamferPath follows the retained material on its left. Keep that orientation
             // when exposing the chain for editing. A full circular rim has coincident ends.
             if chain.closed {
                 let center: [f64; 2] = serde_json::from_value(path["arc"][0].clone())
-                    .map_err(|_| format!("Closed chamfer edge-{id} has no recognized arc."))?;
+                    .map_err(|_| "A closed chamfer edge has no recognized arc.".to_owned())?;
                 let sweep = path["arc"][1]
                     .as_f64()
                     .ok_or("Missing chamfer arc sweep.")?;
@@ -677,12 +680,12 @@ pub(super) fn chamfer_chains(
                     })
                     .sum();
                 if sense == 0. || sweep == 0. {
-                    return Err(format!("Chamfer edge-{id} has no resolved direction."));
+                    return Err("A chamfer edge has no resolved direction.".into());
                 }
                 chain.reversed = sense.signum() != sweep.signum();
             } else {
                 let start: [f64; 2] = serde_json::from_value(path["start"].clone())
-                    .map_err(|_| format!("Chamfer edge-{id} has no resolved start."))?;
+                    .map_err(|_| "A chamfer edge has no resolved start.".to_owned())?;
                 let distance =
                     |p: &[f64; 3]| chipwise_trig::hypot(p[0] - start[0], p[1] - start[1]);
                 chain.reversed = distance(points.last().unwrap()) < distance(&points[0]);
@@ -690,9 +693,7 @@ pub(super) fn chamfer_chains(
             if let Some(previous) = edges.insert(id.to_owned(), chain.clone())
                 && previous != chain
             {
-                return Err(format!(
-                    "Chamfer edge-{id} has conflicting qualified directions."
-                ));
+                return Err("A chamfer edge has conflicting qualified directions.".into());
             }
         }
     }
@@ -919,10 +920,10 @@ pub(super) fn rim_chains(
         }
         let flat = &surface.part.mesh["edges"][edge];
         let samples: Vec<f64> = serde_json::from_value(flat.clone())
-            .map_err(|e| format!("Invalid hole rim edge-{edge}: {e}"))?;
+            .map_err(|e| format!("Invalid hole rim edge: {e}"))?;
         let (points, remainder) = samples.as_chunks::<3>();
         if !remainder.is_empty() || points.len() < 2 {
-            return Err(format!("Invalid hole edge-{edge}."));
+            return Err("Invalid hole rim edge.".into());
         }
         if points.iter().all(|&p| on_rim(transform(p))) {
             edges.insert(edge);

@@ -134,13 +134,13 @@ impl NextPlanner for Planner {
                                 edge.as_str()
                                     .and_then(|s| s.strip_prefix("edge-").unwrap_or(s).parse().ok())
                             })
-                            .ok_or_else(|| invalid(format!("Invalid engraving edge {edge}")))?;
+                            .ok_or_else(|| invalid("Re-pick an edge to engrave along".into()))?;
                         let flat: Vec<f64> =
                             serde_json::from_value(input.part.mesh["edges"][id as usize].clone())
-                                .map_err(|_| invalid(format!("Edge {id} is not in the part")))?;
+                                .map_err(|_| invalid("A picked edge is not in the part".into()))?;
                         let (points, tail) = flat.as_chunks::<3>();
                         if !tail.is_empty() || points.len() < 2 {
-                            return Err(invalid(format!("Edge {id} has an invalid polyline")));
+                            return Err(invalid("A picked edge has an invalid polyline".into()));
                         }
                         Ok(points.iter().copied().map(Point3::from_array).collect())
                     })
