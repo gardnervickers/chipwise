@@ -1,15 +1,17 @@
 // Move types, as the server names them, with the colour their path is drawn
-// in and the word the playback bar shows for them.
+// in and the word the playback bar shows for them. The colours are light and
+// saturated so each reads over the grey part, the blue, orange and purple
+// picks, the stock and the navy background; rapids stay the quietest.
 import * as THREE from 'three';
 
 export const MOVES = {
-  cut:{label:'Cutting', color:0xdff0ff},
-  rapid:{label:'Rapid', color:0x4a6a99},
-  lead:{label:'Lead in/out', color:0x7ee2a8},
-  ramp:{label:'Ramp', color:0xc49bff},
-  plunge:{label:'Plunge', color:0xff8fd0},
-  link:{label:'Link', color:0x5fc9c2},
-  retract:{label:'Retract', color:0x8f88d8},
+  cut:{label:'Cutting', color:0xffdf45},
+  rapid:{label:'Rapid', color:0xa8b5c9},
+  lead:{label:'Lead in/out', color:0x50f5b4},
+  ramp:{label:'Ramp', color:0xd6a2ff},
+  plunge:{label:'Plunge', color:0xff89bc},
+  link:{label:'Link', color:0x49deda},
+  retract:{label:'Retract', color:0xb3abff},
 };
 
 const colors = new Map(Object.entries(MOVES).map(([name, {color}]) => [name, new THREE.Color(color)]));

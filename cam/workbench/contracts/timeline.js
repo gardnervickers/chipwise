@@ -5,22 +5,29 @@
 // simulation of an earlier plan keeps playing the toolpaths it still shows
 // truly (`same`); the fence stands at the first one it does not.
 import { loadSimulationManifest, loadSimulationVolume } from '../sim.js';
+import { stopBetween } from './status.js';
 
 // Replay findings that are dangers to the machine or the part.
 const DANGERS = new Set(['gouge', 'collision', 'rapid_into_stock']);
 
 // The machine's tool change before a toolpath, in seconds: the clock waits
-// that long before the toolpath starts, so 1× stays real machine time and
-// the job's total is the server's cycle time.
+// that long before the toolpath starts, so its times are machine times and
+// the job's total is the server's cycle time. Playback skips it.
 const changeBefore = (op) => Number(op?.timeBreakdown?.toolChange) || 0;
 
 export class Timeline {
   constructor() {
     this.spans = [];    // [{setup, op, t0, t1, local0, local1, removed}]
     this.setups = [];   // [{id, t0, t1, total, timeline, volume}]
+    this.changes = [];  // [{t0, t1}] tool changes on the job clock, in order
     this.total = 0;
     this.measured = false;
     this.fence = null;  // job time where toolpaths still being made start
+  }
+
+  // The tool change before a span that starts at t1.
+  addChange(seconds, t1) {
+    if (seconds > 0) this.changes.push({t0:t1 - seconds, t1});
   }
 
   // Lay out the clock from the snapshot, then refine from simulations as they
@@ -51,7 +58,9 @@ export class Timeline {
         let wait = 0;
         for (const span of sim.ops) {
           if (!(span.t1 > span.t0)) continue;
-          wait += changeBefore(doc.ops.get(span.id));
+          const change = changeBefore(doc.ops.get(span.id));
+          wait += change;
+          clock.addChange(change, offset+wait+span.t0);
           const pending = Boolean(same) && !same.has(span.id);
           if (pending && clock.fence == null) clock.fence = offset+wait+span.t0;
           clock.spans.push({setup:setup.id, op:span.id, t0:offset+wait+span.t0, t1:offset+wait+span.t1, local0:span.t0, local1:span.t1, ...(pending ? {pending} : {})});
@@ -78,7 +87,9 @@ export class Timeline {
         for (const op of setup.ops) {
           const d = op.enabled === false ? 0 : op.playbackTime ?? 0;
           if (!(d > 0)) continue;
-          wait += changeBefore(op);
+          const change = changeBefore(op);
+          wait += change;
+          clock.addChange(change, offset+wait+local);
           clock.spans.push({setup:setup.id, op:op.id, t0:offset+wait+local, t1:offset+wait+local+d, local0:local, local1:local+d});
           local += d;
         }
@@ -144,6 +155,35 @@ export class Timeline {
   }
 
   span(op) { return this.spans.find((s) => s.op === op); }
+
+  // The job time `wall` seconds of playback after t at `speed`. Moves and
+  // dwells play in machine time; a tool change, where nothing moves, takes
+  // none: the playhead goes from its start straight to its end.
+  play(t, wall, speed) {
+    const changes = this.changes;
+    let k = 0, hi = changes.length;
+    while (k < hi) { const mid = (k+hi)>>1; if (changes[mid].t1 <= t) k = mid+1; else hi = mid; }
+    for (; k < changes.length; k++) {
+      const c = changes[k];
+      if (t < c.t0) {
+        if (t + wall*speed < c.t0) break;
+        wall = Math.max(0, wall - (c.t0 - t)/speed);
+      }
+      t = c.t1;
+    }
+    return t + wall*speed;
+  }
+
+  // One frame of playback from t: where the playhead goes, whether it plays
+  // on, and the danger it stops at instead, on the move that makes it.
+  step(t, wall, speed, stops = [], pausedAt = null) {
+    let next = this.play(t, wall, speed), playing = true;
+    // At the fence playback waits for the next toolpath, then carries on.
+    if (this.fence != null) next = Math.min(next, this.limit);
+    else if (next >= this.total) { next = this.total; playing = false; }
+    const stop = stopBetween(stops, t, next, pausedAt);
+    return stop ? {t, playing:false, stop} : {t:next, playing, stop:null};
+  }
 
   // The dangerous findings of each setup's posted-program replay on the job
   // clock: gouges into the part, holder and shank hits, rapids into stock.

@@ -515,7 +515,8 @@ export function seek(t: number, keep = false, follow = true) {
 }
 
 // Playback speed, a multiple of real machine time: at 1× every move takes as
-// long as it will on the machine, from its feed or rapid. Remembered per browser.
+// long as it will on the machine, from its feed or rapid, and every dwell as
+// long as it waits. Tool changes are skipped. Remembered per browser.
 export const SPEEDS = [.1, .25, .5, 1, 2, 5, 10, 20, 50, 100];
 const SPEED_KEY = 'chipwise.workbench.rate';
 S.speed = SPEEDS.includes(Number(stored(SPEED_KEY))) ? Number(stored(SPEED_KEY)) : 1;
@@ -566,14 +567,10 @@ export function onTick(dt: number) {
   if (!at) { S.playing = false; seek(S.t); return; }
   // Waiting on a toolpath still being made: hold until it is.
   if (S.t > S.timeline.limit) return;
-  // Between toolpaths (a tool change) the clock runs on in machine time.
-  let t = S.t + dt * S.speed;
-  // At the fence playback waits for the next toolpath, then carries on.
-  if (S.timeline.fence != null) t = Math.min(t, S.timeline.limit);
-  else if (t >= S.timeline.total) { t = S.timeline.total; S.playing = false; }
-  // Playback stops at each danger, on the move that makes it.
-  const stop = stopBetween(collisionStops(), S.t, t, S.pausedAt);
-  if (stop) { S.playing = false; showCollision(stop); return; }
+  // Moves and dwells play in machine time; tool changes are skipped.
+  const {t, playing, stop} = S.timeline.step(S.t, dt, S.speed, collisionStops(), S.pausedAt);
+  S.playing = playing;
+  if (stop) { showCollision(stop); return; }
   seek(t);
 }
 

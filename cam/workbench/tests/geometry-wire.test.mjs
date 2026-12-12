@@ -34,7 +34,7 @@ const view = {
   setPicking(on) { this.picking = on; },
   setHighlight(saved = [], hover = [], draft = []) { this.lit = [saved, hover, draft]; },
   setLines(saved = [], labels = [], draft = [], proposed = []) { this.lines = {saved, labels, draft, proposed}; },
-  setEditing() {}, setAxis() {}, previewTool() {}, setBodyLook() {}, setSnaps() {}, setPlanes() {}, setTurn() {},
+  setEditing() {}, setAxis() {}, previewTool() {}, holdTool() {}, setBodyLook() {}, setSnaps() {}, setPlanes() {}, setTurn() {},
 };
 setViewport(view);
 

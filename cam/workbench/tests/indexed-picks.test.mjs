@@ -34,7 +34,7 @@ function picker(features, orientation, rotation = identity) {
     canvas:{getBoundingClientRect:() => ({left:0, top:0}), style:{}},
     pick:() => ({face:S.features.get(setup.id)[0].faces[0]}), markAt:() => null,
     faceVertices:id => S.features.get(setup.id).find(f => f.id === id).vertices,
-    setHighlight() {}, setLines() {}, setEditing() {}, setAxis() {}, previewTool() {},
+    setHighlight() {}, setLines() {}, setEditing() {}, setAxis() {}, previewTool() {}, holdTool() {},
     setBodyLook() {}, setSnaps() {}, setPlanes() {}, setTurn() {},
   };
   setViewport(view);

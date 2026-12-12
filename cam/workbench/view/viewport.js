@@ -722,8 +722,12 @@ export class Viewport extends EventTarget {
   // While a toolpath's tool is being chosen, its tool and holder stand at
   // the first cut so their size and reach can be judged against the part,
   // until the playhead reaches that cut; from there the tool follows the
-  // playhead again. null hands the tool back to the playhead.
+  // playhead again. null hands the tool back to the playhead. The tool
+  // stands there only while held (`holdTool`); another toolpath shown is
+  // not held.
   previewTool(target) {
+    const same = target && this.preview && target.setup === this.preview.setup && target.op === this.preview.op;
+    if (!same) this.held = false;
     this.preview = target;
     this.syncHolder();
     const playhead = this.playhead;
@@ -736,6 +740,17 @@ export class Viewport extends EventTarget {
     this.placePreview(this.previewCut());
     this.placeTool();
     this.dirty();
+  }
+
+  // Holds the previewed toolpath's tool at its first cut, to judge its
+  // reach, while the playhead stays where it is now: playback, a scrub or a
+  // jump to a collision moves it and lets go, so the tool shows where the
+  // machine has it. Laying the clock out again at the same time keeps it.
+  holdTool() {
+    if (!this.preview) return;
+    this.held = true;
+    this.heldAt = this.playhead?.[1] ?? null;
+    this.previewTool(this.preview);
   }
 
   // The previewed toolpath's first cutting move while the playhead at t has
@@ -767,6 +782,10 @@ export class Viewport extends EventTarget {
   setPlayhead(id, t, op) {
     this.playhead = [id,t,op];
     this.motion = null;
+    if (this.held) {
+      if (this.heldAt == null) this.heldAt = t;
+      else if (Math.abs(t-this.heldAt) > 1e-9) this.held = false;
+    }
     const s = this.setups.get(id);
     if (!s) return;
     // The playhead turns the view to its setup, unless another is pinned:
@@ -788,7 +807,7 @@ export class Viewport extends EventTarget {
       const toolIndex = timeline.tool[head.index];
       this.showTool(timeline.tools[toolIndex]);
     }
-    if (this.preview?.setup === id) {
+    if (this.held && this.preview?.setup === id) {
       const cut = this.previewCut(t);
       if (cut >= 0) this.placePreview(cut);
     }
@@ -912,7 +931,10 @@ export class Viewport extends EventTarget {
     return (this.picking || this.editing && !this.preview) && !this.revealed;
   }
 
+  // Playback or a scrub: the tool goes where the machine has it, even
+  // before the open toolpath's first cut, until a tool is held again.
   reveal() {
+    this.held = false;
     if (this.revealed) return;
     this.revealed = true;
     this.syncVisibility();
