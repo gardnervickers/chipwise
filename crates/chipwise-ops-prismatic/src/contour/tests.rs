@@ -185,6 +185,38 @@ fn rectangular_tabs_raise_only_levels_below_the_tab_top_and_skip_the_spring_pass
 }
 
 #[test]
+fn triangular_tabs_put_width_and_height_into_contour_ramps() {
+    let mut profile = profile(vec![rectangle(0.0)]);
+    profile.tabs = Some(Tabs {
+        placement: TabPlacement::Positions(vec![Point2::new(3.0, 0.0)]),
+        shape: TabShape::Triangle,
+        width: 0.8,
+        height: 0.3,
+        corner_clearance: 0.1,
+        seam_clearance: 0.0,
+        on_finishing: false,
+    });
+    let prepared = prepare(&profile).unwrap();
+    let tabbed = chart_path(&prepared.passes[1]);
+    let depths = tabbed.depths.as_ref().unwrap();
+    let intents = tabbed.intent.as_ref().unwrap();
+    let ramps: Vec<_> = tabbed
+        .segments
+        .iter()
+        .zip(intents)
+        .enumerate()
+        .filter(|(_, (_, intent))| intent.kind == Some(MoveKind::Ramp))
+        .map(|(i, (segment, _))| (segment.length(), depths[i], depths[i + 1]))
+        .collect();
+    assert_eq!(ramps.len(), 2);
+    for (length, _, _) in &ramps {
+        assert!((length - 0.4).abs() < 1e-8, "{ramps:?}");
+    }
+    assert_eq!((ramps[0].1, ramps[0].2), (-1.0, -0.7));
+    assert_eq!((ramps[1].1, ramps[1].2), (-0.7, -1.0));
+}
+
+#[test]
 fn split_offset_retains_the_reachable_rings() {
     let mut profile = profile(vec![Boundary {
         contour: Contour2::from_bulges(

@@ -864,10 +864,8 @@ impl Tabs {
         placement: TabPlacement,
     ) -> Result<(Contour2, Vec<Tab>), Plane2dError> {
         let plan = self.plan(ring, radius, tolerance, placement)?;
-        let TabShape::Trapezoid { rise_per_mm } = self.effective_shape(tolerance) else {
-            return Err(Plane2dError::Topology("unsupported holding tab shape"));
-        };
         let height = floor + self.height - depth;
+        let ramp = plan.ramp_length_mm(height);
         let tabs = plan
             .intervals()
             .iter()
@@ -875,7 +873,7 @@ impl Tabs {
                 at: interval.start_mm.midpoint(interval.end_mm),
                 length: interval.end_mm - interval.start_mm,
                 height,
-                ramp: height / rise_per_mm,
+                ramp,
             })
             .collect();
         Ok((plan.contour().clone(), tabs))

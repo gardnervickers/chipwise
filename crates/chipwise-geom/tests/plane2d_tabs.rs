@@ -174,6 +174,33 @@ fn automatic_tabs_do_not_depend_on_where_the_loop_starts() {
 }
 
 #[test]
+fn triangular_tabs_preserve_the_apex_and_use_width_at_the_floor() {
+    let path = rectangle(24.0, 12.0);
+    for radius in [0.0, 2.0] {
+        let mut spec = options(TabPlacement::ArcLengths(vec![12.0]), TabShape::Triangle);
+        spec.width_mm = 6.0;
+        spec.tool_radius_mm = radius;
+        let plan = plan_tabs(&path, &spec, TOL).unwrap();
+        let [interval] = plan.intervals() else {
+            panic!("expected one tab");
+        };
+        close(interval.end_mm - interval.start_mm, 2.0 * radius);
+        let profile = plan.depth_profile(-3.0, -3.0).unwrap();
+        close(profile.depth_at(interval.start_mm - 3.0), -3.0);
+        close(profile.depth_at(interval.start_mm - 1.5), -1.5);
+        close(profile.depth_at(interval.start_mm), 0.0);
+        close(profile.depth_at(interval.end_mm), 0.0);
+        close(profile.depth_at(interval.end_mm + 1.5), -1.5);
+        close(profile.depth_at(interval.end_mm + 3.0), -3.0);
+
+        let shallow = plan.depth_profile(-3.0, -1.0).unwrap();
+        close(plan.ramp_length_mm(1.0), 1.0);
+        close(shallow.depth_at(interval.end_mm + 0.5), -0.5);
+        close(shallow.depth_at(interval.end_mm + 1.0), -1.0);
+    }
+}
+
+#[test]
 fn holding_tabs_are_inactive_at_top_and_preserve_arc_plateaus() {
     let path = circle(10.0, true);
     for shape in [
