@@ -1010,6 +1010,7 @@ async fn mutate(
                             problems.iter().find(|problem| {
                                 problem["id"].as_str() == Some(pid)
                                     || problem["regionFingerprint"].as_str() == Some(pid)
+                                    || problem["finding"].as_str() == Some(pid)
                                     || problem["id"]
                                         .as_u64()
                                         .is_some_and(|id| id.to_string() == pid)

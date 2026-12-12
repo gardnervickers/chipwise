@@ -102,6 +102,8 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
                 "id": format!("refusal:{}", op["id"].as_str().unwrap_or_default()),
                 "severity": "warn",
                 "source": "planner",
+                "finding": op["refusal"]["finding"],
+                "code": op["refusal"]["findingCode"],
                 "text": format!("{}: {}", op["name"].as_str().unwrap_or("Toolpath"),
                     op["refusal"]["title"].as_str().unwrap_or("No toolpath")),
                 "target": {"op": op["id"], "setup": setup["id"]},
@@ -203,7 +205,9 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "at": at(problem),
             "accepted": problem["accepted"] == true,
             "acceptable": problem["accepted"] != true && output::can_accept(problem),
-            "accept": problem["regionFingerprint"].as_str().map_or_else(|| json!(pid), |f| json!(f)),
+            "accept": problem["regionFingerprint"].as_str()
+                .or_else(|| problem["finding"].as_str())
+                .map_or_else(|| json!(pid), |key| json!(key)),
         }));
     }
     out

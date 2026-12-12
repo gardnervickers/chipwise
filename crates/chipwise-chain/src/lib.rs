@@ -68,7 +68,7 @@ pub struct Failure {
     pub detail: String,
     /// Original pipeline diagnostic, including its part-frame witness.
     pub plan_error: Option<Box<PlanError>>,
-    /// Located lowering or posting diagnostic, when execution failed.
+    /// Located planning, lowering or posting diagnostic, when execution failed.
     pub finding: Option<Box<chipwise_finding::Finding>>,
 }
 
@@ -364,8 +364,8 @@ fn with_environment<'scene, T>(
             Failure {
                 stage,
                 detail: e.to_string(),
+                finding: Some(Box::new(e.finding())),
                 plan_error: Some(Box::new(e)),
-                finding: None,
             }
         })?
     };
