@@ -85,15 +85,9 @@ pub struct CommitRecord {
 impl CommitRecord {
     /// First simulator finding on the shank or holder.
     pub fn non_cutting_collision(&self) -> Option<&Collision> {
-        self.collisions_for_motion(true).next()
-    }
-
-    /// Replay findings applicable to a prepared move. For travel the
-    /// separate cutter-column audit decides cutter contact.
-    pub fn collisions_for_motion(&self, travel: bool) -> impl Iterator<Item = &Collision> {
         self.collisions
             .iter()
-            .filter(move |hit| !travel || hit.component != Component::Cutter)
+            .find(|hit| hit.component != Component::Cutter)
     }
 }
 

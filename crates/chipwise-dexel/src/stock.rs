@@ -684,6 +684,9 @@ const RAY_SNAP_MM: f64 = 1e-9;
 /// rounding into about 1e-6 mm of chord: a sliver owned by the rapid. A
 /// micrometre is a thousand times that, and a real contact shallower than a
 /// micrometre is below what the replay claims to resolve.
+///
+/// The planning replay applies the same rule, so a planner judging its
+/// moves on it sees the contacts the posted replay will report (#531).
 const CONTACT_NOISE_MM: f64 = 1e-3;
 
 fn clipped_removal(live: Range, range: Range) -> Option<Range> {

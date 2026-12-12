@@ -566,11 +566,20 @@ pub(super) fn level<J: ?Sized>(
             on_plan = false;
             let mut entered = false;
             // Start just above this level where the levels above opened the
-            // pocket, else from above the blank.
-            for top in [level.top, heights.blank_top].map(|z| z + LINK_MARGIN) {
+            // pocket, else from above the blank. The higher start is tried
+            // whenever the lower one is refused, its arrival as well as its
+            // descent: stock the levels above left standing, too thin for
+            // their sections to show, can block every way down to the lower
+            // start, and the helix from above cuts it (#531).
+            let tops = [level.top, heights.blank_top];
+            for top in tops
+                .into_iter()
+                .enumerate()
+                .filter(|&(n, top)| n == 0 || top > tops[0])
+                .map(|(_, z)| z + LINK_MARGIN)
+            {
                 let descent = helix(&entry.orbit, top, depth)?;
                 let start = descent[0];
-                let mut refused_descent = false;
                 let choice = choose(*tail, start.xy(), start.z_chart_depth, level, heights, None);
                 let order = choice.order(heights.rates);
                 let mut tried = order.len();
@@ -585,8 +594,9 @@ pub(super) fn level<J: ?Sized>(
                             tried = attempt;
                             break;
                         }
+                        // The descent itself was refused: no other arrival
+                        // to this start changes that.
                         Err(refused) if refused >= arrival => {
-                            refused_descent = true;
                             tried = attempt;
                             break;
                         }
@@ -594,7 +604,7 @@ pub(super) fn level<J: ?Sized>(
                     }
                 }
                 heights.record(choice, &order, tried);
-                if entered || !refused_descent {
+                if entered {
                     break;
                 }
             }
@@ -1108,6 +1118,68 @@ mod tests {
                 .all(|path| path.iter().any(|point| point.z_chart_depth > -5.0)),
             "{arrived:?}"
         );
+    }
+
+    /// #531: a helix entry starts just above its level where the levels
+    /// above opened the pocket. When the judge refuses every way down to
+    /// that start, as stock those levels left too thin to see blocks it,
+    /// the entry starts over from above the blank and its helix cuts that
+    /// stock; when it accepts one, that start stays the first choice. A
+    /// level whose top is the blank's has one start to try.
+    #[test]
+    fn a_helix_entry_starts_from_above_the_blank_when_every_way_to_its_level_is_refused() {
+        let orbit: Vec<Point> = vec![[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+        // The helix recomputes its start from the level depth.
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let run = |top: f64, refuse_low: bool| {
+            let level = Level { top, ..level() };
+            let low = top + LINK_MARGIN;
+            let mut starts = Vec::new();
+            let mut accepted = None;
+            let result = super::level(
+                &level,
+                &mut (),
+                |_, _| None,
+                vec![vec![orbit[0], [3.0, 0.0]]],
+                vec![HelixEntry {
+                    before_pass: 0,
+                    orbit: orbit.clone(),
+                }],
+                vec![],
+                &mut None,
+                heights(),
+                0,
+                &mut |_, _, path, _| {
+                    let Some(ramp) = path.iter().position(|p| p.kind == MoveKind::Ramp) else {
+                        return Ok(());
+                    };
+                    // The arrival ends at the helix start.
+                    let start = path[ramp - 1].z_chart_depth;
+                    starts.push(start);
+                    if refuse_low && near(start, low) {
+                        // A way down to the start meets stock.
+                        return Err(ramp - 1);
+                    }
+                    accepted = Some(start);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            (result, starts, accepted)
+        };
+        let above_blank = heights().blank_top + LINK_MARGIN;
+        let (result, starts, accepted) = run(-2.0, true);
+        assert!(accepted.is_some_and(|z| near(z, above_blank)), "{starts:?}");
+        assert!(result.missed.is_empty());
+        assert_eq!(result.passes, 2);
+        let (_, starts, accepted) = run(-2.0, false);
+        assert!(accepted.is_some_and(|z| near(z, -2.0 + LINK_MARGIN)));
+        assert!(!starts.iter().any(|&z| near(z, above_blank)), "{starts:?}");
+        // At the blank's top the one start is refused, and nothing more.
+        let (result, starts, accepted) = run(0.0, true);
+        assert_eq!(accepted, None);
+        assert!(!starts.is_empty() && starts.iter().all(|&z| near(z, above_blank)));
+        assert!(result.missed.contains(&orbit), "{:?}", result.missed);
     }
 
     /// A lift drops through what the level cut at the travel feed and only

@@ -737,7 +737,7 @@ impl Walk<'_> {
             .commit_prepared(&stream, &self.tools, self.commit)
             .ok()?;
         let actual = next.last_commit()?;
-        if actual.collisions_for_motion(false).next().is_some() {
+        if !actual.collisions.is_empty() {
             return None;
         }
         Some((actual.removed_mm3 > 0.0).then_some(next))
@@ -755,6 +755,8 @@ impl Walk<'_> {
         let stock = self.successor.as_deref().unwrap_or(scope.incoming);
         let mut columns_tested = 0;
         let mut check = || {
+            // Whether the column audit already reported the cutter in stock.
+            let mut cutter_met = false;
             // Exact on the stock's own rays for straight fixed-axis moves, the
             // box certificate otherwise.
             let certified = swept_stock_probe(stock, curve, scope.assembly, true, 0.0).is_clear();
@@ -813,6 +815,7 @@ impl Walk<'_> {
                         fraction,
                     } => {
                         let fraction = fraction.unwrap_or_else(|| leg.nearest_fraction(at));
+                        cutter_met = true;
                         findings.check(Err(Witness {
                             finding: Some((
                                 fraction,
@@ -833,10 +836,12 @@ impl Walk<'_> {
                     }
                 }
             }
-            // Travel removes nothing, so its replay only looks for a
-            // non-cutting component in the stock, which the certificate
-            // above has already excluded.
-            if travel && certified {
+            // Travel removes nothing, but is replayed unless no stock stands
+            // anywhere the replay could meet it: the certificate above leaves
+            // the cutter out, the column audit lets it sit the model's
+            // sampling error into stock, and neither proves clear what the
+            // replay's swept tool meets (#531).
+            if travel && travel_box_clear(stock, scope.assembly, leg, axis, self.commit.budget) {
                 return Ok(None);
             }
             // The same one-move span that stream assembly emits for this leg.
@@ -854,11 +859,18 @@ impl Walk<'_> {
             let actual = next
                 .last_commit()
                 .ok_or_else(|| Witness::unknown(leg.from, "Stock replay returned no record"))?;
-            // For travel the independent column audit above decides cutter
-            // clearance. The replay still checks every non-cutting component.
+            // The replay meets the stock as this leg found it, on its own
+            // rays, and keeps a contact by the posted replay's own rule. The
+            // column audit above cannot clear a graze it resolves, and the
+            // posted replay would report one (#531). Every component's
+            // contact refuses the leg, the cutter's on travel too; one the
+            // column audit reported is not reported again.
             let mut replay_collision = false;
-            for hit in actual.collisions_for_motion(travel) {
+            for hit in &actual.collisions {
                 replay_collision = true;
+                if cutter_met && hit.component == chipwise_stockview::Component::Cutter {
+                    continue;
+                }
                 let at = Point3::from_array(hit.location);
                 let [start, end] = actual.time_s;
                 let fraction = if end > start {
@@ -888,6 +900,37 @@ impl Walk<'_> {
         row.columns_tested += columns_tested;
         result
     }
+}
+
+/// Whether no stock stands where a straight travel leg's replay could meet
+/// it: the box round every band of the tool at both ends of the leg, grown
+/// by the most the replay's swept tool exceeds it, its budget, and by the
+/// stock's sampling error, holds no stock.
+fn travel_box_clear(
+    stock: &dyn StockView,
+    assembly: &Assembly,
+    leg: &PreparedLeg,
+    axis: Unit3,
+    budget: ToleranceBudget,
+) -> bool {
+    let bands = assembly.bounding_cylinders();
+    let low = bands
+        .iter()
+        .map(|band| band.z_low)
+        .fold(f64::INFINITY, f64::min);
+    let high = bands
+        .iter()
+        .map(|band| band.z_high)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let radius = bands.iter().map(|band| band.r_max).fold(0.0, f64::max);
+    if leg.turn.is_some() || !(low.is_finite() && high.is_finite()) {
+        return false;
+    }
+    let along = axis.get();
+    let ends = [leg.from, leg.to].map(|tip| [tip + along * low, tip + along * high]);
+    let bounds = Aabb3::from_points(ends.into_iter().flatten())
+        .expanded(radius + budget.total() + stock.sampling_error());
+    stock.probe(&Region::Box(bounds), 0.0).is_clear()
 }
 
 /// A tentative offer or a strict audit stops on its first witness. A
