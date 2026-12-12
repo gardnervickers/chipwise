@@ -15,12 +15,12 @@ use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStag
 use chipwise_stockview::{
     LocalStockClearance, Region, StockScenes, StockView, SweptSource, swept_stock_status,
 };
-use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSample};
+use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSample, Span};
 use rayon::prelude::*;
 
 use crate::pipeline::{
-    EntryBlock, FixedAxisCurve, LinkRefusal, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork,
-    PoseHit, PoseObstacles, ResolvedPass, Stage, resolved_curve, stats,
+    EntryBlock, FixedAxisCurve, LinkRefusal, OpInput, PathCollision, PlanEnv, PlanError,
+    PlanErrorKind, PlanWork, PoseHit, PoseObstacles, ResolvedPass, Stage, resolved_curve, stats,
     sweeps::{Piece, piece_count, scene_sweeps},
     validation_options,
 };
@@ -92,6 +92,23 @@ impl Motion {
     }
     pub(super) fn path(self) -> FixedAxisCurve {
         FixedAxisCurve::new(self.curve, self.axis)
+    }
+}
+
+/// The part of `curve` between the fractions `a` and `b` of its length, the
+/// parameter of its [FixedAxisCurve], or `None` where a part would be too
+/// short to be a curve.
+fn sub_curve(curve: Curve3, a: f64, b: f64) -> Option<Curve3> {
+    let length = curve.length();
+    let head = if b < 1.0 {
+        super::entry::split(curve, b * length)?.0
+    } else {
+        curve
+    };
+    if a > 0.0 {
+        super::entry::split(head, a * length).map(|(_, tail)| tail)
+    } else {
+        Some(head)
     }
 }
 
@@ -2726,6 +2743,116 @@ impl<'a> Checks<'a, '_, '_> {
             checked = true;
         }
         Ok(checked)
+    }
+
+    /// Where the shank and holder cannot be certified clear of the stock on
+    /// the cutting moves of `spans`, the first of which is span `first` of
+    /// the linked path. Each such move gets one finding, at the earliest
+    /// stretch of it the same certificate refuses. A piece whose moves all
+    /// certify one by one has none.
+    pub(super) fn cut_stock_findings(
+        &self,
+        spans: &[Span],
+        first: usize,
+    ) -> Result<Vec<PathCollision>, PlanError> {
+        let mut found = Vec::new();
+        for (offset, span) in spans.iter().enumerate() {
+            let mut record = |item: usize,
+                              curve: &dyn PoseCurve,
+                              clear: &dyn Fn(f64, f64) -> Result<Option<bool>, PlanError>|
+             -> Result<(), PlanError> {
+                let fraction = self.first_unverified(curve, clear)?;
+                found.push(PathCollision {
+                    span: first + offset,
+                    item,
+                    fraction,
+                    at: curve.pose(fraction).tip,
+                    text: "Could not verify shank and holder clearance from remaining stock here."
+                        .into(),
+                });
+                Ok(())
+            };
+            match span {
+                Span::ConstantAxis { axis, moves } => {
+                    for (item, movement) in moves.iter().enumerate() {
+                        let motion = Motion {
+                            axis: *axis,
+                            curve: movement.curve,
+                            kind: movement.kind,
+                        };
+                        if motion.kind.is_cutting() && !self.stock_clear(motion, true, 0.0)? {
+                            // Each stretch is the exact part of the line, arc
+                            // or helix, checked as the whole move was.
+                            let clear = |a: f64, b: f64| {
+                                sub_curve(motion.curve, a, b)
+                                    .map(|curve| {
+                                        self.stock_clear(Motion { curve, ..motion }, true, 0.0)
+                                    })
+                                    .transpose()
+                            };
+                            record(item, &motion.path(), &clear)?;
+                        }
+                    }
+                }
+                Span::Simultaneous { samples, .. } => {
+                    for (index, pair) in samples.windows(2).enumerate() {
+                        if !pair[1].kind.is_cutting() {
+                            continue;
+                        }
+                        let path = LinearMove::new(at(&pair[0]), at(&pair[1]), self.env.assembly)
+                            .map_err(|error| self.contact(pair[0].tip, error))?;
+                        if !self.stock_sweep(&path, true, 0.0)? {
+                            // The tip line and the axis's great circle restrict
+                            // to the same motion between any two of its poses.
+                            let clear = |a: f64, b: f64| {
+                                let (from, to) = (path.pose(a), path.pose(b));
+                                let stretch = LinearMove::new(from, to, self.env.assembly)
+                                    .map_err(|error| self.contact(from.tip, error))?;
+                                self.stock_sweep(&stretch, true, 0.0).map(Some)
+                            };
+                            record(index + 1, &path, &clear)?;
+                        }
+                    }
+                }
+                Span::Spline {
+                    kind, curve, axis, ..
+                } if kind.is_cutting() => {
+                    let path = SplinePoseCurve::new(*curve, *axis);
+                    if !self.stock_sweep(&path, true, 0.0)? {
+                        let clear = |a: f64, b: f64| {
+                            self.stock_sweep(&Piece::between(&path, a, b), true, 0.0)
+                                .map(Some)
+                        };
+                        record(0, &path, &clear)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(found)
+    }
+
+    /// The middle of the earliest stretch of a refused move that the stock
+    /// certificate still refuses, halving it until the tool moves no more
+    /// than the tolerance over it or both its halves certify. `clear` checks
+    /// the move between two of its parameters, or is `None` where that
+    /// stretch is too short to stand as a move of its own.
+    fn first_unverified(
+        &self,
+        curve: &dyn PoseCurve,
+        clear: &dyn Fn(f64, f64) -> Result<Option<bool>, PlanError>,
+    ) -> Result<f64, PlanError> {
+        let tolerance = self.env.tolerance.total();
+        let (mut a, mut b) = (0.0_f64, 1.0_f64);
+        while b - a > f64::EPSILON && curve.displacement_bound(a, b) > tolerance {
+            let middle = a.midpoint(b);
+            match clear(a, middle)? {
+                Some(false) => b = middle,
+                Some(true) if clear(middle, b)? == Some(false) => a = middle,
+                _ => break,
+            }
+        }
+        Ok(a.midpoint(b))
     }
 
     fn linear_cut_enclosed(&self, pass: &ResolvedPass, bounds: Aabb3) -> bool {

@@ -51,6 +51,11 @@ impl<'a, C: PoseCurve + ?Sized> Piece<'a, C> {
         })
     }
 
+    /// The part of `curve` between parameters `from` and `to`.
+    pub(crate) fn between(curve: &'a C, from: f64, to: f64) -> Self {
+        Self { curve, from, to }
+    }
+
     fn whole(&self) -> bool {
         self.from == 0.0 && self.to == 1.0
     }

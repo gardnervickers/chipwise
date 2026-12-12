@@ -1,5 +1,6 @@
 //! Inspect linked cutting motion that failed a clearance check. The normal
-//! linker still has to find a complete route and check it against stock.
+//! linker still has to find a complete route and check its entries, links
+//! and exits against stock.
 
 use chipwise_contact::{
     Contact, ObstacleKind, PoseCurve, SweepStatus, swept_clearance, swept_gouge,
@@ -25,7 +26,9 @@ pub fn preview_linked_cuts(
     options: &PlanOptions,
 ) -> Result<(Toolpath, Vec<PathCollision>), PlanError> {
     let resolved = resolve_passes(job, env, options, true, None)?;
-    let (spans, report) = linker.link_for_preview(&resolved.passes, job, env)?;
+    // The linker locates where a cut cannot be certified clear of the stock
+    // it met; the sweeps below cover the fixed scene and the machine.
+    let (spans, report, mut collisions) = linker.link_for_preview(&resolved.passes, job, env)?;
     let error = |message| {
         PlanError::new(
             &job.op,
@@ -54,7 +57,6 @@ pub fn preview_linked_cuts(
             first.to_string(),
         )
     })?;
-    let mut collisions = Vec::new();
     for (span, motion) in path.spans.iter().enumerate() {
         let mut audit = |item: usize, curve: &dyn PoseCurve| -> Result<(), PlanError> {
             env.cancellation.check(&job.op, Stage::Clearance)?;
