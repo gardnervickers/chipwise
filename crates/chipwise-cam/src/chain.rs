@@ -529,6 +529,25 @@ pub fn leave_blending_unchecked(paths: &[Toolpath], options: &mut tcp::Options, 
         }));
 }
 
+/// Record every operation unchecked where the post leaves corner rounding
+/// to the controller of a machine with rotaries: the controller rounds
+/// turning moves too, which are not swept. Whether it did.
+pub fn leave_rotary_rounding_unchecked(
+    machine: &MachineModel,
+    paths: &[Toolpath],
+    options: &mut tcp::Options,
+) -> bool {
+    let unchecked = controller_blends(options) && !machine.rotaries().is_empty();
+    if unchecked {
+        leave_blending_unchecked(
+            paths,
+            options,
+            "rotary moves are not swept with corner rounding",
+        );
+    }
+    unchecked
+}
+
 /// What a setup's blending is certified against, as the values it is made
 /// from: the part with the setup's allowance, the fixtures, and the authored
 /// blank. [certify_blending_in] builds its scene from these and from nothing
@@ -590,8 +609,9 @@ impl BlendScene<'_> {
 /// Whether an operation's moves were swept clear for blending, kept by what
 /// was asked.
 ///
-/// That answer depends only on the scene, the tool assembly, the tool axis,
-/// the operation's blend-candidate moves and the three numbers the sweeps
+/// That answer depends only on the scene, the tool assembly, the
+/// operation's blend-candidate moves, each by its tips and the tool axis its
+/// rotaries give, and the three numbers the sweeps
 /// are run with. The key is a hash of exactly those, so an answer taken
 /// from the memo is the answer certifying again would give. It holds no
 /// reference to a job or a plan and can be shared by every setup posted in
@@ -665,11 +685,15 @@ pub fn certify_blending_in(
 /// The caller includes the original stock as a non-cutting assembly obstacle.
 ///
 /// With [PathMode::Blend](chipwise_post::PathMode::Blend), each operation's
-/// G64 P cap is certified on its cut runs, or zero. When the post sets no
-/// path mode, the machine profile's controller blend rounds every corner
-/// between an operation's lines and rapids: the chord across each corner
-/// is swept, and an operation with a corner that cannot be shown clear is
-/// recorded in [tcp::Options::unchecked_blends].
+/// G64 P cap is certified on its cut runs, or zero. Only moves that hold
+/// every rotary are candidates ([tcp::blend_candidate]), each swept at the
+/// tool axis the machine's kinematics give for its rotaries, whatever their
+/// count. When the post sets no path mode on a machine with rotaries, every
+/// operation is recorded unchecked, as the controller rounds turns too.
+/// Otherwise, with no path mode, the machine profile's controller blend
+/// rounds every corner between an operation's lines and rapids: the chord
+/// across each corner is swept, and an operation with a corner that cannot
+/// be shown clear is recorded in [tcp::Options::unchecked_blends].
 pub fn certify_blending<'scene>(
     lowering: &LowerOutput,
     paths: &[Toolpath],
@@ -691,14 +715,18 @@ fn certify<'scene>(
     memo: Option<(&BlendMemo, Digest)>,
 ) {
     let controller = controller_blends(options);
+    if leave_rotary_rounding_unchecked(&lowering.machine, paths, options) {
+        return;
+    }
     let stock = stock.distance_source();
-    if !lowering.machine.bodies().is_empty()
-        || !stock.is_ok_and(|source| {
+    let swept = lowering.machine.bodies().is_empty()
+        && stock.is_ok_and(|source| {
             scene
                 .add_source("original blank", ObstacleKind::Stock, source, 0.0, 0.0)
                 .is_ok()
-        })
-    {
+        });
+    let kinematics = lowering.machine.kinematics(lowering.setup());
+    let Some(kinematics) = kinematics.ok().filter(|_| swept) else {
         if controller {
             leave_blending_unchecked(
                 paths,
@@ -709,7 +737,15 @@ fn certify<'scene>(
             options.path_mode = Some(chipwise_post::PathMode::Exact);
         }
         return;
-    }
+    };
+    // The tool axis the physical rotaries give, in the part frame like the
+    // tip and the scene. Candidates hold their rotaries, so a move sweeps
+    // at one axis, which the memo key names along with the tips.
+    let axis = |joints: Joints| {
+        let mut rotaries = [0.0; 6];
+        rotaries[3..].copy_from_slice(&joints[3..]);
+        Unit3::new(Vec3::from_array(kinematics.forward(rotaries).axis))
+    };
     // A controller rounds a corner only as wide as holding the feed needs,
     // v² / a with its acceleration, and a bare G64 no further than half of
     // either block.
@@ -810,44 +846,42 @@ fn certify<'scene>(
             .max(path.tolerance.used(ToleranceStage::Tessellation));
         let mesh_tolerance = budget.total() - mesh_share;
         let assembly = tools[&path.tool.0].assembly;
-        let pose = |joints: Joints| ToolPose {
-            tip: Point3::new(joints[0], joints[1], joints[2]),
-            axis: Unit3::new(Vec3::new(
-                lowering.setup().work_from_part[8],
-                lowering.setup().work_from_part[9],
-                lowering.setup().work_from_part[10],
-            ))
-            .expect("validated rigid setup"),
+        let pose = |joints: Joints| {
+            Some(ToolPose {
+                tip: Point3::new(joints[0], joints[1], joints[2]),
+                axis: axis(joints)?,
+            })
         };
         let contact_tolerance = budget.share(ToleranceStage::Contact).min(0.003);
-        let axis = [8, 9, 10].map(|index| lowering.setup().work_from_part[index]);
-        // Everything the sweeps below read, and nothing else.
+        // Everything the sweeps below read, and nothing else: each pose by
+        // its tip and the axis it is swept at.
         let key = memo.and_then(|(_, scene)| {
             let assembly = serde_json::to_vec(assembly).ok()?;
             let mut hash = Sha256::new();
             hash.update(scene);
             hash.update((assembly.len() as u64).to_le_bytes());
             hash.update(&assembly);
-            for value in axis
-                .into_iter()
-                .chain([contact_tolerance, margin, mesh_tolerance])
-            {
+            for value in [contact_tolerance, margin, mesh_tolerance] {
                 hash.update(value.to_bits().to_le_bytes());
             }
             hash.update((swept.len() as u64).to_le_bytes());
-            for [from, to] in &swept {
-                for value in from[..3].iter().chain(&to[..3]) {
+            hash.update((corners.len() as u64).to_le_bytes());
+            let mut point = |joints: &Joints| {
+                let axis = axis(*joints).map(|axis| axis.get().to_array());
+                hash.update([u8::from(axis.is_some())]);
+                for value in joints[..3].iter().chain(axis.iter().flatten()) {
                     hash.update(value.to_bits().to_le_bytes());
                 }
+            };
+            for [from, to] in &swept {
+                point(from);
+                point(to);
             }
             // Equal chords can span different programmed legs. Their
             // clearance decides whether a blocked chord is due to rounding.
-            hash.update((corners.len() as u64).to_le_bytes());
             for &first in &corners {
-                for point in [moves[first].from, moves[first].to, moves[first + 1].to] {
-                    for value in &point[..3] {
-                        hash.update(value.to_bits().to_le_bytes());
-                    }
+                for joints in [moves[first].from, moves[first].to, moves[first + 1].to] {
+                    point(&joints);
                 }
             }
             Some(digest(hash))
@@ -855,9 +889,8 @@ fn certify<'scene>(
         let sweep = |segments: &[[Joints; 2]]| -> Option<Vec<bool>> {
             let curves = segments
                 .iter()
-                .map(|[from, to]| LinearMove::new(pose(*from), pose(*to), assembly))
-                .collect::<Result<Vec<_>, _>>()
-                .ok()?;
+                .map(|[from, to]| LinearMove::new(pose(*from)?, pose(*to)?, assembly).ok())
+                .collect::<Option<Vec<_>>>()?;
             let clearance = swept_clearance_batch(
                 &scene,
                 assembly,

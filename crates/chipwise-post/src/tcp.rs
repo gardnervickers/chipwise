@@ -442,11 +442,12 @@ pub fn post_with_stretches(
 /// zero for G61 and infinite for a bare G64.
 ///
 /// With no path mode written, the machine profile's controller blend applies
-/// to every block. Otherwise follows the emitter without emitting: a run
-/// blends only XYZ cut lines of
-/// one operation and tool that continue into another such line, within the
-/// operation's certified cap. Links, retracts and each run's last cut end
-/// in exact path, as do native splines and wear-compensated moves.
+/// to every block. Otherwise follows the emitter without emitting, by the
+/// same rules: a run blends only [blend_candidate] lines, rotaries locked,
+/// of one operation and tool that continue into another such line, within
+/// the operation's certified cap. Links, retracts, turns and each run's last
+/// cut end in exact path, as do native spline sources and wear-compensated
+/// moves.
 pub fn controller_blend_mm(
     request: &Request<'_>,
     dialect: &dyn Dialect,
@@ -465,29 +466,14 @@ pub fn controller_blend_mm(
     let budget = request
         .lowering_options
         .map_or_else(ToleranceBudget::finishing, |o| o.tolerance);
-    let blend_mm = if options.path_mode == Some(PathMode::Blend)
-        && dialect.id() == "linuxcnc-tcp"
-        && request.machine.rotaries().is_empty()
-    {
-        blend_tolerance_mm(budget, options.blend_tolerance_mm.unwrap_or(0.01))
-    } else {
-        0.0
-    };
-    let native: std::collections::BTreeSet<_> =
-        if options.native_splines && dialect.supports_xy_cubic_splines() {
-            request
-                .lowered
-                .splines
-                .iter()
-                .map(|s| (s.op, s.source.span, s.source.index))
-                .collect()
-        } else {
-            Default::default()
-        };
+    let blend_mm = emit::path_blend_mm(request.machine, dialect, options, budget);
+    let splines = emit::spline_sources(request, dialect, options);
+    let linear = emit::linear_format(request.machine, options, dialect.descriptor());
+    let frame = Frame::new(request.setup.work_from_part);
     let line = |motion: &TcpMove| {
-        blend_candidate(motion)
-            && !native.contains(&(motion.op, motion.source.span, motion.source.index))
-            && motion.from != motion.to
+        frame
+            .as_ref()
+            .is_ok_and(|&frame| emit::blend_line(motion, frame, linear, &splines).unwrap_or(false))
     };
     let mut blends = Vec::new();
     let mut tool = None;

@@ -703,9 +703,18 @@ fn decode_segments(
                 MoveKind::Rapid | MoveKind::Linear => {}
             }
         }
+        // With the physical and programmed rotary coordinates held, a
+        // straight TCP block maps tip displacement to carriage displacement
+        // by a rigid rotation. Thus the same bound widens the tip sweep and
+        // each linear joint range below. A full turn can preserve the tool
+        // direction, so compare actual angles including winding.
+        let unsupported_tcp = motion.interp == Interpolation::Tcp
+            && (!matches!(motion.kind, MoveKind::Linear)
+                || segment.start_machine_rotary() != segment.end_machine_rotary()
+                || naive_bound > 0.0);
         if bound > 0.0
             && (!bound.is_finite()
-                || motion.interp == Interpolation::Tcp
+                || unsupported_tcp
                 || motion.has_rotary_motion()
                 || matches!(motion.kind, MoveKind::Spline(_))
                 || (naive_bound > 0.0 && matches!(motion.kind, MoveKind::Arc { .. }))

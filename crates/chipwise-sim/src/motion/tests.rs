@@ -813,3 +813,38 @@ fn playback_segments_carry_move_type_feed_and_spindle_speed() {
         serde_json::json!([8000.0, 8000.0, 8000.0, 8000.0])
     );
 }
+
+#[test]
+fn tcp_blend_bounds_both_legs_but_never_a_turn_or_a_rapid() {
+    let machine = pm728();
+    let config = MachineConfig {
+        tcp: Some(TcpCodes::default()),
+        rotary_a: Some(ReadbackRotary::default()),
+        ..MachineConfig::default()
+    };
+    let run = |last: &str| {
+        decode(
+            &format!("G21 G90 G94\nG43.4\nG64 P0.015 Q0\nG1 X1 F100\nG61\n{last}\nM2"),
+            &config,
+            machine.as_ref(),
+            &[],
+            None,
+        )
+    };
+    let locked = run("G1 Y1");
+    assert_eq!(locked.moves.len(), 2, "{:?}", locked.findings);
+    for leg in &locked.moves {
+        assert_eq!(leg.interp, Interpolation::Tcp);
+        near(leg.blend_mm, 0.015);
+    }
+    // G61 takes effect at the next corner. Its incoming leg still
+    // carries the preceding allowance.
+    for last in ["G1 Y1 A15", "G1 Y1 A360", "G0 Y1"] {
+        let result = run(last);
+        assert!(
+            result.findings.iter().any(|f| f.code == "unbounded_blend"),
+            "{last}: {:?}",
+            result.findings
+        );
+    }
+}

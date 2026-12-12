@@ -12,14 +12,19 @@ use super::*;
 const OP: &str = "a0";
 const TOOL_RADIUS: f64 = 0.4;
 
-/// The three-axis profile without machine bodies.
-fn bare_xyz() -> MachineModel {
-    let mut profile = profiles::named("xyz").unwrap().machine().clone();
+/// A built-in profile without machine bodies.
+fn bare(name: &str) -> MachineModel {
+    let mut profile = profiles::named(name).unwrap().machine().clone();
     profile.additional_fields.remove("bodies");
     profile
         .additional_fields
         .remove("body_collision_exclusions");
     MachineModel::from_machine(&profile).unwrap()
+}
+
+/// The three-axis profile without machine bodies.
+fn bare_xyz() -> MachineModel {
+    bare("xyz")
 }
 
 /// Half the post share of the tolerance budget: the most a blend may take.
@@ -55,10 +60,22 @@ fn certify_moves(
     memo: Option<&product::BlendMemo>,
     set_moves: impl FnOnce(&mut chipwise_kinematics::Lowered),
 ) -> tcp::Options {
+    certify_at(machine, a_axis(0.0), gap, edit, memo, set_moves)
+}
+
+/// [certify_moves], facing the flat the part-frame tool `axis` points out of.
+fn certify_at(
+    machine: &MachineModel,
+    axis: [f64; 3],
+    gap: Option<f64>,
+    edit: impl FnOnce(&mut tcp::Options),
+    memo: Option<&product::BlendMemo>,
+    set_moves: impl FnOnce(&mut chipwise_kinematics::Lowered),
+) -> tcp::Options {
     let mut case = four_flat();
     let mut setup = Setup::default();
     let stock = blank(&case);
-    let index = index(machine, &setup, a_axis(0.0), [0.0; 6]);
+    let index = index(machine, &setup, axis, [0.0; 6]);
     let path = Planner {
         case: &case,
         machine,
@@ -305,6 +322,91 @@ fn a_remembered_certification_gives_the_same_caps_and_sweeps_nothing_twice() {
     );
     assert_eq!(capped.operation_blend_caps_mm[OP], 0.001);
     assert_eq!(memo.counts(), (2, 4));
+}
+
+/// The side flat, faced with the tool along part +Y on a table, a head and a
+/// mixed machine.
+const SIDE_MACHINES: [&str; 3] = ["xyza-table", "xyzbc-head-head", "xyzbc-head-table"];
+
+/// From #550: facing a side flat at a locked index certifies the cap that
+/// facing the top flat on three axes does, on a table, a head and a mixed
+/// machine. Swept along work +Z, the flat end would lie across the block
+/// and the cap would be zero. An obstacle inside the margin still keeps it
+/// exact.
+#[test]
+fn a_locked_side_index_blends_like_the_three_axis_top() {
+    let top = certified(&bare_xyz(), None, |_| {}).operation_blend_caps_mm[OP];
+    assert!((top - half_post_share()).abs() < 1e-9, "{top}");
+    let margin = 2.0 * half_post_share();
+    for profile in SIDE_MACHINES {
+        let machine = bare(profile);
+        let side = |gap| certify_at(&machine, a_axis(90.0), gap, |_| {}, None, |_| {});
+        let clear = side(None);
+        assert_eq!(clear.path_mode, Some(PathMode::Blend), "{profile}");
+        assert_eq!(clear.operation_blend_caps_mm[OP], top, "{profile}");
+        assert_eq!(
+            side(Some(0.25 * margin)).operation_blend_caps_mm[OP],
+            0.0,
+            "{profile}"
+        );
+        assert_eq!(
+            side(Some(8.0 * margin)).operation_blend_caps_mm[OP],
+            top,
+            "{profile}"
+        );
+    }
+}
+
+/// From #550: the memo names each swept pose by its tool axis as well as
+/// its tip. The side facing's tips with the table turned back to A0 point
+/// the flat end across the block: another question, answered afresh.
+#[test]
+fn a_remembered_blend_is_keyed_by_the_locked_tool_axis() {
+    let machine = bare("xyza-table");
+    let memo = product::BlendMemo::default();
+    let side = |set_moves: fn(&mut chipwise_kinematics::Lowered)| {
+        certify_at(&machine, a_axis(90.0), None, |_| {}, Some(&memo), set_moves)
+            .operation_blend_caps_mm[OP]
+    };
+    assert!((side(|_| {}) - half_post_share()).abs() < 1e-9);
+    assert_eq!(side(|_| {}), side(|_| {}));
+    assert_eq!(memo.counts(), (2, 1));
+    let upright = side(|lowered| {
+        for item in &mut lowered.items {
+            if let LoweredItem::Move(motion) = item {
+                motion.from[3] = 0.0;
+                motion.to[3] = 0.0;
+            }
+        }
+    });
+    assert_eq!(upright, 0.0);
+    assert_eq!(memo.counts(), (2, 2));
+}
+
+/// From #550: with no path mode the controller rounds turning moves too,
+/// which are not swept. A rotary machine's operations stay unchecked, as
+/// before, even where every cut holds its index.
+#[test]
+fn controller_rounding_on_a_rotary_machine_stays_unchecked() {
+    for profile in SIDE_MACHINES {
+        let options = certify_at(
+            &bare(profile),
+            a_axis(90.0),
+            None,
+            |options| options.path_mode = None,
+            None,
+            |_| {},
+        );
+        assert_eq!(options.path_mode, None, "{profile}");
+        assert!(options.operation_blend_caps_mm.is_empty(), "{profile}");
+        assert_eq!(options.unchecked_blends.len(), 1, "{profile}");
+        assert_eq!(options.unchecked_blends[0].operation, OP);
+        assert_eq!(options.unchecked_blends[0].at, None);
+        assert_eq!(
+            options.unchecked_blends[0].reason,
+            "rotary moves are not swept with corner rounding"
+        );
+    }
 }
 
 #[test]
