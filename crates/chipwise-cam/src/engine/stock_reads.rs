@@ -33,18 +33,13 @@ use inputs::TrialInputs;
 
 type Answer<T> = Result<T, StockError>;
 type Check = Box<dyn Fn(&dyn StockView) -> bool + Send + Sync>;
+/// Replays a trial commit on another stock: no answer when the outcome
+/// differs, else the successor to check, if the commit succeeded.
+type Replay = Box<dyn Fn(&dyn StockView) -> Option<Option<Arc<dyn StockView>>> + Send + Sync>;
 
 // A large record falls back to the complete snapshot key. The retained
 // evidence and the operation result also share the read table's byte budget.
 const MAX_EVIDENCE_BYTES: usize = 16 * 1024 * 1024;
-
-// Each trial commit nests its successor's record inside its own, and
-// sealing, replaying and dropping a record walk that nesting recursively.
-// A planner that commits pass after pass on each result (a rest rough
-// over a fin field made thousands) falls back to the complete snapshot key
-// past this depth, before the walk can overflow a worker's stack.
-// Replaying so long a chain would cost about as much as planning again.
-const MAX_TRIAL_DEPTH: usize = 64;
 
 // A matching operation key certifies material queries, even if a different
 // sequence of cuts produced it. Trial commits, cutting history and the last
@@ -52,15 +47,14 @@ const MAX_TRIAL_DEPTH: usize = 64;
 enum Evidence {
     Material(Check),
     Replay(Check),
-}
-
-impl Evidence {
-    fn holds(&self, stock: &dyn StockView, same_material: bool) -> bool {
-        match self {
-            Self::Material(check) => same_material || check(stock),
-            Self::Replay(check) => check(stock),
-        }
-    }
+    /// A trial commit, and the record of its successor's questions among
+    /// the log's records. A planner can commit thousands of trials each on
+    /// the result of the last, so records are a flat list walked in a loop,
+    /// never nested.
+    Trial {
+        replay: Replay,
+        successor: usize,
+    },
 }
 
 struct SizedCheck {
@@ -88,9 +82,15 @@ impl SizedCheck {
 
 enum PendingCheck {
     Ready(SizedCheck),
-    /// Distance sources and trial successors keep accepting questions until
+    /// Distance sources keep accepting questions until
     /// the planner returns. Freeze their evidence before charging the entry.
     Deferred(Box<dyn FnOnce() -> Option<SizedCheck> + Send>),
+    /// The successor keeps recording until the planner returns.
+    Trial {
+        replay: Replay,
+        bytes: usize,
+        successor: Arc<Reads>,
+    },
 }
 
 /// Questions being recorded while one operation plans.
@@ -98,8 +98,6 @@ enum PendingCheck {
 pub(crate) struct Reads {
     recording: Mutex<Option<Recording>>,
     full_record: bool,
-    /// How many trial commits this log's stock is the successor of.
-    depth: usize,
     /// Kept whether or not the questions are, and shared with the reads of
     /// trial successors.
     seen: Arc<Seen>,
@@ -128,6 +126,25 @@ struct Recording {
     tiles: Option<StockReadTiles>,
 }
 
+// Dropping a chain of unsealed trial successors one inside the next would
+// recurse once per trial. Take each successor's recording out instead.
+impl Drop for Recording {
+    fn drop(&mut self) {
+        let mut checks = std::mem::take(&mut self.checks);
+        while let Some(pending) = checks.pop() {
+            if let PendingCheck::Trial { successor, .. } = pending
+                && let Some(reads) = Arc::into_inner(successor)
+                && let Some(mut recording) = reads
+                    .recording
+                    .into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+            {
+                checks.append(&mut recording.checks);
+            }
+        }
+    }
+}
+
 impl Reads {
     pub(crate) fn new() -> Self {
         Self::with_full_record(false)
@@ -142,7 +159,6 @@ impl Reads {
         Self {
             recording: Mutex::new(Some(Recording::default())),
             full_record,
-            depth: 0,
             seen: Arc::default(),
         }
     }
@@ -151,7 +167,6 @@ impl Reads {
     fn successor(&self) -> Self {
         Self {
             seen: self.seen.clone(),
-            depth: self.depth + 1,
             ..Self::with_full_record(self.full_record)
         }
     }
@@ -229,34 +244,60 @@ impl Reads {
         self.seal()
     }
 
-    /// Detach the log even if a caller kept a trial successor. Further
-    /// queries cannot mutate the checks held by the cache.
+    /// Detach the log, and its trial successors' logs, even if a caller
+    /// kept a trial successor. Further queries cannot mutate the checks held
+    /// by the cache.
     fn seal(&self) -> Option<ReadLog> {
-        let recording = self.recording.lock().expect("stock read log").take()?;
-        let mut bytes = size_of::<ReadLog>()
-            + 2 * size_of::<usize>()
-            + recording.checks.len() * size_of::<Evidence>();
-        if let Some(tiles) = &recording.tiles {
+        let mut root = self.recording.lock().expect("stock read log").take()?;
+        let tiles = root.tiles.take();
+        let mut bytes = size_of::<ReadLog>() + 2 * size_of::<usize>();
+        if let Some(tiles) = &tiles {
             bytes = bytes.saturating_add(2 * size_of::<usize>() + tiles.retained_bytes());
         }
-        if bytes > MAX_EVIDENCE_BYTES {
-            return None;
-        }
-        let mut checks = Vec::with_capacity(recording.checks.len());
-        for pending in recording.checks {
-            let check = match pending {
-                PendingCheck::Ready(check) => check,
-                PendingCheck::Deferred(freeze) => freeze()?,
-            };
-            bytes = bytes.saturating_add(check.bytes);
+        let mut records: Vec<Box<[Evidence]>> = vec![Box::default()];
+        let mut unsealed = vec![(0, root)];
+        while let Some((index, mut recording)) = unsealed.pop() {
+            let pending = std::mem::take(&mut recording.checks);
+            bytes = bytes
+                .saturating_add(size_of::<Box<[Evidence]>>())
+                .saturating_add(pending.len() * size_of::<Evidence>());
             if bytes > MAX_EVIDENCE_BYTES {
                 return None;
             }
-            checks.push(check.verify);
+            let mut checks = Vec::with_capacity(pending.len());
+            for pending in pending {
+                let check = match pending {
+                    PendingCheck::Ready(check) => check,
+                    PendingCheck::Deferred(freeze) => freeze()?,
+                    PendingCheck::Trial {
+                        replay,
+                        bytes,
+                        successor,
+                    } => {
+                        let recording =
+                            successor.recording.lock().expect("stock read log").take()?;
+                        unsealed.push((records.len(), recording));
+                        records.push(Box::default());
+                        SizedCheck {
+                            bytes,
+                            verify: Evidence::Trial {
+                                replay,
+                                successor: records.len() - 1,
+                            },
+                        }
+                    }
+                };
+                bytes = bytes.saturating_add(check.bytes);
+                if bytes > MAX_EVIDENCE_BYTES {
+                    return None;
+                }
+                checks.push(check.verify);
+            }
+            records[index] = checks.into();
         }
         Some(ReadLog {
-            checks: checks.into(),
-            tiles: recording.tiles.map(Arc::new),
+            records: records.into(),
+            tiles: tiles.map(Arc::new),
             bytes,
             material_key: None,
             plan_ms: None,
@@ -267,7 +308,9 @@ impl Reads {
 /// Every stock question an operation's planner asked, with its answer.
 #[derive(Clone)]
 pub(crate) struct ReadLog {
-    checks: Arc<[Evidence]>,
+    /// The questions asked of the planner's stock first, then those asked
+    /// of each trial successor.
+    records: Arc<[Box<[Evidence]>]>,
     material_key: Option<[u8; 32]>,
     tiles: Option<Arc<StockReadTiles>>,
     bytes: usize,
@@ -297,7 +340,35 @@ impl ReadLog {
 
     /// Whether this stock answers every recorded question as before.
     pub(crate) fn holds(&self, stock: &dyn StockView) -> bool {
-        self.checks.iter().all(|check| check.holds(stock, false))
+        self.answers(stock, false)
+    }
+
+    /// A matching material key certifies the material questions asked of
+    /// the planner's stock, not those asked of trial successors.
+    fn answers(&self, stock: &dyn StockView, same_material: bool) -> bool {
+        let mut successors: Vec<(usize, Arc<dyn StockView>)> = Vec::new();
+        let holds = |record: usize,
+                     stock: &dyn StockView,
+                     same_material: bool,
+                     successors: &mut Vec<(usize, Arc<dyn StockView>)>| {
+            self.records[record].iter().all(|check| match check {
+                Evidence::Material(check) => same_material || check(stock),
+                Evidence::Replay(check) => check(stock),
+                Evidence::Trial { replay, successor } => replay(stock).is_some_and(|next| {
+                    successors.extend(next.map(|next| (*successor, next)));
+                    true
+                }),
+            })
+        };
+        if !holds(0, stock, same_material, &mut successors) {
+            return false;
+        }
+        while let Some((record, stock)) = successors.pop() {
+            if !holds(record, stock.as_ref(), false, &mut successors) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Every read must have a complete footprint before the material of the
@@ -315,11 +386,7 @@ impl ReadLog {
         material_key: Option<[u8; 32]>,
     ) -> Option<HeldBy> {
         if material_key.is_some() && material_key == self.material_key {
-            return self
-                .checks
-                .iter()
-                .all(|check| check.holds(stock, true))
-                .then_some(HeldBy::Material);
+            return self.answers(stock, true).then_some(HeldBy::Material);
         }
         if self.tiles.as_ref().is_some_and(|tiles| tiles.holds(stock)) {
             Some(HeldBy::Tiles)
@@ -447,32 +514,31 @@ impl Recorder<'_> {
         if !self.reads().recording() {
             return result;
         }
-        if self.reads().depth >= MAX_TRIAL_DEPTH {
-            self.reads().opaque();
-            return result;
-        }
         let Some(inputs) = TrialInputs::new(path, tools) else {
             self.reads().opaque();
             return result;
         };
         let after = Arc::new(self.reads().successor());
         let expected_error = result.as_ref().err().map(input_key);
-        let child = after.clone();
         let heap = inputs.retained_bytes();
-        self.reads().defer(heap, move || {
-            let successor = child.seal()?;
-            let bytes = heap.saturating_add(successor.retained_bytes());
-            Some(SizedCheck::replay(
-                Box::new(move |stock| {
-                    match (expected_error, inputs.commit(stock, options, prepared)) {
-                        (None, Ok(next)) => successor.holds(next.as_ref()),
-                        (Some(Some(key)), Err(error)) => input_key(&error) == Some(key),
-                        _ => false,
-                    }
-                }),
-                bytes,
-            ))
+        let replay: Replay = Box::new(move |stock| {
+            match (expected_error, inputs.commit(stock, options, prepared)) {
+                (None, Ok(next)) => Some(Some(next)),
+                (Some(Some(key)), Err(error)) => (input_key(&error) == Some(key)).then_some(None),
+                _ => None,
+            }
         });
+        // The successor's own questions are charged when it is sealed.
+        let bytes = size_of_val(&*replay).saturating_add(heap);
+        self.reads().enqueue(
+            PendingCheck::Trial {
+                replay,
+                bytes,
+                successor: after.clone(),
+            },
+            bytes,
+            |_| false,
+        );
         result.map(|next| {
             Arc::new(Recorder {
                 inner: View::Owned(next),
