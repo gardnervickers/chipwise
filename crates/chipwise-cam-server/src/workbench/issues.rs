@@ -81,6 +81,7 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "severity": "blocks-post",
             "source": "readiness",
             "kind": blocker["kind"],
+            "diagnostic": blocker["diagnostic"],
             "text": blocker["text"],
             "target": blocker["target"],
             "fix": blocker["fix"],
@@ -170,6 +171,8 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "workholdingFindings": note["workholdingFindings"],
             "overhangMm": note["overhangMm"],
             "coolantCause": note["coolantCause"],
+            "diagnostic": note["diagnostic"],
+            "cause": note["cause"],
             "at": Value::Null,
             "acceptable": false,
         }));

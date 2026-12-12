@@ -3,7 +3,7 @@
 use crate::calculator::{
     CalculationOptions, CalculationOutcome, DefaultOptions, RangeAdjustment,
     machine_limited_surface_speed, resolve_adjusted_surface_speed, resolve_defaults,
-    resolve_surface_speed, slowed_speed_warning,
+    slowed_speed_cause,
 };
 use crate::coolant::{CoolantMode, coolant_for_cut, is_plastics};
 use crate::cutting_speed::{AutomaticSpeedOptions, resolve_adjusted_automatic_surface_speed};
@@ -602,10 +602,9 @@ fn solve_profiled(
             speed.source, speed.basis
         ));
     }
-    let (mut surface, mut warnings) = if let Some(speed) = automatic_speed.as_ref() {
-        (speed.surface_speed_m_min, speed.warnings.clone())
-    } else if speed_scale == 1.0 {
-        resolve_surface_speed(&speed_profiles, &defaults, options.surface_speed)?
+    let (mut surface, mut warnings, mut causes) = if let Some(speed) = automatic_speed.as_ref() {
+        let (warnings, causes) = speed.messages();
+        (speed.surface_speed_m_min, warnings, causes)
     } else {
         let adjusted = resolve_adjusted_surface_speed(
             &speed_profiles,
@@ -616,8 +615,11 @@ fn solve_profiled(
                 scale: speed_scale,
             },
         );
-        defaults.get_mut("surface_speed").unwrap().final_range = adjusted.source;
-        adjusted.effective?
+        if speed_scale != 1.0 {
+            defaults.get_mut("surface_speed").unwrap().final_range = adjusted.source;
+        }
+        let (surface, warnings) = adjusted.effective?;
+        (surface, warnings, adjusted.causes)
     };
     // An intent keeps automatic speed in its preset's part of the range.
     if let Some(window) = speed_window.filter(|_| options.surface_speed.is_none()) {
@@ -825,11 +827,13 @@ fn solve_profiled(
             slower.constraints.surface_speed_m_min.minimum = floor;
             let slowed = solve(&mut slower);
             if feasible_profile_cut(&slowed) {
-                warnings.push(slowed_speed_warning(
+                let cause = slowed_speed_cause(
+                    current,
                     slower.constraints.surface_speed_m_min,
                     tool,
                     machine,
-                ));
+                );
+                cause.emit(&mut warnings, &mut causes);
                 request = slower;
                 attempt = slowed;
             }
@@ -843,6 +847,7 @@ fn solve_profiled(
         request,
         best_attempt: None,
         warnings,
+        causes,
     };
     let (reference, selected) = match attempt {
         Ok(results) => results,
@@ -875,7 +880,7 @@ fn solve_profiled(
             load["selected_reference_force_ratio"] =
                 json!(result.cutting_force_n / load["reference_force_n"].as_f64().unwrap());
             result.workholding_diagnostics = Some(load.clone());
-            calculation.warnings.extend(result.warnings.clone());
+            Cause::append(&mut calculation.warnings, &mut calculation.causes, &result);
             calculation.result = Some(result);
         }
         Err(error) => {

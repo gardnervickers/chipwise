@@ -2148,15 +2148,11 @@ impl CutContext<'_> {
                 cut[key] = value.clone();
             }
         }
-        let (readouts, over_limit, rubbing) = data.readouts(&cut, wanted, self.machine);
+        let (readouts, over_limit, measured) = data.readouts(&cut, wanted, self.machine);
+        if let Some(causes) = measured {
+            values["causes"] = json!(causes);
+        }
         let notes = values["notes"].as_array_mut().expect("cutting data notes");
-        // Report the selected feed and engagement, including any overrides.
-        notes.retain(|note| {
-            !note.as_str().is_some_and(|note| {
-                cutting::is_low_chip_note(note) || cutting::is_provenance_note(note)
-            })
-        });
-        notes.extend(rubbing.map(Value::String));
         let spring_passes = if outside_profile {
             wanted
                 .get("spring_passes")

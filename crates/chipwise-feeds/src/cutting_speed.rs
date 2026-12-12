@@ -21,6 +21,21 @@ pub struct AutomaticSpeedResolution {
     pub below_source_minimum: bool,
     pub warnings: Vec<String>,
 }
+impl AutomaticSpeedResolution {
+    pub(crate) fn messages(&self) -> (Vec<String>, Vec<Cause>) {
+        let mut warnings = self.warnings.clone();
+        let mut causes = Vec::new();
+        if let Some(cause) = Cause::spindle_limit(
+            self.max_rpm,
+            self.surface_speed_m_min.maximum,
+            self.source_range_m_min.minimum,
+        ) {
+            cause.emit(&mut warnings, &mut causes);
+        }
+        (warnings, causes)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutomaticSpeedOptions {

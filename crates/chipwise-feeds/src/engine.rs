@@ -659,6 +659,7 @@ impl<'a> Evaluator<'a> {
         let mut sorted_utilization = utilization.clone();
         sorted_utilization.sort_by(|a, b| b.1.total_cmp(&a.1));
         let mut warnings = vec![];
+        let mut causes = vec![];
         if let Some(radius) = surface
             .get("min_full_feed_arc_radius_mm")
             .and_then(|v| v.as_f64())
@@ -671,10 +672,31 @@ impl<'a> Evaluator<'a> {
             && !drill_like
             && deflection > ROUGHING_DEFLECTION_WARNING_SCALE * tool.max_deflection_mm
         {
-            warnings.push(format!("The tool deflects about {deflection:.3} mm, {:.1}x its {:.3} mm limit{}. Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.", deflection / tool.max_deflection_mm, tool.max_deflection_mm, constraints.max_deflection_mm.map(|cap| format!(" (roughing allows up to {cap:.3} mm)")).unwrap_or_default()));
+            let text = format!(
+                "The tool deflects about {deflection:.3} mm, {:.1}x its {:.3} mm limit{}. Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.",
+                deflection / tool.max_deflection_mm,
+                tool.max_deflection_mm,
+                constraints
+                    .max_deflection_mm
+                    .map(|cap| format!(" (roughing allows up to {cap:.3} mm)"))
+                    .unwrap_or_default()
+            );
+            Cause::new(
+                CauseCode::Deflection,
+                deflection,
+                tool.max_deflection_mm,
+                None,
+                text,
+            )
+            .emit(&mut warnings, &mut causes);
         }
         if chip_below_minimum {
-            warnings.push(format!("Actual maximum chip thickness {max_chip:.4} mm is below the chipload range minimum {:.4} mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.", constraints.chipload_mm.minimum));
+            let minimum = constraints.chipload_mm.minimum;
+            let text = format!(
+                "Actual maximum chip thickness {max_chip:.4} mm is below the chipload range minimum {minimum:.4} mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed."
+            );
+            Cause::new(CauseCode::ThinChip, max_chip, minimum, None, text)
+                .emit(&mut warnings, &mut causes);
         }
         CutResult {
             rpm,
@@ -723,6 +745,7 @@ impl<'a> Evaluator<'a> {
             specific_cutting_energy_kw_per_cm3_min: unit_power,
             thrust_force_n: thrust,
             warnings,
+            causes,
             spindle_range,
             surface_diagnostics: Some(surface),
             ..CutResult::default()

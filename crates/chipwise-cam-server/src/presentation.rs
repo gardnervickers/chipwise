@@ -386,29 +386,9 @@ pub(crate) fn snapshot(
                 note["reason"] = json!(reason);
                 notes.push(note);
             }
-            // One note per tool the spindle holds below the material's speed.
-            let mut limited = HashSet::new();
-            for view in setups.iter().flat_map(|setup| rows(&setup["ops"])) {
-                let Some(limit) = view["speedLimit"].as_str() else {
-                    continue;
-                };
-                if view["enabled"] == false || !limited.insert(view["toolId"].to_string()) {
-                    continue;
-                }
-                let tool = match (
-                    view["toolNumber"].as_u64(),
-                    view["toolDescription"].as_str(),
-                ) {
-                    (Some(n), Some(description)) => format!("T{n} {description}"),
-                    (None, Some(description)) => description.to_owned(),
-                    _ => "This tool".to_owned(),
-                };
-                notes.push(issue(
-                    "speed_limit",
-                    &format!("{tool}: {limit}"),
-                    json!({"op":view["id"]}),
-                ));
-            }
+            notes.extend(speed_limit_notes(
+                setups.iter().flat_map(|setup| rows(&setup["ops"])),
+            ));
             // A cut the vise jaws hold above the bottom of the part leaves
             // the rest of that side standing, which the toolpath's own
             // height does not say. A note, not a warning: a one-setup vise
@@ -723,30 +703,72 @@ pub(crate) fn names_features_without_cut(note: &Value) -> bool {
 }
 
 /// The plan's own readiness notes the Issues list shows. A rubbing note is a
-/// calculator message, listed only when it is a real problem: advice such as
-/// that plastic spring passes may rub is not.
+/// calculator cause, listed only when its code is a real problem: advice such
+/// as that plastic spring passes may rub carries none.
 fn listed_plan_note(note: &Value, verified: bool) -> bool {
     match note["kind"].as_str() {
         Some(
             "coolant_fallback" | "workholding_adequacy_warning" | "vise_grip" | "chip_evacuation",
         ) => true,
-        Some("rubbing") => note["text"]
-            .as_str()
-            .is_some_and(calculator_notes::is_problem),
+        Some("rubbing") => serde_json::from_value::<chipwise_feeds::Cause>(note["cause"].clone())
+            .is_ok_and(|cause| calculator_notes::is_problem(cause.code)),
         Some("left") => !verified,
         _ => false,
     }
 }
 
 /// The typed facts a plan note carries beside its words.
-const NOTE_EVIDENCE: [&str; 6] = [
+const NOTE_EVIDENCE: [&str; 7] = [
     "diagnostic",
     "reason",
     "fix",
     "workholdingFindings",
     "overhangMm",
     "coolantCause",
+    "cause",
 ];
+
+/// One note per tool and typed cause the spindle holds below the speed it
+/// would cut at, at the first switched-on toolpath that says it.
+fn speed_limit_notes<'a>(views: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+    let mut limited: Vec<(&Value, chipwise_feeds::Cause)> = Vec::new();
+    let mut notes = Vec::new();
+    for view in views.filter(|view| view["enabled"] != false) {
+        for limit in rows(&view["speedLimit"]) {
+            let tool = &limit["tool"];
+            let Ok(cause) = serde_json::from_value::<chipwise_feeds::Cause>(limit["cause"].clone())
+            else {
+                continue;
+            };
+            let id = if tool["id"].is_null() {
+                tool
+            } else {
+                &tool["id"]
+            };
+            if limited
+                .iter()
+                .any(|(old, measurement)| *old == id && measurement.same_measurement(&cause))
+            {
+                continue;
+            }
+            limited.push((id, cause));
+            let name = match (tool["number"].as_u64(), tool["description"].as_str()) {
+                (Some(n), Some(description)) => format!("T{n} {description}"),
+                (None, Some(description)) => description.to_owned(),
+                _ => "This tool".to_owned(),
+            };
+            let text = limit["cause"]["text"].as_str().unwrap_or_default();
+            let mut note = issue(
+                "speed_limit",
+                &format!("{name}: {text}"),
+                json!({"op":view["id"], "tool":tool}),
+            );
+            note["cause"] = limit["cause"].clone();
+            notes.push(note);
+        }
+    }
+    notes
+}
 
 fn attach_planning_evidence(notes: &mut [Value], outcomes: &[chipwise_cam::OperationOutcome]) {
     for note in notes {
@@ -781,9 +803,12 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                 name.to_owned(),
             )
         });
+        // A cutter that rubs is its toolpath's, with that toolpath's fix.
         let scope = match kind.as_str() {
-            "chip_evacuation" | "leftOut" => note["target"]["op"].as_str(),
-            "workholding_adequacy_warning" | "vise_grip" => note["target"]["setup"].as_str(),
+            "chip_evacuation" | "leftOut" | "rubbing" => note["target"]["op"].as_str(),
+            "workholding_adequacy_warning" | "vise_grip" | "machine_fit" => {
+                note["target"]["setup"].as_str()
+            }
             _ => None,
         }
         .map(str::to_owned);
@@ -1354,32 +1379,56 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
                 || edit.duplicate_of.is_some()
                 || !edit.params.is_empty()
         });
-    // The calculator's messages are warnings only when they are a real
+    // The calculator's typed causes are warnings only when they are a real
     // problem; how a number was worked out and general advice are not
     // shown. An over-limit selection or a failed calculation is a warning.
     let limit_note = op.readouts["calculationNote"].as_str();
-    let declined = calculator_notes::declined(calculated);
-    let calculation_notes = (calculated["notes"].is_array() || limit_note.is_some()).then(|| {
-        let mut notes = calculated["notes"]
-            .as_array()
+    let causes = calculator_notes::causes(calculated);
+    let notes = calculated["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let mut calculation_notes =
+        calculator_notes::warnings(notes, &causes, calculator_notes::declined(calculated))
             .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter(|note| declined || is_speed_limit(note) || calculator_notes::is_problem(note))
             .map(|note| labels.text(note))
             .collect::<Vec<_>>();
-        if let Some(note) = limit_note.map(|note| labels.text(note))
-            && !notes
-                .iter()
-                .any(|known| note.contains(known.trim_end_matches('.')))
-        {
-            notes.push(note);
-        }
-        notes
-    });
+    if let Some(note) = limit_note.map(|note| labels.text(note))
+        && !calculation_notes
+            .iter()
+            .any(|known| note.contains(known.trim_end_matches('.')))
+    {
+        calculation_notes.push(note);
+    }
+    let calculation_notes = (!calculation_notes.is_empty()).then_some(calculation_notes);
     // A spindle too slow for the material is the machine's, not this
-    // toolpath's: the job notes say it once per tool.
-    let (speed_limit, calculation_notes) = split_speed_limit(calculation_notes);
+    // toolpath's: the job notes say it once per tool and cause, each with
+    // the tool whose calculation it is.
+    let tool_identity = |id: Option<&str>| {
+        let tool = id.and_then(|id| input.tool(id));
+        json!({"id":id, "number":tool.and_then(|tool| tool["number"].as_u64()),
+            "description":tool.map(tool_description)})
+    };
+    let calculated_tool = calculated["tool"].as_str().or(tool_id);
+    let mut speed_limit = Vec::new();
+    let all_causes =
+        causes
+            .iter()
+            .map(|cause| (calculated_tool, cause))
+            .chain(op.regions.iter().flat_map(|region| {
+                let tool = region.tool.as_deref();
+                region
+                    .calculation_causes
+                    .iter()
+                    .map(move |cause| (tool, cause))
+            }));
+    for (tool, cause) in all_causes.filter(|(_, cause)| calculator_notes::spindle(cause.code)) {
+        let entry = json!({"tool":tool_identity(tool), "cause":cause});
+        if !speed_limit.contains(&entry) {
+            speed_limit.push(entry);
+        }
+    }
     let skipped_features = rows(&outcome["skippedFeatures"])
         .map(|skipped| {
             let mut feature = skipped.clone();
@@ -1401,10 +1450,14 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
             "toolNumber":tool.and_then(|tool| tool["number"].as_u64()),
             "rpm":region.spindle_rpm,"feed":region.feed_mm_min,"plunge":region.plunge_mm_min,
             "params":client_params(&region.params),
-            "calculationNotes":region.calculation_notes.iter()
-                .filter(|note| region_declined || calculator_notes::is_problem(note))
+            "calculationNotes":calculator_notes::warnings(
+                    region.calculation_notes.iter().map(String::as_str),
+                    &region.calculation_causes,
+                    region_declined,
+                )
+                .into_iter()
                 .map(|note| labels.text(note))
-                .filter(|note| !is_speed_limit(note)).collect::<Vec<_>>()})
+                .collect::<Vec<_>>()})
         })
         .collect::<Vec<_>>();
     let operation_tools = op
@@ -2049,23 +2102,6 @@ fn geometry_targets(geometry: &Value) -> Value {
     targets
 }
 
-fn is_speed_limit(note: &str) -> bool {
-    note.starts_with("Spindle maximum ") && note.contains(" rpm limits cutting speed to ")
-        || note.starts_with("No cut fits in the spindle-limited speed range")
-}
-
-/// The spindle-speed limit out of a toolpath's calculation notes, and the rest.
-fn split_speed_limit(notes: Option<Vec<String>>) -> (Option<String>, Option<Vec<String>>) {
-    let Some(notes) = notes else {
-        return (None, None);
-    };
-    let (limits, rest): (Vec<_>, Vec<_>) = notes.into_iter().partition(|note| is_speed_limit(note));
-    (
-        limits.into_iter().next(),
-        (!rest.is_empty()).then_some(rest),
-    )
-}
-
 /// The cause without the operation name and planning stages that precede it.
 fn switched_off_reason(reason: &str, name: &str) -> String {
     let mut text = reason;
@@ -2320,44 +2356,48 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_spindle_speed_limit_leaves_the_toolpath_notes() {
-        let limit = "Spindle maximum 10350 rpm limits cutting speed to 81.3 m/min, below the profile minimum of 400.1 m/min.";
-        let reach = "Stickout 12 mm cannot reach the floor.";
-        assert_eq!(
-            split_speed_limit(Some(vec![limit.into(), reach.into()])),
-            (Some(limit.into()), Some(vec![reach.into()]))
-        );
-        assert_eq!(
-            split_speed_limit(Some(vec![limit.into()])),
-            (Some(limit.into()), None)
-        );
-        assert_eq!(split_speed_limit(None), (None, None));
+    const DEFLECTS: &str = "The tool deflects about 0.040 mm, 2.0x its 0.020 mm limit. Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.";
+    const RUBS: &str = "Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.";
+    const TOP_SPEED: &str = "Spindle maximum 10350 rpm limits cutting speed to 81.3 m/min, below the profile minimum of 400.1 m/min.";
+
+    /// A calculator cause as the CAM carries it.
+    fn cause(code: &str, observed: f64, limit: f64, text: &str) -> Value {
+        let spindle = code.starts_with("feeds.spindle");
+        let mut cause = json!({"code":code, "observed":observed, "limit":limit,
+            "unit":if spindle { "m/min" } else { "mm" }, "text":text});
+        if spindle {
+            cause["spindle_max_rpm"] = json!(10350.);
+        }
+        cause
     }
 
-    /// Advice and how a number was worked out are not warnings: of a
-    /// calculation's messages a toolpath shows only the real problems on the
-    /// allowlist, and every message of a calculation that gave no feeds.
+    /// Advice and how a number was worked out are not warnings, even in a
+    /// problem's words: a toolpath shows the typed causes that are real
+    /// problems, whatever their words, and every message of a calculation
+    /// that gave no feeds. The spindle's causes leave the toolpath for the
+    /// job, each with the tool whose calculation it is.
     #[test]
-    fn a_toolpath_shows_only_the_calculators_real_problems() {
+    fn a_toolpath_shows_only_the_calculators_real_causes() {
         let advice = [
             "Aluminum chips can weld to the edge or be cut again. Use air blast to clear chips or mist for added lubrication.",
             "The bore feed accounts for its smallest tool-center orbit (5.000 mm diameter).",
             "Calculator limits: feed, power, torque",
-            "Roughing feed models full-width engagement when the first pass opens material.",
             cutting_spring_pass_note(),
+            // A problem's words without its cause.
+            DEFLECTS,
+            RUBS,
+            TOP_SPEED,
         ];
-        let deflects = "The tool deflects about 0.040 mm, 2.0x its 0.020 mm limit. Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.";
-        let rubs = "Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.";
-        let limit = "Spindle maximum 10350 rpm limits cutting speed to 81.3 m/min, below the profile minimum of 400.1 m/min.";
-        let notes: Vec<_> = advice
-            .iter()
-            .copied()
-            .chain([deflects, rubs, limit])
-            .collect();
-        let region = |feed: Option<f64>| -> chipwise_cam::OperationRegion {
-            serde_json::from_value(json!({"id":"r","name":"R","status":"planned",
-                "feed_mm_min":feed, "calculation_notes":notes, "params":{}}))
+        let bends = cause("feeds.deflection", 0.04, 0.02, "Bends.");
+        let thin = cause("feeds.thin_chip", 0.0084, 0.0748, "Thin.");
+        let top = cause("feeds.spindle_top_speed", 81.3, 400.1, TOP_SPEED);
+        // The slowest the spindle-limited search went, not the material's.
+        let slowed = cause("feeds.spindle_slowed", 40.0, 81.3, "Slowed.");
+        let causes = json!([bends, thin, top]);
+        let region = |tool: &str, feed: Option<f64>, causes: &Value| {
+            serde_json::from_value::<chipwise_cam::OperationRegion>(json!({"id":"r","name":"R",
+                "status":"planned","tool":tool,"feed_mm_min":feed,"calculation_notes":advice,
+                "calculation_causes":causes,"params":{}}))
             .unwrap()
         };
         let view = |calculated: Value, readouts: Value| {
@@ -2365,7 +2405,10 @@ mod tests {
             let op = Operation {
                 calculated: Some(calculated),
                 readouts,
-                regions: vec![region(Some(900.)), region(None)],
+                regions: vec![
+                    region("em6", Some(900.), &causes),
+                    region("em3", None, &json!([thin, slowed])),
+                ],
                 ..Operation::new(OpKind::Roughing)
             };
             operation_view(
@@ -2383,27 +2426,36 @@ mod tests {
             )
         };
         let shown = view(
-            json!({"spindle_rpm":10350., "feed_mm_min":900., "notes":notes}),
+            json!({"spindle_rpm":10350., "feed_mm_min":900., "tool":"em6", "notes":advice,
+                "causes":causes}),
             json!({"calculationNote":"The selected engagement or feed exceeds the modeled cutting limits."}),
         );
         assert_eq!(
             shown["calculationNotes"],
             json!([
-                deflects,
-                rubs,
+                "Bends.",
+                "Thin.",
                 "The selected engagement or feed exceeds the modeled cutting limits."
             ])
         );
-        assert_eq!(shown["speedLimit"], limit);
         assert_eq!(
             shown["regions"][0]["calculationNotes"],
-            json!([deflects, rubs])
+            json!(["Bends.", "Thin."])
         );
         // A calculation that gave no feeds says why in its messages.
+        let mut declined = json!(advice);
+        declined.as_array_mut().unwrap().push(json!("Thin."));
+        assert_eq!(shown["regions"][1]["calculationNotes"], declined);
+        // The operation's and its first region's top speed are one, with
+        // its numbers; the declined region's slowed speed is its own tool's.
+        let limits: Vec<_> = rows(&shown["speedLimit"])
+            .map(|limit| (limit["tool"]["id"].clone(), limit["cause"].clone()))
+            .collect();
         assert_eq!(
-            shown["regions"][1]["calculationNotes"],
-            json!(notes[..notes.len() - 1])
+            limits,
+            [(json!("em6"), top.clone()), (json!("em3"), slowed.clone())]
         );
+
         let failed = view(
             json!({"notes":["Stickout 12 mm cannot reach the floor."]}),
             json!({}),
@@ -2412,6 +2464,58 @@ mod tests {
             failed["calculationNotes"],
             json!(["Stickout 12 mm cannot reach the floor."])
         );
+        let advised = view(
+            json!({"spindle_rpm":10350., "feed_mm_min":900., "notes":advice}),
+            json!({}),
+        );
+        assert!(advised["calculationNotes"].is_null(), "{advised}");
+    }
+
+    /// Each tool and typed cause is its own job note, kept through grouping
+    /// with its own measurements and tool, even in identical words; the same
+    /// cause for the same tool in two toolpaths is said once.
+    #[test]
+    fn speed_limits_keep_each_tool_and_cause_through_grouping() {
+        let tool =
+            |id: &str, number: u64| json!({"id":id, "number":number, "description":"6 mm flat"});
+        let limit = |tool: Value, cause: Value| json!({"tool":tool, "cause":cause});
+        let same = "The spindle is slow.";
+        let views = [
+            json!({"id":"a", "speedLimit":[
+                limit(tool("em6", 1), cause("feeds.spindle_top_speed", 195.1, 400.1, same))]}),
+            json!({"id":"b", "speedLimit":[
+                limit(tool("em6", 1), cause("feeds.spindle_top_speed", 195.1, 400.1, "Different wording.")),
+                limit(tool("em6", 1), cause("feeds.spindle_slowed", 120.0, 195.1, same))]}),
+            json!({"id":"c", "speedLimit":[
+                limit(tool("em6b", 2), cause("feeds.spindle_top_speed", 195.1, 400.1, same))]}),
+            json!({"id":"d", "enabled":false, "speedLimit":[
+                limit(tool("em9", 3), cause("feeds.spindle_top_speed", 90.0, 400.1, same))]}),
+        ];
+        let notes = speed_limit_notes(views.iter());
+        assert_eq!(notes.len(), 3, "{notes:#?}");
+        let grouped = group_notes(notes);
+        let [group] = grouped.as_slice() else {
+            panic!("{grouped:#?}");
+        };
+        let targets: Vec<_> = rows(&group["targets"])
+            .map(|target| {
+                (
+                    target["op"].as_str().unwrap(),
+                    target["tool"]["number"].as_u64().unwrap(),
+                    target["cause"]["code"].as_str().unwrap(),
+                    target["cause"]["observed"].as_f64().unwrap(),
+                    target["cause"]["limit"].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                ("a", 1, "feeds.spindle_top_speed", 195.1, 400.1),
+                ("b", 1, "feeds.spindle_slowed", 120.0, 195.1),
+                ("c", 2, "feeds.spindle_top_speed", 195.1, 400.1),
+            ]
+        );
     }
 
     fn cutting_spring_pass_note() -> &'static str {
@@ -2419,12 +2523,42 @@ mod tests {
     }
 
     /// Of the plan's rubbing notes the Issues list keeps the cutter that rubs
-    /// at the feed it was given, not the advice that spring passes may.
+    /// by its typed cause, not advice that reads like it, and each toolpath's
+    /// stays its own with each cause's numbers.
     #[test]
     fn issues_list_rubbing_only_when_the_cutter_rubs() {
         let note = |kind: &str, text: &str| json!({"kind":kind, "severity":"warning", "text":text});
-        let rubs = "Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub.";
-        assert!(listed_plan_note(&note("rubbing", rubs), true));
+        let rubbing = |op: &str, observed: f64| {
+            let mut note = note("rubbing", "Rubs.");
+            note["target"] = json!({"op":op, "setup":"top"});
+            note["cause"] = cause("feeds.thin_chip", observed, 0.01, "Rubs.");
+            note
+        };
+        assert!(listed_plan_note(&rubbing("a", 0.004), true));
+        assert!(!listed_plan_note(&note("rubbing", RUBS), true));
+        let mut spindle = note("rubbing", RUBS);
+        spindle["cause"] = cause("feeds.spindle_top_speed", 81.3, 400.1, RUBS);
+        assert!(!listed_plan_note(&spindle, true));
+        let grouped = group_notes(vec![
+            rubbing("a", 0.004),
+            rubbing("a", 0.006),
+            rubbing("b", 0.004),
+        ]);
+        let observed: Vec<Vec<_>> = grouped
+            .iter()
+            .map(|group| {
+                rows(&group["targets"])
+                    .map(|target| (target["op"].clone(), target["cause"]["observed"].clone()))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            observed,
+            [
+                vec![(json!("a"), json!(0.004)), (json!("a"), json!(0.006))],
+                vec![(json!("b"), json!(0.004))],
+            ]
+        );
         assert!(!listed_plan_note(
             &note("rubbing", cutting_spring_pass_note()),
             true

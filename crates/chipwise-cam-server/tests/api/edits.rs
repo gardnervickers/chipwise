@@ -763,3 +763,44 @@ async fn custom_stock_accuracy_tracks_actual_grid_and_rejects_invalid_values() {
     let normal = get(&job.path(&format!("/sim?rev={}", rev(&restored)))).await;
     assert!(normal["stockPitchMm"][0].as_f64().unwrap() > 0.15);
 }
+
+/// Check the producer-to-workbench handoff independently of post formatting.
+#[tokio::test]
+async fn thin_chip_evidence_follows_the_edited_cut_and_clears_on_restore() {
+    let job = Job::cube().await;
+    let plan = job.plan(1).await;
+    let op = facing(&plan);
+    let id = op["id"].as_str().unwrap();
+    let feed = op["params"]["feed"]["value"].as_f64().unwrap();
+    let path = format!("/ops/{id}");
+    let rubbing = |job: &Value| {
+        job["readiness"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|note| note["kind"] == "rubbing" && note["target"]["op"] == id)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(rubbing(&plan).is_empty());
+    let low = job
+        .edit(
+            "PATCH",
+            &path,
+            json!({"params":{"feed":feed / 100.}}),
+            rev(&plan),
+        )
+        .await;
+    let notes = rubbing(&low["job"]);
+    assert_eq!(notes.len(), 1, "{}", low["op"]);
+    let cause = &notes[0]["cause"];
+    assert_eq!(cause["code"], "feeds.thin_chip");
+    assert_eq!(cause["unit"], "mm");
+    let actual = cause["observed"].as_f64().unwrap();
+    assert!(actual > 0. && actual < cause["limit"].as_f64().unwrap());
+    assert_eq!(notes[0]["targets"][0]["cause"], *cause);
+    let restored = job
+        .edit("PATCH", &path, json!({"params":{"feed":feed}}), rev(&low))
+        .await;
+    assert!(rubbing(&restored["job"]).is_empty());
+}

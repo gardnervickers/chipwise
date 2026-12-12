@@ -11,8 +11,8 @@ use chipwise_feeds::{
     path_feed::{PlanarFeedInput, PlanarFeedReference, Side, planar_circular_feed},
 };
 use chipwise_feeds::{
-    CommandStatus, EngagementRequest, ProgrammedCut, deflection_limited_engagement,
-    evaluate_programmed_cut,
+    Cause, CauseCode, CommandStatus, EngagementRequest, ProgrammedCut,
+    deflection_limited_engagement, evaluate_programmed_cut,
 };
 use chipwise_ops_prismatic::holes::BoreOrbits;
 use serde::Deserialize;
@@ -95,31 +95,6 @@ fn floor_overlap_width(diameter: f64, corner_radius: f64) -> f64 {
 const POWER_FRACTION: f64 = 0.85;
 pub(crate) const SOLID_ENTRY_ROUGHING_STEP_RATIO: f64 = 0.35;
 pub(crate) const PLASTIC_SPRING_PASS_NOTE: &str = "Spring passes retrace the finished surface at 0.0000 mm nominal chip thickness and may rub or heat the plastic.";
-
-pub(crate) fn is_low_chip_note(note: &str) -> bool {
-    note.starts_with("Actual maximum chip thickness ")
-}
-
-/// Calculator notes that say where a value came from rather than warn about
-/// the cut. Toolpaths report only warnings (#92).
-const PROVENANCE_NOTES: &[&str] = &[
-    "Generic cutting-speed starting values",
-    "Facing speed uses generic",
-    "Spot drilling uses a generic",
-    "Drilling speed uses a broad plastics baseline",
-    "Generic carbide cast-iron speed",
-    "Spindle speed is capped using the modeled contact diameter",
-    "Feed is converted to the tool-centre path",
-    "This cut is limited by machine power. The planner reserves",
-];
-
-pub(crate) fn is_provenance_note(note: &str) -> bool {
-    PROVENANCE_NOTES
-        .iter()
-        .any(|prefix| note.starts_with(prefix))
-        || note.starts_with("Spindle maximum ")
-            && note.contains(" lowers the profile's upper cutting speed bound ")
-}
 
 fn reserve_power(machine: &mut MachineProfile) {
     machine.power_scale = machine.power_scale.min(POWER_FRACTION);
@@ -455,10 +430,17 @@ fn accept_deflection(outcome: &mut CalculationOutcome) {
     outcome.error = None;
 }
 
-fn recommendation(outcome: CalculationOutcome) -> Result<(CutResult, Vec<String>), String> {
-    let notes = outcome.warnings;
+/// A calculation's cut, its notes and the causes kept apart from them.
+fn recommendation(
+    outcome: CalculationOutcome,
+) -> Result<(CutResult, Vec<String>, Vec<Cause>), String> {
+    let notes = Cause::others(&outcome.warnings, &outcome.causes);
     if let Some(result) = outcome.result.filter(|result| result.valid) {
-        return Ok((result, notes));
+        return Ok((
+            result,
+            notes,
+            outcome.causes.into_iter().map(Cause::standalone).collect(),
+        ));
     }
     let mut error = outcome
         .error
@@ -492,6 +474,32 @@ struct TapLoad {
     baseline: TappingResult,
 }
 
+/// A speed-range restriction belongs to the selected profile. Load warnings
+/// belong to the actual programmed cut. Keep the worst case over both the
+/// opening slot and the adjacent passes, which share the same tool limits.
+fn refresh_load_causes(causes: &mut Vec<Cause>, measured: impl IntoIterator<Item = Cause>) {
+    causes.retain(|cause| {
+        matches!(
+            cause.code,
+            CauseCode::SpindleTopSpeed | CauseCode::SpindleSlowed
+        )
+    });
+    for cause in measured {
+        let worse = match cause.code {
+            CauseCode::ThinChip => f64::lt,
+            CauseCode::Deflection => f64::gt,
+            CauseCode::SpindleTopSpeed | CauseCode::SpindleSlowed => continue,
+        };
+        if let Some(old) = causes.iter_mut().find(|old| old.code == cause.code) {
+            if worse(&cause.observed, &old.observed) {
+                *old = cause.standalone();
+            }
+        } else {
+            causes.push(cause.standalone());
+        }
+    }
+}
+
 impl CutData {
     /// Resolve effective readouts from the accepted feed and engagement overrides.
     pub fn readouts(
@@ -499,7 +507,7 @@ impl CutData {
         op: &Value,
         overrides: &Value,
         machine: &MachineProfile,
-    ) -> (Value, bool, Option<String>) {
+    ) -> (Value, bool, Option<Vec<Cause>>) {
         if let Some(tap) = &self.tap {
             let (readouts, exceeds) = tap.readouts(op, machine);
             return (readouts, exceeds, None);
@@ -554,6 +562,7 @@ impl CutData {
         let mut exceeds = exceeds_load(&result, check_deflection);
         let opens_slot =
             matches!(kind, Bore | Pocket | Slot) || (kind == Roughing && !adaptive_clearing(op));
+        let mut peak_causes = Vec::new();
         if opens_slot && width < base.woc_mm {
             // Adjacent passes see the programmed stepover. A new passage still
             // has to open at full width, so keep its separate limit check.
@@ -570,12 +579,11 @@ impl CutData {
                 json!(result.peak_cutting_force_n.max(peak.peak_cutting_force_n));
             values["cuttingLoad"]["torqueNm"] = json!(result.torque_nm.max(peak.torque_nm));
             exceeds |= exceeds_load(&peak, check_deflection);
+            peak_causes = peak.causes;
         }
-        let rubbing = result
-            .warnings
-            .into_iter()
-            .find(|note| is_low_chip_note(note));
-        (values, exceeds, rubbing)
+        let mut causes = serde_json::from_value(self.values["causes"].clone()).unwrap_or_default();
+        refresh_load_causes(&mut causes, result.causes.into_iter().chain(peak_causes));
+        (values, exceeds, Some(causes))
     }
 
     fn holemaking_readouts(&self, operation: &Value, overrides: &Value) -> (Value, bool) {
@@ -1062,19 +1070,18 @@ fn calculate_cut(
             restarts: 8,
             ..Default::default()
         };
-        let (result, request, notes, explanations) =
-            budgeted_cut(&snapshot, coolant, false, |profiles, _| {
-                calculate_with_intent(
-                    profiles,
-                    &options,
-                    IntentRequest {
-                        coolant,
-                        intent: cut_intent(operation),
-                    },
-                )
-                .map_err(|error| error.to_string())
-            })?;
-        let mut cut = summarize(kind, result, request, notes, explanations, diameter, 1.0);
+        let recommended = budgeted_cut(&snapshot, coolant, false, |profiles, _| {
+            calculate_with_intent(
+                profiles,
+                &options,
+                IntentRequest {
+                    coolant,
+                    intent: cut_intent(operation),
+                },
+            )
+            .map_err(|error| error.to_string())
+        })?;
+        let mut cut = summarize(kind, recommended, diameter, 1.0);
         let tip_travel = if operation[setting::DEPTH_REFERENCE.native] == "full_diameter" {
             depth + drill_tip_length(tool)?
         } else {
@@ -1265,7 +1272,7 @@ fn calculate_cut(
     };
     let can_reduce_width =
         adaptive && options.fixed_doc_mm.is_none() && options.fixed_woc_mm.is_none();
-    let (result, request, mut notes, mut explanations) =
+    let (result, request, mut notes, causes, mut explanations) =
         budgeted_cut(&snapshot, coolant, can_reduce_width, recommend)?;
     if let (Some(width), Some(cap)) = (authored_width, max_woc)
         && width > cap + 1e-9
@@ -1354,10 +1361,7 @@ fn calculate_cut(
     }
     let mut cut = summarize(
         kind,
-        result,
-        request,
-        notes,
-        explanations,
+        (result, request, notes, causes, explanations),
         stepover,
         conversion_ratio,
     );
@@ -1371,14 +1375,15 @@ type RecommendedCut = (
     CutResult,
     RecommendationRequest,
     Vec<String>,
+    Vec<Cause>,
     Vec<Explanation>,
 );
 
 fn resolve(outcome: IntentOutcome) -> Result<RecommendedCut, String> {
     let request = outcome.outcome.request.clone();
-    let (result, mut notes) = recommendation(outcome.outcome)?;
+    let (result, mut notes, causes) = recommendation(outcome.outcome)?;
     notes.extend(outcome.notes.into_iter().map(|note| note.text));
-    Ok((result, request, notes, outcome.explanations))
+    Ok((result, request, notes, causes, outcome.explanations))
 }
 
 fn budgeted_cut(
@@ -1459,19 +1464,14 @@ fn budgeted_cut(
             _ => recommend(&limited, None)?,
         };
     }
-    let (result, request, mut notes, mut explanations) = resolve(outcome)?;
-    let explanation = power_explanation(result.power_kw);
-    notes.push(explanation.text.clone());
-    explanations.push(explanation);
-    Ok((result, request, notes, explanations))
+    let (result, request, notes, causes, mut explanations) = resolve(outcome)?;
+    explanations.push(power_explanation(result.power_kw));
+    Ok((result, request, notes, causes, explanations))
 }
 
 fn summarize(
     kind: CutKind,
-    result: CutResult,
-    request: RecommendationRequest,
-    notes: Vec<String>,
-    explanations: Vec<chipwise_feeds::Explanation>,
+    (result, request, notes, causes, explanations): RecommendedCut,
     stepover: f64,
     conversion: f64,
 ) -> CutData {
@@ -1489,6 +1489,7 @@ fn summarize(
             "readouts": readouts(&result, &request.profiles.machine),
             "explanations": explanations,
             "notes": notes,
+            "causes": causes,
         }),
         model: Some((request, result, conversion)),
         tap: None,
@@ -1559,9 +1560,7 @@ fn tapping(
     }
     check_tap_power(&mut result, machine);
     if limited {
-        let hint = power_explanation(tap_power(&result));
-        result.warnings.push(hint.text.clone());
-        explanations.push(hint);
+        explanations.push(power_explanation(tap_power(&result)));
     }
     Ok(CutData {
         kind: CutKind::Tapping,
@@ -1602,7 +1601,7 @@ fn thread_milling(
         pitch_mm: required_number(operation, setting::PITCH.native)?,
         internal: operation["internal"].as_bool().unwrap_or(true),
     };
-    let mut result = calculate_thread_milling(
+    let result = calculate_thread_milling(
         &snapshot,
         &ThreadMillOptions {
             major_diameter_mm: thread.major_diameter_mm,
@@ -1628,9 +1627,7 @@ fn thread_milling(
         .get("power")
         .is_some_and(|fraction| *fraction >= 0.95)
     {
-        let hint = power_explanation(result.power_kw);
-        result.warnings.push(hint.text.clone());
-        explanations.push(hint);
+        explanations.push(power_explanation(result.power_kw));
     }
     let feed = thread
         .nominal(result.contour_feed_mm_min, snapshot.machine.max_feed_mm_min)
@@ -1655,7 +1652,8 @@ fn thread_milling(
                     "effectiveDiameterMm":snapshot.tool.diameter_mm,
                 },
             },
-            "notes": result.warnings,
+            "notes": Cause::others(&result.warnings, &result.causes),
+            "causes": result.causes.into_iter().map(Cause::standalone).collect::<Vec<_>>(),
         }),
         model: None,
         tap: None,
@@ -1665,6 +1663,31 @@ fn thread_milling(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programmed_load_causes_replace_estimates_and_keep_worst_pass() {
+        let cause = |code: &str, observed: f64| {
+            serde_json::from_value::<Cause>(json!({
+            "code":code, "observed":observed,"limit":0.01,"unit":if code.starts_with("feeds.spindle") {"m/min"} else {"mm"},"text":"Same wording"
+        })).unwrap()
+        };
+        let speed = cause("feeds.spindle_top_speed", 0.008);
+        let mut causes = vec![speed.clone(), cause("feeds.deflection", 0.1)];
+        let samples = [
+            cause("feeds.deflection", 0.03),
+            cause("feeds.thin_chip", 0.002),
+            cause("feeds.deflection", 0.06),
+            cause("feeds.thin_chip", 0.007),
+        ];
+        for measured in [samples.to_vec(), samples.into_iter().rev().collect()] {
+            refresh_load_causes(&mut causes, measured);
+            assert_eq!(causes.len(), 3);
+            assert!(causes.contains(&cause("feeds.deflection", 0.06)));
+            assert!(causes.contains(&cause("feeds.thin_chip", 0.002)));
+        }
+        refresh_load_causes(&mut causes, []);
+        assert_eq!(causes, [speed]);
+    }
 
     #[test]
     fn load_profiles_keep_catalog_geometry_and_face_insert_data() {

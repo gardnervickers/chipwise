@@ -4,14 +4,16 @@
 //! belongs to, duplicates merged, numbers rounded, and one-click fixes where
 //! the edit is known.
 //!
-//! Only `serde_json`, the planner's typed coolant cause and the readiness
-//! coverage wording are used here, so the rules stay easy to test. Coverage
-//! summaries and switched-off toolpaths are read from their typed fields, and
+//! Only `serde_json`, the planner's typed coolant cause, the calculator's
+//! typed causes and the readiness coverage wording are used here, so the
+//! rules stay easy to test. Coverage summaries, switched-off toolpaths, a
+//! cutter that rubs and a slow spindle are read from their typed fields, and
 //! rows merge by those, never by their words.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_cam::{CoolantCause, CoolantMissing, coolant_name};
+use chipwise_feeds::{Cause, CauseCode};
 use chipwise_toolpath::CoolantMode;
 use serde_json::{Map, Value, json};
 
@@ -439,12 +441,24 @@ fn coolant_cause(row: &Value) -> Option<CoolantCause> {
     serde_json::from_value(row["coolantCause"].clone()).ok()
 }
 
-fn number_after<'t>(text: &'t str, marker: &str) -> Option<&'t str> {
-    let rest = &text[text.find(marker)? + marker.len()..];
-    let end = rest
-        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
-        .unwrap_or(rest.len());
-    Some(rest[..end].trim_end_matches('.')).filter(|n| !n.is_empty())
+/// The calculator's typed causes a row carries, each with its own target:
+/// a grouped note's targets keep theirs, whatever their words.
+fn calculation_causes(row: &Value) -> Vec<(Cause, &Value)> {
+    let typed = |value: &Value| serde_json::from_value::<Cause>(value["cause"].clone()).ok();
+    let listed: Vec<_> = rows(&row["targets"])
+        .filter_map(|target| Some((typed(target)?, target)))
+        .collect();
+    if !listed.is_empty() {
+        return listed;
+    }
+    typed(row)
+        .map(|cause| (cause, &row["target"]))
+        .into_iter()
+        .collect()
+}
+
+fn number(value: f64) -> String {
+    trim_number(&value.to_string())
 }
 
 /// Title, what to do, and any extra fixes for the messages a machinist sees
@@ -586,26 +600,32 @@ fn explain(
         );
     }
     if row["kind"] == "machine_fit" {
-        // Every setup reports the same fit; one row says it for the job.
-        issue["setup"] = Value::Null;
-        issue["identity"] = json!("machine_fit");
+        // Repeated setups share a row only for the same seated envelope
+        // and obstruction. A different fixture or body needs its own row.
+        if row["diagnostic"].is_object() {
+            issue["setup"] = Value::Null;
+            issue["identity"] = json!(["machine_fit", row["diagnostic"]]);
+            issue["diagnostic"] = row["diagnostic"].clone();
+        }
         if let Some(fix) = job
             .other_machine_fix()
             .filter(|_| issue["fixes"].as_array().is_none_or(Vec::is_empty))
         {
             add_fix(issue, fix);
         }
-        let detail = text
-            .split_once(": the machine leaves ")
-            .map(|(held, room)| {
-                let held = held.split_once(" don't fit").map_or(held, |(held, _)| held);
+        let detail = serde_json::from_value::<chipwise_cam::MachineFit>(row["diagnostic"].clone())
+            .map(|fit| {
+                let machine = job
+                    .machine_name
+                    .as_ref()
+                    .map_or_else(|| "the machine".to_owned(), |name| format!("the {name}"));
                 format!(
-                    "{held} need more room: the {} leaves {}",
-                    job.machine_name.as_deref().unwrap_or("selected"),
-                    room.replace(" at the ", " at its ")
+                    "{}: {}. Choose a larger machine or a smaller fixture.",
+                    fit.work(),
+                    fit.restriction(&machine)
                 )
             })
-            .unwrap_or_else(|| text.to_owned());
+            .unwrap_or_else(|_| text.to_owned());
         return ("The part doesn't fit on this machine".into(), detail);
     }
     if row["kind"] == "vise_grip" {
@@ -758,8 +778,11 @@ fn explain(
             ),
         );
     }
-    if let Some(actual) = number_after(text, "Actual maximum chip thickness ") {
-        let minimum = number_after(text, "chipload range minimum ").unwrap_or("?");
+    let thin: Vec<_> = calculation_causes(row)
+        .into_iter()
+        .filter(|(cause, _)| cause.code == CauseCode::ThinChip)
+        .collect();
+    if !thin.is_empty() {
         let feed = op.and_then(|op| {
             let feed = &op.view["params"]["feed"];
             (feed["source"] == "override")
@@ -782,14 +805,25 @@ fn explain(
             "Increase the feed or the stepover.".into()
         };
         issue["severity"] = json!("warn");
-        return (
-            "The feed is too light: the cutter will rub".into(),
+        let takes = |cause: &Cause| {
             format!(
-                "Each tooth takes only {} mm at this stepover, less than the {} mm this cutter needs to cut cleanly. {advice}",
-                trim_number(actual),
-                trim_number(minimum)
-            ),
+                "Each tooth takes only {} mm at this stepover, less than the {} mm this cutter needs to cut cleanly.",
+                number(cause.observed),
+                number(cause.limit)
+            )
+        };
+        let title = "The feed is too light: the cutter will rub".to_owned();
+        if let [(cause, _)] = thin.as_slice() {
+            return (title, format!("{} {advice}", takes(cause)));
+        }
+        // Each region's chip is its own item, with its own numbers.
+        issue["items"] = json!(
+            thin.iter()
+                .map(|(cause, target)| json!({"text":takes(cause), "target":target}))
+                .collect::<Vec<_>>()
         );
+        issue["count"] = json!(thin.len());
+        return (title, advice);
     }
     if row["kind"] == "switchedOff" {
         issue["severity"] = json!("warn");
@@ -819,65 +853,70 @@ fn explain(
     }
 }
 
-/// The spindle's top speed below the material's cutting speed: one cause,
-/// the machine, for every tool it slows. Each tool is an item with its speed
-/// against the material's.
+/// The spindle's top speed below the speed a tool would cut at: one cause,
+/// the machine, for every tool it slows. Each tool and typed cause is an
+/// item with its own numbers: a top speed against the material's lowest, a
+/// slowed speed against the lowest the spindle-limited search tried.
 fn speed_limit(row: &Value, text: &str, issue: &mut Value) -> (String, String) {
-    let lines: Vec<&str> = {
-        let listed: Vec<&str> = rows(&row["targets"])
-            .filter_map(|target| target["text"].as_str())
-            .collect();
-        if listed.is_empty() {
-            vec![text]
-        } else {
-            listed
-        }
-    };
-    let rpm = lines
+    let causes = calculation_causes(row);
+    let mut tools = Vec::new();
+    let items: Vec<Value> = causes
         .iter()
-        .find_map(|line| number_after(line, "Spindle maximum "));
-    let items: Vec<Value> = lines
-        .iter()
-        .zip(
-            rows(&row["targets"])
-                .map(Some)
-                .chain(std::iter::repeat(None)),
-        )
-        .map(|(line, target)| {
-            let tool = line
-                .split_once(": Spindle maximum ")
-                .map_or(*line, |(tool, _)| tool);
-            let text = match (
-                number_after(line, "cutting speed to "),
-                number_after(line, "profile minimum of "),
-            ) {
-                (Some(have), Some(want)) => format!(
-                    "{tool}: {} m/min, the material wants {} m/min",
-                    trim_number(have),
-                    trim_number(want)
-                ),
-                _ => plain(line, None, None),
+        .map(|(cause, target)| {
+            let tool = &target["tool"];
+            if !tools.contains(&tool) {
+                tools.push(tool);
+            }
+            let tool = match (tool["number"].as_u64(), tool["description"].as_str()) {
+                (Some(n), Some(description)) => format!("T{n} {description}"),
+                (None, Some(description)) => description.to_owned(),
+                _ => "This tool".to_owned(),
             };
-            json!({"text":text, "target":target.unwrap_or(&row["target"])})
+            let (have, bound) = (number(cause.observed), number(cause.limit));
+            let text = match cause.code {
+                CauseCode::SpindleTopSpeed => {
+                    format!("{tool}: {have} m/min, the material wants {bound} m/min")
+                }
+                CauseCode::SpindleSlowed => {
+                    format!("{tool}: {have} m/min, no cut fits from {bound} m/min up")
+                }
+                CauseCode::ThinChip | CauseCode::Deflection => plain(&cause.text, None, None),
+            };
+            json!({"text":text, "target":target})
         })
         .collect();
-    let n = items.len();
+    let n = tools.len();
     issue["items"] = json!(items);
-    issue["count"] = json!(n);
+    issue["count"] = json!(items.len());
     // The machine's, not one toolpath's or setup's.
     issue["op"] = Value::Null;
     issue["setup"] = Value::Null;
-    let Some(rpm) = rpm else {
+    if causes.is_empty() {
         return (plain(text, None, None), String::new());
+    }
+    let rpms: Vec<f64> = causes
+        .iter()
+        .filter_map(|(cause, _)| cause.spindle_max_rpm)
+        .collect();
+    let rpm = match rpms.as_slice() {
+        [first, rest @ ..] if rest.iter().all(|rpm| rpm == first) => {
+            format!("{} rpm ", number(*first))
+        }
+        _ => String::new(),
     };
+    let tool_word = if n == 1 { "tool" } else { "tools" };
+    if causes
+        .iter()
+        .any(|(cause, _)| cause.code == CauseCode::SpindleSlowed)
+    {
+        return (
+            format!("Lower cutting speeds for {n} {tool_word}"),
+            "The spindle can supply more torque at lower speeds.".into(),
+        );
+    }
     (
-        format!(
-            "The spindle's {} rpm top speed slows {n} {}",
-            trim_number(rpm),
-            if n == 1 { "tool" } else { "tools" }
-        ),
-        "They cut slower than this material allows, with feeds worked out for that speed. Only a faster spindle changes this."
-            .into(),
+        format!("The spindle's {rpm}top speed slows {n} {tool_word}"),
+        "The calculated feeds account for the lower cutting speed.".into(),
     )
 }
 
@@ -1240,7 +1279,8 @@ mod tests {
             json!({"id":"refusal:op3","severity":"warn","source":"planner","text":"Mill outside profile: No clear approach to the cut","target":{"op":"op3","setup":"top"}}),
             json!({"id":"note:5","severity":"info","source":"plan","kind":"coolant_fallback","text":"The aluminum material profile recommends flood. The xyzac-table-table machine profile does not declare flood. Automatic coolant uses off.","target":{"field":"coolant"},
                 "coolantCause":{"request":"automatic","selected":"flood","actual":"off","missing":"machine","machine":"xyzac-table-table","post":"LinuxCNC"}}),
-            json!({"id":"note:6","severity":"info","source":"plan","kind":"rubbing","text":"Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.","target":{"op":"op2","setup":"top"}}),
+            json!({"id":"note:6","severity":"info","source":"plan","kind":"rubbing","text":"Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.","target":{"op":"op2","setup":"top"},
+                "cause":thin_chip(0.0084, 0.0748, "Reworded.")}),
             json!({"id":"note:7","severity":"info","source":"plan","kind":"switchedOff","count":2,"text":"2 operations switched off: Finish floor Z-11, Finish floor Z-18",
                 "target":{"op":"ff1","name":"Finish floor Z-11"},
                 "targets":[{"op":"ff1","name":"Finish floor Z-11","reason":"No pass reaches material."},
@@ -1350,6 +1390,42 @@ mod tests {
     }
 
     #[test]
+    fn machine_fit_distinguishes_obstructions_with_identical_wording() {
+        let snapshot = json!({"setups":[]});
+        let fit = |id: &str, clear: Value| {
+            json!({
+                "id":id,"severity":"warn","source":"plan","kind":"machine_fit","target":{},
+                "text":"The machine leaves 92 mm clear across X.",
+                "diagnostic":{"support":"table","body":"Rear post","clearWidthMm":[null,clear],
+                    "stock":{"min":[0,0,0],"max":[10,12,10]},"envelope":{"min":[0,0,0],"max":[14,60,20]},
+                    "holding":"fixtures"}
+            })
+        };
+        let issues = present(
+            &Job::new(&snapshot),
+            vec![fit("one", json!(45)), fit("two", Value::Null)],
+        );
+        assert_eq!(issues.len(), 2);
+        assert!(issues.iter().any(|row| {
+            row["detail"]
+                .as_str()
+                .unwrap()
+                .contains("45 mm clear across Y")
+        }));
+        assert!(issues.iter().any(|row| {
+            row["detail"]
+                .as_str()
+                .unwrap()
+                .contains("it reaches the Rear post")
+        }));
+        assert!(
+            issues
+                .iter()
+                .all(|row| row["diagnostic"]["body"] == "Rear post")
+        );
+    }
+
+    #[test]
     fn fit_and_grip_read_plainly() {
         let snapshot = json!({
             "settings":{"machine":{"profileId":"xyzac-table-table"},"material":"aluminum"},
@@ -1364,7 +1440,10 @@ mod tests {
         });
         let fit = |setup: &str| {
             json!({"severity":"blocks-post","source":"readiness","kind":"machine_fit",
-            "text":format!("Setup {setup}: The stock and vise (124 \u{d7} 84 mm, 150 mm vise) don't fit on the xyzac-table-table table: the machine leaves 92 mm clear across X at the Left cradle cheek. Choose a larger machine or a smaller fixture."),
+            "text":format!("Setup {setup}: Reworded, with an unrelated 12 mm clearance."),
+            "diagnostic":{"support":"table","body":"Left cradle cheek","clearWidthMm":[92.0,null],
+                "stock":{"min":[0,0,0],"max":[124,84,30]},"envelope":{"min":[0,0,0],"max":[150,84,30]},
+                "holding":{"vise":{"jaw_width_mm":150.0}}},
             "target":{"setup":setup,"fix":{"settings":{"machine.profileId":DEFAULT_MACHINE}}}})
         };
         let mut a = fit("top");
@@ -1405,7 +1484,7 @@ mod tests {
         );
         assert_eq!(
             fit["detail"],
-            "The stock and vise (124 \u{d7} 84 mm, 150 mm vise) need more room: the Generic 5-axis mill, AC table-table leaves 92 mm clear across X at its Left cradle cheek. Choose a larger machine or a smaller fixture."
+            "The stock and vise (124 \u{d7} 84 mm, 150 mm vise): the Generic 5-axis mill, AC table-table leaves 92 mm clear across X at the Left cradle cheek. Choose a larger machine or a smaller fixture."
         );
         assert_eq!(fit["fixes"][0]["label"], "Use the 3-axis mill");
         assert_eq!(
@@ -1683,38 +1762,147 @@ mod tests {
         );
     }
 
-    /// The spindle's top speed is one cause for every tool it slows.
-    #[test]
-    fn a_slow_spindle_is_one_note_for_the_machine() {
+    /// A calculator cause as a plan note carries it.
+    fn calculation_cause(code: &str, observed: f64, limit: f64, rpm: Option<f64>) -> Value {
+        let unit = if rpm.is_some() { "m/min" } else { "mm" };
+        let mut cause = json!({"code":code, "observed":observed, "limit":limit, "unit":unit,
+            "text":"Same words."});
+        if let Some(rpm) = rpm {
+            cause["spindle_max_rpm"] = json!(rpm);
+        }
+        cause
+    }
+
+    fn thin_chip(observed: f64, limit: f64, text: &str) -> Value {
+        let mut cause = calculation_cause("feeds.thin_chip", observed, limit, None);
+        cause["text"] = json!(text);
+        cause
+    }
+
+    fn slow_spindle_issue(targets: Value) -> Value {
         let snapshot = json!({"setups":[{"id":"top","name":"Top","ops":[
             {"id":"op-1","n":1,"name":"Thread mill"},
             {"id":"op-2","n":2,"name":"Chamfer"},
         ]}]});
-        let line = |tool: &str, speed: f64| {
-            format!(
-                "{tool}: Spindle maximum 24000 rpm limits cutting speed to {speed} m/min, below the profile minimum of 400.1 m/min."
-            )
-        };
+        let first = targets[0].clone();
         let raw = vec![
             json!({"id":"note:1","severity":"info","source":"plan","kind":"speed_limit","count":2,
-            "text":"2 speed limit notes","target":{"op":"op-1"},
-            "targets":[{"op":"op-1","text":line("T38 3 mm thread mill", 226.2)},
-                       {"op":"op-2","text":line("T12 10 mm 90° chamfer mill", 188.5)}]}),
+            "text":"2 speed limit notes","target":first, "targets":targets}),
         ];
         let issues = present(&Job::new(&snapshot), raw);
-        assert_eq!(issues.len(), 1, "{issues:#?}");
-        let note = &issues[0];
+        let [issue] = issues.as_slice() else {
+            panic!("{issues:#?}");
+        };
+        issue.clone()
+    }
+
+    /// The spindle's top speed is one cause for every tool it slows, read
+    /// from each target's typed cause and tool, whatever its words.
+    #[test]
+    fn a_slow_spindle_is_one_note_for_the_machine() {
+        let tool = |number: u64, description: &str| json!({"id":format!("t{number}"), "number":number, "description":description});
+        let top =
+            |speed: f64| calculation_cause("feeds.spindle_top_speed", speed, 400.1, Some(24000.));
+        let note = slow_spindle_issue(json!([
+            {"op":"op-1", "tool":tool(38, "3 mm thread mill"), "cause":top(226.2)},
+            {"op":"op-2", "tool":tool(12, "10 mm 90° chamfer mill"), "cause":top(188.5)},
+            // The same tool slowed in another toolpath: the same tool.
+            {"op":"op-2", "tool":tool(12, "10 mm 90° chamfer mill"),
+             "cause":calculation_cause("feeds.spindle_slowed", 120.0, 188.5, Some(24000.))},
+        ]));
         assert_eq!(note["severity"], "info");
-        assert_eq!(
-            note["title"],
-            "The spindle's 24000 rpm top speed slows 2 tools"
-        );
+        assert_eq!(note["title"], "Lower cutting speeds for 2 tools");
         assert!(note["op"].is_null() && note["setup"].is_null(), "{note}");
+        let items: Vec<_> = rows(&note["items"])
+            .map(|item| item["text"].as_str().unwrap())
+            .collect();
         assert_eq!(
-            note["items"][1]["text"],
-            "T12 10 mm 90° chamfer mill: 188.5 m/min, the material wants 400.1 m/min"
+            items,
+            [
+                "T38 3 mm thread mill: 226.2 m/min, the material wants 400.1 m/min",
+                "T12 10 mm 90° chamfer mill: 188.5 m/min, the material wants 400.1 m/min",
+                // Its bound is where the spindle-limited search began.
+                "T12 10 mm 90° chamfer mill: 120 m/min, no cut fits from 188.5 m/min up",
+            ]
         );
         assert_eq!(note["items"][1]["target"]["op"], "op-2");
+        assert_eq!(note["items"][2]["target"]["cause"]["limit"], 188.5);
+        assert_eq!(note["count"], 3);
+    }
+
+    /// Tools whose spindles stop at different speeds name no one speed, and
+    /// a sentence that reads like a speed limit is not one without its cause.
+    #[test]
+    fn a_slow_spindle_reads_only_its_typed_causes() {
+        let tool = json!({"id":"t1", "number":1, "description":"6 mm flat"});
+        let note = slow_spindle_issue(json!([
+            {"op":"op-1", "tool":tool,
+             "cause":calculation_cause("feeds.spindle_top_speed", 80.0, 400.1, Some(10000.))},
+            {"op":"op-2", "tool":{"id":"t2"},
+             "cause":calculation_cause("feeds.spindle_top_speed", 80.0, 400.1, Some(12000.))},
+        ]));
+        assert_eq!(note["title"], "The spindle's top speed slows 2 tools");
+        assert_eq!(
+            note["items"][1]["text"],
+            "This tool: 80 m/min, the material wants 400.1 m/min"
+        );
+        let words = slow_spindle_issue(json!([{"op":"op-1",
+            "text":"T1 6 mm flat: Spindle maximum 24000 rpm limits cutting speed to 80.0 m/min, below the profile minimum of 400.1 m/min."}]));
+        assert_eq!(words["title"], "2 speed limit notes");
+        assert!(words["items"].as_array().unwrap().is_empty(), "{words}");
+    }
+
+    /// A cutter that rubs is read from its typed cause: reworded it still
+    /// rubs with its own numbers, the cause's words alone do not, and causes
+    /// in identical words stay separate items with their own measurements.
+    #[test]
+    fn a_rubbing_cutter_reads_its_typed_causes() {
+        let snapshot = snapshot();
+        let job = Job::new(&snapshot);
+        let words = "Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub.";
+        let row = |extra: Value| {
+            let mut row = json!({"id":"note:6","severity":"info","source":"plan","kind":"rubbing",
+                "text":words,"target":{"op":"op1","setup":"top"}});
+            for (key, value) in extra.as_object().unwrap() {
+                row[key] = value.clone();
+            }
+            present(&job, vec![row])
+        };
+        let one = row(json!({"cause":thin_chip(0.002, 0.01, "Reworded.")}));
+        assert_eq!(
+            one[0]["title"],
+            "The feed is too light: the cutter will rub"
+        );
+        assert_eq!(one[0]["severity"], "warn");
+        assert_eq!(
+            one[0]["detail"],
+            "Each tooth takes only 0.002 mm at this stepover, less than the 0.01 mm this cutter needs to cut cleanly. Increase the feed or the stepover."
+        );
+        // Not overridden, so no feed to undo.
+        assert!(one[0]["fixes"].as_array().unwrap().is_empty(), "{one:#?}");
+
+        let untyped = row(json!({}));
+        assert_ne!(untyped[0]["title"], one[0]["title"]);
+        assert_eq!(untyped[0]["severity"], "info");
+
+        let target = |observed: f64| json!({"op":"op1","setup":"top","cause":thin_chip(observed, 0.0748, words)});
+        let two = row(json!({"count":2, "text":"2 rubbing notes",
+            "targets":[target(0.0084), target(0.031)]}));
+        let [issue] = two.as_slice() else {
+            panic!("{two:#?}");
+        };
+        assert_eq!(issue["detail"], "Increase the feed or the stepover.");
+        assert_eq!(issue["count"], 2);
+        let items: Vec<_> = rows(&issue["items"])
+            .map(|item| item["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            items,
+            [
+                "Each tooth takes only 0.0084 mm at this stepover, less than the 0.0748 mm this cutter needs to cut cleanly.",
+                "Each tooth takes only 0.031 mm at this stepover, less than the 0.0748 mm this cutter needs to cut cleanly.",
+            ]
+        );
     }
 
     /// A toolpath the vise holds above the part's bottom is one note at

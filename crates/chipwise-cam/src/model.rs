@@ -954,6 +954,9 @@ pub struct OperationRegion {
     pub plunge_mm_min: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calculation_notes: Vec<String>,
+    /// The calculation's warnings the user can act on, as numbers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calculation_causes: Vec<chipwise_feeds::Cause>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restricted_chamfer_edges: Vec<String>,
     pub params: Map<String, Value>,

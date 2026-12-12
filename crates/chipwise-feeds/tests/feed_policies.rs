@@ -837,3 +837,27 @@ fn hsm_intent_is_independent_of_feed_correction() {
     assert_eq!(r.objective, "maximize_mrr");
     assert!(!r.finish_quality_validated && !r.transient_engagement_validated);
 }
+
+#[test]
+fn automatic_drill_speed_reports_only_an_unreachable_range() {
+    let mut p = profiles(drill(6.35, "hss", 2), "steel_1018", "standard");
+    p.machine.min_rpm = 1.;
+    let source = resolve_automatic_surface_speed(&p, &AutomaticSpeedOptions::default())
+        .unwrap()
+        .source_range_m_min;
+    let threshold = source.minimum * 1000. / (PI * p.tool.diameter_mm);
+    for factor in [0.9, 1.1] {
+        p.machine.max_rpm = threshold * factor;
+        let result = drill_cut(&p, 12.);
+        let caps: Vec<_> = result
+            .causes
+            .iter()
+            .filter(|cause| cause.code == CauseCode::SpindleTopSpeed)
+            .collect();
+        assert_eq!(caps.len(), usize::from(factor < 1.));
+        if let [cap] = caps.as_slice() {
+            close(cap.observed, source.minimum * factor);
+            close(cap.limit, source.minimum);
+        }
+    }
+}

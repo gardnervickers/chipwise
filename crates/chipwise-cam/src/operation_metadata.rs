@@ -2,6 +2,7 @@
 #[cfg(test)]
 use crate::spec::naming::tap_designation;
 use crate::{Operation, OperationRegion, spec::naming::native_naming};
+use chipwise_feeds::{Cause, CauseCode};
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -40,24 +41,26 @@ pub(crate) fn effective_cut(built: &Value) -> Value {
     })
 }
 
-pub(crate) fn rubbing_notes(operation: &Operation) -> impl Iterator<Item = &str> {
-    let notes = operation
-        .calculated
-        .iter()
-        .flat_map(|cut| cut["notes"].as_array().into_iter().flatten())
-        .filter_map(Value::as_str)
-        .chain(
-            operation
-                .regions
-                .iter()
-                .flat_map(|region| region.calculation_notes.iter().map(String::as_str)),
-        );
-    let mut seen = std::collections::BTreeSet::new();
-    notes.filter(move |note| {
-        (crate::cutting::is_low_chip_note(note)
-            || *note == crate::cutting::PLASTIC_SPRING_PASS_NOTE)
-            && seen.insert(*note)
-    })
+/// The causes of an operation's calculation and of its regions'.
+fn causes(values: &Value) -> Vec<Cause> {
+    serde_json::from_value(values["causes"].clone()).unwrap_or_default()
+}
+
+/// An operation's chips too thin to cut, once each.
+pub(crate) fn thin_chips(operation: &Operation) -> Vec<Cause> {
+    let mut found: Vec<Cause> = Vec::new();
+    let all = operation.calculated.iter().flat_map(causes).chain(
+        operation
+            .regions
+            .iter()
+            .flat_map(|region| region.calculation_causes.iter().cloned()),
+    );
+    for cause in all.filter(|cause| cause.code == CauseCode::ThinChip) {
+        if !found.iter().any(|old| old.same_measurement(&cause)) {
+            found.push(cause);
+        }
+    }
+    found
 }
 
 pub(crate) fn region(
@@ -104,6 +107,7 @@ pub(crate) fn region(
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect(),
+        calculation_causes: causes(values),
         restricted_chamfer_edges: values["restrictedChamferEdges"]
             .as_array()
             .into_iter()
@@ -133,4 +137,45 @@ pub(crate) fn common_calculation(regions: &[Value]) -> Option<Value> {
         });
     }
     Some(Value::Object(common))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::OpKind;
+
+    /// Whether a cutter rubs is read from the calculation's causes, never
+    /// from its sentences: a reworded cause still counts, and a sentence that
+    /// reads like one, or advice that passes may rub, does not.
+    #[test]
+    fn thin_chips_come_from_causes_not_sentences() {
+        let cause = |code: &str, observed: f64, text: &str| json!({"code":code, "observed":observed, "limit":0.01, "unit":"mm", "text":text});
+        let thin = cause("feeds.thin_chip", 0.004, "Reworded.");
+        let values = json!({
+            "notes":["Actual maximum chip thickness 0.0020 mm is below the chipload range minimum 0.0100 mm at this stepover; the cutter may rub."],
+            "causes":[cause("feeds.thin_chip", 0.004, "Regional wording."), cause("feeds.deflection", 0.06, "Bends.")],
+        });
+        let geometry = json!({"top_z":-4,"target_filter":"allHoleEdges"});
+        let operation = Operation {
+            calculated: Some(json!({
+                "notes":[crate::cutting::PLASTIC_SPRING_PASS_NOTE],
+                "causes":[thin, cause("feeds.thin_chip", 0.006, "Reworded.")],
+            })),
+            regions: vec![region(
+                "r".into(),
+                "edge_chamfer",
+                &geometry,
+                &values,
+                "planned",
+                None,
+            )],
+            ..Operation::new(OpKind::Roughing)
+        };
+        assert_eq!(operation.regions[0].calculation_causes.len(), 2);
+        let found: Vec<_> = thin_chips(&operation)
+            .iter()
+            .map(|cause| (cause.observed, cause.limit))
+            .collect();
+        assert_eq!(found, [(0.004, 0.01), (0.006, 0.01)]);
+    }
 }

@@ -1,7 +1,9 @@
 //! Holemaking policies. Table-derived adjustments and modeled quantities remain
 //! separately labeled in every result.
-use crate::calculator::{resolve_defaults, resolve_surface_speed, DefaultOptions};
-use crate::cutting_speed::{resolve_automatic_surface_speed, AutomaticSpeedOptions};
+use crate::calculator::{
+    DefaultOptions, RangeAdjustment, resolve_adjusted_surface_speed, resolve_defaults,
+};
+use crate::cutting_speed::{AutomaticSpeedOptions, resolve_automatic_surface_speed};
 use crate::drill_feeds::python_g;
 use crate::engine::{
     evaluate_cut, spindle_capability, MIN_KIENZLE_CHIP_THICKNESS_MM, REFERENCE_CHIP_THICKNESS_MM,
@@ -746,6 +748,10 @@ pub struct ThreadMillResult {
     pub valid: bool,
     pub violations: BTreeMap<String, f64>,
     pub warnings: Vec<String>,
+    /// The warnings the user can act on, as numbers. Adapters in this
+    /// process read them; the native protocol keeps its frozen fields.
+    #[serde(default, skip_serializing)]
+    pub causes: Vec<Cause>,
     pub constraint_utilization: BTreeMap<String, f64>,
     pub cutting_force_n: f64,
     pub peak_cutting_force_n: f64,
@@ -820,7 +826,14 @@ pub fn calculate_thread_milling(
             chipload: options.chipload,
         },
     )?;
-    let (speed, mut warnings) = resolve_surface_speed(profiles, &defaults, options.surface_speed)?;
+    let resolved = resolve_adjusted_surface_speed(
+        profiles,
+        &defaults,
+        options.surface_speed,
+        RangeAdjustment::default(),
+    );
+    let mut causes = resolved.causes;
+    let (speed, mut warnings) = resolved.effective?;
     let chip = options.chipload.unwrap_or(defaults["chipload"].final_range);
     positive_range(speed)?;
     positive_range(chip)?;
@@ -924,6 +937,7 @@ pub fn calculate_thread_milling(
         },
         max_feed_mm_min: profiles.machine.max_feed_mm_min,
     })?;
+    Cause::append(&mut warnings, &mut causes, &cut);
     let mut violations = cut.violations;
     if !circular.within_feed_limit {
         violations.insert(
@@ -931,7 +945,6 @@ pub fn calculate_thread_milling(
             circular.tool_center_feed_mm_min / profiles.machine.max_feed_mm_min - 1.0,
         );
     }
-    warnings.extend(cut.warnings);
     warnings.push("Feed is converted to the tool-centre path; confirm whether your CAM/controller expects centre or contour feed.".into());
     Ok(ThreadMillResult {
         rpm: cut.rpm,
@@ -952,6 +965,7 @@ pub fn calculate_thread_milling(
         valid: violations.is_empty(),
         violations,
         warnings,
+        causes,
         constraint_utilization: cut.constraint_utilization,
         cutting_force_n: cut.cutting_force_n,
         peak_cutting_force_n: cut.peak_cutting_force_n,

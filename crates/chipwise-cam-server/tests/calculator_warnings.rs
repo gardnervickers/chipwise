@@ -1,44 +1,91 @@
 //! Ratchet: the feeds calculator's messages reach the workbench (toolpath
-//! inspector, Issues list, setup sheet) as warnings only when they start
-//! with an entry of `src/presentation/calculator-warnings.allow.json`, the
-//! short list of real problems, each with its reason. Advice and how a number
-//! was worked out are not warnings (Gardner, 2026-12-09: "What are these
-//! stupid warnings"). A new entry needs a real, actionable problem; the list
-//! may not grow past `MOST`.
+//! inspector, Issues list, setup sheet) as warnings only as typed causes
+//! whose code is an entry of `src/presentation/calculator-warnings.allow.json`,
+//! the short list of real problems, each with its reason. Advice and how a
+//! number was worked out are not warnings (Gardner, 2026-12-09: "What are
+//! these stupid warnings"), whatever their words. A new entry needs a real,
+//! actionable problem; the list may not grow past `MOST`.
 
 #[allow(dead_code)]
 #[path = "../src/presentation/calculator_notes.rs"]
 mod calculator_notes;
 
-use calculator_notes::{declined, is_problem, problems};
+use calculator_notes::{causes, declined, is_problem, problems, spindle, warnings};
+use chipwise_feeds::{Cause, CauseCode};
 use serde_json::json;
 
 /// The most real problems the calculator may raise as warnings.
 const MOST: usize = 2;
+
+/// Every code, so that a new one has to be placed here.
+fn every_code() -> [CauseCode; 4] {
+    use CauseCode::*;
+    let all = [ThinChip, Deflection, SpindleTopSpeed, SpindleSlowed];
+    for code in all {
+        match code {
+            ThinChip | Deflection | SpindleTopSpeed | SpindleSlowed => {}
+        }
+    }
+    all
+}
 
 #[test]
 fn the_allowlist_is_short_and_says_why_each_is_a_problem() {
     let list = problems();
     assert!(
         list.len() <= MOST,
-        "{} calculator messages are warnings; at most {MOST} may be",
+        "{} calculator causes are warnings; at most {MOST} may be",
         list.len()
     );
     for (i, problem) in list.iter().enumerate() {
-        assert!(!problem.prefix.trim().is_empty(), "entry {i} has no prefix");
         let reason = problem.reason.trim();
         assert!(
             !reason.is_empty() && !reason.contains('\n'),
             "{:?} needs a one-line reason",
-            problem.prefix
+            problem.code
         );
         assert!(
-            list[..i].iter().all(|other| other.prefix != problem.prefix),
+            list[..i].iter().all(|other| other.code != problem.code),
             "{:?} is listed twice",
-            problem.prefix
+            problem.code
         );
+        // The spindle's causes are the machine's, said once per tool.
+        assert!(!spindle(problem.code), "{:?}", problem.code);
     }
 }
+
+#[test]
+fn each_code_is_a_warning_the_machines_or_neither() {
+    let placed: Vec<_> = every_code()
+        .into_iter()
+        .map(|code| (code, is_problem(code), spindle(code)))
+        .collect();
+    use CauseCode::*;
+    assert_eq!(
+        placed,
+        [
+            (ThinChip, true, false),
+            (Deflection, true, false),
+            (SpindleTopSpeed, false, true),
+            (SpindleSlowed, false, true),
+        ]
+    );
+}
+
+fn cause(code: &str, observed: f64, limit: f64, text: &str) -> Cause {
+    let unit = if code.starts_with("feeds.spindle") {
+        "m/min"
+    } else {
+        "mm"
+    };
+    serde_json::from_value(json!({"code":code, "observed":observed, "limit":limit,
+        "unit":unit, "text":text}))
+    .unwrap()
+}
+
+const DEFLECTS: &str = "The tool deflects about 0.040 mm, 2.0x its 0.020 mm limit. Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.";
+const RUBS: &str = "Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.";
+const TOP_SPEED: &str = "Spindle maximum 10350 rpm limits cutting speed to 81.3 m/min, below the profile minimum of 400.1 m/min.";
 
 /// Every advice or explanatory message known today, by where it comes from.
 /// None of them is a warning.
@@ -88,32 +135,49 @@ const ADVICE: &[&str] = &[
     "Rigid tapping or a tension/compression holder is assumed; feed must equal pitch x rpm exactly.",
     "Stock per side 0.300 mm is outside the usual reaming allowance of roughly 0.1-0.2 mm.",
     "Feed is converted to the tool-centre path; confirm whether your CAM/controller expects centre or contour feed.",
+    // A problem's own words, carried as a note without its cause.
+    DEFLECTS,
+    RUBS,
+    TOP_SPEED,
 ];
 
 #[test]
 fn advice_and_explanations_are_not_warnings() {
-    for note in ADVICE {
-        assert!(!is_problem(note), "advice shown as a warning: {note}");
-    }
+    assert!(warnings(ADVICE.iter().copied(), &[], false).is_empty());
 }
 
+/// A calculation that gave feeds shows its deflection and thin chip, by
+/// code whatever their words, and neither advice nor the spindle's causes.
 #[test]
-fn the_listed_problems_are_warnings() {
-    for note in [
-        "The tool deflects about 0.040 mm, 2.0x its 0.020 mm limit. Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.",
-        "Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.",
-    ] {
-        assert!(is_problem(note), "{note}");
-    }
+fn the_listed_causes_are_warnings_by_code() {
+    let listed = [
+        cause("feeds.deflection", 0.04, 0.02, "Reworded bend."),
+        cause("feeds.thin_chip", 0.0084, 0.0748, "Reworded chip."),
+        // Read as a deflection, but typed as the spindle's.
+        cause("feeds.spindle_top_speed", 81.3, 400.1, DEFLECTS),
+        cause("feeds.spindle_slowed", 60.0, 81.3, RUBS),
+    ];
+    assert_eq!(
+        warnings(ADVICE.iter().copied(), &listed, false),
+        ["Reworded bend.", "Reworded chip."]
+    );
 }
 
-/// A calculation that gave no feeds says why in its messages; one that gave
-/// feeds does not need its explanations.
+/// A calculation that gave no feeds says why in all its messages, still
+/// without the spindle's; one that gave feeds does not need its notes.
 #[test]
 fn a_calculation_without_feeds_is_declined() {
-    assert!(declined(
-        &json!({"notes":["Stickout 12 mm cannot reach the floor."]})
-    ));
+    let failed = json!({"notes":["Stickout 12 mm cannot reach the floor."],
+        "causes":[{"code":"feeds.spindle_top_speed","observed":81.3,"limit":400.1,
+            "unit":"m/min","spindle_max_rpm":10350.0,"text":TOP_SPEED},
+            {"code":"feeds.thin_chip","observed":0.002,"limit":0.01,"unit":"mm","text":RUBS}]});
+    assert!(declined(&failed));
+    let typed = causes(&failed);
+    assert_eq!(typed[0].spindle_max_rpm, Some(10350.0));
+    assert_eq!(
+        warnings(["Stickout 12 mm cannot reach the floor."], &typed, true),
+        ["Stickout 12 mm cannot reach the floor.", RUBS]
+    );
     assert!(declined(
         &json!({"notes":["No compatible cutter."], "tool":null})
     ));
