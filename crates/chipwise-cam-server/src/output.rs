@@ -12,17 +12,12 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::presentation::{self, DiagnosticLabels};
-use chipwise::release::Hold;
-
-/// What holds every setup while the current revision's verification has
-/// not finished. It is a wait, not a finding: the export reads "checking"
-/// while it is the only hold.
-const VERIFICATION_PENDING: &str = "Run verification for the current job revision";
+use chipwise::release::{self, Candidate, Hold, ReplayEvidence, VERIFICATION_PENDING};
 
 use chipwise::post::post_setup_reusing;
 pub(crate) use chipwise::post::{
     Lowering, PostHeader, clean_stem, lookup, post_setup_with_lowering, post_work_offset,
-    program_file_name, program_identity, program_number, setup_index, tcp_options,
+    program_file_name, program_number, setup_index, tcp_options,
 };
 
 /// The workbench's name for each of a setup's operations.
@@ -101,31 +96,69 @@ pub fn post(
         Some(value) => Some(parse_program_number(value)?),
     };
     let labels = DiagnosticLabels::from_snapshot(snapshot, planned);
-    // What holds a program (chipwise::release): the plan's own holds and the
-    // snapshot's blockers, each held to the setup it is about. A setup with
-    // nothing holding it is posted. Everything else is a warning it is
-    // posted past; the response lists those.
-    let mut holds: Vec<Hold> = chipwise::release::plan_holds(planned)
+    let current = verification.filter(|report| report["current"] == true && report["rev"] == rev);
+    let verified = current.is_some();
+    let replays: BTreeMap<String, ReplayEvidence> =
+        match current.and_then(|report| report.get("replays")) {
+            Some(replays) => {
+                serde_json::from_value(replays.clone()).map_err(|error| error.to_string())?
+            }
+            None => BTreeMap::new(),
+        };
+    let mut decisions = Vec::new();
+    let accepted: BTreeSet<_> = current
         .into_iter()
-        .map(|hold| Hold::new(hold.setup, labels.text(&hold.text)))
+        .flat_map(|report| report["problems"].as_array().into_iter().flatten())
+        .filter(|problem| problem["accepted"] == true)
+        .filter_map(|problem| problem["finding"].as_str().map(str::to_owned))
         .collect();
-    let verified =
-        verification.is_some_and(|report| report["current"] == true && report["rev"] == rev);
-    holds.extend(
-        snapshot["readiness"]["blockers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|blocker| {
-                Hold::new(
-                    blocker_setup(snapshot, &blocker["target"]),
-                    blocker["text"].as_str().unwrap_or("Unresolved job blocker"),
-                )
-            }),
-    );
-    if !verified {
-        holds.push(Hold::new(None, VERIFICATION_PENDING));
-    }
+    // Keep server-only holds (including a verification that could not run).
+    // The kernel weighs the planner and replay facts in their original form.
+    let replay_errors: BTreeSet<_> = replays
+        .values()
+        .flat_map(|r| &r.findings)
+        .filter(|finding| finding.blocks_post())
+        .map(|finding| finding.id())
+        .collect();
+    let host_holds: Vec<Hold> = snapshot["readiness"]["blockers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|blocker| {
+            if blocker["kind"]
+                .as_str()
+                .is_some_and(release::plan_blocker_holds)
+                && blocker["target"]["problem"].is_null()
+                && planned.readiness["blockers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|original| {
+                        original["kind"] == blocker["kind"]
+                            && original["target"] == blocker["target"]
+                    })
+            {
+                return false;
+            }
+            let id = &blocker["target"]["problem"];
+            !current
+                .into_iter()
+                .flat_map(|report| report["problems"].as_array().into_iter().flatten())
+                .any(|problem| {
+                    !id.is_null()
+                        && problem["id"] == *id
+                        && problem["finding"]
+                            .as_str()
+                            .is_some_and(|key| replay_errors.contains(key))
+                })
+        })
+        .map(|blocker| {
+            Hold::new(
+                blocker_setup(snapshot, &blocker["target"]),
+                blocker["text"].as_str().unwrap_or("Unresolved job blocker"),
+            )
+        })
+        .collect();
     let tools = chipwise_cam::effective_tool_library(&planned.job)?;
     let mut files = Vec::new();
     let mut skipped_setups = skipped_setup_reasons(snapshot, true);
@@ -137,13 +170,21 @@ pub fn post(
     let mut limitations = BTreeSet::new();
     let held_by = listed(snapshot, verification, "blocks-post");
     let mut held_files = Vec::new();
-    for setup in setups {
-        // A toolpath that keeps a collision generates no NC for its setup.
-        let collision = setup.toolpaths.iter().any(|path| {
-            planned.operation_outcomes.iter().any(|outcome| {
-                outcome["id"] == path.op.0.as_str() && outcome.collision_errors().next().is_some()
-            })
-        });
+    for setup in &planned.programs {
+        let assess = |candidate| {
+            release::decide(
+                planned,
+                setup,
+                replays.get(&setup.setup),
+                candidate,
+                &accepted,
+                &host_holds,
+            )
+        };
+        if setup.toolpaths.is_empty() {
+            decisions.push(assess(Candidate::NoMotion));
+            continue;
+        }
         let index = setup_index(planned, setup);
         let number = program_number(base_number, index)?;
         let name = program_file_name(&stem, extension, (!single).then_some(index));
@@ -159,7 +200,8 @@ pub fn post(
                 .unwrap_or_else(|| json!({"text":text, "target":{"setup":setup.setup}}));
             json!({"name":name, "setup":setup.setup, "heldBy":by})
         };
-        if collision {
+        if chipwise::program::has_collision(planned, &setup.setup) {
+            decisions.push(assess(Candidate::NoMotion));
             let reason = "Resolve the toolpath collision before posting.";
             skipped_setups.insert(setup.setup.clone(), reason.into());
             held_files.push(held_entry(reason));
@@ -180,23 +222,10 @@ pub fn post(
             reuse.as_ref(),
         ) {
             Ok(posted) => {
-                let identity = program_identity(&posted.text);
-                // Release only the program the replay checked.
-                if verified
-                    && verification.and_then(|report| report["programs"][&setup.setup].as_str())
-                        != Some(identity.as_str())
-                {
-                    holds.push(Hold::new(
-                        Some(setup.setup.clone()),
-                        format!(
-                            "Setup {}: this program differs from the one verification replayed. Verify again.",
-                            setup.setup
-                        ),
-                    ));
-                }
+                let decision = assess(Candidate::Posted(&posted));
                 let facts = extract_program_facts(&posted.text, &posted.readback);
                 limitations.extend(posted.warnings.iter().cloned());
-                let held = holds.iter().find(|hold| hold.holds(&setup.setup));
+
                 // What the post wrote, held or not: its sections and facts.
                 sections.extend(post_sections(setup, &posted, &tools, &name, &facts));
                 let mut info = json!({
@@ -204,13 +233,18 @@ pub fn post(
                     "setup":setup.setup, "program":format!("O{number}"),
                     "cycleTimeJerkS":posted.cycle_time_jerk_s,
                     "approachZMm":facts.approach_z_mm, "toolNumbers":facts.tool_numbers,
-                    "programIdentity":identity,
+                    "programIdentity":decision.program_identity,
                 });
-                if let Some(hold) = held {
+                if !decision.eligible {
+                    let hold = decision
+                        .reasons
+                        .first()
+                        .map(String::as_str)
+                        .unwrap_or("No verified program");
                     // A held program is not handed over: it is listed with
                     // the Issues line that holds it, never as a file.
-                    skipped_setups.insert(setup.setup.clone(), hold.text.clone());
-                    info["heldBy"] = held_entry(&hold.text)["heldBy"].take();
+                    skipped_setups.insert(setup.setup.clone(), labels.text(hold));
+                    info["heldBy"] = held_entry(&labels.text(hold))["heldBy"].take();
                     held_files.push(info);
                 } else {
                     skipped_setups.remove(&setup.setup);
@@ -220,6 +254,7 @@ pub fn post(
                     file_infos.push(info);
                     files.push((name.clone(), posted.text));
                 }
+                decisions.push(decision);
                 // The replay holds such a program with its own finding; the
                 // sheet must not call its readback a pass either.
                 let (status, text) = match posted.checks.axis_departure {
@@ -242,6 +277,7 @@ pub fn post(
                 }));
             }
             Err(error) => {
+                decisions.push(assess(Candidate::Failed(&error.line())));
                 let reason = labels.text(&error.line());
                 skipped_setups.insert(setup.setup.clone(), reason.clone());
                 let reason = format!("Setup {}: {reason}", setup.setup);
@@ -249,16 +285,20 @@ pub fn post(
                     "id":format!("{}-post", setup.setup), "status":"fail", "setup":setup.setup,
                     "text":reason,
                 }));
-                holds.push(Hold::new(Some(setup.setup.clone()), reason));
+                held_files.push(held_entry(&reason));
             }
         }
     }
-    let blockers: BTreeSet<_> = holds.into_iter().map(|hold| hold.text).collect();
+    let blockers: BTreeSet<_> = decisions
+        .iter()
+        .flat_map(|decision| &decision.reasons)
+        .map(|reason| labels.text(reason))
+        .collect();
     // Only something found holds the export as blocked; a verification
     // still to run holds the files but reads as checking.
     let state = if blockers.iter().any(|text| text != VERIFICATION_PENDING) {
         "blocked"
-    } else if !verified {
+    } else if !verified || blockers.contains(VERIFICATION_PENDING) {
         "checking"
     } else {
         snapshot["readiness"]["state"]
@@ -276,7 +316,7 @@ pub fn post(
         "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
         "skippedSetups":skipped_setups,
         "toolNumbers":numbers, "programTools":program_tools,
-        "export":{"state":state, "eligible":!files.is_empty(),
+        "export":{"state":state, "eligible":!files.is_empty(), "decisions":decisions,
             "blockedReasons":blockers, "limitations":limitations,
             "warnings":listed(snapshot, verification, "warn")},
     });

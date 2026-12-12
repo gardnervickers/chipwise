@@ -20,11 +20,25 @@ use crate::motion::{Feed, JointMove, MoveKind, MoveSemantic, MoveSource};
 pub fn joint_moves(lowered: &Lowered) -> Vec<JointMove> {
     lowered
         .moves()
-        .map(|motion| to_joint_move(lowered, motion))
+        .map(|motion| {
+            timed_joint_move(
+                lowered,
+                motion,
+                motion.start_s,
+                motion.achievable_duration_s(),
+            )
+        })
         .collect()
 }
 
-fn to_joint_move(lowered: &Lowered, motion: &TcpMove) -> JointMove {
+/// Convert a single lowered move on a playback clock, using its duration
+/// for both the move interval and the interpolation profile.
+pub fn timed_joint_move(
+    lowered: &Lowered,
+    motion: &TcpMove,
+    start_s: f64,
+    duration_s: f64,
+) -> JointMove {
     let kind = match motion.motion {
         TcpMotion::Rapid => MoveKind::Rapid,
         TcpMotion::Linear => MoveKind::Linear,
@@ -38,13 +52,8 @@ fn to_joint_move(lowered: &Lowered, motion: &TcpMove) -> JointMove {
             sweep,
         },
     };
-    let mut replay = JointMove::new_tcp(
-        kind,
-        motion.from,
-        motion.to,
-        motion.start_s,
-        motion.start_s + motion.achievable_duration_s(),
-    );
+    let mut replay =
+        JointMove::new_tcp(kind, motion.from, motion.to, start_s, start_s + duration_s);
     replay.gauge_length = lowered
         .tools
         .get(motion.tool)

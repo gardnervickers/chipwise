@@ -73,6 +73,8 @@ pub enum PlanErrorKind {
     AccessiblePath(Box<AccessRefusal>),
     /// A pose or sweep did not meet or could not certify clearance.
     CollisionUnresolved,
+    /// The cutter would gouge the retained part on an axial hole cycle.
+    HolePartCollision,
     /// A fixture witness blocked an axial hole cycle.
     HoleFixtureCollision {
         /// Scene obstacle name.

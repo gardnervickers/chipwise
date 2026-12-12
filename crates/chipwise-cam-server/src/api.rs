@@ -34,7 +34,7 @@ use crate::{
     event_log::{ClientBatch, MAX_CLIENT_BODY},
     geometry, output, presentation,
     sessions::{App, JobState, Session, log_timing, problem_key},
-    simulation::{self, Checked, SetupPlayback, SetupSimulation},
+    simulation::{Checked, SetupPlayback, SetupSimulation},
 };
 
 #[path = "next.rs"]
@@ -1618,12 +1618,7 @@ async fn with_playback<T: Send + 'static>(
                     geometry::reframe_problems(&planned, &setup, &mut problems)
                         .map_err(ApiError::invalid)?;
                     let replay = cache.completed(&setup);
-                    // The replay times its findings on the posted program's
-                    // clock; the view plays the planned feeds.
-                    let replayed = replay
-                        .as_ref()
-                        .map_or(&[][..], |replay| replay.operations());
-                    simulation::retime(&mut problems, replayed, playback.operations());
+                    playback.retime(&mut problems, replay.as_deref());
                     Ok::<_, ApiError>(PlaybackChecks { problems, replay })
                 })
                 .transpose()?;
@@ -1670,7 +1665,7 @@ async fn with_partial_simulation<T: Send + 'static>(
         let rev = state.rev;
         let part = state.read_part()?;
         let run = state.verification_run();
-        let partial = state.partial_simulation()?;
+        let partial = state.partial_simulation(app)?;
         if query
             .built
             .is_some_and(|built| built != 0 && built != partial.version)

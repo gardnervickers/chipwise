@@ -1,6 +1,7 @@
 // What sits over the 3D view: the view cube and camera controls, the
 // display switches, the one-setup chip, the picking chip, the tag at the
 // cursor, the height-plane labels and the toast.
+import { AngleDial } from './AngleDial.tsx';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { STOCK_SCALE, scalePosition } from '../../view/volume.js';
 import { S, lensSig, redraw, tagsSig, toastSig, viewport, version } from '../app/state.ts';
@@ -153,6 +154,7 @@ export function ViewOverlays() {
     {S.leftOpen === false && <button class="vchip" style={{position:'absolute', left:'12px', top:setup ? '50px' : '12px', zIndex:2}} onClick={() => { S.leftOpen = true; redraw(); }}><Icon name="panel" />Job</button>}
     <PickChip />
     <PlaneTags />
+    <AngleDial />
     <Lens />
     <Toast />
   </>;

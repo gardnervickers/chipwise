@@ -260,25 +260,21 @@ impl<'a> Scallop<'a> {
             )?];
         }
         let bvh = Bvh::new(&working);
-        let passes = guides
-            .into_iter()
-            .enumerate()
-            .map(|(id, guide)| {
-                ctx.cancellation
-                    .check(ctx.op, Stage::Pattern)
-                    .map_err(|error| error.to_string())?;
-                let info = PassInfo::cut(
-                    u32::try_from(id).map_err(|_| "Too many scallop guides.")?,
-                    ctx.depth,
-                );
-                let path = self.prepare_guide(ctx, &bvh, &surface, guide.points, nose, info)?;
-                Ok(Pass::Guide {
-                    info,
-                    path,
-                    projection: None,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let mut passes = Vec::with_capacity(guides.len());
+        for guide in guides {
+            ctx.cancellation
+                .check(ctx.op, Stage::Pattern)
+                .map_err(|error| error.to_string())?;
+            let info = PassInfo::cut(
+                u32::try_from(passes.len()).map_err(|_| "Too many scallop guides.")?,
+                ctx.depth,
+            );
+            let path = self.prepare_guide(ctx, &bvh, &surface, guide.points, nose, info)?;
+            passes.extend(cutting_pass(info, path));
+        }
+        if passes.is_empty() {
+            return Err("The scallop rings collapse at this tolerance. Select a larger surface or reduce the finishing tolerance.".into());
+        }
         diagnostics.guide_time = started.elapsed();
         *self.diagnostics.lock().unwrap() = Some(diagnostics);
         Ok(passes)
@@ -375,6 +371,16 @@ fn guide_axis(ctx: &PatternCtx<'_>, point: Point3) -> Result<Unit3, String> {
     ctx.chart
         .nominal_axis(q, ctx.depth)
         .map_err(|error| error.to_string())
+}
+
+// At the peak of a dome a whole closed level can fit inside the fitting
+// tolerance. Polyline3 keeps just its seam point, which has no tangent.
+fn cutting_pass(info: PassInfo, path: Polyline3) -> Option<Pass> {
+    (path.points().len() > 1).then_some(Pass::Guide {
+        info,
+        path,
+        projection: None,
+    })
 }
 
 fn finish_guide(points: Vec<Point3>, tolerance: f64) -> Result<Polyline3, String> {

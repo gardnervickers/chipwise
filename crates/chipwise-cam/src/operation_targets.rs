@@ -368,7 +368,7 @@ fn resolve_geometry(
         if targets.stock_chains.iter().any(|chain| !chain.closed) {
             return Err("A stock contour must be a closed loop.".into());
         }
-        if !matches!(rules.resolution, Resolution::Roughing | Resolution::Flat | Resolution::Facing) {
+        if !spec::targets::stock_contours(kind) {
             return Err(format!("{kind} does not take stock contours."));
         }
         return area_chains::geometry(operation, templates, surface, rules.resolution);
@@ -486,6 +486,23 @@ fn resolve_geometry(
     geometry_without_chains(operation, templates, surface)
 }
 
+pub(crate) fn indexed_hole_hint(kind: OpKind) -> Option<&'static str> {
+    match kind {
+        OpKind::Thread | OpKind::Tap => {
+            Some("Pick threaded holes that open toward the selected tool axis.")
+        }
+        OpKind::Drilling
+        | OpKind::Reaming
+        | OpKind::Counterbore
+        | OpKind::Bore
+        | OpKind::Spot
+        | OpKind::Holes => {
+            Some("Pick holes that open toward the selected tool axis or flip the tool direction.")
+        }
+        _ => None,
+    }
+}
+
 fn geometry_without_chains(
     operation: &Operation,
     templates: &[Value],
@@ -512,6 +529,16 @@ fn geometry_without_chains(
         .targets
         .as_ref()
         .ok_or("missing operation targets")?;
+    // An authored spot drill waits for hole picks. Suggested spot drills
+    // still carry their qualified template for a particular group of holes.
+    if kind == OpKind::Spot
+        && targets.faces.is_empty()
+        && targets.features.is_empty()
+        && targets.edges.is_empty()
+        && targets.filter.is_none()
+    {
+        return Ok(json!({"centers": []}));
+    }
     if rules.resolution == Resolution::Roughing
         && (!targets.faces.is_empty() || !targets.features.is_empty() || !targets.edges.is_empty())
     {
@@ -720,6 +747,15 @@ fn geometry_without_chains(
                 .as_array()
                 .into_iter()
                 .flatten()
+                .chain(
+                    candidate["upper_edge_ids"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|_| {
+                            key == "edge_ids" && source_rules.resolution == Resolution::Chamfer
+                        }),
+                )
                 .filter_map(Value::as_str)
             {
                 if asked.iter().any(|target| target == id) {
@@ -786,6 +822,11 @@ fn geometry_without_chains(
         });
     }
     if !missing_faces.is_empty() || !missing_features.is_empty() {
+        if operation.orientation.is_some()
+            && let Some(hint) = indexed_hole_hint(kind)
+        {
+            return Err(hint.into());
+        }
         return Err("one or more selected face, edge, or feature IDs have no reachable geometry for this operation".into());
     }
     if surface_finish {
@@ -799,6 +840,30 @@ fn geometry_without_chains(
     }
     apply_nominal_threads(operation, &mut matches)?;
     match matches.len() {
+        // An authored outside contour can follow the model's projection
+        // when no simple vertical exterior is recognized in this setup.
+        0 if no_targets && kind == OpKind::OutsideProfile => silhouette_profile(surface, templates),
+        // A user-added Scallop toolpath's Auto selection is the reachable
+        // model in its existing setup. Setup discovery and suggestions
+        // still decide independently whether to offer a scallop toolpath.
+        0 if no_targets && kind == OpKind::ScallopFinish => {
+            let model = templates
+                .iter()
+                .find(|candidate| {
+                    candidate["kind"] == OpKind::Roughing
+                        && candidate.get("refusal").is_none()
+                        && candidate["face_ranges"].is_array()
+                })
+                .ok_or("No qualified setup surface is available for scallop finishing.")?;
+            let floor = deepest_upward_z(model, &[])
+                .ok_or("No upward-facing setup surface is available for scallop finishing.")?;
+            let mut finish = model.clone();
+            let reserve = model["surface_error_mm"].as_f64().unwrap_or(0.0);
+            finish["floor_z"] = json!(floor - reserve);
+            finish["stock_to_leave_mm"] = json!(reserve);
+            finish["kind"] = json!(kind);
+            Ok(finish)
+        }
         0 if no_targets && source_rules.empty_centers => Ok(json!({"centers": []})),
         0 if no_targets && rules.resolution == Resolution::Chamfer => Ok(json!({"regions":[]})),
         0 if no_targets => {
@@ -806,8 +871,56 @@ fn geometry_without_chains(
         }
         0 => Err("no matching reachable geometry for these targets in this setup".into()),
         1 => Ok(matches.remove(0)),
+        // Each indexed hole has its own template. Preserve the chart only
+        // when the entire pick was resolved in that frame.
+        _ if matches.iter().all(|target| target["index_chart"] == true) => {
+            Ok(json!({"regions":matches, "index_chart":true}))
+        }
         _ => Ok(json!({"regions":matches})),
     }
+}
+
+fn silhouette_profile(surface: &SurfaceTargets<'_>, templates: &[Value]) -> Result<Value, String> {
+    use chipwise_geom::{OffsetOptions, Point2, Region2};
+    let model = templates.iter().find(|candidate| {
+        candidate["kind"] == OpKind::Roughing && candidate.get("refusal").is_none()
+    }).ok_or("No qualified setup model is available for the outside contour.")?;
+    let error = model["surface_error_mm"].as_f64().filter(|error| *error >= 0.0 && error.is_finite())
+        .ok_or("The model's mesh accuracy is unavailable for the outside contour.")?;
+    let floor = model["floor_z"].as_f64()
+        .ok_or("No cutting floor is available for the outside contour.")?
+        .max(crate::fixtures::lowest_side_depth(surface.setup).unwrap_or(f64::NEG_INFINITY));
+    let project = crate::plan::setup_transform(surface.setup)?;
+    let triangles = crate::plan::mesh_triangles(&surface.part.mesh)?.into_iter().map(|triangle| {
+        triangle.map(|point| {
+            let [x, y, _] = project(point);
+            Point2::new(x, y)
+        })
+    }).collect::<Vec<_>>();
+    let options = OffsetOptions { tolerance_mm: 0.001 };
+    let invalid = |why| format!("Building the outside silhouette: {why}");
+    let shadow = Region2::union_triangles(&triangles, options).map_err(invalid)?;
+    let [component] = shadow.components() else {
+        return Err("Pick an outside contour when the model has no single outer silhouette.".into());
+    };
+    // Holes are interior to this contour. Enclose the projected mesh and
+    // its approximation error even if a chord falls inside the STEP model.
+    let outer = Region2::from_contours(vec![component.outer.clone()], options.tolerance_mm)
+        .map_err(invalid)?;
+    let reserve = error + shadow.approximation().total_error_mm() + 2.0 * options.tolerance_mm;
+    let grown = outer.offset(reserve, options).map_err(invalid)?.region;
+    let [outline] = grown.components() else {
+        return Err("Could not form one outside silhouette from this model.".into());
+    };
+    Ok(json!({
+        "kind": OpKind::OutsideProfile,
+        "target_key": "outside-silhouette",
+        "outer": outline.outer.to_bulges(),
+        "holes": [],
+        "boundaries": "outer",
+        "top_z": model["top_z"],
+        "floor_z": floor,
+    }))
 }
 
 fn apply_nominal_threads(operation: &Operation, matches: &mut [Value]) -> Result<(), String> {
@@ -1244,6 +1357,12 @@ fn select_chamfer(candidate: &Value, targets: &OperationTargets) -> Value {
         path["edge_id"]
             .as_str()
             .is_some_and(|id| targets.edges.iter().any(|edge| edge == id))
+            || path["upper_edges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|edge| targets.edges.iter().any(|target| target == edge))
             || path["faces"]
                 .as_array()
                 .into_iter()
@@ -1281,6 +1400,148 @@ fn select_chamfer(candidate: &Value, targets: &OperationTargets) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_added_finish_and_outside_contour_can_target_the_existing_setup_model() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/dome.step"
+        ))
+        .unwrap();
+        let plan = crate::plan::plan(
+            &part.analysis,
+            Some(&part.mesh),
+            &crate::plan::Options {
+                setups: vec![crate::Setup::default()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let setup = &plan["setups"][0];
+        let model = setup["operations"].as_array().unwrap().iter()
+            .find(|template| template["kind"] == OpKind::Roughing).unwrap();
+        let op = Operation {
+            targets: Some(OperationTargets::default()),
+            ..Operation::new(OpKind::ScallopFinish)
+        };
+        let targets = geometry(&op, std::slice::from_ref(model), &SurfaceTargets::new(&part, setup)).unwrap();
+        assert_eq!(targets["kind"], OpKind::ScallopFinish);
+        assert_eq!(targets["face_ranges"], model["face_ranges"]);
+        assert!(targets["floor_z"].is_number());
+
+        let contour = Operation { kind: OpKind::OutsideProfile, ..op };
+        let profile = geometry(&contour, std::slice::from_ref(model), &SurfaceTargets::new(&part, setup)).unwrap();
+        assert_eq!(profile["target_key"], "outside-silhouette");
+        assert_eq!(profile["boundaries"], "outer");
+        let vertices: Vec<[f64; 3]> = serde_json::from_value(profile["outer"].clone()).unwrap();
+        let loop2 = chipwise_geom::Contour2::from_bulges(&vertices, true, 0.001).unwrap();
+        let bounds = crate::plan::stock_bounds(part.bbox, setup, false).unwrap();
+        assert!(loop2.bounds().min.x < bounds.min[0] && loop2.bounds().max.x > bounds.max[0]);
+        assert!(loop2.bounds().min.y < bounds.min[1] && loop2.bounds().max.y > bounds.max[1]);
+    }
+
+    #[test]
+    fn a_modeled_chamfer_feature_resolves_all_of_its_faces() {
+        let mut part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/chamfered-plate.step"
+        ))
+        .unwrap();
+        let features = part.analysis["features"].as_array_mut().unwrap();
+        let mut faces = Vec::new();
+        features.retain(|feature| {
+            if matches!(feature["family"].as_str(), Some("chamfers" | "oriented_chamfers")) {
+                faces.extend(feature["faces"].as_array().into_iter().flatten().filter_map(Value::as_u64));
+                return false;
+            }
+            true
+        });
+        assert!(faces.len() > 1);
+        features.push(json!({"id":"bevel","family":"chamfers","faces":faces}));
+        let plan = crate::plan::plan(
+            &part.analysis,
+            Some(&part.mesh),
+            &crate::plan::Options { setups: vec![crate::Setup::default()], ..Default::default() },
+        ).unwrap();
+        let setup = &plan["setups"][0];
+        let templates = setup["operations"].as_array().unwrap();
+        let selected = Operation {
+            targets: Some(OperationTargets { faces: faces.clone(), ..Default::default() }),
+            ..Operation::new(OpKind::EdgeChamfer)
+        };
+        let resolved = geometry(&selected, templates, &SurfaceTargets::new(&part, setup)).unwrap();
+        let regions = resolved["regions"].as_array().map_or(std::slice::from_ref(&resolved), Vec::as_slice);
+        for face in faces {
+            assert!(regions.iter().any(|region| region["chamfer_paths"]
+                .as_array().into_iter().flatten()
+                .any(|path| path["faces"].as_array().is_some_and(|ids| ids.contains(&json!(face))))), "missing bevel face {face}");
+        }
+    }
+
+    #[test]
+    fn spot_drill_waits_for_a_hole_pick_and_has_no_chain_targets() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let setup = json!({});
+        let surface = SurfaceTargets::new(&part, &setup);
+        let templates = [json!({"kind": "spot", "centers": [[1., 2.]], "features": ["hole-1"]})];
+        let mut spot = Operation {
+            targets: Some(OperationTargets::default()),
+            ..Operation::new(OpKind::Spot)
+        };
+        assert_eq!(
+            geometry(&spot, &templates, &surface).unwrap()["centers"],
+            json!([])
+        );
+        assert!(spec::targets::chain_kinds(OpKind::Spot).is_empty());
+
+        spot.targets
+            .as_mut()
+            .unwrap()
+            .features
+            .push("hole-1".into());
+        assert_eq!(
+            geometry(&spot, &templates, &surface).unwrap()["centers"],
+            json!([[1., 2.]])
+        );
+    }
+
+    #[test]
+    fn multiple_indexed_holes_keep_their_chart_only_when_every_pick_matches() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let setup = json!({});
+        let surface = SurfaceTargets::new(&part, &setup);
+        for kind in [OpKind::Spot, OpKind::Holes] {
+            let operation = Operation {
+                orientation: Some(crate::Orientation::Rotary {
+                    a: Some(28.),
+                    b: None,
+                    c: None,
+                }),
+                targets: Some(OperationTargets {
+                    features: vec!["hole-1".into(), "hole-2".into()],
+                    ..Default::default()
+                }),
+                ..Operation::new(kind)
+            };
+            let mut templates = [1, 2].map(|n| {
+                json!({"kind":kind, "centers":[[n,2.]], "features":[format!("hole-{n}")], "index_chart":true})
+            });
+            let picked = geometry(&operation, &templates, &surface).unwrap();
+            assert_eq!(picked["index_chart"], true);
+            assert_eq!(picked["regions"].as_array().unwrap().len(), 2);
+            templates[1]["index_chart"] = json!(false);
+            assert_ne!(
+                geometry(&operation, &templates, &surface).unwrap()["index_chart"],
+                true
+            );
+            let missing = geometry(&operation, &templates[..1], &surface).unwrap_err();
+            assert!(missing.contains("selected tool axis"), "{missing}");
+        }
+    }
 
     /// A rotary rough with nothing picked takes the bar's own turned
     /// surfaces; with none to take it asks for the faces in its own words.
@@ -1359,8 +1620,9 @@ mod tests {
             "target_filter": "edgeSelection",
             "faces": [1, 2, 3],
             "edge_ids": ["10", "11", "12"],
+            "upper_edge_ids": ["20"],
             "chamfer_paths": [
-                {"edge_id":"10", "faces":[1, 2]},
+                {"edge_id":"10", "faces":[1, 2], "upper_edges":["20"]},
                 {"edge_id":"11", "faces":[1, 3]},
                 {"edge_id":"12", "faces":[2, 3]}
             ]
@@ -1378,6 +1640,17 @@ mod tests {
         assert_eq!(
             selected["chamfer_paths"],
             json!([template["chamfer_paths"][0], template["chamfer_paths"][1]])
+        );
+
+        operation.targets = Some(OperationTargets {
+            edges: vec!["20".into()],
+            ..Default::default()
+        });
+        let selected = geometry(&operation, std::slice::from_ref(&template), &surface).unwrap();
+        assert_eq!(selected["edge_ids"], json!(["10"]));
+        assert_eq!(
+            selected["chamfer_paths"],
+            json!([template["chamfer_paths"][0]])
         );
 
         operation.targets = Some(OperationTargets::default());

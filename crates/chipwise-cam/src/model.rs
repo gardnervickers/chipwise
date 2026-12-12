@@ -61,7 +61,13 @@ pub enum Stock {
         #[serde(default)]
         place: [Place; 3],
     },
-    /// A box at these model coordinates, such as another body's bounds.
+    /// A selected STEP solid in the part frame.
+    Mesh {
+        mesh: crate::bodies::BodyMesh,
+        /// Authored setting to restore when the stock pick is cleared.
+        authored: Box<Stock>,
+    },
+    /// A box at these model coordinates.
     Bounds { min: [f64; 3], max: [f64; 3] },
     /// Round bar stock coaxial with a model axis through the centre of the
     /// part's bounds.
@@ -188,6 +194,7 @@ impl Stock {
                 }
             }
             Self::Bounds { min, max } => Bounds { min, max },
+            Self::Mesh { ref mesh, .. } => mesh.bounds()?,
             Self::Round { .. } => {
                 let bar = self.bar(part)?.expect("a round stock has a bar blank");
                 let along = (0..3)
@@ -999,11 +1006,6 @@ pub struct Job {
     /// workholding; unpicked slots are generated.
     #[serde(skip_serializing_if = "crate::bodies::BodySelection::is_empty")]
     pub bodies: crate::bodies::BodySelection,
-    /// Plan a job with no setups of its own from every part face it cuts,
-    /// with suggested operations, rather than plan nothing. Off by default:
-    /// a job's setups are its own, or [`crate::Planner::suggest_setups`]'s.
-    #[serde(skip_serializing_if = "is_false")]
-    pub plan_every_face: bool,
     /// Deserialization compatibility for job files that saved an engine choice.
     #[doc(hidden)]
     #[serde(
@@ -1046,7 +1048,6 @@ impl Default for Job {
             tool_library: ToolLibrary::default(),
             operations: Vec::new(),
             bodies: Default::default(),
-            plan_every_face: false,
             legacy_engine: (),
             accepted_problems: Vec::new(),
             coolant: Coolant::default(),

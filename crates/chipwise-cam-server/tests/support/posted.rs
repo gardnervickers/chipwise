@@ -244,11 +244,29 @@ pub(crate) async fn check_playback_times(job: &Job, snapshot: &Value) {
         .await;
         let operations = manifest["ops"].as_array().unwrap();
         assert!(operations.len() > 1);
+        assert_eq!(manifest["timing"], "controller");
+        assert_eq!(manifest["volume"]["clock"], "move");
+        let segments = &manifest["segments"];
         let mut tool_changes = 0.;
-        for path in operations {
+        for (index, path) in operations.iter().enumerate() {
             let op = op_by_id(snapshot, path["id"].as_str().unwrap());
             let playback = path["t1"].as_f64().unwrap() - path["t0"].as_f64().unwrap();
-            // Playback runs the toolpaths as planned, on the plan's clock.
+            // Verification independently times the posted lowering, without
+            // dwell gaps. Playback uses that clock even before verification.
+            let seconds: f64 = segments["op"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .filter(|(_, op)| **op == index)
+                .map(|(i, _)| {
+                    segments["t1"][i].as_f64().unwrap() - segments["t0"][i].as_f64().unwrap()
+                })
+                .sum();
+            assert!(
+                (seconds - path["machineTime"].as_f64().unwrap()).abs() < 1e-6,
+                "{path}"
+            );
             assert!(
                 (op["playbackTime"].as_f64().unwrap() - playback).abs() < 1e-4 * playback.max(1.),
                 "{} {} {playback}",
@@ -266,6 +284,7 @@ pub(crate) async fn check_playback_times(job: &Job, snapshot: &Value) {
         assert!((setup["playbackTime"].as_f64().unwrap() - total).abs() < 1e-4 * total);
         // The posted replay also times the program as its controller blends it.
         let machine = manifest["machineTotal"].as_f64().unwrap();
+        assert!((machine - total).abs() < 1e-6, "{machine} vs {total}");
         let machine_ops: f64 = operations
             .iter()
             .map(|path| path["machineTime"].as_f64().unwrap())
@@ -274,8 +293,8 @@ pub(crate) async fn check_playback_times(job: &Job, snapshot: &Value) {
             machine_ops > 0. && machine_ops <= machine + 1e-6,
             "{machine_ops} {machine}"
         );
-        // The setup's time sums planned operation times; playback sums posted
-        // ones, so the rounding allowed per operation adds up here.
+        // The setup sums rounded operation times, whereas the playback
+        // total uses the unrounded controller durations.
         assert!(
             (total + tool_changes - setup["time"].as_f64().unwrap()).abs() < 0.01 + 1e-4 * total,
             "{total} + {tool_changes} against {}",

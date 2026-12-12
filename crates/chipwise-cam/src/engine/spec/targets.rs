@@ -254,6 +254,11 @@ pub(super) const HOLE_TARGETS: TargetSpec = TargetSpec {
     ..NONE
 };
 
+pub(super) const SPOT_TARGETS: TargetSpec = TargetSpec {
+    min_count: 1,
+    ..HOLE_TARGETS
+};
+
 pub(super) const DRILLING: TargetSpec = TargetSpec {
     template_kind: Some(HOLES),
     ..HOLE_TARGETS
@@ -345,6 +350,10 @@ pub fn is_thread(kind: OpKind) -> bool {
 
 /// Chain shapes accepted by geometry selection for this native toolpath kind.
 pub fn chain_kinds(kind: OpKind) -> &'static [&'static str] {
+    let targets = &kind.spec().targets;
+    if targets.faces == [FaceTarget::Hole] && targets.edges.is_empty() {
+        return &[];
+    }
     match kind {
         OpKind::WrappedPocket | OpKind::RotaryRough | OpKind::RotaryFinish => &["closed"],
         _ => &["open", "closed"],
@@ -354,6 +363,14 @@ pub fn chain_kinds(kind: OpKind) -> &'static [&'static str] {
 /// Methods that consume independent tangent extensions on open guide chains.
 pub fn chain_extensions(kind: OpKind) -> bool {
     matches!(kind, OpKind::Trace | OpKind::OutsideProfile)
+}
+
+/// Methods that interpret closed stock contours as the blank's XY limits.
+pub fn stock_contours(kind: OpKind) -> bool {
+    matches!(
+        kind.spec().targets.resolution,
+        Resolution::Roughing | Resolution::Flat | Resolution::Facing
+    )
 }
 
 /// Tool types the automatic choice looks among, best first, in the flat

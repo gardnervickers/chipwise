@@ -9,16 +9,25 @@ const BAR_FLAT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bar-flat.s
 
 #[test]
 fn a_host_replays_and_posts_each_side_at_its_index() {
+    replay_and_post("pm728vt", true);
+}
+
+#[test]
+fn plain_fourth_axis_agrees_on_touch_off_entry_and_park() {
+    replay_and_post("xyza-table", false);
+}
+
+fn replay_and_post(machine: &str, custom: bool) {
     let job: Job = serde_json::from_value(json!({
         "schema_version": 2,
         "material": "aluminum",
-        "machine": "pm728vt",
+        "machine": machine,
         "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 16.0}, "length": {"grow": 0.0}},
         "setups": [{
             "id": "top",
             "axes": {"z": {"direction": [0.0, 0.0, 1.0]}, "x": {"direction": [1.0, 0.0, 0.0]}},
             "work_offset": "G54",
-            "origin": {"custom": [0.0, 0.0, 0.0]},
+            "origin": (if custom { json!({"custom": [0.0, 0.0, 0.0]}) } else { json!({}) }),
             "suggest": false
         }],
         "workholding": "none",
@@ -63,6 +72,24 @@ fn a_host_replays_and_posts_each_side_at_its_index() {
         assert!(file.text.contains("Rough A0"), "{}", file.text);
         assert!(file.text.contains("Rough A180"), "{}", file.text);
         assert!(file.text.contains("A180"), "{}", file.text);
+        if !custom {
+            assert!(
+                file.text
+                    .contains("Y0 and Z0 on the A axis. X0 at the right stock end.")
+            );
+            assert!(file.text.contains("G91 G28 Z0\nG90\n"));
+            let blocks: Vec<_> = file.text.lines().collect();
+            let change = blocks
+                .iter()
+                .position(|line| line.ends_with(" M6"))
+                .unwrap();
+            assert_eq!(blocks[change + 1], "G0 A0");
+            assert!(blocks[change + 2].starts_with("G43 H"));
+            assert!(blocks[change + 3].starts_with("G0 Z"));
+            assert!(blocks[change + 4].starts_with("G0 X"));
+            assert!(blocks[change + 4].contains(" Y") && !blocks[change + 4].contains(" Z"));
+            assert!(file.text.ends_with("G0 A0\nG49\nM2\n"));
+        }
     }
 }
 

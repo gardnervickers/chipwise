@@ -258,6 +258,28 @@ impl JobStock {
         }
     }
 
+    /// A body is already non-analytic before the first cut. Give the
+    /// first operation a real snapshot, with the body in its cache key.
+    pub(crate) fn seed_body(
+        &mut self,
+        mesh: &chipwise_stockview::BlankMesh,
+        tolerance: f64,
+    ) -> Result<(), String> {
+        let Built { stock, coarse } = self.builder.build_mesh(mesh, tolerance)?;
+        if let Some(key) = &mut self.blank_key {
+            key.paths = combine(key.paths, mesh.surface_fingerprint());
+        }
+        self.committed = Some(Committed {
+            key: self.blank_key,
+            stock,
+            commits: 0,
+            content: Arc::default(),
+            coarse: coarse.map(Arc::new),
+            view: Arc::default(),
+        });
+        Ok(())
+    }
+
     pub(super) fn key(&self) -> Option<StockKey> {
         match &self.committed {
             Some(stock) => stock.key,
@@ -470,7 +492,12 @@ impl JobStock {
                 grown(stock.stock.sampling_error() + EXTENT_GRID / 2.0),
             ))
         });
-        let source = if carried.is_some() {
+        let source = if carried.is_some()
+            && self
+                .committed
+                .as_ref()
+                .is_some_and(|state| state.commits > 0)
+        {
             EntrySource::Carried
         } else {
             EntrySource::Blank
@@ -656,9 +683,32 @@ impl StockBuilder for Dexels {
     fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, String> {
         discretize(blank, tolerance)
     }
+    fn build_mesh(
+        &self,
+        mesh: &chipwise_stockview::BlankMesh,
+        tolerance: f64,
+    ) -> Result<Built, String> {
+        let (min, max) = mesh.bounds();
+        discretize_source(
+            StockBlank::Box(Aabb3 {
+                min: min.into(),
+                max: max.into(),
+            }),
+            tolerance,
+            Some(mesh),
+        )
+    }
 }
 
 fn discretize(blank: StockBlank, tolerance: f64) -> Result<Built, String> {
+    discretize_source(blank, tolerance, None)
+}
+
+fn discretize_source(
+    blank: StockBlank,
+    tolerance: f64,
+    mesh: Option<&chipwise_stockview::BlankMesh>,
+) -> Result<Built, String> {
     let refused = |error: String| {
         format!("Cannot represent in-process stock at the {tolerance} mm job tolerance: {error}")
     };
@@ -673,14 +723,12 @@ fn discretize(blank: StockBlank, tolerance: f64) -> Result<Built, String> {
             fitting_tolerance(pitch)
         )));
     }
-    let stock = DexelStock::new(
-        blank,
-        DexelSettings {
-            spacing: Some(pitch),
-            finish_tolerance: tolerance,
-        },
-    )
-    .map_err(|error| refused(error.to_string()))?;
+    let settings = DexelSettings {
+        spacing: Some(pitch),
+        finish_tolerance: tolerance,
+    };
+    let stock = DexelStock::from_blank(blank, mesh, settings)
+        .map_err(|error| refused(error.to_string()))?;
     let pitch = stock.spacing().into_iter().fold(0.0, f64::max);
     let coarse = (pitch > requested * (1.0 + 1e-9)).then(|| coarse_resolution(pitch, requested));
     Ok(Built {

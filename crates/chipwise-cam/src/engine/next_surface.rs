@@ -490,18 +490,26 @@ impl NextPlanner for FinishingPlanner {
                 if let Some(spiral) = spiral {
                     pattern = pattern.with_spiral(spiral);
                 }
-                let planned = run(
-                    &pattern,
-                    LinkOptions {
-                        ordering: OrderingMode::AsGiven,
-                        stock_linking: StockLinking::Incoming,
-                        local_stock_clearance: true,
-                        drop_beside_stock_rim: 1.0,
-                        ..LinkOptions::default()
+                let mut links = LinkOptions {
+                    // The march can meet disconnected arcs on opposite sides
+                    // of a dome in succession. Keep explicit seeds and spirals
+                    // in pattern order, but route independent pieces locally.
+                    ordering: if matches!(source, Source::OutsideIn) && !spiral.unwrap_or(false) {
+                        OrderingMode::ShortestLink
+                    } else {
+                        OrderingMode::AsGiven
                     },
-                    &selection,
-                )
-                .map_err(|err| {
+                    stock_linking: StockLinking::Incoming,
+                    local_stock_clearance: true,
+                    drop_beside_stock_rim: 1.0,
+                    rapid_air_links: true,
+                    ..LinkOptions::default()
+                };
+                // Try the checked open edge before cutting a helix.
+                links
+                    .entry
+                    .sort_by_key(|style| !matches!(style, EntryStyle::FromOutsideStock { .. }));
+                let planned = run(&pattern, links, &selection).map_err(|err| {
                     finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
                 })?;
                 let ridge = ball.zip(planned.path.as_ref()).and_then(|(radius, path)| {

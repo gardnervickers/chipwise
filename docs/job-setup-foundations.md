@@ -253,10 +253,9 @@ Resolved setup (what the viewport draws):
   toolpaths for every face it cuts (the samples still open that way). A
   setup created in an empty job offers no toolpaths until
   `.../auto-toolpaths` (`Setup.suggest`). In the engine a job with no
-  setups plans nothing (#190); `Planner::suggest_setups` /
-  `with_suggested_setups` give a job the setups its part calls for, and
-  `Job.plan_every_face` (off by default) is only the workbench's
-  autoToolpaths upload.
+  setups plans nothing (#190). An upload that asks for automatic
+  toolpaths first requests setup suggestions through
+  `Planner::with_suggested_setups`.
 
 - A zero can sit on a picked feature: setup origin `{"pick":"face-3"}` (or
   `edge-7`) puts X0 Y0 on its centre (a hole's centre line, a planar face's
@@ -266,12 +265,11 @@ Resolved setup (what the viewport draws):
 
 - Bodies (#191): `GET /api/jobs/{id}/bodies` lists the part's solids
   (`id`, `faces`, `bounds`) and the job's `selection`; `PUT .../bodies`
-  `{"part":i,"stock":j,"fixture":k}` picks them (null = generated). A stock
-  body becomes the job's stock (its bounds, `Stock::Bounds`); a fixture body
-  becomes a model-frame fixture box, which replaces the automatic vise; the
-  part is the picked body, or every body not picked as stock or fixture.
-  Faces keep their numbers, so picks stay valid. Solids of one STEP product
-  only: a STEP assembly (one product per body) is still refused on upload.
+  assigns the string body IDs to the part, stock, and fixture roles for the
+  job. Before the first setup, the workbench asks for a part if multiple
+  solids in the same product remain unassigned. Faces keep their numbers
+  when a solid is picked within a product. Selecting another product of a
+  STEP assembly as the part uses the model comparison and re-import flow.
 
 - Re-import (#192): `POST /api/jobs/{id}/model`, multipart `file` and
   optional `apply=true`. Faces are matched by kind, area, radius and
@@ -310,11 +308,18 @@ Resolved setup (what the viewport draws):
   holds the part still even on round stock (no turning line, zero not
   seated on the bar; clears the setup's rotaryAxis). `{"chuck":{...}}`
   (null clears) holds a turning setup in a chuck: `diameter` 125, `length`
-  60 behind the stock's chuck end, `grip` 10 into the stock, `tailstock`
-  false, `tailstockDiameter` 40, `tailstockLength` 80 beyond the other end
-  (defaults in mm). Both are boxes round their cylinders in the collision
-  checks; a chuck on a setup that does not turn is refused at planning, and
-  a vise and a chuck together are refused.
+  60 behind the stock's chuck end, `grip` 10 into the stock, `stickOut`
+  25 beyond the jaws, `tailstock` false, `tailstockDiameter` 40 and
+  `tailstockLength` 80 beyond the other end (defaults in mm). The live
+  centre tapers to the stock. Planning refuses a chuck on a setup that
+  does not turn and refuses a vise and a chuck together.
+
+- On a single table A, the setup's Y0 and Z0 are the rotation line.
+  The profile's original pivot locates the chuck in the machine body
+  model. Work coordinates use the touched-off line through Y0 Z0 for
+  both pivot posting and TCP. X0 defaults to the stock end opposite
+  the chuck. An explicit end or middle and any axial shift remain the
+  setup's choices when the stock or chuck changes.
 
 - A+ sense is a machine setting: the profile's rotary `sign` (1 = right
   hand about its axis), reported as `settings.rotarySignStatus {value,

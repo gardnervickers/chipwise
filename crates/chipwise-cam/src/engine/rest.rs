@@ -79,12 +79,17 @@ impl NextPlanner for RestPlanner {
             }
             Ok(value)
         };
-        let source_value = op.overrides().get(REST_SOURCE.key());
+        let source_value = op.resolved(REST_SOURCE.key());
         let source = match REST_SOURCE.decode(source_value) {
             None if source_value.is_none_or(Value::is_null) => RestSource::InProcess,
             Some("in_process") => RestSource::InProcess,
             Some("reference_tool") => {
-                let diameter = number(&REFERENCE_DIAMETER)?
+                let reference = |param: &Param<f64>| {
+                    number(param).map(|value| {
+                        value.or_else(|| param.decode(param.get_resolved(op.params())))
+                    })
+                };
+                let diameter = reference(&REFERENCE_DIAMETER)?
                     .ok_or_else(|| invalid("Enter the previous cutter diameter.".into()))?;
                 if input
                     .tool
@@ -92,13 +97,19 @@ impl NextPlanner for RestPlanner {
                     .is_some_and(|d| d >= diameter)
                 {
                     return Err(invalid(
-                        "The rest cutter must be smaller than the reference cutter.".into(),
+                        if op.overrides().get(REST_SOURCE.key()).is_none() {
+                            format!(
+                                "The previous finish used a {diameter} mm cutter. Select a smaller rest cutter or choose In-process stock."
+                            )
+                        } else {
+                            "The rest cutter must be smaller than the reference cutter.".into()
+                        },
                     ));
                 }
                 RestSource::Reference(ReferenceTool {
                     diameter_mm: diameter,
-                    corner_radius_mm: number(&REFERENCE_CORNER_RADIUS)?.unwrap_or(0.0),
-                    allowance_mm: number(&REFERENCE_ALLOWANCE)?.unwrap_or(0.0),
+                    corner_radius_mm: reference(&REFERENCE_CORNER_RADIUS)?.unwrap_or(0.0),
+                    allowance_mm: reference(&REFERENCE_ALLOWANCE)?.unwrap_or(0.0),
                 })
             }
             _ => {
@@ -246,6 +257,14 @@ impl NextPlanner for RestPlanner {
             skip_unlinkable: finishing,
             ..LinkOptions::default()
         };
+        if op.kind() == OpKind::Rest {
+            // A residual strip can be just a fraction of a millimetre
+            // long. Never shuttle hundreds of times across it to enter.
+            // A straight ramp or helix still needs a checked approach.
+            links
+                .entry
+                .retain(|style| !matches!(style, EntryStyle::RampZigzag { .. }));
+        }
         if let Some(clearance) = number(&CLEARANCE)? {
             if clearance < blank.max.z {
                 return Err(invalid(
@@ -286,7 +305,7 @@ impl NextPlanner for RestPlanner {
             parameters: Default::default(),
         };
         // Read last, so a bad setting is reported before a missing speed.
-        // The spindle speed is only written out: a valid one is a placeholder.
+        // The spindle speed is stamped at publication.
         let rpm = match op.stamp_spindle_speed(std::sync::Arc::new(|op| {
             match op
                 .overrides()

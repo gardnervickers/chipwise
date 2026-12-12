@@ -1,7 +1,7 @@
 //! Resolve the workbench floor operation and submit it to the job stock chain.
 
 use chipwise_camcore::{
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanErrorKind, Projection},
+    pipeline::{CollisionResponse, OpInput, PlanErrorKind, Projection},
     select::Target,
 };
 use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
@@ -74,9 +74,13 @@ impl NextPlanner for Planner {
             }
             Ok(value)
         };
-        let feed = positive(&FEED)?;
-        let plunge = positive(&PLUNGE)?;
-        let rpm = positive(&SPINDLE_RPM)?;
+        let (feeds, rpm, timing_log) =
+            super::ramp_feed::planar(op, input.machine.max_feed_mm_min, false, || {
+                let feed = positive(&FEED)?;
+                let plunge = positive(&PLUNGE)?;
+                let rpm = positive(&SPINDLE_RPM)?;
+                Ok((feed, plunge, rpm))
+            })?;
         let step = positive(&STEPOVER)?;
         if let Some(cap) = crate::cutting::flat_finish_max_stepover_mm(tool)
             && step > cap
@@ -179,6 +183,7 @@ impl NextPlanner for Planner {
             .decode(FLOOR_SKIN.get(calculated))
             .unwrap_or(nominal_skin);
         let mut links = pattern.link_options(max_depth, skin.min(max_depth));
+        links.timing_log = timing_log;
         // The pattern comes in from an open side where a row starts at one.
         // Elsewhere it drops straight down beside the wall's allowance and
         // plunges through the floor skin. Asked to ramp, it ramps along the
@@ -206,22 +211,7 @@ impl NextPlanner for Planner {
             collision_response: CollisionResponse::Fail,
             allowance: 0.0,
             depth: detect_z.unwrap_or(0.0),
-            feeds: MoveFeeds {
-                cut: feed,
-                lead: feed,
-                plunge,
-                ramp: super::ramp_feed::entry_ramp_feed(
-                    calculated,
-                    Some(rpm),
-                    plunge,
-                    feed,
-                    input.machine.max_feed_mm_min,
-                    3.0,
-                ),
-                link: feed,
-                retract: feed,
-                rapid: None,
-            },
+            feeds,
             clearance_margin: links.safe_distance + links.retract_distance,
             parameters: Default::default(),
         };

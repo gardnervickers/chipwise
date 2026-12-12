@@ -64,9 +64,116 @@ pub struct SweepCompiler<'a> {
     pub(super) sweeps: Vec<RecordedSweep>,
     pub(super) tools: &'a [Vec<Layer>],
     pub(super) grid: Grid,
+    pub(super) compiled: Option<&'a dyn CompiledStore>,
+}
+
+/// A single path's compiled layers. Motion indices are local to the
+/// path. Times, lines and operation numbers always come from the caller.
+pub struct CompiledPath(Box<[RecordedSweep]>);
+
+impl CompiledPath {
+    pub fn estimated_bytes(&self) -> usize {
+        size_of::<Self>() + size_of_val(self.0.as_ref())
+    }
+}
+
+/// A bounded, process-local cache. Values are valid only under their
+/// original key, including the solver grid, tools and machine path.
+pub trait CompiledStore: Sync {
+    fn lookup(&self, key: &[u8; 32]) -> Option<Arc<CompiledPath>>;
+    fn insert(&self, key: [u8; 32], value: Arc<CompiledPath>);
 }
 
 impl SweepCompiler<'_> {
+    /// Compile a path, or rebind the motion indices of an equivalent path.
+    /// The caller's digest must name every input to the span generator,
+    /// apart from the grid and tool layers which are added here.
+    pub fn toolpath(
+        &mut self,
+        first: usize,
+        digest: impl FnOnce() -> Option<[u8; 32]>,
+        build: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use crate::tool::Radius;
+        use sha2::{Digest, Sha256};
+        let Some(store) = self.compiled else {
+            return build(self);
+        };
+        let Some(digest) = digest() else {
+            return build(self);
+        };
+        let mut hash = Sha256::new();
+        hash.update(digest);
+        for value in self
+            .grid
+            .min
+            .into_iter()
+            .chain(self.grid.max)
+            .chain(self.grid.pitch)
+        {
+            hash.update(value.to_le_bytes());
+        }
+        for tool in self.tools {
+            hash.update(tool.len().to_le_bytes());
+            for layer in tool {
+                let Layer {
+                    component,
+                    low,
+                    high,
+                    radius,
+                    max_radius,
+                } = *layer;
+                hash.update([component as u8]);
+                for value in [low, high, max_radius] {
+                    hash.update(value.to_le_bytes());
+                }
+                match radius {
+                    Radius::Linear { at_low, slope } => {
+                        hash.update([0]);
+                        hash.update(at_low.to_le_bytes());
+                        hash.update(slope.to_le_bytes());
+                    }
+                    Radius::Sphere { radius, center } => {
+                        hash.update([1]);
+                        hash.update(radius.to_le_bytes());
+                        hash.update(center.to_le_bytes());
+                    }
+                    Radius::Circular(arc) => {
+                        hash.update([2]);
+                        for value in arc.parameters() {
+                            hash.update(value.to_le_bytes());
+                        }
+                    }
+                }
+            }
+        }
+        let key = hash.finalize().into();
+        if let Some(hit) = store.lookup(&key) {
+            if self.sweeps.len() + hit.0.len() > super::MAX_SWEEPS {
+                return Err("Program exceeds the simulator sweep budget".into());
+            }
+            self.sweeps.extend(hit.0.iter().map(|record| RecordedSweep {
+                motion: record.motion + first,
+                ..*record
+            }));
+        } else {
+            let start = self.sweeps.len();
+            build(self)?;
+            let records = &self.sweeps[start..];
+            if size_of_val(records) <= 64 << 20 {
+                let local = records
+                    .iter()
+                    .map(|record| RecordedSweep {
+                        motion: record.motion - first,
+                        ..*record
+                    })
+                    .collect();
+                store.insert(key, Arc::new(CompiledPath(local)));
+            }
+        }
+        Ok(())
+    }
+
     /// The smallest grid pitch, in millimetres.
     pub fn spacing(&self) -> f64 {
         self.grid.pitch.into_iter().reduce(f64::min).unwrap()

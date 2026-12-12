@@ -64,9 +64,9 @@ pub(crate) fn scope(
     // invalidate the prefix or an unchanged suffix.
     let mut settings = serde_json::to_value(job).ok()?;
     let settings = settings.as_object_mut()?;
-    // A post writes the planned toolpaths. It reaches the plan only through
-    // the coolant it can command, which is keyed as the coolant the cut
-    // calculations are given. The stock accuracy is the simulation's alone.
+    // The post affects planning through available coolant and whether
+    // transfer corners are exact. Key those two decisions separately.
+    // Stock accuracy is the simulation's alone.
     for field in [
         "operations",
         "setups",
@@ -91,6 +91,7 @@ pub(crate) fn scope(
         super::uses_swarf(job),
         // A plan made on one stock model is never reused on another.
         stock_builder,
+        job.post_options.path_mode != chipwise_post::PathMode::Off,
         coolant,
     ))
 }
@@ -484,7 +485,7 @@ impl OperationCache {
         let unstocked =
             key.and_then(|_| operation_inputs_key(&inputs, &setup, operation, target, None));
         let records = registration.reuse.records_settings();
-        // A plan whose stores are on may write placeholders for settings it
+        // A plan whose stores are on may stamp settings it
         // only writes out; with the stores off, it plans with the values.
         let first = if !records {
             SettingReads::everything()
@@ -500,16 +501,19 @@ impl OperationCache {
             _ => vec![Arc::new(Shape::Everything)],
         };
         let keyed = |key: Option<Key>, shape: &Shape| Some(combine(key?, shape.key(operation)?));
-        let valid = |result: &CachedResult| {
-            result.as_ref().map_or(true, |cached| {
-                cached.valid() && cached.stamped.holds(operation)
-            })
+        let intact = |result: &CachedResult| result.as_ref().map_or(true, CachedOperation::valid);
+        let applies = |result: &CachedResult| {
+            result
+                .as_ref()
+                .map_or(true, |cached| cached.stamped.holds(operation))
         };
         for shape in &shapes {
             if let Some(key) = keyed(key, shape)
                 && let Some(result) = self
                     .paths
-                    .get(&key, |beyond, result| valid(result) && beyond.holds(stock))
+                    .matching(&key, intact, |beyond, result| {
+                        applies(result) && beyond.holds(stock)
+                    })
                     .cloned()
             {
                 verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
@@ -547,10 +551,10 @@ impl OperationCache {
                         crate::timing::enabled().then(|| format!("{} reuse check", operation.id));
                     let timing = label.as_deref().map(crate::timing::stage);
                     let start = Instant::now();
-                    let held = valid(result)
+                    let held = (intact(result) && applies(result))
                         .then(|| stock.query_view())
                         .flatten()
-                        .and_then(|view| log.held_by(view.as_ref()));
+                        .and_then(|view| log.held_by(view.as_ref(), keyed(key, shape)));
                     costly |= log.costs_more_than_its_plan(start.elapsed().as_secs_f64() * 1000.0);
                     if timing.is_some() {
                         drop(timing);
@@ -558,6 +562,8 @@ impl OperationCache {
                             "chipwise-cam timing: {} reuse check {} ({} tile footprint)",
                             operation.id,
                             match held {
+                                Some(HeldBy::Material) =>
+                                    "held by the stock key and history answers",
                                 Some(HeldBy::Tiles) => "held by the material of the tiles read",
                                 Some(HeldBy::Answers) => "held by the recorded answers",
                                 None => "failed",
@@ -582,7 +588,7 @@ impl OperationCache {
             if let Some(key) = keyed(key, shape)
                 && let Some(beyond) = Beyond::of(trace.reads.1, stock)
             {
-                self.paths.insert(
+                self.paths.insert_variant(
                     key,
                     beyond,
                     result.clone(),
@@ -641,9 +647,8 @@ impl OperationCache {
             let label = crate::timing::enabled().then(|| format!("{} plan", operation.id));
             let timing = label.as_deref().map(crate::timing::stage);
             let mut result = run(planner, plan_operation, target, inputs, stock, &reads);
-            // A plan that used a placeholder for anything but writing it out,
-            // or refused with placeholders or answers in hand, is planned
-            // again with the values.
+            // Record ordinary setting reads on refusal or when the path
+            // does not follow the planner's declared feed policy.
             let stamped = settings.stamped();
             if !stamped.is_empty()
                 && result
@@ -652,7 +657,7 @@ impl OperationCache {
             {
                 if crate::timing::enabled() {
                     eprintln!(
-                        "chipwise-cam timing: {} planned again without placeholders",
+                        "chipwise-cam timing: {} planned again without stamps",
                         operation.id
                     );
                 }
@@ -757,10 +762,11 @@ impl OperationCache {
             if let Some(payload_bytes) = payload_bytes {
                 let bytes = size_of::<(Key, Beyond, CachedResult, usize)>() + payload_bytes;
                 if let Some(beyond) = Beyond::of(observed, stock) {
-                    self.paths.insert(key, beyond, result.clone(), bytes);
+                    self.paths
+                        .insert_variant(key, beyond, result.clone(), bytes);
                 }
                 if let (Some(local), Some(log)) = (keyed(local, &shape), reads.finish()) {
-                    let log = log.planned_in(activity.time_ms);
+                    let log = log.planned_in(activity.time_ms, key);
                     let charge = bytes.saturating_add(log.retained_bytes());
                     self.reads
                         .insert(local, (log, observed), result.clone(), charge);
@@ -862,7 +868,7 @@ fn verify_reuse(
         &Reads::new(),
     );
     // The fresh plan is made with the values, so this also checks that
-    // writing the values in place of placeholders gives the same plan.
+    // writing the stamped values gives the same plan.
     let reused = reused.as_ref().map(|cached| {
         let mut planned = cached.planned.clone();
         cached.stamped.apply(operation, &mut planned);

@@ -82,8 +82,11 @@ pub fn preview_linked_cuts(
                     );
                     record(s, text);
                 }
-                SweepStatus::Unknown { .. } => {
-                    return Err(error("Cutting clearance could not be certified."));
+                SweepStatus::Unknown { s_range: [a, b] } => {
+                    record(
+                        a.midpoint(b),
+                        "Cutting clearance could not be certified.".into(),
+                    );
                 }
             }
             let gouge = swept_gouge(
@@ -99,8 +102,11 @@ pub fn preview_linked_cuts(
             match gouge.status {
                 SweepStatus::Clear => (),
                 SweepStatus::Violation { s, .. } => record(s, "Cutter gouges the part.".into()),
-                SweepStatus::Unknown { .. } => {
-                    return Err(error("Cutter contact could not be certified."));
+                SweepStatus::Unknown { s_range: [a, b] } => {
+                    record(
+                        a.midpoint(b),
+                        "Cutter contact could not be certified.".into(),
+                    );
                 }
             }
             if let Some(obstacles) = env.pose_obstacles {
@@ -153,11 +159,20 @@ pub fn preview_linked_cuts(
                     )?;
                 }
             }
-            Span::Cycle { .. } => {
-                return Err(error("The cutting motion needs its own clearance audit."));
+            Span::Cycle { axis, holes, .. } => {
+                // Each withdrawal and peck retraces a subset of this stroke.
+                for (item, hole) in holes.iter().enumerate() {
+                    let stroke = chipwise_geom::Curve3::Line {
+                        from: hole.top,
+                        to: hole.top - axis.get() * hole.depth,
+                    };
+                    audit(item, &FixedAxisCurve::new(stroke, *axis))?;
+                }
             }
-            Span::Spline { kind, .. } if kind.is_cutting() => {
-                return Err(error("The cutting motion needs its own clearance audit."));
+            Span::Spline {
+                kind, curve, axis, ..
+            } if kind.is_cutting() => {
+                audit(0, &crate::link::SplinePoseCurve::new(*curve, *axis))?;
             }
             _ => (),
         }

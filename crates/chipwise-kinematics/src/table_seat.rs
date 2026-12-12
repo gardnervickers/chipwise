@@ -99,7 +99,12 @@ fn union(a: Aabb3, b: Aabb3) -> Aabb3 {
 pub fn seat_on_table(model: &MachineModel, work: Aabb3) -> Option<TableSeat> {
     let (name, platter, along) = support(model)?;
     let centre = (platter.min + platter.max) * 0.5;
-    let mut offset = centre - (work.min + work.max) * 0.5;
+    // A fourth-axis work zero already lies on the rotation line.
+    // An asymmetric fixture must not push that line off the chuck centre.
+    let mut offset = match model.axis_touch_off() {
+        Some(pivot) => Vec3::from_array(pivot),
+        None => centre - (work.min + work.max) * 0.5,
+    };
     // The datum lies on the open side of a platter or chuck, never inside it.
     let standoff = model.work_standoff_mm();
     offset[along] = if centre[along] <= 0.0 {
@@ -234,6 +239,16 @@ mod tests {
         );
         // The platter's top is 5 mm above its centre at Z-33.
         assert!((z - (-28.0 + 20.0)).abs() < 0.5, "{z}");
+    }
+
+    #[test]
+    fn an_asymmetric_envelope_keeps_its_rotary_touch_off() {
+        let mut model = profiles::named("xyza-table").unwrap();
+        model.zero_on_a_axis();
+        let seat = seat_on_table(&model, work([120., 80., 25.])).unwrap();
+        assert_eq!(seat.table_from_work[1..], [0., 20.]);
+        assert_eq!(model.rotaries()[0].pivot, [0.; 3]);
+        assert_eq!(model.body_rotaries()[0].pivot, [0., 0., 20.]);
     }
 
     #[test]

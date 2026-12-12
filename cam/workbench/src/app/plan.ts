@@ -4,7 +4,7 @@
 // fence on the first toolpath that comes out different (or is not made
 // yet) until the new simulation is in.
 import { api } from '../api.ts';
-import { Timeline, loadSimulations } from '../../contracts/timeline.js';
+import { Timeline, PlaybackRequests } from '../../contracts/timeline.js';
 import { loadSimulationManifest, loadSimulationVolume } from '../../sim.js';
 import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefix } from '../../contracts/replan.js';
 import { collisions, hasPlan, stopBetween } from '../../contracts/status.js';
@@ -123,7 +123,9 @@ export function beginGen(rev: number) {
 // Toolpaths made before this page heard about the plan.
 async function builtSoFar(rev: number) {
   try {
+    const gen = S.gen;
     const ops = await api.built(S.jobId!, rev);
+    if (S.gen !== gen) return;
     for (const op of ops) addBuilt(rev, op);
     rebuildTimeline();
     if (ops.length) simulateBuiltSoon(0);
@@ -135,7 +137,9 @@ export async function built(event: any) {
   if (!(S.gen?.rev >= event.rev)) beginGen(event.rev);
   if (S.gen?.rev !== event.rev) return;
   try {
+    const gen = S.gen;
     const [op] = await api.built(S.jobId!, event.rev, event.op);
+    if (S.gen !== gen) return;
     if (!op || !addBuilt(event.rev, op)) return;
     rebuildTimeline();
     // The open toolpath shows its new path as soon as it is made, before
@@ -184,7 +188,8 @@ async function simulateBuilt() {
         const url = `${api.simUrl(jobId, rev, id)}&built=0`;
         const result = await loadSimulationManifest(url, {rev, setup:id, timeline:true}, signal);
         if (result.empty || !current()) continue;
-        const decoded = result.volume && viewport.canRenderVolume
+        const reused = result.volume?.key && viewport.setups.get(id)?.volume?.key === result.volume.key;
+        const decoded = !reused && result.volume && viewport.canRenderVolume
           ? await loadSimulationVolume(new URL(result.volume.url, url).href, result.volume, signal) : null;
         if (!current()) break;
         result.timeline.partial = true;
@@ -268,15 +273,44 @@ export function showWorking() {
 
 // ---------- the published plan ----------
 
+let requests: PlaybackRequests | null = null;
+
+export function clearPlayback() {
+  stopSimulatingBuilt();
+  S.controller?.abort();
+  dropRequests();
+}
+
+function dropRequests() {
+  requests?.controller.abort();
+  requests = null;
+}
+
+function playbackRequests(jobId: string, rev: number) {
+  if (!requests || requests.rev !== rev || requests.controller.signal.aborted) {
+    dropRequests();
+    requests = new PlaybackRequests(api.simUrl.bind(null, jobId), rev, viewport.canRenderVolume,
+      (id: string) => viewport.setups.get(id)?.volume?.key);
+  }
+  return requests;
+}
+
+export function prefetchPlayback({rev, setup}: {rev:number, setup:string}) {
+  if (!S.jobId || !Number.isSafeInteger(rev) || typeof setup !== 'string') return;
+  if (rev < Math.max(S.job?.rev ?? 0, S.gen?.rev ?? 0, S.ready, requests?.rev ?? 0)) return;
+  playbackRequests(S.jobId, rev).request(setup);
+}
+
 export async function loadPlan(job: Job) {
-  if (S.gen?.rev > job.rev) return;
+  if (S.gen?.rev > job.rev || (requests?.rev ?? 0) > job.rev) return;
   const key = `${job.jobId}:${job.rev}`;
   if (key === S.planKey) return;
   S.planKey = key;
   S.published = Math.max(S.published ?? -1, job.rev);
   stopSimulatingBuilt();
   S.controller?.abort();
-  const controller = S.controller = new AbortController();
+  const playback = playbackRequests(job.jobId, job.rev);
+  const controller = S.controller = playback.controller;
   const {signal} = controller;
   const setups = job.setups.map((s) => s.id);
   const prints = new Map<string, string>();
@@ -296,20 +330,22 @@ export async function loadPlan(job: Job) {
   if (S.gen?.rev === job.rev) for (const [id, print] of prints) S.gen.prints.set(id, print);
   rebuildTimeline();
   const volumes = new Map();
-  await loadSimulations(api.simUrl.bind(null, job.jobId), job.rev, setups,
+  await playback.load(setups,
     async (id: string, timeline: any, metadata: any, decoded: any) => {
       if (signal.aborted) return;
       // The setup's stock goes in before its clock, so the two always agree.
       if (decoded) {
         await viewport.setVolume(id, metadata, decoded, signal);
         if (signal.aborted) return;
+      }
+      if (decoded || (metadata?.key && metadata.key === viewport.setups.get(id)?.volume?.key)) {
         volumes.set(id, viewport.setups.get(id).volume);
         S.volumes = volumes;
       }
       S.sims.set(id, {timeline, rev:job.rev, cut});
       viewport.setTimeline(id, timeline);
       rebuildTimeline();
-    }, signal, viewport.canRenderVolume);
+    });
   if (signal.aborted) return;
   const gen = S.gen?.rev <= job.rev ? S.gen : null;
   S.gen = gen ? null : S.gen;
@@ -329,14 +365,14 @@ export async function loadPlan(job: Job) {
 // The simulation plays before its plan is checked. Once the check of this
 // revision is done, what it found is added to the simulations playing: the
 // same motion and stock, now with the check's findings on the clock.
-let checking = false;
+let checking: AbortSignal | undefined;
 export async function syncChecks() {
   const job = S.job, v = job?.verification;
-  if (checking || !(v?.current && v.pct >= 100) || S.planKey !== `${job!.jobId}:${job!.rev}`) return;
+  if (!(v?.current && v.pct >= 100) || S.planKey !== `${job!.jobId}:${job!.rev}`) return;
   const signal = S.controller?.signal;
   const waiting = awaitingChecks(S.sims, job!.rev);
-  if (!signal || !waiting.length) return;
-  checking = true;
+  if (!signal || signal.aborted || signal === checking || !waiting.length) return;
+  checking = signal;
   try {
     for (const id of waiting) {
       const sim = S.sims.get(id);
@@ -352,7 +388,7 @@ export async function syncChecks() {
   } catch (error: any) {
     if (!signal.aborted && error.status !== 409) console.warn('simulation checks', error);
   } finally {
-    checking = false;
+    if (signal === checking) checking = undefined;
   }
   void syncChecks();
 }

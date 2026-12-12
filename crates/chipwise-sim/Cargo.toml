@@ -16,4 +16,5 @@ serde.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+chipwise-trig = { path = "../chipwise-trig" }
 serde_json.workspace = true

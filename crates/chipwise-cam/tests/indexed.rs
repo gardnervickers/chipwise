@@ -469,18 +469,7 @@ fn lower_and_post(
             .iter()
             .map(|(id, assembly)| (id.clone(), assembly.reach())),
     );
-    let mut scene = chipwise_contact::ClearanceScene::new();
-    scene.add_part("coupon", &case.part, 0.0, 0.0).unwrap();
-    for fixture in &case.fixtures {
-        scene
-            .add_mesh(
-                &fixture.name,
-                chipwise_contact::ObstacleKind::Fixture,
-                &fixture.mesh,
-                0.0,
-            )
-            .unwrap();
-    }
+    let scene = coupon_scene(case);
     chain::lower_and_post(
         LowerInput {
             paths: &paths,
@@ -1264,9 +1253,28 @@ fn dropping_the_lowered_reposition_fails_post_continuity() {
 #[test]
 fn projecting_vise_jaw_blocks_the_middle_of_the_reposition() {
     let (mut case, machine, setup) = two_indexes();
-    let (clear, _) = lower_and_post(&case, &machine, &setup).unwrap();
+    // Compare the same local reposition search with and without the jaw.
+    // Job lowering also parks above the entire rotary sweep, which would
+    // change the reference turn before the obstruction is introduced.
+    let assembly = case.tools[0].assembly().unwrap();
+    let stock = blank(&case);
+    let paths = clone_paths(&case);
+    let (clear, options) = {
+        let original_scene = coupon_scene(&case);
+        let clearance =
+            chipwise_camcore::link::lowering_clearance(&original_scene, &assembly, Some(&stock))
+                .unwrap();
+        let options = chipwise_kinematics::LowerOptions {
+            tolerance: budget(),
+            clearance_radius_mm: clearance.clearance_radius_mm(),
+            ..Default::default()
+        };
+        let clear =
+            chipwise_kinematics::lower(&paths, &machine, &setup, &options, Some(&clearance))
+                .unwrap();
+        (clear, options)
+    };
     let turn = clear
-        .lowered
         .moves()
         .find(|motion| motion.from[3] < 45.0 && motion.to[3] >= 45.0)
         .unwrap();
@@ -1284,25 +1292,11 @@ fn projecting_vise_jaw_blocks_the_middle_of_the_reposition() {
         .unwrap(),
     );
 
-    let assembly = case.tools[0].assembly().unwrap();
-    let stock = blank(&case);
-    let mut scene = chipwise_contact::ClearanceScene::new();
-    scene.add_part("coupon", &case.part, 0.0, 0.0).unwrap();
-    for fixture in &case.fixtures {
-        scene
-            .add_mesh(
-                &fixture.name,
-                chipwise_contact::ObstacleKind::Fixture,
-                &fixture.mesh,
-                0.0,
-            )
-            .unwrap();
-    }
+    let scene = coupon_scene(&case);
     let clearance =
         chipwise_camcore::link::lowering_clearance(&scene, &assembly, Some(&stock)).unwrap();
     let kinematics = machine.kinematics(&setup).unwrap();
     let turns = clear
-        .lowered
         .moves()
         .filter(|motion| motion.from[3] != motion.to[3])
         .collect::<Vec<_>>();
@@ -1321,12 +1315,6 @@ fn projecting_vise_jaw_blocks_the_middle_of_the_reposition() {
             .iter()
             .all(|motion| carriage(motion.to).distance(expected) < 1e-8)
     );
-    let paths = clone_paths(&case);
-    let options = chipwise_kinematics::LowerOptions {
-        tolerance: budget(),
-        clearance_radius_mm: clearance.clearance_radius_mm(),
-        ..Default::default()
-    };
     // The normal policy can raise past this projection. Restrict that search
     // so the negative test models an obstruction with no higher parking pose.
     let passes =
@@ -1347,7 +1335,6 @@ fn projecting_vise_jaw_blocks_the_middle_of_the_reposition() {
         })
         .unwrap();
     let original = clear
-        .lowered
         .items
         .iter()
         .find_map(|item| match item {
@@ -1384,4 +1371,20 @@ fn projecting_vise_jaw_blocks_the_middle_of_the_reposition() {
         "{at}, mid-turn tip {park_tip}"
     );
     eprintln!("jaw blockage at {at}");
+}
+
+fn coupon_scene(case: &Case) -> chipwise_contact::ClearanceScene<'_> {
+    let mut scene = chipwise_contact::ClearanceScene::new();
+    scene.add_part("coupon", &case.part, 0.0, 0.0).unwrap();
+    for fixture in &case.fixtures {
+        scene
+            .add_mesh(
+                &fixture.name,
+                chipwise_contact::ObstacleKind::Fixture,
+                &fixture.mesh,
+                0.0,
+            )
+            .unwrap();
+    }
+    scene
 }

@@ -122,6 +122,7 @@ pub const PLUNGE: Param<f64> = Param::new(&settings::PLUNGE);
 /// Ramped entry feed; a toolpath that takes it ramps at its plunge feed
 /// when it is not set.
 pub const RAMP: Param<f64> = Param::new(&settings::RAMP);
+pub const WHEN_BLOCKED: Param<str> = Param::new(&settings::WHEN_BLOCKED);
 pub const STAY_DOWN: Param<f64> = Param::new(&settings::STAY_DOWN);
 pub const RAMP_ANGLE: Param<f64> = Param::new(&settings::RAMP_ANGLE);
 pub const SPINDLE_RPM: Param<f64> = Param::new(&settings::SPINDLE_RPM);

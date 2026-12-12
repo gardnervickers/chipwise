@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+use chipwise_toolpath::MoveKind;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -147,26 +148,43 @@ pub type Resolve = Arc<dyn Fn(PlanOperation<'_>) -> Option<f64> + Send + Sync>;
 /// while it answers as it did.
 pub type Question = Arc<dyn Fn(PlanOperation<'_>) -> bool + Send + Sync>;
 
-/// Placeholders a plan carries in place of stamped values: this, then one
-/// more for each. They are ordinary feeds, so a planner that checks or
-/// times its motion with them still can, and the odd fraction tells them
-/// apart from any feed a setting gives.
-const PLACEHOLDER: f64 = 1000.0078125;
+/// A stamp names the output it replaces. The planner always sees the
+/// actual value, so even an exact match with a literal cannot redirect it.
+#[derive(Clone, Copy)]
+enum Output {
+    Feed(&'static [MoveKind]),
+    Spindle,
+}
 
-/// The values a plan wrote in place of settings and the questions it asked
-/// in their place. The plan is keyed without those settings. It is
-/// published with each placeholder replaced by its value, and it stands
-/// while every question answers as before and the values that were equal
-/// when it was planned are equal still, and only those.
+impl Output {
+    fn may_merge(self, other: Self) -> bool {
+        let (Self::Feed(a), Self::Feed(b)) = (self, other) else {
+            return false;
+        };
+        // A dedicated travel rate can only share a published Link. In
+        // particular, raising a cut to the machine's travel rate does
+        // not turn that cut into a Link. Keep the conservative grouping
+        // for cutting rates, including transitions onto a ramp.
+        match (a, b) {
+            ([MoveKind::Link], other) | (other, [MoveKind::Link]) => {
+                other.contains(&MoveKind::Link)
+            }
+            _ => true,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Stamp {
+    output: Output,
+    initial: f64,
+    resolve: Resolve,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Stamped {
-    /// Each stamp's resolver and the placeholder it was given.
-    stamps: Vec<(Resolve, usize)>,
+    stamps: Vec<Stamp>,
     questions: Vec<Question>,
-    /// Whether the path's feeds were written from placeholders.
-    feeds: bool,
-    /// The placeholders given for the spindle speed.
-    spindle: Vec<usize>,
 }
 
 impl Stamped {
@@ -174,55 +192,91 @@ impl Stamped {
         self.stamps.is_empty() && self.questions.is_empty()
     }
 
-    fn placeholder(class: usize) -> f64 {
-        PLACEHOLDER + class as f64
-    }
-
-    /// The value of each placeholder for `operation`, if the plan stands.
     fn values(&self, operation: &Operation) -> Option<Vec<f64>> {
         let view = PlanOperation::unrecorded(operation);
         if !self.questions.iter().all(|question| question(view)) {
             return None;
         }
-        let mut values: Vec<Option<f64>> = Vec::new();
-        let mut seen: Vec<(f64, usize)> = Vec::new();
-        for (resolve, class) in &self.stamps {
-            let value = resolve(view)?;
-            // Equal values share a placeholder, so the plan may have merged
-            // or told apart motion by it; that must still hold.
-            match seen.iter().find(|(known, _)| *known == value) {
-                Some((_, known)) if known != class => return None,
-                None if seen.iter().any(|(_, known)| known == class) => return None,
-                _ => {}
+        let mut values = Vec::with_capacity(self.stamps.len());
+        for stamp in &self.stamps {
+            let value = (stamp.resolve)(view)?;
+            // A planner may merge adjacent moves with equal feeds.
+            for (previous, &now) in self.stamps.iter().zip(&values) {
+                if previous.output.may_merge(stamp.output)
+                    && (previous.initial == stamp.initial) != (now == value)
+                {
+                    return None;
+                }
             }
-            seen.push((value, *class));
-            if values.len() <= *class {
-                values.resize(class + 1, None);
-            }
-            values[*class] = Some(value);
+            values.push(value);
         }
-        values.into_iter().collect()
+        Some(values)
     }
 
-    /// Whether a plan with these stamps stands for `operation`.
     pub(crate) fn holds(&self, operation: &Operation) -> bool {
         self.is_empty() || self.values(operation).is_some()
     }
 
-    /// The class a placeholder stands for.
-    fn class(&self, value: f64) -> Option<usize> {
-        let class = value - PLACEHOLDER;
-        let classes = self.stamps.iter().map(|(_, class)| class + 1).max()?;
-        (class >= 0.0 && class.fract() == 0.0 && class < classes as f64).then_some(class as usize)
+    /// Visit only the declared outputs, never a coincident number. A
+    /// planner with a per-pass override must register a more specific
+    /// policy or use ordinary setting reads.
+    fn visit(
+        &self,
+        planned: &mut super::PlannedOperation,
+        mut visit: impl FnMut(usize, &mut f64),
+    ) -> bool {
+        use chipwise_toolpath::{Feed, Span};
+        if let Some(rpm) = &mut planned.spindle_rpm
+            && let Some(index) = self
+                .stamps
+                .iter()
+                .position(|s| matches!(s.output, Output::Spindle))
+        {
+            visit(index, rpm);
+        }
+        if !self
+            .stamps
+            .iter()
+            .any(|s| matches!(s.output, Output::Feed(_)))
+        {
+            return true;
+        }
+        let Some(path) = &mut planned.path else {
+            return true;
+        };
+        let mut feed = |kind: MoveKind, rate: &mut Feed| {
+            let Feed::PerMinute(rate) = rate else {
+                return matches!(rate, Feed::Rapid);
+            };
+            let Some(index) = self
+                .stamps
+                .iter()
+                // Adaptive labels both travel and cleared plunges as Link.
+                // If their rates coincide, values() requires them to
+                // remain equal. Only declared feed roles are candidates.
+                .position(|s| {
+                    matches!(s.output, Output::Feed(kinds) if kinds.contains(&kind))
+                        && s.initial == *rate
+                })
+            else {
+                return false;
+            };
+            visit(index, rate);
+            true
+        };
+        path.spans.iter_mut().all(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves.iter_mut().all(|m| feed(m.kind, &mut m.feed)),
+            Span::Spline {
+                kind, feed: rate, ..
+            } => feed(*kind, rate),
+            Span::Simultaneous { samples, .. } => {
+                samples.iter_mut().all(|s| feed(s.kind, &mut s.feed))
+            }
+            Span::Cycle { .. } => false,
+            Span::Reposition { .. } | Span::Event(_) => true,
+        })
     }
 
-    /// Whether the spindle speed is a placeholder given for it.
-    fn spindle_placeholder(&self, rpm: f64) -> bool {
-        self.class(rpm)
-            .is_some_and(|class| self.spindle.contains(&class))
-    }
-
-    /// Write the operation's values in place of the placeholders.
     pub(crate) fn apply(&self, operation: &Operation, planned: &mut super::PlannedOperation) {
         if self.stamps.is_empty() {
             return;
@@ -230,80 +284,31 @@ impl Stamped {
         let values = self
             .values(operation)
             .expect("a published plan's stamps resolve");
-        if self.feeds
-            && let Some(path) = &mut planned.path
-        {
-            visit_feeds(path, &mut |feed| {
-                *feed = values[self.class(*feed).expect("a placeholder feed")];
-            });
-        }
-        if let Some(rpm) = &mut planned.spindle_rpm
-            && self.spindle_placeholder(*rpm)
-        {
-            *rpm = values[self.class(*rpm).expect("a placeholder speed")];
-        }
+        assert!(self.visit(planned, |index, rate| *rate = values[index]));
     }
 
-    /// Whether a plan used its placeholders only by writing them out: with
-    /// stamped feeds every feed of its path is one, a placeholder for the
-    /// spindle speed is only its spindle speed, and none is anywhere else.
+    /// If a planner did anything beyond the declared writes (including
+    /// reporting a rate elsewhere), run with ordinary setting tracking.
     pub(crate) fn clean(&self, planned: &super::PlannedOperation) -> bool {
         if self.stamps.is_empty() {
             return true;
         }
-        let placeholder = |value: f64| self.class(value).is_some();
-        let mut clean = true;
         let mut rest = planned.clone();
-        if let Some(path) = &mut rest.path {
-            visit_feeds(path, &mut |feed| {
-                clean &= placeholder(*feed) == self.feeds;
-                *feed = 0.0;
-            });
-        }
-        if rest
-            .spindle_rpm
-            .is_some_and(|rpm| self.spindle_placeholder(rpm))
-        {
-            rest.spindle_rpm = None;
-        }
-        clean && serde_json::to_value(&rest).is_ok_and(|value| !leaks(&value, &placeholder))
+        let mut clean = true;
+        let bound = self.visit(&mut rest, |index, value| {
+            clean &= *value == self.stamps[index].initial;
+            *value = 0.0;
+        });
+        let stamped = |v: f64| self.stamps.iter().any(|s| s.initial == v);
+        bound && clean && serde_json::to_value(&rest).is_ok_and(|value| !leaks(&value, &stamped))
     }
 }
 
-/// Every feed rate a path carries, per minute or per revolution, and the
-/// spindle speeds it sets.
-fn visit_feeds(path: &mut chipwise_toolpath::Toolpath, visit: &mut dyn FnMut(&mut f64)) {
-    use chipwise_toolpath::{Feed, MachineEvent, Span};
-    let feed = |feed: &mut Feed, visit: &mut dyn FnMut(&mut f64)| match feed {
-        Feed::Rapid => {}
-        Feed::PerMinute(rate) | Feed::PerRevolution(rate) => visit(rate),
-    };
-    for span in &mut path.spans {
-        match span {
-            Span::ConstantAxis { moves, .. } => {
-                for motion in moves {
-                    feed(&mut motion.feed, visit);
-                }
-            }
-            Span::Spline { feed: rate, .. } => feed(rate, visit),
-            Span::Simultaneous { samples, .. } => {
-                for sample in samples {
-                    feed(&mut sample.feed, visit);
-                }
-            }
-            Span::Cycle { cycle, .. } => feed(&mut cycle.feed, visit),
-            Span::Event(MachineEvent::Spindle { rpm, .. }) => visit(rpm),
-            Span::Reposition { .. } | Span::Event(_) => {}
-        }
-    }
-}
-
-/// Whether a placeholder appears in `value`.
-fn leaks(value: &Value, placeholder: &dyn Fn(f64) -> bool) -> bool {
+fn leaks(value: &Value, stamped: &dyn Fn(f64) -> bool) -> bool {
     match value {
-        Value::Number(number) => number.as_f64().is_some_and(placeholder),
-        Value::Array(items) => items.iter().any(|item| leaks(item, placeholder)),
-        Value::Object(fields) => fields.values().any(|item| leaks(item, placeholder)),
+        Value::Number(number) => number.as_f64().is_some_and(stamped),
+        Value::Array(items) => items.iter().any(|item| leaks(item, stamped)),
+        Value::Object(fields) => fields.values().any(|item| leaks(item, stamped)),
         _ => false,
     }
 }
@@ -356,8 +361,6 @@ impl<'a> PlanOperation<'a> {
             stamped: Stamped {
                 stamps: Vec::new(),
                 questions: Vec::new(),
-                feeds: false,
-                spindle: Vec::new(),
             },
         }));
         Self::new(operation, &UNRECORDED)
@@ -429,55 +432,31 @@ impl<'a> PlanOperation<'a> {
         self.operation
     }
 
-    /// A feed rate the plan only writes into its path. When the plan may
-    /// stamp, it gets a placeholder and is keyed without what `resolve`
-    /// reads; publishing writes the value in. Otherwise it gets the value,
-    /// read as any other setting. Equal values get the same placeholder. The
-    /// plan must use a placeholder only by writing it into its path, and
-    /// must then write every feed of its path from one; a plan that does
-    /// anything else with one is planned again with the values. `None` when
-    /// `resolve` finds no value.
-    pub fn stamp(self, resolve: Resolve) -> Option<f64> {
-        self.stamp_as(resolve, false)
+    /// Register the feed of every move of these kinds. A planner that
+    /// chooses geometry with it must also record the decision with [Self::ask].
+    pub fn stamp(self, kinds: &'static [MoveKind], resolve: Resolve) -> Option<f64> {
+        self.stamp_as(resolve, Output::Feed(kinds))
     }
 
-    /// The spindle speed, when the plan only writes it out as its spindle
-    /// speed: as [Self::stamp], for [super::PlannedOperation::with_spindle_rpm].
+    /// Register the planned spindle speed, independently of all feeds.
     pub fn stamp_spindle_speed(self, resolve: Resolve) -> Option<f64> {
-        self.stamp_as(resolve, true)
+        self.stamp_as(resolve, Output::Spindle)
     }
 
-    fn stamp_as(self, resolve: Resolve, spindle: bool) -> Option<f64> {
+    fn stamp_as(self, resolve: Resolve, output: Output) -> Option<f64> {
         if !self.stamping() {
             return resolve(self);
         }
-        let Some(value) = resolve(self.covered()) else {
+        let Some(initial) = resolve(self.covered()) else {
             self.ask(Arc::new(move |operation| resolve(operation).is_none()));
             return None;
         };
-        let mut read = self.reads.lock();
-        let stamped = &mut read.stamped;
-        let view = self.covered();
-        let class = stamped
-            .stamps
-            .iter()
-            .find(|(known, _)| known(view) == Some(value))
-            .map(|(_, class)| *class)
-            .unwrap_or_else(|| {
-                stamped
-                    .stamps
-                    .iter()
-                    .map(|(_, class)| class + 1)
-                    .max()
-                    .unwrap_or(0)
-            });
-        stamped.stamps.push((resolve, class));
-        if spindle {
-            stamped.spindle.push(class);
-        } else {
-            stamped.feeds = true;
-        }
-        Some(Stamped::placeholder(class))
+        self.reads.lock().stamped.stamps.push(Stamp {
+            output,
+            initial,
+            resolve,
+        });
+        Some(initial)
     }
 
     /// Ask a question of the settings in place of reading them. When the

@@ -1,5 +1,5 @@
 //! Shared verification finding presentation rules.
-pub use crate::problems::{can_accept, record_ids, stock_region_message, stock_review};
+pub use crate::problems::{stock_region_message, stock_review};
 use serde_json::Value;
 
 /// Describe residual stock associated with an interrupted cutting path.

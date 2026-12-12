@@ -175,6 +175,7 @@ impl Draft {
         operations
     }
 
+    /// Project the draft's settings and edits into the native job.
     pub fn prepare(&self, part: &Part) -> Result<Job, String> {
         if self.settings["tools"]["shopOnly"] != true {
             return self.prepare_job(part);
@@ -205,9 +206,18 @@ impl Draft {
         Ok(job)
     }
 
+    /// Prepare a plan input, seeding setups if the job requested suggestions.
+    pub fn prepare_for_plan(&self, part: &Part) -> Result<Job, String> {
+        let job = self.prepare(part)?;
+        if self.every_face {
+            chipwise_cam::Planner::default().with_suggested_setups(part, job)
+        } else {
+            Ok(job)
+        }
+    }
+
     fn prepare_job(&self, part: &Part) -> Result<Job, String> {
         let mut job = self.engine.clone();
-        job.plan_every_face = self.every_face;
         let settings = &self.settings;
         validate_settings(settings)?;
         if let Some(tolerance) = settings["simulation"]["tolerance"].as_f64() {
@@ -430,6 +440,11 @@ impl Draft {
 
     pub fn reconcile(&mut self, planned: &Planned) {
         let mut engine = planned.job.clone();
+        if self.engine.setups.is_empty() && !engine.setups.is_empty() {
+            // The request to seed this upload has been fulfilled. Removing
+            // all setups later should leave the job empty.
+            self.every_face = false;
+        }
         engine.post_options = self.engine.post_options.clone();
         if self.engine.workholding.is_none()
             && self.settings.get("workholding").is_some()
@@ -468,20 +483,24 @@ impl Draft {
             })
             .collect();
         for setup in &mut engine.setups {
-            let (Some(values), Some(before)) = (
-                self.setup_settings.get(&setup.id),
-                self.engine
-                    .setups
-                    .iter()
-                    .find(|before| before.id == setup.id),
-            ) else {
+            let Some(before) = self
+                .engine
+                .setups
+                .iter()
+                .find(|before| before.id == setup.id)
+            else {
                 continue;
             };
-            // Keep the fallbacks under authored values, so clearing one restores them.
-            if values.get("origin").is_some() {
+            let values = self.setup_settings.get(&setup.id);
+            // A computed rotary zero must follow a stock edit or reversal.
+            // Keep the underlying choice, never pin the resolved STEP point.
+            if values.is_some_and(|v| v.get("origin").is_some())
+                || !setup.three_axis
+                    && (setup.rotary_axis.is_some() || matches!(engine.stock, Stock::Round { .. }))
+            {
                 setup.origin = before.origin;
             }
-            if values.get("wcs").is_some() {
+            if values.is_some_and(|v| v.get("wcs").is_some()) {
                 setup.work_offset.clone_from(&before.work_offset);
             }
         }
@@ -1638,6 +1657,9 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
         ("simulation", &["tolerance"][..]),
     ] {
         for field in fields {
+            if *field == "cornerBlendMm" && settings[group][field] == "unbounded" {
+                continue;
+            }
             let Some(value) = optional_number(&settings[group], field)? else {
                 continue;
             };

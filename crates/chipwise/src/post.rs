@@ -26,6 +26,18 @@ pub fn lookup(id: &str) -> Result<Box<dyn tcp::Dialect>, String> {
 }
 
 pub fn tcp_options(planned: &Planned, options: Option<&Value>) -> Result<tcp::Options, String> {
+    let options = options
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    resolved_options(planned, options.unwrap_or_default())
+}
+
+pub(crate) fn resolved_options(
+    planned: &Planned,
+    mut options: tcp::Options,
+) -> Result<tcp::Options, String> {
     let saved = &planned.effective_post_options;
     if saved.units != "mm" {
         return Err("TCP posting requires millimetres".into());
@@ -33,12 +45,6 @@ pub fn tcp_options(planned: &Planned, options: Option<&Value>) -> Result<tcp::Op
     if saved.tool_change_policy == chipwise_post::ToolChangePolicy::Preloaded {
         return Err("TCP posting requires controller-managed tool changes".into());
     }
-    let mut options: tcp::Options = match options {
-        Some(options) => {
-            serde_json::from_value(options.clone()).map_err(|error| error.to_string())?
-        }
-        None => tcp::Options::default(),
-    };
     options.air_via_m7 = saved.air_via_m7;
     options.path_mode.get_or_insert(saved.path_mode);
     options
@@ -282,6 +288,12 @@ fn post_lowered_setup<P>(
     let mut comments = vec![format!("Program O{number}")];
     comments.extend(comment.and_then(header_comment));
     comments.push(format!("Work offset = {}", work_offset.code()));
+    if options.g28 {
+        comments.push(
+            "Requires G28 Z set above the setup for the longest tool. M6 must leave Z retracted."
+                .into(),
+        );
+    }
     if let Some(context) = SetupContext::find(planned, &program.setup) {
         comments.extend(context.operator_note(work_offset.code()));
         comments.push(context.touch_off());

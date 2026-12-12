@@ -180,7 +180,12 @@ pub(crate) fn mesh(
                     "kind": fixture["kind"],
                     "appliesTo": fixture["appliesTo"],
                 });
-                // A chuck or tailstock is drawn round; its box is for checks.
+                if let Some(centre) = fixture.get("liveCentre") {
+                    let centre: chipwise_cam::fixtures::LiveCentre = read(centre, "live centre")?;
+                    let (points, triangles) = centre.mesh();
+                    glb.triangles(&points, triangles.as_flattened(), None, extras)?;
+                    continue;
+                }
                 let cylinder = &fixture["cylinder"];
                 if cylinder.is_object() {
                     glb.cylinder_mesh(
@@ -259,12 +264,16 @@ pub(crate) fn features(
         let mut row = json!({
             "id":id, "kind":FACE, "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
             "looks":facing, "shape":face["kind"],
+            "normal":plane.then_some(normal),
             // A cylinder's radius, or a fillet's (a torus's minor radius):
             // a corner radius or diameter can be read off it.
             "radius":face["radius"].as_f64().filter(|radius| *radius > 0.0).map(|radius| rounded(radius, 1000.)),
             "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags":tags,
         });
+        if let Some(torus) = part.mesh["face_tori"][index].as_array() {
+            row["surfaceKey"] = json!(format!("torus:{torus:?}"));
+        }
         // Expose only complete B-rep wires. Legacy meshes without wire data
         // still support single edges through their vertex incidence.
         if let Ok(chains) = part.face_chains(index) {

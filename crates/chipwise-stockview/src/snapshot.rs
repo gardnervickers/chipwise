@@ -145,6 +145,16 @@ pub trait StockBuilder: Send + Sync {
     /// millimetres. The error is shown to the user as the reason the job's
     /// operations cannot be planned.
     fn build(&self, blank: StockBlank, tolerance: f64) -> std::result::Result<Built, String>;
+
+    /// Build from an actual closed mesh. A host unable to represent it
+    /// must refuse the job rather than fill the body's entire envelope.
+    fn build_mesh(
+        &self,
+        _mesh: &chipwise_dexel::part::PartMesh,
+        _tolerance: f64,
+    ) -> std::result::Result<Built, String> {
+        Err("This stock model does not support a STEP body blank".into())
+    }
 }
 
 impl StockSnapshot for DexelStock {

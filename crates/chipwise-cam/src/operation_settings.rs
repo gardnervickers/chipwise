@@ -272,12 +272,35 @@ fn unit(key: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn resolve_rest(settings: &mut Settings, wanted: &Value, kind: OpKind) {
+pub(crate) fn resolve_rest(
+    settings: &mut Settings,
+    wanted: &Value,
+    kind: OpKind,
+    previous_finish: Option<chipwise_ops_surface::rest::ReferenceTool>,
+) {
+    let previous =
+        previous_finish.filter(|_| kind == OpKind::Rest && wanted[REST_SOURCE.native].is_null());
     for (setting, default) in [
-        (&REST_SOURCE, json!("in_process")),
-        (&REFERENCE_DIAMETER, Value::Null),
-        (&REFERENCE_CORNER_RADIUS, json!(0.0)),
-        (&REFERENCE_ALLOWANCE, json!(0.0)),
+        (
+            &REST_SOURCE,
+            json!(if previous.is_some() {
+                "reference_tool"
+            } else {
+                "in_process"
+            }),
+        ),
+        (
+            &REFERENCE_DIAMETER,
+            json!(previous.map(|tool| tool.diameter_mm)),
+        ),
+        (
+            &REFERENCE_CORNER_RADIUS,
+            json!(previous.map_or(0.0, |tool| tool.corner_radius_mm)),
+        ),
+        (
+            &REFERENCE_ALLOWANCE,
+            json!(previous.map_or(0.0, |tool| tool.allowance_mm)),
+        ),
         (&REST_TOLERANCE, Value::Null),
         (&MIN_REST_VOLUME, json!(0.0)),
         (&REST_OVERLAP, json!(0.0)),

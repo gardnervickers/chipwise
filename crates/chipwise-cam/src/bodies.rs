@@ -256,7 +256,14 @@ pub fn triangles(part: &Part, body: &Body) -> (Vec<[f64; 3]>, Vec<u32>) {
                 }) else {
                     continue;
                 };
-                for &index in all.iter().skip(start * 3).take(count * 3) {
+                let hidden;
+                let face_indices = if count == 0 {
+                    hidden = indices(&part.analysis["other_face_indices"][face.to_string()]);
+                    hidden.as_slice()
+                } else {
+                    all.get(start * 3..(start + count) * 3).unwrap_or_default()
+                };
+                for &index in face_indices {
                     let Some(&point) = positions.get(index as usize) else {
                         continue;
                     };
@@ -361,6 +368,10 @@ fn restricted(part: &Part, keep: &[usize]) -> Result<Part, String> {
         .as_array()
         .ok_or("mesh has no face ranges")?;
     let mut kept_indices = Vec::new();
+    // The workbench restricts the target before calling the planner.
+    // Keep the other solids' references to the shared vertex array out
+    // of the target triangle list but available to stock and fixtures.
+    let mut other_indices = serde_json::Map::new();
     let mut kept_ranges = Vec::with_capacity(ranges.len());
     for (face, range) in ranges.iter().enumerate() {
         let start = range[0].as_u64().unwrap_or(0) as usize;
@@ -370,12 +381,24 @@ fn restricted(part: &Part, keep: &[usize]) -> Result<Part, String> {
             kept_indices.extend(indices.iter().skip(start * 3).take(count * 3).cloned());
             kept_ranges.push(json!([at, count]));
         } else {
+            other_indices.insert(
+                face.to_string(),
+                Value::Array(
+                    indices
+                        .iter()
+                        .skip(start * 3)
+                        .take(count * 3)
+                        .cloned()
+                        .collect(),
+                ),
+            );
             kept_ranges.push(json!([at, 0]));
         }
     }
     mesh["indices"] = Value::Array(kept_indices);
     mesh["faces"] = Value::Array(kept_ranges);
     let mut analysis = part.analysis.clone();
+    analysis["other_face_indices"] = Value::Object(other_indices);
     if let Some(features) = analysis["features"].as_array_mut() {
         features.retain(|feature| {
             feature["faces"].as_array().is_none_or(|faces| {
@@ -412,39 +435,110 @@ fn restricted(part: &Part, keep: &[usize]) -> Result<Part, String> {
     Ok(restricted)
 }
 
+/// A selected STEP solid, in part coordinates. Shared coordinates on
+/// different STEP faces must be welded before checking closure.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BodyMesh {
+    pub positions: Vec<[f64; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+impl BodyMesh {
+    pub fn solid(&self) -> Result<chipwise_geom::TriMesh, String> {
+        use chipwise_geom::{FaceId, FaceInfo, MeshBuildOptions, SurfaceHint, TriMesh};
+        let mesh = TriMesh::new(
+            self.positions.iter().copied().map(Into::into).collect(),
+            self.triangles.clone(),
+            vec![FaceId(0); self.triangles.len()],
+            vec![FaceInfo {
+                id: FaceId(0),
+                hint: SurfaceHint::Freeform,
+            }],
+            MeshBuildOptions {
+                drop_degenerate: true,
+                weld_tolerance_mm: Some(1e-7),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        if !mesh.is_closed() {
+            return Err("Selected body must be a closed solid".into());
+        }
+        Ok(mesh)
+    }
+
+    pub fn bounds(&self) -> Result<Bounds, String> {
+        let bounds = self.solid()?.bounds();
+        Ok(Bounds {
+            min: bounds.min.to_array(),
+            max: bounds.max.to_array(),
+        })
+    }
+
+    pub fn part_mesh(
+        &self,
+        transform: impl Fn([f64; 3]) -> [f64; 3],
+    ) -> Result<chipwise_stockview::BlankMesh, String> {
+        let mesh = self.solid()?;
+        chipwise_stockview::BlankMesh::new(
+            mesh.vertices()
+                .iter()
+                .map(|p| transform(p.to_array()))
+                .collect(),
+            mesh.triangles().to_vec(),
+        )
+    }
+}
+
 /// Apply the job's body picks: the stock and fixture bodies become the
 /// job's stock and workholding, and the part is what is left to machine.
 /// `None` when the job picks no bodies and the part is used as it is.
 pub fn apply(part: &Part, job: &mut Job) -> Result<Option<Part>, String> {
     let selection = job.bodies.clone();
+    // A planned job can be edited and planned again, even with no picks.
+    // Discard the previous role geometry before resolving the new picks.
+    job.fixtures.remove_body();
+    if let Stock::Mesh { authored, .. } = &job.stock {
+        job.stock = authored.as_ref().clone();
+    }
     if selection.is_empty() {
         return Ok(None);
     }
     let bodies = bodies(part);
     selection.validate(&bodies)?;
-    let bounds = |id: &str| {
-        bodies
+    let mesh = |id: &str| -> Result<BodyMesh, String> {
+        let body = bodies
             .iter()
             .find(|body| body.id == id)
-            .and_then(|body| body.bounds)
-            .ok_or_else(|| format!("Body {id} has no surface"))
+            .ok_or_else(|| format!("The part has no body {id}"))?;
+        let (positions, indices) = triangles(part, body);
+        let (triangles, tail) = indices.as_chunks::<3>();
+        if !tail.is_empty() {
+            return Err(format!("Body {id} has invalid triangles"));
+        }
+        let mesh = BodyMesh {
+            positions,
+            triangles: triangles.to_vec(),
+        };
+        mesh.solid()
+            .map_err(|error| format!("Body {id}: {error}"))?;
+        Ok(mesh)
     };
     if let Some(stock) = &selection.stock {
-        let Bounds { min, max } = bounds(stock)?;
-        job.stock = Stock::Bounds { min, max };
+        job.stock = Stock::Mesh {
+            mesh: mesh(stock)?,
+            authored: Box::new(job.stock.clone()),
+        };
     }
     if let Some(fixture) = &selection.fixture {
-        let Bounds { min, max } = bounds(fixture)?;
-        let label = format!("Fixture body {fixture}");
-        // A job planned again already holds it.
-        if !job.fixtures.boxes().iter().any(|item| item.label == label) {
-            job.fixtures.push(Fixture {
-                min,
-                max,
-                label,
-                kind: FixtureKind::Box,
-            });
-        }
+        let mesh = mesh(fixture)?;
+        let Bounds { min, max } = mesh.bounds()?;
+        job.fixtures.push(Fixture {
+            min,
+            max,
+            label: format!("Fixture body {fixture}"),
+            kind: FixtureKind::Mesh,
+            mesh: Some(mesh),
+        });
     }
     machined(part, &selection)
 }
@@ -515,8 +609,15 @@ mod tests {
             .outline(&part, job, &NextRegistry::default())
             .unwrap();
         assert_eq!(
-            planned.job.stock,
-            Stock::Bounds {
+            planned
+                .job
+                .stock
+                .bounds(Bounds {
+                    min: [-20., -15., 0.],
+                    max: [20., 15., 10.]
+                })
+                .unwrap(),
+            Bounds {
                 min: [-22., -17., -1.],
                 max: [22., 17., 11.]
             }
@@ -530,7 +631,16 @@ mod tests {
                 .any(|item| item.min[2] == -6. && item.max[2] == -1.)
         );
         // The fixture body holds it: no vise.
+        assert!(matches!(planned.job.stock, Stock::Mesh { .. }));
         let setup = &planned.plan["setups"][0];
+        assert_eq!(setup["fixtures"][0]["kind"], "mesh");
+        assert!(
+            setup["fixtures"][0]["mesh_model"]["triangles"]
+                .as_array()
+                .unwrap()
+                .len()
+                >= 12
+        );
         assert_eq!(
             setup["workholding"],
             json!({"value": "none", "source": "body"})
@@ -549,6 +659,14 @@ mod tests {
         assert_eq!(machined.bbox.min, [-20., -15., 0.]);
         assert_eq!(machined.bbox.max, [20., 15., 10.]);
         assert_eq!(machined.analysis["machined_faces"], json!(plate.faces));
+        // Sessions pass the restricted part into the planner.
+        let mut prepared = planned.job.clone();
+        assert!(apply(&machined, &mut prepared).unwrap().is_none());
+        assert_eq!(prepared.stock, planned.job.stock);
+        assert_eq!(
+            prepared.fixtures.boxes()[0].mesh,
+            planned.job.fixtures.boxes()[0].mesh
+        );
         assert!(
             machined.analysis["features"]
                 .as_array()
@@ -666,12 +784,30 @@ mod tests {
         // The part's own solid stays whole; the block is the stock.
         assert!(apply(&part, &mut job).unwrap().is_none());
         assert_eq!(
-            job.stock,
-            Stock::Bounds {
+            job.stock
+                .bounds(Bounds {
+                    min: [-20., -15., 0.],
+                    max: [20., 15., 10.]
+                })
+                .unwrap(),
+            Bounds {
                 min: [-22., -17., -1.],
                 max: [22., 17., 11.]
             }
         );
+        // A replan never accumulates generated fixtures or wraps the
+        // mesh again. Clear each role, including the final pick, after
+        // saving the resolved job and reading it back.
+        apply(&part, &mut job).unwrap();
+        let mut restored: Job = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
+        assert_eq!(restored.fixtures.boxes().len(), 1);
+        restored.bodies.stock = None;
+        apply(&part, &mut restored).unwrap();
+        assert_eq!(restored.stock, Stock::default());
+        assert_eq!(restored.fixtures.boxes().len(), 1);
+        restored.bodies.fixture = None;
+        assert!(apply(&part, &mut restored).unwrap().is_none());
+        assert!(restored.fixtures.boxes().is_empty());
         // Another product cannot be the part without reading it.
         job.bodies = BodySelection {
             part: Some(stock.id.clone()),
@@ -686,5 +822,49 @@ mod tests {
         let block = crate::analyse_step_product(ASSEMBLY, stock.product).unwrap();
         assert_eq!(block.bbox.min, [-22., -17., -1.]);
         assert_eq!(bodies(&block).len(), 3);
+    }
+    /// The sloping face of x+y+z=4 leaves most of its bounding box empty.
+    #[test]
+    fn body_mesh_keeps_the_empty_corner_in_planning_and_fixture_clearance() {
+        use chipwise_geom::Point3;
+        let mesh = BodyMesh {
+            positions: vec![[0.; 3], [4., 0., 0.], [0., 4., 0.], [0., 0., 4.]],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        };
+        let blank = mesh.part_mesh(|p| p).unwrap();
+        let mut stock = crate::engine::stock::JobStock::new(mesh.bounds().unwrap(), 0.1);
+        stock.seed_body(&blank, 0.1).unwrap();
+        let snapshot = stock.query_view().unwrap();
+        assert!(snapshot.occupied(Point3::splat(0.5)).unwrap().inside);
+        assert!(!snapshot.occupied(Point3::splat(2.)).unwrap().inside);
+
+        let setup = json!({
+            "origin_model":[1.,2.,3.],"rotation":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+            "fixtures":[{"id":"wedge","kind":"mesh","appliesTo":"all","min":[-1.,-2.,-3.],"max":[3.,2.,1.],"mesh_model":mesh}]
+        });
+        let fixtures = crate::engine::environment::fixture_meshes(&setup, &["op"]).unwrap();
+        assert_eq!(fixtures[0].mesh.triangles().len(), 4);
+        assert_eq!(fixtures[0].mesh.bounds().min, Point3::ZERO);
+        // A box in the empty corner overlaps all three axes, but clears
+        // the actual sloping face. Moving the same box inward interferes.
+        let blockers = |low: f64| {
+            let geometry = json!({"setups":[{
+                "id":"s","origin_model":[0.,0.,0.],"rotation":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+                "stock":{"min":[0.,0.,0.],"max":[4.,4.,4.]},
+                "fixtures":[{"source":"job","kind":"box","min":[low,low,low],"max":[3.,3.,3.]}]
+            }]});
+            crate::fixtures::plan_blockers(
+                &geometry,
+                &Stock::Mesh {
+                    mesh: mesh.clone(),
+                    authored: Box::default(),
+                },
+            )
+        };
+        assert!(blockers(2.).is_empty());
+        assert_eq!(blockers(0.5).len(), 1);
+        let mut open = mesh;
+        open.triangles.pop();
+        assert!(open.solid().is_err());
     }
 }

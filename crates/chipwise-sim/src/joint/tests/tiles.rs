@@ -56,40 +56,72 @@ impl Counts {
     }
 }
 
-fn judge_edits() -> Vec<Vec<u8>> {
-    use crate::{
-        motion::OperationLines,
-        verdict::{RemovalAuthorization, VerdictBlock, VerdictStore},
-    };
-    use Kept::{All, Nothing};
-    use chipwise_dexel::stock::{ReplayTile, ReplayTileStore, axes};
-    use std::sync::Mutex;
+use crate::{
+    motion::OperationLines,
+    verdict::{RemovalAuthorization, VerdictBlock, VerdictStore},
+};
+use Kept::{All, Nothing};
+use chipwise_dexel::stock::{
+    Checkpoint, CheckpointStore, CompiledPath, CompiledStore, ReplayTile, ReplayTileStore, axes,
+};
+use std::sync::Mutex;
 
-    #[derive(Default)]
-    struct Store {
-        tiles: Mutex<BTreeMap<[u8; 32], Arc<ReplayTile>>>,
-        blocks: Mutex<BTreeMap<[u8; 32], Arc<VerdictBlock>>>,
-        tile_counts: Counts,
-        block_counts: Counts,
+#[derive(Default)]
+struct Store {
+    compiled: Mutex<BTreeMap<[u8; 32], Arc<CompiledPath>>>,
+    prefixes: Mutex<BTreeMap<[u8; 32], Arc<Checkpoint>>>,
+    tiles: Mutex<BTreeMap<[u8; 32], Arc<ReplayTile>>>,
+    blocks: Mutex<BTreeMap<[u8; 32], Arc<VerdictBlock>>>,
+    prefix_counts: Counts,
+    compiled_counts: Counts,
+    tile_counts: Counts,
+    block_counts: Counts,
+}
+impl CheckpointStore for Store {
+    fn lookup(&self, key: &[u8; 32]) -> Option<Arc<Checkpoint>> {
+        self.prefix_counts
+            .count(self.prefixes.lock().unwrap().get(key).cloned())
     }
-    impl ReplayTileStore for Store {
-        fn lookup(&self, key: &[u8; 32]) -> Option<Arc<ReplayTile>> {
-            let tiles = self.tiles.lock().unwrap();
-            self.tile_counts.count(tiles.get(key).cloned())
-        }
-        fn insert(&self, key: [u8; 32], tile: Arc<ReplayTile>) {
-            self.tiles.lock().unwrap().insert(key, tile);
-        }
+    fn insert(&self, key: [u8; 32], value: Arc<Checkpoint>) {
+        self.prefixes.lock().unwrap().insert(key, value);
     }
-    impl VerdictStore for Store {
-        fn lookup(&self, key: &[u8; 32]) -> Option<Arc<VerdictBlock>> {
-            let blocks = self.blocks.lock().unwrap();
-            self.block_counts.count(blocks.get(key).cloned())
-        }
-        fn insert(&self, key: [u8; 32], block: Arc<VerdictBlock>) {
-            self.blocks.lock().unwrap().insert(key, block);
-        }
+}
+impl CompiledStore for Store {
+    fn lookup(&self, key: &[u8; 32]) -> Option<Arc<CompiledPath>> {
+        self.compiled_counts
+            .count(self.compiled.lock().unwrap().get(key).cloned())
     }
+    fn insert(&self, key: [u8; 32], value: Arc<CompiledPath>) {
+        self.compiled.lock().unwrap().insert(key, value);
+    }
+}
+impl ReplayTileStore for Store {
+    fn compiled(&self) -> Option<&dyn CompiledStore> {
+        Some(self)
+    }
+
+    fn checkpoints(&self) -> Option<&dyn CheckpointStore> {
+        Some(self)
+    }
+
+    fn lookup(&self, key: &[u8; 32]) -> Option<Arc<ReplayTile>> {
+        let tiles = self.tiles.lock().unwrap();
+        self.tile_counts.count(tiles.get(key).cloned())
+    }
+    fn insert(&self, key: [u8; 32], tile: Arc<ReplayTile>) {
+        self.tiles.lock().unwrap().insert(key, tile);
+    }
+}
+impl VerdictStore for Store {
+    fn lookup(&self, key: &[u8; 32]) -> Option<Arc<VerdictBlock>> {
+        let blocks = self.blocks.lock().unwrap();
+        self.block_counts.count(blocks.get(key).cloned())
+    }
+    fn insert(&self, key: [u8; 32], block: Arc<VerdictBlock>) {
+        self.blocks.lock().unwrap().insert(key, block);
+    }
+}
+fn judge_edits() -> Vec<Vec<u8>> {
     let memo = Store::default();
     let machine = Xyz::new(IDENTITY).unwrap();
     let config = MachineConfig {
@@ -273,4 +305,136 @@ fn judge_edits() -> Vec<Vec<u8>> {
         .is_err()
     );
     reports
+}
+
+/// A long raster followed by a changed slot. Compare complete run
+/// provenance, including a rapid through the slot's remaining stock.
+#[test]
+fn tile_prefix_restarts_at_the_last_toolpath() {
+    let machine = Xyz::default();
+    let config = MachineConfig {
+        initial_machine_xyz: [1., 1., 5.],
+        initial_tool: Some(1),
+        ..Default::default()
+    };
+    let memo = Store::default();
+    let tools: Vec<_> = tools().into_values().collect();
+    let raster: String = (0..48)
+        .map(|i| {
+            format!(
+                "G1 X{} Y{} F100\n",
+                if i % 2 == 0 { 5 } else { 1 },
+                1. + i as f64 * 0.01
+            )
+        })
+        .collect();
+    for z in [2., 1.] {
+        let mut program = decode(
+            &format!("G90 G94\nG1 Z3 F100\n{raster}G0 Z{z}\nG1 X5 F100\nM2\n"),
+            &config,
+            &machine,
+            &[],
+            None,
+        );
+        assert_eq!(program.moves.len(), 51);
+        for (index, movement) in program.moves.iter_mut().enumerate() {
+            movement.op = Some(usize::from(index >= 49));
+        }
+        let sweep = |tiles| {
+            sweep_joints(
+                &machine,
+                &program.moves,
+                SHAPE,
+                &tools,
+                Settings {
+                    spacing: Some(0.2),
+                    ..Default::default()
+                },
+                None,
+                &NEVER_CANCELED,
+                tiles,
+            )
+            .unwrap()
+        };
+        let (fresh, contacts) = sweep(None);
+        let (kept, actual) = sweep(Some(&memo));
+        assert_eq!(
+            kept.remaining_mm3().to_bits(),
+            fresh.remaining_mm3().to_bits()
+        );
+        assert!(!contacts.is_empty());
+        assert_eq!(format!("{contacts:?}"), format!("{actual:?}"));
+        for axis in 0..3 {
+            let (u, v) = axes(axis);
+            for slot in 0..fresh.grid().dims[u] * fresh.grid().dims[v] {
+                let runs = |s: &SweptStock| {
+                    s.runs(axis, slot)
+                        .map(|r| (r.source, r.range.low.to_bits(), r.range.high.to_bits()))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(runs(&fresh), runs(&kept));
+            }
+        }
+        let found = memo.prefix_counts.take();
+        assert_eq!(found == Nothing, z == 2.);
+    }
+}
+
+#[test]
+fn compiled_turn_rebinds_lines_and_misses_changed_geometry() {
+    let model = chipwise_kinematics::profiles::named("xyza-table").unwrap();
+    let machine = model.kinematics(&Default::default()).unwrap();
+    let config = MachineConfig {
+        initial_machine_xyz: [3., 0., 23.],
+        initial_tool: Some(1),
+        rotary_a: Some(chipwise_gcode::contract::RotaryAxis::default()),
+        ..Default::default()
+    };
+    let shape = StockShape::Box {
+        min: [0., -4., 16.],
+        max: [6., 4., 24.],
+    };
+    let memo = Store::default();
+    for (prefix, angle, diameter, pitch, expected) in [
+        ("", 10, 1., 0.25, Nothing),
+        ("G0 X3.1\nG0 X3\n", 10, 1., 0.25, All),
+        ("", 11, 1., 0.25, Nothing),
+        ("", 11, 2., 0.25, Nothing),
+        ("", 11, 2., 0.2, Nothing),
+    ] {
+        let tools = [Tool::from_shape(1, CutterShape::Flat { diameter }, 2., 6., 2., &[]).unwrap()];
+        let mut program = decode(
+            &format!("G90\n{prefix}G0 A{angle}\nM2\n"),
+            &config,
+            machine.as_ref(),
+            &[],
+            None,
+        );
+        program.moves.last_mut().unwrap().op = Some(1);
+        let sweep = |tiles| {
+            sweep_joints(
+                machine.as_ref(),
+                &program.moves,
+                shape,
+                &tools,
+                Settings {
+                    spacing: Some(pitch),
+                    ..Default::default()
+                },
+                None,
+                &NEVER_CANCELED,
+                tiles,
+            )
+            .unwrap()
+        };
+        let (fresh, contacts) = sweep(None);
+        let (kept, actual) = sweep(Some(&memo));
+        assert_eq!(memo.compiled_counts.take(), expected);
+        assert_eq!(
+            kept.remaining_mm3().to_bits(),
+            fresh.remaining_mm3().to_bits()
+        );
+        assert!(!contacts.is_empty());
+        assert_eq!(format!("{contacts:?}"), format!("{actual:?}"));
+    }
 }

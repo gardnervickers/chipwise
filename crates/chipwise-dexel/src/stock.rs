@@ -267,11 +267,15 @@ pub struct PoseMove {
     pub t1: f64,
 }
 
-/// Final stock from a previous setup, remounted by a rigid axis permutation.
+mod remount;
+
+/// Final stock from a previous setup, remounted by a rigid transform.
+#[derive(Clone)]
 pub struct StockTransfer<'a> {
     previous: &'a SweptStock,
     /// For each new axis, the corresponding previous axis and its sign.
-    axes: [(usize, f64); 3],
+    axes: Option<[(usize, f64); 3]>,
+    transform: Transform,
     shift: Point,
 }
 
@@ -287,24 +291,31 @@ impl<'a> StockTransfer<'a> {
         {
             return None;
         }
-        let mut axes = [(0, 0.0); 3];
-        let mut used = [false; 3];
-        for (new, axis) in axes.iter_mut().enumerate() {
-            let mut selected = None;
-            for old in 0..3 {
-                let value = new_to_previous[old * 4 + new];
-                if (value.abs() - 1.0).abs() < 1e-9 && selected.is_none() && !used[old] {
-                    selected = Some((old, value.signum()));
-                } else if value.abs() > 1e-9 {
-                    return None;
-                }
+        let basis: [Point; 3] =
+            std::array::from_fn(|i| std::array::from_fn(|j| new_to_previous[j * 4 + i]));
+        for i in 0..3 {
+            if (dot(basis[i], basis[i]) - 1.).abs() > 1e-9
+                || dot(basis[i], basis[(i + 1) % 3]).abs() > 1e-9
+            {
+                return None;
             }
-            *axis = selected?;
-            used[axis.0] = true;
         }
+        let axes = basis.map(|column| {
+            let axis = (0..3)
+                .find(|&i| column[i].abs() > 0.5)
+                .expect("unit vector");
+            (axis, column[axis].signum())
+        });
+        let aligned = (0..3).all(|i| {
+            (0..3).all(|j| {
+                let expected = if axes[i].0 == j { axes[i].1 } else { 0. };
+                (basis[i][j] - expected).abs() <= 1e-9
+            })
+        });
         Some(Self {
             previous,
-            axes,
+            axes: aligned.then_some(axes),
+            transform: new_to_previous,
             shift: [new_to_previous[3], new_to_previous[7], new_to_previous[11]],
         })
     }
@@ -334,24 +345,34 @@ impl<'a> StockTransfer<'a> {
     }
 
     fn remount_bounds(&self, min: Point, max: Point) -> (Point, Point) {
-        let map = |new: usize| {
-            let (axis, sign) = self.axes[new];
-            let a = (min[axis] - self.shift[axis]) * sign;
-            let b = (max[axis] - self.shift[axis]) * sign;
-            [a.min(b), a.max(b)]
+        // The inverse rotation is the transpose. Project the full box,
+        // taking the smaller and larger contribution of each old axis.
+        let bound = |new: usize, pick: fn(f64, f64) -> f64| {
+            (0..3)
+                .map(|old| {
+                    let factor = self.transform[4 * old + new];
+                    pick(
+                        (min[old] - self.shift[old]) * factor,
+                        (max[old] - self.shift[old]) * factor,
+                    )
+                })
+                .sum()
         };
         (
-            std::array::from_fn(|i| map(i)[0]),
-            std::array::from_fn(|i| map(i)[1]),
+            std::array::from_fn(|i| bound(i, f64::min)),
+            std::array::from_fn(|i| bound(i, f64::max)),
         )
     }
 
     fn ray(&self, direction: usize, origin: Point) -> Ray {
         let old = self.previous.grid;
-        let (old_axis, sign) = self.axes[direction];
+        let Some(permutation) = self.axes else {
+            return self.oblique_ray(direction, origin);
+        };
+        let (old_axis, sign) = permutation[direction];
         let (u, v) = axes(old_axis);
         let mut position = self.shift;
-        for (new, (axis, sign)) in self.axes.into_iter().enumerate() {
+        for (new, (axis, sign)) in permutation.into_iter().enumerate() {
             position[axis] += origin[new] * sign;
         }
         let indices = old.coord_index(position);
@@ -879,6 +900,7 @@ impl Ray {
 
 /// Temporary sweep state. Only live material participates in clipping.
 /// Archived intervals keep their first-removal source through finalization.
+#[derive(Clone)]
 struct RaySweep {
     live: Vec<Range>,
     removed: Vec<Interval>,
@@ -997,6 +1019,7 @@ struct Tile {
     name: Option<TileName>,
     /// A replay's summary of the tile: kept by a store, or made by this sweep.
     kept: Option<Arc<ReplayTile>>,
+    resume: Option<tiles::Resume>,
 }
 
 /// A replay tile read ray by ray in row order.
@@ -1083,19 +1106,18 @@ pub fn sweep_input_remembering(
         StockSource::Transferred(transfer) => transfer.bounds(),
     };
     let longest = (0..3).map(|i| max[i] - min[i]).reduce(f64::max).unwrap();
-    let spacing = settings
-        .spacing
-        .unwrap_or_else(|| default_spacing(longest));
+    let spacing = settings.spacing.unwrap_or_else(|| default_spacing(longest));
     if !settings.finish_tolerance.is_finite() || settings.finish_tolerance < 0.0 {
         return Err("Finish tolerance must be finite and nonnegative".into());
     }
     let grid = match (&stock, settings.spacing) {
-        (StockSource::Transferred(transfer), None) => {
-            let dims = transfer
-                .axes
-                .map(|(axis, _)| transfer.previous.grid.dims[axis]);
-            Grid::with_dims(min, max, dims)?
-        }
+        (StockSource::Transferred(transfer), None) => match transfer.axes {
+            Some(axes) => {
+                let dims = axes.map(|(axis, _)| transfer.previous.grid.dims[axis]);
+                Grid::with_dims(min, max, dims)?
+            }
+            None => Grid::with_pitch(min, max, spacing)?,
+        },
         _ => Grid::with_pitch(min, max, spacing)?,
     };
     let (sweeps, moves) = match input {
@@ -1107,6 +1129,7 @@ pub fn sweep_input_remembering(
             let mut compiler = SweepCompiler {
                 sweeps: Vec::new(),
                 tools: &layers,
+                compiled: store.and_then(|s| s.compiled()),
                 grid,
             };
             program.compile(&mut compiler, canceled)?;
@@ -1177,7 +1200,7 @@ pub fn sweep_input_remembering(
             0,
             Some(&intervals),
             canceled,
-            false,
+            SweepBins::Dense,
             Some(&run),
         )?;
         names[axis] = tiles.iter().map(|tile| tile.name).collect();
@@ -1334,7 +1357,7 @@ fn sweep_grid(
         source_offset,
         interval_budget,
         canceled,
-        false,
+        SweepBins::Dense,
         replay,
     )?;
     let (u, v) = axes(axis);
@@ -1371,6 +1394,15 @@ fn sweep_grid(
     Ok(rays)
 }
 
+enum SweepBins<'a> {
+    Dense,
+    /// Only changed rays are returned. Skip tiles the caller already
+    /// recovered from the same commit on identical live material.
+    Sparse {
+        reused: &'a [bool],
+    },
+}
+
 // Both full snapshots and prepared replay deltas use these exact same bins
 // and per-ray solvers. A continued tile without a sweep keeps no local copy.
 #[allow(clippy::too_many_arguments)]
@@ -1383,9 +1415,14 @@ fn sweep_tiles(
     source_offset: u32,
     interval_budget: Option<&AtomicUsize>,
     canceled: &AtomicBool,
-    sparse_bins: bool,
+    bins: SweepBins<'_>,
     replay: Option<&tiles::Run<'_>>,
 ) -> Result<Vec<Tile>, String> {
+    let sparse_bins = matches!(bins, SweepBins::Sparse { .. });
+    let reused = match bins {
+        SweepBins::Sparse { reused } => reused,
+        SweepBins::Dense => &[][..],
+    };
     let sparse_predecessor = match initial {
         InitialStock::Continued(previous) if sparse_bins => Some(previous),
         _ => None,
@@ -1410,6 +1447,7 @@ fn sweep_tiles(
             sweeps: Vec::new(),
             name: None,
             kept: None,
+            resume: None,
         }
     };
     let mut tiles: Vec<_> = if sparse_bins {
@@ -1490,6 +1528,11 @@ fn sweep_tiles(
             for b in rows.start / TILE..rows.end.div_ceil(TILE) {
                 for a in columns.start / TILE..columns.end.div_ceil(TILE) {
                     let bin = a + b * ntu;
+                    // Count all broad references above, even for a cache hit:
+                    // the limit must refuse the same jobs as a fresh sweep.
+                    if reused.get(bin) == Some(&true) {
+                        continue;
+                    }
                     let tile = if sparse_bins {
                         active_tiles.entry(bin).or_insert_with(|| tile_at(bin))
                     } else {
@@ -1507,21 +1550,27 @@ fn sweep_tiles(
     // A replay names each tile and takes the tiles a store kept before it
     // prepares any sweep, so a sweep that reaches only kept tiles costs
     // nothing more.
-    let mut needed = None;
     if let Some(run) = replay {
         let transverse: Vec<bool> = rows_to_prepare.iter().map(Option::is_some).collect();
         tiles.par_iter_mut().for_each(|tile| {
             tile.name = run.name(axis, tile.begin, tile.end, &tile.sweeps, &transverse);
             tile.kept = tile.name.and_then(|name| run.find(&name.key));
+            if tile.kept.is_none() {
+                tile.resume = run.resume(axis, tile.begin, tile.end, &tile.sweeps, &transverse);
+            }
         });
+    }
+    // Planning omits reused tiles entirely. Keep the original row-budget
+    // decisions, but prepare rows only for sweeps used by a remaining tile.
+    let needed = (replay.is_some() || !reused.is_empty()).then(|| {
         let mut mask = vec![false; sweeps.len()];
         for tile in tiles.iter().filter(|tile| tile.kept.is_none()) {
             for &source in &tile.sweeps {
                 mask[source as usize] = true;
             }
         }
-        needed = Some(mask);
-    }
+        mask
+    });
     let transverse_rows: Vec<_> = sweeps
         .par_iter()
         .zip(rows_to_prepare)
@@ -1558,7 +1607,10 @@ fn sweep_tiles(
     // Planning retains many snapshots and their interval history. Use the
     // same lossless archive representation as dense independent replays.
     let compact = !track_intervals || grid.count() > DENSE_CLASS_LIMIT;
-    let sweep_tile = |[a0, b0]: [usize; 2], [a1, b1]: [usize; 2], sources: &[u32]| {
+    let sweep_tile = |[a0, b0]: [usize; 2],
+                      [a1, b1]: [usize; 2],
+                      sources: &[u32],
+                      resume: Option<&tiles::Resume>| {
         check_canceled(canceled)?;
         let width = a1 - a0;
         // Keep the shared box ray local to the tile so workers do not
@@ -1625,7 +1677,20 @@ fn sweep_tiles(
         changed.resize_with(count, || None::<RaySweep>);
         let mut axial_rows = BTreeMap::<[u64; 2], [u32; TILE]>::new();
         let mut tile_intervals = 0;
-        for (i, &source) in sources.iter().enumerate() {
+        let mut start = 0;
+        if let Some(resume) = resume
+            && let Some(hit) = &resume.hit
+        {
+            start = resume.split;
+            tile_intervals = hit.restore(&sources[..start], &mut changed, &mut axial_rows);
+        }
+        for (i, &source) in sources.iter().enumerate().skip(start) {
+            if let (Some(run), Some(resume)) = (replay, resume)
+                && i == resume.split
+                && resume.hit.is_none()
+            {
+                run.save(resume, &sources[..i], &changed, &axial_rows, tile_intervals);
+            }
             if i % 32 == 0 {
                 check_canceled(canceled)?;
             }
@@ -1806,7 +1871,9 @@ fn sweep_tiles(
             return Ok(());
         }
         let [[a0, b0], [a1, b1]] = [tile.begin, tile.end];
-        if let Some((rays, charged)) = sweep_tile(tile.begin, tile.end, &tile.sweeps)? {
+        if let Some((rays, charged)) =
+            sweep_tile(tile.begin, tile.end, &tile.sweeps, tile.resume.as_ref())?
+        {
             tile.rays = rays;
             summarize(tile, charged);
             return Ok(());
@@ -1830,7 +1897,7 @@ fn sweep_tiles(
         split(b0, b1, &mut pending)?;
         let mut charged = 0;
         while let Some((low, high)) = pending.pop() {
-            if let Some((rays, bytes)) = sweep_tile([a0, low], [a1, high], &tile.sweeps)? {
+            if let Some((rays, bytes)) = sweep_tile([a0, low], [a1, high], &tile.sweeps, None)? {
                 let (TileRays::Dense(tile_rays), TileRays::Dense(rays)) = (&mut tile.rays, rays)
                 else {
                     unreachable!("a sparse tile has no archive budget")
@@ -2139,14 +2206,17 @@ pub type StockMesh = (Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u8>);
 mod archive;
 mod tiles;
 use tiles::TileName;
-pub use tiles::{ReplayNames, ReplayTile, ReplayTileStore};
+pub use tiles::{Checkpoint, CheckpointStore, ReplayNames, ReplayTile, ReplayTileStore};
 mod machine;
 pub mod mesh;
 pub mod planning;
 mod pose;
 mod query;
 mod replay_vec;
-pub use machine::{MachineMoves, MoveClock, MoveRecord, MoveSource, SweepCompiler, SweepSpan};
+pub use machine::{
+    CompiledPath, CompiledStore, MachineMoves, MoveClock, MoveRecord, MoveSource, SweepCompiler,
+    SweepSpan,
+};
 pub use query::{CylinderGrid, PlaneGrid, SamplingGrid};
 
 #[cfg(test)]

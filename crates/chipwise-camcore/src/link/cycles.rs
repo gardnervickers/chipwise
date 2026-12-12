@@ -37,6 +37,33 @@ impl StandardLinker<'_> {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError> {
+        self.link_cycle_strokes(axis, cycles, finish_at, job, env, None)
+    }
+
+    /// Keep blocked plunges for inspection. Every rapid, transfer and
+    /// orientation must still pass the normal linking checks. Each contact
+    /// names the final span and hole, including grouped cycle spans.
+    pub fn preview_cycles(
+        &self,
+        axis: Unit3,
+        cycles: &[(HoleCycle, HoleTarget)],
+        finish_at: Option<Point3>,
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+        blocked: &mut Vec<(usize, usize, PlanError)>,
+    ) -> Result<Vec<Span>, PlanError> {
+        self.link_cycle_strokes(axis, cycles, finish_at, job, env, Some(blocked))
+    }
+
+    fn link_cycle_strokes(
+        &self,
+        axis: Unit3,
+        cycles: &[(HoleCycle, HoleTarget)],
+        finish_at: Option<Point3>,
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+        mut blocked: Option<&mut Vec<(usize, usize, PlanError)>>,
+    ) -> Result<Vec<Span>, PlanError> {
         env.cancellation.check(&job.op, Stage::Linking)?;
         let Some((_, first)) = cycles.first() else {
             return Ok(Vec::new());
@@ -177,7 +204,8 @@ impl StandardLinker<'_> {
             near.push(
                 reaches_minimum(from)
                     && reaches_minimum(to)
-                    && checks.try_exterior_transfer(&rapid_route(&checks, from, to, from, axis)?)?,
+                    && checks
+                        .try_exterior_transfer(&rapid_route(&checks, from, to, from, axis)?)?,
             );
         }
         let mut spans = Vec::new();
@@ -226,12 +254,19 @@ impl StandardLinker<'_> {
                         "The hole's tip depth is not representable.",
                     )
                 })?;
-            if !checks.checked(plunge, true, self.options.stock_margin)? {
-                if let Some(error) = checks.avoid_error(pass) {
+            let refusal = if !checks.checked(plunge, true, self.options.stock_margin)? {
+                let error = checks
+                    .avoid_error(pass)
+                    .unwrap_or_else(|| plunge_error(&checks, plunge));
+                if blocked.is_none()
+                    || !matches!(error.kind, PlanErrorKind::HoleFixtureCollision { .. })
+                {
                     return Err(error);
                 }
-                return Err(plunge_error(&checks, plunge));
-            }
+                Some(error)
+            } else {
+                None
+            };
 
             // Only group the straight, equal-level transfers also represented by
             // the inter-operation stock replay. Unequal R levels get explicit legs.
@@ -252,6 +287,11 @@ impl StandardLinker<'_> {
                     cycle,
                     holes: vec![hole],
                 });
+            }
+            if let (Some(blocked), Some(error), Some(Span::Cycle { holes, .. })) =
+                (blocked.as_deref_mut(), refusal, spans.last())
+            {
+                blocked.push((spans.len() - 1, holes.len() - 1, error));
             }
             from = home;
         }
@@ -290,6 +330,21 @@ impl StandardLinker<'_> {
 fn plunge_error(checks: &Checks<'_, '_, '_>, plunge: Motion) -> PlanError {
     let bottom = plunge.end().tip;
     let hit = fixture_hit(checks, plunge);
+    // The selected axis can line up with a modeled hole even though
+    // retained material covers part of its mouth. Name the obstruction
+    // only when the rejected sweep actually witnessed it.
+    if hit.is_none()
+        && matches!(
+            checks.obstacle(plunge, true, checks.options.stock_margin),
+            Ok(super::LeadObstacle::Part)
+        )
+    {
+        return checks.error(
+            bottom,
+            PlanErrorKind::HolePartCollision,
+            "The cutter would gouge the part. Check the hole opening, depth and tool direction.",
+        );
+    }
     let mut error = checks.error(
         bottom,
         hit.as_ref()

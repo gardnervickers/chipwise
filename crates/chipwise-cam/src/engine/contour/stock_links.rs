@@ -49,6 +49,8 @@ fn plan_once(
     // Preserve ring order and check exterior links against incoming stock
     // first. A link may need material removed by an earlier pass.
     links.ordering = OrderingMode::AsPrepared;
+    // The shared linker promotes only links that clear its rapid margin.
+    links.rapid_air_links = true;
     // A lead at depth starts in the space the levels above it cut, and the
     // stock from before the operation does not show that space. When the
     // profile has such leads, plan against stock replayed inside the

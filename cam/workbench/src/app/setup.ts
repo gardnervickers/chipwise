@@ -3,7 +3,7 @@
 // turn behind a plan and show as typed until a snapshot has them.
 import { api } from '../api.ts';
 import { forSetup, itemsAfter, toWork } from '../../contracts/items.js';
-import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from '../../contracts/setuppanel.js';
+import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, needsPartBody, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { apply, enqueue, loadBodies, pickProduct } from './session.ts';
 import { closePanel, openPanel } from './select.ts';
@@ -35,8 +35,15 @@ export function pickSetupAxisDone() {
 
 // A new setup: the first looks down on the part as modelled, the next ones
 // from underneath. It opens on its WCS tab.
-export function addSetup() {
+export async function addSetup() {
   if (!S.job?.settings?.machine?.profileId) { openPanel({kind:'machine'}); return; }
+  const jobId = S.jobId;
+  if (!S.job.setups.length && !S.bodies) await loadBodies();
+  if (S.jobId !== jobId || !S.job) return;
+  if (needsPartBody(S.job, S.bodies)) {
+    openPanel({kind:'bodies', role:'part'});
+    return;
+  }
   const n = S.job.setups.length;
   void enqueue('Add a setup', async (id) => {
     const result = await api.addSetup(id, n ? {faceUp:'bottom'} : {});
@@ -135,6 +142,12 @@ function alongX(setup: Setup, direction: number[]) {
   return {...(upright ? {z:{direction:rows[1]}} : {}), x:{direction}};
 }
 
+// An explicit X0 survives axis changes. Entering rotary mode from
+// a Cartesian setup starts at the stock end opposite the chuck.
+function barOrigin(setup: Setup) {
+  return rotaryOf(setup).on ? {} : {origin:null};
+}
+
 // The part held on the rotary as a bar along one of its own axes: the A
 // axis through the middle of the part, the setup's X along it, a chuck and
 // tailstock instead of the vise, and stock a round bar along it.
@@ -143,7 +156,7 @@ function turnOnBar(setup: Setup, axis: string, label: string) {
   if (!candidate) return;
   const {point, direction} = candidate;
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
-  void editSetup(label, {threeAxis:false, ...alongX(setup, direction), rotaryAxis:{point, direction}, fixture:'none', chuck});
+  void editSetup(label, {threeAxis:false, ...barOrigin(setup), ...alongX(setup, direction), rotaryAxis:{point, direction}, fixture:'none', chuck});
   barStock(axis);
 }
 
@@ -163,7 +176,7 @@ function barStock(axis: string) {
 export async function aFromPick(setup: Setup, pick: string) {
   const rotaryAxis = pick.startsWith('edge-') ? {edge:pick} : {face:pick};
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
-  await editSetup('A axis from the part', {threeAxis:false, x:{pick}, rotaryAxis, fixture:'none', chuck});
+  await editSetup('A axis from the part', {threeAxis:false, ...barOrigin(setup), x:{pick}, rotaryAxis, fixture:'none', chuck});
   // A bar follows its axis when that runs along one of the part's.
   const axis = lineAxis(setupOf()?.rotaryAxis?.direction);
   if (axis) barStock(axis);
@@ -195,7 +208,10 @@ export function panelNumber(key: string, value: number) {
   if (name === 'shift') {
     const offset = [...(setup.origin?.offset ?? [0, 0, 0])];
     offset[+at] = value;
-    void editSetup('Shift the zero', {origin:{...originOf(setup), offset}});
+    const origin = rotaryOf(setup).on
+      ? {x:setup.origin?.x, y:'center', z:'center', ref:'stock'}
+      : originOf(setup);
+    void editSetup('Shift the zero', {origin:{...origin, offset}});
   } else if (name === 'chuck') {
     void editSetup('Chuck size', {chuck:{...setup.chuck, [at]:Math.max(0, value)}});
   } else if (name === 'rel') {
@@ -221,6 +237,10 @@ export function panelAction(act: string, v?: any) {
   const panel = S.panel;
   if (!panel) return;
   if (act === 'machine-no') { S.panel = {...panel, asking:null}; redraw(); return; }
+  if (act === 'corner-blend') {
+    void enqueue('Corner blending', (id) => api.settings(id, {machine:{...S.job!.settings.machine, cornerBlendMm:v}}));
+    return;
+  }
   if (act === 'machine' || act === 'machine-yes') {
     const was = S.job!.settings?.machine?.profileId;
     const first = !was;

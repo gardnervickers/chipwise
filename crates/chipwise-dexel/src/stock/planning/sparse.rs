@@ -89,7 +89,14 @@ pub(super) fn continue_rays(
             totals.sweeps,
             totals.offset,
         ),
-        None => changed_rays(grid, axis, &stock.rays[axis], totals.sweeps, totals.offset),
+        None => changed_rays(
+            grid,
+            axis,
+            &stock.rays[axis],
+            totals.sweeps,
+            totals.offset,
+            &[],
+        ),
     };
     let (x, (y, z)) = if rayon::current_num_threads() == 1 {
         (gather(0), (gather(1), gather(2)))
@@ -137,6 +144,7 @@ pub(super) fn changed_rays(
     previous: &ReplayVec<Ray>,
     sweeps: &[RecordedSweep],
     offset: u32,
+    reused: &[bool],
 ) -> Result<Vec<(usize, Ray)>, String> {
     let tiles = sweep_tiles(
         grid,
@@ -147,7 +155,7 @@ pub(super) fn changed_rays(
         offset,
         None,
         &NEVER_CANCELED,
-        true,
+        SweepBins::Sparse { reused },
         None,
     )?;
     let mut changes = tiles

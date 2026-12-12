@@ -299,6 +299,15 @@ impl PickedBand {
             .map_err(|error| invalid(error.to_string()))?;
         let [low, high] = self.axial;
         let mut axial = self.axial;
+        let mut ends = ["chuck"; 2];
+        let centre: Option<crate::fixtures::LiveCentre> = input.resolved_setup["fixtures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|item| item.get("liveCentre"))
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|error| invalid(error.to_string()))?;
         for holder in &holders {
             let [start, end] = along_range(&probe, holder.mesh.vertices().iter().copied());
             let reach = holder
@@ -314,27 +323,48 @@ impl PickedBand {
             if width <= 0.0 {
                 continue;
             }
-            let keep_off = width + holder.clearance_mm.max(KEEP_OFF_MM);
-            // A chuck or tailstock holds one end of the bar.
+            let margin = holder.clearance_mm.max(KEEP_OFF_MM);
+            let tail = holder.name == "tailstock";
+            let setback = centre
+                .as_ref()
+                .filter(|_| tail)
+                .map_or(0., |centre| centre.setback(self.radial[0] - margin));
+            let keep_off = width + margin - setback;
+            let name = if tail { "tailstock" } else { "chuck" };
             if start + end < low + high {
-                axial[0] = axial[0].max(end + keep_off);
-            } else {
-                axial[1] = axial[1].min(start - keep_off);
+                if end + keep_off > axial[0] {
+                    axial[0] = end + keep_off;
+                    ends[0] = name;
+                }
+            } else if start - keep_off < axial[1] {
+                axial[1] = start - keep_off;
+                ends[1] = name;
             }
         }
         if axial == self.axial {
             return Ok(self);
         }
         if axial[0] >= axial[1] {
+            if ends.contains(&"tailstock") {
+                return Err(invalid(format!(
+                    "The tailstock leaves no room for {verb} on the picked faces. Check the live centre dimensions or choose a different tool."
+                )));
+            }
             return Err(invalid(format!(
                 "The chuck leaves no room for {verb}: the tool would reach its jaws everywhere on the picked faces. Stick the bar out further or pick a shorter tool"
             )));
         }
-        let short = (axial[0] - self.axial[0]) + (self.axial[1] - axial[1]);
-        self.chuck_note = Some(format!(
-            "Stops {} mm short of the chuck: the tool would reach its jaws. Stick the bar out further to finish there",
-            crate::plan::r(short)
-        ));
+        self.chuck_note = Some(
+            [axial[0] - low, high - axial[1]]
+                .into_iter()
+                .zip(ends)
+                .filter(|(short, _)| *short > 0.)
+                .map(|(short, fixture)| {
+                    format!("Stops {} mm short of the {fixture}", crate::plan::r(short))
+                })
+                .collect::<Vec<_>>()
+                .join(". "),
+        );
         self.axial = axial;
         Ok(self)
     }
@@ -355,6 +385,9 @@ impl PickedBand {
                 None => *lines = serde_json::json!([note.clone()]),
             }
             execution.notes.push(note);
+        }
+        if let (Some(note), Some(execution)) = (&self.chuck_note, &mut planned.execution) {
+            execution.readouts["rotaryStop"] = serde_json::json!(note);
         }
         planned
     }

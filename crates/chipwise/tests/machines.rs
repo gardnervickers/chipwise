@@ -25,7 +25,6 @@ fn a_host_plans_on_a_machine_it_installed_and_the_catalog_is_then_fixed() {
     let engine = Engine::new(options);
     let mut job = Job::default();
     job.machine = "host-mill".into();
-    job.plan_every_face = false;
     job.setups = vec![Setup::default()];
     let document = Document::new(Part::from_step(POCKET).unwrap(), job);
     let plan = engine.plan(&document, &PlanControl::default()).unwrap();

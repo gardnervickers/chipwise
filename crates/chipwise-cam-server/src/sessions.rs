@@ -232,9 +232,9 @@ impl App {
                 Arc::new(simulations)
             });
         cache.active.insert(key.clone(), Arc::downgrade(&result));
-        cache
-            .retained
-            .retain(|((cached_id, _), _, _)| cached_id != id);
+        // Keep the preceding revision's sweeps alive until this one can
+        // reuse them by content. The same global two-entry bound applies.
+        cache.retained.retain(|(cached, _, _)| *cached != key);
         cache.retained.push_front((key, plan_key, result.clone()));
         cache.retained.truncate(RETAINED_SIMULATION_JOBS);
         cache.active.retain(|_, entry| entry.strong_count() != 0);
@@ -977,7 +977,7 @@ impl App {
         };
         let started = Instant::now();
         // The plan reports any error here with its operation context.
-        let outline = draft.prepare(&analyzed.part).and_then(|input| {
+        let outline = draft.prepare_for_plan(&analyzed.part).and_then(|input| {
             let part = &analyzed.part;
             let registry = self.registry();
             match analyzed.engine.try_lock() {
@@ -1037,7 +1037,7 @@ impl App {
         let part = machined.as_ref().unwrap_or(&analyzed.part);
 
         let started = Instant::now();
-        let input = draft.prepare(part)?;
+        let input = draft.prepare_for_plan(part)?;
         let prepared = PreparedInput::new(&input, self.reuse_plans).map_err(|error| error.to_string())?;
         let ordered = prepared.ordered;
         log_timing(rev, "prepare", started);
@@ -1584,7 +1584,7 @@ impl JobState {
     /// The simulation of the toolpaths made so far for the revision being
     /// planned: the outline of the first plan (or the last plan) with those
     /// toolpaths in its programs. Made again when another toolpath is done.
-    pub(crate) fn partial_simulation(&mut self) -> Result<&PartialSimulation, ApiError> {
+    pub(crate) fn partial_simulation(&mut self, app: &App) -> Result<&PartialSimulation, ApiError> {
         let too_early = || ApiError::new(StatusCode::TOO_EARLY, "No toolpath is made yet");
         if !self.working || self.built.rev != self.rev || self.built.ops.is_empty() {
             return Err(too_early());
@@ -1615,7 +1615,7 @@ impl JobState {
                 rev: self.rev,
                 version: self.built.version,
                 planned: Arc::new(base.with_toolpaths(toolpaths)),
-                simulations: Arc::new(Simulations::default()),
+                simulations: Arc::new(Simulations::new(Arc::default(), app.replay_memo.clone())),
             });
         }
         Ok(self.partial.as_ref().expect("partial simulation"))
@@ -2740,7 +2740,7 @@ mod tests {
             let built: Vec<_> = state.built.ops.iter().map(|(op, ..)| op.clone()).collect();
             let rev = state.rev;
             let part = state.part.clone().unwrap();
-            let partial = state.partial_simulation().unwrap();
+            let partial = state.partial_simulation(&app).unwrap();
             (
                 rev,
                 partial.planned.clone(),
@@ -3045,6 +3045,16 @@ mod tests {
             serde_json::to_string(lowering.certified()).unwrap()
         };
         let first_caps = caps(&job);
+        let playback = || {
+            let state = job.lock().unwrap();
+            let plan = state.require_plan().unwrap();
+            let setup = &plan.programs[0].setup;
+            let simulations = app.replayed(&job.id, state.rev).unwrap();
+            let played = simulations.playback(state.rev, setup, state.part.as_ref().unwrap(), &plan).unwrap();
+            let labels = presentation::DiagnosticLabels::new(None, Some(&plan));
+            played.manifest(state.rev, setup, String::new(), 64, None, &labels)
+        };
+        let initial = playback();
 
         let snapshot = job.lock().unwrap().snapshot(&job.id);
         let facing = snapshot["setups"][0]["ops"]
@@ -3091,6 +3101,17 @@ mod tests {
         // post got the same caps.
         assert_eq!(app.replay_memo.blends.counts(), (certified, certified));
         assert_eq!(caps(&job), first_caps);
+        let after = playback();
+        assert_ne!(initial["segments"]["feed"], after["segments"]["feed"]);
+        assert_ne!(initial["segments"]["t1"], after["segments"]["t1"]);
+        for field in ["from", "to", "arc", "op", "tool", "kind"] {
+            assert_eq!(initial["segments"][field], after["segments"][field]);
+        }
+        assert_eq!(initial["volume"], after["volume"]);
+        if app.replay_memo.is_enabled() {
+            assert!(initial["volume"]["key"].is_string());
+            assert!(app.replay_memo.trace_stats()["playback_stock"].hits > 0);
+        }
         assert_eq!(part_rows(&second), part_rows(&first));
     }
 

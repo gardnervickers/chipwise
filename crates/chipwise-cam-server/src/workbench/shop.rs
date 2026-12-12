@@ -203,6 +203,9 @@ fn view(store: &Value) -> Value {
             for (key, value) in record.as_object()? {
                 shown[key] = value.clone();
             }
+            // Keep inheritance distinct from an explicit override even when
+            // the profile has a numeric tolerance.
+            shown["cornerBlendMm"] = record["cornerBlendMm"].clone();
             shown["mine"] = json!(true);
             Some(shown)
         })
@@ -292,7 +295,9 @@ fn validate_machine(id: &str, body: &Value) -> Result<Value, String> {
         if !MACHINE_OVERRIDES.contains(&key.as_str()) {
             return Err(format!("A saved machine cannot change {key}"));
         }
-        let ok = if key == "rigidTap" {
+        let ok = if key == "cornerBlendMm" && value == "unbounded" {
+            true
+        } else if key == "rigidTap" {
             value.is_boolean()
         } else {
             value.as_f64().is_some_and(|n| n.is_finite() && n > 0.)
@@ -302,6 +307,8 @@ fn validate_machine(id: &str, body: &Value) -> Result<Value, String> {
                 "{key} must be {}",
                 if key == "rigidTap" {
                     "true or false"
+                } else if key == "cornerBlendMm" {
+                    "a positive number or unbounded"
                 } else {
                     "a positive number"
                 }
@@ -374,6 +381,23 @@ mod tests {
         assert_eq!(view["machines"][0]["mine"], true);
         assert_eq!(view["machines"][0]["rpmMax"], 8000);
         assert!(view["machines"][0]["travelX"].is_number());
+    }
+
+    #[test]
+    fn saved_machines_keep_corner_inheritance_and_unbounded_distinct() {
+        let mut machine = json!({"name":"My mill","base":base()});
+        for value in [Value::Null, json!("unbounded"), json!(0.01)] {
+            machine["cornerBlendMm"] = value.clone();
+            let record = validate("machines", "mill", &machine).unwrap();
+            assert_eq!(
+                view(&json!({"machines":[record]}))["machines"][0]["cornerBlendMm"],
+                value
+            );
+        }
+        for value in [json!("unlimited"), json!(0), json!(-1)] {
+            machine["cornerBlendMm"] = value;
+            assert!(validate("machines", "mill", &machine).is_err());
+        }
     }
 
     #[test]

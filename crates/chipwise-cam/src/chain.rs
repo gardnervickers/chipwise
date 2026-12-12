@@ -141,7 +141,7 @@ pub(crate) fn preview_linked_cuts(
     backend: ContactBackend,
 ) -> Result<PlannedOperation, NextPlanError> {
     let options = pipeline::PlanOptions {
-        trim_setup_fixtures: true,
+        trim_setup_fixtures: false,
         ..chipwise_chain::planning_options(&input.link_options)
     };
     let ((path, collisions), _) = chipwise_chain::with_planning_environment_with_backend(
@@ -221,6 +221,7 @@ pub(crate) fn plan_finishing(
     operation: &OpInput<'_>,
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
+    trim_setup_fixtures: bool,
 ) -> Result<(Toolpath, pipeline::ResolvedOperation), NextPlanError> {
     let prefix = input.link_options.entry_probe.is_some()
         && operation
@@ -229,7 +230,7 @@ pub(crate) fn plan_finishing(
             .is_ok_and(|point| point.normal == Unit3::Z)
         && input.stock.boundary_within_bounds();
     let mut options = pipeline::PlanOptions {
-        trim_setup_fixtures: true,
+        trim_setup_fixtures,
         ..chipwise_chain::planning_options(&input.link_options)
     };
     options.local_stock_bounds |= prefix;
@@ -777,6 +778,16 @@ fn certify<'scene>(
             for [from, to] in &swept {
                 for value in from[..3].iter().chain(&to[..3]) {
                     hash.update(value.to_bits().to_le_bytes());
+                }
+            }
+            // Equal chords can span different programmed legs. Their
+            // clearance decides whether a blocked chord is due to rounding.
+            hash.update((corners.len() as u64).to_le_bytes());
+            for &first in &corners {
+                for point in [moves[first].from, moves[first].to, moves[first + 1].to] {
+                    for value in &point[..3] {
+                        hash.update(value.to_bits().to_le_bytes());
+                    }
                 }
             }
             Some(digest(hash))

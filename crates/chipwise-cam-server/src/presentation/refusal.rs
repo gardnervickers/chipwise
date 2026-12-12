@@ -104,7 +104,9 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             }
             "Fixture blocks drill breakthrough"
         }
+        "hole_part_collision" => "The part blocks this hole",
         "finish_stock" => "Too much stock for finishing",
+        "stock_clearance" => "Shank or holder cannot clear the stock",
         "tab_setup" | "tab_placement" => {
             if code == "tab_setup" {
                 actions.push(field("Review depth limit…", "floorZ"));
@@ -230,6 +232,14 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
     } else {
         title.to_owned()
     };
+    if let Some(name) = diagnostic["firstOmittedSweep"]
+        .as_str()
+        .and_then(|id| labels.operation(id))
+    {
+        detail = format!(
+            "Fix the stock collision on {name} first. Simulation shows that cut, but planning leaves its material in place. {detail}"
+        ).trim_end().to_owned();
+    }
     let mut result =
         json!({"code":code,"stage":stage,"title":title,"detail":detail,"actions":actions});
     if !technical.is_empty() {
@@ -307,6 +317,28 @@ mod tests {
         );
         assert_eq!(info["title"], "Tool flutes are too short");
         assert_eq!(info["detail"], detail);
+    }
+
+    #[test]
+    fn a_stock_refusal_names_the_first_colliding_cut_omitted_from_planning() {
+        let mut draft = crate::draft::Draft::new("bracket.step", "");
+        draft.engine.operations.push(chipwise_cam::Operation {
+            id: "rough1".into(),
+            name: "Rough stock".into(),
+            ..chipwise_cam::Operation::new(chipwise_cam::spec::OpKind::Roughing)
+        });
+        let labels = DiagnosticLabels::new(Some(&draft), None);
+        let info = refusal(
+            &json!({"status":"refused","diagnostic":{
+                "code":"flute_length","detail":"This hole needs 44 mm of reach.",
+                "firstOmittedSweep":"rough1"
+            }}),
+            "drill",
+            &labels,
+        );
+        let detail = info["detail"].as_str().unwrap();
+        assert!(detail.contains("Rough stock"), "{detail}");
+        assert!(detail.contains("44 mm"), "{detail}");
     }
 
     #[test]

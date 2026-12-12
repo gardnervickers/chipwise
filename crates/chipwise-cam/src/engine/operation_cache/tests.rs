@@ -480,7 +480,7 @@ impl NextPlanner for Stamping {
         _: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
         let op = input.operation;
-        let feed = op.stamp(Arc::new(test_feed)).unwrap();
+        let feed = op.stamp(&[MoveKind::Cut], Arc::new(test_feed)).unwrap();
         let retrace = op.ask(Arc::new(|op| test_feed(op).unwrap() > 130.0));
         let bounds = input.stock_bounds;
         let y = bounds.min[1].midpoint(bounds.max[1]);
@@ -522,7 +522,7 @@ impl NextPlanner for Stamping {
     }
 }
 
-/// A feed the planner only writes out is a placeholder: an edit to it
+/// A feed the planner only writes out has a typed stamp: an edit to it
 /// reuses the plan with the new feed written in, until the question the
 /// planner asked of it answers differently. Every reuse is checked against
 /// a fresh plan made with the value, and every result against a plan made
@@ -539,6 +539,11 @@ fn a_stamped_feed_is_reused_until_a_question_about_it_changes() {
         // Over 130 mm/min it cuts back along the line.
         (150.0, &[first][..]),
         (140.0, &[][..]),
+        // A legitimate feed equal to the old numerical sentinel.
+        (1000.0078125, &[][..]),
+        // Return to the previous link decision, then cross back again.
+        (125.0, &[][..]),
+        (150.0, &[][..]),
     ] {
         operation(&mut job, first)
             .overrides
@@ -555,10 +560,10 @@ fn a_stamped_feed_is_reused_until_a_question_about_it_changes() {
     }
 }
 
-/// A planner that uses a placeholder for anything but writing it out is
+/// A planner that uses a stamped feed beyond its declared output is
 /// planned again with the value, and keyed by it.
 #[test]
-fn a_placeholder_used_beyond_writing_it_out_plans_with_the_value() {
+fn a_stamp_used_beyond_writing_it_out_plans_with_the_value() {
     let test = Coupon::recorded(Stamping { leak: true });
     let mut cache = Planner::default();
     let cold = test.plan_final(&mut cache, &test.job);
@@ -971,11 +976,14 @@ fn corrupt_and_evicted_entries_are_misses() {
     let warm = test.plan_final(&mut cache, &test.job);
     test.assert_calls(&[]);
     assert_eq!(bytes(&cold), bytes(&warm));
+    let original_bytes = cache.operations.paths.bytes;
     let cached = cache.operations.paths.entries[1].value.as_mut().unwrap();
     cached.planned.allowance = 42.0;
     let repaired = test.plan_final(&mut cache, &test.job);
     assert_eq!(bytes(&cold), bytes(&repaired));
     test.assert_calls(&[second]);
+    assert_eq!(cache.operations.paths.entries.len(), 3);
+    assert_eq!(cache.operations.paths.bytes, original_bytes);
 
     // Go one byte over the budget and verify the least recently used
     // prefix left. Paths are kept by size, however many there are.
@@ -1064,16 +1072,28 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
             assert_eq!(error["item"], 0);
             assert!((0.0..1.0).contains(&error["moveFraction"].as_f64().unwrap()));
             assert_eq!(error["text"], "Cutter collided with remaining stock.");
+            assert!(
+                outcome["stockOmission"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Simulation")
+            );
             assert!(!plan.export.eligible);
             assert!(
                 plan.readiness["blockers"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|b| b["kind"] == "collision" && b["target"]["op"] == second)
+                    .any(|b| b["kind"] == "collision"
+                        && b["target"]["op"] == second
+                        && b["text"]
+                            .as_str()
+                            .unwrap()
+                            .contains("ignore its stock removal"))
             );
         } else {
             test.assert_paths(&plan, &[first, third]);
+            assert!(outcome.get("stockOmission").is_none());
             assert_eq!(outcome["status"], "refused");
             let reason = outcome["reason"].as_str().unwrap();
             assert!(
@@ -1334,19 +1354,16 @@ fn flip_coupon_edit_scenarios() {
         .as_f64()
         .unwrap();
     let last = planned[planned.len() - 1].clone();
-    // None of the edits changes the material, so at most the edited
-    // toolpath is planned again: the facing and wall finishing planners
-    // read their feed, facing does not read the clearance, and the coolant
-    // is read when a plan is published. Roughing, which this crate plans
-    // with no planner, is not on the coupon; its edits are in
-    // tests/stock_read_reuse.rs.
+    // Facing stamps the new feed onto an unchanged path. Applying that
+    // same rate to wall finishing still reruns the last operation. The
+    // clearance and coolant edits do not affect a path.
     let scenarios = [
         (
             "feed, first toolpath",
             &first,
             "feed_mm_min",
             json!(feed * 0.9),
-            true,
+            false,
         ),
         (
             "clearance, middle toolpath",
@@ -1384,6 +1401,22 @@ fn flip_coupon_edit_scenarios() {
         );
         let expected: Vec<&str> = if replans { vec![id] } else { Vec::new() };
         assert_eq!(replanned(&warm), expected, "{name}");
+        if key == "feed_mm_min" && !replans {
+            let path = |plan: &Planned| {
+                plan.programs
+                    .iter()
+                    .flat_map(|setup| &setup.toolpaths)
+                    .find(|path| &path.op.0 == id)
+                    .unwrap()
+                    .clone()
+            };
+            let (before, after) = (path(&cold), path(&warm));
+            assert!(before != after, "{name}: feed did not change");
+            assert!(
+                stock::untimed(&before) == stock::untimed(&after),
+                "{name}: geometry changed"
+            );
+        }
         // Return the cache to the cold job for the next scenario.
         cache.plan_preview(&part, cold.job.clone()).unwrap();
     }

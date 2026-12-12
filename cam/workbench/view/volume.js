@@ -3,7 +3,7 @@
 // in amber, or on request coloured by how thick it stands over the part, as
 // a stock comparison does; the finished part is the shaded mesh beneath it.
 import * as THREE from 'three';
-import { volumeBrickSize } from '../sim.js';
+import { atTime, volumeBrickSize } from '../sim.js';
 
 const UPLOAD_BYTES = 2*1024*1024;
 const AMBER = new THREE.Color(0xffa424);
@@ -82,7 +82,7 @@ export class StockVolume {
     const {renderer} = this;
     const gl = renderer.getContext();
     const {dims, min, max, timeScale} = metadata;
-    Object.assign(this,{dims,min,max,timeScale,removal:decoded.removal,classification:decoded.classification});
+    Object.assign(this,{dims,min,max,timeScale,key:metadata.key,removal:decoded.removal,classification:decoded.classification});
     const planes = [
       ['removal',dims,gl.R16UI,gl.RED_INTEGER,gl.UNSIGNED_SHORT,1],
       ['classification',dims,gl.R8UI,gl.RED_INTEGER,gl.UNSIGNED_BYTE,1],
@@ -153,9 +153,18 @@ export class StockVolume {
     if (this.mesh) this.mesh.material.uniforms.heat.value = this.heat;
   }
 
+  // The server stores the first move to cut a point plus the fraction
+  // along it. The cutter and the volume follow exactly the same clock,
+  // including dwells between moves and changes to the planned feed.
+  position(t) {
+    if (!this.timeline) return 0;
+    const {index, fraction} = atTime(this.timeline, t);
+    return Math.max(0, index + fraction);
+  }
+
   setTime(t) {
     this.time = t;
-    if (this.mesh) this.mesh.material.uniforms.playhead.value = t;
+    if (this.mesh) this.mesh.material.uniforms.playhead.value = this.position(t);
   }
 
   cell(x, y, z) {
@@ -169,7 +178,7 @@ export class StockVolume {
     if (index < 0) return false;
     const code = this.removal[index];
     if (this.classification[index] === MODEL) return false;
-    return code === 65535 || (code !== 0 && t < code*this.timeScale);
+    return code === 65535 || (code !== 0 && this.position(t) < code*this.timeScale);
   }
 
   // Stock still on top of a part surface point, measured along its outward normal.
@@ -197,12 +206,13 @@ export class StockVolume {
     if (!removal) return null;
     const voxel = pitch.x*pitch.y*pitch.z;
     const out = new Float64Array(intervals.length);
+    const ranges = intervals.map(([a,b]) => [this.position(a), this.position(b)]);
     for (let i = 0; i < removal.length; i++) {
       const code = removal[i];
       if (code === 0 || code === 65535 || classification[i] === MODEL) continue;
       const t = code*timeScale;
       for (let k = 0; k < intervals.length; k++) {
-        if (t > intervals[k][0] && t <= intervals[k][1] + 1e-6) { out[k] += voxel; break; }
+        if (t > ranges[k][0] && t <= ranges[k][1] + 1e-6) { out[k] += voxel; break; }
       }
     }
     return out;

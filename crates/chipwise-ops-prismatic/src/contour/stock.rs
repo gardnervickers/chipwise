@@ -479,9 +479,9 @@ impl Contour {
                         } else {
                             ring
                         };
-                        let access = clip_ring(&ring, &incoming.region, entry_clearance, tol)
+                        let access = clip_ring(&ring, &incoming.region, entry_clearance, tol, true)
                             .map_err(geometry_error)?;
-                        if let Some(access) = access {
+                        if !access.is_empty() {
                             rings.push(Ring {
                                 distance,
                                 source: offset.source.clone(),
@@ -581,22 +581,24 @@ impl Contour {
                                 .as_ref()
                                 .is_some_and(|tabs| tip < self.floor + tabs.height)
                             {
-                                Some(ring.path.clone())
+                                vec![ring.path.clone()]
                             } else if layer.region == incoming.region {
-                                Some(ring.access.clone())
+                                ring.access.clone()
                             } else {
-                                clip_ring(&ring.path, &layer.region, entry_clearance, tol)
+                                clip_ring(&ring.path, &layer.region, entry_clearance, tol, true)
                                     .map_err(geometry_error)?
                             };
-                            if access.is_none() {
+                            if access.is_empty() {
                                 clear_above[index] = Some(tip);
+                                continue;
                             }
-                            if let Some(access) = access {
-                                let access = if ramped_entries {
-                                    ring.path.clone()
-                                } else {
-                                    access
-                                };
+                            // A ramp retry needs one uninterrupted cutter track.
+                            let access = if ramped_entries {
+                                vec![ring.path.clone()]
+                            } else {
+                                access
+                            };
+                            for access in access {
                                 // A pass that rides over tabs leaves no
                                 // level floor to start the next one from.
                                 let level_round = access.is_closed()
@@ -695,8 +697,9 @@ impl Contour {
                                 .map_err(geometry_error)?;
                         } else if path.depths.is_none()
                             && let Some(access) =
-                                clip_ring(&ring, &incoming.region, entry_clearance, tol)
+                                clip_ring(&ring, &incoming.region, entry_clearance, tol, false)
                                     .map_err(geometry_error)?
+                                    .pop()
                         {
                             if access.is_closed() && info.wear.is_none() {
                                 let top = starts.height(ctx, path, info.depth, tol, None, None);
@@ -737,7 +740,7 @@ struct Ring {
     distance: f64,
     source: Contour2,
     path: Contour2,
-    access: Contour2,
+    access: Vec<Contour2>,
 }
 
 fn anchored_tabs(
@@ -882,7 +885,8 @@ fn clip_ring(
     stock: &Region2,
     clearance: f64,
     tol: f64,
-) -> Result<Option<Contour2>, Plane2dError> {
+    roughing: bool,
+) -> Result<Vec<Contour2>, Plane2dError> {
     let mut air = Vec::<(f64, f64)>::new();
     let mut distance = 0.0;
     let mut segment = 0;
@@ -904,7 +908,7 @@ fn clip_ring(
     }
     let length = ring.length();
     if air.len() == 1 && air[0].0 == 0.0 && length - air[0].1 <= tol {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     if air.first().is_some_and(|gap| gap.0 == 0.0)
         && air.last().is_some_and(|gap| length - gap.1 <= tol)
@@ -912,28 +916,38 @@ fn clip_ring(
         let (_, end) = air.remove(0);
         air.last_mut().unwrap().1 = length + end;
     }
-    let Some((start, end)) = air
-        .into_iter()
-        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
-    else {
-        return Ok(Some(ring.clone()));
-    };
-    if end - start < 8.0 * tol {
-        return Ok(Some(ring.clone()));
+    // On a rectangular blank the outer offsets often touch only the
+    // corners. Open every long air span so the linker can cross it at
+    // clearance. Keep short gaps in the cut to avoid a succession of
+    // small retracts. A finishing pass retains one continuous track.
+    let longest = air
+        .iter()
+        .copied()
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
+    air.retain(|&gap| {
+        let span = gap.1 - gap.0;
+        span >= 8.0 * tol && (Some(gap) == longest || (roughing && span > 4.0 * clearance))
+    });
+    if air.is_empty() {
+        return Ok(vec![ring.clone()]);
     }
-    let lead = ((end - start) / 4.0).min(1.0);
-    let from = (end - lead).rem_euclid(length);
-    let to = (start + lead).rem_euclid(length);
-    let mut segments = window(
-        ring.segments(),
-        from,
-        if to > from { to } else { length },
-        tol,
-    )?;
-    if to < from {
-        segments.extend(window(ring.segments(), 0.0, to, tol)?);
+    let lead = |(start, end): (f64, f64)| ((end - start) / 4.0).min(1.0);
+    let mut paths = Vec::with_capacity(air.len());
+    for (&gap, &next) in air.iter().zip(air.iter().cycle().skip(1)) {
+        let from = (gap.1 - lead(gap)).rem_euclid(length);
+        let to = (next.0 + lead(next)).rem_euclid(length);
+        let mut segments = window(
+            ring.segments(),
+            from,
+            if to > from { to } else { length },
+            tol,
+        )?;
+        if to < from {
+            segments.extend(window(ring.segments(), 0.0, to, tol)?);
+        }
+        paths.push(Contour2::new(segments, false, tol)?);
     }
-    Contour2::new(segments, false, tol).map(Some)
+    Ok(paths)
 }
 
 fn rough_pass(
@@ -1236,4 +1250,36 @@ fn add_ramp(
         intent: Some(intents),
     };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outer_offsets_keep_corner_cuts_without_circling_the_blank_in_air() {
+        let tol = 0.0001;
+        let stock = Region2::rectangle(Point2::splat(-38.0), Point2::splat(38.0)).unwrap();
+        let part = Region2::rectangle(Point2::splat(-35.0), Point2::splat(35.0)).unwrap();
+        let paths = |distance| {
+            let offset = part
+                .offset(distance, OffsetOptions { tolerance_mm: tol })
+                .unwrap();
+            clip_ring(&offset.region.components()[0].outer, &stock, 3.3, tol, true).unwrap()
+        };
+        // A 3 mm cutter radius plus 0.3 mm entry clearance. Even at
+        // the corners the stock projects only 3 * sqrt(2) mm past the part.
+        assert!(paths(8.0).is_empty());
+        let corners = paths(6.8);
+        assert_eq!(corners.len(), 4);
+        for corner in corners {
+            assert!(!corner.is_closed());
+            assert!(corner.length() < 15.0);
+            let point = corner.segments()[0].from();
+            assert!(point.abs().min_element() > 32.0);
+        }
+        let engaged = paths(5.0);
+        assert_eq!(engaged.len(), 1);
+        assert!(engaged[0].is_closed());
+    }
 }

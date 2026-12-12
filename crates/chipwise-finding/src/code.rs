@@ -40,6 +40,8 @@ pub const THREAD_NOT_CUT: Code = Code::new("replay.thread_not_cut");
 /// axis than lowering planned. `observed` is the largest angle in the
 /// operation and `limit` the tolerance, both in degrees.
 pub const AXIS_MISMATCH: Code = Code::new("replay.axis_mismatch");
+/// The named operation supplied an exception to the part comparison.
+pub const AUTHORIZED_REMOVAL: Code = Code::new("replay.authorized_removal");
 /// The setup was replayed from its blank because the stock the previous
 /// setup left could not be carried over.
 pub const STOCK_FROM_BLANK: Code = Code::new("replay.stock_from_blank");

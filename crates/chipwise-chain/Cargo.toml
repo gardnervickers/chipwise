@@ -17,3 +17,4 @@ chipwise-toolpath = { path = "../chipwise-toolpath", default-features = false }
 chipwise-finding = { path = "../chipwise-finding" }
 serde_json.workspace = true
 sha2.workspace = true
+chipwise-tools = { path = "../chipwise-tools" }

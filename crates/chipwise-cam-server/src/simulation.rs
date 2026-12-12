@@ -21,6 +21,7 @@ use std::{
 };
 
 use axum::body::Bytes;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chipwise::replay::{
     Handover, Playback, PlaybackInput, Previous, PreviousPlayback, Replay, ReplayError,
     ReplayInput, ReplayMemo, StockCoverage, StockHandover, previous_program,
@@ -285,9 +286,10 @@ impl Simulations {
 }
 
 pub(crate) struct SetupSimulation {
-    pub(crate) stock: Simulation,
+    pub(crate) stock: Arc<Simulation>,
     pub(crate) tolerance: f64,
     pub(crate) issues: Vec<Value>,
+    pub(crate) evidence: chipwise::release::ReplayEvidence,
     /// [output::program_identity] of the replayed NC; `None` when the setup
     /// could not be posted and its planned motion was replayed instead.
     pub(crate) program: Option<String>,
@@ -297,9 +299,8 @@ pub(crate) struct SetupSimulation {
     pub(crate) transferred: bool,
     stock_coverage: StockCoverage,
     can_transfer_stock: bool,
-    /// Jerk-limited seconds as the post's controller blends the program,
-    /// beside the playback clock's exact-stop timing: the total and each
-    /// operation's motion. Only a posted replay has the certified blends.
+    /// Jerk-limited total and per-operation motion, independently confirmed
+    /// with the posted program's blend options when replay succeeds.
     machine_total: Option<f64>,
     machine_ops: BTreeMap<String, f64>,
     /// The machine the program was replayed on, which tests sweep again.
@@ -309,12 +310,14 @@ pub(crate) struct SetupSimulation {
     ops: Vec<Operation>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Operation {
     pub(crate) id: String,
     color_index: usize,
     pub(crate) t0: f64,
     pub(crate) t1: f64,
     tool: Option<String>,
+    sources: HashMap<chipwise_finding::Span, (f64, f64)>,
 }
 
 /// What the verification replay adds to a playback once it has finished:
@@ -327,12 +330,14 @@ pub(crate) struct Checked<'a> {
 
 /// One setup's toolpaths as the simulation view plays them.
 pub(crate) struct SetupPlayback {
-    pub(crate) stock: Unjudged,
+    pub(crate) stock: Arc<Unjudged>,
+    volume_key: Option<[u8; 32]>,
     transferred: bool,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
     tools: Vec<Tool>,
     ops: Vec<Operation>,
+    op_ids: Vec<String>,
     volume: Mutex<VecDeque<(usize, Bytes)>>,
 }
 
@@ -374,6 +379,7 @@ impl SetupSimulation {
             canceled,
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
+        let evidence = chipwise::release::ReplayEvidence::from_replay(&replay);
         let can_transfer_stock = replay.can_transfer_stock();
         let Replay {
             stock,
@@ -395,8 +401,14 @@ impl SetupSimulation {
         } = replay;
         // Rows keep the order the replay finds them in: the program's own
         // findings, the faces left with stock, then the stock's other findings.
-        let mut issues: Vec<_> = program_findings.iter().map(issue).collect();
-        let ops = operations(program, &op_ids, &motion);
+        // Removal grants describe scope in the release evidence. They
+        // require no corrective action or review in the Issues list.
+        let mut issues: Vec<_> = program_findings
+            .iter()
+            .filter(|f| f.code != code::AUTHORIZED_REMOVAL)
+            .map(issue)
+            .collect();
+        let mut ops = operations(program, &op_ids, &motion);
         // Stock left on the part's faces is not reported (Gardner,
         // 2026-12-10): the stock view shows it, and it may be meant. A
         // thread that was not cut cannot be seen there, so it is one note.
@@ -406,10 +418,12 @@ impl SetupSimulation {
         issues.extend(threads::rows(part, &threads));
         issues.extend(others.into_iter().map(issue));
         issues.extend(blank_note.as_ref().map(issue));
+        source_times(&mut ops, &op_ids, &motion.moves, &issues);
         Ok(Self {
             stock,
             tolerance,
             issues,
+            evidence,
             program: program_identity,
             lowering,
             machine_total,
@@ -429,25 +443,73 @@ impl SetupSimulation {
     }
 }
 
-/// Move each problem's time from the replay's clock to the playback's: the
-/// same fraction of the way through its toolpath. The two clocks time the
-/// same toolpaths differently (the replay decodes the posted program; the
-/// playback runs the planned feeds), so a time is carried over by where it
-/// falls in its toolpath. A problem whose toolpath one of them lacks keeps
-/// no time, except the setup-wide ones at the very start.
-pub(crate) fn retime(problems: &mut [Value], replayed: &[Operation], played: &[Operation]) {
-    let span = |ops: &[Operation], id: &str| {
-        ops.iter()
-            .find(|op| op.id == id && op.t1 > op.t0)
-            .map(|op| (op.t0, op.t1))
-    };
+fn problem_source(problem: &Value) -> Option<chipwise_finding::Span> {
+    serde_json::from_value(problem.get("source")?.clone()).ok()
+}
+
+/// Record only the canonical moves that have findings. The post may split
+/// one source into several commands, so use the whole source's interval.
+fn source_times(
+    operations: &mut [Operation],
+    ids: &[String],
+    moves: &[chipwise_sim::motion::JointMove],
+    problems: &[Value],
+) {
+    let mut selected = HashMap::<_, HashMap<_, _>>::new();
+    for problem in problems {
+        if let (Some(id), Some(source)) = (problem["op"].as_str(), problem_source(problem)) {
+            selected
+                .entry(id)
+                .or_default()
+                .insert(source, (f64::INFINITY, 0_f64));
+        }
+    }
+    if selected.is_empty() {
+        return;
+    }
+    for movement in moves {
+        if let Some(id) = movement.op.and_then(|index| ids.get(index))
+            && let Some(source) = movement.source
+            && let Some(windows) = selected.get_mut(id.as_str())
+            && let Some((first, last)) = windows.get_mut(&chipwise_finding::Span {
+                span: source.span,
+                index: source.index,
+            })
+        {
+            *first = first.min(movement.t0);
+            *last = last.max(movement.t1);
+        }
+    }
+    for op in operations {
+        if let Some(sources) = selected.remove(op.id.as_str()) {
+            op.sources = sources;
+        }
+    }
+}
+
+/// Controller timing changes move durations by different amounts. Keep a
+/// finding on its source move when both clocks name one, otherwise keep its
+/// fraction of the operation. An omitted toolpath has no playback time.
+fn retime(problems: &mut [Value], replayed: &[Operation], played: &[Operation]) {
     for problem in problems {
         let Some(t) = problem["t"].as_f64() else {
             continue;
         };
-        let spans = problem["op"]
-            .as_str()
-            .and_then(|id| Some((span(replayed, id)?, span(played, id)?)));
+        let spans = problem["op"].as_str().and_then(|id| {
+            let replay = replayed.iter().find(|op| op.id == id && op.t1 > op.t0)?;
+            let play = played.iter().find(|op| op.id == id && op.t1 > op.t0)?;
+            if let Some(source) = problem_source(problem)
+                && let Some(&(r0, r1)) = replay.sources.get(&source)
+                && let Some(&(p0, p1)) = play.sources.get(&source)
+                && r0 <= t
+                && t <= r1
+                && r0 < r1
+                && p0 < p1
+            {
+                return Some(((r0, r1), (p0, p1)));
+            }
+            Some(((replay.t0, replay.t1), (play.t0, play.t1)))
+        });
         problem["t"] = match spans {
             Some(((r0, r1), (p0, p1))) => {
                 let fraction = ((t - r0) / (r1 - r0)).clamp(0., 1.);
@@ -475,6 +537,7 @@ impl SetupPlayback {
             .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
             .ok_or(NO_TOOLPATHS)?;
         let Playback {
+            volume_key,
             stock,
             motion,
             machine,
@@ -492,19 +555,28 @@ impl SetupPlayback {
         })?;
         let ops = operations(program, &op_ids, &motion);
         Ok(Self {
+            volume_key,
             stock,
             transferred,
             motion,
             machine,
             tools,
             ops,
+            op_ids,
             volume: Mutex::default(),
         })
     }
 
-    /// When each toolpath plays, in program order.
-    pub(crate) fn operations(&self) -> &[Operation] {
-        &self.ops
+    /// Playback can precede verification. Look up the named moves only
+    /// once a verified manifest actually asks for problem times.
+    pub(crate) fn retime(&self, problems: &mut [Value], replay: Option<&SetupSimulation>) {
+        if problems.is_empty() {
+            return;
+        }
+        let replayed = replay.map_or(&[][..], |replay| replay.operations());
+        let mut played = self.ops.clone();
+        source_times(&mut played, &self.op_ids, &self.motion.moves, problems);
+        retime(problems, replayed, &played);
     }
 
     /// What the view loads to play this setup. `checked` is what the
@@ -521,7 +593,9 @@ impl SetupPlayback {
     ) -> Value {
         let replay = checked.and_then(|checked| checked.replay);
         let problems = checked.map_or(&[][..], |checked| checked.problems);
-        let volume = self.stock.volume_spec(resolution, self.motion.total);
+        let volume = self
+            .stock
+            .volume_spec(resolution, self.motion.moves.len() as f64);
         // How much is left is the stock on screen. Whether it should be
         // there, and whether the part was cut into or hit, is the
         // verification replay's to say, and only its.
@@ -543,7 +617,7 @@ impl SetupPlayback {
             "kinematics":playback::kinematics(self.machine.as_ref()),
             "tools":self.tools, "ops":ops,
             "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "machineTotal":replay.and_then(|replay| replay.machine_total), "timing":self.motion.timing,
-            "volume":{"url":url,"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
+            "volume":{"url":url,"clock":"move","key":self.volume_key.map(|key| format!("{resolution}:{}", URL_SAFE_NO_PAD.encode(key))),"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
                 "remainingMm3":self.stock.remaining_mm3(),
                 "leftoverMaxMm":verdict.map(|stock| stock.leftover_max_mm),
@@ -571,7 +645,7 @@ impl SetupPlayback {
         let started = Instant::now();
         let volume = self
             .stock
-            .volume_until(resolution, self.motion.total, canceled)
+            .volume_until(resolution, self.motion.moves.len() as f64, canceled)
             .ok_or("Simulation revision was superseded")?;
         let bytes = Bytes::from(volume.bytes);
         log_timing(rev, &format!("simulation volume {resolution}"), started);
@@ -682,6 +756,7 @@ fn operations(
                 .unwrap_or_default();
             Operation {
                 id: operation.op.0.clone(),
+                sources: HashMap::new(),
                 color_index,
                 t0,
                 t1,
@@ -706,7 +781,7 @@ mod tests {
 
     use super::*;
 
-    /// From #209: the view plays the planned feeds while the replay times
+    /// From #209: the view plays the planned motion while the replay times
     /// the posted program, so a finding moves to the same way through its
     /// toolpath on the view's clock.
     #[test]
@@ -714,24 +789,26 @@ mod tests {
         let operation = |id: &str, t0, t1| Operation {
             id: id.into(),
             color_index: 0,
+            sources: HashMap::new(),
             t0,
             t1,
             tool: None,
         };
         // The replay runs the first toolpath slower and so starts the
         // second later. It left the third out; the playback has no fourth.
-        let replayed = [
+        let mut replayed = [
             operation("op-1", 0., 20.),
             operation("op-2", 20., 30.),
             operation("op-3", 30., 30.),
             operation("op-4", 30., 40.),
         ];
-        let played = [
+        let mut played = [
             operation("op-1", 0., 10.),
             operation("op-2", 10., 20.),
             operation("op-3", 20., 25.),
         ];
         let mut problems = vec![
+            json!({"op":"op-1", "t":5., "source":{"span":1,"index":2}}),
             json!({"op":"op-1", "t":5.}),
             json!({"op":"op-2", "t":27.5}),
             // On the clock, with a toolpath only one of them timed.
@@ -742,6 +819,26 @@ mod tests {
             // Not on the clock at all.
             json!({"op":"op-1"}),
         ];
+        let movement = |t0, t1| {
+            let mut movement = chipwise_sim::motion::JointMove::new_tcp(
+                MoveKind::Linear,
+                [0.; 6],
+                [1.; 6],
+                t0,
+                t1,
+            );
+            movement.op = Some(0);
+            movement.source = Some(chipwise_sim::motion::MoveSource { span: 1, index: 2 });
+            movement
+        };
+        let ids = ["op-1".to_owned()];
+        source_times(
+            &mut replayed,
+            &ids,
+            &[movement(2., 3.), movement(3., 8.)],
+            &problems,
+        );
+        source_times(&mut played, &ids, &[movement(4., 6.)], &problems);
         retime(&mut problems, &replayed, &played);
         let times: Vec<_> = problems
             .iter()
@@ -750,6 +847,7 @@ mod tests {
         assert_eq!(
             times,
             [
+                json!(5.), // same source halfway, despite the faster operation
                 json!(2.5),
                 json!(17.5),
                 Value::Null,
@@ -774,7 +872,7 @@ mod tests {
         let part = analyse_step(plate).unwrap();
         let draft = Draft::new("drilled-plate.step", "");
         let planned = Planner::default()
-            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
         let program = &planned.programs[0];
         let setup = program.setup.as_str();
@@ -876,7 +974,7 @@ mod tests {
         let part = analyse_step(plate).unwrap();
         let draft = Draft::new("drilled-plate.step", "");
         let planned = Planner::default()
-            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
         let program = &planned.programs[0];
         let setup = program.setup.as_str();
@@ -968,7 +1066,7 @@ mod tests {
         let part = analyse_step(cube).unwrap();
         let draft = Draft::new("cube.step", "");
         let planned = Planner::default()
-            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
         let program = &planned.programs[0];
         let setup = program.setup.as_str();
@@ -1055,7 +1153,7 @@ mod tests {
         let part = analyse_step(plate).unwrap();
         let draft = Draft::new("holes.step", "");
         let planned = Planner::default()
-            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
         let mut replayed = 0;
         for program in planned.programs.iter().filter(|p| !p.toolpaths.is_empty()) {
@@ -1189,19 +1287,36 @@ mod tests {
                     let replay = simulations.completed(setup).expect("replayed");
                     evidence.push(json!([replay.issues, replay.program, replay.stock.summary]));
                 }
-                (evidence, volumes)
+                ((evidence, volumes), simulations)
             })
         };
-        let one = run(1, Arc::default());
+        let one = run(1, Arc::default()).0;
         assert!(
-            one == run(4, Arc::default()),
+            one == run(4, Arc::default()).0,
             "four threads differ from one"
         );
         // Fill what is kept on four threads, then take from it on one.
-        assert!(one == run(4, memo.clone()), "a run that keeps differs");
-        assert!(
-            one == run(1, memo),
-            "a run that takes what was kept differs"
-        );
+        let (kept, prior) = run(4, memo.clone());
+        assert!(one == kept, "a run that keeps differs");
+        let (again, current) = run(1, memo.clone());
+        assert!(one == again, "a run that takes what was kept differs");
+        if memo.is_enabled() {
+            let stats = memo.trace_stats();
+            assert_eq!(stats["playback_stock"].hits, 2, "{stats:?}");
+            assert_eq!(stats["replay_stock"].hits, 2, "{stats:?}");
+            // An edit to the second program must not invalidate the first.
+            let top = &setups[0];
+            let original = current.playback(1, top, &part, &planned).unwrap();
+            let mut edited = planned;
+            edited.programs.last_mut().unwrap().toolpaths.pop().unwrap();
+            let next = Simulations::new(Arc::default(), memo);
+            let replay = next.get(2, top, &part, &edited).unwrap();
+            assert!(Arc::ptr_eq(&replay.stock, &prior.completed(top).unwrap().stock));
+            let playback = next.playback(2, top, &part, &edited).unwrap();
+            assert!(Arc::ptr_eq(
+                &playback.stock,
+                &original.stock
+            ));
+        }
     }
 }

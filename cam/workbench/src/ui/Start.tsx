@@ -40,14 +40,15 @@ export function Start() {
         onClick={() => !busy && pick.current?.click()} onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && !busy) { e.preventDefault(); pick.current?.click(); } }}
         onDragOver={() => setOver(true)} onDragLeave={() => setOver(false)} onDrop={() => setOver(false)}>
         <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M14 4v13M9 12l5 5 5-5M5 19v4h18v-4" /></svg>
-        <span>Drop a .step or a saved job here, or <span class="link">choose a file</span></span>
+        <span>{st.missing ? `Drop ${st.missing.name} here` : 'Drop a .step or a saved job here'}, or <span class="link">choose a file</span></span>
       </div>
-      <input ref={pick} type="file" accept=".step,.stp,.json" hidden onChange={(e) => chosen(e.currentTarget as HTMLInputElement, (f) => void create(f))} />
+      <input ref={pick} type="file" accept={st.missing ? '.step,.stp' : '.step,.stp,.json'} hidden onChange={(e) => chosen(e.currentTarget as HTMLInputElement, (f) => void create(f))} />
       {(busy || st.note) && <div class="sstatus">
         {busy && <div class="progress"><i /></div>}
         {st.note && <p class={cx('note', !busy && 'bad')} role={busy ? 'status' : 'alert'}>{st.note}</p>}
       </div>}
-      {name && !job?.readError && <div class="sver">
+      {st.missing && <div class="sver"><button class="btn" disabled={busy} onClick={() => showStart()}>Cancel saved job</button></div>}
+      {name && !st.missing && !job?.readError && <div class="sver">
         <button class="btn" disabled={busy} onClick={() => model.current?.click()} title="Compare a changed model with this job, then move the job onto it">
           <Icon name="file" />New version of {name}</button>
         <input ref={model} type="file" accept=".step,.stp" hidden onChange={(e) => chosen(e.currentTarget as HTMLInputElement, (f) => { hideStart(); void compareModel(f); })} />

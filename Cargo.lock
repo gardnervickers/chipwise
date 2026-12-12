@@ -264,6 +264,7 @@ dependencies = [
  "chipwise-cutter",
  "chipwise-dexel",
  "chipwise-finding",
+ "chipwise-gcode",
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-post",
@@ -418,6 +419,7 @@ dependencies = [
  "chipwise-post",
  "chipwise-stockview",
  "chipwise-toolpath",
+ "chipwise-tools",
  "serde_json",
  "sha2 0.10.9",
 ]
@@ -732,6 +734,7 @@ dependencies = [
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-tools",
+ "chipwise-trig",
  "rayon",
  "serde",
  "serde_json",

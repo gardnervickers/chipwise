@@ -93,29 +93,78 @@ pub(super) fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("{id} is not in the job"))
 }
 
-// The post leaves corner blending to the machine. Unless its corner
-// blending is set, the controller's G64 may round the corner where the
-// profile's lead lifts into a fast link near the part as wide as holding the
-// feed needs, so the job warns there. With a set tolerance it does not.
+// A known corner independent of the linker's choice of route. The blind-hole
+// plate ends at X20 Y15. Each leg clears it by 1.4 mm after the cutter
+// radius, but a fast, unbounded corner can take the cutter inside it.
+struct FastCorner;
+
+impl super::NextPlanner for FastCorner {
+    fn plan(
+        &self,
+        input: super::NextPlanInput<'_>,
+        _: &super::PlanChain<'_>,
+    ) -> Result<super::PlannedOperation, super::NextPlanError> {
+        use chipwise_geom::{Curve3, Point3, Unit3};
+        use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+        let entry = Point3::new(5., 19.4, 11.);
+        let corner = Point3::new(24.4, 19.4, 11.);
+        let exit = Point3::new(24.4, 1., 11.);
+        // Enter from above the blank rather than starting inside its allowance.
+        let moves = [
+            (Point3::new(5., 19.4, 17.), entry, MoveKind::Plunge, 300.),
+            (entry, corner, MoveKind::Cut, 5000.),
+            (corner, exit, MoveKind::Cut, 5000.),
+            (exit, Point3::new(24.4, 1., 17.), MoveKind::Retract, 300.),
+        ]
+        .map(|(from, to, kind, feed)| Move {
+            curve: Curve3::Line { from, to },
+            kind,
+            feed: Feed::PerMinute(feed),
+            tag: Default::default(),
+        });
+        let path = Toolpath {
+            op: OpId(input.operation.id().to_owned()),
+            tool: ToolId("em6".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: moves.into(),
+            }],
+            tolerance: Default::default(),
+        };
+        let planned: super::PlannedOperation =
+            serde_json::from_value(json!({"path":path, "allowance":0.})).unwrap();
+        Ok(planned.with_spindle_rpm(10000.))
+    }
+}
+
 #[tokio::test]
 async fn coupon_corner_blending_without_a_limit_is_warned_where_it_could_reach_the_part() {
-    let mut warned = Vec::new();
-    for corner in [None, Some(0.05)] {
-        let mut draft = draft_running("blind-hole.step", BLIND_HOLE, |op| {
-            op["name"] == "Mill outside profile"
-        })
-        .await;
-        if let Some(mm) = corner {
-            draft["settings"]["machine"]["cornerBlendMm"] = json!(mm);
-        }
-        let app = router_for(App::open_with_registry(None, None).unwrap());
+    let mut draft = draft_running("blind-hole.step", BLIND_HOLE, |op| {
+        op["name"] == "Mill outside profile"
+    })
+    .await;
+    for (fixed, limit, warn) in [
+        // The current production route clears all its rounded corners.
+        (false, Value::Null, false),
+        (true, Value::Null, true),
+        (true, json!("unbounded"), true),
+        (true, json!(0.05), false),
+    ] {
+        draft["settings"]["machine"]["cornerBlendMm"] = limit.clone();
+        let registry = fixed.then(|| {
+            let mut registry = NextRegistry::default();
+            registry.register(targets::OUTSIDE_PROFILE, FastCorner);
+            registry
+        });
+        let app = router_for(App::open_with_registry(None, registry).unwrap());
         let (job, snapshot) = upload(&app, "blind-hole.step", BLIND_HOLE, Some(&draft)).await;
         let profile = ops(&snapshot)
             .find(|op| op["name"] == "Mill outside profile")
-            .unwrap()["id"]
-            .clone();
-        verified(&app, &job, snapshot["rev"].as_u64().unwrap()).await;
+            .unwrap();
+        assert_eq!(profile["status"], "generated", "{profile}");
+        let report = verified(&app, &job, snapshot["rev"].as_u64().unwrap()).await;
         let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+        assert!(report["programs"]["top"].is_string(), "{report}");
         let notes: Vec<_> = snapshot["readiness"]["notes"]
             .as_array()
             .unwrap()
@@ -127,13 +176,9 @@ async fn coupon_corner_blending_without_a_limit_is_warned_where_it_could_reach_t
             })
             .map(|note| note["target"]["op"].clone())
             .collect();
-        warned.push((notes, profile));
+        let expected: Vec<_> = warn.then(|| profile["id"].clone()).into_iter().collect();
+        assert_eq!(notes, expected, "fixed {fixed}, limit {limit}, {report}");
     }
-    let [(without, profile), (with, _)] = warned.as_slice() else {
-        unreachable!();
-    };
-    assert_eq!(without, &[profile.clone()]);
-    assert!(with.is_empty(), "{with:?}");
 }
 
 // In a vise the outside profile stops above the jaws, well short of the
@@ -281,9 +326,8 @@ async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
 }
 
 // A through drill breaks out under the stock, into the gap the parallels
-// leave. With the stock seated on the vise bed each through hole is refused
-// with the two ways out, and limiting the depth of one leaves the other
-// refused.
+// leave. On the vise bed each through hole remains visible with a fixture
+// collision that blocks export. Limiting one clears only its own collision.
 #[tokio::test]
 async fn coupon_through_drills_need_the_gap_under_the_stock() {
     let draft = draft_running("holes.step", HOLES, |op| {
@@ -343,8 +387,25 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
             assert_eq!(drill["status"], "generated", "{drill}");
             continue;
         }
-        assert_eq!(drill["status"], "refused", "{drill}");
+        // A blocked stroke remains drawable at the drill's actual depth.
+        // Every contact must still prevent NC release.
+        assert_eq!(drill["status"], "generated", "{drill}");
         assert_eq!(drill["refusal"]["code"], "breakthrough_fixture", "{drill}");
+        let hit = &drill["errors"][0];
+        assert_eq!(hit["code"], "collision", "{drill}");
+        assert!(hit["span"].is_number() && hit["item"].is_number());
+        assert_eq!(hit["at"]["frame"], "setup");
+        assert!(hit["at"]["xyz"][2].as_f64().unwrap() < stock_bottom);
+        assert!(hit["t"].as_f64().unwrap() > 0.);
+        assert!(
+            blocked["readiness"]["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|blocker| blocker["kind"] == "collision" && blocker["target"]["op"] == id),
+            "{}",
+            blocked["readiness"]
+        );
         let actions = drill["refusal"]["actions"].as_array().unwrap();
         assert!(
             actions
@@ -357,6 +418,17 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
             "{actions:?}"
         );
     }
+    verified(&app, &job, blocked["rev"].as_u64().unwrap()).await;
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["export"]["eligible"], false, "{posted}");
+    assert!(posted["files"].as_array().unwrap().is_empty(), "{posted}");
     let limit = op(&blocked, through[0])["refusal"]["actions"]
         .as_array()
         .unwrap()
@@ -378,7 +450,14 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
     let drill = op(&limited, through[0]);
     assert_eq!(drill["status"], "generated", "{drill}");
     assert!(drill["zMin"].as_f64().unwrap() > stock_bottom, "{drill}");
-    assert_eq!(op(&limited, through[1])["status"], "refused");
+    assert!(
+        drill["errors"].as_array().is_none_or(Vec::is_empty),
+        "{drill}"
+    );
+    let unsafe_drill = op(&limited, through[1]);
+    assert_eq!(unsafe_drill["status"], "generated");
+    assert_eq!(unsafe_drill["errors"][0]["code"], "collision");
+    assert_eq!(unsafe_drill["refusal"]["code"], "breakthrough_fixture");
 
     // The limited drill's full diameter stops above the exit of its 10 mm
     // deep hole, and that stays listed once verification has run.

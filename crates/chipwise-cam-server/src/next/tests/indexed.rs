@@ -125,6 +125,20 @@ async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
         reachable["orientation"]["from"],
         serde_json::to_value(picked).unwrap()
     );
+    assert_eq!(reachable["dial"]["table"], true);
+    assert_eq!(reachable["dial"]["direction"], json!([1., 0., 0.]));
+    assert_eq!(reachable["dial"]["sign"], 1.);
+    let typed = call(
+        &app,
+        "POST",
+        &url,
+        json!({"orientation":{"kind":"rotary","a":37.5},"rev":rev}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(typed["inTravel"], true);
+    assert!((typed["angles"]["A"].as_f64().unwrap() - 37.5).abs() < 1e-6);
+    assert_eq!(typed["dial"], reachable["dial"]);
     let flipped = call(
         &app,
         "POST",

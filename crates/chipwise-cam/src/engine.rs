@@ -387,7 +387,10 @@ pub struct PlannedOperation {
     /// Stretches where a collision tilted, lifted or trimmed the path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) avoidance: Vec<chipwise_camcore::pipeline::Avoidance>,
-    /// Confirmed contacts on the complete preview path, before lowering.
+    /// Keep a corrective action available when the path can be inspected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) preview_diagnostic: Option<Value>,
+    /// Contacts and unresolved sweeps on the complete preview path, before lowering.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) collisions: Vec<chipwise_camcore::pipeline::PathCollision>,
     /// The path was kept around collisions the operation would otherwise
@@ -454,6 +457,15 @@ impl PlannedOperation {
     /// Record the native spindle speed for a registered adapter's path.
     pub fn with_spindle_rpm(mut self, rpm: f64) -> Self {
         self.spindle_rpm = Some(rpm);
+        self
+    }
+
+    /// Present a strategy decision on this generated operation.
+    pub fn with_execution_note(mut self, note: String) -> Self {
+        self.execution
+            .get_or_insert_with(|| OperationExecution { readouts: Value::Null, notes: Vec::new() })
+            .notes
+            .push(note);
         self
     }
 
@@ -867,6 +879,24 @@ pub(crate) fn run(
     let strategy = spec::spec(operation.kind().as_str());
     let dispatch = strategy.map_or(Chain::Standard, |strategy| strategy.chain);
     let trims_locally = strategy.is_some_and(|strategy| strategy.trims_locally);
+    // Only surface finishing can relocate contact after a lift. Check-only
+    // cuts and level-dependent cuts keep their existing blocked-path policy.
+    let when_blocked = if strategy.is_some_and(|s| {
+        s.settings
+            .iter()
+            .any(|setting| setting.native == spec::params::WHEN_BLOCKED.key())
+    }) {
+        use spec::params::WHEN_BLOCKED;
+        match WHEN_BLOCKED.decode(operation.overrides().get(WHEN_BLOCKED.key())) {
+            None | Some("auto") => Blocked::Auto,
+            Some("refuse") => Blocked::Refuse,
+            Some("trim") => Blocked::Trim,
+            Some("pullAway") => Blocked::PullAway,
+            Some(_) => return Err(input_error(operation, "Unknown collision response")),
+        }
+    } else {
+        Blocked::Auto
+    };
     let operation_chain = OperationChain {
         inputs,
         operation,
@@ -937,6 +967,9 @@ pub(crate) fn run(
                 .link(&mut link_options)
                 .map_err(|message| input_error(operation, message))?;
         }
+        if when_blocked == Blocked::Refuse {
+            link_options.skip_unlinkable = false;
+        }
         let attempt = |op: &OpInput<'_>, link_options| {
             operation_chain.with_input(op, link_options, |input| {
                 let input = if operation.kind() == spec::targets::EDGE_CHAMFER
@@ -963,8 +996,12 @@ pub(crate) fn run(
                     Chain::Custom(plan) => plan(op, input, inputs.contact_backend),
                     Chain::Roughing => chain::plan_roughing(op, input, inputs.contact_backend),
                     Chain::Finishing => {
-                        let (path, resolved) =
-                            chain::plan_finishing(op, input, inputs.contact_backend)?;
+                        let (path, resolved) = chain::plan_finishing(
+                            op,
+                            input,
+                            inputs.contact_backend,
+                            when_blocked == Blocked::Auto,
+                        )?;
                         let trimmed = resolved.trimmed;
                         let mut planned = PlannedOperation::with_path(path, op.allowance);
                         planned.fixture_leftovers = resolved.fixture_leftovers;
@@ -989,6 +1026,7 @@ pub(crate) fn run(
                             chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
                         Ok(PlannedOperation {
                             fixture_leftovers: planned.fixture_leftovers,
+                            avoidance: planned.avoidance,
                             ..PlannedOperation::with_path(planned.path, op.allowance)
                         })
                     }
@@ -1010,30 +1048,41 @@ pub(crate) fn run(
         // A finish cuts what clears and leaves the stretches a collision
         // blocks, with no pieces it cannot reach. It refuses only when
         // nothing is left to cut.
-        let trimmed = refusal.as_ref().filter(|_| trims_locally).and_then(|refusal| {
-            let trimming = OpInput {
-                collision_response: CollisionResponse::Trim,
-                ..op.clone()
-            };
-            let mut link_options = link_options.clone();
-            link_options.skip_unlinkable = true;
-            match attempt(&trimming, link_options) {
-                Ok(mut kept) if kept.path.is_some() => {
-                    kept.collision_refusal = Some(refusal.clone());
-                    Some(Ok(kept))
-                }
-                Err(error) if inputs.cancellation.is_cancelled() => Some(Err(error)),
-                // Too much stock on what is left is the finish's own answer,
-                // which a finishing planner may plan again within limits.
-                Err(error)
-                    if matches!(&error, NextPlanError::Pipeline { source, .. }
+        let trimmed = refusal
+            .as_ref()
+            .filter(|_| trims_locally && when_blocked != Blocked::Refuse)
+            .and_then(|refusal| {
+                let diameter = tool
+                    .as_ref()
+                    .and_then(|tool| tool["diameter"].as_f64())
+                    .unwrap_or_default();
+                let responses = when_blocked.responses(diameter);
+                let trimming = OpInput {
+                    collision_response: match responses.as_slice() {
+                        [response] => *response,
+                        ordered => CollisionResponse::Sequence(ordered),
+                    },
+                    ..op.clone()
+                };
+                let mut link_options = link_options.clone();
+                link_options.skip_unlinkable = true;
+                match attempt(&trimming, link_options) {
+                    Ok(mut kept) if kept.path.is_some() => {
+                        kept.collision_refusal = Some(refusal.clone());
+                        Some(Ok(kept))
+                    }
+                    Err(error) if inputs.cancellation.is_cancelled() => Some(Err(error)),
+                    // Too much stock on what is left is the finish's own answer,
+                    // which a finishing planner may plan again within limits.
+                    Err(error)
+                        if matches!(&error, NextPlanError::Pipeline { source, .. }
                         if source.kind == PlanErrorKind::ExcessFinishStock) =>
-                {
-                    Some(Err(error))
+                    {
+                        Some(Err(error))
+                    }
+                    _ => None,
                 }
-                _ => None,
-            }
-        });
+            });
         let planned = if let Some(trimmed) = trimmed {
             trimmed
         } else if let Some(refusal) = refusal {
@@ -1181,6 +1230,8 @@ impl OperationChain<'_> {
         let fixtures = fixture_meshes(resolved_setup, &[operation.id()]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
         let mut link_options = link_options;
+        link_options.air_feed_mm_min = Some(self.inputs.machine.max_feed_mm_min);
+        link_options.exact_link_corners = job.post_options.path_mode != chipwise_post::PathMode::Off;
         raise_transfers_over_keep_outs(&mut link_options, op, resolved_setup, operation.id())
             .map_err(invalid)?;
         let rolling_blank;
@@ -1280,3 +1331,24 @@ fn stock_error(operation: &str, error: String) -> NextPlanError {
 
 #[cfg(test)]
 mod tests;
+
+/// The application surface planners use a fixed axis, including when
+/// indexed. A lift follows that same axis. No automatic re-indexing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Blocked {
+    Auto,
+    Refuse,
+    Trim,
+    PullAway,
+}
+
+impl Blocked {
+    fn responses(self, diameter: f64) -> Vec<CollisionResponse<'static>> {
+        use CollisionResponse::{Fail, Lift, Trim};
+        match self {
+            Self::Auto | Self::Trim => vec![Trim],
+            Self::Refuse => vec![Fail],
+            Self::PullAway => vec![Lift { max: diameter }, Trim],
+        }
+    }
+}

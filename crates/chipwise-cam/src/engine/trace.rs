@@ -230,7 +230,7 @@ impl NextPlanner for Planner {
             })
         })?;
         let plunge = number(&PLUNGE)?;
-        // The spindle speed is only written out: a valid one is a placeholder.
+        // The spindle speed is stamped at publication.
         let rpm = match operation.stamp_spindle_speed(std::sync::Arc::new(|op| {
             SPINDLE_RPM
                 .first_number([

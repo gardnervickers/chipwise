@@ -11,9 +11,10 @@ pub enum FixtureKind {
     Vise,
     Keepout,
     Box,
+    Mesh,
 }
 
-/// Legacy workholding box in STEP coordinates.
+/// Workholding in STEP coordinates. For a body the box is its envelope.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fixture {
@@ -21,6 +22,8 @@ pub struct Fixture {
     pub max: [f64; 3],
     pub label: String,
     pub kind: FixtureKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<crate::bodies::BodyMesh>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -104,6 +107,14 @@ impl Fixtures {
         self.parts().0
     }
 
+    pub(crate) fn remove_body(&mut self) {
+        let boxes = match self {
+            Self::Legacy(boxes) => boxes,
+            Self::Config(config) => &mut config.model_boxes,
+        };
+        boxes.retain(|item| item.kind != FixtureKind::Mesh);
+    }
+
     pub fn push(&mut self, fixture: Fixture) {
         match self {
             Self::Legacy(boxes) => boxes.push(fixture),
@@ -147,6 +158,12 @@ impl Fixtures {
             }
         }
         for fixture in boxes {
+            if (fixture.kind == FixtureKind::Mesh) != fixture.mesh.is_some() {
+                return Err("A mesh fixture needs a selected solid".into());
+            }
+            if let Some(mesh) = &fixture.mesh {
+                mesh.solid()?;
+            }
             Bounds {
                 min: fixture.min,
                 max: fixture.max,
@@ -305,7 +322,7 @@ fn chuck_grip() -> f64 {
 }
 
 fn chuck_stick_out() -> f64 {
-    10.
+    25.
 }
 
 fn tailstock_diameter() -> f64 {
@@ -335,6 +352,68 @@ impl Chuck {
             return Err("The chuck stick-out must be nonnegative millimetres".into());
         }
         Ok(())
+    }
+}
+
+/// A live centre on the bar axis. Its tapered nose ends in a square
+/// shoulder where the body is wider than the bar.
+#[derive(Serialize, Deserialize)]
+pub struct LiveCentre {
+    tip: [f64; 3],
+    back: [f64; 3],
+    radius: f64,
+    nose: f64,
+    taper: f64,
+}
+
+impl LiveCentre {
+    /// Axial distance from the point before any material can reach a
+    /// given radius. The triangle mesh circumscribes the round tool.
+    pub(crate) fn setback(&self, radius: f64) -> f64 {
+        self.taper * (radius / self.outer(self.nose)).clamp(0., 1.)
+    }
+
+    const SIDES: u32 = 48;
+
+    fn outer(&self, radius: f64) -> f64 {
+        radius / chipwise_trig::cos(std::f64::consts::PI / f64::from(Self::SIDES))
+    }
+
+    /// One closed mesh, in work coordinates, shared by checks and display.
+    pub fn mesh(&self) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+        use chipwise_geom::Point3;
+        let tip = Point3::from_array(self.tip);
+        let back = Point3::from_array(self.back);
+        let axis = (back - tip).normalize();
+        let u = axis.any_orthonormal_vector();
+        let v = axis.cross(u);
+        let mut vertices = vec![self.tip, self.back];
+        let mut triangles = Vec::new();
+        let shoulder = tip + axis * self.taper;
+        let mut rings = vec![(shoulder, self.nose)];
+        if self.radius > self.nose {
+            rings.push((shoulder, self.radius));
+        }
+        rings.push((back, self.radius));
+        let n = Self::SIDES;
+        for (ring, (centre, radius)) in rings.into_iter().enumerate() {
+            let first = vertices.len() as u32;
+            for i in 0..n {
+                let angle = std::f64::consts::TAU * (f64::from(i) + 0.5) / f64::from(n);
+                let (sin, cos) = chipwise_trig::sin_cos(angle);
+                vertices.push((centre + self.outer(radius) * (u * cos + v * sin)).to_array());
+                let (a, b) = (first + i, first + (i + 1) % n);
+                if ring == 0 {
+                    triangles.push([0, b, a]);
+                } else {
+                    triangles.extend([[a - n, b - n, b], [a - n, b, a]]);
+                }
+                if centre == back {
+                    triangles.push([1, a, b]);
+                }
+            }
+        }
+        (vertices, triangles)
     }
 }
 
@@ -424,8 +503,8 @@ fn chuck_boxes(
             }),
         }
     };
-    // A view draws the chuck and tailstock round, from these cylinders;
-    // the collision checks use the boxes.
+    // The view draws the chuck round over the boxes for its body and jaws.
+    // The tailstock has the same tapered mesh for checks and display.
     let end = |t: f64| transform(std::array::from_fn(|i| point[i] + t * direction[i]));
     let round = |from: f64, to: f64, radius: f64| {
         json!({"start": end(from), "end": end(to), "radius": radius})
@@ -477,11 +556,18 @@ fn chuck_boxes(
             ),
             &all,
         );
-        tail["cylinder"] = round(
-            along[1],
-            along[1] + chuck.tailstock_length,
-            chuck.tailstock_diameter / 2.,
-        );
+        let radius = chuck.tailstock_diameter / 2.;
+        let nose = if bar > 0. { bar.min(radius) } else { radius };
+        // A 60 degree included point up to the bar or body radius. Leave
+        // the rest of the specified length for the full-diameter body.
+        let taper = (nose * 3_f64.sqrt()).min(chuck.tailstock_length * 0.8);
+        tail["liveCentre"] = json!(LiveCentre {
+            tip: end(along[1]),
+            back: end(along[1] + chuck.tailstock_length),
+            radius,
+            nose,
+            taper,
+        });
         boxes.push(tail);
     }
     // Workholding, not an authored keep-out: transfers clear it through the
@@ -1004,13 +1090,17 @@ fn resolve_projected(
             },
             &transform,
         );
-        boxes.push(resolved_box(
+        let mut resolved = resolved_box(
             &format!("fixture-{index}"),
             &fixture.label,
             fixture.kind,
             bounds,
             &all,
-        ));
+        );
+        if let Some(mesh) = &fixture.mesh {
+            resolved["mesh_model"] = json!(mesh);
+        }
+        boxes.push(resolved);
     }
     boxes.extend(authored_items(setup, items, stock, part, &transform)?);
     if let Some(chuck) = &chuck {
@@ -1256,8 +1346,41 @@ pub fn lowest_side_depth(setup: &Value) -> Option<f64> {
     setup["vise_lowest_side_z"]["value"].as_f64()
 }
 
+/// When a selected body's enclosing box reaches the stock, test the
+/// actual closed surfaces before reporting interference. A failed
+/// clearance certificate keeps the original conservative blocker.
+fn bodies_clear(
+    setup: &Value,
+    blank: &crate::Stock,
+    stock: Bounds,
+    item: &Value,
+    fixture: Bounds,
+) -> Result<bool, String> {
+    use chipwise_contact::clearance::BodyMesh;
+    use chipwise_geom::Rigid;
+    let transform = plan::setup_transform(setup)?;
+    let in_work = |mut body: crate::bodies::BodyMesh| {
+        for point in &mut body.positions {
+            *point = transform(*point);
+        }
+        body.solid()
+    };
+    let box_mesh =
+        |bounds: Bounds| crate::engine::environment::box_mesh(bounds.min.into(), bounds.max.into());
+    let material = match blank {
+        crate::Stock::Mesh { mesh, .. } => in_work(mesh.clone())?,
+        _ => box_mesh(stock)?,
+    };
+    let holding = if item["kind"] == "mesh" {
+        in_work(serde_json::from_value(item["mesh_model"].clone()).map_err(|e| e.to_string())?)?
+    } else {
+        box_mesh(fixture)?
+    };
+    Ok(BodyMesh::new(&holding).clear_of(BodyMesh::new(&material).source(), &Rigid::identity(), 0.))
+}
+
 /// Readiness blockers for authored fixtures that overlap a setup's stock.
-pub(crate) fn plan_blockers(geometry: &Value) -> Vec<Value> {
+pub(crate) fn plan_blockers(geometry: &Value, blank: &crate::Stock) -> Vec<Value> {
     let mut blockers = Vec::new();
     for setup in geometry["setups"].as_array().into_iter().flatten() {
         let Ok(stock) = serde_json::from_value::<Bounds>(setup["stock"].clone()) else {
@@ -1274,6 +1397,11 @@ pub(crate) fn plan_blockers(geometry: &Value) -> Vec<Value> {
             let inside = (0..3)
                 .all(|axis| min[axis].max(stock.min[axis]) + 1e-3 < max[axis].min(stock.max[axis]));
             if item["source"] == "job" && item["kind"] != "vise" && inside {
+                if (item["kind"] == "mesh" || matches!(blank, crate::Stock::Mesh { .. }))
+                    && bodies_clear(setup, blank, stock, item, Bounds { min, max }).unwrap_or(false)
+                {
+                    continue;
+                }
                 let name = item["label"].as_str().unwrap_or("item");
                 let id = &setup["id"];
                 blockers.push(json!({

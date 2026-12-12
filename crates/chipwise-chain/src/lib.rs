@@ -147,6 +147,8 @@ pub struct Planned<'scene> {
     pub path: Toolpath,
     /// Setup fixture IDs where planned cutting motion was trimmed.
     pub fixture_leftovers: Vec<String>,
+    /// Collision responses taken on each resolved pass.
+    pub avoidance: Vec<pipeline::Avoidance>,
     /// Part and fixtures with the operation's allowance applied to the part.
     pub scene: ClearanceScene<'scene>,
 }
@@ -172,16 +174,25 @@ pub fn plan_and_link_with_backend<'scene>(
         trim_setup_fixtures: true,
         ..planning_options(&input.link_options)
     };
-    let ((path, fixture_leftovers), scene, _) = with_environment(
+    let ((path, fixture_leftovers, avoidance), scene, _) = with_environment(
         operation,
         input,
         backend,
         Authorization::None,
-        |job, env, linker| pipeline::plan_with_fixture_leftovers(job, env, linker, &options),
+        |job, env, linker| {
+            if job.pattern.prepared_posted_step().is_some() {
+                pipeline::plan_with_options(job, env, linker, &options)
+                    .map(|path| (path, Vec::new(), Vec::new()))
+            } else {
+                pipeline::resolve_and_link(job, env, linker, &options)
+                    .map(|(path, resolved)| (path, resolved.fixture_leftovers, resolved.avoidance))
+            }
+        },
     )?;
     Ok(Planned {
         path,
         fixture_leftovers,
+        avoidance,
         scene,
     })
 }

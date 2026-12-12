@@ -56,13 +56,14 @@ use chipwise_verify::{
 
 mod checks;
 mod decoded;
+mod sweeps;
 mod tiles;
 
 use crate::{
     frame::{Frame, setup_frame},
     mesh::simulation_mesh,
     post::{self, Lowering},
-    program::{LoweredSetup, has_collision, plan_setup},
+    program::{LoweredSetup, PlaybackProgram, has_collision, plan_setup},
     threads,
 };
 
@@ -99,7 +100,7 @@ pub const SUPERSEDED: &str = "Simulation revision was superseded";
 /// [Replay::blank_note].
 pub struct Replay {
     /// The stock as the program leaves it, in the setup work frame.
-    pub stock: Simulation,
+    pub stock: Arc<Simulation>,
     pub tolerance: f64,
     /// Failures to lower or post, the decoder's errors, and contacts with
     /// the fixtures and the machine's own bodies.
@@ -117,9 +118,8 @@ pub struct Replay {
     pub lowering: Option<Lowering>,
     pub transferred: bool,
     pub stock_coverage: StockCoverage,
-    /// Jerk-limited seconds as the post's controller blends the program,
-    /// beside the playback clock's exact-stop timing: the total and each
-    /// operation's motion. Only a posted replay has the certified blends.
+    /// Jerk-limited seconds confirmed with the posted program's blend
+    /// options. Unavailable when the post or controller model is unavailable.
     pub machine_total: Option<f64>,
     pub machine_ops: BTreeMap<String, f64>,
     pub motion: MotionProgram,
@@ -196,6 +196,8 @@ pub type PreviousPlayback<'a> = Option<&'a (dyn Fn() -> Option<StockHandover> + 
 /// tool table and judges the swept stock against its current part.
 #[derive(Default)]
 pub struct ReplayMemo {
+    played: sweeps::Completed<Unjudged>,
+    judged: sweeps::Completed<Simulation>,
     decoded: decoded::DecodedPrograms,
     tiles: tiles::Tiles,
     verdicts: tiles::Verdicts,
@@ -235,6 +237,8 @@ impl ReplayMemo {
             ("decoded", self.decoded.stats()),
             ("decoded_stretch", self.decoded.stretch_stats()),
             ("clearance_findings", self.findings.stats()),
+            ("playback_stock", self.played.stats()),
+            ("replay_stock", self.judged.stats()),
             ("stock_tiles", self.tiles.stats()),
             ("stock_verdicts", self.verdicts.stats()),
         ])
@@ -391,6 +395,7 @@ impl<'a> ReplayProgram<'a> {
                 let decoded = decoded::DecodedProgram::for_replay(
                     &posted,
                     &lowering,
+                    post::post_work_offset(planned, program)?,
                     memo.map(|memo| &memo.decoded).zip(program_key),
                 )?;
                 decoded_inputs = program_key;
@@ -408,8 +413,8 @@ impl<'a> ReplayProgram<'a> {
                     lower_for_view(part, planned, program, Some(failure), canceled, memo)?;
                 failures = viewable.findings;
                 left_out = viewable.left_out;
-                let lowered = Arc::new(viewable.lowered);
-                let motion = lowered_motion(&lowered, &frame);
+                let motion = lowered_motion(&viewable.playback, &frame);
+                let lowered = Arc::new(viewable.playback.setup);
                 (lowered, motion, None, None)
             }
         };
@@ -587,7 +592,7 @@ impl<'a> ReplayProgram<'a> {
                 transfer,
                 canceled,
             }
-            .judge(&mut swept, memo);
+            .judge(&mut swept, decoded_inputs, memo);
             timing("simulation stock replay", started);
             swept
         };
@@ -606,6 +611,25 @@ impl<'a> ReplayProgram<'a> {
         let (clearance, (sweep, controller)) =
             rayon::join(clearance, || rayon::join(sweep, controller));
         program_findings.extend(clearance?);
+        // Expose each exception to the independent comparison. Only record
+        // volumes for operations in the actual replayed motion.
+        for op in &program.toolpaths {
+            if program
+                .authorized_removal
+                .get(&op.op.0)
+                .is_some_and(|volume| !volume.is_empty())
+            {
+                program_findings.push(Finding {
+                    setup: Some(setup_id.to_owned()),
+                    op: Some(op.op.0.clone()),
+                    ..Finding::new(
+                        code::AUTHORIZED_REMOVAL,
+                        Class::AuthorizedRemoval,
+                        Severity::Note,
+                    )
+                });
+            }
+        }
         let (tools, stock) = sweep?;
         let motion = swept;
         let mut stock_findings = stock_findings(&stock, &context);
@@ -679,7 +703,11 @@ impl<'a> ReplayProgram<'a> {
 /// left out, as in [Replay].
 pub struct Playback {
     /// The stock as the toolpaths leave it, in the setup work frame.
-    pub stock: Unjudged,
+    /// Its removal clock is the move index plus fraction along the move.
+    /// Use motion.moves.len() as the volume extent, even after a feed edit.
+    pub stock: Arc<Unjudged>,
+    /// All inputs to the stock, excluding the clock the view plays it on.
+    pub volume_key: Option<[u8; 32]>,
     pub motion: MotionProgram,
     pub machine: Box<dyn Kinematics>,
     pub tools: Vec<Tool>,
@@ -738,13 +766,14 @@ impl Playback {
                 lowered
             },
         );
-        let lowered = lowered?.lowered;
+        let playback = lowered?.playback;
+        let lowered = &playback.setup;
         let transfer = handover
             .as_ref()
             .and_then(|(stock, transform)| StockTransfer::new(&**stock, *transform));
         let simulation_mesh = simulation_mesh(part, planned, setup_id)?;
         let frame = setup_frame(planned, Some(setup_id))?;
-        let mut motion = lowered_motion(&lowered, &frame);
+        let mut motion = lowered_motion(&playback, &frame);
         let ops = lowered
             .lowering
             .lowered
@@ -759,11 +788,11 @@ impl Playback {
             .map_err(|error| error.to_string())?;
         let transferred = transfer.is_some();
         let started = Instant::now();
-        let (tools, stock) = StockSweep {
+        let (tools, stock, volume_key) = StockSweep {
             part,
             planned,
             program,
-            lowered: &lowered,
+            lowered,
             frame,
             machine: machine.as_ref(),
             stock_box: (min, max),
@@ -775,6 +804,7 @@ impl Playback {
         .play(&mut motion, memo)?;
         timing("playback stock sweep", started);
         Ok(Self {
+            volume_key,
             stock,
             motion,
             machine,
@@ -880,23 +910,44 @@ impl StockSweep<'_> {
     fn judge(
         self,
         motion: &mut MotionProgram,
+        decoded: Option<[u8; 32]>,
         memo: Option<&ReplayMemo>,
-    ) -> Result<(Vec<Tool>, Simulation), ReplayError> {
+    ) -> Result<(Vec<Tool>, Arc<Simulation>), ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
         let settings = self.settings(stock_shape)?;
-        let stock = simulate_with_tiles(
-            self.machine,
-            &motion.moves,
-            stock_shape,
-            &tools,
-            Some(self.simulation_mesh),
-            settings,
-            self.transfer,
-            removal,
-            self.canceled,
-            memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
-            memo.map(|memo| &memo.verdicts as &dyn chipwise_sim::verdict::VerdictStore),
-        )?;
+        if self.transfer.is_none()
+            && let chipwise_cam::Stock::Mesh { mesh, .. } = &self.planned.job.stock
+        {
+            let body = mesh.part_mesh(|point| self.frame.work(point))?;
+            let stock = chipwise_sim::verdict::simulate_from_with_removal_until(
+                self.machine,
+                &motion.moves,
+                chipwise_dexel::stock::StockSource::Mesh(&body),
+                &tools,
+                Some(self.simulation_mesh),
+                settings,
+                removal,
+                self.canceled,
+            )?;
+            return Ok((tools, Arc::new(stock)));
+        }
+        let key =
+            decoded.and_then(|decoded| self.key(decoded, &tools, &removal, stock_shape, settings));
+        let stock = sweeps::get_or_build(memo.map(|m| &m.judged), key, self.canceled, || {
+            simulate_with_tiles(
+                self.machine,
+                &motion.moves,
+                stock_shape,
+                &tools,
+                Some(self.simulation_mesh),
+                settings,
+                self.transfer,
+                removal,
+                self.canceled,
+                memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
+                memo.map(|memo| &memo.verdicts as &dyn chipwise_sim::verdict::VerdictStore),
+            )
+        })?;
         Ok((tools, stock))
     }
 
@@ -905,30 +956,69 @@ impl StockSweep<'_> {
         self,
         motion: &mut MotionProgram,
         memo: Option<&ReplayMemo>,
-    ) -> Result<(Vec<Tool>, Unjudged), ReplayError> {
+    ) -> Result<sweeps::Played, ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
         let settings = self.settings(stock_shape)?;
-        let stock = sweep_with_tiles(
-            self.machine,
-            &motion.moves,
-            stock_shape,
-            &tools,
-            Some(self.simulation_mesh),
-            settings,
-            self.transfer,
-            removal,
-            self.canceled,
-            memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
-        )?;
-        Ok((tools, stock))
+        let ordered = sweeps::ordered(&motion.moves);
+        let moves = |ordered: Vec<sweeps::Ordered>| {
+            ordered
+                .into_iter()
+                .enumerate()
+                .map(|(index, command)| command.at(index))
+                .collect::<Vec<_>>()
+        };
+        if self.transfer.is_none()
+            && let chipwise_cam::Stock::Mesh { mesh, .. } = &self.planned.job.stock
+        {
+            let body = mesh.part_mesh(|point| self.frame.work(point))?;
+            let stock = chipwise_sim::verdict::sweep_from_with_removal_until(
+                self.machine,
+                &moves(ordered),
+                chipwise_dexel::stock::StockSource::Mesh(&body),
+                &tools,
+                Some(self.simulation_mesh),
+                settings,
+                removal,
+                self.canceled,
+            )?;
+            return Ok((tools, Arc::new(stock), None));
+        }
+        let key = memo.and_then(|_| {
+            self.key(
+                chipwise_cam::traces::input_key(&ordered)?,
+                &tools,
+                &removal,
+                stock_shape,
+                settings,
+            )
+        });
+        let stock = sweeps::get_or_build(memo.map(|m| &m.played), key, self.canceled, || {
+            let moves = moves(ordered);
+            sweep_with_tiles(
+                self.machine,
+                &moves,
+                stock_shape,
+                &tools,
+                Some(self.simulation_mesh),
+                settings,
+                self.transfer,
+                removal,
+                self.canceled,
+                memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
+            )
+        })?;
+        Ok((tools, stock, key))
     }
 }
 
 /// The planned motion in the setup work frame, for a setup the post refused.
-fn lowered_motion(lowered: &LoweredSetup, frame: &Frame) -> MotionProgram {
-    let moves = lowered::joint_moves(&lowered.lowering.lowered)
-        .into_iter()
-        .map(|mut movement| {
+fn lowered_motion(playback: &PlaybackProgram, frame: &Frame) -> MotionProgram {
+    let lowered = &playback.setup;
+    let moves = playback
+        .moves()
+        .map(|(motion, start, duration)| {
+            let mut movement =
+                lowered::timed_joint_move(playback.lowered(), motion, start, duration);
             let work = |joints: &mut chipwise_kinematics::Joints| {
                 let [x, y, z, ..] = *joints;
                 joints[..3].copy_from_slice(&frame.work([x, y, z]));
@@ -964,8 +1054,12 @@ fn lowered_motion(lowered: &LoweredSetup, frame: &Frame) -> MotionProgram {
             .map(|tool| lowered.assignments[&tool.id.0].number)
             .collect(),
         findings: Vec::new(),
-        total: lowered.lowering.lowered.total_time_s,
-        timing: Timing::Feed,
+        total: playback.total_s(),
+        timing: if playback.controller.is_some() {
+            Timing::Controller
+        } else {
+            Timing::Feed
+        },
         max_tip_feed_ratio: 1.0,
         winding_turns: 0.0,
         winding_turns_by_axis: BTreeMap::new(),
@@ -1005,7 +1099,7 @@ fn planned_feed(item: &LoweredItem) -> Option<f64> {
 
 /// A setup lowered so that it can be viewed, and what that took.
 struct Viewable {
-    lowered: LoweredSetup,
+    playback: PlaybackProgram,
     /// Why the setup cannot run as planned, one finding for each failure.
     findings: Vec<Finding>,
     /// The operations left out, each with the id of the finding that says
@@ -1032,7 +1126,8 @@ fn lower_for_view(
     let mut left_out = Vec::new();
     let mut program = std::borrow::Cow::Borrowed(program);
     let mut preview = false;
-    let mut posting = failure.is_some();
+    let replay = failure.is_some();
+    let mut posting = replay;
     let mut failure = failure;
     loop {
         if let Some(error) = failure.take() {
@@ -1080,17 +1175,27 @@ fn lower_for_view(
             }
         }
         posting = false;
-        let lowered = if preview {
-            LoweredSetup::build_preview(part, planned, &program, Some(canceled), memo)
-        } else if let Some(memo) = memo {
-            LoweredSetup::build_remembering(part, planned, &program, Some(canceled), memo)
+        let playback = if replay {
+            // A failed post is checked on its fallback lowering, independently
+            // of the controller estimate used for the viewer.
+            let lowered = if preview {
+                LoweredSetup::build_preview(part, planned, &program, Some(canceled), memo)
+            } else if let Some(memo) = memo {
+                LoweredSetup::build_remembering(part, planned, &program, Some(canceled), memo)
+            } else {
+                LoweredSetup::build(part, planned, &program, Some(canceled))
+            };
+            lowered.map(|setup| PlaybackProgram {
+                setup,
+                controller: None,
+            })
         } else {
-            LoweredSetup::build(part, planned, &program, Some(canceled))
+            PlaybackProgram::build(part, planned, &program, Some(canceled), memo, preview)
         };
-        match lowered {
-            Ok(lowered) => {
+        match playback {
+            Ok(playback) => {
                 return Ok(Viewable {
-                    lowered,
+                    playback,
                     findings,
                     left_out,
                 });

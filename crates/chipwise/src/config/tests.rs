@@ -341,6 +341,44 @@ fn fixture_edits_preserve_scope_labels_and_corner_geometry() {
 }
 
 #[test]
+fn corner_blend_override_survives_projection_and_clears_to_profile() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
+    for value in [json!(0.05), json!("unbounded"), Value::Null] {
+        draft
+            .edit(
+                "settings",
+                None,
+                &json!({"machine":{"cornerBlendMm":value}}),
+                None,
+                &part,
+            )
+            .unwrap();
+        draft.engine = draft.prepare(&part).unwrap();
+        assert_eq!(
+            serde_json::to_value(draft.engine.machine_overrides.corner_blend_mm).unwrap(),
+            value
+        );
+    }
+    for value in [json!(0), json!(-1), json!("unlimited")] {
+        assert!(
+            draft
+                .edit(
+                    "settings",
+                    None,
+                    &json!({"machine":{"cornerBlendMm":value}}),
+                    None,
+                    &part
+                )
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn settings_patch_projects_e3_job_fields() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);
@@ -855,7 +893,7 @@ fn a_saved_operation_that_does_not_plan_stays_listed_as_refused() {
         ..Operation::new(OpKind::Roughing)
     });
     let mut draft = read_draft(serde_json::to_value(&saved).unwrap()).unwrap();
-    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare(&part).unwrap()).unwrap();
+    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare_for_plan(&part).unwrap()).unwrap();
     for _ in 0..2 {
         let planned = plan(&draft);
         assert!(planned.job.operations.iter().all(|op| op.id != missing));
@@ -1166,12 +1204,12 @@ fn a_bar_too_short_for_its_chuck_is_refused() {
         chuck: Some(serde_json::from_value(json!({})).unwrap()),
         ..Setup::default()
     });
-    // The 25.4 mm cube and the chuck's 10 mm grip and 10 mm stick-out.
+    // The 25.4 mm cube and the chuck's 10 mm grip and 25 mm stick-out.
     let bar = |length: f64| json!({"mode":"cylinder","axis":"x","diameter":40.,"height":length});
-    draft.settings["stock"] = bar(40.);
+    draft.settings["stock"] = bar(60.);
     let error = draft.prepare(&part).unwrap_err();
     assert!(error.contains("stick-out"), "{error}");
-    draft.settings["stock"] = bar(50.);
+    draft.settings["stock"] = bar(61.);
     draft.prepare(&part).unwrap();
 }
 
@@ -1358,7 +1396,7 @@ fn a_switched_off_suggestion_comes_back_when_it_can_plan() {
     ))
     .unwrap();
     let mut draft = Draft::new("pocket.step", &part.sha256);
-    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare(&part).unwrap()).unwrap();
+    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare_for_plan(&part).unwrap()).unwrap();
     let planned = plan(&draft);
     draft.reconcile(&planned);
     let wall = draft
@@ -1497,7 +1535,7 @@ fn a_floor_rest_that_loses_its_rougher_stays_listed_until_it_returns() {
         chipwise_cam::Planner::default()
             .outline(
                 &part,
-                draft.prepare(&part).unwrap(),
+                draft.prepare_for_plan(&part).unwrap(),
                 crate::plan::registry(),
             )
             .unwrap()

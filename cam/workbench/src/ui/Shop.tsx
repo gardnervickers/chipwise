@@ -4,6 +4,7 @@
 // The drawer is the tool library a toolpath picks its cutter from; it opens
 // over the job browser while the 3D view stays live.
 import '../styles/shop.css';
+import { CornerBlend } from './CornerBlend.tsx';
 import type { VNode } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { S, redraw, version, viewport } from '../app/state.ts';
@@ -156,6 +157,11 @@ function ShopField({sec, f, record, editable, all}: {sec: any, f: any, record: a
   const id = `shop-${sec.id}-${f.key}`;
   const value = record[f.key];
   const commit = (v: any) => editRecord(sec, record, {[f.key]:v});
+  if (editable && f.key === 'cornerBlendMm') {
+    return <div class="fld wide"><span class="label">{f.label}</span>
+      <CornerBlend profile={record.base} value={value} commit={commit} />
+    </div>;
+  }
   const commitText = (raw: string) => {
     if (f.type !== 'number') { commit(raw); return; }
     const v = raw.trim() === '' ? null : Number(raw);

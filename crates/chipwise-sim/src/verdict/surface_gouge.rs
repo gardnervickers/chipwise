@@ -16,7 +16,10 @@ use std::{
 use chipwise_geom::array::Point;
 use rayon::prelude::*;
 
-use super::{Region, RegionKind, Simulation, UNCUT, axes, check_canceled};
+use super::{
+    Block, Judged, REPLAY_TILE, Region, RegionKind, Simulation, UNCUT, VerdictBlock, VerdictStore,
+    axes, check_canceled,
+};
 use chipwise_dexel::part::PartMesh;
 
 /// Replayed curves are chords within 0.01 mm of the true path (the motion
@@ -43,33 +46,98 @@ pub(super) struct SurfaceGouge {
 impl Simulation {
     /// Gouges deeper than `tolerance` measured along the dexel rays. Results
     /// already inside a cell-classified gouge region add only their depth.
+    #[cfg(test)]
     pub(super) fn find_surface_gouges(
         &mut self,
         part: &PartMesh,
         tolerance: f64,
         canceled: &AtomicBool,
     ) -> Result<(), String> {
+        self.find_surface_gouges_keeping(part, tolerance, canceled, None, &mut Vec::new())
+    }
+
+    /// Each ray reads one tile only. Its order name includes operation,
+    /// sweep numbering and rotary/contact flags. Read the current clock
+    /// when forming regions, so a feed edit can keep every depth.
+    pub(super) fn find_surface_gouges_keeping(
+        &mut self,
+        part: &PartMesh,
+        tolerance: f64,
+        canceled: &AtomicBool,
+        store: Option<&dyn VerdictStore>,
+        judged: &mut Vec<Judged>,
+    ) -> Result<(), String> {
+        use sha2::{Digest, Sha256};
         let grid = self.grid();
         let (low, high) = part.bounds();
+        let prefix = store.and_then(|_| self.verdict_prefix(Some(part), tolerance));
         let tolerance = tolerance + REPLAY_CHORD_MM;
         let mut gouges = Vec::new();
         for axis in 0..3 {
             check_canceled(canceled)?;
             let (u, v) = axes(axis);
-            let found: Vec<SurfaceGouge> = (0..grid.dims[u] * grid.dims[v])
+            let [nu, nv] = [u, v].map(|i| grid.dims[i].div_ceil(REPLAY_TILE));
+            let blocks = (0..nu * nv)
                 .into_par_iter()
-                .flat_map_iter(|index| {
-                    let at = [
-                        grid.coordinate(u, index % grid.dims[u]),
-                        grid.coordinate(v, index / grid.dims[u]),
-                    ];
-                    if at[0] < low[u] || at[0] > high[u] || at[1] < low[v] || at[1] > high[v] {
-                        return Vec::new();
+                .map(|id| {
+                    check_canceled(canceled)?;
+                    let tile = [id % nu, id / nu];
+                    let key = prefix.and_then(|prefix| {
+                        let mut hash = Sha256::new();
+                        hash.update(b"surface tile");
+                        hash.update(prefix);
+                        hash.update(self.tile_order(axis, tile)?);
+                        Some(hash.finalize().into())
+                    });
+                    if let Some(hit) = key.as_ref().and_then(|key| store?.lookup(key)) {
+                        return Ok((hit, None));
                     }
-                    self.ray_gouges(part, axis, index, at, [low[axis], high[axis]], tolerance)
+                    let [a, b] = tile.map(|n| n * REPLAY_TILE);
+                    let mut points = Vec::new();
+                    for j in b..(b + REPLAY_TILE).min(grid.dims[v]) {
+                        for i in a..(a + REPLAY_TILE).min(grid.dims[u]) {
+                            let at = [grid.coordinate(u, i), grid.coordinate(v, j)];
+                            if at[0] < low[u]
+                                || at[0] > high[u]
+                                || at[1] < low[v]
+                                || at[1] > high[v]
+                            {
+                                continue;
+                            }
+                            let index = i + j * grid.dims[u];
+                            points.extend(
+                                self.ray_gouges(
+                                    part,
+                                    axis,
+                                    index,
+                                    at,
+                                    [low[axis], high[axis]],
+                                    tolerance,
+                                )
+                                .into_iter()
+                                .map(|g| (index, g)),
+                            );
+                        }
+                    }
+                    Ok::<_, String>((
+                        std::sync::Arc::new(VerdictBlock(Block::Surface(points.into()))),
+                        key,
+                    ))
                 })
-                .collect();
-            gouges.extend(found);
+                .collect::<Result<Vec<_>, _>>()?;
+            // Match the uncached ray order exactly, including ties on a ray.
+            let mut found = Vec::new();
+            for (block, key) in blocks {
+                let Block::Surface(points) = &block.0 else {
+                    unreachable!("surface block")
+                };
+                found.extend_from_slice(points);
+                if let Some(key) = key {
+                    judged.push((key, block));
+                }
+            }
+            found.sort_by_key(|(index, _)| *index);
+            gouges.extend(found.into_iter().map(|(_, g)| g));
         }
         for gouge in &gouges {
             self.final_deviation.observe_gouge_depth(gouge.depth);

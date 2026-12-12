@@ -75,6 +75,12 @@ test('a fit chip leads with the feature kind fewest toolpaths cut', () => {
   assert.equal(fitWords(manifest, fit), '3 holes +1');
 });
 
+test('taking a row in Fits carries the features its fit chip names', () => {
+  const fits = model({view:'fits'}).commands;
+  assert.deepEqual(fits.find(({command}) => command.id === 'c2').best.targetIds, ['h1']);
+  assert.deepEqual(model({view:'all'}).commands.find(({command}) => command.id === 'c2').best.targetIds, []);
+});
+
 test('a toolpath an experimental preset added is experimental in the job', () => {
   const m = new Manifest({toolpathKinds:[
     {id:'base', name:'Rough'},

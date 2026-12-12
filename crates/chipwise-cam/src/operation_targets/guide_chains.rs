@@ -118,9 +118,11 @@ pub(super) fn geometry(
                     let matching = templates.iter().filter(|t| {
                         t["kind"] == kind
                             && t.get("refusal").is_none()
-                            && t["edge_ids"]
-                                .as_array()
-                                .is_some_and(|a| a.iter().any(|v| v == &id))
+                            && ["edge_ids", "upper_edge_ids"].iter().any(|key| {
+                                t[*key]
+                                    .as_array()
+                                    .is_some_and(|a| a.iter().any(|v| v == &id))
+                            })
                     });
                     // Chamfers follow top outside edges, hole rims and
                     // modelled chamfers; an edge number means nothing here.
