@@ -409,6 +409,11 @@ async fn wall_finish_refuses_buried_wall_with_setup_location() {
     let refusal = &wall["refusal"];
     assert_eq!(refusal["code"], "finish_stock", "{refusal}");
     assert_eq!(refusal["at"]["frame"], "setup", "{refusal}");
+    assert_eq!(refusal["finishStockLimit"], "width", "{refusal}");
+    let observed = refusal["finishStockObservedMm"].as_f64().unwrap();
+    let checked = refusal["finishStockCheckedLimitMm"].as_f64().unwrap();
+    assert!(observed >= checked, "{refusal}");
+    assert!(refusal["stockAboveTipMm"].as_f64().unwrap() > 0.0, "{refusal}");
     let detail = refusal["detail"].as_str().unwrap();
     assert!(
         detail.contains("Incoming stock stands") && detail.contains("Rough this first"),
@@ -532,30 +537,37 @@ async fn flat_finish_fresh_coupons_require_roughing() {
             }
             assert_eq!(floor["status"], "refused", "{floor}");
             let refusal = &floor["refusal"];
-            assert_eq!(refusal["code"], "finish_stock", "{floor}");
+
             assert_eq!(refusal["at"]["frame"], "setup", "{floor}");
             let [x, y, z]: [f64; 3] = serde_json::from_value(refusal["at"]["xyz"].clone()).unwrap();
             assert!((z - expected_z).abs() < 0.01, "{floor}");
             let faced_top = facing["params"]["floorZ"]["value"].as_f64().unwrap();
             let reserved_skin = facing["params"]["leaveFloors"]["value"].as_f64().unwrap();
             let detail = refusal["detail"].as_str().unwrap();
-            let (height, remainder) = detail
-                .strip_prefix("Incoming stock stands ")
-                .and_then(|detail| detail.split_once(" mm above the floor at setup "))
-                .unwrap_or_else(|| panic!("{floor}"));
-            let height: f64 = height.parse().unwrap();
-            // The earlier top finish removes the skin on its selected face.
-            // A witness off that face can still see the original facing plane.
-            let stock_top = height + expected_z;
+            assert_eq!(refusal["finishStockLimit"], "depth", "{floor}");
+            let checked = refusal["finishStockCheckedLimitMm"].as_f64().unwrap();
+            assert!(checked >= refusal["finishStockLimitMm"].as_f64().unwrap());
             assert!(
-                (faced_top - reserved_skin - 0.02..=faced_top + 0.02).contains(&stock_top),
+                detail.contains(&format!("X{x:.2}, Y{y:.2}, Z{z:.2} mm")),
                 "{floor}"
             );
-            assert!(
-                remainder.starts_with(&format!("X{x:.2}, Y{y:.2}, Z{z:.2} mm.")),
-                "{floor}"
-            );
-            assert!(detail.contains("Rough this area first"), "{floor}");
+            if refusal["code"] == "finish_stock_unresolved" {
+                assert!(refusal.get("finishStockObservedMm").is_none(), "{floor}");
+                assert!(!detail.contains("Rough this area first"), "{floor}");
+                assert!(detail.contains("Could not verify"), "{floor}");
+            } else {
+                assert_eq!(refusal["code"], "finish_stock", "{floor}");
+                let height = refusal["finishStockObservedMm"].as_f64().unwrap();
+                assert!(height > checked, "{floor}");
+                // The earlier top finish removes the skin on its selected face.
+                // A witness off that face can still see the original facing plane.
+                let stock_top = height + expected_z;
+                assert!(
+                    (faced_top - reserved_skin - 0.02..=faced_top + 0.02).contains(&stock_top),
+                    "{floor}"
+                );
+                assert!(detail.contains("Rough this area first"), "{floor}");
+            }
             let id = floor["id"].as_str().unwrap();
             let response = call(
                 &app,

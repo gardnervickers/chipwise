@@ -1,7 +1,10 @@
 //! Resolve the workbench floor operation and submit it to the job stock chain.
 
 use chipwise_camcore::{
-    pipeline::{CollisionResponse, OpInput, PlanErrorKind, Projection},
+    pipeline::{
+        CollisionResponse, FinishStockEvidence, FinishStockLimit, OpInput, PlanErrorKind,
+        Projection,
+    },
     select::Target,
 };
 use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
@@ -255,25 +258,37 @@ fn floor_link_error(mut error: NextPlanError, setup: &Value, one_way: bool) -> N
         source, message, ..
     } = &mut error
     {
-        if source.kind == PlanErrorKind::ExcessFinishStock {
-            *message = if let Some(point) = source.location
-                && let Ok(transform) = crate::plan::setup_transform(setup)
-            {
-                let [x, y, z] = transform(point.to_array());
-                let at = format!("at setup X{x:.2}, Y{y:.2}, Z{z:.2} mm");
-                if source.message.starts_with("Incoming stock stands ") {
-                    source.message.replacen(
-                        "above the programmed tip.",
-                        &format!("above the floor {at}."),
-                        1,
+        if source.kind.is_finish_stock_refusal() {
+            let witness = source
+                .location
+                .zip(crate::plan::setup_transform(setup).ok())
+                .map(|(point, transform)| {
+                    let [x, y, z] = transform(point.to_array());
+                    format!("at setup X{x:.2}, Y{y:.2}, Z{z:.2} mm")
+                });
+            *message = match (source.finish_stock, witness.as_deref()) {
+                (
+                    Some(FinishStockEvidence {
+                        dimension: FinishStockLimit::Depth,
+                        observed_mm: Some(height),
+                        configured_limit_mm,
+                        checked_limit_mm: checked,
+                        ..
+                    }),
+                    Some(at),
+                ) => {
+                    let tolerance = checked - configured_limit_mm;
+                    format!(
+                        "Incoming stock stands {height:.2} mm above the floor {at}. The stock check allows {checked:.2} mm including {tolerance:.2} mm of tolerance."
                     )
-                } else {
-                    format!("{} Check {at}.", source.message)
                 }
-            } else {
-                source.message.clone()
+                (_, Some(at)) => format!("{} Check {at}.", source.message),
+                (_, None) => source.message.clone(),
             };
-            message.push_str(" Rough this area first by adding or enabling a roughing operation.");
+            if source.kind == PlanErrorKind::ExcessFinishStock {
+                message
+                    .push_str(" Rough this area first by adding or enabling a roughing operation.");
+            }
             return error;
         }
         if source.kind != PlanErrorKind::NoAdmissibleEntry {

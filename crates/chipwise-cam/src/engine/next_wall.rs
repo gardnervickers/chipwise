@@ -348,7 +348,7 @@ impl NextPlanner for Planner {
             input.resolved_setup,
             |links| match chain(&job, links.clone()) {
                 Err(NextPlanError::Pipeline { source, .. })
-                    if source.kind == PlanErrorKind::ExcessFinishStock =>
+                    if source.kind.is_finish_stock_refusal() =>
                 {
                     // An inside turn can move the cutter centre in two
                     // directions at once. Retry with smaller radial
@@ -478,7 +478,7 @@ pub(super) fn link_error(mut error: NextPlanError, setup: &Value) -> NextPlanErr
     if let NextPlanError::Pipeline {
         source, message, ..
     } = &mut error
-        && source.kind == PlanErrorKind::ExcessFinishStock
+        && source.kind.is_finish_stock_refusal()
     {
         *message = source.message.clone();
         if let Some(point) = source.location

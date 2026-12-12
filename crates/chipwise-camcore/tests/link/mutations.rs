@@ -14,7 +14,10 @@ use crate::{
     axis::{Admissible, ChartNormal},
     chart::PlaneChart,
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, resolve},
+    pipeline::{
+        CollisionResponse, FinishStockLimit, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind,
+        resolve,
+    },
 };
 
 use super::{
@@ -201,6 +204,16 @@ fn finish_stock_refuses_excess_height_with_a_midspan_off_axis_witness() {
     let point = error.location.unwrap();
     assert!(point.x.abs() < 0.01 && (0.1..0.2).contains(&point.y));
     assert_eq!(point.z, 0.0);
+    let evidence = error.finish_stock.expect("depth evidence");
+    assert_eq!(evidence.dimension, FinishStockLimit::Depth);
+    assert!((evidence.observed_mm.unwrap() - 1.).abs() < 0.005);
+    assert_eq!(evidence.configured_limit_mm, 0.2);
+    assert_eq!(evidence.checked_limit_mm, 0.2 + audit::BUDGET.total());
+    let finding = error.finding();
+    assert_eq!(finding.class, chipwise_finding::Class::Excess);
+    assert_eq!(finding.limit, Some(0.2));
+    assert_eq!(finding.observed, evidence.observed_mm);
+    assert_eq!(finding.at.unwrap().xyz, point.to_array());
     assert!(
         error.message.contains("Incoming stock stands 1.00 mm"),
         "{error}"
@@ -226,6 +239,16 @@ fn finish_stock_allows_a_shallow_skin_and_refuses_a_deeper_full_width_slot() {
                 crate::pipeline::PlanErrorKind::ExcessFinishStock
             );
             assert!(error.location.is_some());
+            let evidence = error.finish_stock.expect("width evidence");
+            assert_eq!(evidence.dimension, FinishStockLimit::Width);
+            let immersion = evidence.observed_mm.unwrap();
+            assert!((0.415..0.425).contains(&immersion), "{evidence:?}");
+            assert_eq!(evidence.configured_limit_mm, 0.2);
+            assert_eq!(evidence.checked_limit_mm, 0.2 + audit::BUDGET.total());
+            let finding = error.finding();
+            assert_eq!(finding.class, chipwise_finding::Class::Excess);
+            assert_eq!(finding.observed, Some(immersion));
+            assert_eq!(finding.limit, Some(0.2));
             assert!(
                 error
                     .message
@@ -236,6 +259,35 @@ fn finish_stock_allows_a_shallow_skin_and_refuses_a_deeper_full_width_slot() {
             assert!(result.unwrap().0.cutting_length() > 0.0);
         }
     }
+}
+
+#[test]
+fn finish_stock_unresolved_wall_sweep_has_no_excess_measurement() {
+    let coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.2, 0.1, -0.4),
+            max: Point3::new(0.2, 0.2, 1.0),
+        },
+        vec![row(0, -Point3::X, Point3::X)],
+    );
+    let stock = AnalyticStock::new(coupon.blank, 0.02).unwrap();
+    let mut options = finish_options(0.2);
+    options.finish_wall_stock = true;
+    // A checked wall band wider than the cutter radius leaves no axial
+    // sweep cylinder. The query cannot certify that band.
+    options.finish_stock.as_mut().unwrap().max_width_mm = 0.3;
+    let error = coupon.try_plan(&stock, options, None).unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::FinishStockUnresolved);
+    let evidence = error.finish_stock.unwrap();
+    assert_eq!(evidence.dimension, FinishStockLimit::Width);
+    assert_eq!(evidence.configured_limit_mm, 0.3);
+    assert_eq!(evidence.checked_limit_mm, 0.3 + audit::BUDGET.total());
+    assert_eq!(evidence.observed_mm, None);
+    let finding = error.finding();
+    assert_eq!(finding.code.as_str(), "plan.finish_stock_unresolved");
+    assert_eq!(finding.class, chipwise_finding::Class::Inconclusive);
+    assert_eq!(finding.observed, None);
+    assert_eq!(finding.at.unwrap().xyz, error.location.unwrap().to_array());
 }
 
 fn finish_options(max_depth_mm: f64) -> LinkOptions {

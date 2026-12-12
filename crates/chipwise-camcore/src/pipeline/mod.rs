@@ -28,7 +28,8 @@ pub use env::{
     PoseObstacles, ProgressSink,
 };
 pub use error::{
-    EntryBlock, FinishStockLimit, LinkRefusal, PlanError, PlanErrorKind, Stage, point_text,
+    EntryBlock, FinishStockEvidence, FinishStockLimit, LinkRefusal, PlanError, PlanErrorKind,
+    Stage, point_text,
 };
 pub use fingerprint::{
     CAMCORE_FINGERPRINT_VERSION, Fingerprint, FingerprintHasher, StockFingerprint, op_fingerprint,
