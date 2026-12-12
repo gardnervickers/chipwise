@@ -119,33 +119,97 @@ pub struct SetupEnvelope {
     /// A round bar that also encloses the stock: the ends of its axis and
     /// its radius in mm.
     pub bar: Option<(Point3, Point3, f64)>,
-    /// Box around each obstacle, with the distance in mm to keep from it.
-    pub obstacles: Vec<(Aabb3, f64)>,
+    /// Hull of each obstacle, with the distance in mm to keep from it.
+    pub obstacles: Vec<(Hull, f64)>,
+}
+
+/// Points whose convex hull holds a body, so that along every direction
+/// the body reaches no higher than they do. Where the body's own points
+/// are known they do not depend on how the part frame is turned, as the
+/// corners of a part-frame box around it do.
+#[derive(Debug, Clone)]
+pub struct Hull {
+    points: std::sync::Arc<[Point3]>,
+    last: std::sync::Arc<std::sync::Mutex<Option<(Unit3, f64)>>>,
+}
+
+impl PartialEq for Hull {
+    fn eq(&self, other: &Self) -> bool {
+        self.points == other.points
+    }
+}
+
+impl Hull {
+    /// The hull of `points`, or `None` when there are none.
+    pub fn new(points: Vec<Point3>) -> Option<Self> {
+        (!points.is_empty()).then(|| Self {
+            points: points.into(),
+            last: Default::default(),
+        })
+    }
+
+    /// All generating points, including interior vertices.
+    pub fn points(&self) -> &[Point3] {
+        &self.points
+    }
+
+    /// Greatest height from the part origin. Consecutive locked-axis rapid
+    /// checks share a direction. A nearby axis can have a different extreme.
+    pub fn support(&self, axis: Unit3) -> f64 {
+        let mut last = self.last.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some((_, height)) = last.filter(|(previous, _)| *previous == axis) {
+            return height;
+        }
+        let height = self
+            .points
+            .iter()
+            .map(|point| axis.get().dot(*point))
+            .fold(f64::NEG_INFINITY, f64::max);
+        *last = Some((axis, height));
+        height
+    }
+}
+
+impl From<Aabb3> for Hull {
+    /// The box's eight corners.
+    fn from(bounds: Aabb3) -> Self {
+        Self {
+            last: Default::default(),
+            points: (0..8)
+                .map(|corner| {
+                    Point3::from_array(std::array::from_fn(|i| {
+                        if corner & (1 << i) == 0 {
+                            bounds.min[i]
+                        } else {
+                            bounds.max[i]
+                        }
+                    }))
+                })
+                .collect(),
+        }
+    }
 }
 
 impl SetupEnvelope {
     /// The greatest height of the setup along `axis` from the part origin,
     /// in mm, with each obstacle's distance.
     pub fn top(&self, axis: Unit3) -> f64 {
-        let axis = axis.get();
-        let support = |bounds: &Aabb3| {
-            axis.dot(Vec3::from_array(std::array::from_fn(|i| {
-                if axis[i] < 0.0 {
-                    bounds.min[i]
-                } else {
-                    bounds.max[i]
-                }
-            })))
-        };
+        let direction = axis.get();
+        let boxed = direction.dot(Vec3::select(
+            direction.cmplt(Vec3::ZERO),
+            self.stock.min,
+            self.stock.max,
+        ));
         let stock = self
             .bar
             .and_then(|(start, end, radius)| {
                 let along = Unit3::new(end - start)?.get();
+                let axis = axis.get();
                 Some(axis.dot(start).max(axis.dot(end)) + radius * axis.cross(along).length())
             })
-            .map_or(support(&self.stock), |bar| bar.min(support(&self.stock)));
-        self.obstacles.iter().fold(stock, |top, (bounds, margin)| {
-            top.max(support(bounds) + margin)
+            .map_or(boxed, |bar| bar.min(boxed));
+        self.obstacles.iter().fold(stock, |top, (hull, margin)| {
+            top.max(hull.support(axis) + margin)
         })
     }
 }
