@@ -736,6 +736,19 @@ impl PlanarLevels<'_> {
     }
 }
 
+/// When looking for stock left above a cut, an oblique plane can see a
+/// skin up to the stock model's sampling error. Grid-normal reads are
+/// exact axially, including a skim thinner than that error (#172). This
+/// adjustment is only for deciding what to rough, never for clearance.
+pub fn floor_read_lift(frame: &PlaneFrame, sampling_error: f64) -> f64 {
+    let normal = frame.to_matrix().z_axis.truncate();
+    if normal.to_array().iter().filter(|v| v.abs() > 1e-12).count() == 1 {
+        0.0
+    } else {
+        sampling_error
+    }
+}
+
 /// The planar section of `stock` at a roughing level's depth, within the
 /// window a picked operation plans in. Levels are sectioned from the
 /// operation's incoming stock when they are scheduled and from the stock as
@@ -778,10 +791,16 @@ pub fn stock_section(
     // A cut made at this depth, by this operation or an earlier one, leaves
     // the stock's surface in the plane itself, where the planar section
     // still reads it as stock. Only what also stands strictly above the
-    // plane is material for a tip at this depth; that read is exact along
-    // the tool axis.
+    // plane is material for a tip at this depth. On a tilted plane, a
+    // skim thinner than the sampling error can be missed here.
     let clip = window.unwrap_or(planar.bounds()).expanded(pitch);
-    let Ok(above) = stock.section_above(&frame, Some(clip), pitch) else {
+    let lift = floor_read_lift(&frame, stock.sampling_error());
+    let above_frame = if lift > 0.0 {
+        plane_frame(ctx, depth + lift)?
+    } else {
+        frame
+    };
+    let Ok(above) = stock.section_above(&above_frame, Some(clip), pitch) else {
         return Ok(planar);
     };
     let options = OffsetOptions {

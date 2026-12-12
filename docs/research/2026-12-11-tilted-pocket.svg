@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="984" height="524" viewBox="0 0 984 524">
+  <title>Adaptive Wavefront on a 28° plate with a 2 mm pocket</title>
+  <desc>Posted replay stock at X = 0, before the first cut and after the last. At each 0.1 mm cell centre SweptStock.contains was evaluated at times −1 and positive infinity. The amber line is the nominal STEP cross section, the blue fill is stock, and pale grey marks removed material.</desc>
+  <rect width="984" height="524" fill="#fff"/>
+  <g font-family="Helvetica, Arial, sans-serif" fill="#153348">
+    <text x="40" y="41" font-size="27" font-weight="700">Adaptive Wavefront at 28°</text>
+    <text x="946" y="41" text-anchor="end" font-size="16">Posted replay  ·  Section at X = 0 mm</text>
+    <path d="M40 60H944" stroke="#cedbe0"/>
+    
+    <g transform="translate(30 118)">
+      <text x="9" y="-18" font-size="20" font-weight="600">Before roughing</text>
+      <g transform="scale(2)">
+        <path fill="#eaf1f4" d="M9 10h204v152H9Z"/>
+        <path fill="#41657f" shape-rendering="crispEdges" d="M9 10h204v152H9Z"/>
+        <path transform="translate(125 115) rotate(-28)" d="M-100 0V-60H-70V-40H70V-60H100V0Z" fill="none" stroke="#ffb568" stroke-width="1.4" stroke-linejoin="round"/>
+      </g>
+    </g>
+    
+    <g transform="translate(514 118)">
+      <text x="9" y="-18" font-size="20" font-weight="600">After roughing</text>
+      <g transform="scale(2)">
+        <path fill="#eaf1f4" d="M9 10h204v152H9Z"/>
+        <path fill="#166c77" shape-rendering="crispEdges" d="M185 12h2v2H185ZM181 14h8v2H181ZM178 16h11v1H178ZM177 17h12v1H177ZM174 18h17v2H174ZM170 20h21v1H170ZM170 21h22v1H170ZM166 22h27v2H166ZM162 24h31v1H162ZM162 25h32v1H162ZM158 26h37v1H158ZM212 26h1v1H212ZM158 27h37v1H158ZM211 27h2v1H211ZM156 28h40v1H156ZM208 28h5v1H208ZM156 29h41v1H156ZM207 29h6v1H207ZM156 30h43v1H156ZM204 30h9v1H204ZM156 31h43v1H156ZM203 31h10v1H203ZM157 32h56v1H157ZM158 33h55v3H158ZM159 36h54v1H159ZM160 37h53v3H160ZM162 40h51v4H162ZM164 44h49v3H164ZM163 47h50v1H163ZM160 48h53v2H160ZM156 50h57v2H156ZM152 52h61v2H152ZM148 54h65v2H148ZM145 56h68v1H145ZM144 57h69v1H144ZM142 58h71v1H142ZM141 59h72v1H141ZM138 60h75v1H138ZM137 61h76v1H137ZM134 62h79v1H134ZM133 63h80v1H133ZM130 64h83v2H130ZM126 66h87v2H126ZM122 68h91v2H122ZM118 70h95v2H118ZM114 72h99v2H114ZM111 74h102v1H111ZM110 75h103v1H110ZM108 76h105v1H108ZM107 77h106v1H107ZM104 78h109v1H104ZM103 79h110v1H103ZM100 80h113v1H100ZM99 81h114v1H99ZM96 82h117v2H96ZM92 84h121v2H92ZM88 86h125v2H88ZM84 88h129v2H84ZM81 90h132v1H81ZM80 91h133v1H80ZM34 92h4v1H34ZM77 92h136v1H77ZM34 93h4v1H34ZM76 93h137v1H76ZM31 94h7v1H31ZM73 94h140v1H73ZM30 95h8v1H30ZM72 95h141v1H72ZM27 96h13v1H27ZM70 96h143v1H70ZM26 97h14v1H26ZM69 97h144v1H69ZM23 98h17v1H23ZM66 98h147v1H66ZM22 99h19v1H22ZM66 99h147v1H66ZM19 100h23v1H19ZM62 100h151v1H62ZM18 101h24v1H18ZM62 101h151v1H62ZM16 102h26v1H16ZM58 102h155v1H58ZM16 103h27v1H16ZM58 103h155v1H58ZM13 104h31v1H13ZM54 104h159v1H54ZM12 105h32v1H12ZM54 105h159v1H54ZM9 106h36v1H9ZM51 106h162v1H51ZM9 107h37v1H9ZM50 107h163v1H50ZM9 108h37v1H9ZM47 108h166v1H47ZM9 109h204v9H9ZM11 118h202v4H11ZM13 122h200v4H13ZM15 126h198v4H15ZM16 130h197v2H16ZM13 132h200v1H13ZM12 133h201v1H12ZM9 134h204v28H9Z"/>
+        <path transform="translate(125 115) rotate(-28)" d="M-100 0V-60H-70V-40H70V-60H100V0Z" fill="none" stroke="#ffb568" stroke-width="1.4" stroke-linejoin="round"/>
+      </g>
+    </g>
+    <g transform="translate(710 273) rotate(-28)">
+      <path d="M0 -83V-12" stroke="#153348" stroke-width="2.5"/>
+      <path d="M0 0L-6 -15H6Z" fill="#153348"/>
+    </g>
+    <text x="546" y="197" font-size="16">Tool axis</text>
+    <path d="M42 480H78" stroke="#ffb568" stroke-width="4"/>
+    <text x="88" y="486" font-size="16">STEP profile</text>
+    <rect x="224" y="471" height="18" width="30" fill="#eaf1f4" stroke="#b8c7cf"/>
+    <text x="264" y="486" font-size="16">Removed stock</text>
+    <text x="944" y="486" text-anchor="end" font-size="16">2 mm pocket  ·  0.2 mm floor allowance</text>
+  </g>
+</svg>

@@ -157,6 +157,63 @@ fn levels_follow_the_committed_stock_to_the_allowance_floor() {
 }
 
 #[test]
+fn roughing_discounts_sampling_error_only_on_oblique_floors() {
+    let analytic = AnalyticStock::new(box_stock(Point3::new(6., 2., 4.)), 0.05).unwrap();
+    let blank = DexelStock::from_analytic(
+        &analytic,
+        DexelSettings {
+            spacing: Some(0.04),
+            finish_tolerance: 0.05,
+        },
+    )
+    .unwrap();
+    let tool = tool();
+    let tool_id = ToolId("flat".into());
+    let mut tools = ToolTable::new();
+    tools.insert(tool_id.clone(), tool.clone());
+    let op = OpId("roughing".into());
+    let cancellation = CancellationToken::default();
+    let origin = Point3::new(3., 1., 2.6);
+    for angle in [0., 0.37, -0.61] {
+        let rotation = DQuat::from_rotation_x(angle);
+        let frame = Rigid::from_rotation_translation(rotation, origin).unwrap();
+        let chart = PlaneChart::new(frame);
+        let cut = Toolpath {
+            op: OpId("first".into()),
+            tool: tool_id.clone(),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::new(rotation * Vec3::Z).unwrap(),
+                moves: vec![Move {
+                    curve: Curve3::line(origin - 5. * Vec3::X, origin + 5. * Vec3::X).unwrap(),
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(500.),
+                    tag: Default::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        let stock = blank
+            .commit(&cut, &tools, CommitOptions::default())
+            .unwrap();
+        let ctx = context(&chart, &stock, tool.cutter(), &op, &cancellation);
+        let stands = |depth| {
+            stock_section(&ctx, &stock, depth)
+                .unwrap()
+                .signed_clearance(Point2::ZERO)
+                > 0.
+        };
+        assert!(!stands(0.), "re-cut at {angle}");
+        // A real layer thicker than the sampling uncertainty remains
+        // visible at any angle. Axial rays also preserve thin skims.
+        let error = stock.sampling_error();
+        assert!(stands(-3. * error), "missed stock at {angle}");
+        if angle == 0. {
+            assert!(stands(-0.25 * error));
+        }
+    }
+}
+
+#[test]
 fn axial_limit_is_inclusive_and_honours_cancellation() {
     let stock = AnalyticStock::new(box_stock(Point3::new(2., 2., 10.)), 0.05).unwrap();
     let part = Fixture::box_from_bounds("part", Point3::ZERO, Point3::ONE)

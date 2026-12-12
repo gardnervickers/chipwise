@@ -22,7 +22,7 @@ use chipwise_geom::{
 use chipwise_ops_prismatic::{
     adaptive::{
         AdaptiveSection, LevelFamily, MAX_LEVELS, PlanarBore, PlanarFloor, PlanarLevels,
-        RoughingLevel, RoughingParams, refined_sections, stock_section,
+        RoughingLevel, RoughingParams, floor_read_lift, refined_sections, stock_section,
     },
     facing::CutDirection,
 };
@@ -278,12 +278,16 @@ impl<'a> Recipe<'a> {
         // A plunge through cleared space is published as a Link.
         let entry_feed = stamp(1, &[Kind::Plunge, Kind::Link])?;
         let ramp_feed = stamp(2, &[Kind::Ramp])?;
-        // A picked floor bounds the levels itself, so feature floors and
-        // reserved bores apply to whole-blank roughing only. The floors are
-        // resolved along the setup's axis, so an indexed operation, which
-        // cuts along its own, steps evenly instead.
-        let floors = if region.is_some() || input.operation.orientation().is_some() {
+        // A pick supplies its own levels. Whole-blank roughing must land
+        // on the flats facing the tool, in the chart used for its cuts.
+        let floors = if region.is_some() {
             Vec::new()
+        } else if input.operation.orientation().is_some() {
+            chipwise_cam::plan::indexed_roughing_floors(
+                input.part,
+                input.operation_setup,
+                params.floor,
+            )?
         } else {
             input
                 .geometry
@@ -693,8 +697,8 @@ impl<'a> Recipe<'a> {
     /// any cut at its depth this is the section the level was scheduled
     /// with, read again. After one, the stock's surface lies in the plane
     /// itself, so the footprint of what stands strictly above the plane is
-    /// taken, inside the level's own stock outline; that read is exact
-    /// along the tool axis.
+    /// taken, inside the level's own stock outline, allowing for the
+    /// stock model's uncertainty on a tilted plane.
     pub(super) fn standing(
         &self,
         ctx: &PatternCtx<'_>,
@@ -723,16 +727,8 @@ impl<'a> Recipe<'a> {
             max: Point2::new(high[0], high[1]),
         }
         .expanded(pitch);
-        let depth = level.depth;
-        let lift = |at| ctx.chart.lift(at, depth).map_err(|err| err.to_string());
-        let centre = lift(Point2::ZERO)?;
-        let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
-        let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
-        let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
-        let above = stock
-            .section_above(&frame, Some(clip), pitch)
-            .map_err(|err| err.to_string())?;
-        polylines(&above.region)
+        let lift = floor_read_lift(&self.frame.frame, stock.sampling_error());
+        stock_above(ctx, judge, level.depth + lift, clip, pitch)
     }
 
     /// Stock whose top lies within `level`'s slab, from its floor up to its
@@ -792,8 +788,9 @@ impl<'a> Recipe<'a> {
             let over = beside(&beside(above, protected), floor);
             standing_removable(&over, &over, rim)
         };
+        let depth = level.depth + floor_read_lift(&self.frame.frame, stock.sampling_error());
         let near = over(
-            &above(level.depth, bounds(low, high, coarse), coarse)?,
+            &above(depth, bounds(low, high, coarse), coarse)?,
             0.75 * coarse,
         );
         let mut near = near.iter().flatten();
@@ -807,7 +804,7 @@ impl<'a> Recipe<'a> {
             )
         });
         let clip = bounds(low, high, 2.0 * coarse);
-        let over = over(&above(level.depth, clip, pitch)?, 1.5 * pitch);
+        let over = over(&above(depth, clip, pitch)?, 1.5 * pitch);
         if over.is_empty() {
             return Ok(over);
         }

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 mod operation_geometry;
 mod prongs;
+pub use operation_geometry::indexed_roughing_floors;
 pub(crate) use operation_geometry::{chamfer_edge_data, picked_exterior};
 pub(crate) use prongs::join_prongs;
 
