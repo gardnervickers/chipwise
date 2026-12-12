@@ -1320,7 +1320,7 @@ async fn an_assembly_opens_and_another_product_is_picked_as_the_part() {
         )
         .into_bytes()
     };
-    let send = |apply: bool| {
+    let send = |job: &Job, apply: bool, expected| {
         let path = job.path("/model");
         async move {
             let response = request(
@@ -1331,11 +1331,11 @@ async fn an_assembly_opens_and_another_product_is_picked_as_the_part() {
                 None,
             )
             .await;
-            serde_json::from_slice::<Value>(&response_bytes(response, StatusCode::OK).await)
+            serde_json::from_slice::<Value>(&response_bytes(response, expected).await)
                 .unwrap()
         }
     };
-    let checked = send(false).await;
+    let checked = send(&job, false, StatusCode::OK).await;
     assert_eq!(
         checked["report"]["size"]["after"],
         json!([44.0, 34.0, 12.0]),
@@ -1346,7 +1346,13 @@ async fn an_assembly_opens_and_another_product_is_picked_as_the_part() {
         "{checked}"
     );
     assert!(checked["jobId"].is_null());
-    let applied = send(true).await;
+    assert_eq!(checked["report"]["canApply"], false);
+    send(&job, true, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(rev(&get(&job.path("")).await), rev(&added));
+    // With no picks to detach the product switch still creates a job.
+    let clean = Job::upload_empty("bodies-assembly.step", ASSEMBLY).await;
+    clean.plan(1).await;
+    let applied = send(&clean, true, StatusCode::OK).await;
     let moved = format!("/api/jobs/{}", applied["jobId"].as_str().unwrap());
     let planned = timeout(test_wait(), async {
         loop {

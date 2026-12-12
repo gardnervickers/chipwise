@@ -251,7 +251,9 @@ impl Draft {
 
     /// This draft moved onto a changed model: every pick renumbered to the
     /// new part's faces and edges, and what could not be matched reported.
-    pub fn reimport(&self, old: &Part, new: &Part) -> (Draft, Value) {
+    /// A dropped body role is cleared. An unresolved geometry pick has no
+    /// safe default, so only the preview report is available in that case.
+    pub fn reimport(&self, old: &Part, new: &Part) -> (Option<Draft>, Value) {
         use chipwise_cam::reimport;
         let matches = reimport::matches(old, new);
         let mut draft = self.clone();
@@ -330,7 +332,8 @@ impl Draft {
             }
         }
         let report = reimport::report(old, new, &matches, merged);
-        (draft, json!(report))
+        let applicable = report.detached.iter().all(|entry| entry.kind == "body");
+        (applicable.then_some(draft), json!(report))
     }
 
     /// Remove a setup. Its operations go with it only when asked.

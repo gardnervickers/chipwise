@@ -201,11 +201,12 @@ function ModelPanel() {
       <Sec label="Stays attached">
         <p class="note">{detached.length ? `${keep}, except:` : `${keep}. Zeros and toolpaths follow the new shape.`}</p>
         {detached.length > 0 && <Lines items={detached} />}
+        {r.report.canApply === false && <p class="callout bad">Remove or replace the detached geometry picks before applying this model.</p>}
       </Sec>
     </>;
     foot = <div class="jp-foot">
       <button type="button" class="btn quiet" disabled={r.applying} onClick={act('notnow')}>Not now</button>
-      <button type="button" class="btn primary" disabled={r.applying} onClick={() => void useModel()}>{r.applying ? 'Opening…' : r.product != null ? 'Use this part' : 'Use this version'}</button>
+      <button type="button" class="btn primary" disabled={r.applying || r.report.canApply === false} onClick={() => void useModel()}>{r.applying ? 'Opening…' : r.product != null ? 'Use this part' : 'Use this version'}</button>
     </div>;
   }
   return <>
