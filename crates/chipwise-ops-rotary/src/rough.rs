@@ -54,6 +54,16 @@ const STEP_CHORD_MM: f64 = 0.01;
 const STOCK_PITCH_MM: [f64; 2] = [0.25, 1.0];
 /// Poses nearer than this are one pose, in millimetres.
 const SAME_PLACE_MM: f64 = 1e-7;
+
+/// Use the same resolution for chart stations, material levels and pose
+/// deduplication before deriving walls and ramp feeds. A nearest-grid
+/// reading can move half a step either way. The profile reserves this
+/// error in its fit and expands wall brackets toward the lower side.
+fn settled(value: f64) -> f64 {
+    let steps = SAME_PLACE_MM.recip();
+    (value * steps).round() / steps
+}
+
 /// Stations around a ring at which the stock in process is read.
 const RING_STOCK_STATIONS: usize = 72;
 /// Most a ring goes down in one plunge on its way into a level, in mm.
@@ -145,16 +155,29 @@ fn upper(profile: &[[f64; 2]], from: [f64; 2], to: [f64; 2]) -> Vec<[f64; 2]> {
             c_lo.max(c_hi)
         }
     };
-    // The profile between the two positions.
+    // The profile between the two positions. An end on a wall across the
+    // line takes the wall's side toward the other end, a located height:
+    // from the top of the wall the path would slant over the floor beside
+    // it and leave a wedge uncut.
     let mut cut = vec![[lo, height(profile, lo)]];
-    cut.extend(
-        profile
-            .iter()
-            .copied()
-            .filter(|point| point[0] > lo && point[0] < hi),
-    );
     if hi > lo {
-        cut.push([hi, height(profile, hi)]);
+        let after = profile.partition_point(|point| point[0] <= lo);
+        if let Some(&[u, z]) = after.checked_sub(1).map(|last| &profile[last])
+            && u == lo
+        {
+            cut[0][1] = z;
+        }
+        cut.extend(
+            profile
+                .iter()
+                .copied()
+                .filter(|point| point[0] > lo && point[0] < hi),
+        );
+        let at = profile.partition_point(|point| point[0] < hi);
+        cut.push(match profile.get(at) {
+            Some(&[u, z]) if u == hi => [hi, z],
+            _ => [hi, height(profile, hi)],
+        });
     }
     let mut corners: Vec<[f64; 2]> = Vec::with_capacity(cut.len() + 2);
     let mut add = |point: [f64; 2]| {
@@ -211,34 +234,70 @@ fn below(profile: &[[f64; 2]], level: f64) -> Option<[f64; 2]> {
 /// A located guide as a profile that is nowhere lower than the located
 /// heights. A position on it is `first` plus `scale` times the distance
 /// along the guide. An interval without a chord certificate, such as a wall
-/// across the stroke, takes the higher of its ends.
-fn profile(path: &AdaptivePath, first: f64, scale: f64, bottom: f64) -> Profile {
+/// across the stroke, takes the higher of its ends. Positions and heights
+/// are [settled].
+fn profile(
+    path: &AdaptivePath,
+    first: f64,
+    scale: f64,
+    bottom: f64,
+) -> Result<Profile, &'static str> {
+    if path.samples.is_empty() || path.intervals.len() != path.samples.len() - 1 {
+        return Err("The located guide has incomplete intervals.");
+    }
     let mut points = Profile::with_capacity(path.samples.len());
-    let level = |index: usize| bottom + path.samples[index].contact.t;
+    let level = |index: usize| settled(bottom + path.samples[index].contact.t);
     for (index, sample) in path.samples.iter().enumerate() {
-        let u = first + sample.s * scale;
+        let mut u = settled(first + sample.s * scale);
+        if !u.is_finite() || !level(index).is_finite() {
+            return Err("The located guide has a non-finite position or height.");
+        }
         let certified = |interval: usize| {
             matches!(
                 path.intervals.get(interval),
                 None | Some(AdaptiveInterval::Certified { .. })
             )
         };
+        // Carry both sides of a vertical edge together. Even if a
+        // measurement rounded inward the high side still covers the
+        // original bracket. Two high neighbours already cover both sides.
+        let falling = index > 0 && !certified(index - 1) && level(index - 1) > level(index);
+        let rising = !certified(index) && level(index + 1) > level(index);
+        if rising != falling {
+            u += if rising {
+                -SAME_PLACE_MM
+            } else {
+                SAME_PLACE_MM
+            };
+        }
+        if points.last().is_some_and(|prior| prior[0] > u) {
+            return Err("The guide cannot separate adjacent walls at the pose resolution.");
+        }
         // The interval before this sample holds its higher end up to here.
-        if index > 0 && !certified(index - 1) && level(index - 1) > level(index) {
+        if falling {
             points.push([u, level(index - 1)]);
         }
         points.push([u, level(index)]);
-        if !certified(index) && level(index + 1) > level(index) {
+        if rising {
             points.push([u, level(index + 1)]);
         }
     }
-    // Drop points a chord follows within the fit, then raise by the fit.
+    // Drop points a chord follows within the fit, less what settling may
+    // have taken off a height, then raise by the fit.
     let mut keep = vec![false; points.len()];
     let mut spans = vec![(0, points.len() - 1)];
     while let Some((start, end)) = spans.pop() {
         keep[start] = true;
         keep[end] = true;
         let ([u0, z0], [u1, z1]) = (points[start], points[end]);
+        // A fitted segment can shift horizontally by up to one and a
+        // half steps at a wall. Convert that uncertainty to height.
+        let slope = if u1 > u0 {
+            (z1 - z0).abs() / (u1 - u0)
+        } else {
+            0.0
+        };
+        let reserve = (0.5 + 1.5 * slope) * SAME_PLACE_MM;
         let worst = (start + 1..end)
             .map(|i| {
                 let chord = if u1 > u0 {
@@ -250,18 +309,24 @@ fn profile(path: &AdaptivePath, first: f64, scale: f64, bottom: f64) -> Profile 
             })
             .max_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((split, off)) = worst
-            && off > PROFILE_FIT_MM
+            && off > PROFILE_FIT_MM - reserve
         {
             spans.push((start, split));
             spans.push((split, end));
         }
     }
-    points
+    let result: Profile = points
         .into_iter()
         .zip(keep)
         .filter(|(_, keep)| *keep)
         .map(|([u, z], _)| [u, z + PROFILE_FIT_MM])
-        .collect()
+        .collect();
+    for sample in &path.samples {
+        if height(&result, first + sample.s * scale) < bottom + sample.contact.t {
+            return Err("The fitted roughing profile falls below a located height.");
+        }
+    }
+    Ok(result)
 }
 
 /// One line of cut of a level: a stroke along the axis at one arc, or a
@@ -280,7 +345,8 @@ struct Track {
 
 /// The top of the stock under a cutter of a radius along a stroke line that
 /// starts at `start` with the tool along `axis`, at stations from `first`
-/// to `last`. Heights are read from `bottom`, the chart level of `start`.
+/// to `last`. Heights are read from `bottom`, the chart level of `start`,
+/// and [settled].
 fn stock_tops(
     stock: &dyn StockView,
     start: chipwise_geom::Point3,
@@ -326,7 +392,7 @@ fn stock_tops(
                     }
                 }
             }
-            [first + x, bottom + top]
+            [first + x, settled(bottom + top)]
         })
         .collect())
 }
@@ -707,7 +773,9 @@ impl RotaryLevels {
                 Ok(Track {
                     across: *arc,
                     range: self.axial,
-                    profile: profile(&located, first, 1.0, self.bottom_level),
+                    profile: profile(&located, first, 1.0, self.bottom_level).map_err(
+                        |message| Self::error(ctx, PlanErrorKind::ToleranceNotAchievable, message),
+                    )?,
                     stock,
                 })
             })
@@ -791,7 +859,9 @@ impl RotaryLevels {
                         format!("The part could not be located under a ring. {error}"),
                     )
                 })?;
-                Ok(profile(&located, first, 1.0, self.bottom_level))
+                profile(&located, first, 1.0, self.bottom_level).map_err(|message| {
+                    Self::error(ctx, PlanErrorKind::ToleranceNotAchievable, message)
+                })
             })
             .collect::<Result<_, PlanError>>()?;
         let mut rings = Vec::with_capacity(count as usize + 1);
@@ -1220,6 +1290,9 @@ impl Pattern for RotaryLevels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chipwise_contact::{ContactFeature, LocateContact, LocatedSample};
+    use chipwise_cutter::SegmentRole;
+    use chipwise_geom::glam::{DQuat, DVec3};
 
     const STEP: [[f64; 2]; 4] = [[0.0, 1.0], [4.0, 1.0], [4.0, 3.0], [10.0, 3.0]];
 
@@ -1397,5 +1470,316 @@ mod tests {
         assert_eq!(below(&STEP, 4.0), Some([0.0, 10.0]));
         let slope = [[0.0, 0.0], [10.0, 10.0]];
         assert_eq!(below(&slope, 2.5), Some([0.0, 2.5]));
+    }
+
+    #[test]
+    fn a_path_that_ends_on_a_wall_keeps_to_the_floor_beside_it() {
+        // Up to the foot of the rising step at 4 and back, not on a slant
+        // from its top.
+        assert_eq!(
+            upper(&STEP, [0.0, 0.0], [4.0, 0.0]),
+            vec![[0.0, 1.0], [4.0, 1.0]]
+        );
+        assert_eq!(
+            upper(&STEP, [4.0, 0.0], [0.0, 0.0]),
+            vec![[4.0, 1.0], [0.0, 1.0]]
+        );
+        // From the step the other way the top is the floor beside it.
+        assert_eq!(
+            upper(&STEP, [4.0, 0.0], [10.0, 0.0]),
+            vec![[4.0, 3.0], [10.0, 3.0]]
+        );
+        // A falling step at 6, from either side.
+        let fall = [[0.0, 3.0], [6.0, 3.0], [6.0, 1.0], [10.0, 1.0]];
+        assert_eq!(
+            upper(&fall, [10.0, 0.0], [6.0, 0.0]),
+            vec![[10.0, 1.0], [6.0, 1.0]]
+        );
+        assert_eq!(
+            upper(&fall, [0.0, 0.0], [6.0, 0.0]),
+            vec![[0.0, 3.0], [6.0, 3.0]]
+        );
+        // A ramp down onto the foot meets the floor there, as a located
+        // height, and the descent is a ramp, not a plunge from the top.
+        let ramp = upper(&fall, [10.0, 1.5], [6.0, 0.5]);
+        assert_eq!(ramp.last(), Some(&[6.0, 1.0]));
+        assert!(ramp.iter().all(|[_, z]| *z <= 1.5), "{ramp:?}");
+        // Controls: a place on the wall alone is its top; a range short of
+        // the wall or a line above it is unchanged.
+        assert_eq!(upper(&STEP, [4.0, 0.0], [4.0, 0.0]), vec![[4.0, 3.0]]);
+        assert_eq!(
+            upper(&STEP, [0.0, 0.0], [3.5, 0.0]),
+            vec![[0.0, 1.0], [3.5, 1.0]]
+        );
+        assert_eq!(
+            upper(&STEP, [0.0, 5.0], [4.0, 5.0]),
+            vec![[0.0, 5.0], [4.0, 5.0]]
+        );
+    }
+
+    #[test]
+    fn settling_keeps_round_figures_and_every_step_of_precision() {
+        for value in [-0.74, 1.4, -0.8, 0.05, 23.0, -1234.5678] {
+            assert_eq!(settled(value), value);
+            // Rounding errors of any mounting settle back onto it.
+            for ulps in [1, 64, 4096] {
+                let off = f64::EPSILON * value.abs().max(1.0) * f64::from(ulps);
+                assert_eq!(settled(value + off), value, "{value} + {ulps} ulps");
+                assert_eq!(settled(value - off), value, "{value} - {ulps} ulps");
+            }
+            // A change of a step or more is kept: within half a step either
+            // side is the value, beyond it is the next step.
+            assert_eq!(settled(value + 0.4 * SAME_PLACE_MM), value);
+            assert!(settled(value + 0.6 * SAME_PLACE_MM) > value);
+            assert!(settled(value - 0.6 * SAME_PLACE_MM) < value);
+        }
+        assert_eq!(settled(f64::NEG_INFINITY), f64::NEG_INFINITY);
+    }
+
+    /// A bar of revolution as the chart level of a flat tool's tip over a
+    /// stroke's bottom level, by axial position.
+    struct Bar {
+        reference: f64,
+        axial: [f64; 2],
+        bottom: f64,
+        /// Samples at this many even steps along the stroke.
+        samples: u32,
+        height: fn(f64) -> f64,
+        /// Whether a wall stands across the stroke.
+        wall: bool,
+    }
+
+    /// The Ø6 bar of the rotary matrix: a step up at -0.875 onto a round
+    /// of the allowance's radius, between flats 0.4 apart.
+    fn rising(u: f64) -> f64 {
+        let (low, high, round) = (-0.74, -0.34, 0.05);
+        if u < -0.875 {
+            low
+        } else if u < -0.875 + round {
+            let x = -0.875 + round - u;
+            high - round + (round * round - x * x).max(0.0).sqrt()
+        } else {
+            high
+        }
+    }
+
+    /// A Ø46 bar falling 3 mm down a 60° chamfer, with no wall.
+    fn chamfered(u: f64) -> f64 {
+        let (high, low) = (-1.0, -4.0);
+        let start = 2.5;
+        let run = (high - low) / chipwise_trig::tan(60.0_f64.to_radians());
+        if u < start {
+            high
+        } else if u < start + run {
+            high - (u - start) * (high - low) / run
+        } else {
+            low
+        }
+    }
+
+    const MATRIX: Bar = Bar {
+        reference: 3.0,
+        axial: [-1.4, 1.4],
+        bottom: -0.8,
+        samples: 64,
+        height: rising,
+        wall: true,
+    };
+
+    const LARGE: Bar = Bar {
+        reference: REFERENCE,
+        axial: [-17.0, 21.0],
+        bottom: -5.0,
+        samples: 512,
+        height: chamfered,
+        wall: false,
+    };
+
+    /// One stroke of `bar` at `arc`, located as the locator does with the
+    /// bar mounted by `turn` and then `shift`: each position and height is
+    /// measured between mounted points, so its last bits move with the
+    /// mounting. `raise` lifts the whole bar.
+    fn located(bar: &Bar, arc: f64, (turn, shift): (DQuat, DVec3), raise: f64) -> AdaptivePath {
+        let angle = arc / bar.reference;
+        let outward = DVec3::new(0.0, chipwise_trig::cos(angle), chipwise_trig::sin(angle));
+        let mount =
+            |u: f64, level: f64| turn * (DVec3::X * u + outward * (bar.reference + level)) + shift;
+        let axis = Unit3::new(turn * outward).unwrap();
+        let [first, last] = bar.axial;
+        let (start, end) = (mount(first, bar.bottom), mount(last, bar.bottom));
+        let length = start.distance(end);
+        let fraction = |index: u32| f64::from(index) / f64::from(bar.samples);
+        let place = |index: u32| first + (last - first) * fraction(index);
+        let samples = (0..=bar.samples)
+            .map(|index| {
+                let s = length * fraction(index);
+                let u = place(index);
+                let guide = start.lerp(end, s / length);
+                let tip = mount(u, (bar.height)(u) + raise);
+                let contact = LocateContact {
+                    t: (tip - guide).dot(axis.get()),
+                    tip,
+                    touched: true,
+                    triangle: None,
+                    feature: ContactFeature::Facet,
+                    cc_point: tip,
+                    cc_normal: None,
+                    tool_normal: None,
+                    band_index: None,
+                    role: SegmentRole::Cutting,
+                };
+                LocatedSample { s, axis, contact }
+            })
+            .collect::<Vec<_>>();
+        // A jump far steeper than any face of the bar is a wall, bracketed
+        // between two samples without a certificate.
+        let intervals = (0..bar.samples)
+            .map(|index| {
+                let (u, next) = (place(index), place(index + 1));
+                if ((bar.height)(next) - (bar.height)(u)).abs() > 3.0 * (next - u) {
+                    AdaptiveInterval::Transition
+                } else {
+                    AdaptiveInterval::Certified { bound_mm: 0.0 }
+                }
+            })
+            .collect();
+        AdaptivePath {
+            samples,
+            intervals,
+            ..AdaptivePath::default()
+        }
+    }
+
+    /// Mountings materially different from the bar's own: clocked about
+    /// its axis, its axes permuted, and turned about no axis of it and
+    /// shifted.
+    fn mountings() -> [(DQuat, DVec3); 4] {
+        [
+            (DQuat::IDENTITY, DVec3::ZERO),
+            (
+                DQuat::from_axis_angle(DVec3::X, 50.0_f64.to_radians()),
+                DVec3::ZERO,
+            ),
+            (
+                DQuat::from_axis_angle(DVec3::ONE.normalize(), std::f64::consts::TAU / 3.0),
+                DVec3::ZERO,
+            ),
+            (
+                DQuat::from_axis_angle(DVec3::new(1.0, 2.0, 3.0).normalize(), 0.7),
+                DVec3::new(12.5, -7.25, 3.0),
+            ),
+        ]
+    }
+
+    /// The feeds of ramps over the bar from the top of the band at either
+    /// end down to the bottom at the other.
+    fn ramp_feeds(bar: &Bar, profile: &[[f64; 2]]) -> Vec<(MoveKind, f64)> {
+        let feeds = MoveFeeds {
+            cut: 240.0,
+            ramp: 120.0,
+            plunge: 80.0,
+            ..FEEDS
+        };
+        let [first, last] = bar.axial;
+        let place = |[u, level]: [f64; 2]| [u, 0.0, level];
+        let mut each = Vec::new();
+        for (from, to) in [(last, first), (first, last)] {
+            let corners = upper(profile, [from, 0.0], [to, bar.bottom]);
+            each.extend(corners.windows(2).map(|pair| {
+                fed(
+                    &feeds,
+                    bar.reference,
+                    MoveKind::Ramp,
+                    place(pair[0]),
+                    place(pair[1]),
+                )
+            }));
+        }
+        each
+    }
+
+    #[test]
+    fn roughing_frame_reads_a_bar_the_same_however_it_is_mounted() {
+        for bar in [MATRIX, LARGE] {
+            let [first, last] = bar.axial;
+            let period = std::f64::consts::TAU * bar.reference;
+            let read = |arc: f64, mounting, raise| {
+                profile(&located(&bar, arc, mounting, raise), first, 1.0, bar.bottom).unwrap()
+            };
+            let own = read(0.0, mountings()[0], 0.0);
+            assert_eq!(own.first().map(|p| p[0]), Some(first));
+            assert_eq!(own.last().map(|p| p[0]), Some(last));
+            // A wall across the stroke is at one place.
+            let walls = own.windows(2).filter(|pair| pair[0][0] == pair[1][0]);
+            assert_eq!(walls.count(), usize::from(bar.wall), "{own:?}");
+            let feeds = ramp_feeds(&bar, &own);
+            // The steep part of the bar slows the ramp below its feed to
+            // keep to the plunge feed down the tool axis; elsewhere it keeps
+            // its feed.
+            let limited = feeds.iter().filter(|(_, feed)| *feed < 120.0).count();
+            assert!(limited > 0, "{feeds:?}");
+            assert!(feeds.iter().any(|(_, feed)| *feed == 120.0), "{feeds:?}");
+            let as_located = |path: &AdaptivePath| -> Vec<[f64; 2]> {
+                path.samples
+                    .iter()
+                    .map(|sample| [first + sample.s, bar.bottom + sample.contact.t])
+                    .collect()
+            };
+            let unsettled = as_located(&located(&bar, 0.0, mountings()[0], 0.0));
+            let mut departs = 0;
+            for mounting in mountings() {
+                // Every stroke around the bar, mounted any way, reads as the
+                // first does, and so does every feed worked out from it.
+                for arc in [0.0, 0.3 * period, 0.61 * period] {
+                    let path = located(&bar, arc, mounting, 0.0);
+                    let reading = profile(&path, first, 1.0, bar.bottom).unwrap();
+                    assert_eq!(reading, own, "{arc} {mounting:?}");
+                    assert_eq!(ramp_feeds(&bar, &reading), feeds);
+                    departs += usize::from(as_located(&path) != unsettled);
+                }
+            }
+            // Control: the mountings and arcs do move the last bits of what
+            // is located, which unsettled would read as other work.
+            assert!(departs >= 6, "{departs} readings moved");
+            // Control: the bar lifted by a few steps of the precision is
+            // other work, and reads so however it is mounted.
+            for mounting in mountings() {
+                let lifted = read(0.0, mounting, 3.0 * SAME_PLACE_MM);
+                assert_ne!(lifted, own, "{mounting:?}");
+                assert_eq!(lifted, read(0.0, mountings()[0], 3.0 * SAME_PLACE_MM));
+                assert!(lifted.iter().zip(&own).all(|(a, b)| a[1] > b[1]));
+            }
+        }
+    }
+
+    #[test]
+    fn roughing_frame_rejects_missing_or_invalid_interior_samples() {
+        let mut path = located(&LARGE, 0.0, mountings()[0], 0.0);
+        let check = |p: &AdaptivePath| profile(p, LARGE.axial[0], 1.0, LARGE.bottom);
+        assert!(check(&path).is_ok());
+        path.samples[3].contact.t = f64::NAN;
+        assert!(check(&path).is_err());
+        assert!(check(&AdaptivePath::default()).is_err());
+    }
+
+    #[test]
+    fn roughing_frame_expands_the_uncertified_wall_in_either_direction() {
+        for rising in [true, false] {
+            let mut path = located(&LARGE, 0.0, mountings()[0], 0.);
+            path.samples.truncate(4);
+            path.intervals = vec![
+                AdaptiveInterval::Certified { bound_mm: 0. },
+                AdaptiveInterval::Transition,
+                AdaptiveInterval::Certified { bound_mm: 0. },
+            ];
+            for (i, sample) in path.samples.iter_mut().enumerate() {
+                sample.s = i as f64 + if rising { -0.49 } else { 0.49 } * SAME_PLACE_MM;
+                sample.contact.t = if (i >= 2) == rising { 2. } else { 0. };
+            }
+            let result = profile(&path, 0., 1., 0.).unwrap();
+            for sample in &path.samples[1..3] {
+                assert!(height(&result, sample.s) >= 2., "{result:?}");
+            }
+        }
     }
 }
