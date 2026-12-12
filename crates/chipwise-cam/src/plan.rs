@@ -4,6 +4,7 @@
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
 use crate::spec::OpKind;
 use crate::spec::targets::{self as strategy_targets, HOLE_FEATURE_FAMILY};
+use crate::{PlanWarning, PlanWarningCode as Code};
 use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -1063,7 +1064,10 @@ pub(crate) struct Thread {
 }
 
 /// Resolve explicit Specify answers before using STEP annotations or diameter evidence.
-pub(crate) fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thread> {
+pub(crate) fn threads(
+    analysis: &Value,
+    warnings: &mut Vec<PlanWarning>,
+) -> HashMap<String, Thread> {
     use chipwise_part_insight::{
         Confidence, ThreadBasis, ThreadGuess, recognize_thread_diameter, standard_tap_drill,
         thread_size,
@@ -1101,8 +1105,10 @@ pub(crate) fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<S
                 .as_str()
                 .is_some_and(|value| value.starts_with("tapped:"))
             {
-                warnings.push(format!(
-                    "{target}: tapped hole selection has no matching feature"
+                warnings.push(PlanWarning::feature(
+                    Code::TappedSelectionUnmatched,
+                    target,
+                    "tapped hole selection has no matching feature",
                 ));
             }
             continue;
@@ -1128,8 +1134,10 @@ pub(crate) fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<S
             .split_once('@')
             .map_or((answer, None), |(a, b)| (a, Some(b)));
         let Some((major, pitch)) = thread_size(spec) else {
-            warnings.push(format!(
-                "{target}: tapped {spec} has no recognized thread size or pitch"
+            warnings.push(PlanWarning::feature(
+                Code::ThreadSizeUnrecognized,
+                target,
+                format!("tapped {spec} has no recognized thread size or pitch"),
             ));
             continue;
         };
@@ -1137,9 +1145,13 @@ pub(crate) fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<S
             None => None,
             Some(Ok(depth)) if depth.is_finite() && depth >= 0. => Some(depth),
             _ => {
-                warnings.push(format!(
-                    "{target}: tapped '{}' has an unreadable depth; not threaded",
-                    value.as_str().unwrap_or("")
+                warnings.push(PlanWarning::feature(
+                    Code::ThreadDepthUnreadable,
+                    target,
+                    format!(
+                        "tapped '{}' has an unreadable depth; not threaded",
+                        value.as_str().unwrap_or("")
+                    ),
                 ));
                 continue;
             }
@@ -1185,8 +1197,10 @@ pub(crate) fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<S
             guess.thread_depth_mm,
         ) else {
             if guess.basis == ThreadBasis::AuthoredThread {
-                warnings.push(format!(
-                    "{id}: supply the STEP thread's size, pitch and usable length in Specify"
+                warnings.push(PlanWarning::feature(
+                    Code::ThreadDetailsMissing,
+                    id,
+                    "supply the STEP thread's size, pitch and usable length in Specify",
                 ));
             }
             continue;
@@ -1283,7 +1297,7 @@ fn hole_geometry<'a>(
     feature: &Value,
     cx: &Context<'a>,
     thread: Option<&Thread>,
-) -> Result<Result<(&'a str, Hole, Vec<String>), String>, String> {
+) -> Result<Result<(&'a str, Hole, Vec<PlanWarning>), String>, String> {
     let record = &feature["record"];
     let id = feature["id"].as_str().unwrap_or("").to_string();
     let axis0 = unit(v3(&record["axis"])?)?;
@@ -1428,10 +1442,14 @@ fn hole_geometry<'a>(
         };
         hole.exit_clear = Some(clear.map(r));
         if !on_face {
-            warnings.push(format!(
-                "{id}: the through hole ends {} mm short of the part's far face in the {name} setup; \
-                 anything between (a counterbore or chamfer at the far end, a shoulder) is not planned",
-                show(r(bottom[2] - part_bottom))
+            warnings.push(PlanWarning::feature(
+                Code::ThroughHoleShort,
+                &id,
+                format!(
+                    "the through hole ends {} mm short of the part's far face in the {name} setup; \
+                     anything between (a counterbore or chamfer at the far end, a shoulder) is not planned",
+                    show(r(bottom[2] - part_bottom))
+                ),
             ));
         }
     }
@@ -1441,7 +1459,7 @@ fn hole_geometry<'a>(
     Ok(Ok((name, hole, warnings)))
 }
 
-fn attach_thread(hole: &mut Hole, thread: Option<&Thread>, warnings: &mut Vec<String>) {
+fn attach_thread(hole: &mut Hole, thread: Option<&Thread>, warnings: &mut Vec<PlanWarning>) {
     let id = &hole.feature;
     if let Some(thread) = thread {
         let top = hole.bore_top_z;
@@ -1485,16 +1503,24 @@ fn attach_thread(hole: &mut Hole, thread: Option<&Thread>, warnings: &mut Vec<St
                 }
                 hole.thread = Some(target);
             } else if !thread.optional {
-                warnings.push(format!(
-                    "{id}: {} needs a pilot smaller than its major diameter",
-                    thread.spec
+                warnings.push(PlanWarning::feature(
+                    Code::ThreadPilotTooLarge,
+                    id,
+                    format!(
+                        "{} needs a pilot smaller than its major diameter",
+                        thread.spec
+                    ),
                 ));
             }
         } else if !thread.optional {
-            warnings.push(format!(
-                "{id}: {} thread depth exceeds the available {} mm bore or leaves no usable length",
-                thread.spec,
-                show(r(length))
+            warnings.push(PlanWarning::feature(
+                Code::ThreadTooDeep,
+                id,
+                format!(
+                    "{} thread depth exceeds the available {} mm bore or leaves no usable length",
+                    thread.spec,
+                    show(r(length))
+                ),
             ));
         }
     }
@@ -2547,7 +2573,10 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
     let (mut skipped, mut covered, mut warnings) = (vec![], vec![], vec![]);
     let asked = threads(analysis, &mut warnings);
     if mesh.is_none() {
-        warnings.push("no mesh: hole approaches and what lies beyond through holes were not checked against the part".to_string());
+        warnings.push(PlanWarning::job(
+            Code::NoMesh,
+            "no mesh: hole approaches and what lies beyond through holes were not checked against the part",
+        ));
     }
     let skip = |feature: &str, reason: String| json!({"feature": feature, "reason": reason});
     let mut in_slot: Vec<String> = vec![];
@@ -3064,7 +3093,7 @@ fn plan_document(
     setups: Vec<Value>,
     covered: Vec<Value>,
     skipped: Vec<Value>,
-    warnings: Vec<String>,
+    warnings: Vec<PlanWarning>,
 ) -> Value {
     json!({
         "format": PLAN_FORMAT,
@@ -3077,6 +3106,128 @@ fn plan_document(
         "skipped": skipped,
         "warnings": warnings,
     })
+}
+
+#[cfg(test)]
+mod warning_tests {
+    use super::*;
+    use crate::WarningTarget;
+    use serde::Deserialize;
+
+    fn feature(id: &str) -> WarningTarget {
+        WarningTarget::Feature(id.into())
+    }
+
+    #[test]
+    fn a_tapped_answer_warns_on_the_feature_it_names() {
+        let hole = |id: &str| json!({"id":id, "family":HOLE_FEATURE_FAMILY, "record":{}});
+        let analysis = json!({
+            "features": [hole("h/1 a"), hole("h:2")],
+            "resume": {"answers": {
+                "hole.function:gone: 9": "tapped:M6x1",
+                "hole.function:h/1 a": "tapped:Q9",
+                "hole.function:h:2": "tapped:M6x1@deep",
+            }},
+        });
+        let mut warnings = Vec::new();
+        assert!(threads(&analysis, &mut warnings).is_empty());
+        let mut found: Vec<_> = warnings
+            .iter()
+            .map(|w| (w.code, w.target.clone(), w.message.as_str(), w.to_string()))
+            .collect();
+        found.sort_by_key(|(code, ..)| *code as u8);
+        assert_eq!(
+            found,
+            [
+                (
+                    Code::TappedSelectionUnmatched,
+                    feature("gone: 9"),
+                    "tapped hole selection has no matching feature",
+                    "gone: 9: tapped hole selection has no matching feature".into(),
+                ),
+                (
+                    Code::ThreadSizeUnrecognized,
+                    feature("h/1 a"),
+                    "tapped Q9 has no recognized thread size or pitch",
+                    "h/1 a: tapped Q9 has no recognized thread size or pitch".into(),
+                ),
+                (
+                    Code::ThreadDepthUnreadable,
+                    feature("h:2"),
+                    "tapped 'tapped:M6x1@deep' has an unreadable depth; not threaded",
+                    "h:2: tapped 'tapped:M6x1@deep' has an unreadable depth; not threaded".into(),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_thread_that_does_not_fit_its_hole_warns_on_the_hole() {
+        let thread = |full_depth| Thread {
+            spec: "M6x1".into(),
+            designation: "M6×1".into(),
+            major: 6.,
+            pitch: 1.,
+            full_depth: Some(full_depth),
+            drill: Some(5.),
+            basis: chipwise_part_insight::ThreadBasis::AuthoredThread,
+            confidence: chipwise_part_insight::Confidence::High,
+            left_hand: false,
+            optional: false,
+        };
+        // A 7 mm bore from Z0 to Z-5: wider than the thread's major.
+        let mut hole = Hole {
+            feature: "x 7".into(),
+            center: json!([0., 0.]),
+            top_z: 0.,
+            bore_top_z: 0.,
+            bottom_z: -5.,
+            tip_limit_z: None,
+            diameter: 7.,
+            bottom: "flat".into(),
+            exit_clear: None,
+            enlargements: Vec::new(),
+            csink: false,
+            seat: None,
+            thread: None,
+        };
+        let mut warnings = Vec::new();
+        attach_thread(&mut hole, Some(&thread(3.)), &mut warnings);
+        attach_thread(&mut hole, Some(&thread(8.)), &mut warnings);
+        assert!(hole.thread.is_none());
+        assert_eq!(
+            warnings,
+            [
+                PlanWarning::feature(
+                    Code::ThreadPilotTooLarge,
+                    "x 7",
+                    "M6x1 needs a pilot smaller than its major diameter",
+                ),
+                PlanWarning::feature(
+                    Code::ThreadTooDeep,
+                    "x 7",
+                    "M6x1 thread depth exceeds the available 5.0 mm bore or leaves no usable length",
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_plan_document_keeps_each_warning_target() {
+        let warnings = vec![
+            PlanWarning::job(Code::NoMesh, "no mesh: unchecked"),
+            PlanWarning::feature(Code::ThroughHoleShort, "f: 3", "short"),
+        ];
+        let part = Bounds {
+            min: [0.; 3],
+            max: [1.; 3],
+        };
+        let document = plan_document(&json!({}), part, vec![], vec![], vec![], warnings.clone());
+        let read = Vec::<PlanWarning>::deserialize(&document["warnings"]).unwrap();
+        assert_eq!(read, warnings);
+        assert_eq!(read[0].to_string(), "no mesh: unchecked");
+        assert_eq!(read[1].to_string(), "f: 3: short");
+    }
 }
 
 #[cfg(test)]
