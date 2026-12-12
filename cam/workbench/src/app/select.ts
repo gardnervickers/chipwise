@@ -3,7 +3,7 @@
 import { api } from '../api.ts';
 import { findEntity } from '../../contracts/document.js';
 import { aimAt, featurePlans, kindChoice, machineFeature, withTarget } from '../../contracts/proposals.js';
-import { indexes } from './inspect.ts';
+import { holdTool, indexes } from './inspect.ts';
 import { fitSentence, pickerName } from '../../contracts/adder.js';
 import { suggestedOption } from '../../contracts/options.js';
 import { S, redraw, startSig, toast, viewport } from './state.ts';
@@ -79,6 +79,8 @@ export function select(id: string | null) {
     if (entity?.type === 'fixture' || entity?.type === 'setup') showSetup(id!.split(':')[1]);
   }
   update();
+  // Opened, even again, it shows its tool's reach at the first cut.
+  if (op) holdTool();
 }
 
 // Esc on an open toolpath closes it.

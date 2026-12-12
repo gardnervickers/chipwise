@@ -13,7 +13,7 @@ const {seek, planning} = await import('../src/app/plan.ts');
 const {api} = await import('../src/api.ts');
 const view = {
   active:'top', setups:new Map(), setErrors() {}, layers:{}, picking:false, setBodyLook() {}, setSnaps() {}, setPlanes() {}, setLines() {}, setTurn() {},
-  setEditing() {}, previewTool() {}, setAxis() {}, emphasize() {}, showPath() {},
+  setEditing() {}, previewTool() {}, holdTool() {}, setAxis() {}, emphasize() {}, showPath() {},
   activate(id) { this.active = id; },
   setPlayhead(id) { this.active = id; },
 };

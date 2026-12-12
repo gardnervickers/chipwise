@@ -160,7 +160,7 @@ export function Timeline() {
         onClick={() => { S.showLoads = !S.showLoads; redraw(); }}>Loads</button>
       <span class="speed" role="group" aria-label="Playback speed">
         <button onClick={() => stepSpeed(-1)} disabled={S.speed === SPEEDS[0]} title="Slower ( [ key )" aria-label="Slower">−</button>
-        <select value={String(S.speed)} title="Playback speed. 1× is real machine time." aria-label="Playback speed"
+        <select value={String(S.speed)} title="Playback speed. 1× runs moves in real time. Tool changes are skipped." aria-label="Playback speed"
           onChange={(e) => { setSpeed(Number((e.currentTarget as HTMLSelectElement).value)); (e.currentTarget as HTMLSelectElement).blur(); }}>
           {SPEEDS.map((v) => <option key={v} value={String(v)}>{v}×</option>)}
         </select>

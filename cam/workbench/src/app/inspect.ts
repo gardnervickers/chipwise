@@ -80,6 +80,7 @@ export function openTab(id: string) {
   closeDial();
   S.ostep = {op:op.id, open:id};
   update();
+  holdTool();
 }
 
 // Keys 1 to 5 jump straight to a tab.
@@ -101,6 +102,7 @@ export function toolChosen() {
   const {groups} = opGroups(op);
   const group = groups.find(({core}: any) => core.some(isTool));
   if (!group || S.ostep?.open !== group.step.id) return;
+  holdTool();
   const problem = problemStep(groups, op, {needsTargets:needsTargets(op, Boolean(op.targets && Object.keys(op.targets).length))});
   const next = nextNeeding(groups, group.step.id, (step: string) => step === problem);
   if (next) openTab(next);
@@ -135,6 +137,13 @@ export function syncToolPreview() {
   }
   const setup = tool && S.job?.setups.find((s) => s.ops.some((o) => o.id === shown!.id));
   viewport.previewTool(setup ? {setup:setup.id, op:shown!.id} : null);
+}
+
+// Opening a toolpath, its Tool tab or a tool for it while paused stands the
+// tool at the first cut to judge its reach. While playing, the tool stays
+// where the machine has it.
+export function holdTool() {
+  if (!S.playing) viewport.holdTool();
 }
 
 function shownOp() {
