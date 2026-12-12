@@ -504,14 +504,17 @@ impl WindingRange {
     }
 }
 
+/// Rank rotary solutions at nanodegree resolution, without changing the
+/// angles tested for travel or written to a program. Comparing each pair
+/// against an epsilon would give non-transitive ties. Fold signed zero.
+fn rotary_rank(degrees: f64) -> f64 {
+    (degrees * 1e9).round() + 0.0
+}
+
 fn compare_continuity(near: f64, a: f64, b: f64) -> std::cmp::Ordering {
-    let da = (near - a).abs();
-    let db = (near - b).abs();
-    if (da - db).abs() <= AXIS_EPS {
-        a.total_cmp(&b)
-    } else {
-        da.total_cmp(&db)
-    }
+    rotary_rank((near - a).abs())
+        .total_cmp(&rotary_rank((near - b).abs()))
+        .then_with(|| a.total_cmp(&b))
 }
 
 /// Intersect periodic XYZ joint travel along one free rotary axis.

@@ -16,7 +16,6 @@ use super::{Context, Location, LowerStage, LoweringError};
 const MAX_STATES: usize = 4096;
 const ANGULAR_EPS: f64 = 1e-9;
 const WINDING_COST_PER_TURN: f64 = 0.005;
-
 #[derive(Clone, Copy)]
 pub(super) enum Arrival {
     Entry,
@@ -154,10 +153,14 @@ impl Cost {
         )
     }
 
+    /// Compare accumulated time at nanosecond resolution. Rounding each
+    /// edge would accumulate bias. Only the ranking uses this resolution,
+    /// leaving elapsed time and the next frontier at full precision.
     fn compare(self, other: Self) -> Ordering {
+        let tick = |cost: Self| (cost.seconds * 1e9).round();
         self.rewind_priority()
             .cmp(&other.rewind_priority())
-            .then_with(|| self.seconds.total_cmp(&other.seconds))
+            .then_with(|| tick(self).total_cmp(&tick(other)))
     }
 }
 
@@ -230,12 +233,23 @@ impl Context<'_> {
         })
     }
 
+    /// Equivalent states retain the best verified arrival. Use one
+    /// ordering for pruning, intermediate choices and the final layer.
     fn retain_label(
         &self,
         labels: &mut Vec<Label>,
+        earlier: &[Label],
         label: Label,
         edge_clear: impl FnOnce(&State) -> Result<bool, LoweringError>,
     ) -> Result<bool, LoweringError> {
+        // Whether `old` is kept over `new`.
+        let keeps = |old: &Label, new: &Label| {
+            old.cost
+                .compare(new.cost)
+                .then_with(|| self.tie_order(old, new, earlier))
+                .then_with(|| old.cost.seconds.total_cmp(&new.cost.seconds))
+                .is_le()
+        };
         let equivalent = |other: &Label| {
             // An unbounded axis's turn count affects the soft winding cost but
             // cannot justify adding a higher-priority cutting interruption.
@@ -258,7 +272,7 @@ impl Context<'_> {
         let mut existing = None;
         let mut multiple = false;
         for (i, other) in labels.iter().enumerate().filter(|(_, old)| equivalent(old)) {
-            if !label.cost.compare(other.cost).is_lt() {
+            if keeps(other, &label) {
                 return Ok(true);
             }
             if existing.is_none() {
@@ -281,6 +295,51 @@ impl Context<'_> {
             labels.push(label);
         }
         Ok(true)
+    }
+
+    /// The order that settles tied labels of equivalent states: the state,
+    /// then a direct arrival before a rewind, then the state it came from
+    /// and the rewind's anchor, each angle read to angular resolution.
+    /// `select` visits arrivals in this order, so a later tie is dropped
+    /// before its edge is certified.
+    fn tie_order(&self, a: &Label, b: &Label, earlier: &[Label]) -> Ordering {
+        let joints = |x, y| self.rotary_order(x, y);
+        let from = |label: &Label| earlier[label.previous].state.joints;
+        joints(a.state.joints, b.state.joints)
+            .then_with(|| a.rewind.is_some().cmp(&b.rewind.is_some()))
+            .then_with(|| joints(from(a), from(b)))
+            .then_with(|| match (&a.rewind, &b.rewind) {
+                (Some(x), Some(y)) => joints(x.joints, y.joints),
+                _ => Ordering::Equal,
+            })
+    }
+
+    fn rotary_order(&self, a: Joints, b: Joints) -> Ordering {
+        self.machine
+            .rotaries()
+            .iter()
+            .map(|axis| {
+                let i = axis.name.index();
+                crate::rotary_rank(a[i]).total_cmp(&crate::rotary_rank(b[i]))
+            })
+            .find(|order| order.is_ne())
+            .unwrap_or(Ordering::Equal)
+    }
+
+    /// Visit likely winners first so a discarded tie needs no sweep.
+    fn joint_order(&self, labels: &[Label]) -> Vec<usize> {
+        let mut order: Vec<_> = (0..labels.len()).collect();
+        order.sort_by(|&a, &b| self.rotary_order(labels[a].state.joints, labels[b].state.joints));
+        order
+    }
+
+    fn cheapest(&self, costs: &[Cost], joints: impl Fn(usize) -> Joints) -> Option<usize> {
+        (0..costs.len()).min_by(|&a, &b| {
+            costs[a]
+                .compare(costs[b])
+                .then_with(|| self.rotary_order(joints(a), joints(b)))
+                .then_with(|| costs[a].seconds.total_cmp(&costs[b].seconds))
+        })
     }
 
     fn candidates(
@@ -403,7 +462,8 @@ impl Context<'_> {
         if let Some(axis) = hold {
             reference[axis.index()] = start.joints[axis.index()];
         }
-        self.candidates(&node, &bases, reference, hold, false)?
+        let mut states: Vec<_> = self
+            .candidates(&node, &bases, reference, hold, false)?
             .into_iter()
             .filter(|state| {
                 (state.branch.connects(start.branch) || self.crosses_pole(start, state))
@@ -411,10 +471,16 @@ impl Context<'_> {
                     && self.has_short_step(start.joints, state.joints)
                     && self.has_short_step(state.joints, end.joints)
             })
-            .min_by(|a, b| {
-                self.axis_cost(near, a.joints)
-                    .total_cmp(&self.axis_cost(near, b.joints))
+            .collect();
+        let costs: Vec<_> = states
+            .iter()
+            .map(|state| Cost {
+                seconds: self.axis_cost(near, state.joints),
+                ..Cost::default()
             })
+            .collect();
+        self.cheapest(&costs, |i| states[i].joints)
+            .map(|i| states.swap_remove(i))
             .ok_or_else(|| {
                 if hold.is_some() {
                     LoweringError::Singular { at: node.at }
@@ -657,7 +723,8 @@ pub(super) fn select(
         } else {
             ctx.bases(to)?
         };
-        for (previous, path) in earlier.iter().enumerate() {
+        let visits = ctx.joint_order(earlier);
+        for (previous, path) in visits.iter().map(|&i| (i, &earlier[i])) {
             let start = &path.state;
             let candidates = if matches!(to.arrival, Arrival::Fixed) {
                 let mut state = start.clone();
@@ -676,6 +743,7 @@ pub(super) fn select(
                     let via = reposition.filter(|_| ctx.changes_winding(start, &state));
                     let retained = ctx.retain_label(
                         &mut labels,
+                        earlier,
                         Label {
                             cost: Cost {
                                 seconds: path.cost.seconds
@@ -731,7 +799,7 @@ pub(super) fn select(
             // Preserve the legacy cost for profiles without winding policy. For
             // bounded windings, prefer clearance and pass breaks before cutting.
             let interrupts = winding_policy && !at_clearance;
-            for (previous, path) in earlier.iter().enumerate() {
+            for (previous, path) in visits.iter().map(|&i| (i, &earlier[i])) {
                 for alternate in
                     ctx.candidates(from, anchor_bases, path.state.joints, None, reuse_clearance)?
                 {
@@ -755,6 +823,7 @@ pub(super) fn select(
                         }
                         let retained = ctx.retain_label(
                             &mut labels,
+                            earlier,
                             Label {
                                 cost: Cost {
                                     cut_interruptions: path.cost.cut_interruptions
@@ -820,10 +889,8 @@ pub(super) fn select(
     let mut selected = layers
         .last()
         .and_then(|last| {
-            last.iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| a.cost.compare(b.cost))
-                .map(|(index, _)| index)
+            let costs: Vec<_> = last.iter().map(|label| label.cost).collect();
+            ctx.cheapest(&costs, |i| last[i].state.joints)
         })
         .unwrap_or(0);
     let mut result = Vec::with_capacity(layers.len());
@@ -857,5 +924,42 @@ fn regular(ctx: &Context<'_>, arrival: Arrival, from: &State, to: &State) -> boo
                     || ctx.crosses_pole(from, to)
                     || (!kind.is_cutting() && from.singular && to.singular))
         }
+    }
+}
+
+#[cfg(test)]
+mod ranking {
+    use super::Cost;
+
+    #[test]
+    fn branch_cost_order_survives_chains_of_near_ties() {
+        let costs = [0.0, 0.75e-9, 1.5e-9].map(|extra| Cost {
+            seconds: 1.0 + extra,
+            ..Cost::default()
+        });
+        // Prefer the later angle on ties. A pairwise epsilon would
+        // choose 2 over 1, 1 over 0 and 0 over 2.
+        let rank = |a: usize, b: usize| costs[a].compare(costs[b]).then_with(|| b.cmp(&a));
+        for arrival in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let winner = arrival.into_iter().min_by(|&a, &b| rank(a, b));
+            assert_eq!(winner, Some(0));
+        }
+        let faster = Cost {
+            seconds: 0.0,
+            cut_interruptions: 1,
+            ..Cost::default()
+        };
+        assert!(costs[2].compare(faster).is_lt());
+        assert_eq!(
+            crate::rotary_rank(-1e-14).to_bits(),
+            crate::rotary_rank(0.0).to_bits()
+        );
     }
 }
