@@ -13,7 +13,7 @@ use chipwise_stockview::{PlaneFrame, StockError};
 use rayon::prelude::*;
 use serde::Deserialize;
 
-use super::RoughingParams;
+use super::{MAX_LEVELS, RoughingParams};
 
 /// One interval in the level schedule, in signed chart millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -216,7 +216,7 @@ impl LevelFamily for WithFeatures<'_> {
                 ))
             })
             .collect();
-        if (schedule.len() + work.len()) as f64 > MAX_LEVELS {
+        if schedule.len() + work.len() > MAX_LEVELS {
             return Err(geometry_error(
                 ctx,
                 params.floor,
@@ -334,8 +334,6 @@ impl LevelFamily for WithFeatures<'_> {
     }
 }
 
-const MAX_LEVELS: f64 = 10_000.0;
-
 impl LevelFamily for PlanarLevels<'_> {
     fn deep_cavity_depth(
         &self,
@@ -405,6 +403,7 @@ impl LevelFamily for PlanarLevels<'_> {
         ctx: &PatternCtx<'_>,
         params: &RoughingParams,
     ) -> Result<Vec<RoughingLevel>, PlanError> {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         let stock = ctx.stock.ok_or_else(|| missing_stock(ctx))?;
         let frame = plane_frame(ctx, 0.0)?.inverse();
         let floor = params.floor + params.bottom_allowance;
@@ -473,7 +472,7 @@ impl LevelFamily for PlanarLevels<'_> {
             return Err(empty_stock(ctx, floor));
         }
         let requested = (top - floor) / params.stepdown;
-        if !requested.is_finite() || requested.ceil() > MAX_LEVELS {
+        if !requested.is_finite() || requested.ceil() > MAX_LEVELS as f64 {
             return Err(error(
                 ctx,
                 Stage::Pattern,

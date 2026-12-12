@@ -19,6 +19,10 @@ use chipwise_camcore::{
 
 use crate::facing::CutDirection;
 
+/// Inclusive axial level limit for one operation, including floors,
+/// cavity refinements and fine step-ups.
+pub const MAX_LEVELS: usize = 10_000;
+
 /// Default helix and contour ramp incline, 3 degrees.
 pub const DEFAULT_RAMP_ANGLE: f64 = PI / 60.0;
 
