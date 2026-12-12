@@ -124,12 +124,18 @@ fn crossing_height(machine: &str, setup: Setup) -> Result<f64, chipwise_chain::F
     };
     // Staying low, the transfer is the lowest the machine allows.
     let links = LinkOptions {
-        clearance: ClearanceChoice::Explicit(Clearance::Plane {
-            point: Point3::Z * 3.0,
-            normal: Unit3::Z,
-        }),
-        between: Between::StayLow,
-        ..LinkOptions::default()
+        clearance: chipwise_camcore::link::ClearanceOptions {
+            surface: ClearanceChoice::Explicit(Clearance::Plane {
+                point: Point3::Z * 3.0,
+                normal: Unit3::Z,
+            }),
+            ..Default::default()
+        },
+        transfers: chipwise_camcore::link::TransferOptions {
+            between: Between::StayLow,
+            ..Default::default()
+        },
+        ..Default::default()
     };
     let tolerance = ToleranceBudget::finishing();
     let plan = plan_and_link(

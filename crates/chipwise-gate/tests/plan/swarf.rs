@@ -77,8 +77,9 @@ fn face_strategy(options: SwarfOptions) -> Swarf {
 }
 
 fn links() -> LinkOptions {
-    LinkOptions {
-        entry: vec![
+    {
+        let mut policy = stock_entry();
+        policy.entry.styles = vec![
             EntryStyle::FromOutsideStock { max_distance: 24.0 },
             EntryStyle::RampAlongPass {
                 ramp_angle: 45.0_f64.to_radians(),
@@ -86,28 +87,30 @@ fn links() -> LinkOptions {
             EntryStyle::RampZigzag {
                 ramp_angle: 45.0_f64.to_radians(),
             },
-        ],
-        ..stock_entry()
+        ];
+        policy
     }
 }
 
 fn lateral_links(length: f64) -> LinkOptions {
     let exit = LeadStyle::PerpendicularLine { length };
-    LinkOptions {
-        lead_in: vec![exit, LeadStyle::None],
-        lead_out: vec![exit, LeadStyle::None],
-        ..links()
+    {
+        let mut policy = links();
+        policy.leads.inbound = vec![exit, LeadStyle::None];
+        policy.leads.outbound = vec![exit, LeadStyle::None];
+        policy
     }
 }
 
 fn planar_clearance_links(length: f64, z: f64) -> LinkOptions {
-    LinkOptions {
-        clearance: ClearanceChoice::Explicit(Clearance::Plane {
+    {
+        let mut policy = lateral_links(length);
+        policy.clearance.surface = ClearanceChoice::Explicit(Clearance::Plane {
             point: Point3::Z * z,
             normal: Unit3::Z,
-        }),
-        stock_margin: 0.1,
-        ..lateral_links(length)
+        });
+        policy.stock.margin = 0.1;
+        policy
     }
 }
 
@@ -621,7 +624,7 @@ fn check_blade_flanks(replayed: usize) {
         let job = selection_scope.as_input();
         let mut link_options = planar_clearance_links(if pressure { 10.0 } else { 28.0 }, 80.0);
         if !pressure {
-            link_options.lead_in.insert(
+            link_options.leads.inbound.insert(
                 1,
                 LeadStyle::Ramp {
                     length: 16.0,

@@ -189,8 +189,11 @@ fn tilted_face_selection_preserves_avoided_stock_through_post_and_replay() {
             target_faces: &target_faces,
             spacing_mm: PITCH,
             link_options: LinkOptions {
-                entry: vec![EntryStyle::FromOutsideStock { max_distance: 8.0 }],
-                ..LinkOptions::default()
+                entry: chipwise_camcore::link::EntryOptions {
+                    styles: vec![EntryStyle::FromOutsideStock { max_distance: 8.0 }],
+                    ..Default::default()
+                },
+                ..Default::default()
             },
             assembly: None,
         })

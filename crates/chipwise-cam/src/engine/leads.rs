@@ -173,8 +173,8 @@ impl Leads {
     ) -> LeadRecord {
         let mut as_set = [0; 2];
         for ((styles, lead), as_set) in [
-            (&mut links.lead_in, self.lead_in),
-            (&mut links.lead_out, self.lead_out),
+            (&mut links.leads.inbound, self.lead_in),
+            (&mut links.leads.outbound, self.lead_out),
         ]
         .into_iter()
         .zip(&mut as_set)
@@ -193,7 +193,7 @@ impl Leads {
             styles.splice(0..0, offered);
         }
         let log = LeadLog::default();
-        links.lead_log = Some(log.clone());
+        links.runtime.lead_log = Some(log.clone());
         LeadRecord { log, as_set }
     }
 }

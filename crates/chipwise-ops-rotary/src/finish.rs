@@ -126,10 +126,16 @@ pub fn covered_sector(triangles: impl IntoIterator<Item = [f64; 3]>) -> Option<[
 /// mesh took minutes on the bearing block.
 pub fn link_options() -> LinkOptions {
     LinkOptions {
-        ordering: OrderingMode::AsGiven,
-        stock_linking: StockLinking::Incoming,
-        local_stock_clearance: true,
-        ..LinkOptions::default()
+        schedule: chipwise_camcore::link::ScheduleOptions {
+            ordering: OrderingMode::AsGiven,
+            ..Default::default()
+        },
+        stock: chipwise_camcore::link::StockOptions {
+            linking: StockLinking::Incoming,
+            local_clearance: true,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -1002,8 +1008,8 @@ mod tests {
     #[test]
     fn links_are_judged_against_the_incoming_stock_through_the_box_cache() {
         let options = link_options();
-        assert_eq!(options.stock_linking, StockLinking::Incoming);
-        assert!(options.local_stock_clearance);
+        assert_eq!(options.stock.linking, StockLinking::Incoming);
+        assert!(options.stock.local_clearance);
     }
 
     #[test]

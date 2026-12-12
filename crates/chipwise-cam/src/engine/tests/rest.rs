@@ -101,7 +101,7 @@ impl Default for CouponOptions {
     fn default() -> Self {
         Self {
             rotation: DQuat::IDENTITY,
-            stock_margin: LinkOptions::default().stock_margin,
+            stock_margin: LinkOptions::default().stock.margin,
             rough_floor_offset: 0.0,
         }
     }
@@ -239,23 +239,35 @@ fn plan_coupon_with(
     };
     let ramp_angle = 8.0_f64.to_radians();
     let links = LinkOptions {
-        ordering: OrderingMode::ByRegion,
-        stock_margin: options.stock_margin,
-        local_stock_clearance: true,
-        prefer_local_link: kind == "rest_rough",
-        stock_linking: if kind == "rest_rough" {
-            StockLinking::Rolling
-        } else {
-            StockLinking::Incoming
+        schedule: chipwise_camcore::link::ScheduleOptions {
+            ordering: OrderingMode::ByRegion,
+            ..Default::default()
         },
-        entry: vec![
-            EntryStyle::RampAlongPass { ramp_angle },
-            EntryStyle::RampZigzag { ramp_angle },
-            EntryStyle::Helix {
-                radius_fraction: 0.2,
-                ramp_angle,
+        stock: chipwise_camcore::link::StockOptions {
+            margin: options.stock_margin,
+            local_clearance: true,
+            linking: if kind == "rest_rough" {
+                StockLinking::Rolling
+            } else {
+                StockLinking::Incoming
             },
-        ],
+            ..Default::default()
+        },
+        transfers: chipwise_camcore::link::TransferOptions {
+            prefer_local_link: kind == "rest_rough",
+            ..Default::default()
+        },
+        entry: chipwise_camcore::link::EntryOptions {
+            styles: vec![
+                EntryStyle::RampAlongPass { ramp_angle },
+                EntryStyle::RampZigzag { ramp_angle },
+                EntryStyle::Helix {
+                    radius_fraction: 0.2,
+                    ramp_angle,
+                },
+            ],
+            ..Default::default()
+        },
         ..Default::default()
     };
     let linker = StandardLinker::new(links.clone(), Some(&stock));

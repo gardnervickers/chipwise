@@ -53,12 +53,21 @@ pub struct RoughingParams {
 /// never withdraws periodically to clear chips.
 pub fn link_options() -> LinkOptions {
     LinkOptions {
-        entry: Vec::new(),
-        stock_margin: 0.0,
-        // Local lifts transfer clear of the stock top, which can be a
-        // finished face when no top allowance remains (#53).
-        min_lift_stock_gap: 1.0,
-        rapid_air_links: true,
+        entry: chipwise_camcore::link::EntryOptions {
+            styles: Vec::new(),
+            ..Default::default()
+        },
+        stock: chipwise_camcore::link::StockOptions {
+            margin: 0.0,
+            ..Default::default()
+        },
+        transfers: chipwise_camcore::link::TransferOptions {
+            // Local lifts transfer clear of the stock top, which can be a
+            // finished face when no top allowance remains (#53).
+            min_lift_stock_gap: 1.0,
+            rapid_air_links: true,
+            ..Default::default()
+        },
         ..Default::default()
     }
 }

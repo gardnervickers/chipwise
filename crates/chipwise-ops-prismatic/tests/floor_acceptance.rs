@@ -163,10 +163,10 @@ fn floor_leads_join_passes_at_the_floor_or_say_why_not() {
                 }),
                 LeadStyle::None,
             ];
-            links.lead_in = styles.clone();
-            links.lead_out = styles;
-            links.cutting_leads = true;
-            links.lead_log = Some(log.clone());
+            links.leads.inbound = styles.clone();
+            links.leads.outbound = styles;
+            links.leads.cutting = true;
+            links.runtime.lead_log = Some(log.clone());
         })
         .unwrap();
         let pieces = log.pieces();

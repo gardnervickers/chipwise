@@ -254,26 +254,35 @@ impl Contour {
     /// explicit fed entry strategies for a blank that surrounds the profile.
     pub fn link_options(&self, lead_in: Lead, lead_out: Lead) -> LinkOptions {
         LinkOptions {
-            lead_in: lead_in.styles(self.compensation),
-            lead_out: lead_out.styles(self.compensation),
-            lead_side: if self
-                .boundaries
-                .iter()
-                .any(|boundary| boundary.side == Side::On)
-            {
-                LeadSide::Auto
-            } else {
-                self.direction.clear_side()
+            leads: chipwise_camcore::link::LeadOptions {
+                inbound: lead_in.styles(self.compensation),
+                outbound: lead_out.styles(self.compensation),
+                side: if self
+                    .boundaries
+                    .iter()
+                    .any(|boundary| boundary.side == Side::On)
+                {
+                    LeadSide::Auto
+                } else {
+                    self.direction.clear_side()
+                },
+                // A lead reaching the wall cuts the last of the finishing skin,
+                // so its cutting edge may touch stock. Its outer end stays in air.
+                // Wear leads keep their own fallback to cutting leads.
+                cutting: self.compensation != Compensation::Wear,
+                ..Default::default()
             },
-            entry: Vec::new(),
-            // A lead reaching the wall cuts the last of the finishing skin,
-            // so its cutting edge may touch stock. Its outer end stays in air.
-            // Wear leads keep their own fallback to cutting leads.
-            cutting_leads: self.compensation != Compensation::Wear,
-            // A ring that runs along the side of the stock starts with the
-            // cutter's rim on it: come down there by a straight fed drop.
-            drop_beside_stock_rim: 1.0,
-            ..LinkOptions::default()
+            entry: chipwise_camcore::link::EntryOptions {
+                styles: Vec::new(),
+                ..Default::default()
+            },
+            transfers: chipwise_camcore::link::TransferOptions {
+                // A ring that runs along the side of the stock starts with the
+                // cutter's rim on it: come down there by a straight fed drop.
+                drop_beside_stock_rim: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
         }
     }
 

@@ -61,7 +61,7 @@ impl MillingHeights {
     pub(crate) fn link(&self, options: &mut LinkOptions) -> Result<(), String> {
         let Some(frame) = &self.frame else {
             if let Some(radius) = self.resolved.at(Slot::Clearance) {
-                if options.clearance != ClearanceChoice::Auto {
+                if options.clearance.surface != ClearanceChoice::Auto {
                     return Err("This strategy sets its own clearance surface, so it cannot use a clearance height.".into());
                 }
                 let axis = Unit3::new(self.axis)
@@ -69,7 +69,7 @@ impl MillingHeights {
                 if !(radius.is_finite() && radius > 0.0) {
                     return Err("The clearance radius must be above the rotary axis.".into());
                 }
-                options.clearance = ClearanceChoice::Explicit(Clearance::Cylinder {
+                options.clearance.surface = ClearanceChoice::Explicit(Clearance::Cylinder {
                     point: self.origin,
                     axis,
                     radius,
@@ -78,10 +78,10 @@ impl MillingHeights {
             return Ok(());
         };
         if let Some(z) = self.resolved.at(Slot::Retract) {
-            if options.clearance != ClearanceChoice::Auto {
+            if options.clearance.surface != ClearanceChoice::Auto {
                 return Err("This strategy sets its own clearance surface, so it cannot use a retract height.".into());
             }
-            options.minimum_transfer_plane_point = Some(
+            options.clearance.minimum_transfer_plane_point = Some(
                 frame
                     .frame
                     .apply_point(PointIn::new(Point3::new(0.0, 0.0, z)))
@@ -89,11 +89,11 @@ impl MillingHeights {
             );
         }
         match self.resolved.retraction {
-            Some(Retraction::Full) => options.full_retract_between_pieces = true,
+            Some(Retraction::Full) => options.transfers.full_retract_between_pieces = true,
             // Staying low is the user's choice over the strategy's own.
             Some(Retraction::Minimum) => {
-                options.full_retract_between_pieces = false;
-                options.between = Between::StayLow;
+                options.transfers.full_retract_between_pieces = false;
+                options.transfers.between = Between::StayLow;
             }
             None => {}
         }
@@ -520,38 +520,44 @@ mod tests {
         let heights = json!({"retract": {"from": "stockTop", "offset": 4}, "retraction": "full"});
         for (flipped, plane) in [(false, Point3::Z * 6.0), (true, Point3::Z * -34.0)] {
             let mut options = LinkOptions::default();
-            assert!(!options.full_retract_between_pieces);
+            assert!(!options.transfers.full_retract_between_pieces);
             milling(flipped, heights.clone())
                 .link(&mut options)
                 .unwrap();
-            let at = options.minimum_transfer_plane_point.unwrap();
+            let at = options.clearance.minimum_transfer_plane_point.unwrap();
             assert!((at - plane).length() < 1e-9, "flipped {flipped}: {at:?}");
-            assert!(options.full_retract_between_pieces);
+            assert!(options.transfers.full_retract_between_pieces);
         }
         // Without full retraction the linker keeps its own choice of transfers.
         let mut options = LinkOptions::default();
         milling(false, json!({"retract": {"from": "stockTop", "offset": 4}}))
             .link(&mut options)
             .unwrap();
-        assert!(!options.full_retract_between_pieces);
-        assert_eq!(options.between, Between::Quickest);
+        assert!(!options.transfers.full_retract_between_pieces);
+        assert_eq!(options.transfers.between, Between::Quickest);
         // Staying low overrides a strategy that retracts between pieces.
         let mut options = LinkOptions {
-            full_retract_between_pieces: true,
-            ..LinkOptions::default()
+            transfers: chipwise_camcore::link::TransferOptions {
+                full_retract_between_pieces: true,
+                ..Default::default()
+            },
+            ..Default::default()
         };
         milling(false, json!({"retraction": "minimum"}))
             .link(&mut options)
             .unwrap();
-        assert!(!options.full_retract_between_pieces);
-        assert_eq!(options.between, Between::StayLow);
+        assert!(!options.transfers.full_retract_between_pieces);
+        assert_eq!(options.transfers.between, Between::StayLow);
         // A strategy with its own clearance surface cannot take one.
         let mut own = LinkOptions {
-            clearance: ClearanceChoice::Explicit(Clearance::Plane {
-                point: Point3::Z * 30.0,
-                normal: Unit3::Z,
-            }),
-            ..LinkOptions::default()
+            clearance: chipwise_camcore::link::ClearanceOptions {
+                surface: ClearanceChoice::Explicit(Clearance::Plane {
+                    point: Point3::Z * 30.0,
+                    normal: Unit3::Z,
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
         };
         let refused = milling(false, heights).link(&mut own).unwrap_err();
         assert!(refused.contains("cannot use a retract height"), "{refused}");

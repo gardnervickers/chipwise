@@ -180,15 +180,21 @@ fn blade_slice<'a>(
         target_faces,
         spacing_mm: SPACING_MM,
         link_options: LinkOptions {
-            lead_in: vec![
-                LeadStyle::Ramp {
-                    length: 20.0,
-                    angle: 50.0_f64.to_radians(),
-                },
-                LeadStyle::None,
-            ],
-            entry: vec![EntryStyle::FromOutsideStock { max_distance: 36.0 }],
-            ..LinkOptions::default()
+            leads: chipwise_camcore::link::LeadOptions {
+                inbound: vec![
+                    LeadStyle::Ramp {
+                        length: 20.0,
+                        angle: 50.0_f64.to_radians(),
+                    },
+                    LeadStyle::None,
+                ],
+                ..Default::default()
+            },
+            entry: chipwise_camcore::link::EntryOptions {
+                styles: vec![EntryStyle::FromOutsideStock { max_distance: 36.0 }],
+                ..Default::default()
+            },
+            ..Default::default()
         },
     }
 }

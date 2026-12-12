@@ -3,7 +3,6 @@
 use chipwise_camcore::{
     axis::ChartNormal,
     chart::ChartGeometry,
-    link::LinkOptions,
     pattern::{LineDirection, Pattern},
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
@@ -1046,15 +1045,13 @@ impl NextPlanner for Planner {
             clearance_margin: 2.0,
             parameters: Default::default(),
         };
-        let mut planned = chain(
-            &job.with_selection(&selection).as_input(),
-            LinkOptions {
-                // The rings ride up onto the part where it stands above the
-                // level; the tool stays down across those changes.
-                join_contact_transitions: true,
-                ..finish::link_options()
-            },
-        )?;
+        let mut planned = chain(&job.with_selection(&selection).as_input(), {
+            let mut policy = finish::link_options();
+            // The rings ride up onto the part where it stands above the
+            // level; the tool stays down across those changes.
+            policy.transfers.join_contact_transitions = true;
+            policy
+        })?;
         planned.spindle_rpm = Some(rpm);
         let execution = planned
             .execution

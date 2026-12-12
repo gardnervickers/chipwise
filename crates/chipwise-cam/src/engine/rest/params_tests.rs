@@ -303,6 +303,7 @@ fn rest_uses_the_last_finish_profile_and_refuses_equal_diameter_before_linking()
             assert!(
                 !links
                     .entry
+                    .styles
                     .iter()
                     .any(|style| matches!(style, super::EntryStyle::RampZigzag { .. }))
             );

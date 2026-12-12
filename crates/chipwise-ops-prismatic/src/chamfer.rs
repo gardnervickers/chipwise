@@ -189,14 +189,26 @@ impl Chamfer {
         }
         leads.push(LeadStyle::None);
         LinkOptions {
-            lead_in: leads.clone(),
-            lead_out: leads,
-            lead_side: LeadSide::Right,
-            cutting_leads: true,
-            entry: Vec::new(),
-            ordering: OrderingMode::ShortestLink,
-            stock_linking: StockLinking::Incoming,
-            ..LinkOptions::default()
+            leads: chipwise_camcore::link::LeadOptions {
+                inbound: leads.clone(),
+                outbound: leads,
+                side: LeadSide::Right,
+                cutting: true,
+                ..Default::default()
+            },
+            entry: chipwise_camcore::link::EntryOptions {
+                styles: Vec::new(),
+                ..Default::default()
+            },
+            schedule: chipwise_camcore::link::ScheduleOptions {
+                ordering: OrderingMode::ShortestLink,
+                ..Default::default()
+            },
+            stock: chipwise_camcore::link::StockOptions {
+                linking: StockLinking::Incoming,
+                ..Default::default()
+            },
+            ..Default::default()
         }
     }
 

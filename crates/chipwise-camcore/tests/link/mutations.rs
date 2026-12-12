@@ -272,10 +272,10 @@ fn finish_stock_unresolved_wall_sweep_has_no_excess_measurement() {
     );
     let stock = AnalyticStock::new(coupon.blank, 0.02).unwrap();
     let mut options = finish_options(0.2);
-    options.finish_wall_stock = true;
+    options.stock.finish_wall = true;
     // A checked wall band wider than the cutter radius leaves no axial
     // sweep cylinder. The query cannot certify that band.
-    options.finish_stock.as_mut().unwrap().max_width_mm = 0.3;
+    options.stock.finish.as_mut().unwrap().max_width_mm = 0.3;
     let error = coupon.try_plan(&stock, options, None).unwrap_err();
     assert_eq!(error.kind, PlanErrorKind::FinishStockUnresolved);
     let evidence = error.finish_stock.unwrap();
@@ -292,13 +292,16 @@ fn finish_stock_unresolved_wall_sweep_has_no_excess_measurement() {
 
 fn finish_options(max_depth_mm: f64) -> LinkOptions {
     LinkOptions {
-        stock_linking: StockLinking::Incoming,
-        finish_stock: Some(FinishStockLimits {
-            max_depth_mm,
-            skin_mm: 0.2,
-            max_width_mm: 0.2,
-        }),
-        ..LinkOptions::default()
+        stock: crate::link::StockOptions {
+            linking: StockLinking::Incoming,
+            finish: Some(FinishStockLimits {
+                max_depth_mm,
+                skin_mm: 0.2,
+                max_width_mm: 0.2,
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -360,11 +363,17 @@ fn web(top: f64, cut_z: f64) -> Coupon {
 
 fn web_options() -> LinkOptions {
     LinkOptions {
-        min_lift_height: 0.45,
-        max_stay_down_distance: Some(2.5),
-        direct_link_max_length: 2.5,
-        stock_margin: 0.25,
-        ..LinkOptions::default()
+        transfers: crate::link::TransferOptions {
+            min_lift_height: 0.45,
+            max_stay_down_distance: Some(2.5),
+            direct_link_max_length: 2.5,
+            ..Default::default()
+        },
+        stock: crate::link::StockOptions {
+            margin: 0.25,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -415,13 +424,14 @@ fn minimum_lift_transfers_clear_the_stock_top_by_its_gap() {
             .map(|motion| motion.curve.start().z.min(motion.curve.end().z))
             .fold(f64::INFINITY, f64::min)
     };
-    let margin = web_options().stock_margin;
+    let margin = web_options().stock.margin;
     let flush = height(web_options());
     assert!(flush >= top + margin - 1e-6, "{flush}");
     let gap = 0.5;
-    let clear = height(LinkOptions {
-        min_lift_stock_gap: gap,
-        ..web_options()
+    let clear = height({
+        let mut policy = web_options();
+        policy.transfers.min_lift_stock_gap = gap;
+        policy
     });
     assert!(clear >= top + margin + gap - 1e-6, "{clear}");
 }
@@ -444,9 +454,10 @@ fn the_quickest_way_round_a_web_is_a_retract_when_rapids_are_fast() {
     coupon.rapid = Some(10_000.0);
     let stock = coupon.stock();
     let scene = coupon.scene();
-    let options = LinkOptions {
-        max_stay_down_distance: None,
-        ..web_options()
+    let options = {
+        let mut policy = web_options();
+        policy.transfers.max_stay_down_distance = None;
+        policy
     };
     let (path, report) = coupon.plan(&stock, options.clone(), None);
     assert_eq!(report.pieces[1].incoming, LinkKind::FullRetract);
@@ -455,9 +466,10 @@ fn the_quickest_way_round_a_web_is_a_retract_when_rapids_are_fast() {
     // Staying low lifts only over the web, however long that takes.
     let (path, report) = coupon.plan(
         &stock,
-        LinkOptions {
-            between: Between::StayLow,
-            ..options.clone()
+        {
+            let mut policy = options.clone();
+            policy.transfers.between = Between::StayLow;
+            policy
         },
         None,
     );
@@ -488,17 +500,19 @@ fn staying_low_stays_down_however_far_the_next_piece_is() {
     coupon.rapid = Some(10_000.0);
     let stock = coupon.stock();
     let scene = coupon.scene();
-    let options = LinkOptions {
-        max_stay_down_distance: None,
-        ..web_options()
+    let options = {
+        let mut policy = web_options();
+        policy.transfers.max_stay_down_distance = None;
+        policy
     };
     let (_, report) = coupon.plan(&stock, options.clone(), None);
     assert_eq!(report.pieces[1].incoming, LinkKind::FullRetract);
     let (path, report) = coupon.plan(
         &stock,
-        LinkOptions {
-            between: Between::StayLow,
-            ..options
+        {
+            let mut policy = options;
+            policy.transfers.between = Between::StayLow;
+            policy
         },
         None,
     );
@@ -512,11 +526,12 @@ fn exterior_row_links_keep_the_stock_and_keep_out_checks() {
         let stock = coupon.stock();
         let (path, report) = coupon.plan(
             &stock,
-            LinkOptions {
-                between,
-                exterior_row_links: true,
-                retract_floor_point: Some(Point3::new(0., 0., 4.)),
-                ..web_options()
+            {
+                let mut policy = web_options();
+                policy.transfers.between = between;
+                policy.transfers.exterior_row_links = true;
+                policy.clearance.retract_floor_point = Some(Point3::new(0., 0., 4.));
+                policy
             },
             None,
         );
@@ -541,9 +556,10 @@ fn a_keep_out_lifts_only_the_links_that_pass_near_it() {
     // The retract surface stays over the block, as for any authored
     // keep-out. A lift over the web far from the block stays low; one
     // whose way across meets the block goes over it.
-    let floor = LinkOptions {
-        retract_floor_point: Some(Point3::new(0.0, 0.0, 4.0)),
-        ..web_options()
+    let floor = {
+        let mut policy = web_options();
+        policy.clearance.retract_floor_point = Some(Point3::new(0.0, 0.0, 4.0));
+        policy
     };
     let lowest_transfer = |coupon: &Coupon| {
         let stock = coupon.stock();
@@ -631,9 +647,10 @@ fn a_local_transfer_that_may_rapid_is_lifted_to_the_rapid_margin() {
     };
     let (fed, low) = transfer(web_options());
     assert_eq!(fed, MoveKind::Link);
-    let (rapid, high) = transfer(LinkOptions {
-        rapid_air_links: true,
-        ..web_options()
+    let (rapid, high) = transfer({
+        let mut policy = web_options();
+        policy.transfers.rapid_air_links = true;
+        policy
     });
     assert_eq!(rapid, MoveKind::Rapid);
     assert!(high >= low, "lift {low} -> {high} mm");
@@ -661,10 +678,16 @@ fn a_lead_starts_in_the_slot_the_pieces_before_it_cut() {
     let (path, report) = coupon.plan(
         &stock,
         LinkOptions {
-            lead_in: vec![LeadStyle::TangentLine { length: 0.5 }, LeadStyle::None],
-            cutting_leads: true,
-            stock_margin: 0.1,
-            ..LinkOptions::default()
+            leads: crate::link::LeadOptions {
+                inbound: vec![LeadStyle::TangentLine { length: 0.5 }, LeadStyle::None],
+                cutting: true,
+                ..Default::default()
+            },
+            stock: crate::link::StockOptions {
+                margin: 0.1,
+                ..Default::default()
+            },
+            ..Default::default()
         },
         None,
     );
@@ -693,9 +716,10 @@ fn a_cutting_step_feeds_straight_to_the_next_row_only_when_asked() {
 
     let (path, report) = coupon.plan(
         &stock,
-        LinkOptions {
-            cutting_step_max_length: 2.5,
-            ..web_options()
+        {
+            let mut policy = web_options();
+            policy.transfers.cutting_step_max_length = 2.5;
+            policy
         },
         None,
     );
@@ -719,9 +743,10 @@ fn a_cutting_step_feeds_straight_to_the_next_row_only_when_asked() {
     // A step longer than the limit is linked through air as before.
     let (_, report) = coupon.plan(
         &stock,
-        LinkOptions {
-            cutting_step_max_length: 1.5,
-            ..web_options()
+        {
+            let mut policy = web_options();
+            policy.transfers.cutting_step_max_length = 1.5;
+            policy
         },
         None,
     );
@@ -733,9 +758,10 @@ fn axial_moves_between_pieces_feed_only_near_the_stock() {
     let coupon = web(0.85, 0.20);
     let stock = coupon.stock();
     let scene = coupon.scene();
-    let options = LinkOptions {
-        full_retract_between_pieces: true,
-        ..web_options()
+    let options = {
+        let mut policy = web_options();
+        policy.transfers.full_retract_between_pieces = true;
+        policy
     };
     let (path, _) = coupon.plan(&stock, options, None);
     audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
@@ -783,11 +809,11 @@ fn real_linker_ignoring_swept_stock_margin_emits_a_near_miss_rejected_by_audit()
         &scene,
         &coupon.assembly,
         &stock,
-        options.stock_margin,
+        options.stock.margin,
     )
     .unwrap();
 
-    let margin = options.stock_margin;
+    let margin = options.stock.margin;
     let (mutant, report) = coupon.plan(&stock, options, Some(TestFault::IgnoreStockMargin));
     assert_eq!(report.pieces[1].incoming, LinkKind::Direct);
     let failure =
@@ -806,10 +832,11 @@ fn real_linker_ignoring_swept_stock_margin_emits_a_near_miss_rejected_by_audit()
 fn minimum_lift_remains_available_beyond_stay_down_distance() {
     let coupon = web(0.85, 0.20);
     let stock = coupon.stock();
-    let options = LinkOptions {
-        max_stay_down_distance: Some(0.1),
-        direct_link_max_length: 0.1,
-        ..web_options()
+    let options = {
+        let mut policy = web_options();
+        policy.transfers.max_stay_down_distance = Some(0.1);
+        policy.transfers.direct_link_max_length = 0.1;
+        policy
     };
     let (path, report) = coupon.plan(&stock, options, None);
     assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
@@ -845,12 +872,21 @@ fn batch_window() -> (Coupon, LinkOptions) {
         rows,
     );
     let options = LinkOptions {
-        entry: vec![EntryStyle::FromOutsideStock { max_distance: 8.0 }],
-        min_lift_height: 0.35,
-        max_stay_down_distance: Some(0.85),
-        direct_link_max_length: 0.01,
-        stock_margin: 0.12,
-        ..LinkOptions::default()
+        entry: crate::link::EntryOptions {
+            styles: vec![EntryStyle::FromOutsideStock { max_distance: 8.0 }],
+            ..Default::default()
+        },
+        transfers: crate::link::TransferOptions {
+            min_lift_height: 0.35,
+            max_stay_down_distance: Some(0.85),
+            direct_link_max_length: 0.01,
+            ..Default::default()
+        },
+        stock: crate::link::StockOptions {
+            margin: 0.12,
+            ..Default::default()
+        },
+        ..Default::default()
     };
     (coupon, options)
 }
@@ -893,9 +929,10 @@ fn in_process_commit_unlocks_a_stay_down_that_is_not_an_exact_retrace() {
     for local_stock_clearance in [false, true] {
         let (path, report) = coupon.plan(
             &stock,
-            LinkOptions {
-                local_stock_clearance,
-                ..options.clone()
+            {
+                let mut policy = options.clone();
+                policy.stock.local_clearance = local_stock_clearance;
+                policy
             },
             None,
         );
@@ -957,8 +994,11 @@ fn cleared_lane_certificate_agrees_with_the_replayed_stock() {
     // The return runs through stock that stands in the incoming snapshot.
     assert!(stock.occupied(Point3::new(0.0, 0.2, 0.25)).unwrap().inside);
     let options = LinkOptions {
-        stock_margin: 0.0,
-        ..LinkOptions::default()
+        stock: crate::link::StockOptions {
+            margin: 0.0,
+            ..Default::default()
+        },
+        ..Default::default()
     };
     let (path, _) = coupon.plan(&stock, options.clone(), None);
     let returns = path
@@ -986,9 +1026,10 @@ fn cleared_lane_certificate_agrees_with_the_replayed_stock() {
     let refused = coupon
         .try_plan(
             &stock,
-            LinkOptions {
-                stock_margin: 0.05,
-                ..options
+            {
+                let mut policy = options;
+                policy.stock.margin = 0.05;
+                policy
             },
             None,
         )
@@ -1019,9 +1060,10 @@ fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
     for local_stock_clearance in [false, true] {
         let (path, report) = coupon.plan(
             &stock,
-            LinkOptions {
-                local_stock_clearance,
-                ..options.clone()
+            {
+                let mut policy = options.clone();
+                policy.stock.local_clearance = local_stock_clearance;
+                policy
             },
             None,
         );
@@ -1057,9 +1099,10 @@ fn rolling_skips_a_batch_whose_only_pieces_are_left_out() {
     let stock = coupon.stock();
     let (path, report) = coupon.plan(
         &stock,
-        LinkOptions {
-            skip_unlinkable: true,
-            ..options
+        {
+            let mut policy = options;
+            policy.schedule.skip_unlinkable = true;
+            policy
         },
         None,
     );
@@ -1095,9 +1138,10 @@ fn incoming_stock_uses_a_clear_lift_instead_of_relying_on_earlier_removal() {
     let stock = coupon.stock();
     let (path, report) = coupon.plan(
         &stock,
-        LinkOptions {
-            stock_linking: StockLinking::Incoming,
-            ..options
+        {
+            let mut policy = options;
+            policy.stock.linking = StockLinking::Incoming;
+            policy
         },
         None,
     );
@@ -1163,7 +1207,7 @@ fn links_clear_a_finished_top_that_is_the_stock_top() {
             for i in 0..=32 {
                 let point = a.lerp(b, f64::from(i) / 32.0);
                 assert!(
-                    !over(point) || point.z >= options.stock_margin - 1e-6,
+                    !over(point) || point.z >= options.stock.margin - 1e-6,
                     "{length} {depth}: {:?} {a} -> {b}",
                     motion.kind
                 );

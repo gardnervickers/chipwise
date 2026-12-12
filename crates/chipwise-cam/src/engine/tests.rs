@@ -914,10 +914,13 @@ impl NextPlanner for TestPlanner {
                 parameters: Default::default(),
             },
             LinkOptions {
-                entry: vec![EntryStyle::RampAlongPass {
-                    ramp_angle: 35_f64.to_radians(),
-                }],
-                ..LinkOptions::default()
+                entry: chipwise_camcore::link::EntryOptions {
+                    styles: vec![EntryStyle::RampAlongPass {
+                        ramp_angle: 35_f64.to_radians(),
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
             },
         )
         .map(|planned| planned.with_spindle_rpm(10_000.0))

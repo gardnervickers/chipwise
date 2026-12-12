@@ -125,14 +125,18 @@ impl NextPlanner for Planner {
             length: cutter["diameter"].as_f64().unwrap_or(0.0).max(5.0),
         };
         let mut links = LinkOptions {
-            lead_in: vec![lateral_lead, LeadStyle::None],
-            lead_out: vec![lateral_lead, LeadStyle::None],
-            ..LinkOptions::default()
+            leads: chipwise_camcore::link::LeadOptions {
+                inbound: vec![lateral_lead, LeadStyle::None],
+                outbound: vec![lateral_lead, LeadStyle::None],
+                ..Default::default()
+            },
+            ..Default::default()
         };
         // An exposed flank can enter from outside the blank and clear the
         // wall laterally before lifting.
         links
             .entry
+            .styles
             .sort_by_key(|style| !matches!(style, EntryStyle::FromOutsideStock { .. }));
         let job = OpInput {
             op: OpId(operation.id().to_owned()),
@@ -162,7 +166,7 @@ impl NextPlanner for Planner {
                 retract: feed,
                 rapid: None,
             },
-            clearance_margin: links.safe_distance + links.retract_distance,
+            clearance_margin: links.clearance.safe_distance + links.clearance.retract_distance,
             parameters: Default::default(),
         };
         // Read last, so a bad setting is reported before a missing speed.

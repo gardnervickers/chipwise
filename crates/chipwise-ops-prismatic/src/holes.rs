@@ -621,7 +621,7 @@ impl Holes {
                                 stock,
                                 &frame,
                                 center,
-                                shank + linker.options().stock_margin,
+                                shank + linker.options().stock.margin,
                                 None,
                                 edge_tolerance,
                             )

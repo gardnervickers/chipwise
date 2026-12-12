@@ -153,7 +153,7 @@ impl NextPlanner for Planner {
             stand_off: &stand_off,
         };
         let mut links = link_options(direction);
-        links.timing_log = timing_log;
+        links.runtime.timing_log = timing_log;
         let bounded = input.geometry.get("area_region").is_some();
         if bounded {
             // A row trimmed to the picked face can start inside the blank.
@@ -163,14 +163,14 @@ impl NextPlanner for Planner {
                 .map_err(|error| invalid(format!("Facing stock bounds: {error}")))?;
             let span =
                 chipwise_trig::hypot(stock.max[0] - stock.min[0], stock.max[1] - stock.min[1]);
-            links.entry.push(EntryStyle::FromOutsideStock {
+            links.entry.styles.push(EntryStyle::FromOutsideStock {
                 max_distance: span + diameter,
             });
         }
         if bounded && tool["type"] == "end_mill" {
             // Otherwise descend along that same row so the cutter remains
             // within the selected footprint.
-            links.entry.push(EntryStyle::RampFollowingPass {
+            links.entry.styles.push(EntryStyle::RampFollowingPass {
                 ramp_angle: 3.0_f64.to_radians(),
             });
         }
@@ -181,7 +181,7 @@ impl NextPlanner for Planner {
         {
             // Keep using the carried stock for clearance when its full
             // boundary cannot be materialized.
-            links.local_stock_clearance = true;
+            links.stock.local_clearance = true;
         }
         let job = OpInput {
             op: OpId(op.id().to_owned()),

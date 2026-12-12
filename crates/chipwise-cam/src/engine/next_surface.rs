@@ -219,12 +219,12 @@ impl NextPlanner for FinishingPlanner {
         ) && geometry["ball_rest"] != true
             || geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
         let run = |pattern: &dyn Pattern, mut options: LinkOptions, selection: &Selection| {
-            options.spline_stay_down = spline_stay_down;
-            options.allow_partial_coverage = partial_coverage;
+            options.transfers.spline_stay_down = spline_stay_down;
+            options.schedule.allow_partial_coverage = partial_coverage;
             // A piece it cannot connect is left out and reported, not the
             // whole finish refused.
-            options.skip_unlinkable = partial_coverage;
-            set_entry_ramp_angle(&mut options.entry, ramp_angle.to_radians());
+            options.schedule.skip_unlinkable = partial_coverage;
+            set_entry_ramp_angle(&mut options.entry.styles, ramp_angle.to_radians());
             let job = OpInput {
                 op: OpId(operation.id().to_owned()),
                 tool: ToolId(tool.into()),
@@ -238,7 +238,8 @@ impl NextPlanner for FinishingPlanner {
                 allowance,
                 depth,
                 feeds,
-                clearance_margin: options.safe_distance + options.retract_distance,
+                clearance_margin: options.clearance.safe_distance
+                    + options.clearance.retract_distance,
                 parameters: Default::default(),
             };
             let selected = job.with_selection(selection);
@@ -260,9 +261,10 @@ impl NextPlanner for FinishingPlanner {
                     pattern: prefix,
                     limit,
                 },
-                LinkOptions {
-                    entry_probe: Some(probe.clone()),
-                    ..options.clone()
+                {
+                    let mut policy = options.clone();
+                    policy.runtime.entry_probe = Some(probe.clone());
+                    policy
                 },
                 selection,
             );
@@ -304,24 +306,37 @@ impl NextPlanner for FinishingPlanner {
                 });
             let stepover = positive(&STEPOVER)?;
             let mut options = LinkOptions {
-                ordering: link_order(operation, OrderingMode::ShortestLink, OrderingMode::AsGiven),
-                stock_linking: StockLinking::Incoming,
-                local_stock_clearance: true,
-                // Beside a wall that still carries its allowance, drop
-                // straight onto the start of a row.
-                drop_beside_stock_rim: 1.0,
-                // Rows that cut both ways step across to the next row on
-                // the surface. Twice the row spacing covers neighbours
-                // whose ends do not line up.
-                cutting_step_max_length: if direction == CuttingDirection::Zigzag {
-                    2.0 * stepover
-                } else {
-                    0.0
+                schedule: chipwise_camcore::link::ScheduleOptions {
+                    ordering: link_order(
+                        operation,
+                        OrderingMode::ShortestLink,
+                        OrderingMode::AsGiven,
+                    ),
+                    ..Default::default()
                 },
-                ..LinkOptions::default()
+                stock: chipwise_camcore::link::StockOptions {
+                    linking: StockLinking::Incoming,
+                    local_clearance: true,
+                    ..Default::default()
+                },
+                transfers: chipwise_camcore::link::TransferOptions {
+                    // Beside a wall that still carries its allowance, drop
+                    // straight onto the start of a row.
+                    drop_beside_stock_rim: 1.0,
+                    // Rows that cut both ways step across to the next row on
+                    // the surface. Twice the row spacing covers neighbours
+                    // whose ends do not line up.
+                    cutting_step_max_length: if direction == CuttingDirection::Zigzag {
+                        2.0 * stepover
+                    } else {
+                        0.0
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
             };
             // A straight raster can usually enter across the blank edge.
-            options.entry.sort_by_key(|style| match style {
+            options.entry.styles.sort_by_key(|style| match style {
                 EntryStyle::FromOutsideStock { .. } => 0,
                 EntryStyle::RampAlongPass { .. } => 1,
                 _ => 2,
@@ -339,62 +354,72 @@ impl NextPlanner for FinishingPlanner {
                 selection,
             )
         };
-        let waterline =
-            |selection: &Selection, stepdown: f64| -> Result<PlannedOperation, NextPlanError> {
-                let mesh = input.part_mesh().map_err(error)?;
-                let part = Bvh::new(mesh).with_simd_candidates(
-                    input.contact_backend == chipwise_contact::ContactBackend::Simd,
-                );
-                let pattern = Waterline {
-                    part: &part,
-                    allowance,
-                    stepdown,
-                    detect_flats: true,
-                    flat_angle_tolerance: 0.1_f64.to_radians(),
-                    stepover: positive(&STEPOVER)?,
-                    max_scallop: None,
-                };
-                let mut options = LinkOptions {
+        let waterline = |selection: &Selection,
+                         stepdown: f64|
+         -> Result<PlannedOperation, NextPlanError> {
+            let mesh = input.part_mesh().map_err(error)?;
+            let part = Bvh::new(mesh).with_simd_candidates(
+                input.contact_backend == chipwise_contact::ContactBackend::Simd,
+            );
+            let pattern = Waterline {
+                part: &part,
+                allowance,
+                stepdown,
+                detect_flats: true,
+                flat_angle_tolerance: 0.1_f64.to_radians(),
+                stepover: positive(&STEPOVER)?,
+                max_scallop: None,
+            };
+            let mut options = LinkOptions {
+                schedule: chipwise_camcore::link::ScheduleOptions {
                     // Levels finish area by area, each through all its levels,
                     // as Fusion orders contours by area (#183).
                     ordering: link_order(operation, OrderingMode::ByRegion, OrderingMode::ByDepth),
-                    stock_linking: StockLinking::Incoming,
-                    local_stock_clearance: true,
+                    ..Default::default()
+                },
+                stock: chipwise_camcore::link::StockOptions {
+                    linking: StockLinking::Incoming,
+                    local_clearance: true,
+                    ..Default::default()
+                },
+                transfers: chipwise_camcore::link::TransferOptions {
                     drop_beside_stock_rim: 1.0,
                     // A level steps down the wall to the next one, and
                     // a flat's row steps across to the next, where the
                     // two are within twice their spacing.
                     cutting_step_max_length: 2.0 * positive(&STEPOVER)?.max(stepdown),
-                    ..LinkOptions::default()
-                };
-                // A waterline pass has no lead unless one is set. A lead
-                // that is set comes before the pass's own entry and may cut
-                // the finishing skin on its way to the wall. Roughing leaves
-                // steps beside the wall, so the lead is tried again with a
-                // vertical arc that starts above them. Where neither fits,
-                // the planning record says so.
-                let leads = Leads::of(operation, 0.0).map_err(error)?;
-                let record = (leads.lead_in.is_some() || leads.lead_out.is_some()).then(|| {
-                    options.cutting_leads = true;
-                    leads.offer(&mut options, |lead| {
-                        Some(lead.radius.max(lead.line_length).max(stepdown))
-                    })
-                });
-                let mut planned = submit(
-                    &pattern.fixed(axis.0, feed),
-                    &pattern
-                        .fixed(axis.0, feed)
-                        .prefix(WATERLINE_ENTRY_PROBE_PASSES),
-                    WATERLINE_ENTRY_PROBE_PASSES,
-                    options,
-                    selection,
-                )?;
-                planned
-                    .record
-                    .leads
-                    .extend(record.iter().flat_map(LeadRecord::outcomes));
-                Ok(planned)
+                    ..Default::default()
+                },
+                ..Default::default()
             };
+            // A waterline pass has no lead unless one is set. A lead
+            // that is set comes before the pass's own entry and may cut
+            // the finishing skin on its way to the wall. Roughing leaves
+            // steps beside the wall, so the lead is tried again with a
+            // vertical arc that starts above them. Where neither fits,
+            // the planning record says so.
+            let leads = Leads::of(operation, 0.0).map_err(error)?;
+            let record = (leads.lead_in.is_some() || leads.lead_out.is_some()).then(|| {
+                options.leads.cutting = true;
+                leads.offer(&mut options, |lead| {
+                    Some(lead.radius.max(lead.line_length).max(stepdown))
+                })
+            });
+            let mut planned = submit(
+                &pattern.fixed(axis.0, feed),
+                &pattern
+                    .fixed(axis.0, feed)
+                    .prefix(WATERLINE_ENTRY_PROBE_PASSES),
+                WATERLINE_ENTRY_PROBE_PASSES,
+                options,
+                selection,
+            )?;
+            planned
+                .record
+                .leads
+                .extend(record.iter().flat_map(LeadRecord::outcomes));
+            Ok(planned)
+        };
 
         let mut planned = if kind == FinishKind::Scallop {
             let mesh = input.part_mesh().map_err(error)?;
@@ -467,23 +492,34 @@ impl NextPlanner for FinishingPlanner {
                     pattern = pattern.with_spiral(spiral);
                 }
                 let mut links = LinkOptions {
-                    // The march can meet disconnected arcs on opposite sides
-                    // of a dome in succession. Keep explicit seeds and spirals
-                    // in pattern order, but route independent pieces locally.
-                    ordering: if matches!(source, Source::OutsideIn) && !spiral.unwrap_or(false) {
-                        OrderingMode::ShortestLink
-                    } else {
-                        OrderingMode::AsGiven
+                    schedule: chipwise_camcore::link::ScheduleOptions {
+                        // The march can meet disconnected arcs on opposite sides
+                        // of a dome in succession. Keep explicit seeds and spirals
+                        // in pattern order, but route independent pieces locally.
+                        ordering: if matches!(source, Source::OutsideIn) && !spiral.unwrap_or(false)
+                        {
+                            OrderingMode::ShortestLink
+                        } else {
+                            OrderingMode::AsGiven
+                        },
+                        ..Default::default()
                     },
-                    stock_linking: StockLinking::Incoming,
-                    local_stock_clearance: true,
-                    drop_beside_stock_rim: 1.0,
-                    rapid_air_links: true,
-                    ..LinkOptions::default()
+                    stock: chipwise_camcore::link::StockOptions {
+                        linking: StockLinking::Incoming,
+                        local_clearance: true,
+                        ..Default::default()
+                    },
+                    transfers: chipwise_camcore::link::TransferOptions {
+                        drop_beside_stock_rim: 1.0,
+                        rapid_air_links: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
                 };
                 // Try the checked open edge before cutting a helix.
                 links
                     .entry
+                    .styles
                     .sort_by_key(|style| !matches!(style, EntryStyle::FromOutsideStock { .. }));
                 let planned = run(&pattern, links, &selection).map_err(|err| {
                     finishing_error(err, input.stock_bounds, kind, input.resolved_setup)

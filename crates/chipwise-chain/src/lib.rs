@@ -322,7 +322,7 @@ pub fn draft_and_link_with_backend<'scene>(
 /// Pipeline options for a standard linker's stock model.
 pub fn planning_options(links: &LinkOptions) -> PlanOptions {
     PlanOptions {
-        local_stock_bounds: links.local_stock_clearance,
+        local_stock_bounds: links.stock.local_clearance,
         ..PlanOptions::default()
     }
 }

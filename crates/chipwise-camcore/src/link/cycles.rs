@@ -194,6 +194,7 @@ impl StandardLinker<'_> {
         // Without one, any checked R-plane transfer is used.
         let reaches_minimum = |top: Point3| {
             self.options
+                .clearance
                 .cycle_transfer_floor_point
                 .is_none_or(|plane| (top - plane).dot(axis.get()) >= -CURVE_EPS)
         };
@@ -238,7 +239,7 @@ impl StandardLinker<'_> {
             };
             let approach = rapid_route(&checks, home, hole.top, home, axis)?;
             // The R plane ends a rapid.
-            if !checks.station_air(station, checks.travel_margin(self.options.stock_margin))? {
+            if !checks.station_air(station, checks.travel_margin(self.options.stock.margin))? {
                 return Err(checks.error(
                     hole.top,
                     PlanErrorKind::CollisionUnresolved,
@@ -255,7 +256,7 @@ impl StandardLinker<'_> {
                         "The hole's tip depth is not representable.",
                     )
                 })?;
-            let refusal = if !checks.checked(plunge, true, self.options.stock_margin)? {
+            let refusal = if !checks.checked(plunge, true, self.options.stock.margin)? {
                 let error = checks
                     .avoid_error(pass)
                     .unwrap_or_else(|| plunge_error(&checks, plunge));
@@ -336,7 +337,7 @@ fn plunge_error(checks: &Checks<'_, '_, '_>, plunge: Motion) -> PlanError {
     // only when the rejected sweep actually witnessed it.
     if hit.is_none()
         && matches!(
-            checks.obstacle(plunge, true, checks.options.stock_margin),
+            checks.obstacle(plunge, true, checks.options.stock.margin),
             Ok(super::LeadObstacle::Part)
         )
     {

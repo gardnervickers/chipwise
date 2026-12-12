@@ -546,8 +546,11 @@ fn a_cleared_footprint_certifies_stock_but_not_a_fixture_over_it() {
 
     let linked = |scene: &ClearanceScene<'_>, stock_margin| {
         let options = LinkOptions {
-            stock_margin,
-            ..LinkOptions::default()
+            stock: chipwise_camcore::link::StockOptions {
+                margin: stock_margin,
+                ..Default::default()
+            },
+            ..Default::default()
         };
         let standard = StandardLinker::new(options, Some(&stock));
         let mut env = env(&bvh, scene, &assembly);

@@ -349,10 +349,11 @@ fn scallop_mold_preview_plan_budget() {
     op.projection = Projection::ToolAxis;
     let op = op.with_selection(&selection);
     let op = op.as_input();
-    let link_options = LinkOptions {
-        ordering: OrderingMode::AsGiven,
-        stock_linking: StockLinking::Incoming,
-        ..links(OrderingMode::AsGiven)
+    let link_options = {
+        let mut policy = links(OrderingMode::AsGiven);
+        policy.schedule.ordering = OrderingMode::AsGiven;
+        policy.stock.linking = StockLinking::Incoming;
+        policy
     };
     let assembly = case.tools[0].assembly().unwrap();
     let tolerance = ToleranceBudget::finishing()
@@ -772,13 +773,14 @@ fn scallop_blade_lead_lean_posts_and_replays() {
         setup: Setup::default(),
         target_faces: &AIRFOIL_FACES.map(str::to_owned),
         spacing_mm: 0.22,
-        link_options: LinkOptions {
-            stock_linking: StockLinking::Incoming,
-            allow_rapids_inside_stock_bound: true,
-            cutting_leads: true,
-            lead_in: vec![ramp, LeadStyle::None],
-            lead_out: vec![ramp, LeadStyle::None],
-            ..links(OrderingMode::AsGiven)
+        link_options: {
+            let mut policy = links(OrderingMode::AsGiven);
+            policy.stock.linking = StockLinking::Incoming;
+            policy.stock.allow_rapids_inside_stock_bound = true;
+            policy.leads.cutting = true;
+            policy.leads.inbound = vec![ramp, LeadStyle::None];
+            policy.leads.outbound = vec![ramp, LeadStyle::None];
+            policy
         },
         assembly: None,
     });

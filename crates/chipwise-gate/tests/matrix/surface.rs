@@ -27,14 +27,20 @@ const FEED: f64 = 120.0;
 pub(super) fn skin_entry() -> LinkOptions {
     let ramp_angle = 25.0_f64.to_radians();
     LinkOptions {
-        entry: vec![
-            EntryStyle::RampAlongPass { ramp_angle },
-            EntryStyle::RampZigzag { ramp_angle },
-            EntryStyle::FromOutsideStock { max_distance: 8.0 },
-        ],
-        stock_margin: 0.02,
-        stock_linking: StockLinking::Incoming,
-        ..LinkOptions::default()
+        entry: chipwise_camcore::link::EntryOptions {
+            styles: vec![
+                EntryStyle::RampAlongPass { ramp_angle },
+                EntryStyle::RampZigzag { ramp_angle },
+                EntryStyle::FromOutsideStock { max_distance: 8.0 },
+            ],
+            ..Default::default()
+        },
+        stock: chipwise_camcore::link::StockOptions {
+            margin: 0.02,
+            linking: StockLinking::Incoming,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -71,9 +77,10 @@ fn waterline(probe: &Probe<'_>) -> Observation {
         stepover: 0.7,
         max_scallop: None,
     };
-    let links = LinkOptions {
-        ordering: OrderingMode::ByRegion,
-        ..skin_entry()
+    let links = {
+        let mut policy = skin_entry();
+        policy.schedule.ordering = OrderingMode::ByRegion;
+        policy
     };
     // One shallow side level plus any horizontal flats at the top of the coupon.
     let configure = |operation: &mut OpInput<'_>| {
@@ -128,14 +135,15 @@ fn rest(strategy: Strategy, probe: &Probe<'_>) -> Observation {
         min_volume_mm3: 0.0,
         overlap_mm: 0.1,
     };
-    let links = LinkOptions {
-        ordering: OrderingMode::ByRegion,
-        stock_linking: if strategy == Strategy::RestRough {
+    let links = {
+        let mut policy = skin_entry();
+        policy.schedule.ordering = OrderingMode::ByRegion;
+        policy.stock.linking = if strategy == Strategy::RestRough {
             StockLinking::Rolling
         } else {
             StockLinking::Incoming
-        },
-        ..skin_entry()
+        };
+        policy
     };
     let corner = (probe.kind != ChartKind::Cylinder).then_some(&corner);
     match strategy {
@@ -223,17 +231,18 @@ fn swarf(probe: &Probe<'_>) -> Observation {
             LeadStyle::PerpendicularLine { length: 0.8 },
             LeadStyle::None,
         ];
-        LinkOptions {
+        {
+            let mut policy = skin_entry();
             // The swarf spindle is axial. It withdraws past the end of the
             // cylinder along X and is parallel to its radial clearance surface.
-            clearance: ClearanceChoice::Explicit(Clearance::Plane {
+            policy.clearance.surface = ClearanceChoice::Explicit(Clearance::Plane {
                 point: Point3::X * 4.0,
                 normal: Unit3::X,
-            }),
-            lead_in: radial_leads.clone(),
-            lead_out: radial_leads,
-            cutting_leads: true,
-            ..skin_entry()
+            });
+            policy.leads.inbound = radial_leads.clone();
+            policy.leads.outbound = radial_leads;
+            policy.leads.cutting = true;
+            policy
         }
     } else {
         skin_entry()
