@@ -1,8 +1,8 @@
 //! Lower canonical part-frame motion and append it to an immutable stock state.
 use crate::{
-    AnalyticStock, EngagementDensity, EngagementSample, EngagementSeries, Occupancy, Result,
-    SharedStock, StockBlank, StockCache, StockError, StockModel, checked_occupancy,
-    native_point_batches, nonnegative, positive,
+    AnalyticStock, EngagementDensity, EngagementSample, EngagementSeries, Occupancy, Presence,
+    ProbeResult, Region, Result, SharedStock, StockBlank, StockCache, StockError, StockModel,
+    checked_occupancy, native_point_batches, nonnegative, positive,
 };
 use chipwise_cutter::Assembly;
 use chipwise_dexel::{
@@ -838,10 +838,6 @@ impl DexelStock {
 }
 
 impl StockModel for DexelStock {
-    fn audit_flat_cutter(&self, motion: crate::FlatCutterSweep) -> crate::CutterColumnAudit {
-        self.state.sim.audit_flat_cutter(motion)
-    }
-
     fn bounds(&self) -> Aabb3 {
         self.state.bounds
     }
@@ -927,23 +923,56 @@ impl StockModel for DexelStock {
         self.state.sim.is_empty()
     }
 
-    fn excludes_box(&self, bounds: Aabb3) -> bool {
-        self.state
-            .sim
-            .excludes_box(bounds.min.to_array(), bounds.max.to_array())
-    }
-
-    fn cutting_history_covers_box(&self, bounds: Aabb3) -> bool {
-        self.cache
-            .cutting_history
-            .get_or_init(|| self.state.sim.cutting_replay())
-            .covers_box(bounds.min.to_array(), bounds.max.to_array())
-    }
-
-    fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
-        self.state
-            .sim
-            .excludes_axial_cylinder(start.to_array(), end.to_array(), radius)
+    fn probe_native(&self, region: &Region, tolerance: f64) -> ProbeResult {
+        use planning::CutterColumnVerdict;
+        let sim = &self.state.sim;
+        match *region {
+            Region::Box(bounds) => ProbeResult::certificate(
+                sim.excludes_box(bounds.min.to_array(), bounds.max.to_array()),
+            ),
+            Region::CutHistoryBox(bounds) => ProbeResult::certificate(
+                self.cache
+                    .cutting_history
+                    .get_or_init(|| sim.cutting_replay())
+                    .covers_box(bounds.min.to_array(), bounds.max.to_array()),
+            ),
+            Region::Cylinder { start, end, radius } => ProbeResult::certificate(
+                sim.excludes_axial_cylinder(start.to_array(), end.to_array(), radius),
+            ),
+            Region::FlatCutterSweep {
+                from,
+                to,
+                axis,
+                radius,
+                flute,
+            } => {
+                let audit = sim.audit_flat_cutter(planning::FlatCutterSweep {
+                    from: from.to_array(),
+                    to: to.to_array(),
+                    axis: axis.get().to_array(),
+                    radius_mm: radius,
+                    flute_mm: flute,
+                    tolerance_mm: tolerance,
+                });
+                let presence = match audit.verdict {
+                    CutterColumnVerdict::Clear => Presence::Clear,
+                    CutterColumnVerdict::Unresolved => Presence::Unknown,
+                    CutterColumnVerdict::Contact {
+                        point,
+                        depth_mm,
+                        fraction,
+                    } => Presence::Material {
+                        witness: Point3::from_array(point),
+                        depth_mm,
+                        fraction: Some(fraction),
+                    },
+                };
+                ProbeResult {
+                    presence,
+                    columns_tested: audit.columns_tested,
+                }
+            }
+        }
     }
 
     fn cache(&self) -> Option<&StockCache> {

@@ -13,8 +13,7 @@ use chipwise_contact::{
 use chipwise_cutter::{Assembly, CutterShape};
 use chipwise_geom::{Point3, Unit3};
 use chipwise_stockview::{
-    CommitOptions, CutterColumnVerdict, FlatCutterSweep, StockTimingSummary, StockView, ToolTable,
-    swept_stock_probe,
+    CommitOptions, Presence, Region, StockTimingSummary, StockView, ToolTable, swept_stock_probe,
 };
 use chipwise_toolpath::{OpId, ToolId, Toolpath};
 use rayon::prelude::*;
@@ -777,23 +776,25 @@ impl Walk<'_> {
                         "Dexel cutter audit needs a flat cylindrical cutter",
                     ));
                 };
-                let check = stock.audit_flat_cutter(FlatCutterSweep {
-                    from: leg.from.to_array(),
-                    to: leg.to.to_array(),
-                    axis: cardinal(axis),
-                    radius_mm: diameter / 2.0,
-                    flute_mm: cutter.flute_length(),
-                    tolerance_mm: scope.step,
-                });
+                let check = stock.probe(
+                    &Region::FlatCutterSweep {
+                        from: leg.from,
+                        to: leg.to,
+                        axis,
+                        radius: diameter / 2.0,
+                        flute: cutter.flute_length(),
+                    },
+                    scope.step,
+                );
                 columns_tested += check.columns_tested;
-                match check.verdict {
-                    CutterColumnVerdict::Clear => {}
-                    CutterColumnVerdict::Contact {
-                        point,
+                match check.presence {
+                    Presence::Clear => {}
+                    Presence::Material {
+                        witness: at,
                         depth_mm,
                         fraction,
                     } => {
-                        let at = Point3::from_array(point);
+                        let fraction = fraction.unwrap_or_else(|| leg.nearest_fraction(at));
                         findings.check(Err(Witness {
                             finding: Some((
                                 fraction,
@@ -806,7 +807,7 @@ impl Walk<'_> {
                             contact: None,
                         }))?;
                     }
-                    CutterColumnVerdict::Unresolved => {
+                    Presence::Unknown => {
                         return Err(Witness::unknown(
                             leg.from,
                             "Dexel stock cutter contact unresolved",
@@ -869,23 +870,6 @@ impl Walk<'_> {
         row.columns_tested += columns_tested;
         result
     }
-}
-
-/// The column audit takes a tool axis that is exactly a machine axis. An
-/// axis reached by rotating a setup carries rounding in its zero and unit
-/// components; within this bound the cutter's far end moves by far less
-/// than the audit's tolerance, so the components are taken as exact.
-fn cardinal(axis: Unit3) -> [f64; 3] {
-    const ROUNDING: f64 = 1e-9;
-    axis.get().to_array().map(|v| {
-        if v.abs() < ROUNDING {
-            0.0
-        } else if (v.abs() - 1.0).abs() < ROUNDING {
-            v.signum()
-        } else {
-            v
-        }
-    })
 }
 
 /// A tentative offer or a strict audit stops on its first witness. A

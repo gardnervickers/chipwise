@@ -556,7 +556,11 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
         let closed = cell.expanded(pad);
         if probe.disjoint(cell)
             || (self.excludes)(closed)
-            || self.check_cutting_history && self.stock.cutting_history_covers_box(closed)
+            || self.check_cutting_history
+                && self
+                    .stock
+                    .probe(&Region::CutHistoryBox(closed), 0.0)
+                    .is_clear()
         {
             return Cell::Clear;
         }
@@ -600,10 +604,16 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
             && radius_at(z).is_some_and(|r| radial <= r)
             && self.stock.occupied(center).is_ok_and(|point| point.inside)
             && (!self.check_cutting_history
-                || !self.stock.cutting_history_covers_box(Aabb3 {
-                    min: center,
-                    max: center,
-                }))
+                || !self
+                    .stock
+                    .probe(
+                        &Region::CutHistoryBox(Aabb3 {
+                            min: center,
+                            max: center,
+                        }),
+                        0.0,
+                    )
+                    .is_clear())
         {
             return Cell::Occupied {
                 tip: witness,

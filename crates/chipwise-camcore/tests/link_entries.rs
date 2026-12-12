@@ -1229,6 +1229,7 @@ fn travel_reserve_catches_a_corner_graze_between_the_planning_rays() {
             },
             1e-6,
         )
+        .presence
     };
     let planning = sampled(1.0);
     let replay = sampled(0.05);

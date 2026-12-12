@@ -554,7 +554,7 @@ fn certificates(
     for candidate in regions {
         let region = candidate.region;
         let bounds = region_bounds(&region);
-        match stock.probe(&region, PROBE_TOLERANCE_MM) {
+        match stock.probe(&region, PROBE_TOLERANCE_MM).presence {
             Presence::Unknown => {}
             Presence::Material {
                 witness,
@@ -695,7 +695,7 @@ fn probes(stock: &dyn StockView, regions: &[Candidate]) -> Vec<(u8, [u64; 4])> {
     regions
         .iter()
         .map(
-            |candidate| match stock.probe(&candidate.region, PROBE_TOLERANCE_MM) {
+            |candidate| match stock.probe(&candidate.region, PROBE_TOLERANCE_MM).presence {
                 Presence::Clear => (0, [0; 4]),
                 Presence::Unknown => (1, [0; 4]),
                 Presence::Material {
@@ -727,7 +727,7 @@ fn box_distance(bounds: Aabb3, point: Point3) -> f64 {
 
 fn region_bounds(region: &Region) -> Aabb3 {
     match *region {
-        Region::Box(bounds) => bounds,
+        Region::Box(bounds) | Region::CutHistoryBox(bounds) => bounds,
         Region::Cylinder { start, end, radius } => {
             Aabb3::from_points([start, end]).expanded(radius)
         }
@@ -759,7 +759,7 @@ fn region_depth(region: &Region, point: Point3) -> f64 {
         (radius - radial).min(axial).min(length - axial)
     };
     match *region {
-        Region::Box(bounds) => -box_distance(bounds, point),
+        Region::Box(bounds) | Region::CutHistoryBox(bounds) => -box_distance(bounds, point),
         Region::Cylinder { start, end, radius } => {
             let axis = (end - start).normalize();
             stadium(start, start, axis, radius, (end - start).length())
