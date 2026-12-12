@@ -11,8 +11,85 @@ pub(super) struct Hit {
     pub(super) feature: ContactFeature,
 }
 
-pub(super) fn prefer(hit: Hit, best: Option<Hit>) -> bool {
-    best.is_none_or(|best| hit.t > best.t || (hit.t == best.t && hit.feature < best.feature))
+/// Keep the true maximum for pruning and the candidates that can still
+/// witness it. Roundoff ties are not transitive. When A ties B and B
+/// ties C, A may be too low to witness C even though B still qualifies.
+/// The common case (one peak or exact ties) allocates nothing.
+pub(super) struct Peak<T = ()> {
+    highest: Option<(Hit, T)>,
+    close: Vec<(Hit, T)>,
+}
+
+impl<T: Copy> Peak<T> {
+    pub(super) fn new() -> Self {
+        Self {
+            highest: None,
+            close: Vec::new(),
+        }
+    }
+
+    pub(super) fn top(&self) -> Option<Hit> {
+        self.highest.map(|(h, _)| h)
+    }
+
+    pub(super) fn consider(
+        &mut self,
+        hit: Hit,
+        data: T,
+        scale: f64,
+        key: impl Fn(T, Hit) -> (u32, ContactFeature, usize),
+    ) {
+        let Some((old, previous)) = self.highest else {
+            self.highest = Some((hit, data));
+            return;
+        };
+        let pad = roundoff(scale.max(hit.t.max(old.t).abs()));
+        if old.t < hit.t - pad {
+            self.highest = Some((hit, data));
+            self.close.clear();
+            return;
+        }
+        let earlier = key(data, hit) < key(previous, old);
+        if hit.t > old.t {
+            if key(previous, old) < key(data, hit) {
+                self.close.push((old, previous));
+            }
+            self.highest = Some((hit, data));
+        } else if earlier && hit.t == old.t {
+            self.highest = Some((hit, data));
+        } else if earlier && hit.t >= old.t - pad {
+            self.close.push((hit, data));
+        }
+    }
+
+    pub(super) fn finish(
+        self,
+        scale: f64,
+        key: impl Fn(T, Hit) -> (u32, ContactFeature, usize),
+    ) -> Option<(Hit, T, f64)> {
+        let (peak, data) = self.highest?;
+        let pad = roundoff(scale.max(peak.t.abs()));
+        let (hit, data) = std::iter::once((peak, data))
+            .chain(self.close)
+            .filter(|(h, _)| h.t >= peak.t - pad)
+            .min_by(|(a, x), (b, y)| {
+                key(*x, *a)
+                    .cmp(&key(*y, *b))
+                    .then_with(|| b.t.total_cmp(&a.t))
+            })?;
+        Some((hit, data, peak.t))
+    }
+}
+
+impl Peak {
+    fn keep(&mut self, hit: Hit, scale: f64) {
+        self.consider(hit, (), scale, |_, h| (0, h.feature, 0));
+    }
+
+    fn result(self, scale: f64) -> Option<Hit> {
+        self.finish(scale, |_, h| (0, h.feature, 0))
+            .map(|(hit, _, t)| Hit { t, ..hit })
+    }
 }
 
 // One filled axial slab with a monotone radius, in chain order. Its
@@ -146,7 +223,7 @@ impl Floor {
         if !triangle.may_reach(self.radius()) {
             return Ok(None);
         }
-        let mut best = None;
+        let mut best = Peak::new();
         // The side includes the axis when the cap is a point.
         if self.cap.end.r > 0.0 || self.side.is_none() {
             triangle.maximize(self.cap, tolerance, &mut best)?;
@@ -156,7 +233,7 @@ impl Floor {
         {
             return self.sample(triangle, profile, reflected, tolerance);
         }
-        Ok(best)
+        Ok(best.result(triangle.scale))
     }
 
     // Profile-driven fallback when a band optimizer cannot certify an
@@ -170,15 +247,13 @@ impl Floor {
         reflected: bool,
         tolerance: f64,
     ) -> Result<Option<Hit>, ()> {
-        let mut best = None;
+        let mut best = Peak::new();
         triangle.maximize(self.cap, tolerance, &mut best)?;
         if let Some(side) = self.side {
-            let mut top = None;
+            let mut top = Peak::new();
             triangle.maximize(Patch::disc(side.end.z, side.end.r), tolerance, &mut top)?;
-            if let Some(hit) = top {
-                if prefer(hit, best) {
-                    best = Some(hit);
-                }
+            if let Some(hit) = top.result(triangle.scale) {
+                best.keep(hit, triangle.scale);
                 let mut samples = SliceSearch {
                     triangle,
                     profile,
@@ -190,7 +265,7 @@ impl Floor {
                 best = samples.best;
             }
         }
-        Ok(best)
+        Ok(best.result(triangle.scale))
     }
 }
 
@@ -199,13 +274,17 @@ struct SliceSearch<'a> {
     profile: &'a Profile,
     reflected: bool,
     tolerance: f64,
-    best: Option<Hit>,
+    best: Peak,
 }
 
 impl SliceSearch<'_> {
     fn refine(&mut self, lo: f64, hi: f64, top: Hit) -> Result<(), ()> {
         let upper = top.point.z - lo;
-        if self.best.is_some_and(|hit| upper <= hit.t + self.tolerance) {
+        if self
+            .best
+            .top()
+            .is_some_and(|hit| upper <= hit.t + self.tolerance)
+        {
             return Ok(());
         }
         let mid = lo.midpoint(hi);
@@ -216,13 +295,11 @@ impl SliceSearch<'_> {
             .profile
             .radius_at(if self.reflected { -mid } else { mid })
             .ok_or(())?;
-        let mut sample = None;
+        let mut sample = Peak::new();
         self.triangle
             .maximize(Patch::disc(mid, radius), self.tolerance, &mut sample)?;
-        if let Some(hit) = sample {
-            if prefer(hit, self.best) {
-                self.best = Some(hit);
-            }
+        if let Some(hit) = sample.result(self.triangle.scale) {
+            self.best.keep(hit, self.triangle.scale);
             self.refine(lo, mid, hit)?;
         }
         self.refine(mid, hi, top)
@@ -325,15 +402,16 @@ impl Patch {
         point: Point3,
         r: f64,
         feature: ContactFeature,
-        best: &mut Option<Hit>,
+        scale: f64,
+        best: &mut Peak,
     ) {
         let hit = Hit {
             t: point.z - self.height(r),
             point,
             feature,
         };
-        if hit.t.is_finite() && prefer(hit, *best) {
-            *best = Some(hit);
+        if hit.t.is_finite() {
+            best.keep(hit, scale);
         }
     }
 }

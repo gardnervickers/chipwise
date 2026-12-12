@@ -1284,13 +1284,13 @@ fn axial_front(
         && top - bound.z_high >= lo - eps
         && let Some(r) = locator.implicit_top_radius
     {
-        let mut hit = None;
+        let mut hit = super::surface::Peak::new();
         triangle.maximize(
             super::surface::Patch::disc(bound.z_high, r),
             locator.tolerance,
             &mut hit,
         )?;
-        if hit.is_some_and(|hit| hit.t >= lo - eps) {
+        if hit.top().is_some_and(|hit| hit.t >= lo - eps) {
             return Ok(true);
         }
     }

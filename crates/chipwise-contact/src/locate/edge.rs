@@ -1,7 +1,7 @@
 use chipwise_geom::Point3;
 
 use super::ContactFeature;
-use super::surface::{Curve, Hit, Patch, circle_half_chord, length, radial};
+use super::surface::{Curve, Patch, Peak, circle_half_chord, length, radial};
 use super::triangle::circle_limits;
 
 // X measures signed distance on the projected line from its closest
@@ -13,11 +13,21 @@ pub(super) struct Edge {
     span: f64,
     offset: f64,
     ids: [u32; 2],
+    // The triangle's tie scale, see `surface::keep`.
+    scale: f64,
 }
 
 impl Edge {
-    pub(super) fn new(a: Point3, b: Point3, mut ids: [u32; 2]) -> Self {
+    pub(super) fn new(a: Point3, b: Point3, mut ids: [u32; 2], scale: f64) -> Self {
         ids.sort_unstable();
+        // Solve from the lesser end, so the triangles sharing this edge,
+        // which hold it in opposite directions, find bitwise the same
+        // contact on it, also where the solve refines to a tolerance.
+        let (a, b) = if b.to_array() < a.to_array() {
+            (b, a)
+        } else {
+            (a, b)
+        };
         let delta = b - a;
         let xy = radial(delta);
         let span = length(xy);
@@ -34,6 +44,7 @@ impl Edge {
             span,
             offset,
             ids,
+            scale,
         }
     }
 
@@ -53,9 +64,15 @@ impl Edge {
         self.radius(x).clamp(patch.start.r, patch.end.r)
     }
 
-    fn submit(&self, x: f64, patch: Patch, radius: f64, best: &mut Option<Hit>) {
+    fn submit(&self, x: f64, patch: Patch, radius: f64, best: &mut Peak) {
         if x > self.x0 && x < self.x0 + self.span {
-            patch.hit(self.point(x), radius, ContactFeature::Edge(self.ids), best);
+            patch.hit(
+                self.point(x),
+                radius,
+                ContactFeature::Edge(self.ids),
+                self.scale,
+                best,
+            );
         }
     }
 
@@ -67,12 +84,7 @@ impl Edge {
             .then(|| self.offset * ratio / ((1.0 - ratio.abs()) * (1.0 + ratio.abs())).sqrt())
     }
 
-    pub(super) fn test(
-        &self,
-        patch: Patch,
-        tolerance: f64,
-        best: &mut Option<Hit>,
-    ) -> Result<(), ()> {
+    pub(super) fn test(&self, patch: Patch, tolerance: f64, best: &mut Peak) -> Result<(), ()> {
         if self.span == 0.0 {
             // Radius is constant, including on the cylinder rim. The
             // higher vertex is sufficient.
@@ -163,7 +175,7 @@ impl Edge {
         patch: Patch,
         (center, radius): (f64, f64),
         tolerance: f64,
-        best: &mut Option<Hit>,
+        best: &mut Peak,
     ) -> Result<(), ()> {
         // An increasing convex radial height composed with hypot is
         // convex, so the edge-to-tool height difference is concave.
@@ -181,7 +193,9 @@ impl Edge {
         if !rising(lo) || rising(hi) {
             return Ok(());
         }
-        while best.is_none_or(|hit| self.upper_bound(lo, hi, patch) > hit.t + tolerance.min(1e-10))
+        while best
+            .top()
+            .is_none_or(|hit| self.upper_bound(lo, hi, patch) > hit.t + tolerance.min(1e-10))
         {
             let mid = lo.midpoint(hi);
             if mid == lo || mid == hi {
@@ -203,7 +217,7 @@ impl Edge {
         hi: f64,
         patch: Patch,
         tolerance: f64,
-        best: &mut Option<Hit>,
+        best: &mut Peak,
     ) -> Result<(), ()> {
         // The concave radial height of an inner circle branch lies above
         // its secant. Maximizing against that secant (a cone) gives a tight
@@ -237,8 +251,8 @@ impl Edge {
     }
 }
 
-fn certify(best: &Option<Hit>, upper: f64, tolerance: f64) -> Result<(), ()> {
-    if best.is_some_and(|hit| upper <= hit.t + tolerance) {
+fn certify(best: &Peak, upper: f64, tolerance: f64) -> Result<(), ()> {
+    if best.top().is_some_and(|hit| upper <= hit.t + tolerance) {
         Ok(())
     } else {
         Err(())
