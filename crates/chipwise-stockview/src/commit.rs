@@ -946,6 +946,13 @@ impl StockModel for DexelStock {
             .covers_column(point.to_array(), up.get().to_array(), height)
     }
 
+    fn hull_cleared(&self, corners: &[Point3; 8]) -> bool {
+        self.cache
+            .cutting_history
+            .get_or_init(|| self.state.sim.cutting_replay())
+            .covers_hull(&corners.map(|corner| corner.to_array()))
+    }
+
     fn empty_section_above(
         &self,
         frame: &crate::PlaneFrame,

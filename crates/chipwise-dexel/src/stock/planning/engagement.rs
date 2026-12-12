@@ -295,7 +295,68 @@ impl CuttingReplay {
         {
             return false;
         }
-        self.query_box(0, Box3 { min, max }, &mut 1_024)
+        let corners: [Point; 8] = std::array::from_fn(|corner| {
+            std::array::from_fn(|axis| {
+                if corner & (1 << axis) == 0 {
+                    min[axis]
+                } else {
+                    max[axis]
+                }
+            })
+        });
+        self.query_hull(0, Box3 { min, max }, &corners, &mut 1_024)
+    }
+
+    /// Prove the convex hull of `corners` belongs to one prior cutting
+    /// sweep, as [Self::covers_box] does for a box, such as a prism
+    /// standing on a tilted plane.
+    pub fn covers_hull(&self, corners: &[Point]) -> bool {
+        if self.0.nodes.is_empty()
+            || corners.is_empty()
+            || !corners.iter().flatten().all(|v| v.is_finite())
+        {
+            return false;
+        }
+        let bounds = corners[1..].iter().fold(
+            Box3 {
+                min: corners[0],
+                max: corners[0],
+            },
+            |bounds, &corner| {
+                bounds.union(Box3 {
+                    min: corner,
+                    max: corner,
+                })
+            },
+        );
+        self.query_hull(0, bounds, corners, &mut 1_024)
+    }
+
+    fn query_hull(
+        &self,
+        index: usize,
+        bounds: Box3,
+        corners: &[Point],
+        remaining: &mut usize,
+    ) -> bool {
+        if *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        let node = &self.0.nodes[index];
+        node.bounds.contains_box(bounds)
+            && match node.children {
+                Children::Leaf(first, last) => self.0.sweeps[first..last].iter().any(|sweep| {
+                    sweep.bounds.contains_box(bounds)
+                        && corners
+                            .iter()
+                            .all(|&corner| sweep.frozen.covers_point(corner, 1.0, -sweep.inset))
+                }),
+                Children::Branch(right) => {
+                    self.query_hull(index + 1, bounds, corners, remaining)
+                        || self.query_hull(right, bounds, corners, remaining)
+                }
+            }
     }
 
     /// Prove the segment from `point` up `height` along `axis` lies inside
@@ -355,34 +416,6 @@ impl CuttingReplay {
                 Children::Branch(right) => {
                     self.query_column(index + 1, bounds, [bottom, top], axis, remaining)
                         || self.query_column(right, bounds, [bottom, top], axis, remaining)
-                }
-            }
-    }
-
-    fn query_box(&self, index: usize, bounds: Box3, remaining: &mut usize) -> bool {
-        if *remaining == 0 {
-            return false;
-        }
-        *remaining -= 1;
-        let node = &self.0.nodes[index];
-        node.bounds.contains_box(bounds)
-            && match node.children {
-                Children::Leaf(first, last) => self.0.sweeps[first..last].iter().any(|sweep| {
-                    sweep.bounds.contains_box(bounds)
-                        && (0..8).all(|corner| {
-                            let point = std::array::from_fn(|axis| {
-                                if corner & (1 << axis) == 0 {
-                                    bounds.min[axis]
-                                } else {
-                                    bounds.max[axis]
-                                }
-                            });
-                            sweep.frozen.covers_point(point, 1.0, -sweep.inset)
-                        })
-                }),
-                Children::Branch(right) => {
-                    self.query_box(index + 1, bounds, remaining)
-                        || self.query_box(right, bounds, remaining)
                 }
             }
     }
