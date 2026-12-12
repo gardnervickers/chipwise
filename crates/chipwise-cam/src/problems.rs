@@ -109,9 +109,10 @@ pub fn stock_region_message(
 mod tests {
     use super::*;
     use chipwise_camcore::link::LEFT_OUT_NOTE;
-    use chipwise_toolpath::{OpId, ToolId, Toolpath, ValidateOptions};
+    use chipwise_toolpath::ValidateOptions;
 
     use crate::ValidatedToolpath;
+    use crate::publication::tests::{path, program};
 
     const STOCK: &str = "Incoming stock stands 2.0 mm above the tool tip.";
     const HOLDER: &str = "The tool's shank or holder would meet stock.";
@@ -133,28 +134,15 @@ mod tests {
     }
 
     fn setup(paths: Vec<(&str, Vec<Span>)>) -> SetupProgram {
-        SetupProgram {
-            setup: "top".into(),
-            work_offset: "G54".into(),
-            toolpaths: paths
+        program(
+            paths
                 .into_iter()
                 .map(|(op, spans)| {
-                    let path = Toolpath {
-                        op: OpId(op.into()),
-                        tool: ToolId("t".into()),
-                        spans,
-                        tolerance: Default::default(),
-                    };
-                    ValidatedToolpath::restore(path, &ValidateOptions::default()).unwrap()
+                    ValidatedToolpath::restore(path(op, spans), &ValidateOptions::default())
+                        .unwrap()
                 })
                 .collect(),
-            allowances: Default::default(),
-            authorized_removal: Default::default(),
-            rotary_indexes: Default::default(),
-            incoming_stock: Default::default(),
-            stock_before: Default::default(),
-            entry_stock: None,
-        }
+        )
     }
 
     /// Every band keeps its own count of cuts and every piece its own place

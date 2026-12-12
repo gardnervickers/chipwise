@@ -1142,6 +1142,8 @@ pub(crate) fn assess(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ValidatedPaths;
+    use crate::publication::tests::program;
     use serde_json::json;
 
     fn close(actual: f64, expected: f64) {
@@ -1153,9 +1155,7 @@ mod tests {
         let setup = json!({"workholding":{"value":"vise"},"vise":{"underStockClearance":2.},
             "incoming_stock":{"min":[0.,0.,0.],"max":[44.,34.,12.]},
             "origin_model":[0.,0.,0.],"rotation":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]]});
-        let program =
-            serde_json::from_value(json!({"setup":"top","work_offset":"G54","toolpaths":[]}))
-                .unwrap();
+        let program = program(ValidatedPaths::default());
         let report = assess(
             &setup,
             &program,
