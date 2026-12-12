@@ -355,6 +355,11 @@ pub struct LinkOptions {
     pub spline_stay_down: bool,
     /// Stay-down tip profile. Default is lift/line/drop.
     pub lift_profile: LiftProfile,
+    /// Join consecutive rows running out into air at their common depth.
+    /// Automatic considers a straight link only outside the stock and
+    /// obstacle enclosures. Stay low can also try a swept stock check.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exterior_row_links: bool,
     /// Maximum direct fed link length in mm. Default is 2.
     pub direct_link_max_length: f64,
     /// Widest band of stock in mm, measured in from the cutter's rim, that
@@ -488,6 +493,7 @@ impl Default for LinkOptions {
             min_lift_stock_gap: 0.0,
             spline_stay_down: false,
             lift_profile: LiftProfile::LiftLineDrop,
+            exterior_row_links: false,
             direct_link_max_length: 2.0,
             drop_beside_stock_rim: 0.0,
             cutting_step_max_length: 0.0,

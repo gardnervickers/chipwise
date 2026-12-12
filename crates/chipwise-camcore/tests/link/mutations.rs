@@ -455,6 +455,36 @@ fn staying_low_stays_down_however_far_the_next_piece_is() {
 }
 
 #[test]
+fn exterior_row_links_keep_the_stock_and_keep_out_checks() {
+    let arrival = |coupon: &Coupon, between| {
+        let stock = coupon.stock();
+        let (path, report) = coupon.plan(
+            &stock,
+            LinkOptions {
+                between,
+                exterior_row_links: true,
+                retract_floor_point: Some(Point3::new(0., 0., 4.)),
+                ..web_options()
+            },
+            None,
+        );
+        audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
+        report.pieces[1].incoming
+    };
+    for between in [Between::Quickest, Between::StayLow] {
+        let mut coupon = web(0., 0.85);
+        assert_eq!(arrival(&coupon, between), LinkKind::Direct);
+        // A same-height shortcut across uncut stock or a clamp must fail.
+        assert_ne!(arrival(&web(0.85, 0.2), between), LinkKind::Direct);
+        coupon.keep_out = Some(block(
+            Point3::new(-0.3, -0.8, 0.6),
+            Point3::new(0.3, 0.8, 3.),
+        ));
+        assert_eq!(arrival(&coupon, between), LinkKind::FullRetract);
+    }
+}
+
+#[test]
 fn a_keep_out_lifts_only_the_links_that_pass_near_it() {
     // The retract surface stays over the block, as for any authored
     // keep-out. A lift over the web far from the block stays low; one
