@@ -23,10 +23,10 @@ enum Strategy {
     Swarf,
 }
 
+// Mirrors the gate's claim type: a refusal names its exact typed code.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Expect {
     Pass,
-    Refuse,
     RefuseCode(&'static str),
 }
 
