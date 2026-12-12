@@ -9,8 +9,8 @@ use chipwise_finding::{Class, Code, Finding, FindingEvidence, Frame, Severity, c
 use chipwise_post::tcp;
 use serde::{Deserialize, Serialize};
 
-use super::{Hold, Problem, blocks_post, can_accept, plan_holds};
-use crate::{post::program_identity, program::has_collision, replay::Replay};
+use super::{Hold, HoldTarget, Problem, blocks_post, can_accept, plan_holds};
+use crate::{post::program_identity, program::collisions, replay::Replay};
 
 /// Evidence kept independently of the host's text, groups and display coordinates.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -212,6 +212,43 @@ fn stale(code: Code, setup: &str) -> Finding {
     }
 }
 
+/// Retained paths independently block release. Keep the detailed reason
+/// for each covered operation. A numbered problem or fixture alone cannot
+/// stand in for an outcome without an operation ID.
+fn fill_collision_holds<'a>(
+    holds: &mut Vec<HeldBy>,
+    outcomes: impl Iterator<Item = &'a chipwise_cam::OperationOutcome>,
+) {
+    for outcome in outcomes {
+        let op = outcome["id"].as_str();
+        if holds.iter().any(|held| {
+            matches!(&held.cause,
+                HoldCause::Blocker { kind, target }
+                    if kind == "collision" && target.op.as_deref() == op
+                        && (op.is_some() || target == &HoldTarget::default())
+            )
+        }) {
+            continue;
+        }
+        let text = "Resolve the toolpath collision before posting.";
+        let text = match outcome["name"].as_str().filter(|name| !name.is_empty()) {
+            Some(name) => format!("{name}: {text}"),
+            None => text.into(),
+        };
+        add_hold(
+            holds,
+            HoldCause::Blocker {
+                kind: "collision".into(),
+                target: HoldTarget {
+                    op: op.map(str::to_owned),
+                    ..Default::default()
+                },
+            },
+            text,
+        );
+    }
+}
+
 /// The host checks freshness before supplying evidence. Extra holds are
 /// reserved for host errors, for example failure to prepare the job.
 #[doc(hidden)]
@@ -224,7 +261,6 @@ pub fn decide(
     extra: &[Hold],
 ) -> SetupDecision {
     let mut holds = Vec::<HeldBy>::new();
-    let mut hold = |cause, text| add_hold(&mut holds, cause, text);
     let finding = |finding: &Finding| HoldCause::Finding {
         finding: finding.into(),
     };
@@ -233,7 +269,8 @@ pub fn decide(
         .chain(extra)
         .filter(|h| h.holds(&setup.setup))
     {
-        hold(
+        add_hold(
+            &mut holds,
             HoldCause::Blocker {
                 kind: reason.kind.clone(),
                 target: reason.target.clone(),
@@ -254,35 +291,30 @@ pub fn decide(
             Some(program_identity(&program.text))
         }
         Candidate::Failed(refusal) => {
-            hold(finding(refusal), refusal.text());
+            add_hold(&mut holds, finding(refusal), refusal.text());
             None
         }
         Candidate::NoMotion => None,
     };
-    if has_collision(planned, &setup.setup) {
-        hold(
-            HoldCause::Blocker {
-                kind: "collision".into(),
-                target: Default::default(),
-            },
-            "Resolve the toolpath collision before posting.".into(),
-        );
-    }
+    fill_collision_holds(
+        &mut holds,
+        collisions(&planned.operation_outcomes, &setup.setup),
+    );
     if let Some(replay) = replay {
         for found in &replay.findings {
             let problem = Problem::of(found);
             let reviewed = can_accept(&problem) && accepted.contains(&found.id());
             if blocks_post(&problem.accepted(reviewed)) {
-                hold(finding(found), found.text());
+                add_hold(&mut holds, finding(found), found.text());
             }
         }
         if program_identity.is_some() && replay.program != program_identity {
             let differs = stale(code::PROGRAM_DIFFERS, &setup.setup);
-            hold(finding(&differs), differs.text());
+            add_hold(&mut holds, finding(&differs), differs.text());
         }
     } else if !setup.toolpaths.is_empty() {
         let pending = stale(code::VERIFICATION_PENDING, &setup.setup);
-        hold(finding(&pending), pending.text());
+        add_hold(&mut holds, finding(&pending), pending.text());
     }
     let reasons = lines(&holds);
     let operations = planned
@@ -429,5 +461,62 @@ mod tests {
         assert_eq!(value["finding"]["id"], low.id());
         assert_eq!(value["finding"]["at"]["xyz"][2], -4.0);
         assert_eq!(value["text"], low.text());
+    }
+
+    #[test]
+    fn retained_collisions_fill_only_missing_operation_holds() {
+        use serde_json::json;
+        let outcome = |setup: &str, id: Option<&str>| {
+            serde_json::from_value(json!({
+                "setup":setup, "id":id, "name":"Pocket", "status":"planned",
+                "errors":[{"code":"collision"}]
+            }))
+            .unwrap()
+        };
+        let outcomes = [
+            outcome("top", Some("a")),
+            outcome("top", Some("b")),
+            outcome("bottom", Some("c")),
+            outcome("side", None),
+        ];
+        let blocker = |kind: &str, op: Option<&str>, problem| HeldBy {
+            cause: HoldCause::Blocker {
+                kind: kind.into(),
+                target: HoldTarget {
+                    op: op.map(str::to_owned),
+                    problem,
+                    ..Default::default()
+                },
+            },
+            text: "Detailed report".into(),
+        };
+        let detailed = [
+            blocker("collision", Some("a"), None),
+            blocker("fixture", Some("b"), None),
+            blocker("collision", None, Some(3)),
+        ];
+        let mut holds = detailed.to_vec();
+        fill_collision_holds(&mut holds, collisions(&outcomes, "top"));
+        assert_eq!(holds[..3], detailed);
+        assert_eq!(holds.len(), 4);
+        assert_eq!(holds[3].cause, blocker("collision", Some("b"), None).cause);
+        let complete = holds.clone();
+        fill_collision_holds(&mut holds, collisions(&outcomes, "top"));
+        assert_eq!(holds, complete);
+
+        // No readiness rows. Identical names and messages still represent
+        // separate operations. The lower setup contributes neither.
+        holds.clear();
+        fill_collision_holds(&mut holds, collisions(&outcomes, "top"));
+        assert_eq!(holds.len(), 2);
+        assert_eq!(holds[0].text, holds[1].text);
+        assert_eq!(holds[0].cause, detailed[0].cause);
+        assert_eq!(holds[1].cause, complete[3].cause);
+
+        // An unlocated outcome still blocks even beside a numbered problem.
+        let mut holds = vec![detailed[2].clone()];
+        fill_collision_holds(&mut holds, collisions(&outcomes, "side"));
+        assert_eq!(holds.len(), 2);
+        assert_eq!(holds[1].cause, blocker("collision", None, None).cause);
     }
 }
