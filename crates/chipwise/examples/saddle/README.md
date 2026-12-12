@@ -18,6 +18,23 @@ the signed mesh and swept-ball errors at both grid extrema, run counts,
 below-peak feed time by role and perpendicular crest measurements on axial
 rasters. Probe measurements have no effect on the selection rules.
 
+Use `--probe y6 0.005` for a 6 mm ball and a 5 µm nominal face mesh limit.
+The optional second argument is in mm. It may only tighten STEP tessellation.
+Both `x6` and `y6` use the corresponding adaptive raster. Choose a machine
+with `--machine ID`, set vise grip in mm with `--grip N`, or specify one
+fixed angle in degrees with `--index-a N`. Use `--swing` for a continuous
+3° to 5° tilt in the part XZ plane instead of indexing. Inclined probes
+reject sampled poses where the ball equator could enter the blank.
+
+The [mesh and rotary study](../../../../docs/research/2026-12-11-saddle-refinement.md)
+runs [refine.py](refine.py) on Linux. Each JSON line includes a subprocess
+status and either an error or a measurement. The seven camcheck gates in
+`measurement.probe.gates` apply the original finish screen to the finest
+replay. A released simulation can fail the experiment. The probe records
+the pre-link passes and the linked move responsible at each sampled
+extremum. It refuses ambiguous observations from multiple successful
+finishing chain calls in one operation.
+
 ## Run your own comparison
 
 This study tests two different budgets on three coupons. The second rule allows an extra nominal check only if the first two failed.

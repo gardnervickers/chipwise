@@ -96,6 +96,7 @@ pub(super) fn live(part: &Part, tool: &str, h: f64, rule: &Rule, coupon: Coupon)
             Directed(frame, reserve),
             coupon,
             Some(h),
+            None,
         )
         .map_err(|e| e.to_string())?;
         Ok((estimate(&candidate.plan), move || {

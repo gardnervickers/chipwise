@@ -125,6 +125,7 @@ pub(crate) fn other_products(
     file: &specify_core::part::File,
     loaded: &specify_core::part::LoadedPart,
     part_mesh: &Value,
+    limit_mm: f64,
 ) -> Result<(Vec<Body>, Value), String> {
     const IDENTITY: Placement = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
     let own = loaded.placements.first().copied().unwrap_or(IDENTITY);
@@ -155,7 +156,7 @@ pub(crate) fn other_products(
             read = file
                 .load(Some(product))
                 .map_err(|error| error.to_string())?;
-            stitched = crate::stitched_mesh(&read)?;
+            stitched = crate::stitched_mesh(&read, limit_mm)?;
             (&read, &stitched)
         };
         let positions: Vec<f64> = mesh["positions"]
@@ -687,11 +688,7 @@ mod tests {
         // The surface an interior chamfer is certified against is the
         // plate's alone, not the stock block or fixture around it
         // (ux40 r2 S10).
-        let surface = machined
-            .chamfer_surface()
-            .unwrap()
-            .mesh(&machined)
-            .unwrap();
+        let surface = machined.chamfer_surface().unwrap().mesh(&machined).unwrap();
         for vertex in surface.vertices() {
             assert!(
                 vertex.x.abs() <= 20. + 1e-6

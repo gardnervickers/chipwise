@@ -155,9 +155,10 @@ fn drop_wide_bevels(analysis: &mut Value) {
 
 // Every solid offered for machining, workholding or stock needs the same
 // tessellation and seam stitching, including other products of a STEP.
-fn stitched_mesh(loaded: &part::LoadedPart) -> Result<Value, String> {
-    // Use a tighter tessellation when STEP's nominal deflection exceeds 0.04 mm.
-    let deflection = mesh::deflection(loaded).min(0.04);
+const DEFAULT_MESH_LIMIT_MM: f64 = 0.04;
+
+fn stitched_mesh(loaded: &part::LoadedPart, limit_mm: f64) -> Result<Value, String> {
+    let deflection = mesh::deflection(loaded).min(limit_mm);
     let mut mesh = if deflection < mesh::deflection(loaded) {
         mesh::mesh_with(loaded, |face, _| mesh::face_mesh(loaded, face, deflection))
     } else {
@@ -200,6 +201,22 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
 /// faces. The file's other products are listed among the part's bodies,
 /// placed in its frame, so they can be picked as stock or fixture.
 pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part, String> {
+    analyse_product(bytes, product, DEFAULT_MESH_LIMIT_MM)
+}
+
+/// As [analyse_step], with a tighter ceiling on nominal triangle deflection.
+/// The smallest supported limit matches the display coordinate precision.
+pub fn analyse_step_with_mesh_limit(bytes: &[u8], limit_mm: f64) -> Result<Part, String> {
+    let precision = 10_f64.powi(-mesh::DECIMALS);
+    if !limit_mm.is_finite() || limit_mm < precision {
+        return Err(format!(
+            "Mesh deflection must be finite and at least {precision} mm"
+        ));
+    }
+    analyse_product(bytes, None, limit_mm.min(DEFAULT_MESH_LIMIT_MM))
+}
+
+fn analyse_product(bytes: &[u8], product: Option<usize>, limit_mm: f64) -> Result<Part, String> {
     let sha256 = format!("{:x}", Sha256::digest(bytes));
     let (file, loaded) = {
         let _timing = timing::stage("STEP parse");
@@ -221,7 +238,7 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
         analysis
     };
     let _timing = timing::stage("STEP mesh");
-    let mut mesh = stitched_mesh(&loaded)?;
+    let mut mesh = stitched_mesh(&loaded, limit_mm)?;
     let edge_entities = plan::chamfer_edge_data(&loaded, &mut mesh);
     let identity = geometry_identity::GeometryIdentity::from_import(&loaded, edge_entities);
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
@@ -237,7 +254,7 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
         plan::join_prongs(&mut analysis, &mesh)?;
     }
     let product = loaded.binding.part;
-    let others = bodies::other_products(&file, &loaded, &mesh)?;
+    let others = bodies::other_products(&file, &loaded, &mesh, limit_mm)?;
     analysis["product"] = json!(product);
     analysis["geometry_identity"] = json!(&identity);
     let model = PartModel::new(loaded.bytes, &sha256, bbox, &analysis, &mesh, identity)?;

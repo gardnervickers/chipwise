@@ -5,6 +5,18 @@ use serde_json::{Value, json};
 
 type Point = [f64; 3];
 
+// Translate an inclined ball to an equivalent vertical ball by preserving
+// its centre. For nonvertical poses the tool's entire equator must clear
+// the blank. Then only the sphere can reach any material and the lower
+// vertical envelope is sufficient. A flat-ended or bull tool is invalid.
+pub(super) fn ball_bottom(tip: Point, axis: Point, r: f64, top: f64) -> Result<Point, String> {
+    let [x, y, z] = axis;
+    if z <= 0. || (x.hypot(y) > 1e-9 && tip[2] + r * (z - x.hypot(y)) <= top) {
+        return Err("inclined ball equator may reach the blank".into());
+    }
+    Ok([tip[0] + r * x, tip[1] + r * y, tip[2] + r * (z - 1.)])
+}
+
 // Lowest hemisphere at this XY along one linear tool-tip segment. In the
 // plane of travel, minimize z(s) - sqrt(q² - s²) with s measured from
 // the perpendicular foot and q the sphere's radius in that section.
@@ -33,7 +45,7 @@ pub(super) fn height([x, y]: [f64; 2], a: Point, b: Point, r: f64) -> f64 {
 const N: usize = 100;
 const CELL: f64 = 10.0 / N as f64;
 
-fn sample(
+pub(super) fn sample(
     segments: &[(Point, Point)],
     r: f64,
     offset: f64,
@@ -106,13 +118,16 @@ pub(super) fn chords(
         let points = motion
             .samples_with_chord_tolerance(&*setup.replay().machine, spacing, 0.0005)
             .map_err(|_| format!("cannot sample line {}", motion.line))?;
-        for p in &points {
-            if (p.pose.axis[2] - 1.).abs() > 1e-9 {
-                return Err("reference requires a vertical ball tool".into());
-            }
-        }
+        let bottom = |p: &chipwise_sim::motion::Sample| {
+            ball_bottom(
+                p.pose.tip,
+                p.pose.axis,
+                setup.replay().tools[0].diameter * 0.5,
+                top,
+            )
+        };
         for pair in points.windows(2) {
-            let (a, b) = (pair[0].pose.tip, pair[1].pose.tip);
+            let (a, b) = (bottom(&pair[0])?, bottom(&pair[1])?);
             if a[2].min(b[2]) <= top {
                 segments.push((a, b));
             }
@@ -147,4 +162,12 @@ fn narrow_gouge_is_detected_even_after_shifting_the_grid() {
         let grid = sample(&[(p, p)], 0.1, offset, super::Coupon::Saddle, 1.);
         assert!(grid["max_gouge_mm"].as_f64().unwrap() > 0.);
     }
+}
+
+#[test]
+fn tilted_ball_preserves_center_and_refuses_unknown_shank_contact() {
+    let tip = [-1.8, 0., 0.6];
+    let p = ball_bottom(tip, [0.6, 0., 0.8], 3., 1.).unwrap();
+    assert!(p.into_iter().all(|x| x.abs() < 1e-12));
+    assert!(ball_bottom(tip, [0.6, 0., 0.8], 3., 1.3).is_err());
 }
