@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 use chipwise_cam::{
-    NO_TOOLPATHS, Part, Planned, SetupProgram,
+    NO_TOOLPATHS, OperationOutcome, Part, Planned, SetupProgram,
     chain::{self, ChainError},
     effective_tool_library,
     engine::{
@@ -212,12 +212,22 @@ pub fn plan_setup<'a>(planned: &'a Planned, setup: Option<&str>) -> Result<&'a V
         .ok_or_else(|| "plan has no display setup".into())
 }
 
+/// The outcome of each operation in this setup whose path is retained for
+/// collision review. Each one holds the setup's program by itself.
+pub(crate) fn collisions<'a>(
+    outcomes: &'a [OperationOutcome],
+    setup_id: &'a str,
+) -> impl Iterator<Item = &'a OperationOutcome> + 'a {
+    outcomes.iter().filter(move |outcome| {
+        outcome["setup"] == setup_id && outcome.collision_errors().next().is_some()
+    })
+}
+
 /// An enabled operation in this setup has a path retained for collision review.
 pub fn has_collision(planned: &Planned, setup_id: &str) -> bool {
-    planned
-        .operation_outcomes
-        .iter()
-        .any(|outcome| outcome["setup"] == setup_id && outcome.collision_errors().next().is_some())
+    collisions(&planned.operation_outcomes, setup_id)
+        .next()
+        .is_some()
 }
 
 impl LoweredSetup {

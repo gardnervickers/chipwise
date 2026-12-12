@@ -395,6 +395,23 @@ async fn custom_chains_keep_a_colliding_cut_for_playback_and_block_posting() {
     .await;
     assert_eq!(posted["export"]["eligible"], false);
     assert!(posted["files"].as_array().unwrap().is_empty(), "{posted}");
+    // Each path has its own blocker. Retaining both paths for playback
+    // must not add a third, unlocated collision to the setup.
+    let collisions: Vec<_> = posted["export"]["heldBy"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "collision")
+        .collect();
+    assert_eq!(collisions.len(), ids.len(), "{collisions:?}");
+    for id in &ids {
+        assert!(
+            collisions
+                .iter()
+                .any(|row| { row["setup"]["id"] == setup_id && row["target"]["op"] == *id }),
+            "{collisions:?}"
+        );
+    }
 }
 
 // A strategy may return a canonical path without using the prepared audit.
