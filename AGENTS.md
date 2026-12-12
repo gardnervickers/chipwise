@@ -4,6 +4,16 @@ Chipwise provides a native Rust feeds-and-speeds backend and the native STEP-to-
 
 These are Gardner's standing rules for working here. They exist so that any agent can pick up work and carry it through on its own, and so that no change waits hours on a build, a test or a landing. Where a rule and a habit disagree, follow the rule.
 
+## Solve the class of cases
+
+This holds for every implementation and every self-review.
+
+- Never accept a point solution. Find the underlying rule behind the reported case and solve every case it covers, even when that takes more work.
+- Show the fix working on the reported case and on a materially different input or boundary.
+- Add no branch keyed to a fixture, sample part or test value.
+- If the reported case is still unresolved, say so. Never present a workaround as complete.
+- Keep the solution concise and practical, with no abstraction the rule does not need.
+
 ## Working independently
 
 The loop for any agent, inside the project or not. Each step links to its section below.
