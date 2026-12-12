@@ -14,7 +14,7 @@ use chipwise_geom::{
 use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
 
 use super::{
-    Axis, ChartKind, Observation, Probe, STRATEGIES, Strategy, XYZ,
+    AxisMode, ChartKind, Observation, Probe, Strategy, XYZ,
     compare::compare,
     coupon::{Blank, Coupon},
     panic_message,
@@ -26,7 +26,7 @@ const CYCLIC: DQuat = DQuat::from_xyzw(0.5, 0.5, 0.5, 0.5);
 fn rotated_twins_cut_the_same_work() {
     assert_eq!(CYCLIC * Vec3::new(1.0, 2.0, 3.0), Vec3::new(3.0, 1.0, 2.0));
     let twins = [("cyclic", CYCLIC), ("inverse", CYCLIC.conjugate())];
-    let mismatches = twin_mismatches(&STRATEGIES, &twins, Blank::Exact);
+    let mismatches = twin_mismatches(Strategy::ALL, &twins, Blank::Exact);
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
@@ -130,7 +130,7 @@ fn lower(
         kind: ChartKind::Plane,
         chart: coupon.chart.as_ref(),
         axis: coupon.axis,
-        axis_case: Axis::Fixed,
+        axis_case: AxisMode::Fixed,
         policy: &fixed,
         part: &coupon.part,
         bvh: &bvh,
