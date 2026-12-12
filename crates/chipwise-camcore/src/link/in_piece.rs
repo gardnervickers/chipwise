@@ -1,6 +1,6 @@
 //! Air transfers between stations cut earlier in a fixed-axis roughing piece.
 
-use std::collections::HashSet;
+use std::{cell::LazyCell, collections::HashSet};
 
 use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
@@ -11,17 +11,14 @@ use chipwise_geom::{
 use chipwise_kinematics::{Transform, WorkFrame, precision::PostPrecision};
 use chipwise_toolpath::{Clearance, CompensationSide, Feed, Move, MoveKind, Span};
 
-use crate::{
-    axis::MachineAdmissible,
-    pipeline::{PlanError, ResolvedPass, resolved_curve},
-};
+use crate::pipeline::{MoveFeeds, PlanError, ResolvedPass, resolved_curve};
 
 use super::{
     ClearanceChoice,
     check::{CURVE_EPS, Checks, Motion, at, raised},
     clearance::exit,
     motion_move,
-    timing::seconds,
+    timing::{Leg, TimingLog, Travel},
 };
 
 pub(super) fn air_transfers(
@@ -70,11 +67,9 @@ pub(super) fn air_transfers(
     }
     let mut cut_seconds = 0.0;
     let mut stations = HashSet::new();
-    let machine = checks
-        .env
-        .admissible
-        .machine()
-        .filter(|machine| machine.model.rotaries().is_empty());
+    let machine = checks.env.admissible.machine();
+    // The span holds the rotaries. Solve for their frame once, if needed.
+    let travel = LazyCell::new(|| Travel::held(machine, axis));
     let key = |pose: ToolPose| pose.tip.to_array().map(|value| (value + 0.0).to_bits());
     let mut start = 1;
     while start < pass.samples.len() {
@@ -95,7 +90,7 @@ pub(super) fn air_transfers(
                 if stations.contains(&key(from))
                     && stations.contains(&key(to))
                     && let Some(transfer) =
-                        transfer(checks, pass, start..end, machine, from, to, upper)?
+                        transfer(checks, pass, start..end, *travel, from, to, upper)?
                 {
                     moves.extend(transfer.into_iter().flatten().map(|motion| {
                         let mut tag = sample.tag.clone();
@@ -141,7 +136,9 @@ pub(super) fn air_transfers(
         }
         start += 1;
     }
-    let posted = machine.map(|machine| machine.setup.work_from_part);
+    let posted = machine
+        .filter(|machine| machine.model.rotaries().is_empty())
+        .map(|machine| machine.setup.work_from_part);
     Ok(Some(Span::ConstantAxis {
         axis,
         moves: compact_straight_moves(moves, posted, axis.get(), checks.env.tolerance),
@@ -285,56 +282,53 @@ fn compact_straight_moves(
     compact
 }
 
-type Leg = ([f64; 3], [f64; 3], Feed);
+/// A leg of a route and the kind of move that sets its feed.
+type Stroke = ([f64; 3], [f64; 3], Feed, MoveKind);
 
-/// Time a run from rest to rest in the same controller mode as the
-/// post. Without a jerk profile retain the axis-limited block estimate.
-pub(super) fn polyline_seconds(
-    machine: Option<MachineAdmissible<'_>>,
+/// Whether the transfer `route[split..]` beats retracing `route[..split]`
+/// by more than a tenth. A timing log replays the comparison with each
+/// leg at the feed its kind takes from the new rates, as planning afresh
+/// would. A leg at another feed fixes the original rates.
+fn lift_is_quicker(
+    travel: Travel<'_>,
     exact: bool,
-    legs: &[Leg],
-    rapid: f64,
-) -> f64 {
-    if let Some(machine) = machine {
-        let deviation = if exact {
-            0.0
-        } else {
-            machine
-                .model
-                .machine()
-                .controller_blend_mm()
-                .unwrap_or(f64::INFINITY)
-        };
-        // Lowering ends the blend run at each feed/rapid transition.
-        let runs = legs.chunk_by(|a, b| (a.2 == Feed::Rapid) == (b.2 == Feed::Rapid));
-        let time = runs
-            .map(|run| {
-                chipwise_kinematics::jerk_time::polyline_seconds(machine.model, run, deviation)
-                    .ok()
-                    .flatten()
-            })
-            .sum::<Option<f64>>();
-        if let Some(time) = time {
-            return time;
-        }
+    route: Vec<Stroke>,
+    split: usize,
+    feeds: MoveFeeds,
+    log: Option<&TimingLog>,
+) -> bool {
+    let quicker = move |travel: Travel<'_>, legs: &[Leg], link| {
+        let time = |legs: &[Leg]| travel.seconds(exact, legs, link);
+        time(&legs[..split]) > 1.10 * time(&legs[split..])
+    };
+    let legs: Vec<Leg> = route.iter().map(|&(a, b, feed, _)| (a, b, feed)).collect();
+    let lift = quicker(travel, &legs, feeds.link);
+    let Some(log) = log else {
+        return lift;
+    };
+    if route
+        .iter()
+        .all(|&(_, _, feed, kind)| feed == feeds.for_kind(kind))
+    {
+        let retained = travel.retain(log);
+        log.record(size_of_val(route.as_slice()), move |now| {
+            let legs: Vec<Leg> = route
+                .iter()
+                .map(|&(a, b, _, kind)| (a, b, now.for_kind(kind)))
+                .collect();
+            quicker(retained.travel(), &legs, now.link) == lift
+        });
+    } else {
+        log.fixed();
     }
-    legs.iter()
-        .map(|&(from, to, feed)| {
-            let rate = match feed {
-                Feed::PerMinute(rate) => rate,
-                Feed::Rapid => rapid,
-                Feed::PerRevolution(_) => return f64::INFINITY,
-            };
-            seconds(machine, Vec3::from_array(to) - Vec3::from_array(from), rate)
-        })
-        .sum()
+    lift
 }
 
 fn transfer(
     checks: &Checks<'_, '_, '_>,
     pass: &ResolvedPass,
     retrace: std::ops::Range<usize>,
-    machine: Option<MachineAdmissible<'_>>,
+    travel: Travel<'_>,
     from: ToolPose,
     to: ToolPose,
     upper: Clearance,
@@ -398,7 +392,7 @@ fn transfer(
         else {
             return Ok(None);
         };
-        route.push((from.to_array(), to.to_array(), feed));
+        route.push((from.to_array(), to.to_array(), feed, MoveKind::Link));
     }
     let split = route.len();
     route.extend(transfer.iter().flatten().map(|motion| {
@@ -406,49 +400,17 @@ fn transfer(
             motion.curve.start().to_array(),
             motion.curve.end().to_array(),
             checks.job.feeds.for_kind(motion.kind),
+            motion.kind,
         )
     }));
-    let exact = checks.options.transfers.exact_link_corners;
-    let quicker = move |machine: Option<MachineAdmissible<'_>>, route: &[Leg], rapid| {
-        let time = |legs: &[Leg]| polyline_seconds(machine, exact, legs, rapid);
-        time(&route[..split]) > 1.10 * time(&route[split..])
-    };
-    let lift = quicker(machine, &route, super::timing::rapid_rate(checks));
-    if let Some(log) = &checks.options.runtime.timing_log {
-        if route
-            .iter()
-            .all(|leg| leg.2 == Feed::Rapid || leg.2 == Feed::PerMinute(checks.job.feeds.link))
-        {
-            // Both alternatives must be timed on exactly the same machine
-            // and with the same rapid fallback as the original comparison.
-            let rapid = checks
-                .env
-                .admissible
-                .machine()
-                .and_then(|m| m.model.machine().max_rapid_mm_min);
-            let owned = machine.map(|m| log.machine(m));
-            log.record(route.capacity() * size_of::<Leg>(), move |feeds| {
-                let machine = owned
-                    .as_deref()
-                    .map(|(model, setup)| MachineAdmissible { model, setup });
-                let rapid = feeds.rapid.or(rapid).unwrap_or(feeds.link);
-                let route = route
-                    .iter()
-                    .map(|&(from, to, feed)| {
-                        let rate = if feed == Feed::Rapid {
-                            feed
-                        } else {
-                            Feed::PerMinute(feeds.link)
-                        };
-                        (from, to, rate)
-                    })
-                    .collect::<Vec<_>>();
-                quicker(machine, &route, rapid) == lift
-            });
-        } else {
-            log.fixed();
-        }
-    }
+    let lift = lift_is_quicker(
+        travel,
+        checks.options.transfers.exact_link_corners,
+        route,
+        split,
+        checks.job.feeds,
+        checks.options.runtime.timing_log.as_ref(),
+    );
     if !lift {
         return Ok(None);
     }
@@ -474,10 +436,14 @@ fn transfer(
 
 #[cfg(test)]
 mod tests {
-    use chipwise_geom::glam::{DMat4, DQuat};
+    use chipwise_geom::{
+        Unit3,
+        glam::{DMat4, DQuat},
+    };
     use chipwise_kinematics::IDENTITY;
 
     use super::*;
+    use crate::axis::MachineAdmissible;
 
     const FINISHING: ToleranceBudget = ToleranceBudget::finishing();
 
@@ -489,22 +455,90 @@ mod tests {
             model: &profile,
             setup: &setup,
         });
+        let travel = Travel::held(machine, Unit3::Z);
         let feed = Feed::PerMinute(3000.0);
         let run = [
             ([0.0; 3], [0.0, 0.0, 5.0], feed),
             ([0.0, 0.0, 5.0], [20.0, 0.0, 5.0], feed),
             ([20.0, 0.0, 5.0], [20.0, 0.0, 0.0], feed),
         ];
-        let exact = polyline_seconds(machine, true, &run, 6000.);
-        let blended = polyline_seconds(machine, false, &run, 6000.);
+        let exact = travel.seconds(true, &run, 6000.);
+        let blended = travel.seconds(false, &run, 6000.);
         assert!(0.0 < blended && blended < exact, "{blended} {exact}");
         let mut run = run;
         run[1].2 = Feed::Rapid;
         assert_eq!(
-            polyline_seconds(machine, false, &run, 6000.),
-            polyline_seconds(machine, true, &run, 6000.)
+            travel.seconds(false, &run, 6000.),
+            travel.seconds(true, &run, 6000.)
         );
-        assert!((polyline_seconds(None, false, &run, 6000.) - 0.4).abs() < 1e-9);
+        let bare = Travel::held(None, Unit3::Z);
+        assert!((bare.seconds(false, &run, 6000.) - 0.4).abs() < 1e-9);
+    }
+
+    /// A lift decision replayed at new rates answers as planning afresh at
+    /// those rates would, whatever the machine. Changing the link feed or
+    /// programming a rapid rate moves the answer in both directions, so
+    /// the comparison is not vacuous.
+    #[test]
+    fn a_replayed_lift_decision_matches_a_fresh_one() {
+        use MoveKind::{Link, Rapid};
+        let profile = chipwise_kinematics::profiles::named("xyzbc-head-head").unwrap();
+        let setup = chipwise_kinematics::Setup::default();
+        let machine = MachineAdmissible {
+            model: &profile,
+            setup: &setup,
+        };
+        // A retrace over three sides of a 12 mm square, against a lift of
+        // 4 mm, a 12 mm crossing and a drop.
+        let strokes = |feeds: MoveFeeds| {
+            let stroke = |a: [f64; 3], b: [f64; 3], kind| (a, b, feeds.for_kind(kind), kind);
+            vec![
+                stroke([0.0; 3], [0.0, 12.0, 0.0], Link),
+                stroke([0.0, 12.0, 0.0], [12.0, 12.0, 0.0], Link),
+                stroke([12.0, 12.0, 0.0], [12.0, 0.0, 0.0], Link),
+                stroke([0.0; 3], [0.0, 0.0, 4.0], Link),
+                stroke([0.0, 0.0, 4.0], [12.0, 0.0, 4.0], Rapid),
+                stroke([12.0, 0.0, 4.0], [12.0, 0.0, 0.0], Link),
+            ]
+        };
+        let original = MoveFeeds {
+            cut: 2000.0,
+            lead: 2000.0,
+            plunge: 300.0,
+            ramp: 500.0,
+            retract: 1500.0,
+            link: 2000.0,
+            rapid: None,
+        };
+        let changes = [100.0, 400.0, 2000.0, 8000.0, 20000.0]
+            .into_iter()
+            .flat_map(|link| {
+                [None, Some(50.0), Some(400.0), Some(link), Some(20000.0)].map(|rapid| MoveFeeds {
+                    link,
+                    rapid,
+                    ..original
+                })
+            });
+        for machine in [None, Some(machine)] {
+            let travel = Travel::held(machine, Unit3::Z);
+            for start in [
+                original,
+                MoveFeeds {
+                    rapid: Some(2000.0),
+                    ..original
+                },
+            ] {
+                let log = TimingLog::new(start);
+                let lift = lift_is_quicker(travel, false, strokes(start), 3, start, Some(&log));
+                let mut answers = HashSet::new();
+                for now in changes.clone() {
+                    let fresh = lift_is_quicker(travel, false, strokes(now), 3, now, None);
+                    answers.insert(fresh);
+                    assert_eq!(log.holds(now), fresh == lift, "{now:?} from {start:?}");
+                }
+                assert_eq!(answers.len(), 2);
+            }
+        }
     }
 
     #[test]

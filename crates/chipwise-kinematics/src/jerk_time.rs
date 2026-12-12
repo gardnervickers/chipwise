@@ -258,8 +258,13 @@ impl<'a> Timing<'a> {
         }
         self.segments.push(Segment {
             length_mm: geometry.length,
-            speed_mm_s: speed_cap(self.machine, first.feed, first.spindle_rpm)
-                .min(geometry.length / velocity_only_s),
+            speed_mm_s: speed_cap(
+                self.machine,
+                first.feed,
+                first.spindle_rpm,
+                joint_speed_cap(self.machine, None),
+            )
+            .min(geometry.length / velocity_only_s),
             tangents: geometry.tangents.map(|tangent| tangent.to_array()),
             curvature_per_mm: geometry.curvature,
             curvature_vector_rate_per_mm2: geometry.curvature_rate,
@@ -274,14 +279,9 @@ impl<'a> Timing<'a> {
 }
 
 /// Path speed limit in mm/s for a feed: the commanded rate within the
-/// profile's feed or rapid limit and the slowest linear joint.
-fn speed_cap(machine: &MachineModel, feed: Feed, spindle_rpm: Option<f64>) -> f64 {
+/// profile's feed or rapid limit and the linear joints' `axis_cap`.
+fn speed_cap(machine: &MachineModel, feed: Feed, spindle_rpm: Option<f64>, axis_cap: f64) -> f64 {
     let profile = machine.machine();
-    let axis_cap = machine
-        .linear()
-        .iter()
-        .filter_map(|a| a.max_velocity)
-        .fold(f64::INFINITY, f64::min);
     let feed_cap = match feed {
         Feed::Rapid => profile
             .max_rapid_mm_min
@@ -294,16 +294,38 @@ fn speed_cap(machine: &MachineModel, feed: Feed, spindle_rpm: Option<f64>) -> f6
     feed_cap.min(axis_cap)
 }
 
+/// The fastest path speed in mm/s at which no linear joint exceeds its
+/// velocity. Along a unit direction in linear joint coordinates each joint
+/// limits its share of the motion. Without one the slowest joint limits
+/// every direction, as in some rigid frame that direction loads it fully.
+fn joint_speed_cap(machine: &MachineModel, direction: Option<Vec3>) -> f64 {
+    machine
+        .linear()
+        .iter()
+        .filter_map(|joint| {
+            let share = direction.map_or(1.0, |d| d[joint.name.index()].abs());
+            joint
+                .max_velocity
+                .filter(|_| share > 0.0)
+                .map(|v| v / share)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// Jerk-limited seconds to run straight legs as one path from rest to rest,
 /// each corner rounded by at most `deviation_mm` (zero for exact path).
 ///
 /// For comparing candidate motions before lowering, such as a retrace
-/// against a lift. Each leg is `(from, to, feed)` in tip mm. Returns `None`
-/// when the profile does not supply jerk or XYZ accelerations.
+/// against a lift. Each leg is `(from, to, feed)` in mm. With `joint_frame`
+/// the legs are linear joint positions, and each joint caps a leg by its
+/// share of the motion. Otherwise they are tip positions in any rigid frame
+/// and the slowest joint caps every direction. Returns `None` when the
+/// profile does not supply jerk or XYZ accelerations.
 pub fn polyline_seconds(
     machine: &MachineModel,
     legs: &[([f64; 3], [f64; 3], Feed)],
     deviation_mm: f64,
+    joint_frame: bool,
 ) -> Result<Option<f64>, FeedsError> {
     let Some(jerk_mm_s3) = machine.machine().max_jerk_mm_s3 else {
         return Ok(None);
@@ -322,12 +344,16 @@ pub fn polyline_seconds(
         .filter_map(|&(from, to, feed)| {
             let delta = Vec3::from_array(to) - Vec3::from_array(from);
             let length = delta.length();
-            (length > 0.0).then(|| Segment {
-                length_mm: length,
-                speed_mm_s: speed_cap(machine, feed, None),
-                tangents: [(delta / length).to_array(); 2],
-                curvature_per_mm: 0.0,
-                curvature_vector_rate_per_mm2: 0.0,
+            (length > 0.0).then(|| {
+                let tangent = delta / length;
+                let axis_cap = joint_speed_cap(machine, joint_frame.then_some(tangent));
+                Segment {
+                    length_mm: length,
+                    speed_mm_s: speed_cap(machine, feed, None, axis_cap),
+                    tangents: [tangent.to_array(); 2],
+                    curvature_per_mm: 0.0,
+                    curvature_vector_rate_per_mm2: 0.0,
+                }
             })
         })
         .collect();
@@ -462,8 +488,12 @@ mod tests {
             ([0.0, 0.0, 5.0], [20.0, 0.0, 5.0], Feed::Rapid),
             ([20.0, 0.0, 5.0], [20.0, 0.0, 0.0], feed),
         ];
-        let exact = polyline_seconds(&machine, &lift, 0.0).unwrap().unwrap();
-        let blended = polyline_seconds(&machine, &lift, 0.05).unwrap().unwrap();
+        let exact = polyline_seconds(&machine, &lift, 0.0, false)
+            .unwrap()
+            .unwrap();
+        let blended = polyline_seconds(&machine, &lift, 0.05, false)
+            .unwrap()
+            .unwrap();
         assert!(0.0 < blended && blended < exact, "{blended} {exact}");
         // Collinear legs run through without stopping.
         let straight = [
@@ -471,8 +501,44 @@ mod tests {
             ([10.0, 0.0, 0.0], [20.0, 0.0, 0.0], feed),
         ];
         let whole = [([0.0; 3], [20.0, 0.0, 0.0], feed)];
-        let split = polyline_seconds(&machine, &straight, 0.0).unwrap().unwrap();
-        let one = polyline_seconds(&machine, &whole, 0.0).unwrap().unwrap();
+        let split = polyline_seconds(&machine, &straight, 0.0, false)
+            .unwrap()
+            .unwrap();
+        let one = polyline_seconds(&machine, &whole, 0.0, false)
+            .unwrap()
+            .unwrap();
         assert!((split - one).abs() < 1e-9);
+    }
+
+    /// A slow X joint holds back legs in joint coordinates by their X
+    /// share. Without a joint frame it holds back every direction, and
+    /// the feed and rapid ceilings cap the path in either case.
+    #[test]
+    fn polyline_joint_caps_follow_the_joint_frame() {
+        let mut slow_x = crate::profiles::named("xyz").unwrap().machine().clone();
+        let motion = slow_x.linear_motion.as_mut().unwrap();
+        motion.x.max_velocity = Some(20.0);
+        // Long enough to cruise, so the time is close to length / speed.
+        let machine = MachineModel::from_machine(&slow_x).unwrap();
+        let time = |to: [f64; 3], feed, joint_frame| {
+            polyline_seconds(&machine, &[([0.0; 3], to, feed)], 0.0, joint_frame)
+                .unwrap()
+                .unwrap()
+        };
+        let fast = Feed::PerMinute(60_000.0);
+        let along_x = time([400.0, 0.0, 0.0], fast, true);
+        let along_y = time([0.0, 400.0, 0.0], fast, true);
+        // X at 20 mm/s; Y at the 12000 mm/min feed ceiling, 200 mm/s.
+        assert!((along_x - 20.0).abs() < 0.5, "{along_x}");
+        assert!((along_y - 2.0).abs() < 0.5, "{along_y}");
+        // A diagonal loads X with its cosine share only.
+        let diagonal = time([400.0, 400.0, 0.0], fast, true);
+        assert!((diagonal - 20.0).abs() < 0.5, "{diagonal}");
+        for to in [[400.0, 0.0, 0.0], [0.0, 400.0, 0.0]] {
+            assert!((time(to, fast, false) - 20.0).abs() < 0.5);
+        }
+        // The rapid ceiling is 18000 mm/min, 300 mm/s, above the feed's.
+        let rapid = time([0.0, 4000.0, 0.0], Feed::Rapid, true);
+        assert!((rapid / (4000.0 / 300.0) - 1.0).abs() < 0.05, "{rapid}");
     }
 }
