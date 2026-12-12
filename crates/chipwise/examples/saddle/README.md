@@ -9,6 +9,15 @@ nix develop -c cargo run --profile quick -p chipwise --example saddle -- --study
 
 The summary goes to stderr. The JSON report includes the configuration, recording hash, per-job choices and ordered checks. In recorded mode, counts describe the CAM work the rule would request. No toolpaths are planned or posted. The selector only sees estimated time until it spends a check. It can return no winner. The exhaustive reference is computed separately from all twelve outcomes.
 
+## Inspect a single posted program
+
+Use `--probe x`, `--probe y`, `--probe uniform` or `--probe scallop` for the
+[stage comparison](../../../../docs/research/2026-12-11-saddle-stages.md).
+These cases plan, verify and post one simulated job each. The JSON includes
+the signed mesh and swept-ball errors at both grid extrema, run counts,
+below-peak feed time by role and perpendicular crest measurements on axial
+rasters. Probe measurements have no effect on the selection rules.
+
 ## Run your own comparison
 
 This study tests two different budgets on three coupons. The second rule allows an extra nominal check only if the first two failed.

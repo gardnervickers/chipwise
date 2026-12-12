@@ -7,6 +7,7 @@ mod coupon;
 mod wavefront;
 
 use chipwise_cam::{Job, Operation, spec::OpKind};
+use chipwise_toolpath::{MoveKind, Span};
 use coupon::{Coupon, outcome};
 use serde_json::json;
 
@@ -45,11 +46,18 @@ fn wavefront_roughs_along_a_tilted_tool_axis() {
         .iter()
         .find(|path| path.op.0 == ROUGH)
         .expect("the tilted roughing has a toolpath");
-    let tilted = path.spans.iter().any(|span| match span {
-        chipwise_toolpath::Span::ConstantAxis { axis, moves } => {
-            !moves.is_empty() && (axis.get().to_array()[1] + sin).abs() < 1e-6
-        }
-        _ => false,
-    });
-    assert!(tilted, "it cuts along the tilted axis");
+    let mut cut = false;
+    for span in &path.spans {
+        // Indexing into the operation and machine events are separate
+        // from the locked-axis passes.
+        let (axis, moves) = match span {
+            Span::Reposition { .. } | Span::Event(_) => continue,
+            Span::ConstantAxis { axis, moves } => (axis, moves),
+            _ => panic!("unexpected Adaptive motion {span:?}"),
+        };
+        let [x, y, z] = axis.get().to_array();
+        assert!(x.abs() < 1e-6 && (y + sin).abs() < 1e-6 && (z - cos).abs() < 1e-6);
+        cut |= moves.iter().any(|m| m.kind == MoveKind::Cut);
+    }
+    assert!(cut, "it cuts along the tilted axis");
 }

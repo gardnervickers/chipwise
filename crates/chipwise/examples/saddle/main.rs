@@ -5,6 +5,7 @@
 //! Add -- --compare to compare finishing on both parts at 5 and 10 µm.
 mod comparison;
 mod direction;
+mod probe;
 mod search;
 mod study;
 use comparison::{Coupon, Trial};
@@ -178,7 +179,14 @@ fn run(
     coupon: Coupon,
     target: Option<f64>,
 ) -> Result<Value, Box<dyn Error>> {
-    let mut candidate = prepare(part, machine, tool, raster, coupon, target)?;
+    edited(
+        prepare(part, machine, tool, raster, coupon, target)?,
+        part,
+        false,
+    )
+}
+
+fn edited(mut candidate: Candidate<'_>, part: &Part, probe: bool) -> Result<Value, Box<dyn Error>> {
     candidate
         .doc
         .edit(|job| job.step.filename = "renamed.step".into());
@@ -186,7 +194,19 @@ fn run(
     candidate.plan = candidate
         .engine
         .plan(&candidate.doc, &PlanControl::default())?;
-    measure(candidate, part, Some(start.elapsed().as_secs_f64() * 1000.))
+    measure(
+        candidate,
+        part,
+        Some(Edit {
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
+            probe,
+        }),
+    )
+}
+
+struct Edit {
+    elapsed_ms: f64,
+    probe: bool,
 }
 
 struct Candidate<'a> {
@@ -287,7 +307,7 @@ fn prepare<'a>(
 fn measure(
     candidate: Candidate<'_>,
     part: &Part,
-    edit_ms: Option<f64>,
+    edit: Option<Edit>,
 ) -> Result<Value, Box<dyn Error>> {
     let Candidate {
         engine,
@@ -375,12 +395,12 @@ fn measure(
         .filter(|m| matches!(m.feed,Some(chipwise_sim::motion::Feed::PerMin(f)) if Some(f)<feed))
         .map(|m| m.t1 - m.t0)
         .sum();
-    if edit_ms.is_none() {
+    let Some(edit) = edit else {
         let fine = reference::measure(setup, radius, 0.125, &trial, part.bounds().max[2])?;
         return Ok(
             json!({"target_mm":target,"machine_s":setup.replay().machine_total,"fine":fine}),
         );
-    }
+    };
     let stock = engagement::measure(setup, radius);
     let mut surface = vec![
         reference::measure(setup, radius, 0.5, &trial, part.bounds().max[2])?,
@@ -395,20 +415,33 @@ fn measure(
             part.bounds().max[2],
         )?);
     }
-    Ok(json!({
+    let mut result = json!({
         "cutting_mm":cutting_mm,"peak_feed_mm_min":feed,"settings":settings,
         "coupon":format!("{coupon:?}"),"target_mm":target,"pitch_mm":trial.pitch,
         "slow_feed_s":slow_feed_s,"rows_y_mm":trial.rows,"spacing_ms":spacing_ms,"blank_top":part.bounds().max[2],
         "machine":machine, "tool":tool, "raster":format!("{raster:?}"),
-        "replay_s":setup.motion().total, "cold_ms":cold_ms,"edit_ms":edit_ms,
+        "replay_s":setup.motion().total, "cold_ms":cold_ms,"edit_ms":edit.elapsed_ms,
         "machine_s":setup.replay().machine_total, "moves":setup.motion().moves.len(),
         "files":post.files.len(),"stock":stock,"surface":surface,"radius_mm":radius
-    }))
+    });
+    if edit.probe {
+        result["probe"] = probe::diagnostics(
+            part,
+            &plan,
+            setup,
+            &trial,
+            radius,
+            feed.ok_or("no measured peak feed")?,
+            &result["surface"][2],
+        )?;
+    }
+    Ok(result)
 }
 
 #[allow(dead_code)]
 fn main() -> Result<(), Box<dyn Error>> {
     match std::env::args().nth(1).as_deref() {
+        Some("--probe") => return probe::run(std::env::args().nth(2).as_deref()),
         Some("--study") => return study::run(false),
         Some("--live-study") => return study::run(true),
         Some("--capture") => return study::capture(),

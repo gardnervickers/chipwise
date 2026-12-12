@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use chipwise_cam::traces::{TraceStore, input_key};
-use chipwise_kinematics::Setup;
+use chipwise_kinematics::{LoweredItem, Setup, TcpMove};
 use chipwise_post::tcp::Posted;
 use chipwise_sim::motion::{
     ControllerState, DecodeState, DecodedStretch, MotionProgram, MotionStretch, OperationLines,
@@ -23,6 +23,17 @@ use super::{ReplayError, planned_feed};
 use chipwise_gcode::contract::{MachineConfig, TcpCodes, Tool};
 use chipwise_post::{WorkOffset, tcp};
 use std::collections::BTreeMap;
+
+mod changes;
+
+fn item_moves(item: &LoweredItem) -> &[TcpMove] {
+    match item {
+        LoweredItem::Move(m) => std::slice::from_ref(m),
+        LoweredItem::Cycle(c) => &c.expanded,
+        LoweredItem::Reposition(r) => &r.expanded,
+        LoweredItem::Event(_) => &[],
+    }
+}
 
 type Store<V> = Mutex<TraceStore<[u8; 32], (), Arc<V>>>;
 
@@ -194,23 +205,56 @@ impl DecodedProgram {
             .machine
             .kinematics(&Setup::default())
             .map_err(|error| error.to_string())?;
-        let items = &lowered.lowering.lowered.items;
-        let mut lines: Vec<_> = posted
-            .move_lines
+        let (mut config, gauges) = controller(lowering, work_offset)?;
+        let source = chipwise_gcode::linuxcnc::source_lines(&posted.text).collect::<Vec<_>>();
+        let positioning = changes::configure(lowering, &source, machine.as_ref(), &mut config)?;
+        // Readback matched each physical motion to lowered intent, including
+        // native cycles, tessellation, and merged index turns. Use only that
+        // correspondence. The emitter's item ranges can include non-motion
+        // blocks and its comments are neither operation nor cut evidence.
+        let planned: Vec<_> = lowered
+            .lowering
+            .lowered
+            .items
             .iter()
-            .filter_map(|entry| {
-                let lines = entry.lines?;
-                Some(OperationLines {
-                    first: lines.first,
-                    last: lines.last,
-                    op: entry.operation,
-                    planned_feed: items.get(entry.item).and_then(planned_feed),
-                })
+            .flat_map(|item| {
+                let moves = item_moves(item);
+                moves.iter().map(move |m| (m, planned_feed(item)))
             })
             .collect();
-        // A rotary turn at a tool change belongs to the following operation.
-        lines.extend(positioning_lines(&lines, &posted.rotary_position_lines));
-        let (config, gauges) = controller(lowering, work_offset, posted)?;
+        let mut lines = Vec::with_capacity(posted.decoded_moves.len());
+        let mut axes = Vec::with_capacity(posted.decoded_moves.len());
+        let mut intent = vec![None; source.len()];
+        let mut previous = (0, 0);
+        for piece in &posted.decoded_moves {
+            let line = piece.line;
+            if line == 0
+                || line > source.len()
+                || line < previous.0
+                || piece.move_index < previous.1
+            {
+                return Err("Invalid posted motion correspondence".into());
+            }
+            previous = (line, piece.move_index);
+            let &(movement, planned_feed) = planned
+                .get(piece.move_index)
+                .ok_or("Readback refers to an unknown lowered move")?;
+            intent[line - 1] = Some(chipwise_sim::lowered::move_semantic(movement.semantic));
+            lines.push(OperationLines {
+                first: line,
+                last: line,
+                op: movement.op,
+                planned_feed,
+            });
+            axes.push(PlannedAxis {
+                first: line,
+                last: line,
+                from: movement.from,
+                to: movement.to,
+            });
+        }
+        config.motion_intent = Some(intent);
+        lines.extend(positioning_lines(&lines, &positioning));
         let stretches = store.and_then(|store| {
             let machine = lowered.lowering.machine.machine();
             Some(Stretches {
@@ -229,21 +273,22 @@ impl DecodedProgram {
             &AtomicBool::new(false),
         )
         .ok_or("Decoding was canceled")?;
-        let axes = lowered
-            .lowering
-            .lowered
-            .moves()
-            .zip(&posted.move_lines)
-            .filter_map(|(planned, entry)| {
-                let lines = entry.lines?;
-                Some(PlannedAxis {
-                    first: lines.first,
-                    last: lines.last,
-                    from: planned.from,
-                    to: planned.to,
-                })
-            })
-            .collect();
+        // A failed decode already reports the controller's own error and
+        // may stop early. Otherwise the entire motion stream must agree,
+        // counting repeated physical line numbers for canned cycles.
+        if !motion
+            .findings
+            .iter()
+            .any(|f| f.severity == chipwise_gcode::contract::Severity::Error)
+            && motion
+                .moves
+                .iter()
+                .map(|m| m.line)
+                .filter(|line| positioning.binary_search(line).is_err())
+                .ne(posted.decoded_moves.iter().map(|piece| piece.line))
+        {
+            return Err("Replayed motion does not match posted readback".into());
+        }
         Ok(Self {
             motion,
             stretches,
@@ -254,13 +299,10 @@ impl DecodedProgram {
 }
 
 /// Interpreter inputs come from the resolved job, not the emitter's tool
-/// table, work offsets, switch settings or initial rotary angles. The two
-/// sidecar maps describe a controller-managed M6 route outside the program.
-/// Its nominal endpoint is an explicit limitation of the replay.
+/// table, work offsets, switch settings or initial rotary angles.
 fn controller(
     lowering: &crate::post::Lowering,
     work_offset: WorkOffset,
-    posted: &Posted,
 ) -> Result<(MachineConfig, BTreeMap<u32, f64>), String> {
     let resolved = lowering.setup();
     let setup = resolved.lowering.setup();
@@ -320,12 +362,6 @@ fn controller(
             }
         }
     }
-    config
-        .tool_change_xyz_by_line
-        .clone_from(&posted.machine_config.tool_change_xyz_by_line);
-    config
-        .tool_change_retract_lines
-        .clone_from(&posted.machine_config.tool_change_retract_lines);
     Ok((config, gauges))
 }
 
@@ -374,19 +410,43 @@ mod tests {
                 .motion
                 .moves
                 .iter()
-                .map(|m| (m.from, m.to, m.tool, m.gauge_length))
+                .map(|m| (m.from, m.to, m.tool, m.gauge_length, m.op, m.semantic))
                 .collect::<Vec<_>>()
         };
         let expected = motion(&posted);
-        posted.machine_config.work_offsets.clear();
-        posted.machine_config.tools.clear();
+        let cut = expected
+            .iter()
+            .position(|m| m.5 == Some(chipwise_sim::motion::MoveSemantic::Cut))
+            .unwrap();
+        let line = posted.decoded_moves[cut].line;
+        assert_eq!(expected[cut].4, Some(0));
+        assert!(!posted.machine_config.tool_change_xyz_by_line.is_empty());
+        posted.machine_config = MachineConfig::default();
+        posted.item_lines.clear();
+        posted.move_lines.clear();
+        posted.tool_changes.clear();
+        posted.rotary_position_lines.clear();
+        posted.text = posted
+            .text
+            .lines()
+            .enumerate()
+            .map(|(i, block)| {
+                if i + 1 == line {
+                    format!("{block} (CAM move: retract)\n")
+                } else {
+                    format!("{block}\n")
+                }
+            })
+            .collect();
         posted.gauge_lengths.clear();
-        let (controller, gauges) = controller(&lowering, offset, &posted).unwrap();
+        let (controller, gauges) = controller(&lowering, offset).unwrap();
         assert!(
             !controller.work_offsets.is_empty()
                 && !controller.tools.is_empty()
                 && !gauges.is_empty()
         );
         assert_eq!(motion(&posted), expected);
+        posted.decoded_moves.remove(cut);
+        assert!(DecodedProgram::decode(&posted, &lowering, offset, None).is_err());
     }
 }
