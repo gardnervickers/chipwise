@@ -1310,8 +1310,10 @@ fn plan_job(
             finish_tolerance_mm: job.finish_tolerance_mm,
             roughing_full_depth: false,
             facing_handoff: job::FacingHandoff::default(),
+            previous_finish: None,
         };
         let mut toolpaths = Vec::new();
+        let mut finishes = Vec::new();
         let mut allowances = BTreeMap::new();
         let mut authorized_removal = BTreeMap::new();
         let mut rotary_indexes = BTreeMap::new();
@@ -1559,6 +1561,7 @@ fn plan_job(
                 setup_stickouts: Some(&setup_stickouts),
                 roughing_full_depth: roughing_full_depth(target_index),
                 facing_handoff: facing_handoffs[target_index],
+                previous_finish: job::FinishedSurface::reference(&finishes, operation),
                 ..cut_context
             };
             let heights = if operation.enabled && !target["refusal"].is_string() {
@@ -2018,6 +2021,13 @@ fn plan_job(
                         }
                     }
                     if path.cutting_length() > 0. {
+                        // Only accepted surface cuts in this setup can be a
+                        // reference. A refusal or drill cannot replace one.
+                        if let Some(tool) =
+                            tools.finish_reference(operation.kind, &path.tool.0, planned.allowance)
+                        {
+                            finishes.push(job::FinishedSurface::new(operation, tool));
+                        }
                         cutting_operations.insert(id.clone());
                     }
                     if let PlanScope::Paths { pass, .. } = scope
