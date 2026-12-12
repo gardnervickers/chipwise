@@ -105,7 +105,7 @@ fn rough_lobe_with(
     op.depth = pattern.bottom_level;
     op.allowance = ALLOWANCE;
     let mut link_options = stock_entry();
-    link_options.ordering = rough::link_options().ordering;
+    link_options.schedule.ordering = rough::link_options().schedule.ordering;
     let report = run(&Slice {
         preparation,
         case: &case,

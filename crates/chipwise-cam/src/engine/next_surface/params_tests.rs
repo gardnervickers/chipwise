@@ -178,8 +178,12 @@ fn surface_parallel_parameter_fallbacks() {
             &operation,
             &|input, links| {
                 assert_eq!(input.depth, -2.0);
-                assert!(!links.full_retract_between_pieces, "{linking}");
-                assert_eq!(links.cutting_step_max_length == 0.0, one_way, "{linking}");
+                assert!(!links.transfers.full_retract_between_pieces, "{linking}");
+                assert_eq!(
+                    links.transfers.cutting_step_max_length == 0.0,
+                    one_way,
+                    "{linking}"
+                );
                 Ok(Default::default())
             },
         )
@@ -282,7 +286,7 @@ fn surface_entries_ramp_at_the_finishing_angle_unless_the_toolpath_sets_one() {
                 Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
                 &operation,
                 &|input, links| {
-                    let angles = ramped(&links.entry);
+                    let angles = ramped(&links.entry.styles);
                     assert!(!angles.is_empty(), "{library}");
                     for entry in angles {
                         assert!((entry - angle).abs() < 1e-9, "{library}: {entry}");
@@ -333,7 +337,7 @@ fn surface_pieces_stay_on_their_feature_unless_the_toolpath_keeps_its_pattern_or
                 Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
                 &operation,
                 &|_, links| {
-                    assert_eq!(links.ordering, ordering, "{library}");
+                    assert_eq!(links.schedule.ordering, ordering, "{library}");
                     Ok(Default::default())
                 },
             )
@@ -361,7 +365,7 @@ fn surface_waterline_offers_a_set_lead_before_its_own_entry() {
             Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
             &operation,
             &|_, links| {
-                for styles in [&links.lead_in, &links.lead_out] {
+                for styles in [&links.leads.inbound, &links.leads.outbound] {
                     if leads {
                         let [
                             LeadStyle::Shape(lead),
@@ -379,10 +383,10 @@ fn surface_waterline_offers_a_set_lead_before_its_own_entry() {
                         assert_eq!(styles.as_slice(), [LeadStyle::None]);
                     }
                 }
-                assert_eq!(links.cutting_leads, leads);
-                assert_eq!(links.lead_log.is_some(), leads);
+                assert_eq!(links.leads.cutting, leads);
+                assert_eq!(links.runtime.lead_log.is_some(), leads);
                 // One level it cannot enter does not refuse the others.
-                assert!(links.allow_partial_coverage);
+                assert!(links.schedule.allow_partial_coverage);
                 Ok(Default::default())
             },
         )
@@ -402,7 +406,7 @@ fn every_surface_finish_keeps_the_passes_it_can_enter() {
             Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
             &baseline(library),
             &|_, links| {
-                assert!(links.allow_partial_coverage, "{library}");
+                assert!(links.schedule.allow_partial_coverage, "{library}");
                 Ok(Default::default())
             },
         )
@@ -429,15 +433,16 @@ fn scallop_routes_independent_arcs_locally_and_keeps_authored_order() {
             Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
             &operation,
             &|_, links| {
-                assert_eq!(links.ordering, order);
-                assert!(links.rapid_air_links);
+                assert_eq!(links.schedule.ordering, order);
+                assert!(links.transfers.rapid_air_links);
                 assert!(matches!(
-                    links.entry.first(),
+                    links.entry.styles.first(),
                     Some(EntryStyle::FromOutsideStock { .. })
                 ));
                 assert!(
                     links
                         .entry
+                        .styles
                         .iter()
                         .any(|entry| matches!(entry, EntryStyle::Helix { .. }))
                 );

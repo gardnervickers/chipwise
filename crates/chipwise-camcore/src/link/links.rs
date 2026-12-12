@@ -143,7 +143,7 @@ impl Connection {
     /// the same full sweep as travel even for these. The stock proof cache
     /// can reuse the original check for an ordinary straight connection.
     fn travel_feeds(&mut self, checks: &Checks<'_, '_, '_>) -> Result<(), PlanError> {
-        let Some(feed) = checks.options.air_feed_mm_min else {
+        let Some(feed) = checks.options.transfers.air_feed_mm_min else {
             return Ok(());
         };
         if checks.virtual_stock || checks.entry_screen.is_some() {
@@ -152,14 +152,14 @@ impl Connection {
         if feed <= checks.job.feeds.link {
             // If this edit starts qualifying for air promotion, the stock
             // check skipped here must run before choosing a new feed.
-            if let Some(log) = &checks.options.timing_log
+            if let Some(log) = &checks.options.runtime.timing_log
                 && self.spans.iter().any(|span| matches!(span, Span::ConstantAxis { moves, .. } if moves.iter().any(|m| m.kind == MoveKind::Link)))
             {
                 log.keep(move |now| feed <= now.link);
             }
             return Ok(());
         }
-        let margin = checks.travel_margin(checks.options.stock_margin);
+        let margin = checks.travel_margin(checks.options.stock.margin);
         for span in &mut self.spans {
             let Span::ConstantAxis { axis, moves } = span else {
                 continue;
@@ -234,7 +234,7 @@ impl State {
         }
         let leads = entry::leads(checks, pass, true);
         let bare = leads.last().copied().filter(|lead| {
-            checks.options.prefer_local_link
+            checks.options.transfers.prefer_local_link
                 && wear.is_none()
                 && self.end.is_some()
                 && lead.selection == super::LeadSelection::None
@@ -264,7 +264,7 @@ impl State {
             return Err(checks.no_entry(at(&pass.samples[0])));
         }
         let Some((lead, mut connection)) = selected else {
-            if checks.options.allow_partial_coverage && wear.is_none() {
+            if checks.options.schedule.allow_partial_coverage && wear.is_none() {
                 let refusal = self.refusal(checks, pass, without_machine)?;
                 self.entry_refusals.push(refusal);
                 return Ok(false);
@@ -318,14 +318,14 @@ impl State {
 
         let last = &pass.samples[pass.samples.len() - 1];
         let mut exit_choices = entry::leads(checks, pass, false);
-        if checks.options.prefer_local_link
+        if checks.options.transfers.prefer_local_link
             && exit_choices
                 .last()
                 .is_some_and(|lead| lead.selection == super::LeadSelection::None)
         {
             exit_choices.rotate_right(1);
         }
-        let upper = raise(surface, checks.options.retract_distance);
+        let upper = raise(surface, checks.options.clearance.retract_distance);
         let (exit_lead, lead_out_blocked) =
             self.select_exit(checks, &exit_choices, upper, rounds)?;
         let Some((out, cutting_exit)) = exit_lead else {
@@ -427,7 +427,7 @@ impl State {
             pass,
             out,
             cutting_exit,
-            checks.options.spline_stay_down,
+            checks.options.transfers.spline_stay_down,
             item.reversed,
         );
         self.reports.push(PieceLinkReport {
@@ -652,7 +652,7 @@ impl State {
         let stay_down_first = self.end.is_none_or(|previous| {
             previous.pose().axis != lead.outer.axis
                 || Estimate::new(checks, surface, previous.pose(), lead.outer)
-                    .order(checks.options.between)[0]
+                    .order(checks.options.transfers.between)[0]
                     == Way::StayDown
         });
         if stay_down_first && let Some(link) = self.stay_down(checks, pass, lead, tag)? {
@@ -665,7 +665,7 @@ impl State {
             let delta = target.tip - from.tip;
             let height = delta.dot(target.axis.get());
             pass.info.prepared_entry
-                && checks.options.stock_linking == super::StockLinking::Rolling
+                && checks.options.stock.linking == super::StockLinking::Rolling
                 && checks.finish_stock.is_some()
                 && previous.cut_here
                 && from.axis == target.axis
@@ -697,7 +697,7 @@ impl State {
             && let Some(access) = entry::drop_beside_stock(checks, target)?
         {
             stats::link_candidate();
-            if checks.station_air(access.start, checks.options.stock_margin)?
+            if checks.station_air(access.start, checks.options.stock.margin)?
                 && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
             {
                 if !out_of_part {
@@ -708,7 +708,7 @@ impl State {
             }
         }
         if cutting_lead || (lead.motion.is_none() && !pass.info.prepared_entry) {
-            for (index, style) in checks.options.entry.iter().enumerate() {
+            for (index, style) in checks.options.entry.styles.iter().enumerate() {
                 // Orientation splits change the pose, so validate a fresh
                 // approach at the new axis. At geometric splits such as a
                 // containment edge, outside extrapolation must not cut: it
@@ -732,7 +732,7 @@ impl State {
                     // stock boundary. Transfers keep the configured margin.
                     0.0
                 } else {
-                    checks.options.stock_margin
+                    checks.options.stock.margin
                 };
                 for access in entry::candidates(checks, pass, index, cutting_lead.then_some(lead))?
                 {
@@ -755,10 +755,13 @@ impl State {
                 }
             }
         }
-        if checks.fixture_relink && !checks.options.disable_fixture_ramps && lead.motion.is_none() {
+        if checks.fixture_relink
+            && !checks.options.entry.disable_fixture_ramps
+            && lead.motion.is_none()
+        {
             for access in entry::fixture_ramps(checks, pass) {
                 stats::link_candidate();
-                if checks.station_air(access.start, checks.options.stock_margin)?
+                if checks.station_air(access.start, checks.options.stock.margin)?
                     && let Some(out_of_part) =
                         checks.entry_fit(at(&pass.samples[0]), &access.moves)?
                 {
@@ -810,7 +813,7 @@ impl State {
         let Some(previous) = self.end else {
             return Ok(None);
         };
-        if checks.options.full_retract_between_pieces {
+        if checks.options.transfers.full_retract_between_pieces {
             return Ok(None);
         }
         checks.joining(&[previous.pose(), at(&pass.samples[0])], || {
@@ -852,7 +855,7 @@ impl State {
                 Some(SplitReason::ContactTransition { .. } | SplitReason::ContactUnresolved)
             )
         };
-        if checks.options.join_contact_transitions
+        if checks.options.transfers.join_contact_transitions
             && previous.pass == pass.info.id
             && !previous.reversed
             && previous.cut_here
@@ -891,8 +894,8 @@ impl State {
         }
         let angle = from.axis.angle_to(&to.axis);
         if from.axis != to.axis {
-            if d <= checks.options.direct_link_max_length
-                && angle <= checks.options.reposition_axis_change
+            if d <= checks.options.transfers.direct_link_max_length
+                && angle <= checks.options.clearance.reposition_axis_change
                 && angle > ANGULAR_EPS
             {
                 stats::link_candidate();
@@ -904,7 +907,7 @@ impl State {
             }
             return Ok(None);
         }
-        let margin = checks.options.stock_margin;
+        let margin = checks.options.stock.margin;
         // Travel between the pieces keeps clear of stock the model may not
         // see. The drop onto the next piece's start keeps the margin an
         // approach to a cut has.
@@ -919,8 +922,8 @@ impl State {
         }
         // A facing row can run out past the stock and the next row start
         // on the same side. Try the straight step in air before lifting.
-        if checks.options.exterior_row_links {
-            let automatic = checks.options.between == super::Between::Quickest;
+        if checks.options.transfers.exterior_row_links {
+            let automatic = checks.options.transfers.between == super::Between::Quickest;
             if d > checks.options.stay_down_reach() {
                 return Ok(None);
             }
@@ -951,7 +954,7 @@ impl State {
             && previous.lead.motion.is_none()
             && lead.motion.is_none()
             && d > CURVE_EPS
-            && d <= checks.options.cutting_step_max_length
+            && d <= checks.options.transfers.cutting_step_max_length
             && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Lead)
         {
             stats::link_candidate();
@@ -970,7 +973,7 @@ impl State {
                 return Ok(Some(connection));
             }
         }
-        if checks.options.spline_stay_down
+        if checks.options.transfers.spline_stay_down
             && d > CURVE_EPS
             && d <= checks.options.stay_down_reach()
             && let Some(start) = previous.tangent
@@ -1005,7 +1008,7 @@ impl State {
             }
         }
         if d > 0.0
-            && d <= checks.options.direct_link_max_length
+            && d <= checks.options.transfers.direct_link_max_length
             && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Link)
         {
             stats::link_candidate();
@@ -1052,9 +1055,9 @@ impl State {
             return Ok(None);
         }
         stats::link_candidate();
-        let h = checks.options.min_lift_height;
+        let h = checks.options.transfers.min_lift_height;
         let mut connection = Connection::new(LinkKind::StayDown);
-        match checks.options.lift_profile {
+        match checks.options.transfers.lift_profile {
             LiftProfile::Arc => {
                 let chord = to.tip - from.tip;
                 let lateral =
@@ -1114,7 +1117,7 @@ impl State {
         // low; the low ways are then tried only if no retract is clear.
         let retract_first = self.end.is_some_and(|previous| {
             Estimate::new(checks, surface, previous.pose(), target).before(
-                checks.options.between,
+                checks.options.transfers.between,
                 Way::Retract,
                 Way::MinimumLift,
             )
@@ -1124,8 +1127,8 @@ impl State {
         }
         let pre = self.end.map(Endpoint::pose);
         let changes_axis = pre.is_some_and(|pose| pose.axis != target.axis);
-        let distance = checks.options.retract_distance;
-        let clearance_step = 2.0 * checks.radius + checks.options.safe_distance.max(1.0);
+        let distance = checks.options.clearance.retract_distance;
+        let clearance_step = 2.0 * checks.radius + checks.options.clearance.safe_distance.max(1.0);
         // Whether some height failed only to withdraw the tool from the
         // previous piece, and whether any failed later than that.
         let mut withdrawal_failed = false;
@@ -1241,7 +1244,8 @@ impl State {
                 for chord in cross {
                     let allowed_rapid = !checks.rapid_meets_stock(&chord.curve);
                     let mut tag = tag.clone();
-                    let allowed_rapid = if allowed_rapid && checks.options.rapid_air_links {
+                    let allowed_rapid = if allowed_rapid && checks.options.transfers.rapid_air_links
+                    {
                         tag.rapid_clearance_certified = checks.air_rapid(chord)?;
                         tag.rapid_clearance_certified
                     } else {
@@ -1286,10 +1290,12 @@ impl State {
         let Some(previous) = self.end else {
             return Ok(None);
         };
-        if checks.options.full_retract_between_pieces || previous.pose().axis != access.start.axis {
+        if checks.options.transfers.full_retract_between_pieces
+            || previous.pose().axis != access.start.axis
+        {
             return Ok(None);
         }
-        if checks.options.prefer_local_link
+        if checks.options.transfers.prefer_local_link
             && let Some(connection) = self.local_entry(checks, previous, access, tag)?
         {
             return Ok(Some(connection));
@@ -1322,7 +1328,7 @@ impl State {
             && !checks.checked(
                 shift,
                 false,
-                checks.travel_margin(checks.options.stock_margin),
+                checks.travel_margin(checks.options.stock.margin),
             )?
         {
             return Ok(None);
@@ -1352,17 +1358,17 @@ impl State {
     ) -> Result<Option<Connection>, PlanError> {
         let from = previous.pose();
         let to = access.start;
-        let margin = checks.travel_margin(checks.options.stock_margin)
-            + checks.options.min_lift_stock_gap
+        let margin = checks.travel_margin(checks.options.stock.margin)
+            + checks.options.transfers.min_lift_stock_gap
             + 4.0 * CURVE_EPS;
         // A transfer that may be a rapid is lifted far enough for the rapid
         // margin, so it is not held at feed for want of a fraction of a mm.
-        let margin = if checks.options.rapid_air_links {
+        let margin = if checks.options.transfers.rapid_air_links {
             margin.max(checks.rapid_margin() + 4.0 * CURVE_EPS)
         } else {
             margin
         };
-        let height = checks.options.min_lift_height;
+        let height = checks.options.transfers.min_lift_height;
         let axis = from.axis.get();
         // A common local height covers both endpoints and the linear
         // transfer. The scene sweep handles part or fixtures above it.
@@ -1387,7 +1393,13 @@ impl State {
             b
         };
         let shift = Motion::line(a.tip, b.tip, from.axis, MoveKind::Link);
-        if shift.is_some() && checks.options.minimum_transfer_plane_point.is_some() {
+        if shift.is_some()
+            && checks
+                .options
+                .clearance
+                .minimum_transfer_plane_point
+                .is_some()
+        {
             // When a local entry needs a lateral lift, use the operation's
             // full transfer plane. Direct and stay-down paths were tried first.
             return Ok(None);
@@ -1409,7 +1421,8 @@ impl State {
         let mut shift_tag = tag.clone();
         let shift = match shift {
             Some(motion)
-                if checks.options.rapid_air_links && checks.lateral_air_rapid(motion)? =>
+                if checks.options.transfers.rapid_air_links
+                    && checks.lateral_air_rapid(motion)? =>
             {
                 shift_tag.rapid_clearance_certified = true;
                 Some(Motion {
@@ -1454,7 +1467,7 @@ impl State {
         };
         checks.reset_avoid();
         let from = previous.pose();
-        let via = raise(surface, checks.options.retract_distance);
+        let via = raise(surface, checks.options.clearance.retract_distance);
         stats::link_candidate();
         if let Some((_, withdrawal)) = self.withdraw(checks, via, from, previous.cut_here)? {
             let tag = tag(previous.pass);
@@ -1562,7 +1575,7 @@ fn lead_block_checked(
             .transpose()?;
         Ok((LeadBlock::Path, obstacle))
     };
-    if checks.options.cutting_leads {
+    if checks.options.leads.cutting {
         if lead.motion.is_some() && !entry::air(checks, lead.outer)? {
             // Open air is judged against stock alone.
             return Ok(Some((
@@ -1577,7 +1590,7 @@ fn lead_block_checked(
         }
         return Ok(None);
     }
-    let margin = checks.options.stock_margin;
+    let margin = checks.options.stock.margin;
     for motion in lead.motions(incoming) {
         if !checks.checked(motion, cutting, margin)? {
             return path(motion, cutting, margin).map(Some);
@@ -1595,7 +1608,7 @@ fn extension_in_air(checks: &Checks<'_, '_, '_>, moves: &[Motion]) -> Result<boo
     };
     let (from, to) = (motion.curve.start(), motion.curve.end());
     let length = from.distance(to);
-    let reach = checks.env.assembly.cutter().profile().max_radius() + checks.options.stock_margin;
+    let reach = checks.env.assembly.cutter().profile().max_radius() + checks.options.stock.margin;
     if length <= reach {
         return Ok(false);
     }

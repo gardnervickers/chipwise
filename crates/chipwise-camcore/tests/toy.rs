@@ -383,13 +383,16 @@ fn assert_rotated(baseline: &Toolpath, path: &Toolpath, frame: Rigid<Part, Part>
 fn thin_plane_strategy_passes_standard_gates_in_three_orientations() {
     let standard = StandardLinker::new(
         LinkOptions {
-            // The stock enclosure may contain the contact tip. Its extra
-            // support in the compound tilt can require a steeper straight ramp.
-            entry: COUPON_RAMP_ANGLES
-                .into_iter()
-                .map(|ramp_angle| EntryStyle::RampAlongPass { ramp_angle })
-                .collect(),
-            ..LinkOptions::default()
+            entry: chipwise_camcore::link::EntryOptions {
+                // The stock enclosure may contain the contact tip. Its extra
+                // support in the compound tilt can require a steeper straight ramp.
+                styles: COUPON_RAMP_ANGLES
+                    .into_iter()
+                    .map(|ramp_angle| EntryStyle::RampAlongPass { ramp_angle })
+                    .collect(),
+                ..Default::default()
+            },
+            ..Default::default()
         },
         None,
     );

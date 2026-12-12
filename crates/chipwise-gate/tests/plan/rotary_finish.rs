@@ -59,9 +59,9 @@ fn finish_lobe_runs(
     let mut op = operation(&case, "rotary-finish", &chart, &pattern, &ChartNormal);
     op.depth = pattern.level;
     let mut link_options = stock_entry();
-    link_options.ordering = finish::link_options().ordering;
+    link_options.schedule.ordering = finish::link_options().schedule.ordering;
     // The levels ride up onto the lobe; keep the tool down across (#61).
-    link_options.join_contact_transitions = true;
+    link_options.transfers.join_contact_transitions = true;
     let slice = Slice {
         preparation: &[],
         case: &case,

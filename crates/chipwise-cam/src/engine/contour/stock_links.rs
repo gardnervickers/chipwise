@@ -9,7 +9,7 @@ use super::{NextPlanError, PlanChain, PlannedOperation};
 /// Whether the last plan passed over a lead because it had no open air to
 /// start in.
 fn lead_lacked_air(links: &LinkOptions) -> bool {
-    links.lead_log.as_ref().is_some_and(|log| {
+    links.runtime.lead_log.as_ref().is_some_and(|log| {
         log.pieces().iter().any(|piece| {
             [piece.lead_in_blocked, piece.lead_out_blocked].contains(&Some(LeadBlock::Start))
         })
@@ -48,9 +48,9 @@ fn plan_once(
 ) -> Result<(PlannedOperation, StockReport), NextPlanError> {
     // Preserve ring order and check exterior links against incoming stock
     // first. A link may need material removed by an earlier pass.
-    links.ordering = OrderingMode::AsPrepared;
+    links.schedule.ordering = OrderingMode::AsPrepared;
     // The shared linker promotes only links that clear its rapid margin.
-    links.rapid_air_links = true;
+    links.transfers.rapid_air_links = true;
     // A lead at depth starts in the space the levels above it cut, and the
     // stock from before the operation does not show that space. When the
     // profile has such leads, plan against stock replayed inside the
@@ -58,14 +58,14 @@ fn plan_once(
     // and be planned again this way.
     if contour.leads_below_first_level() {
         let mut replayed = links.clone();
-        replayed.local_stock_clearance = true;
+        replayed.stock.local_clearance = true;
         if let Ok(planned) = chain(&op, replayed) {
             return Ok((planned, contour.report()));
         }
     }
     let mut incoming = links.clone();
-    incoming.stock_linking = StockLinking::Incoming;
-    incoming.local_stock_clearance = true;
+    incoming.stock.linking = StockLinking::Incoming;
+    incoming.stock.local_clearance = true;
     let result = match chain(&op, incoming) {
         Err(NextPlanError::Pipeline { source, .. }) if source.stage == Stage::Linking => {
             chain(&op, links.clone())
@@ -77,7 +77,7 @@ fn plan_once(
         // if it links.
         Ok(planned) if lead_lacked_air(&links) => {
             let mut replayed = links.clone();
-            replayed.local_stock_clearance = true;
+            replayed.stock.local_clearance = true;
             match chain(&op, replayed) {
                 Ok(replanned) => Ok(replanned),
                 // The lead log keeps the choices of the last plan that

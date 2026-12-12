@@ -9,7 +9,7 @@
 
 use chipwise_camcheck::Fixture;
 use chipwise_camcore::{
-    link::{LinkOptions, OrderingMode},
+    link::OrderingMode,
     pattern::Pattern,
     pipeline::{OpInput, PlanErrorKind, Projection},
     select::Selection,
@@ -186,13 +186,11 @@ fn plan<'scene>(
         bands,
         |slope, selection| {
             let (pattern, links) = match slope {
-                Slope::Steep => (
-                    levels,
-                    LinkOptions {
-                        ordering: OrderingMode::ByRegion,
-                        ..skin_entry()
-                    },
-                ),
+                Slope::Steep => (levels, {
+                    let mut policy = skin_entry();
+                    policy.schedule.ordering = OrderingMode::ByRegion;
+                    policy
+                }),
                 Slope::Shallow => (rows, skin_entry()),
             };
             let band = OpInput {

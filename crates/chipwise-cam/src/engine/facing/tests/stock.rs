@@ -85,7 +85,10 @@ fn facing_one_way_returns_above_oversize_stock() {
         .collect();
     assert!(rows.len() >= 3);
     let links = link_options(LineDirection::OneWay);
-    let min_return_z = stock_top + links.safe_distance + links.retract_distance + CLEARANCE_MARGIN;
+    let min_return_z = stock_top
+        + links.clearance.safe_distance
+        + links.clearance.retract_distance
+        + CLEARANCE_MARGIN;
     for pair in rows.windows(2) {
         let mut traversed = false;
         for motion in &moves[pair[0] + 1..pair[1]] {

@@ -140,8 +140,8 @@ fn floor_parameter_defaults_reach_the_chain() {
         &operation,
         &|_, links| {
             // One-way rows leave the way between them to the linker.
-            assert!(!links.full_retract_between_pieces);
-            assert_eq!(links.finish_stock.unwrap().skin_mm, 0.2);
+            assert!(!links.transfers.full_retract_between_pieces);
+            assert_eq!(links.stock.finish.unwrap().skin_mm, 0.2);
             Ok(PlannedOperation::default())
         },
     )
@@ -213,10 +213,10 @@ fn flat_finish_offers_a_set_lead_before_its_own_entry() {
             Some(&json!({"id": "test-tool", "type": "end_mill", "diameter": 1.})),
             &operation,
             &|_, links| {
-                assert_eq!(links.lead_in, lead_in);
-                assert_eq!(links.lead_out, lead_out);
-                assert_eq!(links.cutting_leads, leads);
-                assert_eq!(links.lead_log.is_some(), leads);
+                assert_eq!(links.leads.inbound, lead_in);
+                assert_eq!(links.leads.outbound, lead_out);
+                assert_eq!(links.leads.cutting, leads);
+                assert_eq!(links.runtime.lead_log.is_some(), leads);
                 Ok(PlannedOperation::default())
             },
         )

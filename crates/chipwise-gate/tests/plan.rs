@@ -85,16 +85,19 @@ fn operation<'a>(
 
 fn stock_entry() -> LinkOptions {
     LinkOptions {
-        entry: vec![
-            EntryStyle::RampAlongPass {
-                ramp_angle: 35.0_f64.to_radians(),
-            },
-            EntryStyle::RampZigzag {
-                ramp_angle: 35.0_f64.to_radians(),
-            },
-            EntryStyle::FromOutsideStock { max_distance: 24.0 },
-        ],
-        ..LinkOptions::default()
+        entry: chipwise_camcore::link::EntryOptions {
+            styles: vec![
+                EntryStyle::RampAlongPass {
+                    ramp_angle: 35.0_f64.to_radians(),
+                },
+                EntryStyle::RampZigzag {
+                    ramp_angle: 35.0_f64.to_radians(),
+                },
+                EntryStyle::FromOutsideStock { max_distance: 24.0 },
+            ],
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 

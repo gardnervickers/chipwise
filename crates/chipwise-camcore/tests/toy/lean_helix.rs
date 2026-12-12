@@ -90,12 +90,15 @@ fn plan_lean_helix(frame: Rigid<Part, Part>, standard: bool) -> HelixPlan {
     let stock = cylinder_stock(RADIUS, frame);
     let production = StandardLinker::new(
         LinkOptions {
-            clearance: ClearanceChoice::Explicit(Clearance::Cylinder {
-                point: apply_point(Point3::ZERO),
-                axis: apply_unit(Unit3::X),
-                radius: RADIUS + job.clearance_margin,
-            }),
-            ..LinkOptions::default()
+            clearance: chipwise_camcore::link::ClearanceOptions {
+                surface: ClearanceChoice::Explicit(Clearance::Cylinder {
+                    point: apply_point(Point3::ZERO),
+                    axis: apply_unit(Unit3::X),
+                    radius: RADIUS + job.clearance_margin,
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
         },
         Some(&stock),
     );

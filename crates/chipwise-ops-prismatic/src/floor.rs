@@ -99,41 +99,49 @@ impl FloorFinish {
         let ramp_angle = 3.0_f64.to_radians();
         let one_way = self.one_way();
         LinkOptions {
-            stock_linking: StockLinking::Incoming,
-            finish_stock: Some(FinishStockLimits {
-                max_depth_mm,
-                skin_mm,
-                max_width_mm: self.options.stepover_mm,
-            }),
-            local_stock_clearance: true,
-            // A loop along a wall that still carries its allowance starts
-            // with a straight drop to the floor, not a spiral down the wall.
-            drop_beside_stock_rim: 1.0,
-            min_lift_height: 0.25,
-            // Stay on the floor from one row or loop to the next where the
-            // way across is within the finish limits, up to ten row
-            // spacings away.
-            cutting_step_max_length: if one_way {
-                0.0
-            } else {
-                10.0 * self.options.stepover_mm
+            stock: chipwise_camcore::link::StockOptions {
+                linking: StockLinking::Incoming,
+                finish: Some(FinishStockLimits {
+                    max_depth_mm,
+                    skin_mm,
+                    max_width_mm: self.options.stepover_mm,
+                }),
+                local_clearance: true,
+                ..Default::default()
             },
-            disable_fixture_ramps: one_way,
-            entry: if one_way {
-                vec![
-                    EntryStyle::FromOutsideStock { max_distance: 20.0 },
-                    EntryStyle::RampBeforePass { ramp_angle },
-                ]
-            } else {
-                // Come in from the side where a pass starts at an open
-                // edge. Ramp in place only where no open side reaches it.
-                vec![
-                    EntryStyle::FromOutsideStock { max_distance: 20.0 },
-                    EntryStyle::RampAlongPass { ramp_angle },
-                    EntryStyle::RampFollowingPass { ramp_angle },
-                ]
+            transfers: chipwise_camcore::link::TransferOptions {
+                // A loop along a wall that still carries its allowance starts
+                // with a straight drop to the floor, not a spiral down the wall.
+                drop_beside_stock_rim: 1.0,
+                min_lift_height: 0.25,
+                // Stay on the floor from one row or loop to the next where the
+                // way across is within the finish limits, up to ten row
+                // spacings away.
+                cutting_step_max_length: if one_way {
+                    0.0
+                } else {
+                    10.0 * self.options.stepover_mm
+                },
+                ..Default::default()
             },
-            ..LinkOptions::default()
+            entry: chipwise_camcore::link::EntryOptions {
+                disable_fixture_ramps: one_way,
+                styles: if one_way {
+                    vec![
+                        EntryStyle::FromOutsideStock { max_distance: 20.0 },
+                        EntryStyle::RampBeforePass { ramp_angle },
+                    ]
+                } else {
+                    // Come in from the side where a pass starts at an open
+                    // edge. Ramp in place only where no open side reaches it.
+                    vec![
+                        EntryStyle::FromOutsideStock { max_distance: 20.0 },
+                        EntryStyle::RampAlongPass { ramp_angle },
+                        EntryStyle::RampFollowingPass { ramp_angle },
+                    ]
+                },
+            },
+            ..Default::default()
         }
     }
 
@@ -1057,7 +1065,7 @@ mod tests {
                 cut_over_holes_mm: 0.0,
             })
             .link_options(0.3, 0.3);
-            assert!(links.drop_beside_stock_rim > 0.0, "{pattern:?}");
+            assert!(links.transfers.drop_beside_stock_rim > 0.0, "{pattern:?}");
         }
     }
 

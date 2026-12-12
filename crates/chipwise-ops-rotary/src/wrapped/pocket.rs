@@ -105,8 +105,11 @@ pub struct WrappedPocket {
 /// Finish each level before descending, in the generated row order.
 pub fn link_options() -> LinkOptions {
     LinkOptions {
-        ordering: OrderingMode::ByDepth,
-        ..LinkOptions::default()
+        schedule: chipwise_camcore::link::ScheduleOptions {
+            ordering: OrderingMode::ByDepth,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 

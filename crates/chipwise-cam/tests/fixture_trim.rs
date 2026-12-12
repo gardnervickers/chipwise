@@ -414,10 +414,13 @@ fn planar_pocket_trims_an_edge_fixture_with_clearance() {
                 .unwrap(),
             stock: &stock,
             link_options: LinkOptions {
-                entry: vec![EntryStyle::RampZigzag {
-                    ramp_angle: 20.0_f64.to_radians(),
-                }],
-                ..LinkOptions::default()
+                entry: chipwise_camcore::link::EntryOptions {
+                    styles: vec![EntryStyle::RampZigzag {
+                        ramp_angle: 20.0_f64.to_radians(),
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
             },
             cancellation: Default::default(),
         },

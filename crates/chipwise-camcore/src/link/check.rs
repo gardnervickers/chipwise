@@ -645,7 +645,7 @@ impl<'a> Checks<'a, '_, '_> {
     /// the cutter, over a tool that ends a cut at `pose`: lifting it out
     /// straight would rub the shank on that stock.
     pub(super) fn stock_above_flutes(&self, pose: ToolPose) -> bool {
-        let margin = self.options.stock_margin;
+        let margin = self.options.stock.margin;
         let top = self.stock_top(pose);
         self.local_stock.is_some()
             && top + margin >= self.env.assembly.cutter().flute_length()
@@ -1078,7 +1078,7 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn exterior_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {
-        let margin = self.travel_margin(self.options.stock_margin);
+        let margin = self.travel_margin(self.options.stock.margin);
         for &motion in motions {
             if !self.stock_clear(motion, false, margin)? || !self.line_clear(motion)? {
                 return Ok(false);
@@ -1088,7 +1088,7 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn rapid_margin(&self) -> f64 {
-        self.travel_margin(self.options.stock_margin + self.motion_execution_margin())
+        self.travel_margin(self.options.stock.margin + self.motion_execution_margin())
     }
 
     /// Local air transfers must clear the stock support with the rapid
@@ -1103,7 +1103,7 @@ impl<'a> Checks<'a, '_, '_> {
     /// to its proven blank, so turning the part does not change the answer.
     /// The whole curve counts, not only its ends; touching is meeting.
     pub(super) fn rapid_meets_stock(&self, curve: &Curve3) -> bool {
-        !self.options.allow_rapids_inside_stock_bound
+        !self.options.stock.allow_rapids_inside_stock_bound
             && self.stock_bounds.is_some_and(|bounds| {
                 meets_stock_bound(bounds, self.stock_blank, curve, self.env.tolerance.total())
             })
@@ -1170,7 +1170,7 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn try_exterior_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {
-        let margin = self.travel_margin(self.options.stock_margin);
+        let margin = self.travel_margin(self.options.stock.margin);
         for &motion in motions {
             if !self.stock_enclosure_clear(motion, false, margin) || !self.line_clear(motion)? {
                 return Ok(false);
@@ -1529,7 +1529,7 @@ impl<'a> Checks<'a, '_, '_> {
         // Wall lead approaches and withdrawals run close to stock beside
         // a boss. Where available, test the straight cylinder sweeps on the
         // stock model's own rays, as the prepared-motion audit does.
-        if self.options.finish_wall_stock
+        if self.options.stock.finish_wall
             && !cutting
             && let Some(local) = &self.local_stock
             && matches!(path.fixed_curve(), Some((Curve3::Line { .. }, _)))
@@ -1638,7 +1638,7 @@ impl<'a> Checks<'a, '_, '_> {
                 // Near a boss many proposed lead starts still sit in
                 // material, just above the floor. A point inside the flat
                 // cutter can disprove clearance. A miss proves nothing.
-                if self.options.finish_wall_stock
+                if self.options.stock.finish_wall
                     && let Some(local) = &self.local_stock
                     && let CutterShape::Flat { diameter } = self.env.assembly.cutter().shape()
                 {
@@ -1682,7 +1682,7 @@ impl<'a> Checks<'a, '_, '_> {
                     || !screen.sweep_cutting_entries
                     || self.fixed_scene_blocked_at(&path)?.is_none()));
         }
-        if self.options.prefer_local_link && self.avoid.is_none() {
+        if self.options.transfers.prefer_local_link && self.avoid.is_none() {
             self.certified_line(motion, false)
         } else {
             Ok(self.machine_blocked(motion).is_none() && self.scene_clear(&motion.path())?)
@@ -1785,7 +1785,7 @@ impl<'a> Checks<'a, '_, '_> {
             + scale
                 * (tolerance.share(ToleranceStage::Orientation)
                     + tolerance.share(ToleranceStage::Post));
-        let stock_margin = self.travel_margin(self.options.stock_margin) + reserve;
+        let stock_margin = self.travel_margin(self.options.stock.margin) + reserve;
         if !self.bands_disjoint(path.bounds(), axis, stock_margin, false)
             && (self.virtual_stock || !self.stock_sweep(&path, false, stock_margin)?)
         {
@@ -1841,7 +1841,7 @@ impl<'a> Checks<'a, '_, '_> {
                 cutting,
                 margin,
             );
-        if motions.len() >= 4 && self.options.prefer_local_link && self.avoid.is_none() {
+        if motions.len() >= 4 && self.options.transfers.prefer_local_link && self.avoid.is_none() {
             return self.batched_path(motions, cutting, margin, stock_clear);
         }
         let check = |motion: &Motion| {
@@ -2085,7 +2085,7 @@ impl<'a> Checks<'a, '_, '_> {
                 }])
             }
         };
-        let margin = self.options.stock_margin;
+        let margin = self.options.stock.margin;
         if self.stock_enclosure_clear(motion, false, margin) {
             return self
                 .line_clear(motion)?
@@ -2323,7 +2323,7 @@ impl<'a> Checks<'a, '_, '_> {
     /// axis, clear of the stock margin. `None` without a height field.
     pub(super) fn live_top(&self, pose: ToolPose, radius: f64) -> Option<f64> {
         self.live?
-            .top_over_disc(pose.tip, pose.axis, radius + self.options.stock_margin)
+            .top_over_disc(pose.tip, pose.axis, radius + self.options.stock.margin)
     }
 
     /// As [Self::live_top] under the cutter moved by `travel` from a pose.
@@ -2332,7 +2332,7 @@ impl<'a> Checks<'a, '_, '_> {
             from.tip,
             from.tip + travel,
             from.axis,
-            radius + self.options.stock_margin,
+            radius + self.options.stock.margin,
         )
     }
 
@@ -2346,7 +2346,8 @@ impl<'a> Checks<'a, '_, '_> {
     fn axial_rapid_margin(&self) -> f64 {
         self.travel_margin(
             self.options
-                .stock_margin
+                .stock
+                .margin
                 .max(self.motion_execution_margin()),
         )
     }
@@ -2361,7 +2362,7 @@ impl<'a> Checks<'a, '_, '_> {
         far: ToolPose,
         prove: bool,
     ) -> Result<ToolPose, PlanError> {
-        if self.options.allow_rapids_inside_stock_bound {
+        if self.options.stock.allow_rapids_inside_stock_bound {
             return self.rapid_axial_breakpoint(near, far);
         }
         // Without a stock model there is no stock under the tool to read,
@@ -2548,7 +2549,7 @@ impl<'a> Checks<'a, '_, '_> {
         let mut cut_chords = BTreeSet::new();
         let mut planes = BTreeMap::new();
         let flat_radius = match self.env.assembly.cutter().shape() {
-            CutterShape::Flat { diameter } if self.options.stock_margin == 0.0 => {
+            CutterShape::Flat { diameter } if self.options.stock.margin == 0.0 => {
                 Some(diameter / 2.0)
             }
             _ => None,
@@ -2619,7 +2620,7 @@ impl<'a> Checks<'a, '_, '_> {
                         && !self.stock_clear(
                             motion,
                             false,
-                            self.travel_margin(self.options.stock_margin),
+                            self.travel_margin(self.options.stock.margin),
                         )?)
                     || (!fixed_certified && !self.line_clear(motion)?)
                 {
@@ -2961,12 +2962,12 @@ impl<'a> Checks<'a, '_, '_> {
     ) -> Result<bool, PlanError> {
         if self.stock_bounds.is_none_or(|bounds| {
             !Aabb3::from_points(points)
-                .expanded(self.radius + self.options.stock_margin)
+                .expanded(self.radius + self.options.stock.margin)
                 .intersects(&bounds)
         }) {
             return Ok(true);
         }
-        self.stock_sweep(path, false, self.options.stock_margin)
+        self.stock_sweep(path, false, self.options.stock.margin)
     }
 
     /// Certify a rigid turn about the rotary: against stock, the fixed scene
@@ -2985,7 +2986,7 @@ impl<'a> Checks<'a, '_, '_> {
                 return Ok(false);
             }
         }
-        let margin = self.travel_margin(self.options.stock_margin);
+        let margin = self.travel_margin(self.options.stock.margin);
         let swept = turn.bounds(TURN_STEP).expanded(margin);
         if self
             .stock_bounds
@@ -3026,7 +3027,7 @@ impl<'a> Checks<'a, '_, '_> {
         if self.fixed.path_clear(&samples, &travel).is_err() {
             return Ok(false);
         }
-        let margin = self.travel_margin(self.options.stock_margin);
+        let margin = self.travel_margin(self.options.stock.margin);
         if self
             .stock_bounds
             .is_none_or(|b| !b.expanded(self.radius + margin).contains_point(pose.tip))

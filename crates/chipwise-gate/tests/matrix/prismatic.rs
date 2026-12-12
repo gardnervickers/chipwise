@@ -109,9 +109,10 @@ fn contour(probe: &Probe<'_>, stock_aware: bool) -> Observation {
         compensation: Compensation::Computer,
         overlap: 0.0,
     };
-    let links = LinkOptions {
-        entry: stock_entry(),
-        ..pattern.link_options(Lead::None, Lead::None)
+    let links = {
+        let mut policy = pattern.link_options(Lead::None, Lead::None);
+        policy.entry.styles = stock_entry();
+        policy
     };
     let config = |op: &mut OpInput<'_>| {
         op.region = None;
@@ -144,10 +145,11 @@ fn trace(probe: &Probe<'_>) -> Observation {
         plunge_entry_mm_min: None,
         ramp_angle_rad: None,
     };
-    let links = LinkOptions {
-        entry: stock_entry(),
-        stock_margin: 0.0,
-        ..trace::link_options()
+    let links = {
+        let mut policy = trace::link_options();
+        policy.entry.styles = stock_entry();
+        policy.stock.margin = 0.0;
+        policy
     };
     probe.plan(&pattern, BALL, links, |op| {
         op.region = None;
@@ -298,9 +300,10 @@ fn chamfer(probe: &Probe<'_>) -> Observation {
         },
         Selection::default(),
     );
-    let links = LinkOptions {
-        stock_margin: 0.0,
-        ..Chamfer::link_options(0.3)
+    let links = {
+        let mut policy = Chamfer::link_options(0.3);
+        policy.stock.margin = 0.0;
+        policy
     };
     probe.plan(
         &pattern,

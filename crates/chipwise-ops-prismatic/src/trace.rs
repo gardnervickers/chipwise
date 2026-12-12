@@ -65,8 +65,11 @@ pub struct Trace {
 /// Schedule all shallower cuts before descending, preserving each curve's direction.
 pub fn link_options() -> LinkOptions {
     LinkOptions {
-        ordering: OrderingMode::ByDepth,
-        ..LinkOptions::default()
+        schedule: chipwise_camcore::link::ScheduleOptions {
+            ordering: OrderingMode::ByDepth,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 

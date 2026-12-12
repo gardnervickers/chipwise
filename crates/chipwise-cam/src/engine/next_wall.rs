@@ -280,7 +280,7 @@ impl NextPlanner for Planner {
         // Where floor stock stands under the lead, the same lead with a
         // vertical arc starts above it and cuts down to depth off the wall.
         let rise = options.lead_radius_mm.max(2.0 * options.floor_skin_mm);
-        for styles in [&mut links.lead_in, &mut links.lead_out] {
+        for styles in [&mut links.leads.inbound, &mut links.leads.outbound] {
             let line = styles[1];
             *styles = vec![
                 line,
@@ -301,7 +301,7 @@ impl NextPlanner for Planner {
             let top = input.operation_setup["stock"]["max"][2]
                 .as_f64()
                 .ok_or_else(|| error("The setup stock has no top height.".into()))?;
-            links.safe_distance = links.safe_distance.max(z - top);
+            links.clearance.safe_distance = links.clearance.safe_distance.max(z - top);
         }
         let (feeds, rpm, timing_log) =
             super::ramp_feed::planar(operation, input.machine.max_feed_mm_min, false, || {
@@ -310,8 +310,8 @@ impl NextPlanner for Planner {
                 let rpm = positive(&SPINDLE_RPM)?;
                 Ok((feed, plunge, rpm))
             })?;
-        links.timing_log = timing_log;
-        let clearance_margin = links.safe_distance;
+        links.runtime.timing_log = timing_log;
+        let clearance_margin = links.clearance.safe_distance;
         let job = OpInput {
             op: OpId(operation.id().to_owned()),
             tool: ToolId(tool_id.into()),
@@ -332,7 +332,7 @@ impl NextPlanner for Planner {
             .with_mesh_reserve(reserve)
             .with_radial_step_limit(max_radial * 0.5);
         let safe = super::finish_excess::safe_limits(
-            links.finish_stock.expect("wall finishing checks its stock"),
+            links.stock.finish.expect("wall finishing checks its stock"),
             2.0 * cutter_radius,
             super::finish_excess::Engagement::Side,
         );
@@ -350,7 +350,7 @@ impl NextPlanner for Planner {
                     // increments and certify each against the accepted
                     // cutting prefix.
                     let mut links = links;
-                    links.stock_linking = StockLinking::Rolling;
+                    links.stock.linking = StockLinking::Rolling;
                     chain(
                         &OpInput {
                             pattern: &retry_pattern,

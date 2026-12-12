@@ -284,8 +284,11 @@ fn path(strategy: Strategy, rotation: DQuat, coupon: Coupon) -> TwinPath {
         overlap: 0.0,
     };
     let standard_links = || LinkOptions {
-        entry: vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }],
-        ..LinkOptions::default()
+        entry: chipwise_camcore::link::EntryOptions {
+            styles: vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }],
+            ..Default::default()
+        },
+        ..Default::default()
     };
     let (pattern, mut links): (&dyn Pattern, _) = match strategy {
         Strategy::Facing => (&facing, facing::link_options(facing.params.direction)),
@@ -293,16 +296,16 @@ fn path(strategy: Strategy, rotation: DQuat, coupon: Coupon) -> TwinPath {
         Strategy::ToyClearing => (&rows, standard_links()),
         Strategy::Contour => (&contour, contour.link_options(Lead::None, Lead::None)),
     };
-    links.stock_linking = StockLinking::Incoming;
+    links.stock.linking = StockLinking::Incoming;
     // The same programmed clearance surface isolates changes in entry and
     // linking from changes to the part-frame AABB of the rotated blank.
-    links.clearance = ClearanceChoice::Explicit(Clearance::Plane {
+    links.clearance.surface = ClearanceChoice::Explicit(Clearance::Plane {
         point: axis.0.get() * 3.0,
         normal: axis.0,
     });
     if strategy == Strategy::ToyClearing {
-        links.rapid_air_links = true;
-        links.stock_margin = 0.05;
+        links.transfers.rapid_air_links = true;
+        links.stock.margin = 0.05;
     }
     let operation = OpInput {
         op: OpId(format!("{strategy:?}")),
