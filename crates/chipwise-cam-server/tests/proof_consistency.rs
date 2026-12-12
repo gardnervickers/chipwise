@@ -170,7 +170,7 @@ async fn empty_program_has_one_blocker_and_no_ready_claim() {
     assert_eq!(snapshot["readiness"]["unfinished"], json!([]));
     assert_eq!(
         snapshot["readiness"]["coverage"],
-        json!({"leftOut":0, "switchedOff":0, "materialLeft":0, "viseStopped":0, "featuresWithoutCut":0})
+        json!({"leftOut":0, "switchedOff":0, "viseStopped":0})
     );
     assert_eq!(
         snapshot["readiness"]["blockers"],

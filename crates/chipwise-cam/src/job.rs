@@ -2182,8 +2182,8 @@ impl CutContext<'_> {
                 .zip(cut["floor_z_mm"].as_f64())
                 .is_some_and(|(limit, floor)| floor < limit);
         if vise_limited || sides_limited {
-            values["readouts"]["fixtureNote"] =
-                json!("depth limited by vise; finish the rest from a second setup");
+            values["readouts"]["viseLimited"] = json!(true);
+            values["readouts"]["fixtureNote"] = json!("Depth limited by vise.");
         }
         let effective = operation_metadata::effective_cut(&cut);
         values["effective"] = effective;

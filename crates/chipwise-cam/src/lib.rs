@@ -330,6 +330,21 @@ fn planning_finding(
     Some(finding)
 }
 
+/// Disabling an unplannable suggestion changes its inclusion in the job.
+/// Capture the planning result first, while a refusal and a user-disabled
+/// operation are still distinguishable.
+fn finish_planning(
+    outcome: &mut Value,
+    source: Option<chipwise_finding::Finding>,
+    switch_off: bool,
+) -> Option<chipwise_finding::Finding> {
+    let finding = planning_finding(outcome, source);
+    if switch_off {
+        outcome["status"] = json!("disabled");
+    }
+    finding
+}
+
 impl OperationOutcome {
     /// Fixtures that trimmed this operation's published cutting path.
     pub fn fixture_leftovers(&self) -> impl Iterator<Item = &str> {
@@ -1739,9 +1754,12 @@ fn plan_job(
                     None
                 }
                 Err(error) => {
-                    if operation.enabled && !suggested {
+                    if operation.enabled {
                         outcome["status"] = json!("unavailable");
-                        block_unavailable(operation, &mut unavailable);
+                        refusal = Some(error.finding());
+                        if !suggested {
+                            block_unavailable(operation, &mut unavailable);
+                        }
                     }
                     outcome["reason"] = json!(error.to_string());
                     None
@@ -2056,16 +2074,16 @@ fn plan_job(
             // strategy can plan it against the selected tool and incoming stock.
             // Keep witnessed breakthrough refusals and finishes taking stock
             // from facing visible so the user can resolve them.
-            if suggested
+            let switch_off = suggested
                 && facing_handoffs[target_index].finish_skin_mm.is_none()
                 && !no_material
                 && outcome["status"] != "planned"
                 && outcome["status"] != "planning"
-                && outcome["diagnostic"]["code"] != "breakthrough_fixture"
-            {
+                && outcome["diagnostic"]["code"] != "breakthrough_fixture";
+            let finding = finish_planning(&mut outcome, refusal, switch_off);
+            if switch_off {
                 operation.enabled = false;
                 target["enabled"] = json!(false);
-                outcome["status"] = json!("disabled");
             }
             if operation.orientation.is_some() && index.is_some() {
                 let frame = operation_setup.as_ref().unwrap_or(setup);
@@ -2231,7 +2249,7 @@ fn plan_job(
                 outcome["stockLeft"] = warning;
             }
             operation_outcomes.push(OperationOutcome {
-                planning_finding: planning_finding(&outcome, refusal),
+                planning_finding: finding,
                 value: outcome,
                 adaptive_gaps,
                 planning,
@@ -4462,6 +4480,33 @@ mod avoidance_tests {
 #[cfg(test)]
 mod suggest_setups_tests {
     use super::*;
+
+    #[test]
+    fn switched_off_suggestions_keep_their_cause_and_location() {
+        use chipwise_finding::{At, Class, Code, Finding, Frame, Severity};
+        let witness = At {
+            frame: Frame::Part,
+            xyz: [1., -2., 3.],
+        };
+        let mut source = Finding::new(Code::new("plan.index"), Class::Unreachable, Severity::Error);
+        source.at = Some(witness);
+        let outcome = |status: &str| json!({"status":status,"id":"cut","setup":"back","reason":"same wording"});
+        let mut refused = outcome("refused");
+        let finding = finish_planning(&mut refused, Some(source), true).unwrap();
+        assert_eq!(refused["status"], "disabled");
+        assert_eq!(finding.at, Some(witness));
+        assert_eq!(finding.code.as_str(), "plan.index");
+        assert_eq!(finding.setup.as_deref(), Some("back"));
+        assert_eq!(finding.op.as_deref(), Some("cut"));
+        assert_eq!(finding.severity, Severity::Warning);
+        let mut unsupported = outcome("unavailable");
+        let other = finish_planning(&mut unsupported, None, true).unwrap();
+        assert_eq!(other.code.as_str(), "plan.no_strategy");
+        assert_ne!(finding.id(), other.id());
+        assert_eq!(refused, unsupported);
+        assert!(finish_planning(&mut outcome("disabled"), None, false).is_none());
+        assert!(finish_planning(&mut outcome("skipped"), None, false).is_none());
+    }
 
     /// The flip coupon has a pocket on each side, so it calls for a top
     /// and a bottom setup for their suggested operations (#190).
