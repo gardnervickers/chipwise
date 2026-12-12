@@ -1517,3 +1517,192 @@ fn rotary_branch_anticipates_carriage_travel_late_in_the_pass() {
         matches!(error,LoweringError::TravelExceeded {joint:"x",at,position} if at.index==3 && position>500.)
     );
 }
+
+/// A work-frame tool axis from a two-rotary machine's tilt joint and C.
+fn tilted(kin: &dyn Kinematics, tilt: usize, degrees: f64, c: f64) -> Unit3 {
+    let mut joints = [0.0; 6];
+    joints[tilt] = degrees;
+    joints[5] = c;
+    Unit3::new(kin.forward(joints).axis.into()).unwrap()
+}
+
+/// Cuts at a fixed tilt whose axis turns `sweep` degrees about C, from a
+/// quarter turn of C behind `start`. The inverse branches (tilt, C) and
+/// (-tilt, C + 180) are equally far from zero tilt and C `start`, and then
+/// turn C alike, so whole paths on either cost exactly the same.
+fn mirrored(kin: &dyn Kinematics, tilt: usize, degrees: f64, start: f64, sweep: f64) -> Toolpath {
+    let samples = (0..=12)
+        .map(|index| {
+            let f = f64::from(index) / 12.0;
+            cut(
+                Point3::new(10.0 * f, 2.0, 5.0),
+                tilted(kin, tilt, degrees, start - 90.0 + sweep * f),
+            )
+        })
+        .collect();
+    path(vec![simultaneous(samples)])
+}
+
+fn mounted_point(setup: &Setup, work: Point3) -> Point3 {
+    let m = setup.work_from_part;
+    let offset = work - Point3::new(m[3], m[7], m[11]);
+    Point3::new(
+        offset.dot(Vec3::new(m[0], m[4], m[8])),
+        offset.dot(Vec3::new(m[1], m[5], m[9])),
+        offset.dot(Vec3::new(m[2], m[6], m[10])),
+    )
+}
+
+/// The same work twelve ways: rigidly remounted with the part poses
+/// compensated, so the machine sees the same poses, or with every axis
+/// moved by rounding noise far below the angular tolerance.
+fn twins(setup: &Setup, work: &Toolpath) -> Vec<(Setup, Toolpath)> {
+    let mut random = seed(540);
+    (0..12)
+        .map(|index| {
+            let remount = index % 2 == 0;
+            let mounted = if remount {
+                Setup {
+                    work_from_part: random_mounting(&mut random).work_from_part,
+                    ..setup.clone()
+                }
+            } else {
+                setup.clone()
+            };
+            let mut twin = work.clone();
+            for span in &mut twin.spans {
+                let Span::Simultaneous { samples, .. } = span else {
+                    unreachable!();
+                };
+                for sample in samples {
+                    let noise = if remount { 0.0 } else { 1e-13 };
+                    let nudge = Vec3::new(random() - 0.5, random() - 0.5, random() - 0.5) * noise;
+                    sample.tip = mounted_point(&mounted, sample.tip);
+                    sample.axis =
+                        mounted_axis(&mounted, Unit3::new(sample.axis.get() + nudge).unwrap());
+                }
+            }
+            (mounted, twin)
+        })
+        .collect()
+}
+
+/// Each lowered move's kind and rotary joints, from then to. Every twin of
+/// the work must lower to the same ones.
+fn twin_track(
+    machine: &chipwise_kinematics::MachineModel,
+    setup: &Setup,
+    work: &Toolpath,
+    options: &LowerOptions,
+) -> Vec<(MoveKind, [f64; 6])> {
+    let track = |setup: &Setup, work: &Toolpath| -> Vec<(MoveKind, [f64; 6])> {
+        lower(std::slice::from_ref(work), machine, setup, options, None)
+            .unwrap()
+            .moves()
+            .map(|move_| {
+                let joints = std::array::from_fn(|i| [move_.from, move_.to][i / 3][3 + i % 3]);
+                (move_.semantic, joints)
+            })
+            .collect()
+    };
+    let reference = track(setup, work);
+    for (index, (setup, twin)) in twins(setup, work).iter().enumerate() {
+        let other = track(setup, twin);
+        assert_eq!(other.len(), reference.len(), "twin {index}");
+        for (step, ((kind, a), (other_kind, b))) in reference.iter().zip(&other).enumerate() {
+            assert!(
+                kind == other_kind && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6),
+                "twin {index} move {step}: {a:?} vs {b:?}"
+            );
+        }
+    }
+    reference
+}
+
+/// The rotary joints the first cut starts from, then those the last ends at.
+fn cut_ends(track: &[(MoveKind, [f64; 6])]) -> ([f64; 3], [f64; 3]) {
+    let cuts: Vec<_> = track
+        .iter()
+        .filter(|(kind, _)| *kind == MoveKind::Cut)
+        .map(|(_, joints)| joints)
+        .collect();
+    let (first, last) = (cuts[0], cuts[cuts.len() - 1]);
+    ([first[0], first[1], first[2]], [last[3], last[4], last[5]])
+}
+
+#[test]
+fn mirror_branch_ties_take_one_path_through_remounting_and_rounding() {
+    let options = LowerOptions {
+        allow_rewind: false,
+        ..LowerOptions::default()
+    };
+    // Horizontal bands and steeper cones, on a table-table and a
+    // head-table machine, either way round C and from several starts.
+    for (name, tilt, degrees, start, sweep) in [
+        ("xyzac-table-table", 3, 90.0, 0.0, 120.0),
+        ("xyzac-table-table", 3, 90.0, 0.0, -200.0),
+        ("xyzac-table-table", 3, 35.0, 37.0, 75.0),
+        ("xyzbc-head-table", 4, 90.0, 0.0, 150.0),
+        ("xyzbc-head-table", 4, 50.0, -61.0, -95.0),
+    ] {
+        let machine = profiles::named(name).unwrap().without_bodies();
+        let setup = Setup {
+            start_joints: Some([0.0, 0.0, 0.0, 0.0, 0.0, start]),
+            ..Setup::default()
+        };
+        let kin = machine.kinematics(&Setup::default()).unwrap();
+        let work = mirrored(kin.as_ref(), tilt, degrees, start, sweep);
+        let track = twin_track(&machine, &setup, &work, &options);
+        // Either branch: a quarter turn of C, then C turns with the sweep.
+        let (first, last) = cut_ends(&track);
+        assert!((first[tilt - 3].abs() - degrees).abs() < 1e-6, "{name}");
+        assert!(((first[2] - start).abs() - 90.0).abs() < 1e-6, "{name}");
+        assert!((last[2] - first[2] - sweep).abs() < 1e-6, "{name}");
+    }
+}
+
+#[test]
+fn branch_choice_follows_material_cost_and_travel_before_tie_order() {
+    let options = LowerOptions {
+        allow_rewind: false,
+        ..LowerOptions::default()
+    };
+    // A hundred-thousandth of a degree of C makes one branch cheaper by
+    // far more than rounding. The cheaper one wins on either side.
+    for (name, tilt) in [("xyzac-table-table", 3), ("xyzbc-head-table", 4)] {
+        let machine = profiles::named(name).unwrap().without_bodies();
+        let kin = machine.kinematics(&Setup::default()).unwrap();
+        let work = mirrored(kin.as_ref(), tilt, 90.0, 0.0, 120.0);
+        for lead in [-1e-5, 1e-5] {
+            let setup = Setup {
+                start_joints: Some([0.0, 0.0, 0.0, 0.0, 0.0, lead]),
+                ..Setup::default()
+            };
+            let track = twin_track(&machine, &setup, &work, &options);
+            let (first, _) = cut_ends(&track);
+            assert!(
+                (first[2] - 90.0 * lead.signum()).abs() < 1e-6,
+                "{name} {lead}: {first:?}"
+            );
+        }
+    }
+    // On a tight C only one tied branch finishes the sweep without a
+    // rewind, whichever way the sweep turns.
+    let machine = profiles::named("xyzac-tight").unwrap().without_bodies();
+    let kin = machine.kinematics(&Setup::default()).unwrap();
+    for sweep in [-150.0, 150.0] {
+        let work = mirrored(kin.as_ref(), 3, 20.0, 0.0, sweep);
+        let track = twin_track(&machine, &Setup::default(), &work, &options);
+        let (first, last) = cut_ends(&track);
+        assert!(
+            (first[2] + 90.0 * f64::signum(sweep)).abs() < 1e-6,
+            "{sweep}"
+        );
+        assert!((last[2] - first[2] - sweep).abs() < 1e-6, "{sweep}");
+        assert!(
+            track
+                .iter()
+                .all(|(_, joints)| joints.iter().all(|a| a.abs() <= 200.0))
+        );
+    }
+}

@@ -612,10 +612,17 @@ fn turns(first: f64, last: f64) -> impl Iterator<Item = f64> {
 }
 
 fn continuity(near: Joints, a: Joints, b: Joints) -> Ordering {
-    let distance = |values: Joints| (3..6).map(|i| (values[i] - near[i]).powi(2)).sum::<f64>();
+    let distance = |values: Joints| {
+        rotary_rank(
+            (3..6)
+                .map(|i| (values[i] - near[i]).powi(2))
+                .sum::<f64>()
+                .sqrt(),
+        )
+    };
     distance(a).total_cmp(&distance(b)).then_with(|| {
         (3..6)
-            .map(|i| a[i].total_cmp(&b[i]))
+            .map(|i| rotary_rank(a[i]).total_cmp(&rotary_rank(b[i])))
             .find(|order| !order.is_eq())
             .unwrap_or(Ordering::Equal)
     })
