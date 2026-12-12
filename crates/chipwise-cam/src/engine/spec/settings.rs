@@ -266,7 +266,7 @@ settings! {
     TAB_HEIGHT = ("tabHeight", "height", "Height", Mm, Positive, Some(Number(1.0)), Panel, maps = false);
     TAB_PLACEMENT = ("tabPlacement", "placement", "Placement", None, Choice(&["auto", "spacing", "positions", "pick", "typed"]), Some(Text("auto")), Panel, maps = false, choices = options!("auto" => "Number of tabs", "spacing" => "By distance", "pick" => "Pick in view", "typed" => "Typed positions table"));
     TAB_SPACING = ("tabSpacing", "spacing_mm", "Distance between tabs", Mm, Positive, Some(Number(50.0)), Panel, maps = false, visible_when = Some(TAB_SPACING_VISIBLE));
-    TAB_SHAPE = ("tabShape", "shape", "Shape", None, Choice(&["rectangle", "trapezoid"]), Some(Text("rectangle")), Panel, maps = false, choices = options!("rectangle" => "Rectangular", "trapezoid" => "Ramped"));
+    TAB_SHAPE = ("tabShape", "shape", "Shape", None, Choice(&["rectangle", "triangle", "trapezoid"]), Some(Text("rectangle")), Panel, maps = false, choices = options!("rectangle" => "Rectangular", "triangle" => "Triangular", "trapezoid" => "Ramped"));
     TAB_POSITIONS = ("tabPositions", "positions", "Tab positions", None, ValueKind::TabPositions, None, Panel, maps = false, widget = Some(Widget::TabPositions));
 }
 
