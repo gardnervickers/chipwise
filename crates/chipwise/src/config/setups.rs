@@ -275,6 +275,20 @@ impl Draft {
         if selection.validate(&bodies).is_err() {
             *selection = Default::default();
         }
+        let before = &self.engine.bodies;
+        for (role, previous, retained) in [
+            ("part", &before.part, &selection.part),
+            ("stock", &before.stock, &selection.stock),
+            ("fixture", &before.fixture, &selection.fixture),
+        ] {
+            if let (Some(id), None) = (previous, retained) {
+                detached.push(reimport::Detached {
+                    kind: "body",
+                    id: role.into(),
+                    picks: vec![id.clone()],
+                });
+            }
+        }
         for (id, values) in &mut draft.setup_settings {
             let picks = reimport::renumber_value(values, &matches);
             if !picks.is_empty() {

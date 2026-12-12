@@ -140,7 +140,9 @@ export function reimportLines(report, names, features = []) {
     const key = `${kind}:${id}`;
     lost.set(key, {kind, id, picks:new Set([...(lost.get(key)?.picks ?? []), ...picks])});
   }
-  const detached = [...lost.values()].map(({kind, id, picks}) => `${names(kind, id)}: ${plural(picks.size, 'pick')} to make again`);
+  const detached = [...lost.values()].map(({kind, id, picks}) => kind === 'body'
+    ? `${ROLES.find(([role]) => role === id)?.[1] ?? id} body selection will be cleared`
+    : `${names(kind, id)}: ${plural(picks.size, 'pick')} to make again`);
   return {changed, detached};
 }
 

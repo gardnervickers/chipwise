@@ -235,3 +235,35 @@ test('Duplicate at angle opens each copy and applies the chosen angle to it alon
   assert.deepEqual(sources, ['hole','copy1','copy2']);
   assert.deepEqual(ops().map(op => op.orientation?.a ?? 0), [0,90,180,270]);
 });
+
+test('assembly product picks review lost body roles and ignore superseded comparisons and opens', async t => {
+  const {pickProduct, useModel} = await import('../src/app/session.ts');
+  t.mock.method(api, 'job', async id => snapshot(id, 1, false));
+  await attach('assembly');
+  // Even before the first setup, a picked body can be lost.
+  S.job.setups = [];
+  S.doc.ops.clear();
+  S.bodies = {selection:{stock:'1'}};
+  const first = Promise.withResolvers();
+  const switching = Promise.withResolvers();
+  const report = {detached:[{kind:'body', id:'stock', picks:['1']}]};
+  const calls = [];
+  t.mock.method(api, 'reimport', async (_id, model, apply) => {
+    calls.push([model.product, apply]);
+    if (apply) return switching.promise;
+    if (calls.length === 1) return first.promise;
+    return {report};
+  });
+  const stalled = pickProduct(1, 'Block');
+  await pickProduct(1, 'Block');
+  first.reject(new Error('obsolete comparison'));
+  await stalled;
+  assert.deepEqual(calls, [[1,false],[1,false]]);
+  assert.equal(S.reimport.report, report);
+  const applying = useModel();
+  await attach('other');
+  switching.resolve({jobId:'block'});
+  assert.equal(await applying, false);
+  assert.equal(S.jobId, 'other');
+  assert.equal(S.reimport, null);
+});

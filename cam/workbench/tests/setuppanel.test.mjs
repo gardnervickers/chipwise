@@ -65,6 +65,8 @@ test('a new version of the model reads as what changed and what loses a pick', (
   assert.deepEqual(reimportLines(report, names), {
     changed: ['Size 120 × 80 × 25 → 120 × 80 × 28 mm', '1 face moved', '2 faces changed shape or gone'],
     detached: ['Op a: 1 pick to make again', 'Setup 1: 2 picks to make again']});
+  assert.deepEqual(reimportLines({detached:[{kind:'body', id:'stock', picks:['1']}]}, names),
+    {changed:[], detached:['Stock body selection will be cleared']});
   assert.deepEqual(reimportLines({faces: {kept: 9}, edges: {kept: 9, moved: 1, lost: 0}, size: {before: [1, 2, 3], after: [1, 2, 3]}}, names),
     {changed: ['1 edge changed'], detached: []});
 });
