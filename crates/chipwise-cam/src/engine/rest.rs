@@ -48,17 +48,7 @@ impl NextPlanner for RestPlanner {
         let op = input.operation;
         let invalid = |message| input_error(op, message);
         let cut = op.calculated();
-        let tool = input
-            .tool
-            .and_then(|tool| tool["id"].as_str())
-            .ok_or_else(|| {
-                invalid(
-                    cut["notes"][0]
-                        .as_str()
-                        .unwrap_or("Select a cutter for this rest operation.")
-                        .into(),
-                )
-            })?;
+        let tool = input.require_tool_id("Select a cutter for this rest operation.")?;
         let number = |param: &Param<f64>| {
             op.overrides()
                 .get(param.key())

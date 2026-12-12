@@ -2094,7 +2094,8 @@ impl Session {
                     };
                     let reason = match diagnostic["code"].as_str() {
                         Some(
-                            code @ ("invalid_selection"
+                            code @ ("no_tool"
+                            | "invalid_selection"
                             | "entry_blocked"
                             | "wear_lead"
                             | "stock_too_large"
@@ -2106,12 +2107,6 @@ impl Session {
                             | "empty_region"
                             | "unreachable"),
                         ) => code,
-                        _ if outcome["reason"]
-                            .as_str()
-                            .is_some_and(presentation::missing_tool) =>
-                        {
-                            "no_tool"
-                        }
                         _ => "unspecified",
                     };
                     ("op_refused", stage, Some(reason))

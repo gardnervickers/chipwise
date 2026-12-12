@@ -30,17 +30,11 @@ impl NextPlanner for Planner {
         let operation = input.operation;
         let error = |message| input_error(operation, message);
         let cut = operation.calculated();
-        let (cutter, tool) = input
-            .tool
-            .and_then(|tool| tool["id"].as_str().map(|id| (tool, id)))
-            .ok_or_else(|| {
-                error(
-                    cut["notes"][0]
-                        .as_str()
-                        .unwrap_or("Select a swarf cutter from the effective tool catalog.")
-                        .into(),
-                )
-            })?;
+        let cutter =
+            input.require_tool("Select a swarf cutter from the effective tool catalog.")?;
+        let tool = cutter["id"]
+            .as_str()
+            .ok_or_else(|| error("Swarf cutter has no ID".into()))?;
         let number = |param: &Param<f64>| {
             operation
                 .overrides()

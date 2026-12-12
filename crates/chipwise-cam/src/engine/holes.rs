@@ -53,14 +53,7 @@ impl NextPlanner for Planner {
         let resolved = input.frame.clone().map_err(invalid)?;
         let axis = resolved.axis;
         let chart = resolved.chart();
-        let tool = input.tool.ok_or_else(|| {
-            invalid(
-                operation.calculated()["notes"][0]
-                    .as_str()
-                    .unwrap_or("Select a tool compatible with the hole geometry.")
-                    .into(),
-            )
-        })?;
+        let tool = input.require_tool("Select a tool compatible with the hole geometry.")?;
         let tool_id = tool["id"]
             .as_str()
             .ok_or_else(|| invalid("The hole tool needs a catalog ID.".into()))?;

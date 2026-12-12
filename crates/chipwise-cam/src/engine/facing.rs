@@ -34,14 +34,8 @@ impl NextPlanner for Planner {
         let invalid = |message: String| super::input_error(op, message);
         let resolved = input.frame.clone().map_err(invalid)?;
         let chart = resolved.chart();
-        let tool = input.tool.ok_or_else(|| {
-            invalid(
-                op.calculated()["notes"][0]
-                    .as_str()
-                    .unwrap_or("Select a facing tool or resolve the operation's cutting data.")
-                    .into(),
-            )
-        })?;
+        let tool =
+            input.require_tool("Select a facing tool or resolve the operation's cutting data.")?;
         let tool_id = tool["id"]
             .as_str()
             .ok_or_else(|| invalid("The facing tool has no catalog ID.".into()))?;

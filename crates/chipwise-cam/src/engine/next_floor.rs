@@ -34,14 +34,8 @@ impl NextPlanner for Planner {
         let op = input.operation;
         let error = |message: String| input_error(op, message);
         let calculated = op.calculated();
-        let tool = input.tool.ok_or_else(|| {
-            error(
-                calculated["notes"][0]
-                    .as_str()
-                    .unwrap_or("Select a flat or bull-nose end mill for floor finishing.")
-                    .into(),
-            )
-        })?;
+        let tool =
+            input.require_tool("Select a flat or bull-nose end mill for floor finishing.")?;
         if !matches!(tool["type"].as_str(), Some("end_mill" | "bull_mill")) {
             return Err(error(
                 "Floor finishing requires a flat or bull-nose end mill with a flat cutting bottom."

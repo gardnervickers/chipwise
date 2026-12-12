@@ -178,9 +178,27 @@ impl<'a> NextPlanInput<'a> {
             operation: self.operation,
         }
     }
-}
 
-impl NextPlanInput<'_> {
+    /// Strategies ask for a tool only once they have work to cut.
+    pub fn require_tool(&self, advice: &str) -> Result<&'a Value, NextPlanError> {
+        self.tool.ok_or_else(|| {
+            if let Some(note) = self.operation.calculated()["notes"][0].as_str() {
+                return input_error(self.operation, note);
+            }
+            NextPlanError::NoTool {
+                operation: self.operation.id().to_owned(),
+                message: advice.into(),
+            }
+        })
+    }
+
+    /// A malformed catalog row is a different failure from an absent choice.
+    pub fn require_tool_id(&self, advice: &str) -> Result<&'a str, NextPlanError> {
+        self.require_tool(advice)?["id"]
+            .as_str()
+            .ok_or_else(|| input_error(self.operation, "Selected tool has no ID"))
+    }
+
     /// Validated, immutable part mesh shared with the planning chain.
     pub fn part_mesh(&self) -> Result<&chipwise_geom::TriMesh, String> {
         self.chain_geometry.mesh(self.part)
@@ -256,6 +274,10 @@ pub enum NextPlanError {
         operation: String,
         message: String,
     },
+    NoTool {
+        operation: String,
+        message: String,
+    },
     ToolAssembly {
         operation: String,
         setup: String,
@@ -318,7 +340,9 @@ impl fmt::Display for NextPlanError {
             Self::UnsupportedKind { kind } => {
                 write!(f, "no strategy available yet for {kind}")
             }
-            Self::Input { operation, message } => write!(f, "{operation}: {message}"),
+            Self::Input { operation, message } | Self::NoTool { operation, message } => {
+                write!(f, "{operation}: {message}")
+            }
             Self::ToolAssembly {
                 operation,
                 setup,
@@ -872,11 +896,9 @@ pub(crate) fn run(
                 .iter()
                 .find(|tool| tool["id"] == id)
                 .cloned()
-                .ok_or_else(|| {
-                    input_error(
-                        operation,
-                        format!("Tool {id} is outside the effective catalog"),
-                    )
+                .ok_or_else(|| NextPlanError::NoTool {
+                    operation: operation.id().to_owned(),
+                    message: format!("Tool {id} is outside the effective catalog"),
                 })?;
             let cut = operation.calculated();
             if let Some(stickout) = cut

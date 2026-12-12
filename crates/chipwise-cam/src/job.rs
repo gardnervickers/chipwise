@@ -373,7 +373,7 @@ impl<'a> Library<'a> {
         coolant: CoolantMode,
         roughing_allowance: f64,
         roughing_engagement: f64,
-    ) -> Result<(&'a Value, CutKind, CutModel), String> {
+    ) -> Result<(&'a Value, CutKind, CutModel), CutDecline> {
         let kind = operation.kind;
         let CuttingSpec {
             model,
@@ -859,36 +859,39 @@ impl<'a> Library<'a> {
         let auto = auto?;
         let selected = if let Some(wanted) = wanted.get(setting::TOOL.native) {
             let id = wanted.as_str().ok_or("tool must be a library ID")?;
-            Some(
-                self.tools
-                    .iter()
-                    .copied()
-                    .find(|tool| tool["id"] == id)
-                    .ok_or_else(|| format!("Tool {id} is outside the effective catalog"))
-                    .and_then(|tool| {
-                        if self.holdable(tool) {
-                            Ok(tool)
-                        } else {
-                            Err(format!(
-                                "Tool {id} has a {} mm shank and this machine's spindle holds up to {} mm: pick a tool with a narrower shank",
-                                crate::plan::r(shank(tool)),
-                                crate::plan::r(self.max_shank.unwrap_or_default())
-                            ))
-                        }
-                    })?,
-            )
+            let tool = self
+                .tools
+                .iter()
+                .copied()
+                .find(|tool| tool["id"] == id)
+                .ok_or_else(|| {
+                    CutDecline::NoTool(format!("Tool {id} is outside the effective catalog"))
+                })?;
+            if !self.holdable(tool) {
+                return Err(CutDecline::CuttingData(format!(
+                    "Tool {id} has a {} mm shank and this machine's spindle holds up to {} mm: pick a tool with a narrower shank",
+                    crate::plan::r(shank(tool)),
+                    crate::plan::r(self.max_shank.unwrap_or_default())
+                )));
+            }
+            Some(tool)
         } else {
             auto
         };
         let tool = selected.ok_or_else(|| {
             if model == CutModel::ThreadMill {
                 if target["start_diameter"].is_null() {
-                    return "Pick a reachable threaded hole with a pilot diameter.".to_owned();
+                    return CutDecline::CuttingData("Pick a reachable threaded hole with a pilot diameter.".into());
                 }
-                return format!("No thread mill fits the Ø{} mm pilot and {} mm pitch. Check the cutter and neck diameters and pitch range.",
-                    target["start_diameter"],target["pitch"]);
+                return CutDecline::NoTool(format!("No thread mill fits the Ø{} mm pilot and {} mm pitch. Check the cutter and neck diameters and pitch range.",
+                    target["start_diameter"],target["pitch"]));
             }
-            format!("No compatible tool in the effective catalog for {kind}")
+            let message = format!("No compatible tool in the effective catalog for {kind}");
+            if model == CutModel::Unsupported {
+                CutDecline::CuttingData(message)
+            } else {
+                CutDecline::NoTool(message)
+            }
         })?;
         let cut_kind = tool_kind(tool).ok_or_else(|| {
             if model == CutModel::ThreadMill
@@ -1294,8 +1297,47 @@ pub(crate) struct CutContext<'a> {
     pub previous_finish: Option<ReferenceTool>,
 }
 
+/// A missing catalog choice differs from unusable settings on a selected tool.
+#[derive(Debug)]
+pub(crate) enum CutDecline {
+    NoTool(String),
+    CuttingData(String),
+}
+
+impl CutDecline {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::NoTool(_) => "no_tool",
+            Self::CuttingData(_) => "cutting_data",
+        }
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::NoTool(message) | Self::CuttingData(message) => message,
+        }
+    }
+}
+
+impl From<String> for CutDecline {
+    fn from(message: String) -> Self {
+        Self::CuttingData(message)
+    }
+}
+
+impl From<&str> for CutDecline {
+    fn from(message: &str) -> Self {
+        Self::CuttingData(message.into())
+    }
+}
+
 impl CutContext<'_> {
-    pub fn update_operation(&self, operation: &mut Operation, target: &Value) {
+    pub fn update_operation(
+        &self,
+        operation: &mut Operation,
+        target: &Value,
+    ) -> Option<CutDecline> {
+        let mut first_decline = None;
         // Fits other planning noted belong to no toolpath here.
         self.tools.take_fits();
         let wanted = Value::Object(operation.overrides.clone());
@@ -1322,7 +1364,9 @@ impl CutContext<'_> {
                     }
                     values
                 }
-                Err(message) => {
+                Err(decline) => {
+                    let message = decline.message().to_owned();
+                    first_decline.get_or_insert(decline);
                     if !notes.contains(&message) {
                         notes.push(message.clone());
                     }
@@ -1417,7 +1461,11 @@ impl CutContext<'_> {
         if !notes.is_empty() {
             operation.readouts["calculationNote"] = json!(notes.join(". "));
         }
+        let selected = values["tool"].is_string()
+            || operation.regions.iter().any(|region| region.tool.is_some());
         operation.calculated = (!values.is_null()).then_some(values);
+        // A partially selected group still goes through the region planner.
+        if selected { None } else { first_decline }
     }
 
     /// A Tap always taps rigidly: on a machine that can't, it is refused,
@@ -1437,7 +1485,7 @@ impl CutContext<'_> {
         operation: &Operation,
         target: &Value,
         wanted: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CutDecline> {
         use CutKind::*;
 
         let coolant = match self.coolant {
@@ -2157,6 +2205,41 @@ mod bore_tools {
     use super::*;
 
     #[test]
+    fn missing_tool_in_one_region_does_not_refuse_a_whole_group() {
+        let data = cutting::default_library();
+        let tools = Library::new(&data).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let job = crate::Job::default();
+        let context = CutContext {
+            tools: &tools,
+            job_material: cutting::DEFAULT_MATERIAL,
+            machine: &machine,
+            rigid_tap: true,
+            coolant: PostCoolant::Flood,
+            coolant_details: &Value::Null,
+            setup: &json!({"stock":{"min":[0.,0.,-10.],"max":[10.,10.,0.]}}),
+            stickout_cap: None,
+            shortest_stickout: false,
+            setup_stickouts: None,
+            preferences: &job.prefs,
+            finish_tolerance_mm: job.finish_tolerance_mm,
+            roughing_full_depth: false,
+            facing_handoff: FacingHandoff::default(),
+            previous_finish: None,
+        };
+        let mut op = Operation::new(OpKind::Drilling);
+        op.enabled = true;
+        let hole = |diameter: f64| json!({"diameter":diameter,"top_z":0.,"bottom_z":-3.});
+        let missing = json!({"regions":[hole(0.01),hole(0.02)]});
+        assert!(matches!(context.update_operation(&mut op, &missing), Some(CutDecline::NoTool(_))));
+        let mixed = json!({"regions":[hole(0.01),hole(3.8)]});
+        let decline = context.update_operation(&mut op, &mixed);
+        assert!(decline.is_none(), "{decline:?}");
+        assert!(op.regions[0].tool.is_none());
+        assert_eq!(op.regions[1].tool.as_deref(), Some("drill3.8"));
+    }
+
+    #[test]
     fn a_reaming_pilot_is_a_manual_drill_choice_only() {
         let data = cutting::default_library();
         let library = Library::new(&data).unwrap();
@@ -2179,8 +2262,12 @@ mod bore_tools {
         let hole = json!({"diameter":4.0});
         let pilot = json!({"hole_method":"drill", "tool":"drill3.8"});
         let auto = select(hole.clone(), json!({"hole_method":"drill"}));
-        assert!(auto.is_err());
+        assert!(matches!(auto, Err(CutDecline::NoTool(_))));
         assert_eq!(library.take_fits(), ["drill3.8"]);
+        assert!(matches!(
+            select(hole.clone(), json!({"tool":"absent"})),
+            Err(CutDecline::NoTool(_))
+        ));
         assert_eq!(select(hole.clone(), pilot.clone()).unwrap(), "drill3.8");
         assert!(
             select(
@@ -2371,6 +2458,54 @@ mod slow_spindle;
 #[cfg(test)]
 mod shank_tests {
     use crate::{Job, Planner, analyse_step, engine::NextRegistry};
+
+    #[test]
+    fn missing_tool_selection_reaches_the_planning_finding() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let job = Job {
+            setups: vec![crate::Setup::default()],
+            ..Job::default()
+        };
+        let outline = Planner::default()
+            .outline(&part, job, &NextRegistry::default())
+            .unwrap();
+        let facing = outline
+            .job
+            .operations
+            .iter()
+            .find(|op| op.kind == crate::spec::OpKind::Facing)
+            .unwrap();
+        for explicit in [false, true] {
+            let mut job = outline.job.clone();
+            job.operations.retain(|op| op.id == facing.id);
+            if explicit {
+                job.operations[0]
+                    .overrides
+                    .insert("tool".into(), serde_json::json!("absent"));
+            } else {
+                job.tools.restrict = true;
+                job.tools.allowed = vec!["drill3.8".into()];
+            }
+            let plan = Planner::default()
+                .outline(&part, job, NextRegistry::production())
+                .unwrap();
+            let row = plan
+                .operation_outcomes
+                .iter()
+                .find(|row| row["id"] == facing.id)
+                .unwrap();
+            assert_eq!(row["status"], "refused", "{row:?}");
+            assert_eq!(row["diagnostic"]["code"], "no_tool", "{row:?}");
+            assert_eq!(row["diagnostic"]["stage"], "Selection");
+            assert_eq!(
+                row.planning_finding.as_ref().unwrap().code.as_str(),
+                "plan.no_tool"
+            );
+        }
+    }
 
     /// On the ER11 router, whose collet holds shanks up to 7 mm, the cube's
     /// automatic tools all have shanks it holds, and a picked 12 mm end mill

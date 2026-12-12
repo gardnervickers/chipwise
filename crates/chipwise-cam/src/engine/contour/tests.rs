@@ -1203,7 +1203,7 @@ fn contour_parameter_errors() {
             ),
             (
                 json!({"overrides": {"tabs": {"width": 1., "height": 1., "shape": "bad"}}}),
-                "test-op (Holding tabs): Choose rectangle or trapezoid for tab shape",
+                "test-op (Holding tabs): Choose rectangular, triangular or ramped tabs",
             ),
             (
                 json!({"overrides": {"tabs": {"width": 1., "height": 1., "shape": "trapezoid", "rise_per_mm": "bad"}}}),
