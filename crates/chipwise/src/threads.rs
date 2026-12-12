@@ -2,11 +2,17 @@
 //! cut.
 //!
 //! The judgement is [chipwise_verify::threads_not_cut], on the stock the
-//! job's last program leaves. Which holes are meant to be threaded is read
-//! from the part alone ([chipwise_cam::verification::threaded_holes]); no
-//! toolpath is consulted.
+//! job's last program leaves. The holes meant to be threaded are those the
+//! part asks for ([chipwise_cam::verification::threaded_holes]), and those
+//! a thread or tap toolpath was picked to thread, at the size the plan
+//! resolved ([chipwise_cam::verification::picked_threaded_holes]). A hole
+//! that only has a tap drill's diameter, or only a suggested toolpath, is
+//! not one: it may as well be plain.
 
-use chipwise_cam::{Part, Planned, verification::threaded_holes};
+use chipwise_cam::{
+    Part, Planned,
+    verification::{picked_threaded_holes, threaded_holes},
+};
 use chipwise_finding::Finding;
 use chipwise_sim::verdict::Simulation;
 use chipwise_verify::{Context, ThreadedHole, threads_not_cut};
@@ -25,7 +31,13 @@ pub(crate) fn findings(
     context: &Context<'_>,
 ) -> Result<Vec<Finding>, String> {
     let into = setup_frame(planned, Some(setup))?;
-    let holes: Vec<_> = threaded_holes(part)
+    let mut meant = threaded_holes(part);
+    for hole in picked_threaded_holes(part, &planned.job, &planned.plan) {
+        if !meant.iter().any(|known| known.feature == hole.feature) {
+            meant.push(hole);
+        }
+    }
+    let holes: Vec<_> = meant
         .into_iter()
         .filter_map(|hole| {
             Some(ThreadedHole {

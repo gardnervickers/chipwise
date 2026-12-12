@@ -682,17 +682,28 @@ pub(super) fn spots(holes: &[Value]) -> Vec<Value> {
     holes
         .iter()
         .filter_map(|hole| {
-            // The pilot's mouth is the seat floor in a stepped hole.
-            let z = hole["bore_top_z"]
+            // A countersink seat is spotted whole from its rim. Otherwise the
+            // pilot's mouth is the seat floor in a stepped hole.
+            let seat = &hole["seat"];
+            let z = seat["top_z"]
                 .as_f64()
+                .or_else(|| hole["bore_top_z"].as_f64())
                 .or_else(|| hole["top_z"].as_f64())?;
-            let diameter = hole["diameter"].as_f64()?;
-            let depth = (diameter * 0.1).clamp(0.1, 0.8);
+            let diameter = seat["diameter"]
+                .as_f64()
+                .or_else(|| hole["diameter"].as_f64())?;
+            let depth = match seat["included_angle"].as_f64() {
+                Some(angle) => diameter / 2. / chipwise_trig::tan(angle.to_radians() / 2.),
+                None => (diameter * 0.1).clamp(0.1, 0.8),
+            };
             let mut spot = json!({
                 "kind": strategy_targets::SPOT, "target_key": format!("spot-{z}-{diameter}"),
                 "diameter":diameter, "top_z":z, "depth_z":r(z - depth),
                 "centers":hole["centers"], "features":hole["features"],
             });
+            if seat.is_object() {
+                spot["included_angle"] = seat["included_angle"].clone();
+            }
             if hole["thread"]["optional_thread"] == false {
                 spot["thread"] = hole["thread"].clone();
             }

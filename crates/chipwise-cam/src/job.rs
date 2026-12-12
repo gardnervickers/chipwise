@@ -554,7 +554,9 @@ impl<'a> Library<'a> {
                 }
                 CutModel::Holes if peck_drill => None,
                 CutModel::Reaming if preferred_shape && drill(tool) => Some(CutKind::Reaming),
-                CutModel::Spot if preferred_shape => Some(CutKind::Drilling),
+                CutModel::Spot if preferred_shape && seat_fit(tool, target).is_ok() => {
+                    Some(CutKind::Drilling)
+                }
                 CutModel::Holes | CutModel::Bore
                     if shape == "end_mill" && (bore(tool) || drill(tool)) =>
                 {
@@ -809,11 +811,14 @@ impl<'a> Library<'a> {
                 CutModel::Bore => self
                     .preferred(shapes, |tool| tool["type"] != "end_mill" && drill(tool))
                     .or_else(|| bore_mill(&|tool| bore(tool) || drill(tool))),
-                CutModel::Spot => self
-                    .preferred(shapes, |tool| {
+                CutModel::Spot => {
+                    let seat = |tool: &Value| seat_fit(tool, target).is_ok();
+                    self.preferred(shapes, |tool| {
                         let top = target["top_z"].as_f64().unwrap_or(stock_top);
                         let point = cutting::drill_tip_length(tool).unwrap_or(f64::INFINITY);
-                        tool["flute_length"].as_f64().unwrap_or(0.) >= stock_top - top + point
+                        seat(tool)
+                            && tool["flute_length"].as_f64().unwrap_or(0.)
+                                >= stock_top - top + point
                     })
                     .or_else(|| {
                         // If no spot drill reaches from the original blank,
@@ -822,11 +827,15 @@ impl<'a> Library<'a> {
                         let longest = self
                             .tools
                             .iter()
-                            .filter(|tool| tool["type"] == "spot_drill" && self.holdable(tool))
+                            .copied()
+                            .filter(|tool| {
+                                tool["type"] == "spot_drill" && self.holdable(tool) && seat(tool)
+                            })
                             .filter_map(|tool| tool["flute_length"].as_f64())
                             .reduce(f64::max)?;
-                        self.preferred(shapes, |tool| tool["flute_length"] == longest)
-                    }),
+                        self.preferred(shapes, |tool| seat(tool) && tool["flute_length"] == longest)
+                    })
+                }
                 CutModel::Chamfer => {
                     self.preferred(shapes, |tool| cutting::chamfer_slope(tool).is_ok())
                 }
@@ -899,10 +908,40 @@ impl<'a> Library<'a> {
             {
                 return reason;
             }
+            if model == CutModel::Spot
+                && let Err(reason) = seat_fit(tool, target)
+            {
+                return reason;
+            }
             format!("Tool {} is unsuitable for {kind}", id(tool))
         })?;
         Ok((tool, cut_kind, model))
     }
+}
+
+/// A spot that cuts a whole countersink seat needs a point of the seat's
+/// included angle at least as wide as the seat's rim. The angles agree to
+/// roundoff only: an 89.9° point leaves a step in a 90° seat.
+pub(crate) fn seat_fit(tool: &Value, target: &Value) -> Result<(), String> {
+    let Some(angle) = target["included_angle"].as_f64() else {
+        return Ok(());
+    };
+    let seat = diameter(target);
+    let point = tool["point_angle"]
+        .as_f64()
+        .ok_or_else(|| format!("Tool {} has no point angle.", id(tool)))?;
+    if (point - angle).abs() > 1e-6 {
+        return Err(format!(
+            "The {point}° point does not match the {angle}° countersink."
+        ));
+    }
+    if diameter(tool) < seat - 1e-6 {
+        return Err(format!(
+            "The Ø{} mm point cannot cut the Ø{seat} mm countersink.",
+            diameter(tool)
+        ));
+    }
+    Ok(())
 }
 
 /// A single-point cutter can follow several pitches, but at full thread
@@ -1342,6 +1381,7 @@ impl CutContext<'_> {
         self.tools.take_fits();
         let wanted = Value::Object(operation.overrides.clone());
         let mut notes = Vec::new();
+        let mut region_fits = None;
         let mut calculate = |target: &Value| {
             if !operation.enabled || target["refusal"].is_string() {
                 return Value::Null;
@@ -1408,7 +1448,28 @@ impl CutContext<'_> {
                     .collect::<Vec<_>>();
                 (results, values)
             } else {
-                let results = regions.iter().map(&mut calculate).collect::<Vec<_>>();
+                // A picked spot drill cuts every hole of the toolpath, so it
+                // is offered only where it fits each one: a plain hole's
+                // spot is not offered for a countersink seat beside it.
+                let spot = CuttingSpec::for_operation(operation.kind).model == CutModel::Spot;
+                let mut common: Option<Vec<String>> = None;
+                let results = regions
+                    .iter()
+                    .map(|region| {
+                        let values = calculate(region);
+                        if spot && !values.is_null() {
+                            let fits = self.tools.take_fits();
+                            common = Some(match common.take() {
+                                Some(common) => {
+                                    common.into_iter().filter(|id| fits.contains(id)).collect()
+                                }
+                                None => fits,
+                            });
+                        }
+                        values
+                    })
+                    .collect::<Vec<_>>();
+                region_fits = common;
                 let mut values =
                     operation_metadata::common_calculation(&results).unwrap_or_default();
                 if values["tool"].is_string()
@@ -1451,10 +1512,13 @@ impl CutContext<'_> {
                 .extend(tags.clone());
         }
         operation.readouts = values["readouts"].clone();
-        let fits = self.tools.take_fits();
+        let fits = region_fits.unwrap_or_else(|| self.tools.take_fits());
         if !fits.is_empty()
             && (operation.readouts.is_object()
-                || matches!(operation.kind, OpKind::Drilling | OpKind::Holes))
+                || matches!(
+                    operation.kind,
+                    OpKind::Drilling | OpKind::Holes | OpKind::Spot
+                ))
         {
             operation.readouts["toolFits"] = json!(fits);
         }
@@ -2321,6 +2385,156 @@ mod bore_tools {
         assert_eq!(pick(OpKind::Holes, hole.clone(), json!({})), "em6");
         hole["exit_clear_mm"] = json!(2.);
         assert_eq!(pick(OpKind::Holes, hole, json!({})), "em4");
+    }
+
+    /// The default library with Ø10 spot drills of 89.9°, 90° and 120°
+    /// points. The 89.9° one comes first among equals.
+    fn seat_spots() -> Value {
+        let mut data = cutting::default_library();
+        let tools = data["tools"].as_array_mut().unwrap();
+        let spot = tools
+            .iter()
+            .find(|tool| tool["id"] == "spot1")
+            .unwrap()
+            .clone();
+        for (name, number, angle) in [
+            ("s10x89.9", 500, 89.9),
+            ("s10x90", 501, 90.),
+            ("s10x120", 502, 120.),
+        ] {
+            let mut tool = spot.clone();
+            tool["id"] = json!(name);
+            tool["number"] = json!(number);
+            tool["diameter"] = json!(10.);
+            tool["point_angle"] = json!(angle);
+            tools.push(tool);
+        }
+        data
+    }
+
+    #[test]
+    fn a_countersink_spot_takes_only_a_point_of_its_angle_and_width() {
+        let data = seat_spots();
+        let default = cutting::default_library();
+        let narrow = Library::new(&default).unwrap();
+        let wide = Library::new(&data).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let pick = |library: &Library<'_>, target: &Value, wanted: Value| {
+            library
+                .select(
+                    &Operation::new(OpKind::Spot),
+                    target,
+                    &wanted,
+                    [-10., 0.],
+                    cutting::DEFAULT_MATERIAL,
+                    &machine,
+                    CoolantMode::Flood,
+                    0.,
+                    0.,
+                )
+                .map(|(tool, _, _)| id(tool).to_string())
+        };
+        let seat = |diameter: f64, angle: f64| json!({"diameter": diameter, "top_z": 0., "included_angle": angle});
+        // A Ø7.5 90° seat: the Ø6 spot drills cannot cut its rim, so
+        // nothing is chosen, nothing fits and a pinned one is refused.
+        let wide_seat = seat(7.5, 90.);
+        let auto = pick(&narrow, &wide_seat, json!({}));
+        assert!(matches!(auto, Err(CutDecline::NoTool(_))), "{auto:?}");
+        assert!(narrow.take_fits().is_empty());
+        let pinned = pick(&narrow, &wide_seat, json!({"tool": "spot1"}));
+        assert!(
+            matches!(&pinned, Err(CutDecline::CuttingData(m)) if m.contains("Ø7.5")),
+            "{pinned:?}"
+        );
+        // With wider points, only the one of the seat's angle fits: an
+        // 89.9° point is another angle, a roundoff difference is not.
+        assert_eq!(pick(&wide, &wide_seat, json!({})).unwrap(), "s10x90");
+        assert_eq!(wide.take_fits(), ["s10x90"]);
+        let pinned = pick(&wide, &wide_seat, json!({"tool": "s10x89.9"}));
+        assert!(
+            matches!(&pinned, Err(CutDecline::CuttingData(m)) if m.contains("89.9")),
+            "{pinned:?}"
+        );
+        let rounded = json!({"diameter": 10., "point_angle": 90. + 1e-9});
+        assert!(seat_fit(&rounded, &wide_seat).is_ok());
+        // Below every point's reach, the fallback is the longest point that
+        // fits the seat, not the longer Ø6 one.
+        wide.take_fits();
+        let deep = json!({"diameter": 7.5, "top_z": -8., "included_angle": 90.});
+        assert_eq!(pick(&wide, &deep, json!({})).unwrap(), "s10x90");
+        assert_eq!(wide.take_fits(), ["s10x90"]);
+        assert!(matches!(
+            pick(&narrow, &deep, json!({})),
+            Err(CutDecline::NoTool(_))
+        ));
+        let pinned = pick(&wide, &wide_seat, json!({"tool": "s10x120"}));
+        assert!(
+            matches!(&pinned, Err(CutDecline::CuttingData(m)) if m.contains("120")),
+            "{pinned:?}"
+        );
+        assert_eq!(pick(&wide, &seat(7.5, 120.), json!({})).unwrap(), "s10x120");
+        // A seat exactly as wide as the Ø6 points takes them too.
+        pick(&narrow, &seat(6., 90.), json!({})).unwrap();
+        assert_eq!(narrow.take_fits(), ["spot1", "spot-long"]);
+        assert!(pick(&narrow, &seat(6.01, 90.), json!({})).is_err());
+        // A plain spot is unchanged: any spot drill, angle aside.
+        let plain = json!({"diameter": 7.5, "top_z": 0.});
+        assert_eq!(
+            pick(&wide, &plain, json!({"tool": "s10x120"})).unwrap(),
+            "s10x120"
+        );
+    }
+
+    #[test]
+    fn a_spot_toolpath_offers_only_points_that_fit_every_seat() {
+        let data = seat_spots();
+        let tools = Library::new(&data).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let job = crate::Job::default();
+        let context = CutContext {
+            tools: &tools,
+            job_material: cutting::DEFAULT_MATERIAL,
+            machine: &machine,
+            rigid_tap: true,
+            coolant: PostCoolant::Flood,
+            coolant_details: &Value::Null,
+            setup: &json!({"stock":{"min":[0.,0.,-10.],"max":[10.,10.,0.]}}),
+            stickout_cap: None,
+            shortest_stickout: false,
+            setup_stickouts: None,
+            preferences: &job.prefs,
+            finish_tolerance_mm: job.finish_tolerance_mm,
+            roughing_full_depth: false,
+            facing_handoff: FacingHandoff::default(),
+            previous_finish: None,
+        };
+        let seat = json!({"diameter": 7.5, "top_z": 0., "included_angle": 90.});
+        let mixed = json!({"regions": [{"diameter": 3.5, "top_z": 0.}, seat.clone()]});
+        let mut op = Operation::new(OpKind::Spot);
+        op.enabled = true;
+        // Each hole takes its own spot, but only the 90° Ø10 point cuts
+        // both, so it is the only one offered for the whole toolpath.
+        assert!(context.update_operation(&mut op, &mixed).is_none());
+        assert_eq!(op.regions[1].tool.as_deref(), Some("s10x90"));
+        assert_eq!(op.readouts["toolFits"], json!(["s10x90"]));
+        // A picked Ø6 point with typed feeds spots the plain hole only.
+        op.overrides
+            .insert(setting::TOOL.native.into(), json!("spot1"));
+        op.overrides
+            .insert(setting::SPINDLE_RPM.native.into(), json!(3000.));
+        op.overrides
+            .insert(setting::FEED.native.into(), json!(300.));
+        assert!(context.update_operation(&mut op, &mixed).is_none());
+        assert_eq!(op.regions[0].tool.as_deref(), Some("spot1"));
+        assert!(op.regions[1].tool.is_none());
+        assert_eq!(op.readouts["toolFits"], json!(["s10x90"]));
+        // On the seat alone the pick is refused; the fitting point is offered.
+        let decline = context.update_operation(&mut op, &seat);
+        assert!(
+            matches!(&decline, Some(CutDecline::CuttingData(m)) if m.contains("Ø7.5")),
+            "{decline:?}"
+        );
+        assert_eq!(op.readouts["toolFits"], json!(["s10x90"]));
     }
 
     #[test]
