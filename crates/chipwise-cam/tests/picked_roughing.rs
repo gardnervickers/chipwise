@@ -430,6 +430,19 @@ fn open_step_roughing_warns_of_a_tool_that_cannot_reach_the_floor() {
         "{result}"
     );
     assert_eq!(program(&planned, "top").len(), 1, "only facing is planned");
+    let finding = planned
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == PICKED)
+        .and_then(|outcome| outcome.planning_finding.as_ref())
+        .expect("typed roughing floor refusal");
+    assert_eq!(
+        finding.code.as_str(),
+        "plan.picked_roughing_floor_unreachable"
+    );
+    assert_eq!(finding.class, chipwise_finding::Class::Skipped);
+    assert_eq!(finding.severity, chipwise_finding::Severity::Warning);
+    assert!(finding.at.is_some(), "{finding:?}");
 }
 
 #[test]

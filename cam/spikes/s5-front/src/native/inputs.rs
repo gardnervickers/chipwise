@@ -12,7 +12,7 @@ use chipwise_cam::{
 };
 use chipwise_camcore::{
     pattern::{PatternCtx, PreparedJudge},
-    pipeline::PlanErrorKind,
+    pipeline::{PlanError, PlanErrorKind, Stage},
     select::{AvoidGeometry, ToolContainment},
 };
 use chipwise_cutter::CutterShape;
@@ -22,7 +22,7 @@ use chipwise_geom::{
 use chipwise_ops_prismatic::{
     adaptive::{
         AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
-        RoughingParams, UNREACHABLE_PICKED_FLOOR, refined_sections, stock_section,
+        RoughingParams, refined_sections, stock_section,
     },
     facing::CutDirection,
 };
@@ -30,11 +30,27 @@ use rayon::prelude::*;
 use serde_json::Value;
 use std::sync::Arc;
 
-use super::region::{BelowJaws, KeepOutShape, KeepOuts, RegionBound};
+use super::{
+    preparation_input_error,
+    region::{BelowJaws, KeepOutShape, KeepOuts, RegionBound},
+};
 use crate::{
     polygon_flow::{approached, beside, joined, standing, standing_removable},
     section::{Level, MoveKind, PathPoint, Polylines, PostedModel, Section},
 };
+
+// The adapter's other section errors use its existing unclassified input
+// path. Preserve the stock-left refusals and their original witnesses.
+fn schedule_failure(ctx: &PatternCtx<'_>, error: PlanError) -> PlanError {
+    if matches!(
+        error.kind,
+        PlanErrorKind::PickedRoughingFloorUnreachable | PlanErrorKind::RoughingKeepOutsCoverStock
+    ) {
+        error
+    } else {
+        preparation_input_error(ctx, error.to_string())
+    }
+}
 
 // Match the source section dump's declared curve discretization.
 const SECTION_CHORD_MM: f64 = 0.01;
@@ -93,6 +109,12 @@ pub(super) struct Scheduled {
     pub level: RoughingLevel,
     pub section: AdaptiveSection,
     pub source: &'static str,
+}
+
+/// A floor left out while attempting cuts on the reachable levels.
+pub(super) struct OmittedFloor {
+    pub depth: f64,
+    pub refusal: PlanError,
 }
 
 /// How far above a level's top the stock may stand and still be the
@@ -388,15 +410,22 @@ impl<'a> Recipe<'a> {
         self.approach.as_ref().or(self.region.as_ref())
     }
 
-    pub(super) fn schedule(&self, ctx: &PatternCtx<'_>) -> Result<(Vec<Scheduled>, Option<f64>), String> {
+    pub(super) fn schedule(
+        &self,
+        ctx: &PatternCtx<'_>,
+    ) -> Result<(Vec<Scheduled>, Option<OmittedFloor>), PlanError> {
         if !matches!(ctx.cutter.shape(), CutterShape::Flat { .. })
             || !ctx.chart.uniform_metric()
             || ctx.chart.period().is_some()
         {
-            return Err("Native adapter requires a planar chart and a flat end mill".into());
+            return Err(preparation_input_error(
+                ctx,
+                "Native adapter requires a planar chart and a flat end mill",
+            ));
         }
         let planar = PlanarLevels { part: self.part };
-        let picked = picked_levels(&planar, &self.geometry, &self.params)?;
+        let picked = picked_levels(&planar, &self.geometry, &self.params)
+            .map_err(|message| preparation_input_error(ctx, message))?;
         let picked_floor = self.approach.as_ref().and(self.region.as_ref());
         let reserved = planar.with_features(&self.bores, &self.floors, picked_floor);
         let unbounded: &dyn LevelFamily = match &picked {
@@ -439,10 +468,10 @@ impl<'a> Recipe<'a> {
         };
         let stepped = family.levels(ctx, &self.params).map_err(|error| {
             // Nothing above the floor is nothing left to rough, not a fault.
-            if error.kind == chipwise_camcore::pipeline::PlanErrorKind::NoMaterialRemaining {
-                super::NO_MATERIAL.to_owned()
+            if error.kind == PlanErrorKind::NoMaterialRemaining {
+                PlanError::new(ctx.op, Stage::Pattern, None, error.kind, super::NO_MATERIAL)
             } else {
-                error.to_string()
+                schedule_failure(ctx, error)
             }
         })?;
         // Every floor the part or a pick ends on is a level of its own.
@@ -481,18 +510,22 @@ impl<'a> Recipe<'a> {
         for (level, section) in base.into_iter().zip(prepared) {
             match section {
                 Ok(section) => schedule.push(section),
-                Err(error) if error.kind == PlanErrorKind::RegionEmpty
-                    && error.message == UNREACHABLE_PICKED_FLOOR => unreachable = Some((level.depth, error)),
-                Err(error) => return Err(error.to_string()),
+                Err(error) if error.kind == PlanErrorKind::PickedRoughingFloorUnreachable => {
+                    unreachable = Some(OmittedFloor {
+                        depth: level.depth,
+                        refusal: error,
+                    })
+                }
+                Err(error) => return Err(schedule_failure(ctx, error)),
             }
         }
-        if let Some((_, error)) = &unreachable
+        if let Some(floor) = &unreachable
             && schedule.iter().all(|item| {
                 item.section.removable.components().is_empty()
                     || item.section.centre_domain.components().is_empty()
             })
         {
-            return Err(error.to_string());
+            return Err(floor.refusal.clone());
         }
         let base = schedule.iter().map(|item| item.level).collect::<Vec<_>>();
         // Keep-outs that cover everything the toolpath would cut are the
@@ -506,9 +539,15 @@ impl<'a> Recipe<'a> {
                 let open = kept_off
                     .inner
                     .section(ctx, level, &self.params)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|error| schedule_failure(ctx, error))?;
                 if !open.removable.components().is_empty() {
-                    return Err(KEEP_OUTS_COVER.into());
+                    return Err(PlanError::new(
+                        ctx.op,
+                        Stage::Pattern,
+                        None,
+                        PlanErrorKind::RoughingKeepOutsCoverStock,
+                        KEEP_OUTS_COVER,
+                    ));
                 }
             }
         }
@@ -517,7 +556,7 @@ impl<'a> Recipe<'a> {
             .map(|scheduled| &scheduled.section)
             .collect();
         let refined = refined_sections(ctx, family, &self.params, &base, &sections)
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| schedule_failure(ctx, error))?;
         schedule.extend(refined.into_iter().map(|(level, section)| Scheduled {
             level,
             section,
@@ -531,7 +570,7 @@ impl<'a> Recipe<'a> {
                 .then_with(|| b.level.top.total_cmp(&a.level.top))
         });
         let schedule = self.with_step_ups(ctx, family, &base, schedule)?;
-        Ok((schedule, unreachable.map(|(depth, _)| depth)))
+        Ok((schedule, unreachable))
     }
 
     /// The schedule with step-up levels after each base level that lies
@@ -544,7 +583,7 @@ impl<'a> Recipe<'a> {
         family: &dyn LevelFamily,
         base: &[RoughingLevel],
         schedule: Vec<Scheduled>,
-    ) -> Result<Vec<Scheduled>, String> {
+    ) -> Result<Vec<Scheduled>, PlanError> {
         let Some(fine) = self.fine_stepdown else {
             return Ok(schedule);
         };
@@ -562,7 +601,7 @@ impl<'a> Recipe<'a> {
                                 section,
                                 source: "step_up",
                             })
-                            .map_err(|e| e.to_string())
+                            .map_err(|error| schedule_failure(ctx, error))
                     })
                     .collect::<Result<Vec<_>, _>>()
             })

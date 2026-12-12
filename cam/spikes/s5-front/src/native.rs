@@ -286,6 +286,31 @@ impl StageClock {
     }
 }
 
+// The level planner and route preparation report generic input failures.
+// Keep those distinct from the schedule's typed planning evidence.
+enum PreparationError {
+    Input(String),
+    Planning(Box<PlanError>),
+}
+
+impl From<String> for PreparationError {
+    fn from(message: String) -> Self {
+        Self::Input(message)
+    }
+}
+
+impl From<&str> for PreparationError {
+    fn from(message: &str) -> Self {
+        Self::Input(message.to_owned())
+    }
+}
+
+impl From<PlanError> for PreparationError {
+    fn from(error: PlanError) -> Self {
+        Self::Planning(Box::new(error))
+    }
+}
+
 const NO_MATERIAL: &str = "Nothing left to rough.";
 /// Area, in mm², below which a leftover piece is a fragment that no pass
 /// needs to remove.
@@ -309,13 +334,9 @@ impl LivePattern<'_> {
         ctx: &PatternCtx<'_>,
         judge: &mut dyn PreparedJudge,
     ) -> Result<PreparedStream, PlanError> {
-        self.prepare(ctx, judge).map_err(|message| {
-            let kind = if message == NO_MATERIAL {
-                PlanErrorKind::NoMaterialRemaining
-            } else {
-                PlanErrorKind::InvalidInput
-            };
-            PlanError::new(ctx.op, Stage::Pattern, None, kind, message)
+        self.prepare(ctx, judge).map_err(|error| match error {
+            PreparationError::Input(message) => preparation_input_error(ctx, message),
+            PreparationError::Planning(error) => *error,
         })
     }
 
@@ -323,7 +344,7 @@ impl LivePattern<'_> {
         &self,
         ctx: &PatternCtx<'_>,
         judge: &mut dyn PreparedJudge,
-    ) -> Result<PreparedStream, String> {
+    ) -> Result<PreparedStream, PreparationError> {
         let mut tail = None;
         let mut prepared =
             prepared::Schedule::new(ctx.op.clone(), self.tool.clone(), self.recipe.frame.axis);
@@ -481,8 +502,10 @@ impl LivePattern<'_> {
         // refusal reports it. Nor is stock the tool cannot reach inside a
         // picked area: that area is what the operation was asked to cut.
         let picked = self.recipe.clearing_region().is_some();
-        if pass_count == 0 && omitted_floor.is_some() {
-            return Err(chipwise_ops_prismatic::adaptive::UNREACHABLE_PICKED_FLOOR.into());
+        if pass_count == 0
+            && let Some(floor) = omitted_floor
+        {
+            return Err(floor.refusal.into());
         }
         if pass_count == 0
             && (!removable
@@ -496,14 +519,22 @@ impl LivePattern<'_> {
                             )
                 }))
         {
-            return Err(NO_MATERIAL.into());
+            return Err(PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::NoMaterialRemaining,
+                NO_MATERIAL,
+            )
+            .into());
         }
         if pass_count == 0 {
             *self.gaps.lock().expect("prepared gap collection") =
                 Some(GapReport::NoCuts(prepared.gaps));
             return Err("Native adapter did not generate a cutting pass".into());
         }
-        *self.omitted_floor.lock().expect("omitted roughing floor") = omitted_floor;
+        *self.omitted_floor.lock().expect("omitted roughing floor") =
+            omitted_floor.map(|floor| floor.depth);
         {
             let heights = drive::Heights {
                 blank_top: model.blank_max[2],
@@ -526,6 +557,10 @@ impl LivePattern<'_> {
             Some(GapReport::Generated(prepared.gaps));
         Ok(prepared.stream)
     }
+}
+
+fn preparation_input_error(ctx: &PatternCtx<'_>, message: impl Into<String>) -> PlanError {
+    PlanError::new(ctx.op, Stage::Pattern, None, PlanErrorKind::InvalidInput, message)
 }
 
 /// The rates a level's links are timed with, from the machine's top feed
