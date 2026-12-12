@@ -26,6 +26,7 @@ use chipwise_geom::{
 };
 use chipwise_kinematics::{
     LowerOptions, Lowered, MachineGeometry, MachineModel, PoseClearance, Setup, TcpMotion,
+    lower::Floor,
 };
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::StockView;
@@ -562,14 +563,62 @@ impl LowerOutput {
         &self.setup
     }
 
-    /// Request the XYZ readback gate for a stock-aware operation.
-    pub fn require_xyz_rapid_clearance(&mut self, operation: &str, requested: Option<f64>) {
-        if let Some(setup_clearance) = self.options.xyz_entry_clearance_z {
-            self.options.xyz_rapid_clearance_by_op.insert(
-                operation.into(),
-                requested.map_or(setup_clearance, |z| z.max(setup_clearance)),
-            );
+    /// Request the readback gate for a stock-aware operation: a posted
+    /// rapid across the tool axis needs the linker's certificate below the
+    /// operation's clearance. `requested` is the clearance level the
+    /// operation asked for in its own chart, along its tool axis from the
+    /// work origin: its index's axis on a rotary machine, the setup's Z
+    /// otherwise. See [LowerOptions::rapid_floors].
+    ///
+    /// The gate does not depend on how the setup is entered. A setup whose
+    /// stock and obstacles could not be bounded has nothing to hold the
+    /// rapids clear of, and is refused instead of posted unchecked.
+    pub fn require_rapid_clearance(
+        &mut self,
+        operation: &str,
+        requested: Option<f64>,
+    ) -> Result<(), ChainError> {
+        if self.options.setup_envelope.is_none() {
+            return Err(format!(
+                "Operation {operation} holds its rapids to a clearance, but the setup's stock and obstacles have no bounds to clear"
+            )
+            .into());
         }
+        let requested = requested
+            .map(|level| self.chart_floor(operation, level))
+            .transpose()?;
+        self.options
+            .rapid_clearance_by_op
+            .insert(operation.into(), requested);
+        Ok(())
+    }
+
+    /// The part-frame plane at `level` in an operation's chart, which stands
+    /// at the work origin with its Z along the operation's tool axis.
+    fn chart_floor(&self, operation: &str, level: f64) -> Result<Floor, ChainError> {
+        let m = self.setup.work_from_part;
+        let axis = match self.options.indexed_rotaries.get(operation) {
+            Some(&index) => {
+                let kinematics = self
+                    .machine
+                    .kinematics(&self.setup)
+                    .map_err(|error| error.to_string())?;
+                kinematics.forward(index).axis
+            }
+            None => [m[8], m[9], m[10]],
+        };
+        let normal = Unit3::new(Point3::from_array(axis))
+            .ok_or_else(|| format!("Operation {operation} has no tool axis for its clearance"))?;
+        // The work origin in the part frame.
+        let origin = -Point3::new(
+            m[0] * m[3] + m[4] * m[7] + m[8] * m[11],
+            m[1] * m[3] + m[5] * m[7] + m[9] * m[11],
+            m[2] * m[3] + m[6] * m[7] + m[10] * m[11],
+        );
+        Ok(Floor {
+            normal,
+            height: normal.get().dot(origin) + level,
+        })
     }
     /// Split into the lowered motion and the machine, setup and options it was lowered with,
     /// for an independent decode of the posted program.

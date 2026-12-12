@@ -14,8 +14,8 @@ use chipwise_gcode::{
 };
 use serde::Serialize;
 use chipwise_kinematics::{
-    AXIS_DEPARTURE_TOLERANCE_DEG, LoweredItem, Pose, add, axis_departure_deg, cross, dot, norm,
-    rotate, scale, sub,
+    AXIS_DEPARTURE_TOLERANCE_DEG, LoweredItem, Point, Pose, add, axis_departure_deg, cross, dot,
+    norm, rotate, scale, sub,
 };
 use chipwise_toolpath::{CompensationChange, MoveKind, RepositionReason};
 
@@ -33,9 +33,117 @@ const ROTARY_SECONDS: f64 = 1e-5;
 pub(super) fn xyz_rapid_floor(request: &Request<'_>, operation: usize) -> Option<f64> {
     request
         .lowering_options?
-        .xyz_rapid_clearance_by_op
-        .get(&request.lowered.ops[operation].0)
+        .xyz_rapid_floor(request.setup, &request.lowered.ops[operation].0)
+}
+
+/// Hold a decoded rapid to its operation's clearance.
+///
+/// A block that turns no rotary moves the tool over the part in a straight
+/// line at one tool axis, as a fixed-axis machine does, whatever holds the
+/// part or the tool at that angle. Such a block that crosses its axis with
+/// the tip below the operation's floors needs the linker's certificate. The
+/// floors are part-frame planes ([chipwise_kinematics::LowerOptions::rapid_floors]),
+/// and the block is measured where it commands the tip: its words are the
+/// tip itself with TCP on or on a fixed-axis machine, and the linear axes
+/// behind the pivot otherwise.
+///
+/// A block that turns a rotary is not fixed-axis motion. Lowering clears
+/// each turn against the scene pose by pose, and the checks on index turns,
+/// tool-change positioning and travel stay with it.
+fn rapid_clearance(
+    request: &Request<'_>,
+    plan: &Plan<'_>,
+    piece: &Piece,
+    segment: &Segment,
+    motion: &TcpMove,
+) -> Result<(), String> {
+    let Some(options) = request.lowering_options else {
+        return Ok(());
+    };
+    let operation = &request.lowered.ops[motion.op].0;
+    if !segment.is_rapid()
+        || !options.rapid_clearance_by_op.contains_key(operation)
+        || segment.start_rotary() != segment.end_rotary()
+        || motion
+            .tag
+            .as_ref()
+            .is_some_and(|tag| tag.rapid_clearance_certified)
+    {
+        return Ok(());
+    }
+    let tool = plan.tool_table[motion.tool];
+    let gauge = plan
+        .posted
+        .gauge_lengths
+        .get(&tool.number)
         .copied()
+        .unwrap_or_default();
+    let kin = plan.kin.as_ref();
+    // The planned angles of the lowered move, which the decoded ones are
+    // checked against: rounding a rotary word must not move the floor.
+    let angles = piece
+        .fraction
+        .map(|f| pivot::angles_at(abc(motion.from), abc(motion.to), f));
+    // A work-frame direction as the block's linear words state it.
+    let commanded = |direction: Point, angles: Point| {
+        if plan.pivot {
+            sub(
+                pivot::carriage(kin, direction, angles, gauge),
+                pivot::carriage(kin, [0.0; 3], angles, gauge),
+            )
+        } else {
+            direction
+        }
+    };
+    let quantum = plan.linear_format.quantum();
+    let axis = kin
+        .forward_with_gauge(joints([0.0; 3], angles[0]), gauge)
+        .axis;
+    let along = commanded(axis, angles[0]);
+    let travel = sub(segment.end_work, segment.start_work);
+    // Along one word an axial move changes no other word. Along several,
+    // each end reads back within the rounding budget of its lowered tip.
+    let crosses = if along.into_iter().filter(|word| *word != 0.0).count() == 1 {
+        (0..3).any(|i| along[i] == 0.0 && travel[i] != 0.0)
+    } else {
+        norm(sub(travel, scale(along, dot(travel, along)))) > 2.0 * plan.posted.checks.rounding_mm
+    };
+    if !crosses {
+        return Ok(());
+    }
+    let mut floors = 0;
+    let mut deficit = 0.0_f64;
+    for (words, angles) in [segment.start_work, segment.end_work]
+        .into_iter()
+        .zip(angles)
+    {
+        let pose = kin.forward_with_gauge(joints(words, angles), gauge);
+        let tip = if plan.pivot { pose.tip } else { words };
+        let tip = chipwise_geom::Point3::from_array(plan.frame.part_point(tip));
+        let Some(axis) = chipwise_geom::Unit3::new(plan.frame.part_vector(pose.axis).into()) else {
+            return Err("Rapid has no tool axis to measure its clearance along".into());
+        };
+        for floor in options.rapid_floors(operation, axis) {
+            // A tip on the plane reads back within half a quantum of it in
+            // each word.
+            let normal = plan.frame.work_vector(floor.normal.get().to_array());
+            let rounding: f64 = commanded(normal, angles)
+                .into_iter()
+                .map(|component| 0.5 * quantum * component.abs())
+                .sum();
+            floors += 1;
+            deficit = deficit.max(floor.deficit(tip) - rounding);
+        }
+    }
+    if floors == 0 {
+        return Err("Rapid is held to a clearance the setup does not bound".into());
+    }
+    if deficit > NUMERIC {
+        return Err(format!(
+            "Rapid across the tool axis {deficit:.4} mm below its clearance has no clearance certificate"
+        ));
+    }
+    Ok(())
 }
 
 pub(super) struct Evidence {
@@ -273,22 +381,8 @@ pub(super) fn verify(
         let bound = incoming_blend_mm.max(blend_mm);
         incoming_blend_mm = blend_mm;
         let (item, motion) = plan.moves[piece.move_index];
-        if !plan.multi {
-            if segment.is_rapid()
-                && segment.start_work[..2] != segment.end_work[..2]
-                && let Some(floor) = xyz_rapid_floor(request, motion.op)
-                && segment.start_work[2].min(segment.end_work[2]) + NUMERIC < floor
-                && !motion
-                    .tag
-                    .as_ref()
-                    .is_some_and(|tag| tag.rapid_clearance_certified)
-            {
-                return Err(fail(
-                    Some(segment.line),
-                    format!("XY rapid below clearance Z{floor} mm has no clearance certificate"),
-                ));
-            }
-        }
+        rapid_clearance(request, plan, piece, segment, motion)
+            .map_err(|message| fail(Some(segment.line), message))?;
         if piece.index_steps == 1 {
             check_piece(request, plan, piece, segment, &mut checks, bound)?;
         } else {

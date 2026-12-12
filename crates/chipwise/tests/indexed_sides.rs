@@ -18,7 +18,7 @@ fn plain_fourth_axis_agrees_on_touch_off_entry_and_park() {
     replay_and_post("xyza-table", false);
 }
 
-fn replay_and_post(machine: &str, custom: bool) {
+fn bar_document(machine: &str, custom: bool) -> Document {
     let job: Job = serde_json::from_value(json!({
         "schema_version": 2,
         "material": "aluminum",
@@ -53,8 +53,55 @@ fn replay_and_post(machine: &str, custom: bool) {
         }]
     }))
     .unwrap();
+    Document::new(Part::from_step(BAR_FLAT).unwrap(), job)
+}
+
+/// Reuse a real indexed job, keeping geometry, toolpaths and indexes fixed.
+/// Replaying the old moves after raising a clearance must be refused even
+/// if the same posting has just succeeded from the cache.
+#[test]
+fn indexed_clearance_policy_edit_invalidates_a_cached_post() {
+    use chipwise::{post::post_setup_for_replay, replay::ReplayMemo};
+    use chipwise_cam::{Planned, spec::settings::CLEARANCE};
+    use std::{collections::BTreeMap, sync::atomic::AtomicBool};
+    let doc = bar_document("xyza-table", false);
     let engine = Engine::new(EngineOptions::default());
-    let document = Document::new(Part::from_step(BAR_FLAT).unwrap(), job);
+    let plan = engine.plan(&doc, &PlanControl::default()).unwrap();
+    let source = plan.planned();
+    let mut planned = source.with_toolpaths(BTreeMap::from([(
+        "top".into(),
+        source.programs[0].toolpaths.clone(),
+    )]));
+    let memo = ReplayMemo::default();
+    let post = |p: &Planned, cache| {
+        post_setup_for_replay(
+            doc.part().inner(),
+            p,
+            &p.programs[0],
+            &BTreeMap::new(),
+            &AtomicBool::new(false),
+            cache,
+        )
+        .map(|result| result.0.text.clone())
+        .map_err(|e| e.to_string())
+    };
+    let before = post(&planned, Some(&memo)).unwrap();
+    assert!(before.contains("A180"));
+    assert_eq!(before, post(&planned, Some(&memo)).unwrap());
+    let op = &mut planned.job.operations[1];
+    let prior = op.params.clone();
+    op.params[CLEARANCE.native] = json!({"value":28.0});
+    let warm = post(&planned, Some(&memo)).unwrap_err();
+    let fresh = post(&planned, None).unwrap_err();
+    assert_eq!(warm, fresh);
+    assert!(warm.contains("clearance certificate"), "{warm}");
+    planned.job.operations[1].params = prior;
+    assert_eq!(before, post(&planned, Some(&memo)).unwrap());
+}
+
+fn replay_and_post(machine: &str, custom: bool) {
+    let engine = Engine::new(EngineOptions::default());
+    let document = bar_document(machine, custom);
     let plan = engine.plan(&document, &PlanControl::default()).unwrap();
     let verification = engine
         .verify(&document, &plan, &SimControl::default())
@@ -311,6 +358,78 @@ fn three_indexed_copies_cut_the_previous_stock_and_post() {
     assert!(paths[1].cutting_length() < first.cutting_length());
     // With nothing before it, A90 no longer turns into its index.
     assert_eq!(turns(&alone), [false]);
+}
+
+/// Plan setup Z and A90 together. Keep the first operation intact, then
+/// promote the indexed operation's fed links to uncertified rapids. The
+/// decoder must refuse the changed operation with and without a warm cache.
+#[test]
+fn indexed_roughing_holds_its_rapids_to_their_clearance_fresh_and_from_kept_stretches() {
+    use chipwise::{post::post_setup_for_replay, replay::ReplayMemo};
+    use chipwise_cam::{Planned, ValidatedToolpath};
+    use std::{collections::BTreeMap, sync::atomic::AtomicBool};
+
+    let document = short_bar(&[90.]);
+    let engine = Engine::new(EngineOptions::default());
+    let plan = engine.plan(&document, &PlanControl::default()).unwrap();
+    let planned = plan.planned();
+    let part = document.part().inner();
+    let names = BTreeMap::new();
+    let canceled = AtomicBool::new(false);
+    let post = |planned: &Planned, memo: Option<&ReplayMemo>| {
+        post_setup_for_replay(part, planned, &planned.programs[0], &names, &canceled, memo)
+    };
+    let (fresh, lowering) = post(planned, None).unwrap();
+    let options = lowering.setup().lowering.options();
+    assert!(options.setup_envelope.is_some());
+    let program = &planned.programs[0];
+    assert_eq!(program.toolpaths.len(), 2);
+    for path in program.toolpaths.iter() {
+        assert!(options.rapid_clearance_by_op.contains_key(&path.op.0));
+    }
+    assert!(
+        program
+            .rotary_indexes
+            .values()
+            .any(|index| index[3].rem_euclid(360.) == 90.)
+    );
+    let memo = ReplayMemo::default();
+    for _ in 0..2 {
+        assert_eq!(post(planned, Some(&memo)).unwrap().0.text, fresh.text);
+    }
+
+    use chipwise_toolpath::{Feed, MoveKind};
+    let mut promoted = 0;
+    let mut paths = program.toolpaths.to_vec();
+    for path in paths.iter_mut().skip(1) {
+        for span in &mut path.spans {
+            let Span::ConstantAxis { moves, .. } = span else {
+                continue;
+            };
+            for motion in moves {
+                if motion.kind == MoveKind::Link {
+                    assert!(!motion.tag.rapid_clearance_certified);
+                    motion.kind = MoveKind::Rapid;
+                    motion.feed = Feed::Rapid;
+                    promoted += 1;
+                }
+            }
+        }
+    }
+    assert!(promoted > 0, "no fed transfers at the second index");
+    let paths = paths
+        .into_iter()
+        .zip(program.toolpaths.options())
+        .map(|(path, limits)| ValidatedToolpath::restore(path, limits).unwrap())
+        .collect();
+    let uncertified = planned.with_toolpaths(BTreeMap::from([(program.setup.clone(), paths)]));
+    for memo in [None, Some(&memo)] {
+        let refusal = post(&uncertified, memo).err().expect("posted uncertified");
+        assert!(
+            refusal.to_string().contains("has no clearance certificate"),
+            "{refusal}"
+        );
+    }
 }
 
 #[test]

@@ -204,6 +204,84 @@ fn cut_feeds_list_a_bounded_few_and_keep_the_range() {
     assert_eq!(feeds.range, Some([810., 1000.]));
 }
 
+// A kept stretch is a checked stretch. The second operation ends with a
+// low rapid across its tool axis, at the table's index or on the fixed
+// axis, and is held to a clearance far above it. Without the linker's
+// certificate the program is refused read back fresh, posted by operation
+// and posted over the stretches kept from the certified program; with it,
+// all three give the same program.
+#[test]
+fn kept_stretches_hold_a_locked_rapid_to_its_clearance_as_a_fresh_readback_does() {
+    for (dialect, mut job, options) in jobs() {
+        let end = job
+            .lowered
+            .items
+            .iter()
+            .position(|item| {
+                matches!(item, LoweredItem::Event(MachineEvent::Comment(text)) if text == "end of 1")
+            })
+            .unwrap();
+        let LoweredItem::Move(last) = &job.lowered.items[end - 1] else {
+            unreachable!();
+        };
+        let [x, y, z, a, b, c] = last.to;
+        let mut crossing = movement(TcpMotion::Rapid, last.to, [x - 20., y, z, a, b, c]);
+        crossing.op = 1;
+        crossing.tool = 1;
+        crossing.spindle_rpm = Some(6000.);
+        job.lowered.items.insert(end, LoweredItem::Move(crossing));
+        let axis = job
+            .machine
+            .kinematics(&job.setup)
+            .unwrap()
+            .forward([0., 0., 0., a, b, c])
+            .axis;
+        job.options.rapid_clearance_by_op.insert(
+            "op-1".into(),
+            Some(chipwise_kinematics::lower::Floor {
+                normal: Unit3::new(Vec3::from_array(axis)).unwrap(),
+                height: 15.,
+            }),
+        );
+        let certify = |job: &mut Job, certified: bool| {
+            let LoweredItem::Move(crossing) = &mut job.lowered.items[end] else {
+                unreachable!();
+            };
+            crossing.tag = certified.then(|| chipwise_toolpath::MoveTag {
+                rapid_clearance_certified: true,
+                ..Default::default()
+            });
+        };
+        let post = tcp::lookup(dialect).unwrap();
+        let table = Table::default();
+        let fresh = |job: &Job| tcp::post(&job.request(), post.as_ref(), &options);
+        let kept = |job: &Job| {
+            tcp::post_with_stretches(&job.request(), post.as_ref(), &options, None, Some(&table))
+        };
+        let refusal = fresh(&job).unwrap_err();
+        assert_eq!(refusal.kind, ErrorKind::Readback, "{dialect}: {refusal}");
+        assert!(
+            refusal.message.contains("has no clearance certificate"),
+            "{dialect}: {refusal}"
+        );
+        let debug = |error: tcp::Error| format!("{error:?}");
+        assert_eq!(debug(kept(&job).unwrap_err()), debug(refusal.clone()));
+
+        certify(&mut job, true);
+        let certified = format!("{:?}", fresh(&job).unwrap());
+        // The first operation is kept from the refused post; the second
+        // post keeps the other two, and the third takes all three.
+        for _ in 0..2 {
+            assert_eq!(format!("{:?}", kept(&job).unwrap()), certified, "{dialect}");
+        }
+        certify(&mut job, false);
+        assert_eq!(debug(kept(&job).unwrap_err()), debug(refusal));
+        // Taken and posted: the uncertified operation is posted and read
+        // back each time, never taken from the certified one's stretch.
+        assert_eq!(*table.counts.lock().unwrap(), [5, 5], "{dialect}");
+    }
+}
+
 #[test]
 fn stretches_after_an_edit_that_leaves_the_state_are_kept() {
     for (dialect, mut job, options) in jobs() {
