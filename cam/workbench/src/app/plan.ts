@@ -10,7 +10,7 @@ import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefi
 import { collisions, hasPlan, stopBetween } from '../../contracts/status.js';
 import { publishedPlan } from '../../contracts/progress.js';
 import { S, clockSig, redraw, viewport } from './state.ts';
-import { syncSnaps, targetFaces } from './picking.ts';
+import { syncPlanes, syncSnaps, targetFaces } from './picking.ts';
 import { syncBusy } from './view.ts';
 import { syncToolPreview } from './inspect.ts';
 import { stored, store } from '../lib/format.ts';
@@ -506,7 +506,11 @@ export function seek(t: number, keep = false, follow = true) {
   clockSig.value = {t:S.t, playing:S.playing, label:next ? `${making} ${next.n} · ${next.name}…` : op ? `${op.n} · ${op.name}` : '',
     motion:at && !waiting ? viewport.motion : null};
   const moves = follow && at && S.doc?.ops.has(S.selected) && S.selected !== S.current;
-  if (moves) { S.selected = S.current; syncToolPreview(); }
+  if (moves) {
+    S.selected = S.current;
+    syncToolPreview();
+    syncPlanes();
+  }
   if (moves || S.current !== previous) redraw();
 }
 
