@@ -219,3 +219,125 @@ fn plan_work_is_repeatable_across_thread_counts_and_caches_regions_by_level() {
     assert_eq!(stats.timings.linking_ms, 0.0);
     assert_eq!(stats.timings.validation_ms, 0.0);
 }
+
+/// Resolves `job` once serially and twice on four workers, requiring the
+/// same pieces, poses, axes, splits and work counts from every run.
+fn resolve_at_thread_counts<'a>(
+    job: &OpInput<'_>,
+    bvh: &'a Bvh<'a>,
+    scene: &'a ClearanceScene<'a>,
+    assembly: &'a Assembly,
+    admissible: &'a Admissible,
+) -> ResolvedOperation {
+    let run = |threads| {
+        ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let environment = env(bvh, scene, assembly, admissible);
+                resolve_with_stats(job, &environment, &PlanOptions::default()).unwrap()
+            })
+    };
+    let (resolved, stats) = run(1);
+    for (other, measured) in [run(4), run(4)] {
+        assert_eq!(resolved, other);
+        assert_eq!(stats.work, measured.work);
+    }
+    let work = stats.work;
+    assert!(work.guide_samples > work.passes);
+    assert!(work.axis_policy_queries > 0);
+    assert!(work.locate_calls > 0);
+    assert_eq!(work.link_candidates_tried, 0);
+    let ids: Vec<_> = resolved.passes.iter().map(|piece| piece.info.id).collect();
+    assert!(ids.windows(2).all(|pair| pair[0] <= pair[1]), "{ids:?}");
+    assert_eq!(ids.first(), Some(&0));
+    assert_eq!(ids.last().map(|&id| id as usize + 1), Some(work.passes));
+    for piece in &resolved.passes {
+        let parameters = piece.guide_parameters.as_ref().unwrap();
+        assert_eq!(parameters.len(), piece.samples.len());
+        assert!(parameters.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+    resolved
+}
+
+/// One straight guide along X at depth -1 per `ys` entry, numbered in order.
+fn rows(ys: &[f64]) -> Passes {
+    Passes(
+        ys.iter()
+            .enumerate()
+            .map(|(index, &y)| Pass::Guide {
+                projection: None,
+                info: PassInfo::cut(index as u32, -1.0),
+                path: Polyline3::new(vec![Point3::new(-4.0, y, -1.0), Point3::new(4.0, y, -1.0)])
+                    .unwrap(),
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn step_splits_are_identical_across_thread_counts() {
+    // Every row climbs the step riser and splits at the height jump.
+    let (part, chart, pattern) = (step_part(), chart(), rows(&[-2.0, 0.0, 2.0]));
+    let (bvh, scene) = (Bvh::new(&part), scene(&part));
+    let cutter = assembly(CutterShape::Flat { diameter: 1.0 });
+    let fixed = Fixed(Unit3::Z);
+    let job = op(&chart, &pattern, &fixed);
+    let resolved = resolve_at_thread_counts(&job, &bvh, &scene, &cutter, &Admissible::All);
+    for id in 0..3 {
+        assert!(
+            resolved.passes.iter().any(|piece| piece.info.id == id
+                && piece.split_after == Some(SplitReason::ContactTransition { height_jump: true })),
+            "row {id} has no height-jump split"
+        );
+    }
+    for sample in resolved.passes.iter().flat_map(|piece| &piece.samples) {
+        assert_eq!(sample.axis, Unit3::Z);
+    }
+}
+
+#[test]
+fn projected_fixture_trims_are_identical_across_thread_counts() {
+    // A projected, tilted axis on every sample; the jaw trims only the row
+    // through it.
+    let (part, cutter, chart, pattern) = (flat_part(), ball(), chart(), rows(&[-3.0, 0.0]));
+    let jaw = box_mesh(Point3::new(-0.5, 0.25, 0.0), Point3::new(0.5, 2.5, 1.5));
+    let (bvh, mut scene) = (Bvh::new(&part), scene(&part));
+    scene
+        .add_mesh("vise jaw", ObstacleKind::Fixture, &jaw, 0.0)
+        .unwrap();
+    let tilt: f64 = 0.2;
+    let axis = Unit3::new(Vec3::new(0.0, tilt.sin(), tilt.cos())).unwrap();
+    let admissible = Admissible::Single(axis);
+    let mut job = op(&chart, &pattern, &ChartNormal);
+    job.collision_response = CollisionResponse::Trim;
+    let resolved = resolve_at_thread_counts(&job, &bvh, &scene, &cutter, &admissible);
+    assert!((resolved.max_projection_error_rad - tilt).abs() < 1e-12);
+    let pieces = |id| {
+        resolved
+            .passes
+            .iter()
+            .filter(move |piece| piece.info.id == id)
+            .collect::<Vec<_>>()
+    };
+    let beside = pieces(0);
+    let [clear] = beside.as_slice() else {
+        panic!("the row beside the jaw must stay whole");
+    };
+    assert_eq!((clear.split_before, clear.split_after), (None, None));
+    let trimmed = pieces(1);
+    assert!(trimmed.len() >= 2, "{} pieces", trimmed.len());
+    assert!(
+        trimmed
+            .iter()
+            .any(|piece| piece.split_after == Some(SplitReason::PoseCollision))
+    );
+    for sample in resolved.passes.iter().flat_map(|piece| &piece.samples) {
+        assert_eq!(sample.axis, axis);
+        assert!(
+            sample.tip.x.abs() > 0.5 || sample.tip.y < -2.0,
+            "{sample:?}"
+        );
+    }
+}
