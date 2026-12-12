@@ -1,7 +1,10 @@
 use std::{fs, process::Command};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use chipwise_gcode::{contract::MachineConfig, linuxcnc::interpret};
+use chipwise_gcode::{
+    contract::{MachineConfig, Plane},
+    linuxcnc::interpret,
+};
 
 use crate::common::*;
 use crate::posted::{
@@ -391,11 +394,10 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         .unwrap();
     let speeds = section["spindleSpeedsRpm"].as_array().unwrap();
     assert_eq!(speeds.len(), 1, "{section}");
-    let rpm = speeds[0].as_f64().unwrap();
-    let published_rpm = profile["readouts"]["programmedSpindleRpm"]
+    let readback_rpm = speeds[0].as_f64().unwrap();
+    let selected_rpm = profile["readouts"]["programmedSpindleRpm"]
         .as_f64()
         .unwrap();
-    assert!((published_rpm - rpm).abs() <= 0.01, "{profile}");
     let tool = plan["toolLibrary"]
         .as_array()
         .unwrap()
@@ -430,56 +432,151 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         "{program}"
     );
 
+    // The controller model reads every block with the motion mode, feed and
+    // speed in force on it, whether or not the block repeats them.
+    let decoded = interpret(program, &MachineConfig::default());
+    let id = profile["id"].as_str().unwrap();
     let start = section["startLine"].as_u64().unwrap() as usize;
     let end = section["endLine"].as_u64().unwrap() as usize;
-    let mut finish_moves = 0;
+    let block = |line: usize| program.lines().nth(line - 1).unwrap();
+
+    // The model selects a speed and feed; the ordinary post commands them
+    // in whole units at these magnitudes; the controller runs what it was
+    // commanded. Each is checked against its own source.
+    let feeds: Vec<_> = posted_feed_moves(&posted, &decoded, id).collect();
+    let commanded_rpm = feeds[0].spindle_rpm;
+    assert_eq!(commanded_rpm.fract(), 0.0, "{}", block(feeds[0].line));
+    assert!(
+        (commanded_rpm - selected_rpm).abs() <= 0.5,
+        "{commanded_rpm} {selected_rpm}"
+    );
+    assert_eq!(readback_rpm, commanded_rpm, "{section}");
+
+    // Tool-centre distance from the plate's sides. The finished wall is the
+    // tool radius from them; roughing leaves the radial stock beyond that,
+    // so half the stock separates a wall move from every other move.
+    let bounds = &plan["setups"][0]["partBounds"];
+    let side = |end: &str, axis: usize| bounds[end][axis].as_f64().unwrap();
+    let from_sides = |[x, y, _]: [f64; 3]| {
+        let dx = (side("min", 0) - x).max(x - side("max", 0)).max(0.0);
+        let dy = (side("min", 1) - y).max(y - side("max", 1)).max(0.0);
+        dx.hypot(dy)
+    };
+    let on_wall = |point: [f64; 3]| {
+        (point[2] + depth).abs() <= 1e-6
+            && (from_sides(point) - diameter / 2.0).abs() <= radial_stock / 2.0
+    };
     let factor = (1.0 - (1.0 - 2.0 * radial_stock / diameter).powi(2)).sqrt();
-    // Where each move of the section ends, and where the finishing pass runs.
-    let mut ends = Vec::new();
+    let mut finish_moves = 0;
+    let mut modal_finish_moves = 0;
+    // Where the finishing pass runs, and the moves that arrive on it.
     let mut finished = Vec::new();
-    for line in program.lines().skip(start - 1).take(end - start + 1) {
-        let word = |prefix| {
-            line.split_whitespace()
-                .find_map(|word| word.strip_prefix(prefix)?.parse::<f64>().ok())
-        };
-        if let (Some(x), Some(y), Some(z)) = (word('X'), word('Y'), word('Z')) {
-            ends.push([x, y, z]);
-            if word('F').is_some_and(|feed| (feed - finish_feed).abs() < 1e-5)
-                && (z + depth).abs() <= 1e-6
-            {
-                finished.push([x, y]);
-            }
+    let mut arrivals = Vec::new();
+    for segment in &feeds {
+        let line = block(segment.line);
+        // Nothing feeds deeper than the finishing pass.
+        assert!(
+            segment.start_work[2].min(segment.end_work[2]) > -depth - 1e-6,
+            "{line}"
+        );
+        // Every move that touches the finished wall is selected by where it
+        // runs, never by its feed, so a wall move at a wrong feed is caught.
+        let touching: Vec<_> = [segment.start_work, segment.end_work]
+            .into_iter()
+            .filter(|point| on_wall(*point))
+            .collect();
+        if touching.is_empty() {
+            continue;
         }
-        // Links and entries run at the same feed above the cut, some of them
-        // below the stock top where earlier passes cleared it. The finishing
-        // pass is the moves at that feed that end at its depth, and nothing
-        // at that feed goes deeper.
-        let Some(z) = word('Z') else { continue };
-        if let Some(feed) = word('F').filter(|feed| (feed - finish_feed).abs() < 1e-5) {
-            assert!(z > -depth - 1e-6, "{line}");
-            if (z + depth).abs() > 1e-6 {
-                continue;
-            }
-            let max_chip = feed / (rpm * flutes) * factor;
-            // Acetal carbide wall-finishing profile minimum is 0.0044 × diameter.
-            assert!(max_chip >= 0.0044 * diameter, "{max_chip:.8} mm");
-            finish_moves += 1;
+        finished.extend(touching.iter().map(|[x, y, _]| [*x, *y]));
+        if !on_wall(segment.start_work) {
+            arrivals.push(*segment);
+        }
+        assert!(
+            segment.inverse_time.is_none() && segment.feed_per_rev.is_none(),
+            "{line}: not G94"
+        );
+        let feed = segment.feed_mm_min.unwrap();
+        assert!(
+            (feed - finish_feed).abs() <= 0.5,
+            "{line}: F{feed} for {finish_feed}"
+        );
+        assert_eq!(segment.spindle_rpm, commanded_rpm, "{line}");
+        // The actual chip at the wall, from what the controller runs.
+        // Acetal carbide wall-finishing profile minimum is 0.0044 × diameter.
+        let max_chip = feed / (segment.spindle_rpm * flutes) * factor;
+        assert!(max_chip >= 0.0044 * diameter, "{line}: {max_chip:.8} mm");
+        finish_moves += 1;
+        if !line.split_whitespace().any(|word| word.starts_with('F')) {
+            modal_finish_moves += 1;
         }
     }
     // The plate has four straight sides and four corner arcs, and the loop
     // starts and ends half-way along one side, which makes that side two
-    // moves. Three lead moves end at its depth too: the vertical arc and the
-    // arc it leads in on, and the arc it leads out on.
+    // moves. The arc it leads in on ends on the wall, and the arc it leads
+    // out on starts there.
     assert_eq!(
         finish_moves,
-        9 + 3,
+        9 + 2,
         "expected one finish loop and its leads"
     );
+    // The pass is reached once, on the horizontal lead-in arc, and the move
+    // just before it in the program is the vertical arc that comes down to
+    // depth off the wall where the lead-in starts, fed like the pass.
+    let [lead_in] = arrivals[..] else {
+        panic!("{} arrivals on the wall", arrivals.len());
+    };
+    assert!(
+        lead_in
+            .arc
+            .as_ref()
+            .is_some_and(|arc| arc.plane == Plane::Xy),
+        "{}",
+        block(lead_in.line)
+    );
+    let at = decoded
+        .segments
+        .iter()
+        .position(|segment| std::ptr::eq(segment, lead_in))
+        .unwrap();
+    let entry = &decoded.segments[at - 1];
+    let line = block(entry.line);
+    assert!(entry.is_feed(), "{line}");
+    assert!(
+        entry.arc.as_ref().is_some_and(|arc| arc.plane != Plane::Xy),
+        "{line}: not a vertical arc"
+    );
+    assert_eq!(entry.end_work, lead_in.start_work, "{line}");
+    assert!(entry.start_work[2] > entry.end_work[2], "{line}");
+    assert!((entry.end_work[2] + depth).abs() <= 1e-6, "{line}");
+    let clear = |point| from_sides(point) - diameter / 2.0 > radial_stock;
+    assert!(
+        clear(entry.start_work) && clear(entry.end_work),
+        "{line}: on the wall"
+    );
+    assert!(
+        entry.inverse_time.is_none() && entry.feed_per_rev.is_none(),
+        "{line}: not G94"
+    );
+    let feed = entry.feed_mm_min.unwrap();
+    assert!(
+        (feed - finish_feed).abs() <= 0.5,
+        "{line}: F{feed} for {finish_feed}"
+    );
+    assert_eq!(lead_in.feed_mm_min, Some(feed), "{}", block(lead_in.line));
+    assert_eq!(entry.spindle_rpm, commanded_rpm, "{line}");
+    // Most of the loop repeats no F word: its feed is the modal one.
+    assert!(modal_finish_moves > 0, "{modal_finish_moves}");
     // The loop is entered and left on its leads, off the wall (#46, #162):
     // nothing comes straight down onto a point of the finishing pass or
     // lifts straight up from one.
-    for pair in ends.windows(2) {
-        let [[x0, y0, z0], [x1, y1, z1]] = [pair[0], pair[1]];
+    for segment in decoded
+        .segments
+        .iter()
+        .filter(|segment| (start..=end).contains(&segment.line))
+    {
+        let [x0, y0, z0] = segment.start_work;
+        let [x1, y1, z1] = segment.end_work;
         let vertical = (x1 - x0).abs() < 1e-6 && (y1 - y0).abs() < 1e-6 && (z1 - z0).abs() > 1e-6;
         let on_the_pass = finished
             .iter()
@@ -490,7 +587,6 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         );
     }
 
-    let id = profile["id"].as_str().unwrap();
     let edited = job
         .edit(
             "PATCH",

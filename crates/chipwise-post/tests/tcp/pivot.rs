@@ -3,6 +3,7 @@
 use chipwise_kinematics::{
     LoweredItem, LoweredReposition, MachineModel, TcpMotion, TcpMove, norm, sub,
 };
+use chipwise_sim::motion::interpret_with_kinematics;
 
 use super::{ErrorKind, Job, Options, at, line, movement, mutate};
 
@@ -312,17 +313,62 @@ fn rapids_turn_in_few_blocks_and_arcs_keep_their_plane_only_at_zero() {
     assert!(count(3) > 1);
     assert_eq!(post.checks.linearized_arcs, 1);
     let lines = post.move_lines[3].lines.unwrap();
-    let first = post.text.lines().nth(lines.first - 1).unwrap();
-    assert!(
-        first.starts_with("G1 ") && first.contains("G94 F120"),
-        "{first}"
-    );
-    // The chorded arc ends where the pivot puts the arc's end.
-    let last = post.text.lines().nth(lines.last - 1).unwrap();
     let kin = job
         .machine
         .kinematics(&chipwise_kinematics::Setup::default())
         .unwrap();
+    // The first arc set G94 F120 and the rapids changed neither, so the
+    // chords run at it without repeating it. Read back, every chord is a
+    // G94 feed at the planned 120 mm/min.
+    let fed_at = |post: &chipwise_post::tcp::Posted| {
+        let lines = post.move_lines[3].lines.unwrap();
+        interpret_with_kinematics(
+            &post.text,
+            &post.machine_config,
+            kin.as_ref(),
+            &post.gauge_lengths,
+        )
+        .segments
+        .into_iter()
+        .filter(|segment| (lines.first..=lines.last).contains(&segment.line))
+        .map(|segment| {
+            assert!(segment.is_feed(), "line {}", segment.line);
+            assert!(
+                segment.inverse_time.is_none() && segment.feed_per_rev.is_none(),
+                "line {}",
+                segment.line
+            );
+            segment.feed_mm_min.unwrap()
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(fed_at(&post), vec![120.0; count(3)]);
+    let first = post.text.lines().nth(lines.first - 1).unwrap();
+    assert!(
+        first.starts_with("G1 ") && words(first, 'F').is_none(),
+        "{first}"
+    );
+    // A feed word on the first chord is a change the readback finds there.
+    let refed = mutate(&post.text, lines.first, |block| format!("{block} F100"));
+    at(
+        job.verify(PIVOT, &Options::default(), &refed),
+        ErrorKind::Readback,
+        Some(lines.first),
+        3,
+    );
+    // An arc planned at another feed commands it on its first chord.
+    let mut slower = Job::new("xyza-table", job.lowered.items.clone());
+    let LoweredItem::Move(arc) = &mut slower.lowered.items[3] else {
+        unreachable!()
+    };
+    arc.feed = chipwise_toolpath::Feed::PerMinute(90.0);
+    let slow = slower.post(PIVOT, &Options::default());
+    let first = slow.move_lines[3].lines.unwrap().first;
+    let first = slow.text.lines().nth(first - 1).unwrap();
+    assert_eq!(words(first, 'F'), Some(90.0), "{first}");
+    assert_eq!(fed_at(&slow), vec![90.0; count(3)]);
+    // The chorded arc ends where the pivot puts the arc's end.
+    let last = post.text.lines().nth(lines.last - 1).unwrap();
     let end = kin.joints_for_tip([10., 5., 30.], [0., 0., 0., 40., 0., 0.], 12.0);
     let programmed = ['X', 'Y', 'Z'].map(|letter| words(last, letter).unwrap());
     assert!(

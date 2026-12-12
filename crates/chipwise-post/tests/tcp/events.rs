@@ -1000,6 +1000,12 @@ fn ordinary_feeds_are_rounded_modal_and_read_back_at_the_commanded_speed() {
         m.spindle_rpm = Some(3565.070725);
         moves.push(LoweredItem::Move(m));
     }
+    // The same moves and a feed per revolution, which the speed scales.
+    let mut per_rev = movement(TcpMotion::Linear, point(4.), point(5.));
+    per_rev.feed = Feed::PerRevolution(0.05);
+    per_rev.spindle_rpm = Some(3565.070725);
+    let mut synchronized = moves.clone();
+    synchronized.push(LoweredItem::Move(per_rev));
     let job = Job::new("xyz", moves);
     for dialect in ["iso-tcp", "linuxcnc-tcp"] {
         let posted = job.post(dialect, &Options::default());
@@ -1011,9 +1017,28 @@ fn ordinary_feeds_are_rounded_modal_and_read_back_at_the_commanded_speed() {
             "{}",
             posted.text
         );
+        // Read back, the cuts run at the commanded speed and feeds, the
+        // block without F at the feed in force.
+        assert_eq!(posted.spindle_speeds_rpm, [vec![3565.]]);
+        assert_eq!(posted.cut_feeds[0].listed, [178., 201., 0.125]);
         let changed = posted.text.replace("G1 X2 Y0 Z0", "G1 X2 Y0 Z0 F179");
         let error = job.verify(dialect, &Options::default(), &changed);
         assert_eq!(error.kind, ErrorKind::Readback);
         assert_eq!(error.line, Some(posted.move_lines[1].lines.unwrap().first));
+        let changed = posted.text.replace("S3565 M3", "S3566 M3");
+        let error = job.verify(dialect, &Options::default(), &changed);
+        assert_eq!(error.kind, ErrorKind::Readback);
+    }
+    let job = Job::new("xyz", synchronized);
+    for dialect in ["iso-tcp", "linuxcnc-tcp"] {
+        let posted = job.post(dialect, &Options::default());
+        assert!(posted.text.contains("S3565.070725 M3"), "{}", posted.text);
+        assert!(
+            posted.text.contains("G1 X1 Y0 Z0 G94 F178\n"),
+            "{}",
+            posted.text
+        );
+        assert!(posted.text.contains("G95 F0.05"), "{}", posted.text);
+        assert_eq!(posted.spindle_speeds_rpm, [vec![3565.070725]]);
     }
 }
