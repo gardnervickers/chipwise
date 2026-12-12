@@ -192,6 +192,56 @@ fn record_heights(heights: &mut OperationHeights, segment: &Segment, local_retra
     }
 }
 
+/// The withdrawals of an XYZ program, followed from move to move.
+#[derive(Default)]
+struct Withdrawals {
+    /// The operation and end point of the last move that cut or withdrew
+    /// from a cut.
+    from_cut: Option<(usize, [f64; 3])>,
+}
+
+impl Withdrawals {
+    /// Record a decoded move of operation `op`, lowered as `semantic`, in the
+    /// operation's heights. A `transfer` lifts the tool for the setup or for
+    /// the move to an operation's start, not out of the operation's own cut.
+    ///
+    /// The lift at the start of a same-tool transfer establishes its traverse
+    /// plane, and the setup withdrawal belongs to the setup. The operation's
+    /// own retract occurs in its path. A withdrawal leaves a cut straight up
+    /// the tool axis: it feeds while it is beside stock and rapids the rest,
+    /// or rapids all of it through air. Each part of it is the retract, and
+    /// the fed part is all of it where it already reaches the operation's
+    /// retract plane. A rapid after a canned cycle's return is not: the
+    /// cycle's own return plane is its retract.
+    fn record(
+        &mut self,
+        heights: &mut [OperationHeights],
+        op: usize,
+        semantic: MoveKind,
+        transfer: bool,
+        segment: &Segment,
+    ) {
+        let upward = segment.end_work[2] > segment.start_work[2]
+            && segment.start_work[..2] == segment.end_work[..2];
+        let leaves_cut = self.from_cut == Some((op, segment.start_work));
+        let withdraws = upward
+            && segment.cycle.is_none()
+            && match semantic {
+                MoveKind::Retract => true,
+                MoveKind::Lead | MoveKind::Rapid => leaves_cut,
+                _ => false,
+            };
+        let local_retract = (semantic == MoveKind::Retract || withdraws) && !transfer;
+        record_heights(&mut heights[op], segment, local_retract);
+        // An isolated axial lead can be an approach. It cannot start a
+        // withdrawal chain without an incoming cutting move.
+        let cuts = segment.cycle.is_none()
+            && semantic.is_cutting()
+            && !(semantic == MoveKind::Lead && upward);
+        self.from_cut = ((cuts || withdraws) && !transfer).then_some((op, segment.end_work));
+    }
+}
+
 pub(super) fn decode(
     plan: &Plan<'_>,
     text: &str,
@@ -356,8 +406,7 @@ pub(super) fn verify(
     let mut spindle_speeds_rpm = vec![Vec::new(); request.lowered.ops.len()];
     let mut cut_feeds = vec![CutFeeds::default(); request.lowered.ops.len()];
     let mut operation_heights = plan.posted.operation_heights.clone();
-    // The operation and end point of the last upward fed move of a withdrawal.
-    let mut fed_withdrawal = None;
+    let mut withdrawals = Withdrawals::default();
     for piece in &plan.pieces {
         let Some(segment) = motions.next() else {
             return Err(fail(
@@ -419,26 +468,16 @@ pub(super) fn verify(
             }
         }
         if !plan.multi {
-            // The lift at the start of a same-tool transfer establishes its
-            // traverse plane. The operation's own retract occurs in its path.
-            // A withdrawal feeds while it is beside stock and rapids the
-            // rest, so the rapid that carries a fed withdrawal on upward is
-            // part of the retract. A rapid after a canned cycle's return is
-            // not: the cycle's own return plane is its retract.
-            let continues_withdrawal = motion.semantic == MoveKind::Rapid
-                && fed_withdrawal == Some((motion.op, segment.start_work));
-            let local_retract = (motion.semantic == MoveKind::Retract || continues_withdrawal)
-                && !motion.flags.setup_withdrawal
-                && !matches!(&request.lowered.items[item],
+            let transfer = motion.flags.setup_withdrawal
+                || matches!(&request.lowered.items[item],
                     LoweredItem::Reposition(link) if link.reason == RepositionReason::Start);
-            record_heights(&mut operation_heights[motion.op], segment, local_retract);
-            let upward = segment.end_work[2] > segment.start_work[2]
-                && segment.start_work[..2] == segment.end_work[..2];
-            fed_withdrawal = (upward
-                && segment.cycle.is_none()
-                && (matches!(motion.semantic, MoveKind::Retract | MoveKind::Lead)
-                    || continues_withdrawal))
-                .then_some((motion.op, segment.end_work));
+            withdrawals.record(
+                &mut operation_heights,
+                motion.op,
+                motion.semantic,
+                transfer,
+                segment,
+            );
         }
         if segment.is_feed()
             && segment.spindle_direction != SpindleDirection::Off
@@ -1225,4 +1264,143 @@ fn check_travel(
         intervals.push((left, mid, a, point, depth + 1));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_gcode::linuxcnc::interpret;
+
+    use super::*;
+
+    /// How lowering made each line's moves: their operation, semantic and
+    /// whether they transfer rather than work.
+    type Label = (usize, MoveKind, bool);
+
+    const SETUP: Label = (0, MoveKind::Rapid, true);
+
+    /// The highest retract and clearance of each of `ops` operations as
+    /// `program` reads back, its moves labelled by `label`.
+    fn heights(
+        ops: usize,
+        program: &str,
+        label: impl Fn(&Segment) -> Label,
+    ) -> Vec<[Option<f64>; 2]> {
+        let decoded = interpret(program, &MachineConfig::default());
+        assert!(decoded.program_ended, "{:?}", decoded.diagnostics);
+        let mut heights = vec![OperationHeights::default(); ops];
+        let mut withdrawals = Withdrawals::default();
+        for segment in decoded.segments.iter().filter(|s| !s.is_dwell()) {
+            let (op, semantic, transfer) = label(segment);
+            withdrawals.record(&mut heights, op, semantic, transfer, segment);
+        }
+        // Decimal words decode to within an ulp of themselves.
+        let grid = |z: Option<f64>| z.map(|z| (z * 1e6).round() / 1e6);
+        heights
+            .iter()
+            .map(|h| [grid(h.retract_z_mm), grid(h.clearance_z_mm)])
+            .collect()
+    }
+
+    fn by_line(labels: &[Label]) -> impl Fn(&Segment) -> Label + '_ {
+        move |segment: &Segment| labels[segment.line - 1]
+    }
+
+    #[test]
+    fn a_withdrawal_from_a_cut_is_the_retract_however_it_is_fed() {
+        let cut = [
+            SETUP,
+            (0, MoveKind::Rapid, false),
+            (0, MoveKind::Plunge, false),
+            (0, MoveKind::Cut, false),
+        ];
+        let lead = (0, MoveKind::Lead, false);
+        let rapid = (0, MoveKind::Rapid, false);
+        let retract = (0, MoveKind::Retract, false);
+        for (ending, labels, retract_z) in [
+            // Fed all the way to the operation's plane, then lifted by the
+            // setup before the next tool.
+            ("G1 Z7.1\nG0 Z10\n", &[lead, SETUP][..], Some(7.1)),
+            // Fed beside stock, then rapid the rest.
+            (
+                "G1 Z3\nG0 Z7.1\nG0 Z10\n",
+                &[lead, rapid, SETUP][..],
+                Some(7.1),
+            ),
+            (
+                "G1 Z3\nG0 Z7.1\nG0 Z10\n",
+                &[retract, rapid, SETUP][..],
+                Some(7.1),
+            ),
+            // Rapid all the way through air.
+            ("G0 Z7.1\nG0 Z10\n", &[rapid, SETUP][..], Some(7.1)),
+            // Only the setup lifts.
+            ("G0 Z10\n", &[SETUP][..], None),
+            // A lead out that rises as it moves away is not straight up.
+            ("G1 X45 Z2\nG0 Z10\n", &[lead, SETUP][..], None),
+        ] {
+            let program = format!("G0 X0 Y0 Z10\nG0 Z1\nG1 Z-1 F100\nG1 X40\n{ending}M2\n");
+            let labels = [&cut[..], labels].concat();
+            assert_eq!(
+                heights(1, &program, by_line(&labels)),
+                [[retract_z, None]],
+                "{ending}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_initial_upward_lead_does_not_establish_a_retract() {
+        let program = "G0 X2 Y3 Z1\nG1 Z2 F100\nG0 Z4\nM2\n";
+        let labels = [
+            SETUP,
+            (0, MoveKind::Lead, false),
+            (0, MoveKind::Rapid, false),
+        ];
+        assert_eq!(heights(1, program, by_line(&labels)), [[None, None]]);
+    }
+
+    #[test]
+    fn a_same_tool_transfer_lifts_for_the_next_operation_not_out_of_either() {
+        let program = "G0 X0 Y0 Z10\nG0 Z1\nG1 Z-1 F100\nG1 X40\nG1 Z7.1\n\
+                       G0 Z20\nG0 X60\nG0 Z1\nG1 Z-1\nG1 X80\nG1 Z3\nG0 Z10\nM2\n";
+        let labels = [
+            SETUP,
+            (0, MoveKind::Rapid, false),
+            (0, MoveKind::Plunge, false),
+            (0, MoveKind::Cut, false),
+            (0, MoveKind::Lead, false),
+            (1, MoveKind::Retract, true),
+            (1, MoveKind::Link, true),
+            (1, MoveKind::Rapid, true),
+            (1, MoveKind::Plunge, false),
+            (1, MoveKind::Cut, false),
+            (1, MoveKind::Retract, false),
+            (1, MoveKind::Rapid, true),
+        ];
+        assert_eq!(
+            heights(2, program, by_line(&labels)),
+            [[Some(7.1), None], [Some(3.0), Some(20.0)]]
+        );
+    }
+
+    #[test]
+    fn a_drilling_cycle_retracts_to_its_return_plane_not_the_rapid_after_it() {
+        for (mode, retract_z) in [("G99", 2.0), ("G98", 12.0)] {
+            let program = format!("G0 X0 Y0 Z12\n{mode} G81 X10 Y0 Z-5 R2 F100\nG80\nG0 Z20\nM2\n");
+            // Lowering expands a hole into the same intents the controller's
+            // cycle moves through.
+            let label = |segment: &Segment| match segment.line {
+                1 => SETUP,
+                2 if segment.end_work[2] > segment.start_work[2] => (0, MoveKind::Retract, false),
+                2 if segment.is_feed() => (0, MoveKind::Plunge, false),
+                2 if segment.start_work[2] == segment.end_work[2] => (0, MoveKind::Link, false),
+                _ => (0, MoveKind::Rapid, false),
+            };
+            assert_eq!(
+                heights(1, &program, label),
+                [[Some(retract_z), Some(12.0)]],
+                "{mode}"
+            );
+        }
+    }
 }

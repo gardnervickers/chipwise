@@ -324,3 +324,45 @@ fn stretches_after_an_edit_that_leaves_the_state_are_kept() {
         assert_eq!(run(&job), [2, 1], "{dialect}");
     }
 }
+
+/// An operation may lift vertically at rapid directly after a cut. A
+/// setup shutdown lift has the same geometry, but belongs to the setup.
+#[test]
+fn local_rapid_retracts_survive_fresh_and_kept_stretches() {
+    let mut job = three_operations("xyz");
+    let mut last = [false; 3];
+    for item in job.lowered.items.iter_mut().rev() {
+        let LoweredItem::Move(m) = item else { continue };
+        if std::mem::replace(&mut last[m.op], true) {
+            continue;
+        }
+        let mut high = m.from;
+        high[2] = [4.5, 8.25, 12.][m.op];
+        m.to = high;
+        m.semantic = MoveKind::Rapid;
+        m.motion = TcpMotion::Rapid;
+        m.feed = Feed::Rapid;
+        m.flags.setup_withdrawal = m.op == 2;
+    }
+    let post = tcp::lookup("linuxcnc-tcp").unwrap();
+    let options = Options::default();
+    let whole = tcp::post_whole(&job.request(), post.as_ref(), &options).unwrap();
+    let check = |posted: &Posted| {
+        let actual: Vec<_> = posted
+            .operation_heights
+            .iter()
+            .map(|h| h.retract_z_mm)
+            .collect();
+        assert_eq!(actual, [Some(4.5), Some(8.25), None]);
+    };
+    check(&whole);
+    let table = Table::default();
+    for _ in 0..2 {
+        let posted =
+            tcp::post_with_stretches(&job.request(), post.as_ref(), &options, None, Some(&table))
+                .unwrap();
+        check(&posted);
+        assert_eq!(whole.text, posted.text);
+    }
+    assert_eq!(*table.counts.lock().unwrap(), [3, 3]);
+}
