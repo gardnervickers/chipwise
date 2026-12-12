@@ -1,6 +1,7 @@
 //! Resolve each authored guide independently. Side, depth, and width come from
 //! the selected geometry or an explicit contour setting.
 mod capsule;
+mod fins;
 mod profile;
 mod slot;
 use chipwise_geom::{Point2, plane2d::Contour2};
@@ -23,6 +24,11 @@ pub(super) fn geometry(
         .as_ref()
         .ok_or("Missing guide selections.")?;
     let transform = crate::plan::setup_transform(surface.setup)?;
+    if kind == targets::SLOT
+        && let Some(slots) = fins::from_floor(operation, surface, &transform)
+    {
+        return combine_regions(slots?);
+    }
     // A slot picked by the top edges of its two walls, as two open chains.
     if kind == targets::SLOT
         && let [first, second] = picks.chains.as_slice()
@@ -211,6 +217,10 @@ pub(super) fn geometry(
     {
         return Err("These profile chains have different nominal floors. Set a common floor or use separate operations.".into());
     }
+    combine_regions(regions)
+}
+
+fn combine_regions(mut regions: Vec<Value>) -> Result<Value, String> {
     if regions.len() == 1 {
         return Ok(regions.remove(0));
     }
