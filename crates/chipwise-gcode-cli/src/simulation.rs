@@ -301,7 +301,7 @@ pub(crate) fn replay(
         "summary":{"remainingMm3":summary.remaining_mm3, "leftoverMaxMm":summary.leftover_max_mm,
             "leftoverInScopeMaxMm":summary.leftover_max_mm, "gougeMaxMm":summary.gouge_max_mm,
             "authorizedGougeMaxMm":summary.authorized_gouge_max_mm, "collisions":summary.collisions,
-            "maxTipFeedRatio":motion.max_tip_feed_ratio,"windingTurns":motion.winding_turns,
+            "maxTipFeedRatio":motion.max_tip_feed_ratio,"windingTurns":motion.winding_turns(),
             "windingTurnsByAxis":motion.winding_turns_by_axis},
         "problems":problems,
     });

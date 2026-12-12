@@ -278,7 +278,6 @@ fn decoded(findings: Vec<MotionFinding>) -> MotionProgram {
         total: 0.0,
         timing: Timing::Feed,
         max_tip_feed_ratio: 1.0,
-        winding_turns: 0.0,
         winding_turns_by_axis: BTreeMap::new(),
     }
 }

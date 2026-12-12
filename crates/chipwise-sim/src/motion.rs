@@ -139,13 +139,36 @@ pub struct MotionProgram {
     pub total: f64,
     pub timing: Timing,
     pub max_tip_feed_ratio: f64,
-    /// Largest absolute unwrapped A coordinate, in revolutions.
-    pub winding_turns: f64,
     /// Largest absolute unwrapped machine angle for each rotary, in revolutions.
     pub winding_turns_by_axis: BTreeMap<&'static str, f64>,
 }
 
 impl MotionProgram {
+    /// Largest absolute unwrapped machine angle over every rotary, in
+    /// revolutions, or zero without one.
+    pub fn winding_turns(&self) -> f64 {
+        self.winding_turns_by_axis
+            .values()
+            .fold(0.0, |max, &turns| max.max(turns))
+    }
+
+    /// Raise the winding of each of `rotaries` to cover a move between
+    /// machine joints. Machine rotary angles are affine in progress in joint
+    /// and TCP moves alike, so the endpoints hold the largest.
+    pub fn record_winding(
+        &mut self,
+        rotaries: impl IntoIterator<Item = JointName>,
+        from: &Joints,
+        to: &Joints,
+    ) {
+        for name in rotaries.into_iter().filter(|name| name.is_rotary()) {
+            let i = name.index();
+            let turns = from[i].abs().max(to[i].abs()) / 360.0;
+            let maximum = self.winding_turns_by_axis.entry(name.as_str()).or_default();
+            *maximum = maximum.max(turns);
+        }
+    }
+
     /// Prefer the first executed occurrence of this physical line. If no
     /// motion occurs there, find the nearest following line in the source.
     pub fn move_at_line(&self, line: usize) -> Option<&JointMove> {
@@ -165,6 +188,25 @@ impl MotionProgram {
         self.move_at_line(line)
             .map_or(self.total, |motion| motion.t0)
     }
+}
+
+/// The rotary joints of `machine`.
+fn rotary_joints(machine: &dyn Kinematics) -> impl Iterator<Item = JointName> + '_ {
+    machine
+        .joints()
+        .iter()
+        .map(|joint| joint.name)
+        .filter(|name| name.is_rotary())
+}
+
+/// Each of `rotaries` with no winding, as a program reports them before any
+/// move. A machine without rotaries reports none.
+pub fn unwound(rotaries: impl IntoIterator<Item = JointName>) -> BTreeMap<&'static str, f64> {
+    rotaries
+        .into_iter()
+        .filter(|name| name.is_rotary())
+        .map(|name| (name.as_str(), 0.0))
+        .collect()
 }
 
 pub fn decode(
@@ -368,13 +410,7 @@ pub fn from_interpreted_with_tools_until(
         total: 0.0,
         timing: Timing::Trapezoid,
         max_tip_feed_ratio: 0.0,
-        winding_turns: 0.0,
-        winding_turns_by_axis: machine
-            .joints()
-            .iter()
-            .filter(|joint| joint.name.is_rotary())
-            .map(|joint| (joint.name.as_str(), 0.0))
-            .collect(),
+        winding_turns_by_axis: unwound(rotary_joints(machine)),
     };
     let mut lines = lines.to_vec();
     // Some controller cycles lower multiple CAM moves into the same source block.
@@ -760,18 +796,11 @@ fn decode_segments(
         } else {
             state.singular = false;
         }
+
         for joint in machine.joints() {
             let i = joint.name.index();
             if joint.name.is_rotary() {
-                let turns = machine_from[i].abs().max(machine_to[i].abs()) / 360.0;
-                let maximum = output
-                    .winding_turns_by_axis
-                    .entry(joint.name.as_str())
-                    .or_default();
-                *maximum = maximum.max(turns);
-                if joint.name == JointName::A {
-                    output.winding_turns = *maximum;
-                }
+                output.record_winding([joint.name], &machine_from, &machine_to);
             }
             if joint.min.is_none() && joint.max.is_none() {
                 continue;

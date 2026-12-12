@@ -95,7 +95,7 @@ fn rotary_readback_preserves_turns_and_controller_feed_modes() {
     let source = "G21 G90 G94\nG0 Z14\n(OP 1: Wrap)\nG1 X40 A720 F240\nG93\nG1 X0 A0 F6\nM2";
     let result = decode(source, &config, machine.as_ref(), &[], None);
     assert!(result.findings.is_empty(), "{:?}", result.findings);
-    assert_eq!(result.winding_turns, 2.0);
+    assert_eq!(result.winding_turns(), 2.0);
     let g94 = result.moves[1];
     assert_eq!(g94.op, Some(0));
     assert_eq!(g94.feed, Some(Feed::PerMin(240.0)));
@@ -506,7 +506,139 @@ fn tool_axis_uses_rotary_work_offsets_when_resolving_winding() {
     near(motion.from[3], 40.0);
     near(motion.to[3], 90.0);
     near(motion.pose(machine.as_ref(), 1.0).axis[1], 1.0);
-    near(result.winding_turns, 440.0 / 360.0);
+    near(result.winding_turns(), 440.0 / 360.0);
+}
+
+/// The pm728vt with continuous table rotaries named `names`, each about
+/// the linear axis it is named after.
+pub(super) fn table_rotaries(names: &[&str]) -> Box<dyn Kinematics> {
+    let mut profile = chipwise_tools::bundled_machines()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.name == "pm728vt")
+        .unwrap();
+    let a = profile.rotary_axes()[0].clone();
+    profile.rotary = None;
+    profile.rotaries = names
+        .iter()
+        .map(|&name| chipwise_tools::RotaryAxis {
+            name: name.into(),
+            parallel_to: Some(match name {
+                "A" => LinearAxis::X,
+                "B" => LinearAxis::Y,
+                _ => LinearAxis::Z,
+            }),
+            ..a.clone()
+        })
+        .collect();
+    profile.axes = ["X", "Y", "Z"]
+        .into_iter()
+        .chain(names.iter().copied())
+        .map(String::from)
+        .collect();
+    for_machine(&profile, IDENTITY).unwrap()
+}
+
+/// Readback rotary with a G54 offset, in degrees.
+pub(super) fn offset_rotary(offset: f64) -> Option<ReadbackRotary> {
+    Some(ReadbackRotary {
+        work_offsets: BTreeMap::from([("G54".into(), offset)]),
+        ..ReadbackRotary::default()
+    })
+}
+
+#[test]
+fn winding_summary_is_the_largest_machine_winding_over_every_configured_rotary() {
+    let config = |[a, b, c]: [Option<f64>; 3]| MachineConfig {
+        tcp: Some(TcpCodes::default()),
+        rotary_a: a.and_then(offset_rotary),
+        rotary_b: b.and_then(offset_rotary),
+        rotary_c: c.and_then(offset_rotary),
+        ..MachineConfig::default()
+    };
+    // Machine angles are work angles plus the G54 offset: C ends at
+    // -620 - 100 = -720, two turns, where its work angle is under two.
+    let mut summaries = Vec::new();
+    let mut largest = Vec::new();
+    for (names, offsets, source, expected) in [
+        (
+            &["B"][..],
+            [None, Some(0.), None],
+            "G1 B-450 F3600\nG1 B30",
+            &[("b", 1.25)][..],
+        ),
+        (
+            &["C"][..],
+            [None, None, Some(-100.)],
+            "G1 C-620 F3600\nG1 C0",
+            &[("c", 2.)][..],
+        ),
+        (
+            &["A", "C"][..],
+            [Some(30.), None, Some(0.)],
+            "G1 A60 C-540 F3600",
+            &[("a", 0.25), ("c", 1.5)][..],
+        ),
+        (&[][..], [None; 3], "G1 X10 F100", &[][..]),
+    ] {
+        let machine: Box<dyn Kinematics> = if names.is_empty() {
+            Box::new(Xyz::default())
+        } else {
+            table_rotaries(names)
+        };
+        let source = format!("G21 G90 G94\n{source}\nM2");
+        let result = decode(&source, &config(offsets), machine.as_ref(), &[], None);
+        assert!(
+            result.findings.is_empty(),
+            "{names:?}: {:?}",
+            result.findings
+        );
+        assert!(!result.moves.is_empty(), "{names:?}");
+        assert_eq!(
+            result.winding_turns_by_axis,
+            expected.iter().copied().collect::<BTreeMap<_, _>>(),
+            "{names:?}"
+        );
+        summaries.push((names, result.winding_turns()));
+        largest.push((
+            names,
+            expected.iter().map(|(_, turns)| *turns).fold(0., f64::max),
+        ));
+    }
+
+    // Rotary machine angles are affine in progress in a TCP block too, so
+    // its traced interior stays within the larger endpoint.
+    let machine = table_rotaries(&["A", "C"]);
+    let result = decode(
+        "G21 G90 G93\nG43.4\nG1 X5 A-200 C500 F6\nM2",
+        &config([Some(30.), None, Some(-100.)]),
+        machine.as_ref(),
+        &[],
+        None,
+    );
+    let [motion] = result.moves.as_slice() else {
+        panic!("unexpected moves: {:?}", result.findings)
+    };
+    assert_eq!(motion.interp, Interpolation::Tcp);
+    near(result.winding_turns_by_axis["a"], 170. / 360.);
+    near(result.winding_turns_by_axis["c"], 400. / 360.);
+    summaries.push((&["TCP"][..], result.winding_turns()));
+    largest.push((&["TCP"][..], result.winding_turns_by_axis["c"]));
+    assert_eq!(summaries, largest);
+    let offsets = [0., 0., 0., 30., 0., -100.];
+    let machine_at = |joints: Joints| -> Joints { std::array::from_fn(|i| joints[i] + offsets[i]) };
+    let trace = motion
+        .tcp_trace(
+            machine.as_ref(),
+            machine_at(motion.from),
+            machine_at(motion.to),
+            &NEVER_CANCELED,
+        )
+        .unwrap();
+    for (i, turns) in [(3, 170. / 360.), (5, 400. / 360.)] {
+        let (low, high) = trace.ranges[i];
+        near(low.0.abs().max(high.0.abs()) / 360., turns);
+    }
 }
 
 #[test]

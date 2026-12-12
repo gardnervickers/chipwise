@@ -68,5 +68,11 @@ fn g43_5_tool_vectors_match_angle_program_stock_and_final_winding() {
             .as_f64()
             .unwrap();
         assert!((turns - 1.25).abs() < 1e-8);
+        // A turns with C but stays under a quarter turn: the summary is C's.
+        let a = report["summary"]["windingTurnsByAxis"]["a"]
+            .as_f64()
+            .unwrap();
+        assert!((a - 0.25).abs() < 1e-8);
+        assert_eq!(report["summary"]["windingTurns"].as_f64(), Some(turns));
     }
 }

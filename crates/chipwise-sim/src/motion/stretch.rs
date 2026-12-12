@@ -143,7 +143,6 @@ impl MotionStretch {
             total: self.decoded.total,
             timing: joined.timing,
             max_tip_feed_ratio: self.decoded.max_tip_feed_ratio,
-            winding_turns: 0.0,
             winding_turns_by_axis: self.decoded.winding_turns_by_axis.clone(),
         }
     }
@@ -564,13 +563,7 @@ fn empty_program(machine: &dyn Kinematics) -> MotionProgram {
         total: 0.0,
         timing: Timing::Trapezoid,
         max_tip_feed_ratio: 0.0,
-        winding_turns: 0.0,
-        winding_turns_by_axis: machine
-            .joints()
-            .iter()
-            .filter(|joint| joint.name.is_rotary())
-            .map(|joint| (joint.name.as_str(), 0.0))
-            .collect(),
+        winding_turns_by_axis: unwound(rotary_joints(machine)),
     }
 }
 
@@ -646,13 +639,6 @@ fn join(
             *maximum = maximum.max(*turns);
         }
         pending_tool_changes += part.pending_tool_changes;
-    }
-    if machine.joints().iter().any(|joint| joint.name == JointName::A) {
-        output.winding_turns = output
-            .winding_turns_by_axis
-            .get(JointName::A.as_str())
-            .copied()
-            .unwrap_or_default();
     }
     if !found_motion {
         output.timing = Timing::Feed;
@@ -925,5 +911,75 @@ M2
             "(OP 3: Pause)\nG4 P0.1\n(OP 4: Drill)",
         );
         assert_eq!(run(&inserted), [3, 1]);
+    }
+
+    #[test]
+    fn each_decoding_reports_the_largest_machine_winding_of_what_it_holds() {
+        use crate::motion::tests::{offset_rotary, table_rotaries};
+        // No A. C winds two machine turns through its -100° offset in the
+        // first operation and B one and a half in the second.
+        let machine = table_rotaries(&["B", "C"]);
+        let config = MachineConfig {
+            rotary_b: offset_rotary(0.),
+            rotary_c: offset_rotary(-100.),
+            ..MachineConfig::default()
+        };
+        let source = "G21 G90 G94\n(OP 1: Wind)\nG1 C-620 F3600\nG1 C0\n\
+                      (OP 2: Tilt)\nG1 B540\nM2\n";
+        let whole = decode(source, &config, machine.as_ref(), &[], None);
+        let table = Table::default();
+        let joined = |store: Option<&Table>| {
+            decode_by_operation_with_stretches(
+                source,
+                &config,
+                machine.as_ref(),
+                &[],
+                None,
+                &BTreeMap::new(),
+                store.map(|store| store as &dyn StretchStore),
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        let fresh = joined(None);
+        let stored = joined(Some(&table));
+        let reused = joined(Some(&table));
+        assert_eq!(*table.counts.lock().unwrap(), [2, 2]);
+        let mut summaries = vec![("whole", whole.winding_turns())];
+        let mut expected = vec![("whole", 2.)];
+        assert!(whole.findings.is_empty(), "{:?}", whole.findings);
+        assert_eq!(
+            whole.winding_turns_by_axis,
+            BTreeMap::from([("b", 1.5), ("c", 2.)])
+        );
+        for (name, (program, stretches)) in
+            [("fresh", &fresh), ("stored", &stored), ("reused", &reused)]
+        {
+            assert_eq!(
+                program.winding_turns_by_axis, whole.winding_turns_by_axis,
+                "{name}"
+            );
+            // Each stretch alone holds only its own moves: the second
+            // starts with C back at its -100° machine angle.
+            let [wind, tilt] = stretches.as_slice() else {
+                panic!("{name}: expected two stretches")
+            };
+            let [wind, tilt] = [wind, tilt].map(|stretch| stretch.local(program));
+            assert_eq!(
+                wind.winding_turns_by_axis,
+                BTreeMap::from([("b", 0.), ("c", 2.)])
+            );
+            assert_eq!(
+                tilt.winding_turns_by_axis,
+                BTreeMap::from([("b", 1.5), ("c", 100. / 360.)])
+            );
+            summaries.extend([
+                (name, program.winding_turns()),
+                (name, wind.winding_turns()),
+                (name, tilt.winding_turns()),
+            ]);
+            expected.extend([(name, 2.), (name, 2.), (name, 1.5)]);
+        }
+        assert_eq!(summaries, expected);
     }
 }
