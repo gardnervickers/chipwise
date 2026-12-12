@@ -1,15 +1,12 @@
 //! Authored tool-tip guide in the resolved operation chart.
 
 use chipwise_camcore::{
-    pattern::{Pass, Pattern, PatternCtx},
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection},
+    link::LinkOptions,
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_contact::ContactBackend;
-use chipwise_geom::{
-    Aabb3, Point2, Point3, PointIn, Polyline2, Unit3,
-    removal::{RemovalPlane, RemovalVolume, RemovalVolumes},
-};
-use chipwise_ops_prismatic::trace::{Trace, TracePath, link_options};
+use chipwise_geom::{Point2, Point3, PointIn, Polyline2};
+use chipwise_ops_prismatic::trace::{Engraving, Trace, TracePath, link_options};
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
@@ -35,124 +32,6 @@ const DEFAULT_RAMP_ANGLE_DEG: f64 = 2.0;
 
 pub(super) struct Planner;
 
-/// Every stroke cut at every level, numbered as one operation's passes.
-struct Strokes(Vec<Trace>);
-
-/// Sides of the prism standing in for the cutter at each stroke vertex.
-const VERTEX_SIDES: usize = 16;
-
-/// The groove a trace cuts: a slab along every segment and a prism around
-/// every vertex, from below the deepest level to above the start, lifted
-/// through the trace's chart (a plane, or a bar's cylinder).
-pub(super) fn groove(ctx: &PatternCtx<'_>, trace: &Trace) -> Result<Vec<RemovalVolume>, PlanError> {
-    let TracePath::Continuous(path) = &trace.path else {
-        return Ok(Vec::new());
-    };
-    let tolerance = ctx.tolerance.total();
-    let radius = ctx.cutter.profile().max_radius() + tolerance;
-    let bottom = trace.final_level - tolerance;
-    let top = trace.start_level.max(trace.final_level) + radius;
-    let lift = |point: Point2, level: f64| {
-        ctx.chart
-            .lift(point, level)
-            .map(|lifted| lifted.point)
-            .map_err(|error| {
-                PlanError::new(
-                    ctx.op,
-                    chipwise_camcore::pipeline::Stage::Pattern,
-                    None,
-                    PlanErrorKind::InvalidInput,
-                    format!("The trace guide leaves its plane: {error}"),
-                )
-            })
-    };
-    // A convex prism over a chart polygon, its outward planes lifted.
-    let prism = |corners: &[Point2]| -> Result<Option<RemovalVolume>, PlanError> {
-        let mut planes = Vec::with_capacity(corners.len() + 2);
-        let mut bounds: Option<Aabb3> = None;
-        let mut include = |point: Point3| {
-            bounds = Some(match bounds {
-                None => Aabb3 {
-                    min: point,
-                    max: point,
-                },
-                Some(mut bounds) => {
-                    bounds.min = bounds.min.min(point);
-                    bounds.max = bounds.max.max(point);
-                    bounds
-                }
-            });
-        };
-        let centre = corners.iter().fold(Point2::ZERO, |sum, p| sum + *p) / corners.len() as f64;
-        for (i, &a) in corners.iter().enumerate() {
-            let b = corners[(i + 1) % corners.len()];
-            let (low, high, side) = (lift(a, bottom)?, lift(a, top)?, lift(b, bottom)?);
-            include(low);
-            include(high);
-            let mut normal = (side - low).cross(high - low);
-            if normal.dot(low - lift(centre, bottom)?) < 0.0 {
-                normal = -normal;
-            }
-            let Some(normal) = Unit3::new(normal) else {
-                continue;
-            };
-            planes.push(RemovalPlane { at: low, normal });
-        }
-        let (mut floor, roof) = (lift(centre, bottom)?, lift(centre, top)?);
-        if let Some(up) = Unit3::new(roof - floor) {
-            // On a bar's cylinder the floor curves away below the plane at
-            // the centre: lower that plane to its lowest corner.
-            let mut sag: f64 = 0.0;
-            for &corner in corners {
-                sag = sag.min(up.get().dot(lift(corner, bottom)? - floor));
-            }
-            floor += up.get() * sag;
-            include(floor);
-            planes.push(RemovalPlane {
-                at: roof,
-                normal: up,
-            });
-            planes.push(RemovalPlane {
-                at: floor,
-                normal: Unit3::new(-up.get()).unwrap_or(up),
-            });
-        }
-        Ok(bounds.and_then(|bounds| RemovalVolume::new(bounds, planes)))
-    };
-    let points = path.points();
-    let mut cells = Vec::new();
-    for pair in points.windows(2) {
-        let along = pair[1] - pair[0];
-        let Some(along) = along.try_normalize() else {
-            continue;
-        };
-        let across = along.perp() * radius;
-        if let Some(cell) = prism(&[
-            pair[0] - across,
-            pair[1] - across,
-            pair[1] + across,
-            pair[0] + across,
-        ])? {
-            cells.push(cell);
-        }
-    }
-    // Circumscribe the cutter so the prism covers every point it reaches.
-    let outer = radius / chipwise_trig::cos(std::f64::consts::PI / VERTEX_SIDES as f64);
-    for &point in points {
-        let corners: Vec<_> = (0..VERTEX_SIDES)
-            .map(|i| {
-                let angle = std::f64::consts::TAU * i as f64 / VERTEX_SIDES as f64;
-                let (sin, cos) = chipwise_trig::sin_cos(angle);
-                point + Point2::new(cos, sin) * outer
-            })
-            .collect();
-        if let Some(cell) = prism(&corners)? {
-            cells.push(cell);
-        }
-    }
-    Ok(cells)
-}
-
 /// Plans a trace with its grooves authorized: the tip runs where it is
 /// told, into the part where the engraving is not modeled.
 pub(super) fn engraved_path(
@@ -167,34 +46,6 @@ pub(super) fn engraved_path(
         authorized_removal: removal,
         ..PlannedOperation::with_path(path, op.allowance)
     })
-}
-
-impl Pattern for Strokes {
-    fn authorized_removal(&self, ctx: &PatternCtx<'_>) -> Result<RemovalVolumes, PlanError> {
-        let mut cells = Vec::new();
-        for trace in &self.0 {
-            cells.extend(groove(ctx, trace)?);
-        }
-        Ok(RemovalVolumes::new(cells))
-    }
-
-    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        let mut passes = Vec::new();
-        for trace in &self.0 {
-            for mut pass in trace.generate(ctx)? {
-                let id = u32::try_from(passes.len()).unwrap_or(u32::MAX);
-                match &mut pass {
-                    Pass::Chart { info, .. }
-                    | Pass::Guide { info, .. }
-                    | Pass::Poses { info, .. } => {
-                        info.id = id;
-                    }
-                }
-                passes.push(pass);
-            }
-        }
-        Ok(passes)
-    }
 }
 
 impl NextPlanner for Planner {
@@ -363,8 +214,8 @@ impl NextPlanner for Planner {
             .iter()
             .map(|stroke| stroke.final_level)
             .fold(f64::INFINITY, f64::min);
-        let pattern = Strokes(strokes);
-        let mut links = chipwise_camcore::link::LinkOptions {
+        let pattern = Engraving(strokes);
+        let mut links = LinkOptions {
             full_retract_between_pieces: input.geometry["trace_chains"]
                 .as_array()
                 .is_some_and(|v| v.len() > 1),

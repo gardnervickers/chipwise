@@ -20,6 +20,7 @@ pub enum LimitId {
     CenterFeedMmMin,
     PowerKw,
     TorqueNm,
+    ThrustN,
     MinPeakChipMm,
     MaxPeakChipMm,
     PeakResultantForceN,
@@ -99,6 +100,9 @@ impl Prediction {
             .filter(|_| matches!(self.coverage, Coverage::Resolved | Coverage::Air));
         check(PowerKw, cap.power_kw, load.map(|l| l.power_kw))?;
         check(TorqueNm, cap.torque_nm, load.map(|l| l.torque_nm))?;
+        if let Some(limit) = cap.max_thrust_n {
+            check(ThrustN, limit, load.map(|l| l.thrust_force_n))?;
+        }
         for (id, bound, actual) in [
             (
                 MinPeakChipMm,

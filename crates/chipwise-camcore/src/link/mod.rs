@@ -9,8 +9,8 @@ mod entry;
 mod finish_stock;
 mod in_piece;
 mod lead;
-mod live;
 mod links;
+mod live;
 mod options;
 mod order;
 mod prepared;
@@ -20,8 +20,8 @@ mod timing;
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use cleared_plane::ClearedPlane;
 pub use options::{
-    Between, ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadLog, LeadShape, LeadSide,
-    LeadStyle, LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
+    Between, ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadLog, LeadShape,
+    LeadSide, LeadStyle, LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
 };
 pub use prepared::{
     DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,
@@ -46,13 +46,12 @@ use chipwise_stockview::{
     StockView, ToolTable,
 };
 use chipwise_toolpath::{Clearance, MachineEvent, Move, MoveTag, Span, Toolpath};
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{
-    Linker, OpInput, PathCollision, PlanEnv, PlanError, PlanErrorKind, ResolvedPass,
-    ResolvedPasses, SplitReason, Stage, resolved_spans, stats, validate_resolved_curves,
-    validation_options,
+    CutAudit, Linker, OpInput, Owed, PathCollision, PlanEnv, PlanError, PlanErrorKind,
+    ResolvedPass, ResolvedPasses, SplitReason, Stage, audit_cuts, resolved_spans, stats,
+    validate_resolved_curves, validation_options,
 };
 use crate::select::obstacles::AvoidMeshes;
 
@@ -283,11 +282,38 @@ pub struct StandardLinker<'a> {
     test_fault: TestFault,
 }
 
+/// What the linker still checks on the cutting moves it emits, beyond stock.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CutArcAudit {
-    DuringLinking,
-    AlreadyChecked,
+enum CutClearance {
+    /// Sweep every cutting move in the fixed scene and the job's avoid zones.
+    Unchecked,
+    /// The pipeline checked each cutting move as supplied. Sweep what it
+    /// still needs here, and any arc or helix emitted reversed. With
+    /// `shortcuts`, entries may be screened and retraced cuts not swept
+    /// again in the fixed scene.
+    Resolved { owed: Owed, shortcuts: bool },
+    /// Leave fixed-scene sweeps to the preview's final audit of the emitted
+    /// path. Avoid zones are still swept.
     OnPreviewPath,
+}
+
+impl CutClearance {
+    fn audit(self) -> CutAudit {
+        match self {
+            Self::Unchecked => CutAudit::ALL,
+            Self::Resolved { owed, .. } => CutAudit::proven(owed),
+            Self::OnPreviewPath => {
+                let avoid = Owed {
+                    scene: false,
+                    avoid: true,
+                };
+                CutAudit {
+                    supplied: avoid,
+                    changed: avoid,
+                }
+            }
+        }
+    }
 }
 
 impl<'a> StandardLinker<'a> {
@@ -333,11 +359,11 @@ impl<'a> StandardLinker<'a> {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
-        self.link_pieces(passes, job, env, CutArcAudit::DuringLinking)
+        self.link_pieces(passes, job, env, CutClearance::Unchecked)
             .map(|(spans, report, _)| (spans, report))
     }
 
-    /// Leave fixed-scene cutting arc checks to the preview's final sweep.
+    /// Leave fixed-scene cutting move checks to the preview's final sweep.
     /// A cut whose shank and holder cannot be certified clear of the stock
     /// is kept, with a finding where on its emitted moves. Avoid zones,
     /// emitted connectors, entries and exits still use the normal checks.
@@ -347,7 +373,7 @@ impl<'a> StandardLinker<'a> {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
     ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
-        self.link_pieces(passes, job, env, CutArcAudit::OnPreviewPath)
+        self.link_pieces(passes, job, env, CutClearance::OnPreviewPath)
     }
 
     fn link_pieces(
@@ -355,9 +381,42 @@ impl<'a> StandardLinker<'a> {
         passes: &[ResolvedPass],
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
-        arc_audit: CutArcAudit,
+        cuts: CutClearance,
     ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
-        let result = self.link_once(passes, job, env, arc_audit);
+        job_check(passes, job, env, &self.options)?;
+        let schedule = order(passes, job, env, &self.options)?;
+        // Each cutting move is swept once, as emitted, before any piece is
+        // linked. Links, retries and the fallback below rely on it. Only an
+        // arc or helix emitted reversed can owe more than a move emitted as
+        // supplied, so a piece is looked at, and copied reversed, only when
+        // it owes something.
+        let audit = cuts.audit();
+        let avoid = !job.selection().avoid.is_empty();
+        let supplied = audit.supplied.any(avoid);
+        let changed = audit.changed.any(avoid);
+        let pieces: Vec<_> = schedule
+            .iter()
+            .filter_map(|item| {
+                let pass = &passes[item.index];
+                let reversed = item.reversed
+                    && (supplied || changed)
+                    && pass
+                        .curves
+                        .iter()
+                        .any(|curve| !matches!(curve, chipwise_geom::Curve3::Line { .. }));
+                if reversed {
+                    Some((Cow::Owned(reverse_piece(pass)), true))
+                } else {
+                    supplied.then_some((Cow::Borrowed(pass), false))
+                }
+            })
+            .collect();
+        let pieces: Vec<_> = pieces
+            .iter()
+            .map(|(pass, reversed)| (pass.as_ref(), *reversed))
+            .collect();
+        audit_cuts(&pieces, job, env, audit)?;
+        let result = self.link_once(passes, &schedule, job, env, cuts);
         if self.options.prefer_local_link
             && result.as_ref().is_err_and(|error| {
                 matches!(
@@ -376,26 +435,36 @@ impl<'a> StandardLinker<'a> {
             {
                 fallback.test_fault = self.test_fault;
             }
-            return fallback.link_once(passes, job, env, arc_audit);
+            return fallback.link_once(passes, &schedule, job, env, cuts);
         }
         result
     }
 
+    /// Link `passes` in the order of `schedule`, whose cutting moves have
+    /// all been checked as `cuts` says.
     fn link_once(
         &self,
         passes: &[ResolvedPass],
+        schedule: &[order::PieceOrder],
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
-        arc_audit: CutArcAudit,
+        cuts: CutClearance,
     ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
-        let verified_arcs = arc_audit == CutArcAudit::AlreadyChecked;
-        job_check(passes, job, env, &self.options)?;
-        let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking, env.tolerance.total())?;
+        // The pipeline checked each piece in this fixed scene before linking,
+        // in a way entries and retraces may lean on.
+        let resolved = matches!(
+            cuts,
+            CutClearance::Resolved {
+                shortcuts: true,
+                ..
+            }
+        );
+        let avoid_meshes =
+            AvoidMeshes::for_job(job, env.part, Stage::Linking, env.tolerance.total())?;
         let avoids = avoid_meshes
             .as_ref()
             .map(|meshes| meshes.scenes(job, Stage::Linking, env.scene.backend()))
             .transpose()?;
-        let schedule = order(passes, job, env, &self.options)?;
         let witness = passes
             .first()
             .and_then(|pass| pass.samples.first())
@@ -416,13 +485,13 @@ impl<'a> StandardLinker<'a> {
                 return Err(inconclusive());
             }
             let prefix =
-                order::stable_prefix_len(passes, &schedule, job, env, self.options.ordering)?;
+                order::stable_prefix_len(passes, schedule, job, env, self.options.ordering)?;
             if prefix == 0 {
                 return Err(inconclusive());
             }
             &schedule[..prefix]
         } else {
-            &schedule
+            schedule
         };
         let error = |error: StockError| {
             PlanError::new(
@@ -473,7 +542,7 @@ impl<'a> StandardLinker<'a> {
                 && !self.local_stock
                 && local_incoming.is_none()
                 && avoids.is_none()
-                && verified_arcs
+                && resolved
                 && passes
                     .iter()
                     .flat_map(|pass| &pass.samples)
@@ -556,7 +625,7 @@ impl<'a> StandardLinker<'a> {
         )
         .map_err(|err| contact_error(job, witness, err))?;
         let mut state = links::State::default();
-        state.findings = (arc_audit == CutArcAudit::OnPreviewPath).then(Vec::new);
+        state.findings = (cuts == CutClearance::OnPreviewPath).then(Vec::new);
         let mut snapshot: Option<Arc<dyn StockView>> = None;
         let mut stock_commits = 0;
         let profile = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
@@ -655,11 +724,7 @@ impl<'a> StandardLinker<'a> {
                     .or(self.stock)
                     .zip(stock_bounds)
                     .map(|(stock, bounds)| {
-                        LiveStock::new(
-                            stock,
-                            bounds,
-                            env.assembly.cutter().profile().max_radius(),
-                        )
+                        LiveStock::new(stock, bounds, env.assembly.cutter().profile().max_radius())
                     });
                 let probe_scenes;
                 let local = local_view.map(|stock| {
@@ -675,7 +740,7 @@ impl<'a> StandardLinker<'a> {
                     support_cache: &support_cache,
                     line_certificates: &line_certificates,
                     cut_track: &cut_track,
-                    scene_checked: verified_arcs,
+                    scene_checked: resolved,
                     stock_certificates: &stock_certificates,
                     virtual_stock: self.stock.is_none(),
                     #[cfg(test)]
@@ -709,44 +774,14 @@ impl<'a> StandardLinker<'a> {
                     probe_scenes = view.clearance_scenes(backend).map_err(error)?;
                     checks.stock = Some(&probe_scenes);
                 }
-                let check_arcs = |item: &order::PieceOrder| {
-                    (!verified_arcs || item.reversed)
-                        && (arc_audit != CutArcAudit::OnPreviewPath || avoids.is_some())
-                };
-                let checked_piece = |item: &order::PieceOrder| {
+                let mut linked = 0;
+                for item in chunk {
                     let pass = &passes[item.index];
                     let pass = if item.reversed {
                         Cow::Owned(reverse_piece(pass))
                     } else {
                         Cow::Borrowed(pass)
                     };
-                    if check_arcs(item) {
-                        checks.resolved_curves_clear(&pass)?;
-                    }
-                    Ok::<_, PlanError>(pass)
-                };
-                // Fixed-scene arc clearance is independent of links and stock.
-                // Consume results in schedule order to retain diagnostic priority.
-                let enabled = stats::enabled();
-                let checked: Vec<_> = if chunk.len() > 1
-                    && chunk
-                        .iter()
-                        .any(|item| check_arcs(item) && !passes[item.index].curves.is_empty())
-                {
-                    chunk
-                        .par_iter()
-                        .map(|item| stats::measure(enabled, || checked_piece(item)))
-                        .collect()
-                } else {
-                    chunk
-                        .iter()
-                        .map(|item| stats::measure(enabled, || checked_piece(item)))
-                        .collect()
-                };
-                let mut linked = 0;
-                for (item, (pass, work)) in chunk.iter().zip(checked) {
-                    stats::record(|total| total.merge(work));
-                    let pass = pass?;
                     if let Some(check) = finish_stock {
                         let start = link_profile.as_ref().map(|_| Instant::now());
                         check.pass(pass.as_ref())?;
@@ -755,7 +790,10 @@ impl<'a> StandardLinker<'a> {
                         }
                     }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
-                    let mark = self.options.skip_unlinkable.then(|| state.checkpoint(&cut_track));
+                    let mark = self
+                        .options
+                        .skip_unlinkable
+                        .then(|| state.checkpoint(&cut_track));
                     let retry_after_prefix = simulate && linked > 0;
                     let mut result =
                         state.piece(&checks, surface, pass.as_ref(), *item, retry_after_prefix);
@@ -1109,12 +1147,11 @@ impl Linker for StandardLinker<'_> {
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError> {
-        let arc_audit = if passes.verified_in(env) {
-            CutArcAudit::AlreadyChecked
-        } else {
-            CutArcAudit::DuringLinking
+        let cuts = CutClearance::Resolved {
+            owed: passes.owed(job, env),
+            shortcuts: passes.shortcuts(job, env),
         };
-        self.link_pieces(passes.as_slice(), job, env, arc_audit)
+        self.link_pieces(passes.as_slice(), job, env, cuts)
             .map(|(spans, ..)| spans)
     }
 }

@@ -13,9 +13,10 @@ use std::{
     sync::Arc,
 };
 
+mod adaptive;
 mod probes;
 mod replay;
-pub use replay::{ReplayEngagement, ReplayEngagementSample};
+pub use replay::{ReplayBandSample, ReplayEngagement, ReplayEngagementSample};
 mod summary;
 use probes::Probes;
 pub use summary::{EngagementSeries, EngagementSummary, EngagementSummarySample};
@@ -41,6 +42,22 @@ impl Default for EngagementDensity {
 }
 
 impl EngagementDensity {
+    pub(crate) fn adaptive_step(self, step_mm: f64) -> Result<Option<f64>> {
+        positive(
+            step_mm,
+            "Adaptive engagement step must be positive and finite",
+        )?;
+        if self.path_step_mm == Some(step_mm) {
+            return Ok(None);
+        }
+        if !self.path_step_mm.is_some_and(|base| step_mm < base) {
+            return Err(StockError::InvalidInput(
+                "Adaptive step requires an equal or larger base path step",
+            ));
+        }
+        Ok(Some(step_mm))
+    }
+
     pub(crate) fn validate(self) -> Result<()> {
         if !(8..=16_384).contains(&self.angular_samples) {
             return Err(StockError::InvalidInput(
@@ -77,7 +94,8 @@ pub struct AngleInterval {
     pub end_rad: f64,
 }
 
-/// Whether the ring is separated from the axial resolution limit.
+/// Whether sampled contact has material support at the stock resolution.
+/// A resolved ring still estimates the contact between sector centres.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum BandResolution {
     Resolved,
@@ -88,6 +106,11 @@ pub enum BandResolution {
 pub struct EngagementBand {
     /// Extent represented by this ring. For a radial face both heights are equal.
     pub axial_mm: [f64; 2],
+    /// Radius at each axial endpoint in profile order. On a radial face
+    /// increasing radius points the outward normal away from the spindle.
+    pub radial_mm: [f64; 2],
+    /// Local dr/dz at the sample, absent for a radial face.
+    pub slope: Option<f64>,
     pub sample_z_mm: f64,
     pub radius_mm: f64,
     pub resolution: BandResolution,
@@ -112,6 +135,12 @@ pub struct Engagement {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EngagementSample {
+    /// Fraction of this lowered move represented by this sample.
+    pub interval_fraction: f64,
+    /// Nearest-sample interval clipped to the move, on the stock clock.
+    pub interval_time_s: [f64; 2],
+    /// Corresponding travel within the commit, including all prior tip moves.
+    pub interval_distance_mm: [f64; 2],
     pub span: usize,
     pub item: usize,
     pub lowered_move: usize,
@@ -150,6 +179,7 @@ impl Evaluated {
 #[derive(Clone, Copy)]
 struct Ring {
     axial: [f64; 2],
+    radial: [f64; 2],
     z: f64,
     r: f64,
     surface: RingKind,
@@ -162,6 +192,7 @@ enum RingKind {
 }
 
 pub(crate) struct Prepared {
+    profile: Profile,
     rings: Vec<Ring>,
     angles: Vec<(f64, f64, f64)>,
     extent: f64,
@@ -226,16 +257,18 @@ impl Prepared {
         flank_height: Option<f64>,
     ) -> Result<Evaluated> {
         let blank = model.dexel_blank();
-        let inside_blank = |point| blank.is_some_and(|blank| blank.contains(point));
+        // Without an analytic boundary (for example a mesh-seeded grid)
+        // a static query cannot rule out a machined floor at an empty probe.
+        let inside_blank = |point| blank.is_none_or(|blank| blank.contains(point));
         self.evaluate::<BATCH, BANDS>(
             pose,
             heading.get(),
             Vec3::ZERO,
             flank_height,
             model.analytic(),
-            blank.map(|_| {
+            (blank.is_some() || model.native_dimensions().is_some()).then(|| {
                 (
-                    model.pitch() / 2.0_f64.sqrt(),
+                    model.sampling_error(),
                     &inside_blank as &dyn Fn(Point3) -> bool,
                 )
             }),
@@ -295,6 +328,7 @@ impl Prepared {
         };
         let (lo, hi) = profile.z_range();
         Ok(Self {
+            profile: profile.clone(),
             rings,
             angles,
             extent: lo.abs().max(hi.abs()) + profile.max_radius(),
@@ -391,6 +425,12 @@ impl Prepared {
             let forward_test = |sin: f64, cos: f64| constant + a * cos + b * sin > threshold;
             let on_ring = |sin: f64, cos: f64| center + ring.r * (cos * u + sin * v);
             let mut intervals = Intervals::default();
+            let near_tip = dexel.is_some_and(|(e, _)| ring.z - self.lowest <= e);
+            let mut resolution = if near_tip {
+                BandResolution::Unresolved
+            } else {
+                BandResolution::Resolved
+            };
             if constant + a.hypot(b) <= threshold {
                 // No leading surface at this ring.
             } else if let Some(blank) = analytic {
@@ -469,28 +509,49 @@ impl Prepared {
                 } else if previous {
                     intervals.append::<BANDS>(start, PI);
                 }
+
+                if intervals.pending.is_some()
+                    && let Some((error, inside_blank)) = dexel
+                {
+                    // In an axial cut, stock toward the spindle has
+                    // already been swept away. Probe ahead along the
+                    // outward surface normal. For lateral contact follow
+                    // the meridian, outside the widening cutter's interior.
+                    let (dz, radius, require_support) = match ring.surface {
+                        RingKind::Face(sign) => (sign * error, ring.r, true),
+                        RingKind::Side(slope) if constant > threshold => {
+                            let dr = error / (1.0 + slope * slope).sqrt();
+                            (-slope * dr, ring.r + dr, true)
+                        }
+                        RingKind::Side(_) => (
+                            error,
+                            self.profile.radius_at(ring.z + error).unwrap_or(ring.r),
+                            near_tip,
+                        ),
+                    };
+                    let support_center = center + axis * dz;
+                    // Only a sector contributing contact can make that contact
+                    // uncertain. A neighbouring cleared sector often still has
+                    // material *below* the tool tip on a same-floor side cut.
+                    let unsupported = self.angles.iter().enumerate().any(|(i, &(_, sin, cos))| {
+                        if !sample_inside(i, sin, cos) {
+                            return false;
+                        }
+                        let support = support_center + radius * (cos * u + sin * v);
+                        // Only a lateral wall above the tip may take the
+                        // known original blank boundary exemption.
+                        (require_support || inside_blank(support)) && !occupied(support)
+                    });
+                    resolution = if unsupported {
+                        BandResolution::Unresolved
+                    } else {
+                        BandResolution::Resolved
+                    };
+                }
             }
             if flank_height.is_some() && intervals.pending.is_none() {
                 continue;
             }
-            let resolution = if dexel.is_some_and(|(axial_resolution, inside_blank)| {
-                let offset = axis * axial_resolution;
-                // The lower probe is only needed after an empty upper probe.
-                // One occupied lower probe ends the ring resolution search.
-                ring.z - self.lowest <= axial_resolution
-                    || self.angles.iter().any(|&(_, sin, cos)| {
-                        if !forward_test(sin, cos) {
-                            return false;
-                        }
-                        let point = on_ring(sin, cos);
-                        let upper = point + offset;
-                        inside_blank(upper) && !occupied(upper) && occupied(point - offset)
-                    })
-            }) {
-                BandResolution::Unresolved
-            } else {
-                BandResolution::Resolved
-            };
             if intervals.pending.is_some() {
                 intervals.finish::<BANDS>();
                 let span = intervals.width;
@@ -507,6 +568,11 @@ impl Prepared {
             if BANDS {
                 bands.push(EngagementBand {
                     axial_mm: ring.axial,
+                    radial_mm: ring.radial,
+                    slope: match ring.surface {
+                        RingKind::Side(slope) => Some(slope),
+                        RingKind::Face(_) => None,
+                    },
                     sample_z_mm: ring.z,
                     radius_mm: ring.r,
                     resolution,
@@ -599,10 +665,20 @@ fn rings(profile: &Profile, step: f64) -> Result<Vec<Ring>> {
             } else {
                 1.0
             };
+            let at = |i: usize| {
+                if i == count {
+                    segment.end().r
+                } else {
+                    segment.start().r
+                        + (segment.end().r - segment.start().r) * i as f64 / count as f64
+                }
+            };
             for i in 0..count {
-                let r = r_inner + (r_outer - r_inner) * (i as f64 + 0.5) / count as f64;
+                let radial = [at(i), at(i + 1)];
+                let r = radial[0].midpoint(radial[1]);
                 output.push(Ring {
                     axial: [z, z],
+                    radial,
                     z,
                     r,
                     surface: RingKind::Face(sign),
@@ -613,9 +689,22 @@ fn rings(profile: &Profile, step: f64) -> Result<Vec<Ring>> {
         let low = segment.start().z;
         let high = segment.end().z;
         let count = subdivisions(high - low, step, output.len())?;
+        // At a shared radial shoulder the profile-wide maximum can
+        // select the adjacent segment. Keep each incident radius exact.
+        let mut start = segment.start();
         for i in 0..count {
-            let at = |f: f64| low + (high - low) * f / count as f64;
-            let axial = [at(i as f64), at(i as f64 + 1.0)];
+            let end = if i + 1 == count {
+                segment.end()
+            } else {
+                let z = low + (high - low) * (i + 1) as f64 / count as f64;
+                let r = profile
+                    .radius_at(z)
+                    .ok_or(StockError::InvalidInput("Invalid ring endpoint"))?;
+                chipwise_cutter::ProfilePoint::new(r, z)
+            };
+            let axial = [start.z, end.z];
+            let radial = [start.r, end.r];
+            start = end;
             let z = axial[0].midpoint(axial[1]);
             let (r, slope) = match band.surface {
                 BandSurface::Cylinder { r, .. } => (r, 0.0),
@@ -646,6 +735,7 @@ fn rings(profile: &Profile, step: f64) -> Result<Vec<Ring>> {
             if r > 0.0 && slope.is_finite() {
                 output.push(Ring {
                     axial,
+                    radial,
                     z,
                     r,
                     surface: RingKind::Side(slope),
@@ -674,7 +764,7 @@ fn circle_meridian(z: f64, center_z: f64, radius: f64) -> (f64, f64) {
 
 pub(crate) fn along(
     sim: &PlanningStock,
-    blank: StockBlank,
+    blank: Option<StockBlank>,
     moves: &[Motion],
     profile: &Profile,
     density: EngagementDensity,
@@ -687,13 +777,35 @@ pub(crate) fn along(
         profile,
         density,
         axial_resolution,
+        None,
+        full_sample,
+    )
+}
+
+pub(crate) fn along_adaptive(
+    sim: &PlanningStock,
+    blank: Option<StockBlank>,
+    moves: &[Motion],
+    profile: &Profile,
+    density: EngagementDensity,
+    axial_resolution: f64,
+    step: f64,
+) -> Result<Vec<EngagementSample>> {
+    along_with::<true, true, _>(
+        sim,
+        blank,
+        moves,
+        profile,
+        density,
+        axial_resolution,
+        Some(step),
         full_sample,
     )
 }
 
 pub(crate) fn along_summary(
     sim: &PlanningStock,
-    blank: StockBlank,
+    blank: Option<StockBlank>,
     moves: &[Motion],
     profile: &Profile,
     density: EngagementDensity,
@@ -706,7 +818,8 @@ pub(crate) fn along_summary(
         profile,
         density,
         axial_resolution,
-        |motion, lowered_move, time_s, _, result| EngagementSummarySample {
+        None,
+        |motion, lowered_move, time_s, _, result, _| EngagementSummarySample {
             span: motion.span,
             item: motion.item,
             lowered_move,
@@ -717,14 +830,24 @@ pub(crate) fn along_summary(
     .map(EngagementSeries)
 }
 
+// Use the exact stored endpoints at move boundaries. In particular, a
+// short interval following a long program must not extend past its move.
+fn interpolate([lo, hi]: [f64; 2], interval: [f64; 2]) -> [f64; 2] {
+    interval.map(|f| if f == 1.0 { hi } else { lo + (hi - lo) * f })
+}
+
 fn full_sample(
     motion: &Motion,
     lowered_move: usize,
     time_s: f64,
     pose: Pose,
     result: Evaluated,
+    interval: [f64; 2],
 ) -> EngagementSample {
     EngagementSample {
+        interval_fraction: interval[1] - interval[0],
+        interval_time_s: interpolate([motion.pose.t0, motion.pose.t1], interval),
+        interval_distance_mm: interpolate(motion.distance_mm, interval),
         span: motion.span,
         item: motion.item,
         lowered_move,
@@ -736,14 +859,17 @@ fn full_sample(
 
 fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
     sim: &PlanningStock,
-    blank: StockBlank,
+    blank: Option<StockBlank>,
     moves: &[Motion],
     profile: &Profile,
     density: EngagementDensity,
     axial_resolution: f64,
-    sample: impl Fn(&Motion, usize, f64, Pose, Evaluated) -> T + Sync,
+    adaptive_step: Option<f64>,
+    sample: impl Fn(&Motion, usize, f64, Pose, Evaluated, [f64; 2]) -> T + Sync,
 ) -> Result<Vec<T>> {
     let prepared = Prepared::new(profile, density, false)?;
+    let per_pose = prepared.rings.len().max(1) * density.angular_samples;
+    let limit = 1_000_000.min(32_000_000 / per_pose);
     let mut series = Vec::new();
     let mut count = 0usize;
     for (i, motion) in moves.iter().enumerate() {
@@ -766,12 +892,7 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
             .path_step_mm
             .map_or(1, |step| (travel / step).ceil().max(1.0) as usize);
         count = count.saturating_add(poses);
-        if count > 1_000_000
-            || count
-                .saturating_mul(prepared.rings.len())
-                .saturating_mul(density.angular_samples)
-                > 32_000_000
-        {
+        if count > limit {
             return Err(StockError::LimitExceeded(
                 "Engagement exceeds the path sample budget",
             ));
@@ -791,8 +912,16 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
     if series.is_empty() {
         return Ok(Vec::new());
     }
+    let spare = std::sync::atomic::AtomicUsize::new(limit - count);
     let replay = sim.engagement_replay();
-    let inside_blank = |point| blank.contains(point);
+    // A mesh's bounding box contains voids. Query its initial dexel votes
+    // before testing the removal history, including when the mesh is cut.
+    let inside_blank = |point: Point3| {
+        blank.map_or_else(
+            || sim.contains(point.to_array(), f64::NEG_INFINITY),
+            |shape| shape.contains(point),
+        )
+    };
     let batches = series
         .into_par_iter()
         .with_min_len(8)
@@ -800,54 +929,65 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
             |(i, motion, from, translation, a, rotation_axis, angle, travel, poses)| {
                 let m = motion.pose;
                 let omega = rotation_axis.map_or(Vec3::ZERO, |axis| axis * angle);
+                let probe = |f: f64| {
+                    let direction =
+                        rotation_axis.map_or(a, |axis| DQuat::from_axis_angle(axis, angle * f) * a);
+                    let axis = Unit3::new(direction)
+                        .ok_or(StockError::InvalidInput("Invalid engagement tool axis"))?;
+                    let pose = Pose {
+                        tip: from + f * translation,
+                        axis,
+                    };
+                    let time_s = m.t0 + (m.t1 - m.t0) * f;
+                    let engagement = prepared.evaluate::<BATCH, BANDS>(
+                        pose,
+                        translation / travel,
+                        omega.cross(axis.get()) / travel,
+                        None,
+                        None,
+                        Some((axial_resolution, &inside_blank)),
+                        Probes {
+                            point: |point: Point3| {
+                                inside_blank(point)
+                                    && !replay.removed_before(point.to_array(), time_s)
+                            },
+                            batch: BATCH.then_some(|points: &[Point3], flags: &mut [bool]| {
+                                let mut native = [[0.0; 3]; 64];
+                                let mut active = 0_u64;
+                                for (i, (&point, native)) in
+                                    points.iter().zip(&mut native).enumerate()
+                                {
+                                    if inside_blank(point) {
+                                        *native = point.to_array();
+                                        active |= 1 << i;
+                                    }
+                                }
+                                let occupied = active
+                                    & !replay.removed_before_mask(
+                                        &native[..points.len()],
+                                        time_s,
+                                        active,
+                                    );
+                                for (i, present) in flags.iter_mut().enumerate() {
+                                    *present = occupied & (1 << i) != 0;
+                                }
+                            }),
+                        },
+                    )?;
+                    Ok((time_s, pose, engagement))
+                };
+                let emit = |(time_s, pose, engagement), weight| {
+                    sample(motion, i, time_s, pose, engagement, weight)
+                };
+                if let Some(step) = adaptive_step.filter(|step| *step / travel < 1.0 / poses as f64)
+                {
+                    return adaptive::refine(poses, step / travel, &spare, probe, emit);
+                }
                 (0..poses)
                     .map(|j| {
-                        let f = (j as f64 + 0.5) / poses as f64;
-                        let direction = rotation_axis
-                            .map_or(a, |axis| DQuat::from_axis_angle(axis, angle * f) * a);
-                        let axis = Unit3::new(direction)
-                            .ok_or(StockError::InvalidInput("Invalid engagement tool axis"))?;
-                        let pose = Pose {
-                            tip: from + f * translation,
-                            axis,
-                        };
-                        let time_s = m.t0 + (m.t1 - m.t0) * f;
-                        let engagement = prepared.evaluate::<BATCH, BANDS>(
-                            pose,
-                            translation / travel,
-                            omega.cross(axis.get()) / travel,
-                            None,
-                            None,
-                            Some((axial_resolution, &inside_blank)),
-                            Probes {
-                                point: |point: Point3| {
-                                    blank.contains(point)
-                                        && !replay.removed_before(point.to_array(), time_s)
-                                },
-                                batch: BATCH.then_some(|points: &[Point3], flags: &mut [bool]| {
-                                    let mut native = [[0.0; 3]; 64];
-                                    let mut active = 0_u64;
-                                    for (i, (&point, native)) in
-                                        points.iter().zip(&mut native).enumerate()
-                                    {
-                                        if blank.contains(point) {
-                                            *native = point.to_array();
-                                            active |= 1 << i;
-                                        }
-                                    }
-                                    let occupied = active
-                                        & !replay.removed_before_mask(
-                                            &native[..points.len()],
-                                            time_s,
-                                            active,
-                                        );
-                                    for (i, present) in flags.iter_mut().enumerate() {
-                                        *present = occupied & (1 << i) != 0;
-                                    }
-                                }),
-                            },
-                        )?;
-                        Ok(sample(motion, i, time_s, pose, engagement))
+                        probe((j as f64 + 0.5) / poses as f64).map(|p| {
+                            emit(p, [j as f64 / poses as f64, (j + 1) as f64 / poses as f64])
+                        })
                     })
                     .collect::<Result<Vec<_>>>()
             },

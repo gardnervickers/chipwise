@@ -17,6 +17,8 @@ rayon.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+chipwise-loads = { path = "../chipwise-loads" }
+chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-dexel = { path = "../chipwise-dexel" }
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-camcheck = { path = "../chipwise-camcheck" }

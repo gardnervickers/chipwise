@@ -440,31 +440,10 @@ pub enum Chain {
     Custom(CustomChain),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ChartKind {
-    Plane,
-    Tilted,
-    Cylinder,
-}
+pub use chipwise_chain::capabilities::{AxisMode, ChartKind, Machine, Strategy};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AxisMode {
-    Fixed,
-    LeadLean,
-    /// Contact geometry determines the tool direction at each solved pose.
-    SolverOwned,
-    /// The guide policy follows the radial field, including any contact offset.
-    Radial,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Machine {
-    Xyz,
-    XyzaTable,
-    XyzacTableTable,
-}
-
-/// Passing cells for the backing library strategy in the gate's coupon matrix.
+/// The backing library strategy's name and passing cells, projected from its
+/// claims in the shared capability matrix.
 /// See [StrategySpec::app_supported] for the modes exposed by the application.
 pub struct Capabilities {
     pub library: Option<&'static str>,
@@ -532,6 +511,10 @@ pub struct StrategySpec {
     /// toolpath. Each pass takes only the finishing skin, so a stretch left
     /// out keeps its stock without any later pass relying on it.
     pub(crate) trims_locally: bool,
+    /// The strategy cuts level by level with the standard chain, each cut
+    /// relying on those before it. A collision trims the stretch it blocks
+    /// only when every cut relying on that stretch is left out too.
+    pub(crate) carries_trims: bool,
     pub display: DisplaySpec,
     pub(crate) template: Option<TemplateSpec>,
     /// Heights the planner honors beyond those implied by its settings.
@@ -569,6 +552,7 @@ impl StrategySpec {
             naming: naming::NamingSpec::Generic,
             finishing: FinishClass::None,
             trims_locally: matches!(ui_kinds[0].group, Group::Finishing),
+            carries_trims: false,
             display: DisplaySpec::DEFAULT,
             template: None,
             heights: heights::HeightSupport::MILLING,
@@ -706,6 +690,7 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::FACING,
         display: DisplaySpec::params(CalculatedParams::Facing),
         template: Some(TemplateSpec::FLOOR),
+        carries_trims: true,
         ..StrategySpec::new(
             ui_kinds!("Face stock", Facing, targets::FACING.as_str()),
             fields!(
@@ -995,6 +980,7 @@ static SPECS: &[StrategySpec] = &[
             "top_z",
             "profile_entry",
         ])),
+        carries_trims: true,
         ..StrategySpec::new(
             ui_kinds!("Outside profile", Profile, targets::OUTSIDE_PROFILE.as_str()),
             fields!(
@@ -1199,6 +1185,7 @@ static SPECS: &[StrategySpec] = &[
         template: Some(TemplateSpec::new(&[
             "a", "b", "width", "top_z", "rim_z", "floor_z", "bottom", "ends",
         ])),
+        carries_trims: true,
         ..StrategySpec::new(
             ui_kinds!("Mill slot", Roughing, targets::SLOT.as_str()),
             fields!(
@@ -1221,7 +1208,7 @@ static SPECS: &[StrategySpec] = &[
                 ],
                 CLEARANCE_LAST,
             ),
-            capabilities::UNMAPPED,
+            capabilities::SLOT,
             || Box::new(next_slot::Planner),
         )
     },
@@ -1290,6 +1277,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::CHAMFER_FIELDS,
         overrides: client::CHAMFER,
         chain: Chain::Custom(chamfer::checked_path),
+        preview: Some(chamfer::preview_path),
         targets: targets::CHAMFER,
         cutting: cutting::CHAMFER,
         naming: naming::CHAMFER,
@@ -1434,7 +1422,7 @@ static SPECS: &[StrategySpec] = &[
         ..StrategySpec::new(
             ui_kinds!("Wrapped pocket", Other, targets::WRAPPED_POCKET.as_str()),
             fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN, &STEPOVER, &HEIGHTS]),
-            capabilities::UNMAPPED,
+            capabilities::WRAPPED_POCKET,
             || Box::new(wrapped_pocket::Planner),
         )
     },
@@ -1464,7 +1452,7 @@ static SPECS: &[StrategySpec] = &[
                 TOOL_PLUNGE,
                 &[&STEPDOWN, &HEIGHTS, &TRACE_DEPTH]
             ),
-            capabilities::UNMAPPED,
+            capabilities::WRAPPED_TRACE,
             || Box::new(wrapped_trace::Planner),
         )
     },
@@ -1498,7 +1486,7 @@ static SPECS: &[StrategySpec] = &[
                     &HEIGHTS
                 ]
             ),
-            capabilities::UNMAPPED,
+            capabilities::ROTARY_ROUGH,
             || Box::new(rotary_rough::Planner),
         )
     },
@@ -1531,7 +1519,7 @@ static SPECS: &[StrategySpec] = &[
                     &HEIGHTS
                 ]
             ),
-            capabilities::UNMAPPED,
+            capabilities::ROTARY_FINISH,
             || Box::new(rotary_finish::Planner),
         )
     },

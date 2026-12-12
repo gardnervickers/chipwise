@@ -2,7 +2,7 @@ use chipwise_feeds::{
     ProfileSnapshot,
     physics::{Contact, Limits, Motion},
 };
-use chipwise_loads::{Calculator, Policy, analyze, plot};
+use chipwise_loads::{Calculator, Policy, analyze, analyze_with_tools, plot};
 use chipwise_toolpath::ToolpathDocument;
 use std::{
     collections::BTreeMap,
@@ -13,9 +13,11 @@ use std::{
 
 const HELP: &str =
     "chipwise-loads wall --profile FILE --stepdown MM --stepover MM --rpm RPM --feed MM/MIN
-chipwise-loads path --profile FILE --stock FILE --path FILE [--plot NEW.html]
+chipwise-loads path --profile FILE --stock FILE --path FILE [--tools FILE] [--plot NEW.html]
 
 Both commands print JSON. Profile is a normalized Chipwise ProfileSnapshot.
+Use path for milling and drilling. Wall requires a cylindrical edge.
+Supply --tools with a serialized ToolTable to sweep explicit cutting profiles.
 Options: --range NAME --min-chip MM --max-chip MM --max-force N
          --max-deflection MM --max-stress MPA --feed-cap MM/MIN
 Use --max-chip and --feed-cap together to allow local feed increases.
@@ -108,14 +110,25 @@ fn run() -> Result<(), String> {
         let stock = serde_json::from_str(&a.file("--stock")?).map_err(|e| format!("stock: {e}"))?;
         let doc = ToolpathDocument::from_json_str(&a.file("--path")?).map_err(|e| e.to_string())?;
         let plot_path = a.0.remove("--plot");
+        let tools = if a.0.contains_key("--tools") {
+            Some(serde_json::from_str(&a.file("--tools")?).map_err(|e| format!("tools: {e}"))?)
+        } else {
+            None
+        };
         a.finish()?;
-        let report = analyze(&profiles, range.as_deref(), policy, &doc, stock)?.report;
+        let report = match tools {
+            Some(table) => {
+                analyze_with_tools(&profiles, range.as_deref(), policy, &doc, stock, &table)
+            }
+            None => analyze(&profiles, range.as_deref(), policy, &doc, stock),
+        }?
+        .report;
         if let Some(path) = plot_path {
             fs::File::create_new(&path)
                 .and_then(|mut f| f.write_all(plot::html(&report).as_bytes()))
                 .map_err(|e| format!("{path}: {e}"))?;
         }
-        serde_json::to_writer(&mut stdout, &report).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut stdout, &report.with_summary()).map_err(|e| e.to_string())?;
     }
     writeln!(stdout).map_err(|e| e.to_string())
 }

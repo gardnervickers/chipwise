@@ -29,6 +29,7 @@ export interface State {
   timeline: any;
   t: number;
   playing: boolean;
+  showLoads: boolean;
   pausedAt: any;
   selected: string | null;
   current: string | null;
@@ -76,7 +77,7 @@ export function jobState(jobId: string | null) {
   return {
     jobId, job:null, doc:null,
     features:new Map(), pickAxes:new Map(), sims:new Map(), volumes:new Map(),
-    timeline:new Timeline(), t:0, playing:false, pausedAt:null,
+    timeline:new Timeline(), t:0, playing:false, showLoads:false, pausedAt:null,
     selected:null, current:null, hover:null,
     sceneKey:null, planKey:null, controller:null,
     phase:null, offline:null, post:{}, firstPlan:true,

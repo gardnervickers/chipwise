@@ -34,12 +34,12 @@ pub use commit::{
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
     EngagementHeading, EngagementSample, EngagementSeries, EngagementSummary,
-    EngagementSummarySample, ReplayEngagement, ReplayEngagementSample,
+    EngagementSummarySample, ReplayBandSample, ReplayEngagement, ReplayEngagementSample,
 };
 pub use probe::{Presence, ProbeResult, Region};
 pub use rest::RestRegion;
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
-pub use snapshot::{Built, StockBuilder, StockSnapshot, stock_refusal};
+pub use snapshot::{Built, StockBuilder, StockSnapshot, box_snapshot, stock_refusal};
 pub use views::{Bitmap, DropField, Grid2, HeightField};
 
 pub use chipwise_cutter::{Assembly, Profile};
@@ -82,7 +82,11 @@ pub enum StockError {
     Toolpath(Vec<chipwise_toolpath::ValidationError>),
     UnknownTool(ToolId),
     MissingSpindleSpeed,
-    UnsupportedProfile { tool: ToolId, detail: String },
+    UnsupportedProfile {
+        tool: ToolId,
+        detail: String,
+    },
+    UnsupportedEngagement,
     AnalyticCommit,
     Geometry(String),
     Simulation(String),
@@ -103,6 +107,9 @@ impl fmt::Display for StockError {
             Self::UnknownTool(tool) => write!(f, "No assembly for tool {}", tool.0),
             Self::MissingSpindleSpeed => f.write_str("Per-revolution feed requires spindle RPM"),
             Self::UnsupportedProfile { tool, detail } => write!(f, "Tool {}: {detail}", tool.0),
+            Self::UnsupportedEngagement => {
+                f.write_str("This stock snapshot cannot replay chronological cutter engagement")
+            }
             Self::AnalyticCommit => {
                 f.write_str("Convert with DexelStock::from_analytic before committing")
             }
@@ -144,6 +151,7 @@ impl StockError {
             Self::UnknownTool(_) => ("unknown_tool", Class::Unsupported),
             Self::MissingSpindleSpeed => ("missing_spindle_speed", Class::Unsupported),
             Self::UnsupportedProfile { .. } => ("unsupported_profile", Class::Unsupported),
+            Self::UnsupportedEngagement => ("unsupported_engagement", Class::Unsupported),
             Self::AnalyticCommit => ("analytic_commit", Class::Unsupported),
             Self::Geometry(_) => ("geometry", Class::Unsupported),
             Self::Simulation(_) => ("simulation", Class::Inconclusive),
@@ -298,10 +306,10 @@ pub trait StockView: Send + Sync {
     /// includes overhangs that a cutter at the plane would pass through on
     /// approach. Stock that only touches the plane does not count.
     ///
-    /// When the plane's normal is one of the dexel stock's ray directions
-    /// the read is exact along that direction and needs no lift: a plane the
-    /// stock was cut to has nothing above it, and a skim thinner than the
-    /// sampling error still does.
+    /// The read is exact along each of a dexel stock's rays, not between
+    /// them: a surface that is not flat can rise above the plane between
+    /// the rays while every ray reads it below. [Self::section_near] finds
+    /// where that can happen.
     ///
     /// With a `clip` rectangle of the chart only the rectangle is sampled,
     /// and material is cut off at its edges as in [Self::section].
@@ -310,6 +318,28 @@ pub trait StockView: Send + Sync {
         frame: &PlaneFrame,
         clip: Option<Aabb2>,
         pitch: f64,
+    ) -> Result<Arc<PlaneSection>>;
+    /// Project onto the chart plane where the stock's top lies within
+    /// `band` of the plane, below or above it: material above the plane
+    /// lowered by `band` and none above it raised by `band`. A shelf thinner
+    /// than the band counts as well as a surface. Read with `band` at least
+    /// [Self::sampling_error], this is where the true surface may stand
+    /// above the plane though the samples put it at or below.
+    ///
+    /// A column the snapshot's own cutting history proves empty from the
+    /// plane up through the band is left out: a flat end mill whose axis is
+    /// the plane's normal swept it with its tip at or below the plane, to
+    /// the posted replay's micrometre. That is a floor cut flat, and nothing
+    /// stands on it however the samples read. Samples alone never prove a
+    /// column flat.
+    ///
+    /// The answer depends on the cutting history, not only on the material.
+    fn section_near(
+        &self,
+        frame: &PlaneFrame,
+        clip: Option<Aabb2>,
+        pitch: f64,
+        band: f64,
     ) -> Result<Arc<PlaneSection>>;
     /// The farthest a point can lie from the modelled surface and still be
     /// placed on the wrong side of it, in millimetres. Zero for an exact
@@ -576,6 +606,14 @@ pub trait StockModel: Send + Sync + Sized {
 
     fn has_material_above(&self, point: Point3, direction: Unit3) -> Result<bool> {
         Ok(self.height(point, direction)?.is_some_and(|z| z >= 0.0))
+    }
+
+    /// Whether this snapshot's own cutting history proves the segment from
+    /// `point` up `height` along `up` empty: one earlier cut, its tool axis
+    /// `up`, swept it with its flat end at or below `point`. Samples prove
+    /// nothing here. The default proves nothing.
+    fn floor_cleared(&self, _point: Point3, _up: Unit3, _height: f64) -> bool {
+        false
     }
 
     /// Certify an entire sampled rectangle has no material beyond its chart
@@ -879,6 +917,16 @@ impl<M: StockModel> StockView for M {
         pitch: f64,
     ) -> Result<Arc<PlaneSection>> {
         section::above(self, frame, clip, pitch)
+    }
+
+    fn section_near(
+        &self,
+        frame: &PlaneFrame,
+        clip: Option<Aabb2>,
+        pitch: f64,
+        band: f64,
+    ) -> Result<Arc<PlaneSection>> {
+        section::near(self, frame, clip, pitch, band)
     }
 
     fn sampling_error(&self) -> f64 {

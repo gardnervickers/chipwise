@@ -468,6 +468,10 @@ pub struct PlannedOperation {
     /// Where planning did something other than what the settings asked for.
     #[serde(default, skip_serializing_if = "PlanningRecord::is_empty")]
     pub(crate) record: PlanningRecord,
+    /// Why a coolant it asked for is posted off, written as it is
+    /// published. A plan as kept or stored has none.
+    #[serde(skip)]
+    pub(crate) coolant_off: Option<String>,
 }
 
 /// What planning decided that differs from what a toolpath's settings asked
@@ -953,8 +957,10 @@ pub(crate) fn run(
     let strategy = spec::spec(operation.kind().as_str());
     let dispatch = strategy.map_or(Chain::Standard, |strategy| strategy.chain);
     let trims_locally = strategy.is_some_and(|strategy| strategy.trims_locally);
+    let carries_trims = strategy.is_some_and(|strategy| strategy.carries_trims);
     // Only surface finishing can relocate contact after a lift. Check-only
-    // cuts and level-dependent cuts keep their existing blocked-path policy.
+    // cuts keep their blocked-path policy; level-dependent cuts carry a trim
+    // to the cuts relying on it, below.
     let when_blocked = if strategy.is_some_and(|s| {
         s.settings
             .iter()
@@ -1054,7 +1060,12 @@ pub(crate) fn run(
         if when_blocked == Blocked::Refuse {
             link_options.skip_unlinkable = false;
         }
-        let attempt = |op: &OpInput<'_>, link_options| {
+        // Planning and its collision preview see the same part.
+        let on_part = |op: &OpInput<'_>,
+                       link_options,
+                       plan: &dyn Fn(
+            chain::PlanInput<'_, '_>,
+        ) -> Result<PlannedOperation, NextPlanError>| {
             operation_chain.with_input(op, link_options, |input| {
                 let input = if operation.kind() == spec::targets::EDGE_CHAMFER
                     && let Some(surface) = part.chamfer_surface()
@@ -1069,6 +1080,11 @@ pub(crate) fn run(
                 } else {
                     input
                 };
+                plan(input)
+            })
+        };
+        let attempt = |op: &OpInput<'_>, link_options| {
+            on_part(op, link_options, &|input| {
                 if op.pattern.prepared_posted_step().is_some() {
                     return chain::preview_prepared(op, input, inputs.contact_backend);
                 }
@@ -1168,8 +1184,73 @@ pub(crate) fn run(
                     _ => None,
                 }
             });
+        // A cut that removes material level by level keeps what an obstacle
+        // leaves it, by a collision trim or a setup fixture's clip, only as
+        // far as nothing kept relies on a stretch left out, linked in an
+        // order the kept cuts rely on (#370). Otherwise the preview below
+        // shows where the obstacles are, and posting waits.
+        let level_by_level = carries_trims
+            && when_blocked != Blocked::Refuse
+            && matches!(dispatch, Chain::Standard | Chain::Roughing)
+            && op.pattern.prepared_posted_step().is_none();
+        let clipped = matches!(&first, Ok(planned) if !planned.fixture_leftovers.is_empty());
+        let collided = refusal
+            .as_ref()
+            .is_some_and(|refusal| refusal.stage == Stage::Clearance);
+        let carried = (level_by_level && (collided || clipped)).then(|| {
+            let carrying = OpInput {
+                collision_response: if collided {
+                    CollisionResponse::Trim
+                } else {
+                    op.collision_response
+                },
+                ..op.clone()
+            };
+            let mut link_options = link_options.clone();
+            link_options.skip_unlinkable = false;
+            on_part(&carrying, link_options, &|input| {
+                chain::plan_carried(&carrying, input, inputs.contact_backend)
+            })
+        });
+        let mut refusal = refusal;
+        // A clip that cannot be proved is not released.
+        let mut unproved = None;
+        let carried = match carried {
+            Some(Err(error)) if inputs.cancellation.is_cancelled() => return Err(error),
+            Some(Ok(mut kept)) if kept.path.is_some() => {
+                kept.collision_refusal = refusal.clone();
+                Some(Ok(kept))
+            }
+            Some(result) if clipped => {
+                let source = match result {
+                    Err(NextPlanError::Pipeline { source, .. }) => source,
+                    _ => Box::new(chipwise_camcore::pipeline::PlanError::new(
+                        &op.op,
+                        Stage::Clearance,
+                        None,
+                        PlanErrorKind::CollisionUnresolved,
+                        "The fixtures leave out stretches every cut of this toolpath relies on.",
+                    )),
+                };
+                unproved = Some(NextPlanError::Pipeline {
+                    linear_lead_proven: false,
+                    source: source.clone(),
+                    stage: format!("{:?}", Stage::Clearance),
+                    message: source.message.clone(),
+                });
+                refusal = Some(source);
+                None
+            }
+            _ => None,
+        };
+        let first = match unproved {
+            Some(error) => Err(error),
+            None => first,
+        };
         let planned = if let Some(trimmed) = trimmed {
             trimmed
+        } else if let Some(carried) = carried {
+            carried
         } else if let Some(refusal) = refusal {
             // Preserve the authored cuts if the standard linker can supply
             // every connection. A bespoke chain is previewed only by its own
@@ -1181,7 +1262,7 @@ pub(crate) fn run(
                 Chain::Custom(_) => strategy.and_then(|strategy| strategy.preview),
             };
             let preview = if let Some(previewed) = previewed {
-                match operation_chain.with_input(op, link_options.clone(), |input| {
+                match on_part(op, link_options.clone(), &|input| {
                     previewed(op, input, inputs.contact_backend)
                 }) {
                     Err(error) if inputs.cancellation.is_cancelled() => return Err(error),

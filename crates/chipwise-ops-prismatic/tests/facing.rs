@@ -708,6 +708,66 @@ fn facing_finishing_depth_and_invalid_stepover() {
     assert!(error.location.is_some());
 }
 
+/// A cylinder chart has no planar stock section, so facing on it is an
+/// unsupported chart, located at the floor's chart origin. Facing checks its
+/// own parameters first, so a stepover wider than the cutter or a zero
+/// stepdown is still an invalid input there, at the same place.
+#[test]
+fn facing_unsupported_chart_after_invalid_parameters() {
+    let case = fixture::plate();
+    let stock = AnalyticStock::new(
+        chipwise_stockview::StockBlank::Cylinder {
+            start: Point3::new(-1.5, 0.0, 0.0),
+            end: Point3::new(1.5, 0.0, 0.0),
+            radius: 2.81,
+        },
+        TOL,
+    )
+    .unwrap();
+    let chart = CylinderChart::new(Point3::ZERO, Unit3::X, 2.0, 0.0).unwrap();
+    let assembly = case.tools[0].assembly().unwrap();
+    let refuse = |params: FacingParams| {
+        face(&case, params)
+            .generate(&PatternCtx {
+                op: &OpId(OP.into()),
+                chart: &chart,
+                region: None,
+                cutter: assembly.cutter(),
+                tolerance: &ToleranceBudget::finishing(),
+                stock: Some(&stock),
+                depth: params.floor,
+                cancellation: &Default::default(),
+            })
+            .unwrap_err()
+    };
+    let unsupported = refuse(PARAMS);
+    assert_eq!(unsupported.stage, Stage::Pattern);
+    assert_eq!(unsupported.kind, PlanErrorKind::UnsupportedChart);
+    assert_eq!(
+        unsupported.finding().code.as_str(),
+        "plan.unsupported_chart"
+    );
+    let floor = chart.lift(Point2::ZERO, PARAMS.floor).unwrap().point;
+    assert_eq!(unsupported.location, Some(floor));
+    for invalid in [
+        FacingParams {
+            stepover: 2.1 * RADIUS,
+            ..PARAMS
+        },
+        FacingParams {
+            stepdown: 0.0,
+            ..PARAMS
+        },
+    ] {
+        let error = refuse(invalid);
+        assert_eq!(
+            (error.stage, error.kind, error.location),
+            (Stage::Pattern, PlanErrorKind::InvalidInput, Some(floor)),
+            "{invalid:?}"
+        );
+    }
+}
+
 #[test]
 fn facing_one_way_keeps_the_programmed_direction_at_a_clamp() {
     let mut case = fixture::plate();
@@ -860,4 +920,69 @@ fn face_around_keep_out(low: Point3, high: Point3) {
         let under = Point3::new(low.x.midpoint(high.x), low.y.midpoint(high.y), 0.5);
         assert!(faced.occupied(under).unwrap().inside);
     }
+}
+
+#[test]
+fn facing_load_peak_is_queryable_on_the_planned_path() {
+    use chipwise_loads::{Calculator, Metric, Policy, ReplayOptions};
+    use chipwise_stockview::{EngagementDensity, StockBlank, box_snapshot};
+
+    let case = fixture::plate();
+    let StockBlank::Box(bounds) = fixture::blank(case.stock) else {
+        unreachable!()
+    };
+    let stock = box_snapshot(bounds, PITCH).unwrap();
+    let params = FacingParams {
+        floor: 0.19,
+        stepdown: 0.7,
+        ..PARAMS
+    };
+    let path = build(
+        &case,
+        &plane(),
+        &face(&case, params),
+        stock.as_ref(),
+        Rigid::identity(),
+        params,
+    )
+    .unwrap();
+    let mut tools = ToolTable::new();
+    tools.insert(path.tool.clone(), case.tools[0].assembly().unwrap());
+    let profile = serde_json::from_value(serde_json::json!({
+        "machine": {"name":"test", "max_feed_mm_min":6000., "max_rpm":4000.,
+                    "min_rpm":75., "peak_torque_rpm":1000., "spindle_power_kw":0.746},
+        "material":{"name":"aluminum","unit_power_kw_per_cm3_min":0.015,
+                    "tooling":{"carbide":{"chipload_ratio":{"minimum":0.006,"maximum":0.012},
+                    "surface_speed_m_min":{"minimum":380.,"maximum":760.}}}},
+        "family":{"name":"flat_endmill","geometry":"flat"},
+        "tool":{"name":"test mill","diameter_mm":2. * RADIUS,"flute_length_mm":3.,
+                "flutes":3,"stickout_mm":4.,"tool_id":path.tool.0,"tool_material":"carbide"}
+    }))
+    .unwrap();
+    let report = Calculator::new(&profile, None, Policy::default())
+        .unwrap()
+        .analyze_path(
+            &path,
+            &tools,
+            stock,
+            ReplayOptions {
+                commit: CommitOptions {
+                    spindle_rpm: Some(3000.),
+                    ..Default::default()
+                },
+                density: EngagementDensity {
+                    angular_samples: 48,
+                    axial_step_mm: 0.1,
+                    path_step_mm: Some(0.2),
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .report;
+    let peak = report.peak(Metric::PeakResultantForceN).unwrap();
+    assert!(peak.value > 0.);
+    let point = report.at_time(peak.sample.time_s).unwrap();
+    assert_eq!(point.op, path.op.0);
+    assert_eq!(point.tip_mm, peak.sample.tip_mm);
 }

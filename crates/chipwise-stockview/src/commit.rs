@@ -132,6 +132,7 @@ struct State {
 struct History {
     previous: Option<Arc<Self>>,
     record: CommitRecord,
+    tip_distance_mm: f64,
     index: usize,
 }
 
@@ -300,6 +301,14 @@ impl DexelStock {
         part: &chipwise_geom::TriMesh,
     ) -> Result<Vec<crate::RestRegion>> {
         crate::rest::regions(self, part, self.settings().finish_tolerance)
+    }
+
+    pub(crate) fn inherited_rpm(&self) -> Option<f64> {
+        self.spindle
+    }
+
+    pub(crate) fn committed_distance_mm(&self) -> Option<f64> {
+        self.history.as_ref().map(|h| h.tip_distance_mm)
     }
 
     pub fn time_s(&self) -> f64 {
@@ -542,6 +551,33 @@ impl DexelStock {
         self.replay_engagement(path, tools, options, density, crate::engagement::along)
     }
 
+    /// Preserve the uniform probes and refine changes in signed contact
+    /// down to the target spacing. Matching probes do not prove clearance
+    /// between samples. The stock sweep is identical to fixed sampling.
+    pub fn commit_with_adaptive_engagement(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        density: EngagementDensity,
+        step_mm: f64,
+    ) -> Result<(Self, Vec<EngagementSample>)> {
+        let Some(step_mm) = density.adaptive_step(step_mm)? else {
+            return self.commit_with_engagement(path, tools, options, density);
+        };
+        self.replay_engagement(
+            path,
+            tools,
+            options,
+            density,
+            |sim, blank, moves, profile, density, resolution| {
+                crate::engagement::along_adaptive(
+                    sim, blank, moves, profile, density, resolution, step_mm,
+                )
+            },
+        )
+    }
+
     /// Query compact engagement samples on the incoming stock's timeline.
     /// Material at a sample is the original blank minus the interior swept
     /// strictly before its time by prior commits and the candidate's prefix.
@@ -582,7 +618,7 @@ impl DexelStock {
         density: EngagementDensity,
         measure: impl FnOnce(
             &PlanningStock,
-            StockBlank,
+            Option<StockBlank>,
             &[Motion],
             &crate::Profile,
             EngagementDensity,
@@ -596,7 +632,7 @@ impl DexelStock {
             .ok_or_else(|| StockError::UnknownTool(path.tool.clone()))?;
         let samples = measure(
             &next.state.sim,
-            self.blank(),
+            self.dexel_blank(),
             &replay.moves,
             assembly.profile(),
             density,
@@ -793,6 +829,7 @@ impl DexelStock {
         let history = Some(Arc::new(History {
             previous: self.history.clone(),
             index: op,
+            tip_distance_mm: replay.moves.last().map_or(0.0, |m| m.distance_mm[1]),
             record: CommitRecord {
                 op: path.op.clone(),
                 move_count: replay.moves.len(),
@@ -900,6 +937,13 @@ impl StockModel for DexelStock {
             .sim
             .has_material_above(point.to_array(), axis.get().to_array())
             .map_err(StockError::Simulation)
+    }
+
+    fn floor_cleared(&self, point: Point3, up: Unit3, height: f64) -> bool {
+        self.cache
+            .cutting_history
+            .get_or_init(|| self.state.sim.cutting_replay())
+            .covers_column(point.to_array(), up.get().to_array(), height)
     }
 
     fn empty_section_above(
@@ -1049,6 +1093,7 @@ fn shape(blank: StockBlank) -> StockShape {
 }
 
 pub(crate) struct Motion {
+    pub distance_mm: [f64; 2],
     pub pose: PoseMove,
     pub ends: [Pose; 2],
     pub kind: MoveKind,
@@ -1404,7 +1449,9 @@ impl Lowering {
             tip: pose.tip.to_array(),
             axis: pose.axis.get().to_array(),
         };
+        let start_mm = replay.moves.last().map_or(0.0, |m| m.distance_mm[1]);
         replay.moves.push(Motion {
+            distance_mm: [start_mm, start_mm + length],
             ends: [from, to],
             kind,
             span: self.span,
@@ -1600,7 +1647,7 @@ mod tests {
             for value in &mut micros {
                 let start = Instant::now();
                 let samples = crate::engagement::along(
-                    &cut.state.sim, cut.blank(), &replay.moves, tool.profile(),
+                    &cut.state.sim, cut.dexel_blank(), &replay.moves, tool.profile(),
                     EngagementDensity {angular_samples:144,axial_step_mm:1.0,path_step_mm:None},
                     cut.pitch() / 2.0_f64.sqrt(),
                 ).unwrap();

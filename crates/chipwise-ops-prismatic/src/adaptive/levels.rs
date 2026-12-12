@@ -5,7 +5,8 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
 use chipwise_geom::{
-    BooleanOp, ChartPoint, FaceId, OffsetOptions, Point2, Point3, PointIn, Region2, TriMesh, Unit3,
+    Aabb2, BooleanOp, ChartPoint, FaceId, OffsetOptions, Point2, Point3, PointIn, Region2, TriMesh,
+    Unit3,
     plane2d::{ClassifiedEdge2, Plane2dError, classify_open_edges},
     tolerance::ToleranceStage,
 };
@@ -736,17 +737,89 @@ impl PlanarLevels<'_> {
     }
 }
 
-/// When looking for stock left above a cut, an oblique plane can see a
-/// skin up to the stock model's sampling error. Grid-normal reads are
-/// exact axially, including a skim thinner than that error (#172). This
-/// adjustment is only for deciding what to rough, never for clearance.
-pub fn floor_read_lift(frame: &PlaneFrame, sampling_error: f64) -> f64 {
-    let normal = frame.to_matrix().z_axis.truncate();
-    if normal.to_array().iter().filter(|v| v.abs() > 1e-12).count() == 1 {
-        0.0
-    } else {
-        sampling_error
+/// Where stock may stand above the plane at `depth` (#483): what the stock
+/// reads as standing more than its sampling error above the plane, and
+/// every column whose surface the samples put within that error of the
+/// plane, above or below it.
+///
+/// A sampled stock reads a surface only on its rays. A surface that is not
+/// flat, such as the cusps an earlier cut on another axis leaves, can rise
+/// above the plane between the rays while every ray reads it below, and a
+/// tool at this depth then meets it. So within the error of the plane only
+/// a column the stock's cutting history proves flat, a floor cut by a flat
+/// end mill on this axis at or below the plane, counts as clear. Equal
+/// samples are not that proof.
+pub fn standing_above(
+    ctx: &PatternCtx<'_>,
+    stock: &dyn chipwise_stockview::StockView,
+    depth: f64,
+    clip: Option<Aabb2>,
+    pitch: f64,
+) -> Result<Region2, PlanError> {
+    let read = |error: StockError| {
+        geometry_error(ctx, depth, format!("Reading the stock above a level: {error}"))
+    };
+    let band = stock.sampling_error();
+    let above = stock
+        .section_above(&plane_frame(ctx, depth + band)?, clip, pitch)
+        .map_err(read)?
+        .region
+        .clone();
+    if band <= 0.0 {
+        return Ok(above);
     }
+    let near = stock
+        .section_near(&plane_frame(ctx, depth)?, clip, pitch, band)
+        .map_err(read)?
+        .region
+        .clone();
+    union(ctx, depth, &above, &near)
+}
+
+/// The union of the stock read above a level and the stock read near it.
+/// Both come from samples on the same lattice, so their boundaries can run
+/// together; a finer tolerance, then `near` grown by a hair more, separates
+/// them. Growing `near` only adds stock.
+fn union(
+    ctx: &PatternCtx<'_>,
+    depth: f64,
+    above: &Region2,
+    near: &Region2,
+) -> Result<Region2, PlanError> {
+    if above.components().is_empty() {
+        return Ok(near.clone());
+    }
+    if near.components().is_empty() {
+        return Ok(above.clone());
+    }
+    let tolerance = (ctx.tolerance.share(ToleranceStage::Contact) / 8.0).min(0.005);
+    let join = |near: &Region2| {
+        [1.0, 8.0, 64.0].into_iter().find_map(|finer| {
+            let options = OffsetOptions {
+                tolerance_mm: tolerance / finer,
+            };
+            above
+                .boolean(near, BooleanOp::Union, options)
+                .ok()
+                .map(|result| result.region)
+        })
+    };
+    if let Some(joined) = join(near) {
+        return Ok(joined);
+    }
+    let options = OffsetOptions {
+        tolerance_mm: tolerance,
+    };
+    near.offset(4.0 * tolerance, options)
+        .ok()
+        .and_then(|grown| join(&grown.region))
+        .ok_or_else(|| {
+            geometry_error(
+                ctx,
+                depth,
+                "Joining stock sections: their boundaries could not be separated".to_owned(),
+            )
+        })
 }
 
 /// The planar section of `stock` at a roughing level's depth, within the
@@ -768,65 +841,83 @@ pub fn stock_section(
     let window = ctx
         .region
         .map(|extent| extent.bounds().expanded(air_margin + radius + pitch));
+    let read_error = |err: StockError, what: &str| match err {
+        StockError::LimitExceeded(reason) => {
+            let location = ctx.region.map_or(Point2::ZERO, |region| region.bounds().center());
+            PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                ctx.chart.lift(location, depth).ok().map(|point| point.point),
+                PlanErrorKind::StockSectionLimit,
+                format!("{reason} at {pitch:.6} mm pitch. Split the floor selection into smaller operations, or increase the job tolerance if the drawing allows it."),
+            )
+        }
+        _ => geometry_error(ctx, depth, format!("Reading the {what}: {err}")),
+    };
     let planar = stock
         .section(&frame, window, pitch)
-        .map_err(|err| match err {
-            StockError::LimitExceeded(reason) => {
-                let location = ctx.region.map_or(Point2::ZERO, |region| region.bounds().center());
-                PlanError::new(
-                    ctx.op,
-                    Stage::Pattern,
-                    ctx.chart.lift(location, depth).ok().map(|point| point.point),
-                    PlanErrorKind::StockSectionLimit,
-                    format!("{reason} at {pitch:.6} mm pitch. Split the floor selection into smaller operations, or increase the job tolerance if the drawing allows it."),
-                )
-            }
-            _ => geometry_error(ctx, depth, format!("Reading the planar stock section: {err}")),
-        })?
+        .map_err(|err| read_error(err, "planar stock section"))?
         .region
         .clone();
-    if planar.components().is_empty() {
-        return Ok(planar);
-    }
-    // A cut made at this depth, by this operation or an earlier one, leaves
-    // the stock's surface in the plane itself, where the planar section
-    // still reads it as stock. Only what also stands strictly above the
-    // plane is material for a tip at this depth. On a tilted plane, a
-    // skim thinner than the sampling error can be missed here.
-    let clip = window.unwrap_or(planar.bounds()).expanded(pitch);
-    let lift = floor_read_lift(&frame, stock.sampling_error());
-    let above_frame = if lift > 0.0 {
-        plane_frame(ctx, depth + lift)?
-    } else {
-        frame
-    };
-    let Ok(above) = stock.section_above(&above_frame, Some(clip), pitch) else {
-        return Ok(planar);
-    };
     let options = OffsetOptions {
         tolerance_mm: (ctx.tolerance.share(ToleranceStage::Contact) / 8.0).min(0.005),
     };
-    // Sideways the footprint is sampled, good to a cell. Grown by one it
+    // Sideways a footprint is sampled, good to a cell. Grown by one it
     // cannot take real stock off the section; at the edge of a cut it
     // leaves a rim of air that thin.
-    let Ok(above) = above
-        .region
-        .offset(pitch, options)
-        .map(|grown| grown.region)
-    else {
-        return Ok(planar);
-    };
-    for finer in [1.0, 8.0, 64.0] {
-        let options = OffsetOptions {
-            tolerance_mm: options.tolerance_mm / finer,
-        };
-        if let Ok(result) = planar.boolean(&above, BooleanOp::Intersection, options) {
-            return Ok(result.region);
+    let grown = |region: &Region2| region.offset(pitch, options).map(|grown| grown.region);
+    // Where the samples put the stock's surface within their error of the
+    // plane, it may stand above the plane between them, unless a flat cut
+    // on this axis proves the column a floor (see [standing_above]). That
+    // holds whether or not the plane itself reads as stock.
+    let band = stock.sampling_error();
+    let near = if band > 0.0 {
+        let near = stock
+            .section_near(&frame, window.map(|w| w.expanded(pitch)), pitch, band)
+            .map_err(|err| read_error(err, "stock near a level"))?
+            .region
+            .clone();
+        if near.components().is_empty() {
+            near
+        } else {
+            grown(&near).map_err(|err| {
+                geometry_error(ctx, depth, format!("Growing the stock near a level: {err}"))
+            })?
         }
+    } else {
+        Region2::default()
+    };
+    if planar.components().is_empty() {
+        return Ok(near);
     }
-    // The cut floor then counts as stock: a pass through air, never a
-    // missed one.
-    Ok(planar)
+    // A cut made at this depth, by this operation or an earlier one, leaves
+    // the stock's surface in the plane itself, where the planar section
+    // still reads it as stock. What stands more than the sampling error
+    // above the plane is material for a tip at this depth; nearer the plane,
+    // `near` decides.
+    let clip = window.unwrap_or(planar.bounds()).expanded(pitch);
+    let above_frame = plane_frame(ctx, depth + band)?;
+    let visible = match stock.section_above(&above_frame, Some(clip), pitch) {
+        Ok(above) => match grown(&above.region) {
+            Ok(above) => [1.0, 8.0, 64.0]
+                .into_iter()
+                .find_map(|finer| {
+                    let options = OffsetOptions {
+                        tolerance_mm: options.tolerance_mm / finer,
+                    };
+                    planar
+                        .boolean(&above, BooleanOp::Intersection, options)
+                        .ok()
+                        .map(|result| result.region)
+                })
+                // The cut floor then counts as stock: a pass through air,
+                // never a missed one.
+                .unwrap_or_else(|| planar.clone()),
+            Err(_) => planar.clone(),
+        },
+        Err(_) => planar.clone(),
+    };
+    union(ctx, depth, &visible, &near)
 }
 
 fn reserve_bores(

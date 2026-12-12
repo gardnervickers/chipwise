@@ -1066,13 +1066,15 @@ pub const DEFAULT_FINISH_TOLERANCE_MM: f64 = 0.1;
 /// How finely the simulation samples the stock: the grid the posted program
 /// is replayed on and the volume drawn from it. Planning keeps the stock its
 /// tolerance asks for, so the choice never changes a toolpath.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StockAccuracy {
     #[default]
     Normal,
     Fine,
     Finest,
+    /// Maximum replay cell pitch in mm, fitted to the stock in whole cells.
+    Custom(f64),
 }
 
 impl StockAccuracy {
@@ -1080,21 +1082,23 @@ impl StockAccuracy {
         *self == Self::Normal
     }
 
-    /// How many times finer than Normal the replay grid is along each axis.
-    pub fn refinement(self) -> f64 {
+    /// Target pitch for a blank with the given default grid spacing.
+    pub fn spacing_mm(self, normal: f64) -> f64 {
         match self {
-            Self::Normal => 1.0,
-            Self::Fine => 1.5,
-            Self::Finest => 2.0,
+            Self::Normal => normal,
+            Self::Fine => normal / 1.5,
+            Self::Finest => normal / 2.0,
+            Self::Custom(mm) => mm,
         }
     }
 
     /// Cells along the longest side of the drawn stock volume.
-    pub fn volume_resolution(self) -> usize {
+    pub fn volume_resolution(self, cells: [usize; 3]) -> usize {
         match self {
             Self::Normal => 192,
             Self::Fine => 288,
             Self::Finest => 384,
+            Self::Custom(_) => cells.into_iter().max().unwrap().clamp(32, 384),
         }
     }
 }

@@ -343,6 +343,46 @@ mod tests {
             assert_eq!(op.t1 > op.t0, op.id != broken, "{}", op.id);
         }
 
+        // The export holds the setup with lowering's own refusal, on the
+        // broken toolpath, and not only its words.
+        let posted = output::post(
+            &part,
+            &planned,
+            &snapshot(&part, &planned, &draft, &report, ONE_SHOT_REV),
+            &json!({"post": planned.job.postprocessor}),
+            ONE_SHOT_REV,
+            "",
+            Some(&report),
+            &|setup| simulations.completed(setup)?.lowering.clone(),
+        )
+        .unwrap();
+        let export = &posted.response["export"];
+        assert_eq!(export["state"], "blocked", "{export:#}");
+        let decision = export["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|decision| decision["setup"] == setup.as_str())
+            .unwrap();
+        assert!(
+            decision["holds"].as_array().unwrap().iter().any(|held| {
+                held["type"] == "finding"
+                    && held["finding"]["code"] == "lower.invalid_toolpath"
+                    && held["finding"]["op"] == broken.as_str()
+            }),
+            "{decision:#}"
+        );
+        let check = posted.response["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["id"] == format!("{setup}-post"))
+            .unwrap_or_else(|| panic!("no post check: {:#}", posted.response["checks"]));
+        assert_eq!(check["finding"]["code"], "lower.invalid_toolpath");
+        assert_eq!(check["finding"]["op"], broken.as_str());
+        assert_eq!(check["finding"]["setup"], setup.as_str());
+        assert!(check["finding"]["id"].is_string());
+
         assert!(release(&part, &planned, &draft).is_err());
     }
 

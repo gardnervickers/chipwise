@@ -5,10 +5,16 @@ use chipwise_camcore::{
     pattern::{Pass, Pattern, PatternCtx, TraceCurve},
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
-use chipwise_geom::{Contour2, Point2, Point3, Polyline2, tolerance::ToleranceStage};
+use chipwise_geom::{
+    Aabb3, Contour2, Point2, Point3, Polyline2, Unit3,
+    removal::{RemovalPlane, RemovalVolume, RemovalVolumes},
+    tolerance::ToleranceStage,
+};
 use chipwise_toolpath::{Feed, MoveKind, MoveTag, PoseSample};
 
 const MAX_TRACE_POINTS: usize = 1_000_000;
+/// Sides of the prism standing in for the cutter at each stroke vertex.
+const VERTEX_SIDES: usize = 16;
 
 /// Guide geometry in chart coordinates.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +68,153 @@ pub fn link_options() -> LinkOptions {
         ordering: OrderingMode::ByDepth,
         ..LinkOptions::default()
     }
+}
+
+/// Traces cut into the part as one operation: every trace at every level,
+/// numbered in order as the operation's passes, with the groove each
+/// continuous trace cuts authorized for removal. Planar strokes along picked
+/// edges and lines engraved into a bar are both this pattern.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Engraving(pub Vec<Trace>);
+
+impl Pattern for Engraving {
+    fn authorized_removal(&self, ctx: &PatternCtx<'_>) -> Result<RemovalVolumes, PlanError> {
+        let mut cells = Vec::new();
+        for trace in &self.0 {
+            cells.extend(groove(ctx, trace)?);
+        }
+        Ok(RemovalVolumes::new(cells))
+    }
+
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let mut passes = Vec::new();
+        for trace in &self.0 {
+            for mut pass in trace.generate(ctx)? {
+                let id = u32::try_from(passes.len()).unwrap_or(u32::MAX);
+                match &mut pass {
+                    Pass::Chart { info, .. }
+                    | Pass::Guide { info, .. }
+                    | Pass::Poses { info, .. } => {
+                        info.id = id;
+                    }
+                }
+                passes.push(pass);
+            }
+        }
+        Ok(passes)
+    }
+}
+
+/// The groove a trace cuts: a slab along every segment and a prism around
+/// every vertex, from below the deepest level to above the start, lifted
+/// through the trace's chart (a plane, or a bar's cylinder). Only a
+/// continuous guide has one.
+fn groove(ctx: &PatternCtx<'_>, trace: &Trace) -> Result<Vec<RemovalVolume>, PlanError> {
+    let TracePath::Continuous(path) = &trace.path else {
+        return Ok(Vec::new());
+    };
+    let tolerance = ctx.tolerance.total();
+    let radius = ctx.cutter.profile().max_radius() + tolerance;
+    let bottom = trace.final_level - tolerance;
+    let top = trace.start_level.max(trace.final_level) + radius;
+    let lift = |point: Point2, level: f64| {
+        ctx.chart
+            .lift(point, level)
+            .map(|lifted| lifted.point)
+            .map_err(|error| {
+                trace_error(
+                    ctx,
+                    None,
+                    PlanErrorKind::InvalidInput,
+                    &format!("The trace guide leaves its plane: {error}"),
+                )
+            })
+    };
+    // A convex prism over a chart polygon, its outward planes lifted.
+    let prism = |corners: &[Point2]| -> Result<Option<RemovalVolume>, PlanError> {
+        let mut planes = Vec::with_capacity(corners.len() + 2);
+        let mut bounds: Option<Aabb3> = None;
+        let mut include = |point: Point3| {
+            bounds = Some(match bounds {
+                None => Aabb3 {
+                    min: point,
+                    max: point,
+                },
+                Some(mut bounds) => {
+                    bounds.min = bounds.min.min(point);
+                    bounds.max = bounds.max.max(point);
+                    bounds
+                }
+            });
+        };
+        let centre = corners.iter().fold(Point2::ZERO, |sum, p| sum + *p) / corners.len() as f64;
+        for (i, &a) in corners.iter().enumerate() {
+            let b = corners[(i + 1) % corners.len()];
+            let (low, high, side) = (lift(a, bottom)?, lift(a, top)?, lift(b, bottom)?);
+            include(low);
+            include(high);
+            let mut normal = (side - low).cross(high - low);
+            if normal.dot(low - lift(centre, bottom)?) < 0.0 {
+                normal = -normal;
+            }
+            let Some(normal) = Unit3::new(normal) else {
+                continue;
+            };
+            planes.push(RemovalPlane { at: low, normal });
+        }
+        let (mut floor, roof) = (lift(centre, bottom)?, lift(centre, top)?);
+        if let Some(up) = Unit3::new(roof - floor) {
+            // On a bar's cylinder the floor curves away below the plane at
+            // the centre: lower that plane to its lowest corner.
+            let mut sag: f64 = 0.0;
+            for &corner in corners {
+                sag = sag.min(up.get().dot(lift(corner, bottom)? - floor));
+            }
+            floor += up.get() * sag;
+            include(floor);
+            planes.push(RemovalPlane {
+                at: roof,
+                normal: up,
+            });
+            planes.push(RemovalPlane {
+                at: floor,
+                normal: Unit3::new(-up.get()).unwrap_or(up),
+            });
+        }
+        Ok(bounds.and_then(|bounds| RemovalVolume::new(bounds, planes)))
+    };
+    let points = path.points();
+    let mut cells = Vec::new();
+    for pair in points.windows(2) {
+        let along = pair[1] - pair[0];
+        let Some(along) = along.try_normalize() else {
+            continue;
+        };
+        let across = along.perp() * radius;
+        if let Some(cell) = prism(&[
+            pair[0] - across,
+            pair[1] - across,
+            pair[1] + across,
+            pair[0] + across,
+        ])? {
+            cells.push(cell);
+        }
+    }
+    // Circumscribe the cutter so the prism covers every point it reaches.
+    let outer = radius / chipwise_trig::cos(std::f64::consts::PI / VERTEX_SIDES as f64);
+    for &point in points {
+        let corners: Vec<_> = (0..VERTEX_SIDES)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * i as f64 / VERTEX_SIDES as f64;
+                let (sin, cos) = chipwise_trig::sin_cos(angle);
+                point + Point2::new(cos, sin) * outer
+            })
+            .collect();
+        if let Some(cell) = prism(&corners)? {
+            cells.push(cell);
+        }
+    }
+    Ok(cells)
 }
 
 impl Pattern for Trace {
@@ -414,7 +567,170 @@ fn trace_error(
 
 #[cfg(test)]
 mod tests {
+    use chipwise_camcore::{
+        chart::{Chart, CylinderChart, PlaneChart},
+        pipeline::CancellationToken,
+    };
+    use chipwise_cutter::{Cutter, CutterShape};
+    use chipwise_geom::{ChartGeometry as _, Rigid, glam::DQuat, tolerance::ToleranceBudget};
+    use chipwise_toolpath::OpId;
+
     use super::*;
+
+    /// A guide through `points`, plunged in from level zero to `final_level`
+    /// in 0.1 mm steps.
+    fn stroke(points: &[[f64; 2]], final_level: f64) -> Trace {
+        let points = points.iter().copied().map(Point2::from_array).collect();
+        Trace {
+            path: TracePath::Continuous(Polyline2::new(points).unwrap()),
+            start_level: 0.0,
+            final_level,
+            stepdown: 0.1,
+            cut_feed_mm_min: 240.0,
+            plunge_entry_mm_min: Some(80.0),
+            ramp_angle_rad: None,
+        }
+    }
+
+    /// Each pass's number and tips, and the authorized grooves, of
+    /// `pattern` cut with a 0.8 mm ball on `chart`.
+    fn engrave(
+        chart: &dyn Chart,
+        pattern: &Engraving,
+    ) -> (Vec<(u32, Vec<Point3>)>, RemovalVolumes) {
+        let op = OpId("engraving".into());
+        let cutter = Cutter::new(CutterShape::Ball { diameter: 0.8 }, 3.0).unwrap();
+        let tolerance = ToleranceBudget::finishing();
+        let cancellation = CancellationToken::default();
+        let ctx = PatternCtx {
+            op: &op,
+            chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &tolerance,
+            stock: None,
+            depth: 0.0,
+            cancellation: &cancellation,
+        };
+        let passes = pattern
+            .generate(&ctx)
+            .unwrap()
+            .into_iter()
+            .map(|pass| match pass {
+                Pass::Poses { info, samples } => {
+                    (info.id, samples.iter().map(|sample| sample.tip).collect())
+                }
+                _ => panic!("a trace emits poses"),
+            })
+            .collect();
+        (passes, pattern.authorized_removal(&ctx).unwrap())
+    }
+
+    /// Strokes of different depths on a plane are cut level by level, one
+    /// stroke after another, numbered as one operation. Each stroke's
+    /// groove holds every tip it cuts, to its own depth and a cutter radius
+    /// round its segments and corners, and nothing between the strokes.
+    #[test]
+    fn engraving_numbers_each_strokes_levels_and_authorizes_its_own_groove() {
+        let plane = PlaneChart::new(
+            Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+        );
+        let line = stroke(&[[0.0, 0.0], [4.0, 0.0]], -0.3);
+        let bend = stroke(&[[0.0, 2.0], [3.0, 2.0], [3.0, 4.0]], -0.15);
+        let (passes, groove) = engrave(&plane, &Engraving(vec![line, bend]));
+        let numbers: Vec<u32> = passes.iter().map(|pass| pass.0).collect();
+        assert_eq!(numbers, [0, 1, 2, 3, 4]);
+        // Three even levels of the line, then two of the shallower bend.
+        let expected = [
+            (0.0, -0.1),
+            (0.0, -0.2),
+            (0.0, -0.3),
+            (2.0, -0.075),
+            (2.0, -0.15),
+        ];
+        for ((_, tips), (y, level)) in passes.iter().zip(expected) {
+            let last = tips.last().unwrap();
+            assert!((last.z - level).abs() < 1e-9, "{last} at {level}");
+            assert!(
+                (tips[0].y - y).abs() < 1e-9,
+                "{} starts stroke {y}",
+                tips[0]
+            );
+        }
+        assert!(
+            passes
+                .iter()
+                .flat_map(|pass| &pass.1)
+                .all(|&tip| groove.contains(tip))
+        );
+        // A slab per segment and a prism per vertex: 1 + 2 and 2 + 3.
+        assert_eq!(groove.cells().count(), 8);
+        for (point, inside) in [
+            ([2.0, 0.0, -0.3], true),
+            ([2.0, 0.0, 0.3], true),
+            ([2.0, 0.0, 0.5], false),
+            ([2.0, 1.0, -0.1], false),
+            ([1.5, 2.0, -0.1], true),
+            ([1.5, 2.0, -0.3], false),
+            ([4.3, 0.0, -0.1], true),
+            ([4.5, 0.0, -0.1], false),
+            // Outside both segments of the bend, within its corner's reach.
+            ([3.25, 1.75, -0.1], true),
+            ([3.35, 1.65, -0.1], false),
+        ] {
+            assert_eq!(
+                groove.contains(Point3::from_array(point)),
+                inside,
+                "{point:?}"
+            );
+        }
+    }
+
+    /// On a bar, a ring and a helix of different depths are numbered on
+    /// from each other, and their grooves follow the bar's surface down to
+    /// each one's own floor. A guide measured modulo the bar's turn
+    /// authorizes no groove.
+    #[test]
+    fn engraving_on_a_bar_lifts_each_groove_through_the_cylinder() {
+        let bar = CylinderChart::new(Point3::ZERO, Unit3::X, 3.0, 0.0).unwrap();
+        let ring: Vec<_> = (0..=6).map(|i| [2.0, f64::from(i) - 3.0]).collect();
+        let helix: Vec<_> = (0..=4)
+            .map(|i| [-2.0 + 0.375 * f64::from(i), -1.0 + 0.5 * f64::from(i)])
+            .collect();
+        let pattern = Engraving(vec![stroke(&ring, -0.1), stroke(&helix, -0.2)]);
+        let (passes, groove) = engrave(&bar, &pattern);
+        let numbers: Vec<u32> = passes.iter().map(|pass| pass.0).collect();
+        assert_eq!(numbers, [0, 1, 2]);
+        assert!(
+            passes
+                .iter()
+                .flat_map(|pass| &pass.1)
+                .all(|&tip| groove.contains(tip))
+        );
+        assert_eq!(groove.cells().count(), (6 + 7) + (4 + 5));
+        let at = |u: f64, v: f64, level: f64| bar.lift(Point2::new(u, v), level).unwrap().point;
+        for (point, inside) in [
+            (at(2.0, 0.0, -0.1), true),
+            (at(2.0, 0.0, 0.3), true),
+            (at(2.0, 0.0, 0.5), false),
+            (at(2.0, 0.0, -0.3), false),
+            (at(-1.25, 0.0, -0.2), true),
+            (at(-1.25, 0.0, -0.3), false),
+            (at(0.7, 0.0, -0.05), false),
+        ] {
+            assert_eq!(groove.contains(point), inside, "{point}");
+        }
+
+        let wrapped = Trace {
+            path: TracePath::ShortestWrap(
+                Polyline2::new(vec![Point2::ZERO, Point2::new(0.0, 2.0)]).unwrap(),
+            ),
+            ..stroke(&ring, -0.1)
+        };
+        let (passes, groove) = engrave(&bar, &Engraving(vec![wrapped]));
+        assert_eq!(passes.len(), 1);
+        assert_eq!(groove.cells().count(), 0);
+    }
 
     /// A ramp falls along the guide, turns back at its far end, and returns
     /// to the start at the level once it reaches it.

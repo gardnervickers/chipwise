@@ -95,19 +95,25 @@ pub fn plan_blocker_holds(kind: &str) -> bool {
     matches!(kind, "fixture" | "collision")
 }
 
-/// One thing that holds posting, as one line, and the setup whose program
-/// it holds: `None` holds every setup.
+/// A blocker that holds posting, as the planner or the host reports it:
+/// its kind, one line, and the setup whose program it holds (`None` holds
+/// every setup). Decisions read the kind; the line is only shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Hold {
     pub setup: Option<String>,
+    pub kind: String,
     pub text: String,
 }
 
+/// The kind of the hold an empty program makes.
+pub const NO_PROGRAM: &str = "no_program";
+
 impl Hold {
-    pub fn new(setup: Option<String>, text: impl Into<String>) -> Self {
+    pub fn new(setup: Option<String>, kind: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             setup,
+            kind: kind.into(),
             text: text.into(),
         }
     }
@@ -123,14 +129,14 @@ impl Hold {
 /// [plan_blocker_holds], scoped to the setup it or its toolpath is in.
 pub fn plan_holds(planned: &Planned) -> Vec<Hold> {
     if !planned.has_toolpaths() {
-        return vec![Hold::new(None, NO_TOOLPATHS)];
+        return vec![Hold::new(None, NO_PROGRAM, NO_TOOLPATHS)];
     }
     planned.readiness["blockers"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|blocker| blocker["kind"].as_str().is_some_and(plan_blocker_holds))
-        .map(|blocker| {
+        .filter_map(|blocker| {
+            let kind = blocker["kind"].as_str().filter(|kind| plan_blocker_holds(kind))?;
             let target = &blocker["target"];
             let setup = target["setup"].as_str().map(str::to_owned).or_else(|| {
                 let op = target["op"].as_str()?;
@@ -141,7 +147,11 @@ pub fn plan_holds(planned: &Planned) -> Vec<Hold> {
                     .find(|operation| operation.id == op)
                     .map(|operation| operation.setup.clone())
             });
-            Hold::new(setup, blocker["text"].as_str().unwrap_or_default())
+            Some(Hold::new(
+                setup,
+                kind,
+                blocker["text"].as_str().unwrap_or_default(),
+            ))
         })
         .collect()
 }
@@ -201,10 +211,10 @@ mod tests {
 
     #[test]
     fn a_hold_about_a_setup_holds_only_that_setup() {
-        let top = Hold::new(Some("top".into()), "A gouge");
+        let top = Hold::new(Some("top".into()), "fixture", "A fixture overlaps the stock");
         assert!(top.holds("top"));
         assert!(!top.holds("bottom"));
-        assert!(Hold::new(None, NO_TOOLPATHS).holds("bottom"));
+        assert!(Hold::new(None, NO_PROGRAM, NO_TOOLPATHS).holds("bottom"));
     }
 
     #[test]

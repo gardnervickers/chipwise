@@ -2515,93 +2515,6 @@ impl<'a> Checks<'a, '_, '_> {
         })
     }
 
-    pub(super) fn resolved_curves_clear(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
-        if self.scene_checked && self.avoid.is_none() {
-            // Resolution checked chart curves and fitted replacements in
-            // this same fixed scene. Stock is checked separately below.
-            return Ok(());
-        }
-        let curves: Vec<_> = pass
-            .curves
-            .iter()
-            .zip(pass.samples.windows(2))
-            .filter(|(curve, pair)| {
-                !matches!(curve, Curve3::Line { .. }) && pair[1].kind.is_cutting()
-            })
-            .map(|(&curve, pair)| FixedAxisCurve::new(curve, pair[0].axis))
-            .collect();
-        let check = |curve: &FixedAxisCurve| {
-            self.env.cancellation.check(&self.job.op, Stage::Linking)?;
-            if let Some(avoid) = &self.avoid
-                && let Some(hit) = avoid
-                    .scenes
-                    .sweep_hit(self.env.assembly, curve, self.sweep())
-                    .map_err(|error| self.contact(curve.pose(0.0).tip, error))?
-            {
-                return Err(hit.error(self.job, Stage::Linking, Some(pass.info.id)));
-            }
-            if let Some(at) = self.fixed_scene_blocked_at(curve)? {
-                Err(self.error(
-                    at,
-                    PlanErrorKind::CollisionUnresolved,
-                    "A curved cutting move cannot clear the part and fixed obstacles.",
-                ))
-            } else {
-                Ok(())
-            }
-        };
-        if curves.len() < 2 {
-            return curves.iter().try_for_each(check);
-        }
-        let mut results: Vec<_> = curves
-            .iter()
-            .map(|_| {
-                (
-                    self.env.cancellation.check(&self.job.op, Stage::Linking),
-                    PlanWork::default(),
-                )
-            })
-            .collect();
-        let mut pending: Vec<_> = curves
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| results[*i].0.is_ok())
-            .collect();
-        if let Some(avoid) = &self.avoid {
-            let motions: Vec<_> = pending.iter().map(|&(_, curve)| curve).collect();
-            let hits = avoid
-                .scenes
-                .sweep_hits(self.env.assembly, &motions, self.sweep());
-            for (&(i, curve), (hit, work)) in pending.iter().zip(hits) {
-                results[i].1.merge(work);
-                results[i].0 = match hit {
-                    Err(error) => Err(self.contact(curve.pose(0.0).tip, error)),
-                    Ok(Some(hit)) => Err(hit.error(self.job, Stage::Linking, Some(pass.info.id))),
-                    Ok(None) => Ok(()),
-                };
-            }
-        }
-        pending.retain(|&(i, _)| results[i].0.is_ok());
-        let motions: Vec<_> = pending.iter().map(|&(_, curve)| curve).collect();
-        for ((i, _), (outcome, work)) in pending.into_iter().zip(self.fixed_scene_batch(&motions)) {
-            results[i].1.merge(work);
-            results[i].0 = match outcome {
-                Err(error) => Err(error),
-                Ok(Some(at)) => Err(self.error(
-                    at,
-                    PlanErrorKind::CollisionUnresolved,
-                    "A curved cutting move cannot clear the part and fixed obstacles.",
-                )),
-                Ok(None) => Ok(()),
-            };
-        }
-        for (result, work) in results {
-            stats::record(|total| total.merge(work));
-            result?;
-        }
-        Ok(())
-    }
-
     pub(super) fn explicit_links_clear(&self, pass: &ResolvedPass) -> Result<bool, PlanError> {
         if pass
             .samples
@@ -2684,7 +2597,9 @@ impl<'a> Checks<'a, '_, '_> {
                 // A resolver-checked retrace already cleared the fixed scene
                 // as a cut or a link. Match the exact swept line and require
                 // the prior cutting move here to certify stock in this piece.
-                let fixed_certified = covered && self.scene_checked && self.avoid.is_none();
+                // A cleared plane's footprint certifies stock only: the
+                // shank and holder over it still meet the fixed scene.
+                let fixed_certified = retrace && self.scene_checked && self.avoid.is_none();
                 if curve.length() == 0.0
                     || (!covered
                         && !self.stock_clear(

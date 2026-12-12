@@ -13,6 +13,15 @@ small{font-size:11px;letter-spacing:1.4px;font-weight:750;color:#067467}
 main{padding:16px;margin:18px 0;background:white;border:1px solid #d3dfe0;border-radius:12px}
 #key{justify-content:flex-start;font-size:13px}
 #key span::before{content:"";display:inline-block;width:12px;height:4px;background:var(--ink);margin:0 6px 3px 0}
+#meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:24px;padding:12px 0 19px}
+#meters output{font-size:16px}
+#meters p{font-size:12px;margin-bottom:0}
+.track{position:relative;height:8px;background:#e3ebec;border-radius:3px;margin-top:5px}
+.track::after{content:"";position:absolute;left:80%;top:-3px;height:14px;border-left:2px solid #17333c}
+.track i{display:block;height:100%;border-radius:3px}
+.track.unknown{background:repeating-linear-gradient(120deg,#f6f8f8 0 5px,#dce4e6 5px 7px)}
+.unknown::after{display:none}
+button{font:inherit;font-weight:600;border:1px solid #b2cdce;border-radius:5px;background:white;color:#12675d;padding:4px 10px;cursor:pointer}
 #scroll{overflow-x:auto}
 #chart{position:relative;min-width:610px;margin:12px 0 4px}
 canvas{display:block;width:100%;height:484px;cursor:crosshair;touch-action:pan-y}
@@ -32,6 +41,10 @@ footer{font-size:13px}
 <div><strong id="count"></strong><p id="density"></p><p id="volume"></p></div>
 </header>
 <main>
+<div class="row"><small>SIMULATED LOAD &nbsp; / &nbsp; <span id="clock"></span></small>
+<div>Tick marks show 100% of each limit &nbsp; <button id="peak">Jump to peak force</button></div></div>
+<div id="meters"></div>
+<p id="times"></p><p id="distribution"></p>
 <div id="key">
 <span style="--ink:#087868">Programmed cut</span><span style="--ink:#3558c7">Suggested feed</span>
 <span style="--ink:#c74024">Limit exceeded</span><span style="--ink:#99abb3">Air</span>
@@ -62,10 +75,22 @@ const rows = report.samples;
 const fmt = (v, digits=3) => Number.isFinite(v) ? Number(v.toPrecision(digits)).toString() : "—";
 const set = (id, text) => el(id).textContent = text;
 set("tool", [report.machine, report.tool, report.material].join(" · "));
+const {cutting_s, air_s, unknown_s, overload_duration_s, spindle_pct, force_n} = report.summary;
+set("times", "Cutting " + fmt(cutting_s,4) + " s · Air " + fmt(air_s,4) + " s · Unknown " +
+  fmt(unknown_s,4) + " s · Above spindle capacity " + fmt(overload_duration_s,4) + " s");
+const distribution = (label, stats, unit) => label + (stats ?
+  " mean " + fmt(stats.mean) + unit + " · SD " + fmt(stats.std_dev) + unit +
+  " · P95 " + fmt(stats.p95) + unit + " · peak " + fmt(stats.peak) + unit : " statistics unavailable");
+set("distribution", distribution("Spindle",spindle_pct,"%") + "   /   " + distribution("Force",force_n," N"));
+const over = rows.filter(s => s.reading.status === "exceeds_limits");
+const knownLength = rows.every(s => Number.isFinite(s.distance_mm) && s.reading.loads);
 set("count", rows.length.toLocaleString() + " samples · " +
-  rows.filter(s => s.reading.status === "exceeds_limits").length + " over limit");
-set("density", "Requested pitch " + report.pitch_mm + " mm · Path step " + report.path_step_mm +
-  " mm · Axial step " + report.axial_step_mm + " mm · " + report.angular_samples + " angles");
+  (knownLength ? fmt(over.reduce((length,s)=>length+s.distance_mm,0),4)+" mm estimated over limit" :
+    over.length+" samples over limit · partial coverage"));
+const pitch = report.pitch_mm ? "Requested pitch " + report.pitch_mm + " mm · " : "";
+const step = report.path_step_mm ? "Path step " + report.path_step_mm + " mm" : "One base probe per move";
+set("density", pitch + step + (report.adaptive_step_mm ? " → " + report.adaptive_step_mm + " mm" : "") +
+    " · Axial step " + report.axial_step_mm + " mm · " + report.angular_samples + " angles");
 set("volume", "Stock removal " + fmt(report.stock_removed_mm3,5) + " mm³ · Integrated prediction " +
   (report.predicted_removed_mm3 == null ? "unavailable" : fmt(report.predicted_removed_mm3,5) + " mm³"));
 if (!rows.length) {
@@ -99,9 +124,35 @@ if (!rows.length) {
   const left = 200, end = rows.at(-1).time_s || 1;
   let width;
   const x = s => left + s.time_s / end * width;
+  const meters = [
+    ["Peak cutter force","peak_resultant_force_n","N"],
+    ["Mean spindle power","power_kw","kW"],
+    ["Mean spindle torque","torque_nm","N·m"]
+  ].map(([title,id,unit]) => {
+    const card = document.createElement("div");
+    card.innerHTML = '<div class="row"><strong></strong><output></output></div><div class="track"><i></i></div><p></p>';
+    card.querySelector("strong").textContent = title;
+    el("meters").append(card);
+    return r => {
+      const value = r.loads?.[id], limit = r.margins.find(m=>m.id===id)?.bound;
+      const known = Number.isFinite(value) && Number.isFinite(limit);
+      const pct = 100*value/limit;
+      const ink = value > limit ? red : teal;
+      const label = card.querySelector("output"), bar = card.querySelector("i");
+      label.textContent = known ? fmt(pct,4)+"%" : "—";
+      label.style.color = ink;
+      bar.parentElement.classList.toggle("unknown",!known);
+      bar.style.width = (known ? Math.min(100,0.8*pct) : 0)+"%";
+      bar.style.background = ink;
+      card.querySelector("p").textContent = !Number.isFinite(value) ? "Load unavailable" :
+        fmt(value,4)+" "+unit + (known ? " of "+fmt(limit,4)+" "+unit : " · No limit supplied");
+    };
+  });
   function select(index) {
     const s = rows[index], r = s.reading;
     position.value = index;
+    set("clock",s.time_s.toFixed(3)+" s");
+    meters.forEach(update=>update(r));
     el("cursor").style.left = x(s) + "px";
     tracks.forEach(([,read], i) => values[i].textContent = fmt(read(s), 5));
     set("suggested", "Suggested " + fmt(r.suggested_feed_mm_min, 5));
@@ -112,9 +163,10 @@ if (!rows.length) {
       " · XYZ " + s.tip_mm.map(v => v.toFixed(3)).join(" / ") + " mm · " + fmt(s.rpm, 6) + " rpm");
     const checks = {min_rpm:"minimum RPM",max_rpm:"maximum RPM",center_feed_mm_min:"center feed",
       power_kw:"power",torque_nm:"torque",min_peak_chip_mm:"minimum chip",max_peak_chip_mm:"maximum chip",
-      peak_resultant_force_n:"peak force",deflection_mm:"deflection",stress_mpa:"stress"};
+      peak_resultant_force_n:"peak force",thrust_n:"axial thrust",deflection_mm:"deflection",stress_mpa:"stress"};
     const details = r.loads && r.coverage==="resolved" ?
       ["MRR " + fmt(r.loads.mrr_cm3_min,4) + " cm³/min", "Peak chip " + fmt(r.loads.max_chip_mm*1000,4) + " µm"] : [];
+    if (r.loads?.thrust_force_n > 0) details.push("Mean thrust " + fmt(r.loads.thrust_force_n,4) + " N");
     if (r.controlling) details.push("Closest limit at commanded feed · " + checks[r.controlling]);
     if (r.reason) details.push(r.reason);
     set("detail", details.join("   /   "));
@@ -161,7 +213,7 @@ if (!rows.length) {
           if (!Number.isFinite(v)) {prev = null; continue;}
           const y = bottom - v/(max||1)*65;
           // A line stays inside one lowered move and one coverage state.
-          if (prev && prev.op === s.op && prev.span === s.span && prev.item === s.item &&
+          if (prev && prev.path_index === s.path_index && prev.span === s.span && prev.item === s.item &&
               prev.lowered_move === s.lowered_move && prev.reading.coverage === s.reading.coverage)
             ctx.lineTo(x(s), y);
           else ctx.moveTo(x(s),y);
@@ -174,8 +226,10 @@ if (!rows.length) {
     select(Number(position.value));
   }
   position.max = rows.length-1;
-  position.value = rows.reduce((best,s,i) =>
+  const peak = rows.reduce((best,s,i) =>
     (s.reading.loads?.peak_resultant_force_n || 0) > (rows[best].reading.loads?.peak_resultant_force_n || 0) ? i : best, 0);
+  position.value = peak;
+  el("peak").onclick = () => select(peak);
   position.oninput = () => select(Number(position.value));
   function inspect(event) {
     const time = (event.offsetX-left)/width*end;

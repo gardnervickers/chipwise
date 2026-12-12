@@ -120,6 +120,8 @@ export const api = {
   async built(id: Id, rev: number, opId?: string, signal?: AbortSignal) {
     return decodeToolpaths(await request(query(job(id, '/built'), {rev, op: opId}), {signal}));
   },
+  loads: (id: Id, rev: number, setup: string, built: number | undefined, signal: AbortSignal) =>
+    request(query(job(id, '/sim/loads'), {rev, setup, built}), {signal}),
   simUrl: (id: Id, rev: number, setup: string, resolution?: number) => url(query(job(id, '/sim'), {rev, setup, resolution})),
   settings: (id: Id, body: any) => request(job(id, '/settings'), {method: 'PATCH', body}),
   fixtures: (id: Id, body: any) => request(job(id, '/fixtures'), {method: 'PUT', body}),

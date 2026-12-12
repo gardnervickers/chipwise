@@ -325,6 +325,86 @@ pub(crate) fn above(
     })
 }
 
+/// How far above the plane a floor proof starts, in millimetres: the
+/// replay's own contact resolution. Posting moves a cut's end face by half
+/// an output step, a twentieth of this at 0.0001 mm.
+const FLOOR_PROOF_OFFSET_MM: f64 = 1e-3;
+
+/// See [crate::StockView::section_near].
+pub(crate) fn near(
+    model: &impl StockModel,
+    frame: &PlaneFrame,
+    clip: Option<Aabb2>,
+    pitch: f64,
+    band: f64,
+) -> Result<Arc<PlaneSection>> {
+    positive(pitch, "Section pitch must be positive and finite")?;
+    positive(band, "Section band must be positive and finite")?;
+    if let Some(rect) = clip {
+        Grid2::new(rect, [1, 1])?;
+    }
+    let mut key = frame_key(frame);
+    key.extend([pitch.to_bits(), band.to_bits(), 2]);
+    key.extend(clip.into_iter().flat_map(rect_key));
+    crate::cached(model.cache().map(|cache| &cache.planes), key, || {
+        let inverse = frame.inverse();
+        let points =
+            corners(model.bounds()).map(|p| inverse.apply_point(PointIn::new(p)).into_inner());
+        if points.iter().any(|p| !p.is_finite()) {
+            return Err(StockError::InvalidInput(
+                "Unrepresentable plane chart coordinates",
+            ));
+        }
+        let extent = Aabb3::from_points(points);
+        let domain = intersect(
+            Aabb2 {
+                min: extent.min.truncate(),
+                max: extent.max.truncate(),
+            },
+            clip,
+        );
+        // Only stock reaching into the band can have its top there.
+        let Some(domain) = domain
+            .filter(|_| !model.is_empty() && extent.max.z >= -band && extent.min.z <= band)
+        else {
+            return Ok(PlaneSection {
+                region: Region2::default(),
+            });
+        };
+        let up = frame
+            .apply_unit(chipwise_geom::UnitIn::new(Unit3::Z))
+            .into_inner();
+        let proof = band - FLOOR_PROOF_OFFSET_MM;
+        // A read that fails counts as stock, and is reported.
+        let failed = std::sync::OnceLock::new();
+        let above = |point: Point3| {
+            model.has_material_above(point, up).unwrap_or_else(|error| {
+                let _ = failed.set(error);
+                true
+            })
+        };
+        let lattice = Lattice::sample(domain, pitch, false, |p| {
+            let on = lift(frame, p);
+            above(on - up.get() * band)
+                && !above(on + up.get() * band)
+                && !(proof > 0.0
+                    && model.floor_cleared(on + up.get() * FLOOR_PROOF_OFFSET_MM, up, proof))
+        })?;
+        let tolerance = pitch * 1e-7;
+        let contours = lattice
+            .loops()
+            .into_iter()
+            .filter_map(|(_, boundary)| contour(boundary.points, tolerance).transpose())
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(error) = failed.into_inner() {
+            return Err(error);
+        }
+        Ok(PlaneSection {
+            region: Region2::from_contours(contours, tolerance).map_err(geometry)?,
+        })
+    })
+}
+
 fn box_projection(bounds: Aabb3, frame: &PlaneFrame, domain: Aabb2) -> Vec<Point2> {
     // Eliminate the axial coordinate from the box half-spaces and z >= 0.
     // In the projection every lower bound on z must be below every upper bound.

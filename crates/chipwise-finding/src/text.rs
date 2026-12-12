@@ -54,6 +54,15 @@ pub(crate) fn line(finding: &Finding) -> String {
                 None => "Simulation unavailable".into(),
             };
         }
+        known if *known == code::SWEEP_BUDGET => {
+            "The program is too long or too finely divided to simulate past this move"
+        }
+        known if *known == code::VERIFICATION_PENDING => {
+            "Run verification for the current job revision"
+        }
+        known if *known == code::PROGRAM_DIFFERS => {
+            "This program differs from the one verification replayed. Verify again."
+        }
         // A condition its own layer names: that layer's words, or failing
         // those the code, so nothing is ever shown blank.
         other => return detail.map_or_else(|| other.to_string(), str::to_owned),

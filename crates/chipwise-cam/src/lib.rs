@@ -58,7 +58,7 @@ pub use fixtures::{Fixture, FixtureKind, Fixtures};
 
 pub use chipwise_camcore::pipeline::CancellationToken;
 use chipwise_post::{PostOptions, tcp};
-use chipwise_toolpath::{CoolantMode, MachineEvent, Span, Toolpath};
+use chipwise_toolpath::{CoolantMode, Span, Toolpath};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1123,6 +1123,8 @@ fn plan_job(
         ..Default::default()
     };
     let coolant = settings::coolant_setting(&job, machine, dialect.as_ref(), &tcp_options);
+    let coolant_unavailable =
+        |mode| settings::coolant_unavailable(mode, machine, dialect.as_ref(), &tcp_options);
     let effective_coolant = coolant.value;
     let coolant_details = json!(coolant);
     let effective_post_options = settings::post_options(&job, effective_coolant)?;
@@ -1286,6 +1288,8 @@ fn plan_job(
     });
     let mut programs = Vec::with_capacity(job.setups.len());
     let mut cutting_operations = HashSet::new();
+    // Why a published path's coolant was posted off, by operation.
+    let mut coolant_off = HashMap::new();
     let mut operation_outcomes: Vec<OperationOutcome> = Vec::with_capacity(job.operations.len());
     let mut blocking_reasons = Vec::new();
     let mut blockers = Vec::new();
@@ -1314,13 +1318,11 @@ fn plan_job(
             &machine_profile,
             registry.revision,
             stock_builder.identity(),
-            // What the cut calculations read of the coolant setting; which
-            // modes the post cannot command names the post and is left out.
-            (
-                &coolant_details["value"],
-                &coolant_details["source"],
-                &coolant_details["reason"],
-            ),
+            // What the cut calculations read of the coolant setting. Its
+            // reason and the modes the post cannot command name the post
+            // and are left out: they are shown, read fresh on every plan,
+            // and a planner that reads them is keyed by its read.
+            (&coolant_details["value"], &coolant_details["source"]),
         )
     });
     let mut job_stock =
@@ -1790,6 +1792,7 @@ fn plan_job(
                         target,
                         job_inputs(),
                         &mut job_stock,
+                        &coolant_unavailable,
                     );
                     // A holder or spindle nose that hits something can often be
                     // lifted over it with a longer automatically sized tool.
@@ -1823,6 +1826,7 @@ fn plan_job(
                             target,
                             job_inputs(),
                             &mut job_stock,
+                            &coolant_unavailable,
                         );
                         activity.time_ms += retry_activity.time_ms;
                         cache.check_canceled()?;
@@ -2152,6 +2156,9 @@ fn plan_job(
                             pass,
                         });
                     }
+                    if let Some(reason) = planned.coolant_off {
+                        coolant_off.insert(id.clone(), reason);
+                    }
                     toolpaths.push(path);
                 }
             }
@@ -2455,11 +2462,12 @@ fn plan_job(
         .map(|op| (op.id.as_str(), op))
         .collect();
     // A coolant the machine or the post cannot give is a warning (Gardner,
-    // 2026-12-09): the toolpath is posted with the coolant off instead, and
-    // the line says so.
+    // 2026-12-09): the toolpath is posted with the coolant off instead, as
+    // it was published, and the line says so. The setting is named first,
+    // then what the path asked for.
     let mut coolant_blocked = HashSet::new();
-    for program in &mut programs {
-        for path in &mut program.toolpaths {
+    for program in &programs {
+        for path in &program.toolpaths {
             let id = path.op.0.clone();
             let setting = operations
                 .get(id.as_str())
@@ -2468,22 +2476,11 @@ fn plan_job(
                         .ok()
                 })
                 .unwrap_or_else(|| settings::toolpath_coolant(effective_coolant));
-            let unavailable =
-                |mode| settings::coolant_unavailable(mode, machine, dialect.as_ref(), &tcp_options);
-            let events = path.spans.iter().filter_map(|span| match span {
-                Span::Event(MachineEvent::Coolant(mode)) => Some(*mode),
-                _ => None,
-            });
-            let Some(reason) = std::iter::once(setting).chain(events).find_map(unavailable) else {
+            let Some(reason) =
+                coolant_unavailable(setting).or_else(|| coolant_off.get(&id).cloned())
+            else {
                 continue;
             };
-            for span in &mut path.spans {
-                if let Span::Event(MachineEvent::Coolant(mode)) = span
-                    && unavailable(*mode).is_some()
-                {
-                    *mode = CoolantMode::Off;
-                }
-            }
             if coolant_blocked.insert(id.clone()) {
                 blockers.push(json!({
                     "kind":"unsupported_coolant", "severity":"warning",

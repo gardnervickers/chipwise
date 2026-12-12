@@ -17,6 +17,8 @@ use super::{
 };
 
 const ENVELOPE: f64 = RADIUS + ECCENTRICITY;
+/// Stock left on the lobe by every rough here, in mm.
+const ALLOWANCE: f64 = 0.3;
 
 /// Rough the lobe out of a bar of this radius with a flat end mill, in levels
 /// of this stepdown over this axial reach, through the gate.
@@ -101,7 +103,7 @@ fn rough_lobe_with(
     };
     let mut op = operation(&case, "rotary-rough", &chart, &pattern, &SolverAxes);
     op.depth = pattern.bottom_level;
-    op.allowance = 0.3;
+    op.allowance = ALLOWANCE;
     let mut link_options = stock_entry();
     link_options.ordering = rough::link_options().ordering;
     let report = run(&Slice {
@@ -137,6 +139,30 @@ fn cuts(report: &GateRun) -> Vec<(Point3, Unit3)> {
         .collect()
 }
 
+/// Every level of a rough from the bar down to `bottom_radius` in even steps
+/// of at most `stepdown` is cut where the lobe, with the allowance on it,
+/// lies below it: some cutting tip sits on the level's radius, `raised`
+/// above it, within the planner's profile fit.
+fn every_level_is_cut(
+    samples: &[(Point3, Unit3)],
+    [bar_radius, bottom_radius]: [f64; 2],
+    stepdown: f64,
+    raised: f64,
+) {
+    let count = ((bar_radius - bottom_radius) / stepdown).ceil();
+    let radii: Vec<_> = samples.iter().map(|(tip, _)| tip.y.hypot(tip.z)).collect();
+    for index in 1..=count as u32 {
+        let level = bar_radius - (bar_radius - bottom_radius) * f64::from(index) / count + raised;
+        // The lobe's lowest point is 7 mm from the axis.
+        if level > RADIUS - ECCENTRICITY + ALLOWANCE {
+            assert!(
+                radii.iter().any(|radius| (radius - level).abs() < 0.03),
+                "no cut at {level} mm"
+            );
+        }
+    }
+}
+
 /// Rough the lobe out of a larger bar: every level is cut from just under
 /// the bar down to the lobe, the tool stays radial, and the posted, replayed
 /// program removes stock and never gouges. The cuts are straight strokes:
@@ -156,6 +182,7 @@ fn level_strokes_rough_the_lobe_without_gouging() {
         (low.min(r), high.max(r))
     });
     assert!(low < 7.5 && high > 11.5, "{low}..{high}");
+    every_level_is_cut(&samples, [13.0, RADIUS - ECCENTRICITY], 1.0, 0.0);
     // Most moves hold the rotary still.
     let turning = samples
         .windows(2)
@@ -177,6 +204,29 @@ fn level_roughing_posts_the_same_bytes_twice() {
     assert_eq!(report.stages.last(), Some(&Stage::Determinism));
 }
 
+/// The same level in rings, run twice: the second run posts the same bytes.
+/// Rings leave the lobe's slope in steps, so the leftover gate fails and the
+/// two runs are compared here rather than by the gate's repeat.
+#[test]
+fn level_rings_post_the_same_bytes_twice() {
+    let run = || {
+        rough_lobe_with(
+            Passes::Around,
+            part().tolerance_mm,
+            [11.2, RADIUS - ECCENTRICITY],
+            0.8,
+            5.0,
+            &[],
+            GateRun::run,
+        )
+        .1
+    };
+    let (first, second) = (run(), run());
+    assert!(first.posted_text.is_some(), "{:?}", first.failure);
+    assert_eq!(first.posted_text, second.posted_text);
+    assert_eq!(first.avoidance, second.avoidance);
+}
+
 /// A rough to 10 mm from the axis, then the whole rough: the second starts
 /// from the stock the first left, so it cuts nothing above what is left.
 #[test]
@@ -184,6 +234,8 @@ fn a_later_rough_skips_what_an_earlier_one_removed() {
     // The first stops short of the lobe, so only its leftover gate fails.
     let (_, first) = rough_lobe_to(13.0, 10.0, 0.8, 1.0, &[], GateRun::run);
     assert!(first.canonical.is_some(), "{:?}", first.failure);
+    // A bottom above the lobe's lowest point: every level down to it is cut.
+    every_level_is_cut(&cuts(&first), [13.0, 10.0], 1.0, 0.0);
     let earlier = [chipwise_camcheck::Operation {
         path: first.canonical.clone().unwrap(),
         allowance_mm: 0.3,
@@ -213,28 +265,44 @@ fn a_later_rough_skips_what_an_earlier_one_removed() {
     assert_eq!(between(&second), 0);
 }
 
-/// The same rough in rings around the axis: the rotary turns through the
-/// cuts, which stay at their levels, every level is cut, and the replayed
-/// program never gouges. Rings stop where the lobe stands above a level,
+/// The same rough in rings around the axis, with a stepdown that does not
+/// divide the depth: the rotary turns through the cuts, which stay at their
+/// levels, every level is cut, and the posted, replayed program removes
+/// stock and never gouges. Rings stop where the lobe stands above a level,
 /// so they leave its slope in steps of up to a stepdown: only the leftover
 /// gate may fail.
 #[test]
 fn level_rings_rough_the_lobe_without_gouging() {
-    let (_, report) = rough_lobe_with(
+    let stepdown = 1.4;
+    let (case, report) = rough_lobe_with(
         Passes::Around,
         part().tolerance_mm,
         [13.0, RADIUS - ECCENTRICITY],
         0.8,
-        1.0,
+        stepdown,
         &[],
         GateRun::run,
     );
-    assert!(report.posted_text.is_some(), "{:?}", report.failure);
+    // The replay was measured and gated: a failure can only be a gate.
+    assert!(
+        report.stages.contains(&Stage::Simulate),
+        "{:?}",
+        report.failure
+    );
+    let metrics = report.metrics.as_ref().unwrap();
+    assert!(metrics.removed_volume_mm3 > 0.0);
+    assert!(metrics.gouge_max_mm <= case.tolerance_mm);
     for gate in report.gates.iter().filter(|gate| !gate.pass) {
         assert!(gate.name.starts_with("leftover/"), "{gate:?}");
-        assert!(gate.value.is_some_and(|left| left < 1.0 + 0.45), "{gate:?}");
+        assert!(
+            gate.value.is_some_and(|left| left < stepdown + 0.45),
+            "{gate:?}"
+        );
     }
     let samples = cuts(&report);
+    // A ring cannot settle onto the part as a stroke does, so each level's
+    // rings run higher by what the rough leaves on it.
+    every_level_is_cut(&samples, [13.0, RADIUS - ECCENTRICITY], stepdown, ALLOWANCE);
     for (tip, axis) in &samples {
         let radial = Unit3::new(*tip - Point3::new(tip.x, 0.0, 0.0)).unwrap();
         assert!(axis.get().dot(radial.get()) > 1.0 - 1e-9);

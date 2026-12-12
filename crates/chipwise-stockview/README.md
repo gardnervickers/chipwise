@@ -42,6 +42,7 @@ fixed blank. Its `commit` returns `StockError::AnalyticCommit`. Call
 | `StockView::engagement_summary_batch`, `EngagementSummary` | The summary fields of `Engagement` for independent snapshot queries in input order. Convert a full result with `EngagementSummary::from(&engagement)`. |
 | `StockView::commit`, `DexelStock::commit`, `ToolTable`, `CommitOptions` | Validate and replay one `Toolpath`. The trait returns an `Arc<dyn StockView>` successor. The inherent method returns a concrete `DexelStock`. The table maps canonical `ToolId` strings to assemblies and the options carry the tolerance budget, feed assumptions and optional initial spindle RPM. |
 | `commit_with_engagement`, `EngagementSample` | A successor and ordered cutting-pose results against the moving stock. Each sample gives a source span and item, lowered move, time, pose and engagement. |
+| `DexelStock::commit_with_adaptive_engagement` | Same replay and base midpoints as `commit_with_engagement`, with probes near move ends and refinement between differing signed ring contacts. Weight each result by `interval_fraction` of its lowered move. Matching samples cannot exclude a missed feature. |
 | `DexelStock::engagement_along`, `EngagementSeries`, `EngagementSummarySample` | A chronological side table for a candidate `Toolpath` against the incoming stock and the earlier candidate motion. Each sample carries a canonical key, lowered move, time and compact summary. |
 | `CommitRecord`, `StockView::last_commit`, `DexelStock::history` | Latest replay record, when available, with the operation ID, lowered move count, incremental removal estimate, time range, lowering bounds and collision findings. Dexel history is returned in execution order. |
 | `distance_source`, `StockDistance` | A snapshot-bound `chipwise_contact::DistanceSource` for `ObstacleKind::Stock` with point and batch occupancy and nearest-boundary queries. |
@@ -196,9 +197,13 @@ moves and commits, and removal from rapids and non-cutting tool layers. A
 reversal, overlapping lap, or corner keeps all earlier removal. Contact at the
 sample time itself is eligible to count.
 
-A ring samples the profile boundary at its axial band midpoint. A cutting
-radial face uses concentric rings at the same Z. Side samples use the
-normal proportional to `radial − r′(z)·axis`. A probe counts only where the
+A ring samples the profile boundary at its axial band midpoint.
+`axial_mm` and `radial_mm` give the two endpoints in the directed
+profile. The signed `slope` is the local derivative dr/dz at the sample,
+including on curved edges. Side samples use the normal proportional to
+`radial − r′(z)·axis`. A cutting radial face uses concentric annuli at
+the same Z with absent slope. Increasing radius means the face points
+away from the spindle and decreasing radius means it points toward it. A probe counts only where the
 instantaneous velocity has a positive component along that normal and stock
 contains the probe. A horizontal full slot has a leading 180° angle and a straight
 wall cut at immersion `ae` has `acos(1 − ae/r)` on its material side.
@@ -215,12 +220,25 @@ nonempty zero-height band at the tip.
 Angles are in radians. Lengths are in millimetres, with axial coordinates
 measured from the tip toward the spindle. Path times are in seconds on the
 incoming stock's clock. Every full-result band retains sorted intervals in
-`[-π,π]`. For dexel stock a ring
-is marked `Unresolved` if its height is within `eₛ` of the profile's
-lowest point or its leading sector centres bracket a material-to-air
-transition within `±eₛ` along the tool axis, with the upper probe still in
-the original analytic blank. This detects a machined floor. The known
-boundary of the original blank is excluded from the floor test.
+`[-π,π]`. For sampled stock, a sector contributes to an engaged
+ring's resolution check only if it contributes material at the ring's
+height. A nearby cleared sector can have material below the tool tip
+without casting doubt on the cut in a neighbouring sector.
+For radial end faces and side bands advancing axially into stock,
+each engaged sector centre needs material support `eₛ` along the
+outward surface normal. A plunge cuts the material behind the face
+before the current probe time. A thin residual layer near breakthrough
+remains `Unresolved`.
+
+For lateral contact within `eₛ` of the tip the support probe goes
+toward the spindle along the profile at the same angle, so a widening
+nose does not mistake its own interior for a cleared floor. A thin
+graze remains `Unresolved`, even with material below the tool. Farther
+up, an empty upper probe inside the starting blank indicates a possible
+machined floor and marks the ring `Unresolved`. A known outer blank
+boundary is exempt there. A static grid with no known blank boundary
+cannot take that exemption. Resolution describes the sampled contact,
+not accuracy between probes or eligibility to speed up.
 The maximum angle is the largest sum of widths on any engaged **resolved**
 ring. `ae` takes the maximum `r·(1−cos(min(π, coverage)))` over the same
 set. When all engaged rings are unresolved, the two maxima use those rings
@@ -246,7 +264,7 @@ corresponding scale is `acos(1 − eₛ/r)`. Axial bands can miss contact
 thinner than the axial step. A resolved isolated axial crossing is
 quantized to half the band step, with an additional spatial error from
 projected occupancy for static dexel queries. Sector-centre probes fill an
-occupancy bitmask for each ring. Transition bisections and the paired floor
+occupancy bitmask for each ring. Transition bisections and the axial support
 test retain their point order and short circuit.
 
 Both path queries sample the midpoint of each lowered cutting move by default.

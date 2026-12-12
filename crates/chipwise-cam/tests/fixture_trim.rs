@@ -205,7 +205,77 @@ fn check_fixture_leftover(part: &Part, planned: &Planned, id: &str, fixture: &st
     );
     let case = operation_case(part, planned, id);
     assert!(case.operations[0].path.cutting_length() > 0.0);
+    assert_passes_unbroken(&case.operations[0].path);
     check_posted(&case, spacing, 0.0);
+}
+
+/// Each pass of a level-by-level cut is kept only up to where a fixture
+/// first interrupts it: its cuts run as one unbroken stretch, never
+/// resuming, turning back or returning past what it left.
+fn assert_passes_unbroken(path: &Toolpath) {
+    let cuts: Vec<_> = path
+        .spans
+        .iter()
+        .flat_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves.as_slice(),
+            _ => &[],
+        })
+        .filter(|motion| motion.kind == MoveKind::Cut)
+        .collect();
+    let mut done = std::collections::HashSet::new();
+    for pair in cuts.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        if a.tag.pass == b.tag.pass {
+            let gap = a.curve.end().distance(b.curve.start());
+            assert!(gap < 1e-6, "pass {:?} resumes {gap} mm on", a.tag.pass);
+        } else {
+            assert!(done.insert(a.tag.pass), "pass {:?} resumes", a.tag.pass);
+        }
+    }
+    let last = cuts.last().map(|motion| motion.tag.pass);
+    assert!(last.is_none() || !done.contains(&last.unwrap()));
+}
+
+/// Keepouts along every edge of the stock clip each pass of the face where
+/// it starts, and every later pass runs beside one left out: nothing is
+/// proved, so the face is not released, and the preview shows the
+/// keepouts' collisions.
+#[test]
+fn facing_clipped_where_every_pass_starts_is_held_with_its_collisions() {
+    let (part, mut planner, mut job, id) = coupon_operation(DRILLED_PLATE, "facing");
+    let [ox, oy, oz] = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0])
+        .unwrap()
+        .origin_model;
+    let stock = job.stock.bounds(part.bbox).unwrap();
+    let [x0, y0] = [stock.min[0] - ox, stock.min[1] - oy];
+    let [x1, y1] = [stock.max[0] - ox, stock.max[1] - oy];
+    let [bottom, top] = [part.bbox.min[2] - oz, part.bbox.max[2] - oz + 5.0];
+    let strip = |id: &str, min: [f64; 2], max: [f64; 2]| {
+        json!({
+            "kind":"keepout", "id":id,
+            "min":[min[0], min[1], bottom], "max":[max[0], max[1], top],
+        })
+    };
+    job.fixtures = serde_json::from_value(json!({"items":[
+        strip("K-x0", [x0 - 1.0, y0 - 10.0], [x0 + 1.0, y1 + 10.0]),
+        strip("K-x1", [x1 - 1.0, y0 - 10.0], [x1 + 1.0, y1 + 10.0]),
+        strip("K-y0", [x0 - 10.0, y0 - 1.0], [x1 + 10.0, y0 + 1.0]),
+        strip("K-y1", [x0 - 10.0, y1 - 1.0], [x1 + 10.0, y1 + 1.0]),
+    ]}))
+    .unwrap();
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let outcome = planned
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    assert!(
+        outcome["status"] == "refused"
+            || outcome["errors"]
+                .as_array()
+                .is_some_and(|errors| !errors.is_empty()),
+        "{outcome:?}"
+    );
 }
 
 #[test]
@@ -672,7 +742,9 @@ fn profile_depth_names_the_deepest_loop_kept_over_a_seated_plate() {
             .find(|op| op.id == id)
             .unwrap();
         let depth = &op.readouts["contourDepth"];
-        let floor = depth["floorZ"].as_f64().unwrap();
+        let floor = depth["floorZ"]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{:?}", planned.operation_outcomes));
         assert!((floor - (bottom - 0.1)).abs() < 1e-9, "{depth}");
         let deepest = depth["deepestLoopZ"].as_f64().expect("a complete loop");
         let notes = op.readouts["operationNotes"]

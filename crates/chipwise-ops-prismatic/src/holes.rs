@@ -412,7 +412,13 @@ impl Holes {
         };
         self.validate(job, env)?;
         let Some(StandardChart::Plane(frame)) = job.chart.standard() else {
-            return Err(invalid(job, None, "Hole planning needs a plane chart."));
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::UnsupportedChart,
+                "Hole planning needs a plane chart.",
+            ));
         };
         let zero = job
             .chart

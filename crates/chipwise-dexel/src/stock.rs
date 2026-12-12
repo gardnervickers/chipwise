@@ -56,7 +56,8 @@ const MAX_VOXELS: usize = 64_000_000;
 pub const DENSE_CLASS_LIMIT: usize = 8_000_000;
 const MAX_ARCHIVE_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 const MAX_TILE_INTERVALS: usize = 4_000_000;
-const MAX_SWEEPS: usize = 2_000_000;
+/// The most sweeps one program is cut with.
+pub const MAX_SWEEPS: usize = 2_000_000;
 const MAX_AXIS_CELLS: usize = 2048;
 /// The source of a run that no sweep has removed.
 pub const UNCUT: u32 = u32::MAX;
@@ -320,7 +321,8 @@ impl<'a> StockTransfer<'a> {
         })
     }
 
-    fn bounds(&self) -> (Point, Point) {
+    /// Full transferred replay grid bounds in the new setup frame.
+    pub fn bounds(&self) -> (Point, Point) {
         let old = self.previous.grid;
         self.remount_bounds(old.min, old.max)
     }
@@ -1075,11 +1077,21 @@ pub fn ray_point(grid: Grid, axis: usize, a: usize, b: usize) -> Point {
     point
 }
 
+/// Why a sweep stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SweepCause {
+    /// The program needs more sweeps than [MAX_SWEEPS].
+    Budget,
+    /// Anything else; the message says what.
+    Failed,
+}
+
 /// A failure of the sweep, with the offending move when known. The index
 /// refers to the current input, including when a compiled toolpath was reused.
 #[derive(Debug)]
 pub struct SweepError {
     pub motion: Option<usize>,
+    pub cause: SweepCause,
     pub message: String,
 }
 
@@ -1099,6 +1111,7 @@ impl From<String> for SweepError {
     fn from(message: String) -> Self {
         Self {
             motion: None,
+            cause: SweepCause::Failed,
             message,
         }
     }
@@ -1108,6 +1121,7 @@ impl SweepError {
     fn budget(motion: usize) -> Self {
         Self {
             motion: Some(motion),
+            cause: SweepCause::Budget,
             message: "Program exceeds the simulator sweep budget".into(),
         }
     }

@@ -208,9 +208,12 @@ pub fn plan_with_stats(
     Ok((path, stats))
 }
 
-/// Link caller-supplied pieces. The standard linker rechecks analytic cutting
-/// curves. It relies on resolution for straight cuts against fixed obstacles.
-/// Resolve again after a scene change or edits that invalidate clearance.
+/// Link caller-supplied pieces. Every cutting move, straight or curved, is
+/// rechecked against this environment's fixed scene and the job's avoid
+/// zones before any linker sees it. Pieces edited or resolved in another
+/// scene link when they pass and are refused at linking only when a move is
+/// malformed, collides or gouges. The linker keeps its own stock and
+/// connector checks.
 pub fn link_resolved(
     job: &OpInput<'_>,
     env: &mut PlanEnv<'_>,
@@ -241,16 +244,24 @@ fn finish_plan(
         &mut stats,
         |times| &mut times.linking_ms,
         || {
-            if let Resolution::Current(options) = resolution
-                && options.smoothing.is_none()
-                && !job.fit_located_arcs
-                && job.selection().avoid.is_empty()
-            {
-                // Unmodified chart curves and any joined runs were already checked.
-                linker.link_resolved(ResolvedPasses::new(&resolved.passes, env), job, env)
-            } else {
-                linker.link(&resolved.passes, job, env)
-            }
+            let shortcuts = match resolution {
+                Resolution::Supplied => {
+                    // Supplied pieces may be edited or come from another scene.
+                    linker::check_supplied_cuts(&resolved.passes, job, env)?;
+                    true
+                }
+                // Smoothed and fitted motion, and avoid zones, keep the
+                // linker's own entry screen and link sweeps.
+                Resolution::Current(options) => {
+                    options.smoothing.is_none()
+                        && !job.fit_located_arcs
+                        && job.selection().avoid.is_empty()
+                }
+            };
+            // Resolution swept every cutting move it returns, smoothed, fitted
+            // and joined ones too, in this scene and the job's avoid zones.
+            let passes = ResolvedPasses::new(&resolved.passes, job, env, shortcuts);
+            linker.link_resolved(passes, job, env)
         },
     )?;
     env.progress(0.95, Stage::Validation);
@@ -306,7 +317,10 @@ pub(crate) fn validation_options(env: &PlanEnv<'_>) -> ValidateOptions {
     }
 }
 
-pub(crate) use linker::{FixedAxisCurve, resolved_curve, resolved_spans, validate_resolved_curves};
+pub(crate) use linker::{
+    CutAudit, FixedAxisCurve, Owed, audit_cuts, resolved_curve, resolved_spans,
+    validate_resolved_curves,
+};
 
 pub use env::Projection;
 

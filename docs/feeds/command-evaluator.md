@@ -1,6 +1,6 @@
 # Cutting physics at a commanded feed
 
-[The Rust evaluator](../../crates/chipwise-feeds/src/physics.rs) implements fixed-axis lateral milling from known contact (#416). [Programmed replay](../../crates/chipwise-feeds/src/programmed.rs) covers the existing calculator operations (#414). [The standalone load utility](../../crates/chipwise-loads/README.md) replays native toolpaths using StockView and offers local feed suggestions (#417). Automatic scheduling (#82) remains future work.
+[The Rust evaluator](../../crates/chipwise-feeds/src/physics.rs) implements fixed-axis milling and drilling from known contact (#416, #502). [Programmed replay](../../crates/chipwise-feeds/src/programmed.rs) covers the existing calculator operations (#414). [The standalone load utility](../../crates/chipwise-loads/README.md) replays native toolpaths using StockView and offers local feed suggestions (#417). Automatic scheduling (#82) remains future work.
 
 ## Decision
 
@@ -8,7 +8,7 @@ Keep one Rust load model. Give it the actual motion and a description of materia
 
 Today `evaluate_programmed_cut` evaluates a steady cut at explicit RPM and tool-center feed. The contour-to-center ratio is center distance divided by contour distance over the same time. A straight cut uses 1. For a helix specify which distance includes axial motion. The returned feed refers to the contour. Machine limits use the center rate. Use `command_status()` and `command_violations()` for an edited cut. The older `valid` field also includes search bounds. A positive status only describes limits supplied to this model. The STEP notice retains its separate deflection policy.
 
-The lateral API uses the profile snapshot directly, independently of recommendation bounds. It separates three operations.
+The cutting API uses the profile snapshot directly, independently of recommendation bounds. It separates three operations.
 
 | Operation | Inputs | Outputs |
 | --- | --- | --- |
@@ -18,9 +18,19 @@ The lateral API uses the profile snapshot directly, independently of recommendat
 
 Search and scheduling should use the same evaluation and assessment. Put objectives, material advice, finish preferences, compensation and fallback rules in their callers. A chip target can generate a feed. Replaying that feed cannot apply thinning a second time. Use typed limit identifiers internally and format diagnostics only when exporting a result.
 
-## First supported case
+## Supported cutting geometry
 
-Use a fixed-axis cylindrical end mill in lateral peripheral cutting at constant spindle speed. Assume a rigid stock and tool path, equally spaced teeth, negligible runout, quasi-static forces, negligible change of engagement over one tooth period and small advance relative to cutter radius. Estimate worst phase over a revolution. The model does not predict chatter, fixture slip, elastic redistribution of stock or bottom-edge cutting.
+The analytic lateral model describes a fixed-axis milling edge at constant spindle speed. The cutting envelope can be cylindrical, conical with a cylindrical shoulder, or circularly blended into the flank. The same integration handles flat end mills, square and profiled face mills, ball noses, bull noses and chamfer mills. The simple width/depth input requires a cylinder. Other profiles need actual angular contact by height. Assume a rigid stock and tool path, equally spaced teeth, negligible runout, quasi-static forces, negligible change of engagement over one tooth period and small advance relative to cutter radius. Estimate worst phase over a revolution. The model does not predict chatter, fixture slip, elastic redistribution of stock or chisel-edge extrusion.
+
+Use `Contact::Surface` for plunges, ramps and drills. `PreparedCut::from_profile` accepts sampled cutting surfaces of a supplied revolved tool, including tapers, barrels and undercuts. The caller must provide its actual cutting envelope. A reduced-neck thread head approximates the envelope only and cannot resolve individual thread teeth. Drill feeds must advance axially into the stock. Sampled surfaces provide estimates only and receive no automatic rate suggestions.
+
+A strip follows the profile by Δz toward the spindle and signed Δr outward. Bottom faces run outward and top faces inward. With signed axial fraction u and lateral fraction v = √(1 − u²), integrate the positive part of v cos(θ) Δz − u Δr over occupied angles. Divide by strip length for normal chip advance per unit feed per tooth. Multiply by mean endpoint radius for swept area on axial and mixed moves. A complete axial pass from pilot radius r to R removes π(R² − r²) per unit travel. Curved strips are chord approximations with midpoint helix phase. Refine sampling to check convergence.
+
+Estimated mean thrust magnitude uses half the tangential force weighted by the absolute axial component of the surface normal. A fully engaged symmetric axial cut with multiple teeth cancels transverse beam loading while retaining torque and scalar tooth force. This approximation omits runout, web forces and individual insert geometry. The optional machine thrust limit applies to the estimate. No physical calibration is implied.
+
+For an insert cutter, the flute count is the number of cutting inserts. With no other insert data the face mill has a square shoulder. CAM defaults its helix to zero. A conical rim requires a tip diameter and cone angle. A half angle α measured from the axis gives an entering angle of 90° − α. A rounded edge requires its corner radius. An angle and a corner blend together require more geometry than this model accepts. No individual insert runout or insert-specific force coefficients are inferred.
+
+For each height z, let r(z) be the radius and ds the meridional length. The radial component q = dz/ds scales chip thickness to q times the tooth advance times cos θ. The added edge length cancels q in the projected force integral. We integrate r(z) dz for removed area and ds for mean chip thickness over each signed contact interval. The maximum uses the greatest radial normal within the interval. The effective radius for converting mean power to force is the projected-force-weighted mean of r(z), assuming one specific energy at the station mean chip thickness. The helix has constant lead based on nominal radius. Engagement angles are sampled at each band midpoint. Narrow contacts can be missed. These are quasi-static estimates, particularly near a ball tip where cutting speed approaches zero.
 
 ## Rust interface
 
@@ -46,7 +56,7 @@ Each interval follows rotation, starts within ±2π and ends at a larger unwrapp
 
 Machine checks always apply. Process constraints are opt-in, including deflection. Chip bounds refer to the maximum instantaneous thickness. Negative slack indicates excess in the limit's native units. The controlling check has the smallest fractional slack among known checks. Known violations take precedence over missing predictions, so inspect coverage even on failure.
 
-The current force estimate sums scalar flute loads before maximizing over phase. The stepped beam uses a single load at the volume-weighted centroid. This preserves gaps in the chip integral and phase calculation but approximates where the peak acts. The holder moment, stress and deflection are estimates. Directional envelopes require further modeling.
+The current force estimate sums scalar flute loads before maximizing over phase. The stepped beam uses a single load at the tangential-force-weighted centroid. This preserves gaps in the chip integral and phase calculation but approximates where the peak acts. The holder moment, stress and deflection are estimates. Directional envelopes require further modeling.
 
 ## Stock adapter contract
 

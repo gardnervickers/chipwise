@@ -1639,8 +1639,15 @@ fn merge(target: &mut Value, patch: &Value) {
 pub fn stock_accuracy(settings: &Value) -> Result<StockAccuracy, String> {
     match &settings["simulation"]["accuracy"] {
         Value::Null => Ok(StockAccuracy::default()),
-        value => serde_json::from_value(value.clone())
-            .map_err(|_| "simulation.accuracy must be normal, fine or finest".into()),
+        value => match serde_json::from_value(value.clone()) {
+            Ok(StockAccuracy::Custom(mm)) if !mm.is_finite() || mm <= 0.0 => {
+                Err("simulation.accuracy.custom must be a positive spacing in mm".into())
+            }
+            Ok(accuracy) => Ok(accuracy),
+            Err(_) => Err(
+                "simulation.accuracy must be normal, fine, finest or a custom spacing in mm".into(),
+            ),
+        },
     }
 }
 

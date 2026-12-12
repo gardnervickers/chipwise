@@ -1,5 +1,5 @@
 //! Local, fixed-RPM advice. No look-ahead or edits to the source motion.
-use chipwise_feeds::{CommandStatus, FeedsError, ProfileSnapshot, physics::*};
+use chipwise_feeds::{CommandStatus, FeedsError, ProfileSnapshot, ToolProfile, physics::*};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -23,7 +23,34 @@ pub struct Reading {
     pub suggested_limit: Option<LimitId>,
 }
 
+impl Reading {
+    fn utilization(&self, id: LimitId) -> Option<f64> {
+        let margin = self.margins.iter().find(|m| m.id == id)?;
+        Some(margin.actual? / margin.bound)
+    }
+
+    /// Fraction of available spindle power at the commanded speed.
+    pub fn power_utilization(&self) -> Option<f64> {
+        self.utilization(LimitId::PowerKw)
+    }
+
+    /// Fraction of available shaft torque at the commanded speed.
+    pub fn torque_utilization(&self) -> Option<f64> {
+        self.utilization(LimitId::TorqueNm)
+    }
+
+    /// The larger of power and torque fractions. One denotes full capacity.
+    pub fn spindle_utilization(&self) -> Option<f64> {
+        Some(self.power_utilization()?.max(self.torque_utilization()?))
+    }
+}
+
 pub struct Calculator {
+    pub(crate) drill: bool,
+    pub(crate) tool: ToolProfile,
+    pub(crate) machine: String,
+    pub(crate) material: String,
+    pub(crate) spindle_range: Option<String>,
     pub(crate) model: PreparedCut,
     policy: Policy,
     monotone: bool,
@@ -33,9 +60,32 @@ impl Calculator {
     pub fn new(
         profiles: &ProfileSnapshot,
         range: Option<&str>,
-        mut policy: Policy,
+        policy: Policy,
     ) -> Result<Self, FeedsError> {
-        let model = PreparedCut::new(profiles, range)?;
+        Self::prepare(profiles, range, policy, PreparedCut::new(profiles, range)?)
+    }
+
+    /// Use the actual sampled cutter profile for all loads. The profile
+    /// snapshot still supplies nominal tool, material and machine properties.
+    pub fn from_profile(
+        profiles: &ProfileSnapshot,
+        range: Option<&str>,
+        policy: Policy,
+    ) -> Result<Self, FeedsError> {
+        Self::prepare(
+            profiles,
+            range,
+            policy,
+            PreparedCut::from_profile(profiles, range)?,
+        )
+    }
+
+    fn prepare(
+        profiles: &ProfileSnapshot,
+        range: Option<&str>,
+        mut policy: Policy,
+        model: PreparedCut,
+    ) -> Result<Self, FeedsError> {
         policy
             .limits
             .max_deflection_mm
@@ -58,6 +108,17 @@ impl Calculator {
             )?
             .assess(&policy.limits)?;
         Ok(Self {
+            drill: profiles.family.geometry == "drill",
+            tool: profiles.tool.clone(),
+            machine: profiles.machine.name.clone(),
+            material: profiles.material.name.clone(),
+            spindle_range: range.map(String::from).or_else(|| {
+                profiles
+                    .machine
+                    .speed_ranges
+                    .first()
+                    .map(|r| r.name.clone())
+            }),
             model,
             policy,
             monotone: profiles.material.chip_thickness_exponent <= 1.0,
@@ -69,6 +130,15 @@ impl Calculator {
     }
 
     pub fn evaluate(&self, motion: Motion, contact: Contact<'_>) -> Result<Reading, FeedsError> {
+        self.read(motion, contact, true)
+    }
+
+    pub(crate) fn read(
+        &self,
+        motion: Motion,
+        contact: Contact<'_>,
+        suggest_feeds: bool,
+    ) -> Result<Reading, FeedsError> {
         let station = self.model.station(contact)?;
         let p = station.evaluate(motion)?;
         let assessment = p.assess(&self.policy.limits)?;
@@ -92,7 +162,15 @@ impl Calculator {
             suggested_feed_mm_min: None,
             suggested_limit: None,
         };
-        if p.coverage != Coverage::Resolved {
+        // The feed-search argument below covers only lateral milling.
+        if !suggest_feeds
+            || p.coverage != Coverage::Resolved
+            || matches!(contact, Contact::Surface { .. })
+            || matches!(
+                self.model.edge(),
+                MillingEdge::Drill { .. } | MillingEdge::Profile
+            )
+        {
             return Ok(result);
         }
         if motion.rpm < p.capacity.min_rpm || motion.rpm > p.capacity.max_rpm {
