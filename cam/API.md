@@ -64,6 +64,12 @@ Imports receive a job ID and queue for the planner when its worker is occupied. 
 
 A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. Each setup has `id,name,side,time,ops,canRestoreSuggestions`. The flag is true when `POST /suggest` can restore skipped or deleted suggestions for that setup. Planned setups include `stockBounds` and `partBounds` as `{min,max}` in their own work coordinates. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations report the deepest cutting Z in `zMin` and Z travel heights in `params.clearance` and `params.retract`, also in the setup frame. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions.
 
+Planner warnings in `readiness.notes` carry a stable `warningCode` on each
+target. An operation warning has `op`, a feature warning has `feature`, and
+a job warning has neither. For grouped notes, read each entry in `targets`.
+The Issues list omits feature coverage records (`feature_skipped`) while
+retaining diagnostics such as an unreadable thread depth on the same feature.
+
 Every snapshot operation also includes three fields from the strategy specs for
 the final workbench choice, including draft edits and disabled operations.
 

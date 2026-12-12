@@ -1,6 +1,6 @@
 //! The workbench snapshot and reference data for the section 8 API.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use chipwise_cam::{
     Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned,
@@ -23,6 +23,7 @@ use crate::{
 mod calculator_notes;
 mod collision_clock;
 mod diagnostics;
+mod plan_warnings;
 mod refusal;
 pub(crate) use refusal::entry_detail;
 mod row_trace;
@@ -418,56 +419,14 @@ pub(crate) fn snapshot(
                     notes.push(note);
                 }
             }
-            let mut skipped_warnings = HashSet::new();
-            for skipped in rows(&plan.plan["skipped"]) {
-                let (Some(feature), Some(reason)) =
-                    (skipped["feature"].as_str(), skipped["reason"].as_str())
-                else {
-                    continue;
-                };
-                let kind = feature
-                    .split_once(':')
-                    .and_then(|(family, _)| geometry::feature_kind(family))
-                    .unwrap_or("feature");
-                skipped_warnings.insert(format!("{feature}: {reason}"));
-                let name = skipped["name"].as_str();
-                if let Some(name) = name {
-                    skipped_warnings.insert(format!("{name} ({feature}): {reason}"));
-                }
-                notes.push(issue(
-                    kind,
-                    &labels.text(
-                        &name.map_or_else(|| reason.to_owned(), |name| format!("{name}: {reason}")),
-                    ),
-                    json!({"feature":feature,"name":name}),
-                ));
-            }
-            for warning in &plan.warnings {
-                if skipped_warnings.contains(warning) {
-                    continue;
-                }
-                if let Some((id, message)) = warning.split_once(": ")
-                    && let Some(op) = plan.job.operations.iter().find(|op| op.id == id)
-                {
-                    // A toolpath that holds the post, or is left out of the
-                    // program, already has its line.
-                    if !draft.is_deleted(id)
-                        && op.enabled
-                        && !blockers.iter().any(|issue| issue["target"]["op"] == id)
-                        && !notes
-                            .iter()
-                            .any(|note| note["kind"] == "leftOut" && note["target"]["op"] == id)
-                    {
-                        notes.push(issue(
-                            "operation",
-                            &labels.for_operation(id, message),
-                            json!({"op":id}),
-                        ));
-                    }
-                } else {
-                    notes.push(issue("plan", &labels.text(warning), json!({})));
-                }
-            }
+            plan_warnings::append(
+                &mut notes,
+                &blockers,
+                draft,
+                &labels,
+                &plan.job.operations,
+                &plan.warnings,
+            );
             notes.extend(
                 rows(&plan.readiness["notes"])
                     .filter(|note| listed_plan_note(note, verification.is_some()))
@@ -698,7 +657,10 @@ pub(crate) fn names_features_without_cut(note: &Value) -> bool {
         && !spec::leaves_edges_for_hand_work(kind)
         && rows(&note["targets"]).any(|target| {
             let feature = &target["feature"];
-            feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty())
+            (feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty()))
+                && target.get("warningCode").is_none_or(|code| {
+                    *code == json!(chipwise_cam::PlanWarningCode::FeatureSkipped)
+                })
         })
 }
 
@@ -812,14 +774,18 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
             _ => None,
         }
         .map(str::to_owned);
+        // A feature family can share a display kind with a diagnostic.
+        // Keep hidden coverage separate from visible warnings in that group.
+        let coverage =
+            note["target"]["warningCode"] == json!(chipwise_cam::PlanWarningCode::FeatureSkipped);
         groups
-            .entry((kind, region, fixture, wall, scope))
+            .entry((kind, region, fixture, wall, scope, coverage))
             .or_default()
             .push(note);
     }
     groups
         .into_iter()
-        .map(|((kind, _, fixture, _, _), entries)| {
+        .map(|((kind, _, fixture, _, _, _), entries)| {
             let count = entries.len();
             let first = &entries[0];
             let first_text = first["text"].as_str().unwrap_or_default();

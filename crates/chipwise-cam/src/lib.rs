@@ -32,6 +32,8 @@ pub use part_model::PartModel;
 mod machine_fit;
 pub use machine_fit::MachineFit;
 pub mod plan;
+mod plan_warning;
+pub use plan_warning::{PlanWarning, PlanWarningCode, WarningTarget};
 mod problems;
 mod publication;
 pub mod reimport;
@@ -453,7 +455,7 @@ pub struct Planned {
     /// assessment separately classifies a configuration as OK, WARN or REFUSE.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workholding_findings: Vec<chipwise_finding::Finding>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<PlanWarning>,
     pub export: ExportEligibility,
     pub readiness: Value,
     pub effective_post_options: PostOptions,
@@ -1198,13 +1200,10 @@ fn plan_job(
     let mut geometry = (*setup_geometry).clone();
     let stock_result = settings::stock_result(part.bbox, stock, rough_up);
     geometry["stock_result"] = json!(stock_result);
-    let mut warnings = geometry["warnings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(String::from)
-        .collect::<Vec<_>>();
+    // The setup geometry carries its warnings as records, so each keeps the
+    // target its producer gave it through the geometry cache.
+    let mut warnings = Vec::<PlanWarning>::deserialize(&geometry["warnings"])
+        .map_err(|error| format!("setup geometry warnings: {error}"))?;
     let production_registry = registry.uses_builtin_strategies();
     let library = effective_tool_library(&job)?;
     let tools = job::Library::new(&library)?.with_max_shank(max_shank(&job));
@@ -2374,9 +2373,10 @@ fn plan_job(
             .flat_map(|program| &program.toolpaths)
             .filter(|path| path.uses_wear_compensation())
             .map(|path| {
-                format!(
-                    "{}: Uses controller wear compensation (G41/G42).",
-                    path.op.0
+                PlanWarning::operation(
+                    PlanWarningCode::WearCompensation,
+                    &path.op.0,
+                    "Uses controller wear compensation (G41/G42).",
                 )
             }),
     );
@@ -2563,7 +2563,10 @@ fn plan_job(
     if let Some(coarse) = job_stock.coarse().filter(|_| crate::timing::enabled()) {
         eprintln!("chipwise-cam stock: {}", coarse.text());
     }
-    let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
+    let mut notes: Vec<_> = warnings
+        .iter()
+        .map(|warning| json!(warning.to_string()))
+        .collect();
     notes.extend(adequacy_notes);
     let air_blast = matches!(job.coolant, Coolant::Air | Coolant::Auto)
         && dialect.coolant_code(CoolantMode::Air, &tcp_options) == Some("M7");

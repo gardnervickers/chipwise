@@ -6,7 +6,7 @@ use chipwise_cam::{Planned, Planner};
 use chipwise_stockview::{StockBuilder, StockView};
 use chipwise_toolpath::Toolpath;
 
-pub use chipwise_cam::CancellationToken;
+pub use chipwise_cam::{CancellationToken, PlanWarning, PlanWarningCode, WarningTarget};
 
 use crate::{Document, Error, Rev, strategy::Registry};
 
@@ -223,8 +223,9 @@ impl Plan {
             .filter_map(|outcome| outcome.planning_finding.as_ref())
     }
 
-    /// Plan-wide notes for the operator.
-    pub fn warnings(&self) -> &[String] {
+    /// Plan-wide notes for the operator, each with its code and target. A
+    /// warning's `Display` is the full line.
+    pub fn warnings(&self) -> &[PlanWarning] {
         &self.planned.warnings
     }
 

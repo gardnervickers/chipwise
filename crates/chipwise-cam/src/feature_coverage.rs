@@ -1,15 +1,18 @@
 //! Relate recognized STEP features to the operations and their cutting intent.
+use crate::{PlanWarning, PlanWarningCode};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-/// Return operator-facing notes and expose the same records in the geometry plan.
+/// Return operator-facing notes and expose the same records in the geometry
+/// plan: one [PlanWarningCode::FeatureSkipped] for each entry of its
+/// `skipped`, in order, with the entry's feature and reason.
 pub(crate) fn notes<'a>(
     analysis: &Value,
     geometry: &mut Value,
     outcomes: impl IntoIterator<Item = &'a Value>,
     cutting: &HashSet<String>,
     rough_from: &str,
-) -> Vec<String> {
+) -> Vec<PlanWarning> {
     let statuses: HashMap<_, _> = outcomes
         .into_iter()
         .filter_map(|op| Some((op["id"].as_str()?, op["status"].as_str()?)))
@@ -156,20 +159,15 @@ pub(crate) fn notes<'a>(
     let messages = skipped
         .iter_mut()
         .filter_map(|entry| {
-            let id = entry["feature"].as_str()?;
-            let name = labels.get(id);
-            let message = if let Some(name) = name {
-                format!(
-                    "{name} ({id}): {}",
-                    entry["reason"].as_str().unwrap_or("unplanned")
-                )
-            } else {
-                format!("{id}: {}", entry["reason"].as_str().unwrap_or("unplanned"))
-            };
+            let id = entry["feature"].as_str()?.to_owned();
+            let name = labels.get(id.as_str()).cloned();
+            let reason = entry["reason"].as_str().unwrap_or("unplanned");
+            let warning = PlanWarning::feature(PlanWarningCode::FeatureSkipped, id, reason)
+                .named(name.clone());
             if let Some(name) = name {
                 entry["name"] = json!(name);
             }
-            Some(message)
+            Some(warning)
         })
         .collect();
     geometry["skipped"] = json!(skipped);
@@ -229,9 +227,66 @@ mod tests {
         let cutting = ["finish".into()].into();
         let messages = notes(&analysis, &mut geometry, &outcomes, &cutting, "top");
         assert_eq!(
-            messages,
+            lines(&messages),
             ["Fillet (untouched): No dedicated machining operation was generated."]
         );
+    }
+
+    fn lines(warnings: &[PlanWarning]) -> Vec<String> {
+        warnings.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn each_skipped_entry_is_one_feature_warning_in_its_order() {
+        use crate::WarningTarget;
+        // One entry the setup geometry skipped, with an id that is not a
+        // recognized feature, and one feature no operation cuts.
+        let analysis = json!({"features":[
+            {"id":"hole: 1/é", "family":"holes", "record":{"diameter":4.5}},
+            {"id":"b", "family":"bosses"}
+        ]});
+        let mut geometry = json!({"setups":[], "skipped":[
+            {"feature":"hole: 1/é", "reason":"oblique"},
+            {"feature":"x:y", "reason":"lathe"}
+        ]});
+        let outcomes = std::iter::empty::<&Value>();
+        let warnings = notes(&analysis, &mut geometry, outcomes, &HashSet::new(), "top");
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| warning.code == PlanWarningCode::FeatureSkipped)
+        );
+        let feature = |id: &str| WarningTarget::Feature(id.into());
+        let found: Vec<_> = warnings
+            .iter()
+            .map(|w| (w.target.clone(), w.message.as_str(), w.name.as_deref()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (feature("hole: 1/é"), "oblique", Some("Ø4.5 mm hole")),
+                (feature("x:y"), "lathe", None),
+                (
+                    feature("b"),
+                    "No dedicated machining operation was generated.",
+                    Some("Boss"),
+                ),
+            ]
+        );
+        assert_eq!(
+            lines(&warnings),
+            [
+                "Ø4.5 mm hole (hole: 1/é): oblique",
+                "x:y: lathe",
+                "Boss (b): No dedicated machining operation was generated.",
+            ]
+        );
+        let skipped = geometry["skipped"].as_array().unwrap();
+        assert_eq!(skipped.len(), warnings.len());
+        for (entry, warning) in skipped.iter().zip(&warnings) {
+            assert_eq!(warning.target, feature(entry["feature"].as_str().unwrap()));
+            assert_eq!(entry["reason"], warning.message.as_str());
+        }
     }
 
     #[test]
@@ -257,7 +312,7 @@ mod tests {
         let cutting = ["floors-0".into(), "rough".into()].into();
         let messages = notes(&analysis, &mut geometry, &outcomes, &cutting, "top");
         assert_eq!(
-            messages,
+            lines(&messages),
             [
                 "Pocket (second): The dedicated operation has no verified cutting motions.",
                 "Pocket (third): No dedicated machining operation was generated.",
