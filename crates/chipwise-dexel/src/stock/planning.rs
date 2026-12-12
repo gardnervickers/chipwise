@@ -1,6 +1,7 @@
 //! Part-frame sweeps for planning, with exact continuation on the same lattice.
 use super::*;
 use crate::tool::{CircularRadius, Component};
+use chipwise_geom::BoundaryBudget;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
@@ -1216,7 +1217,7 @@ impl PlanningStock {
     /// Surface of final stock on the native voxel-centre lattice, without
     /// part/deviation labels. Returns an error if the boundary would exceed
     /// the planning mesh budget.
-    pub fn mesh(&self) -> Result<StockMesh, String> {
+    pub fn mesh(&self) -> Result<StockMesh, BoundaryBudget> {
         if self.is_empty() {
             return Ok(StockMesh::default());
         }

@@ -273,13 +273,22 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
     }
     let mut result =
         json!({"code":code,"stage":stage,"title":title,"detail":detail,"actions":actions});
+    if let Some(budget) = diagnostic.get("boundaryBudget") {
+        result["boundaryBudget"] = budget.clone();
+    }
     if matches!(code, "finish_stock" | "finish_stock_unresolved") {
-        for key in ["finishStockLimit", "finishStockLimitMm", "finishStockCheckedLimitMm"] {
+        for key in [
+            "finishStockLimit",
+            "finishStockLimitMm",
+            "finishStockCheckedLimitMm",
+        ] {
             if let Some(value) = diagnostic.get(key) {
                 result[key] = value.clone();
             }
         }
-        if code == "finish_stock" && let Some(value) = diagnostic.get("finishStockObservedMm") {
+        if code == "finish_stock"
+            && let Some(value) = diagnostic.get("finishStockObservedMm")
+        {
             result["finishStockObservedMm"] = value.clone();
         }
     }
@@ -377,7 +386,11 @@ mod tests {
                 "The cut has no usable approach direction",
             ),
         ] {
-            let info = refusal(&json!({"status":"refused","reason":reason}), "slot", &labels);
+            let info = refusal(
+                &json!({"status":"refused","reason":reason}),
+                "slot",
+                &labels,
+            );
             assert_eq!(info["title"], title, "{info}");
             assert_eq!(info["detail"], "", "{info}");
         }
@@ -439,6 +452,17 @@ mod tests {
         assert!(info.get("technical").is_none());
     }
 
+    #[test]
+    fn a_boundary_refusal_keeps_its_limit_and_unit() {
+        let labels = DiagnosticLabels::new(None, None);
+        let budget = json!({"unit":"triangles","limit":5000});
+        let outcome = json!({"status":"refused","diagnostic":{
+            "code":"stock_too_large","boundaryBudget":budget,"detail":"Boundary unavailable."
+        }});
+        let presented = refusal(&outcome, "parallel", &labels);
+        assert_eq!(presented["boundaryBudget"], budget);
+        assert_eq!(presented["code"], "stock_too_large");
+    }
     #[test]
     fn unresolved_finishing_refusal_does_not_claim_an_excess() {
         let labels = DiagnosticLabels::new(None, None);

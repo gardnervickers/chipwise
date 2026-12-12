@@ -993,7 +993,8 @@ impl StockModel for DexelStock {
 
     fn mesh(&self) -> Result<Option<chipwise_geom::TriMesh>> {
         timed("boundary mesh", || {
-            let (vertices, triangles, _) = self.state.sim.mesh().map_err(StockError::Simulation)?;
+            let (vertices, triangles, _) =
+                self.state.sim.mesh().map_err(StockError::BoundaryBudget)?;
             if triangles.is_empty() {
                 return Ok(None);
             }

@@ -52,8 +52,8 @@ pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
 use chipwise_contact::ContactBackend;
 use chipwise_geom::{
-    Aabb2, Aabb3, Chart, ChartGeometry, Part, Point2, Point3, PointIn, Rigid, TriMesh, Unit3,
-    UnitIn,
+    Aabb2, Aabb3, BoundaryBudget, Chart, ChartGeometry, Part, Point2, Point3, PointIn, Rigid,
+    TriMesh, Unit3, UnitIn,
 };
 use serde::Serialize;
 use std::{
@@ -77,6 +77,8 @@ pub struct Occupancy {
 pub enum StockError {
     InvalidInput(&'static str),
     LimitExceeded(&'static str),
+    /// A stock boundary exceeded its construction budget.
+    BoundaryBudget(BoundaryBudget),
     Toolpath(Vec<chipwise_toolpath::ValidationError>),
     UnknownTool(ToolId),
     MissingSpindleSpeed,
@@ -90,6 +92,7 @@ impl fmt::Display for StockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidInput(reason) | Self::LimitExceeded(reason) => f.write_str(reason),
+            Self::BoundaryBudget(budget) => budget.fmt(f),
             Self::Toolpath(errors) => {
                 write!(f, "Invalid stock toolpath")?;
                 for error in errors {
@@ -108,7 +111,14 @@ impl fmt::Display for StockError {
     }
 }
 
-impl std::error::Error for StockError {}
+impl std::error::Error for StockError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::BoundaryBudget(budget) => Some(budget),
+            _ => None,
+        }
+    }
+}
 type Result<T> = std::result::Result<T, StockError>;
 
 pub use chipwise_dexel::stock::planning::{CutTileStats, CutTiles};
