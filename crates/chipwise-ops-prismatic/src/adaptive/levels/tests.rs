@@ -278,7 +278,7 @@ fn a_surface_cut_on_another_axis_within_the_sampling_error_of_a_level_is_stock()
         let section = stock_section(&ctx, &stock, 0.).unwrap();
         let stands = |v: f64| section.signed_clearance(Point2::new(0., v)) > 0.;
         // How far across the cut the face stands this far off the plane.
-        let across = |height: f64| height / 0.25_f64.tan();
+        let across = |height: f64| height / chipwise_trig::tan(0.25);
         for fraction in [0.3, 0.9] {
             let v = across(fraction * error);
             assert!(stands(v) && stands(-v), "missed {fraction} at {level_tilt}");
