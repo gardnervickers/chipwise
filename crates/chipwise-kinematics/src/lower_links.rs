@@ -88,7 +88,20 @@ impl Context<'_> {
             },
             at,
         )?;
-        self.result.items.push(LoweredItem::Move(motion));
+        let item = if !entry && self.options.xyz_entry_clearance_z.is_some() {
+            // Setup shutdown is distinct from the operation's own retract.
+            LoweredItem::Reposition(LoweredReposition {
+                reason: RepositionReason::End,
+                via: Clearance::Plane {
+                    point: tip(high),
+                    normal,
+                },
+                expanded: vec![motion],
+            })
+        } else {
+            LoweredItem::Move(motion)
+        };
+        self.result.items.push(item);
         Ok(())
     }
 

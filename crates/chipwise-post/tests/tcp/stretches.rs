@@ -93,6 +93,15 @@ fn a_program_posted_by_operation_is_the_program_posted_whole() {
         let cut = tcp::post(&job.request(), post.as_ref(), &options).unwrap();
         let whole = tcp::post_whole(&job.request(), post.as_ref(), &options).unwrap();
         assert!(cut.text.contains("(OP 3: Operation 2)"), "{}", cut.text);
+        // "second" sorts before "tool" but is used later.
+        let tools: Vec<_> = cut
+            .text
+            .lines()
+            .filter(|line| line.starts_with("(TOOL "))
+            .collect();
+        assert_eq!(tools.len(), 2);
+        assert!(tools[0].starts_with("(TOOL T3 "));
+        assert!(tools[1].starts_with("(TOOL T4 "));
         assert_eq!(cut.text, whole.text, "{dialect}");
         assert_eq!(format!("{cut:?}"), format!("{whole:?}"), "{dialect}");
     }
