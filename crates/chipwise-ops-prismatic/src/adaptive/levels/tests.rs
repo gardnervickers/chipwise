@@ -157,6 +157,33 @@ fn levels_follow_the_committed_stock_to_the_allowance_floor() {
 }
 
 #[test]
+fn axial_limit_is_inclusive_and_honours_cancellation() {
+    let stock = AnalyticStock::new(box_stock(Point3::new(2., 2., 10.)), 0.05).unwrap();
+    let part = Fixture::box_from_bounds("part", Point3::ZERO, Point3::ONE)
+        .unwrap()
+        .mesh;
+    let family = PlanarLevels { part: &part };
+    let chart = PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.).unwrap());
+    let op = OpId("roughing".into());
+    let tool = tool();
+    let cancellation = CancellationToken::default();
+    let ctx = context(&chart, &stock, tool.cutter(), &op, &cancellation);
+    let mut params = RoughingParams {
+        floor: 0.,
+        bottom_allowance: 0.,
+        stepdown: 0.001,
+        ..PARAMS
+    };
+    assert_eq!(family.levels(&ctx, &params).unwrap().len(), 10_000);
+    params.stepdown = f64::MIN_POSITIVE;
+    let error = family.levels(&ctx, &params).unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::InvalidInput);
+    cancellation.cancel();
+    let error = family.levels(&ctx, &params).unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::Cancelled);
+}
+
+#[test]
 fn roughing_levels_survive_the_global_stock_triangle_budget() {
     let max = Point3::new(60.0, 50.0, 4.0);
     let analytic = AnalyticStock::new(box_stock(max), 0.1).unwrap();

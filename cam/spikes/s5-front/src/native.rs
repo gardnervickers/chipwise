@@ -309,7 +309,11 @@ impl LivePattern<'_> {
         ctx: &PatternCtx<'_>,
         judge: &mut dyn PreparedJudge,
     ) -> Result<PreparedStream, PlanError> {
-        self.prepare(ctx, judge).map_err(|message| {
+        let prepared = self.prepare(ctx, judge);
+        // The adapter uses strings internally. A cancelled schedule must
+        // still reach the caller as cancellation, not invalid input.
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        prepared.map_err(|message| {
             let kind = if message == NO_MATERIAL {
                 PlanErrorKind::NoMaterialRemaining
             } else {

@@ -7,7 +7,7 @@ use chipwise_camcore::{
 use chipwise_geom::{Aabb2, Region2};
 use rayon::prelude::*;
 
-use super::{AdaptiveSection, LevelFamily, RoughingLevel, RoughingParams, error};
+use super::{AdaptiveSection, LevelFamily, MAX_LEVELS, RoughingLevel, RoughingParams, error};
 
 /// Insert local sections where an enclosed pocket narrows with depth.
 /// Pass the ordered base schedule and its corresponding sections.
@@ -84,15 +84,20 @@ pub fn refined_sections(
     }
 
     let mut work = Vec::new();
+    let available = MAX_LEVELS.saturating_sub(schedule.len());
+    let over_budget = || {
+        error(
+            ctx,
+            PlanErrorKind::ToleranceNotAchievable,
+            "Extra cavity cuts exceed the axial level budget.",
+        )
+    };
     for ((level, pockets), terminal) in schedule.iter().zip(&pockets).zip(&terminal) {
         if !pockets.is_empty() {
             let count = ((level.top - level.depth) / spacing).ceil() as usize;
-            if work.len().saturating_add(count) > 10_000 {
-                return Err(error(
-                    ctx,
-                    PlanErrorKind::ToleranceNotAchievable,
-                    "Extra cavity cuts exceed the axial level budget.",
-                ));
+            // The last division already belongs to the base schedule.
+            if count.saturating_sub(1) > available - work.len() {
+                return Err(over_budget());
             }
             let step = (level.top - level.depth) / count as f64;
             work.extend((1..count).map(|i| {
@@ -105,11 +110,11 @@ pub fn refined_sections(
                 )
             }));
         }
-        if !terminal.is_empty() {
+        if !terminal.is_empty() && pockets.is_empty() {
             let trial_step = spacing / 4.0;
             work.extend((1..=2).filter_map(|i| {
                 let depth = level.top - trial_step * f64::from(i);
-                (depth > level.depth && pockets.is_empty()).then_some((
+                (depth > level.depth).then_some((
                     RoughingLevel {
                         depth,
                         top: depth + trial_step,
@@ -117,6 +122,9 @@ pub fn refined_sections(
                     terminal,
                 ))
             }));
+            if work.len() > available {
+                return Err(over_budget());
+            }
         }
     }
     let results: Vec<_> = work
