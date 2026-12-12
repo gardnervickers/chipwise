@@ -43,6 +43,8 @@ pub enum ProfileReplayError {
     },
     /// The assembly must have an active volumetric cutting surface.
     NoCuttingSlab,
+    /// A concave meridian exceeds the allowed layer count or numeric precision.
+    ConcaveResolution,
 }
 
 impl fmt::Display for ProfileReplayError {
@@ -54,6 +56,9 @@ impl fmt::Display for ProfileReplayError {
             } => write!(
                 formatter,
                 "The revolved tool has {segments} profile segments and {components} component IDs"
+            ),
+            Self::ConcaveResolution => formatter.write_str(
+                "The simulator cannot meet the chord error bound on this concave profile",
             ),
             Self::NoCuttingSlab => {
                 formatter.write_str("The revolved tool has no volumetric cutting layer")
@@ -90,6 +95,13 @@ impl RevolvedTool {
     /// chords through points on the arc, at most [CONCAVE_CHORD_ERROR] outside
     /// it. Collinear slabs of one component merge into one.
     pub fn slabs(&self) -> Result<Vec<ProfileSlab>, ProfileReplayError> {
+        self.slabs_with_bound().map(|(slabs, _)| slabs)
+    }
+
+    /// The same layers and their meridian chord error bound in millimetres.
+    /// Planning offsets cutting layers by this much to avoid overclaiming removal.
+    pub fn slabs_with_bound(&self) -> Result<(Vec<ProfileSlab>, f64), ProfileReplayError> {
+        let mut bound = 0.0;
         if self.components.len() != self.profile.segments().len() {
             return Err(ProfileReplayError::ComponentCount {
                 segments: self.profile.segments().len(),
@@ -165,6 +177,7 @@ impl RevolvedTool {
                     outer: false,
                     ..
                 } => {
+                    bound = CONCAVE_CHORD_ERROR;
                     // Points on the arc, evenly spaced in meridian angle.
                     // A chord of angle `step` sits `radius * (1 - cos(step / 2))`
                     // outside the concave arc.
@@ -175,7 +188,13 @@ impl RevolvedTool {
                         * chipwise_trig::acos(
                             (1.0 - CONCAVE_CHORD_ERROR / radius).clamp(-1.0, 1.0),
                         );
-                    let count = ((last - first) / step).ceil().clamp(1.0, 4096.0) as usize;
+                    // Capping the count would let the actual chord error
+                    // exceed the bound charged to the planning operation.
+                    let count = ((last - first) / step).ceil();
+                    if !(1.0..=4096.0).contains(&count) {
+                        return Err(ProfileReplayError::ConcaveResolution);
+                    }
+                    let count = count as usize;
                     let mut low = (z_low, segment.start().r);
                     for index in 1..=count {
                         let high = if index == count {
@@ -186,17 +205,18 @@ impl RevolvedTool {
                             );
                             (center_z + radius * sin, (center_r - radius * cos).max(0.0))
                         };
-                        if high.0 > low.0 {
-                            push(ProfileSlab {
-                                z: [low.0, high.0],
-                                radius: SlabRadius::Linear {
-                                    low: low.1,
-                                    high: high.1,
-                                },
-                                component,
-                            });
-                            low = high;
+                        if high.0 <= low.0 {
+                            return Err(ProfileReplayError::ConcaveResolution);
                         }
+                        push(ProfileSlab {
+                            z: [low.0, high.0],
+                            radius: SlabRadius::Linear {
+                                low: low.1,
+                                high: high.1,
+                            },
+                            component,
+                        });
+                        low = high;
                     }
                     continue;
                 }
@@ -210,7 +230,7 @@ impl RevolvedTool {
         if !slabs.iter().any(|slab| slab.component == Component::Cutter) {
             return Err(ProfileReplayError::NoCuttingSlab);
         }
-        Ok(slabs)
+        Ok((slabs, bound))
     }
 }
 
