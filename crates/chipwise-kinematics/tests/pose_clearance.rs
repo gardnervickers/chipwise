@@ -4,9 +4,11 @@ use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind};
 use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
 use chipwise_geom::{Point3, Unit3, Vec3};
 use chipwise_kinematics::{
-    JointName, Joints, MachineBodyChecker, MachineHit, MachineModel, MachinePoseClearance, Pose,
-    Setup, profiles,
+    JointName, Joints, LowerOptions, LoweredItem, LoweringError, MachineBodyChecker,
+    MachineGeometry, MachineHit, MachineModel, MachinePoseClearance, Pose, PoseClearance, Setup,
+    lower, profiles,
 };
+use chipwise_toolpath::{Feed, InterpRule, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath};
 use serde_json::{Value, json};
 
 fn machine(family: &str, bodies: Value) -> MachineModel {
@@ -306,6 +308,247 @@ fn a_seeded_chord_is_judged_on_the_branch_continued_from_the_seed() {
         oracle.path_hit_from(chord[0], chord).is_some(),
         exact(default)
     );
+}
+
+struct AssemblyClearance<'a> {
+    tool: &'a Assembly,
+    scene: &'a ClearanceScene<'a>,
+}
+
+impl PoseClearance for AssemblyClearance<'_> {
+    fn pose_margin(&self, _tip: Point3, _axis: Unit3) -> f64 {
+        f64::INFINITY
+    }
+
+    fn path_clear(&self, _poses: &[(Point3, Unit3)], _bounds: &[f64]) -> Result<(), usize> {
+        Ok(())
+    }
+
+    fn machine_geometry(&self, _tool: &str) -> Option<MachineGeometry<'_>> {
+        Some(MachineGeometry {
+            assembly: self.tool,
+            scene: self.scene,
+            stock: None,
+        })
+    }
+}
+
+fn cradle_model(block_both_branches: bool) -> MachineModel {
+    let mut bodies = vec![json!(
+        {"name": "cradle lug", "mount": "A", "shape": "box",
+         "center": [6, 28, 0], "size": [3, 3, 3], "clearance_mm": 0.1}
+    )];
+    if block_both_branches {
+        bodies.push(json!(
+            {"name": "opposite cradle lug", "mount": "A", "shape": "box",
+             "center": [6, -28, 0], "size": [3, 3, 3], "clearance_mm": 0.1}
+        ));
+    }
+    machine("xyzac-table-table", json!(bodies))
+}
+
+fn cradle_pass(model: &MachineModel, setup: &Setup) -> Toolpath {
+    let kin = model.kinematics(setup).unwrap();
+    let samples = [(0.0, 30.0), (1.0, 145.0)]
+        .into_iter()
+        .map(|(x, a)| PoseSample {
+            tip: Point3::new(x, 0.0, 2.0),
+            axis: Unit3::new(kin.forward([0.0, 0.0, 0.0, a, 0.0, 0.0]).axis.into()).unwrap(),
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(600.0),
+            contact: None,
+            tag: Default::default(),
+        })
+        .collect();
+    Toolpath {
+        op: OpId("cradle pass".into()),
+        tool: ToolId("flat".into()),
+        spans: vec![Span::Simultaneous {
+            samples,
+            rule: InterpRule::TipLinearAxisSlerp,
+        }],
+        tolerance: Default::default(),
+    }
+}
+
+#[test]
+fn lowering_uses_the_clear_continuous_rotary_branch() {
+    let model = cradle_model(false);
+    let setup = Setup {
+        start_joints: None,
+        ..setup()
+    };
+    let job = cradle_pass(&model, &setup);
+    let tool = tool();
+    let scene = ClearanceScene::new();
+    let clearance = AssemblyClearance {
+        tool: &tool,
+        scene: &scene,
+    };
+    let options = LowerOptions {
+        allow_rewind: false,
+        ..Default::default()
+    };
+    let checker = MachineBodyChecker::new(&model, &setup).unwrap();
+    let assembly = BodyAssembly::new(&tool).unwrap();
+    let sweep = |from: Joints, to: Joints| {
+        let tip = |q: Joints| Point3::new(q[0], q[1], q[2]);
+        checker.check_motion(
+            Some(&assembly),
+            &[],
+            15.0,
+            from,
+            to,
+            |fraction| tip(from) + fraction * (tip(to) - tip(from)),
+            tip(from).distance(tip(to)),
+            true,
+        )
+    };
+    let jobs = std::slice::from_ref(&job);
+
+    // C=0 minimizes the setup rotation, but the cut passes through the lug.
+    let unchecked = lower(jobs, &model, &setup, &options, None).unwrap();
+    let mut cuts = unchecked.items.iter().filter_map(|item| match item {
+        LoweredItem::Move(movement) if movement.semantic == MoveKind::Cut => Some(movement),
+        _ => None,
+    });
+    let first = cuts.next().expect("first cut on the cheaper branch");
+    let from = first.from;
+    let to = cuts.last().unwrap_or(first).to;
+    assert!(from[3] > 0.0 && to[3] > 0.0);
+    assert!(sweep(from, from).is_none());
+    assert!(sweep(to, to).is_none());
+    let hit = sweep(from, to).expect("the cheaper branch hits between samples");
+    assert_eq!(hit.second, "cradle lug");
+    assert!((0.0..1.0).contains(&hit.fraction));
+
+    let checked = lower(jobs, &model, &setup, &options, Some(&clearance)).unwrap();
+    let kin = model.kinematics(&setup).unwrap();
+    let axis = |q| Unit3::new(kin.forward(q).axis.into()).unwrap();
+    let mut previous: Option<Joints> = None;
+    for item in &checked.items {
+        assert!(!matches!(item, LoweredItem::Reposition(_)));
+        let LoweredItem::Move(movement) = item else {
+            continue;
+        };
+        assert_eq!(movement.semantic, MoveKind::Cut);
+        if let Some(previous) = previous {
+            assert_eq!(movement.from, previous);
+        } else {
+            assert_eq!(movement.from[0], 0.0);
+        }
+        for joints in [movement.from, movement.to] {
+            let intended_a = 30.0 + 115.0 * joints[0];
+            assert!((joints[3] + intended_a).abs() < 1e-9, "{joints:?}");
+            assert!((joints[5].abs() - 180.0).abs() < 1e-9, "{joints:?}");
+            assert!(axis(joints).angle_to(&axis([0.0, 0.0, 0.0, intended_a, 0.0, 0.0])) < 1e-9);
+        }
+        assert!((movement.to[5] - movement.from[5]).abs() < 1e-9);
+        assert!(sweep(movement.from, movement.to).is_none());
+        previous = Some(movement.to);
+    }
+    assert_eq!(previous.unwrap()[0], 1.0);
+
+    // A known starting position at the first cut pose pins the branch.
+    let locked = Setup {
+        start_joints: Some(from),
+        ..setup
+    };
+    let error = lower(jobs, &model, &locked, &options, Some(&clearance)).unwrap_err();
+    assert!(matches!(
+        error,
+        LoweringError::MachineCollision { collision, reposition: false, .. }
+            if collision.second == "cradle lug"
+    ));
+}
+
+#[test]
+fn only_a_failed_sweep_restarts_selection_and_a_retry_can_be_cancelled() {
+    use chipwise_kinematics::{LowerControl, LowerStage, lower_with_control};
+    use std::{
+        cell::Cell,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    let model = cradle_model(false);
+    let setup = Setup {
+        start_joints: None,
+        ..setup()
+    };
+    let job = cradle_pass(&model, &setup);
+    let tool = tool();
+    let scene = ClearanceScene::new();
+    let clearance = AssemblyClearance {
+        tool: &tool,
+        scene: &scene,
+    };
+    for (check, stop, expected) in [(false, false, 1), (true, false, 2), (true, true, 2)] {
+        let passes = Cell::new(0);
+        let cancel = AtomicBool::new(false);
+        let progress = |_, stage, fraction| {
+            if stage == LowerStage::Select && fraction == 0.0 {
+                passes.set(passes.get() + 1);
+                if stop && passes.get() == 2 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+        };
+        let result = lower_with_control(
+            std::slice::from_ref(&job),
+            &model,
+            &setup,
+            &Default::default(),
+            check.then_some(&clearance as &dyn PoseClearance),
+            &LowerControl {
+                cancel: Some(&cancel),
+                progress: Some(&progress),
+            },
+        );
+        assert_eq!(passes.get(), expected);
+        if stop {
+            assert!(matches!(result, Err(LoweringError::Canceled)));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
+fn lowering_reports_the_lug_when_both_continuous_rotary_branches_collide() {
+    let model = cradle_model(true);
+    let setup = Setup {
+        start_joints: None,
+        ..setup()
+    };
+    let job = cradle_pass(&model, &setup);
+    let tool = tool();
+    let scene = ClearanceScene::new();
+    let clearance = AssemblyClearance {
+        tool: &tool,
+        scene: &scene,
+    };
+    let options = LowerOptions {
+        allow_rewind: false,
+        ..Default::default()
+    };
+    let error = lower(&[job], &model, &setup, &options, Some(&clearance)).unwrap_err();
+    let LoweringError::MachineCollision {
+        at,
+        collision,
+        reposition: false,
+    } = error
+    else {
+        panic!("expected a cutting collision, got {error}");
+    };
+    assert_eq!(at.op_id.0, "cradle pass");
+    assert_eq!(at.index, 1);
+    assert_eq!(at.tip, collision.tip);
+    assert!((0.0..1.0).contains(&collision.fraction));
+    assert_eq!(collision.first, "spindle_nose");
+    assert!(matches!(
+        collision.second.as_str(),
+        "cradle lug" | "opposite cradle lug"
+    ));
 }
 
 /// A profile with travel on every linear axis and no bodies.
