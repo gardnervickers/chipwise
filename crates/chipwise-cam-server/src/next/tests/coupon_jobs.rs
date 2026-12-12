@@ -273,29 +273,42 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
     assert_eq!(vise["op"]["id"], profile["id"], "{vise}");
 }
 
-// From #286: the plate's Ø4.2 blind hole is a tap drill's size, so the part
-// means it to be threaded M5. Bored to size and never threaded, it is not
-// finished: the job names the thread and shows the hole. Nothing about which
-// toolpaths the job has decides this, only the stock around the hole. It is
-// a note and the job still reads ready: the hole may be meant plain. Stock
-// left on the part's faces is not listed at all; the stock view shows it.
+// From #286 and #468: the plate's Ø4.2 blind hole, its wall named as an M5
+// cosmetic thread, is meant to be threaded. Bored to size and never
+// threaded, it is not finished: the job names the thread and shows the
+// hole. Nothing about which toolpaths the job has decides this, only the
+// stock around the hole, so it is a note and can be accepted. A tap drill's
+// diameter alone does not mean a thread (see
+// `verification::tests::only_explicit_intent_means_a_hole_is_threaded`).
+// Stock left on the part's faces is not listed at all; the stock view
+// shows it.
 #[tokio::test]
 async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
-    let mut draft = draft_running("holes.step", HOLES, |_| true).await;
+    let named = String::from_utf8(HOLES.to_vec()).unwrap().replace(
+        "#579 = ADVANCED_FACE('',",
+        "#579 = ADVANCED_FACE('THREAD: M5x0.8',",
+    );
+    let step = named.as_bytes();
+    assert_ne!(step, HOLES);
+    let threading =
+        |op: &Value| matches!(op["kind"].as_str(), Some("tap" | "thread" | "threadMill"));
+    let mut draft = draft_running("holes.step", step, |op| !threading(op)).await;
     // A controller with a set corner tolerance: this test is about the hole.
     draft["settings"]["machine"]["cornerBlendMm"] = json!(0.05);
     let app = router_for(App::open_with_registry(None, None).unwrap());
-    let (job, snapshot) = upload(&app, "holes.step", HOLES, Some(&draft)).await;
+    let (job, snapshot) = upload(&app, "holes.step", step, Some(&draft)).await;
+    let threads: Vec<_> = ops(&snapshot).filter(|op| threading(op)).collect();
     assert!(
-        ops(&snapshot).all(|op| !matches!(op["kind"].as_str(), Some("tap" | "threadMill"))),
-        "the suggested job has no thread toolpath"
+        !threads.is_empty() && threads.iter().all(|op| op["enabled"] == false),
+        "the suggested thread toolpath is switched off: {threads:?}"
     );
     let revision = snapshot["rev"].as_u64().unwrap();
     let report = verified(&app, &job, revision).await;
     let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
     let readiness = &snapshot["readiness"];
-    assert_eq!(readiness["state"], "ready", "{readiness}");
-    assert_eq!(readiness["warnings"], 0, "{readiness}");
+    // Only the switched-off thread toolpath leaves the job unfinished.
+    assert_eq!(readiness["state"], "incomplete", "{readiness}");
+    assert_eq!(readiness["warnings"], 1, "{readiness}");
     let issues = call(
         &app,
         "GET",
@@ -323,7 +336,11 @@ async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
         "{issues:#}"
     );
     assert!(readiness.get("stockLeft").is_none(), "{readiness}");
-    assert_eq!(readiness["unfinished"], json!([]), "{readiness}");
+    assert_eq!(
+        readiness["unfinished"],
+        json!(["1 operation switched off"]),
+        "{readiness}"
+    );
 
     let finding = report["problems"]
         .as_array()
