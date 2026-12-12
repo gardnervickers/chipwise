@@ -43,11 +43,28 @@ const boxOf = (item) => ({min:[item.center[0] - item.size[0]/2, item.center[1] -
 const placed = (box) => ({center:[(box.min[0] + box.max[0])/2, (box.min[1] + box.max[1])/2],
   size:[box.max[0] - box.min[0], box.max[1] - box.min[1]], zMin:box.min[2], zMax:box.max[2]});
 
-// An item as this setup sees it, in its work coordinates. Items placed on the
-// part (frame "model") move with the part when the origin changes.
+// FixtureItem::seated anchors a clamp even without an explicit seat.
+export const fixtureSeat = (item) => item.kind === 'clamp' ? 'stockTop' : item.seat;
+
+// The server seats the transformed box against this setup's incoming stock.
+// Use its resolved face when available and the edited thickness even while
+// another edit is still in flight. Free blocks keep both entered Z limits.
 export function inWork(item, setup) {
-  if (item.frame !== 'model' || !item.center || !item.size) return item;
-  return {...item, ...placed(carry(toWork, setup.frame, boxOf(item)))};
+  const work = item.frame === 'model' && item.center && item.size
+    ? {...item, ...placed(carry(toWork, setup.frame, boxOf(item)))} : item;
+  const seat = fixtureSeat(item);
+  if (!seat) return work;
+  const resolved = setup.fixtures?.items?.find((box) => box.id === item.id);
+  const height = work.zMax - work.zMin;
+  if (!Number.isFinite(height)) return work;
+  if (seat === 'stockBottom') {
+    const zMax = resolved?.zMax ?? setup.stockBounds?.min[2];
+    if (Number.isFinite(zMax)) return {...work, zMin:zMax - height, zMax};
+  } else if (seat === 'stockTop') {
+    const zMin = resolved?.zMin ?? setup.stockBounds?.max[2];
+    if (Number.isFinite(zMin)) return {...work, zMin, zMax:zMin + height};
+  }
+  return work;
 }
 
 const parts = (item) => ({x:item.center?.[0], y:item.center?.[1], w:item.size?.[0], d:item.size?.[1], z0:item.zMin, z1:item.zMax});
