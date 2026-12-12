@@ -151,7 +151,8 @@ fn cross_check() -> bool {
 /// Where an answer contradicts the box certificate or the stock mesh. An
 /// answer of unknown contradicts nothing, and neither does a proof the other
 /// checks could not reach. Mesh contact no deeper than the stock's sampling
-/// error is not counted against a proof of clear.
+/// error, or than an exact cylinder's circumscribed boundary reaches beyond
+/// it, is not counted against a proof of clear.
 fn disagreements(
     stock: &dyn StockView,
     path: &dyn PoseCurve,
@@ -180,12 +181,13 @@ fn disagreements(
     let Ok(mesh) = chipwise_contact::swept_clearance_status(scene, assembly, path, options) else {
         return found;
     };
+    let excess = scenes.source.prism.map_or(0.0, |prism| prism.excess());
     match (&mesh.status, answer) {
         // The mesh stands on the stock's cell lattice, up to the sampling
         // error off the rays. Contact shallower than that is the skin on a
         // plane the stock was cut to, not stock.
         (SweepStatus::Violation { s, .. }, Presence::Clear)
-            if -mesh.min_sampled > stock.sampling_error() =>
+            if -mesh.min_sampled > stock.sampling_error() + excess =>
         {
             found.push(format!(
                 "the probe proves clear where the mesh finds contact at s = {s}, {:.6} mm inside",
@@ -249,5 +251,58 @@ mod tests {
         // Resting on the floor it cut, the probe is clear. The mesh carries
         // a skin there, 0.018 mm at this depth, within the sampling error.
         assert_eq!(check(floor), (Presence::Clear, Vec::new()));
+    }
+
+    /// Against an exact bar the cross-check agrees with answers known in
+    /// closed form at every phase of the boundary's facets: a move 0.02 mm
+    /// into the side holds stock, and one a quarter of the tessellation
+    /// tolerance off it is clear, which its boundary may only touch within
+    /// that tolerance.
+    #[test]
+    fn the_cross_check_agrees_with_an_analytic_bar_between_and_at_its_facets() {
+        let (radius, tolerance) = (6.0, 0.05);
+        let stock = crate::AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: Point3::ZERO,
+                end: p(20.0, 0.0, 0.0),
+                radius,
+            },
+            tolerance,
+        )
+        .unwrap();
+        let tool = flat(0.5, 1.0);
+        // Twenty-four turns of 15 degrees about X, off any corner of the
+        // 25-sided boundary.
+        let (cos, sin) = (0.965_925_826_289_068_3, 0.258_819_045_102_520_7);
+        let mut across = Vec3::new(0.0, 1.0, 0.013).normalize();
+        for _ in 0..24 {
+            across = Vec3::new(
+                0.0,
+                cos * across.y - sin * across.z,
+                sin * across.y + cos * across.z,
+            );
+            for (gap, answer) in [
+                (
+                    -0.02,
+                    Presence::Material {
+                        witness: across * radius,
+                        depth_mm: 0.02,
+                        fraction: None,
+                    },
+                ),
+                (tolerance / 4.0, Presence::Clear),
+            ] {
+                let pose = |x: f64| ToolPose {
+                    tip: p(x, 0.0, 0.0) + across * (radius + 0.5 + gap),
+                    axis: Unit3::X,
+                };
+                let motion = LinearMove::new(pose(2.0), pose(15.0), &tool).unwrap();
+                assert_eq!(
+                    disagreements(&stock, &motion, &tool, false, 0.0, answer),
+                    Vec::<String>::new(),
+                    "gap {gap} at {across}"
+                );
+            }
+        }
     }
 }

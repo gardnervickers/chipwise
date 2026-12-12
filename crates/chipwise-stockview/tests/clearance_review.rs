@@ -1,14 +1,14 @@
 mod support;
 
 use chipwise_contact::{
-    ClearanceScene, ContactBackend, DistanceSource, LinearMove, ObstacleKind, PoseCurve, ToolPose,
-    clearance_batch,
+    ClearanceScene, ContactBackend, DistanceSource, LinearMove, ObstacleKind, PoseCurve,
+    SweepOptions, ToolPose, clearance_batch,
 };
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, glam::DQuat};
 use chipwise_stockview::{
     AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, Region, StockAbove,
-    StockBlank, StockView, swept_stock_above, swept_stock_clear,
+    StockBlank, StockView, SweptSource, swept_stock_above, swept_stock_clear, swept_stock_status,
 };
 use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Span};
 use std::{f64::consts::TAU, sync::Arc};
@@ -140,8 +140,8 @@ fn blank_segment_span_is_closed_and_turns_with_the_blank() {
 }
 
 /// An exact blank's extent is its own support: attained on the blank and
-/// turning with it. Its boundary mesh, here an octagon, is inscribed and
-/// phased from the part axes, so it falls short by up to 0.1 mm.
+/// turning with it. Its boundary mesh, here an octagon, circumscribes it
+/// and is phased from the part axes, so it reaches up to 0.2 mm beyond.
 #[test]
 fn analytic_extent_is_the_blank_support_in_any_frame() {
     let (start, end, radius) = (p(1.0, -2.0, 0.5), p(3.0, 1.0, 4.0), 1.3);
@@ -884,6 +884,418 @@ fn diagonal_row_under_a_compound_tilt_is_swept_whole() {
                 tip.axis == normal && z >= HEIGHT && (local - a * z).length() <= RADIUS,
                 "witness {point:?} above {tip:?}"
             );
+        }
+    }
+}
+
+/// A round bar as an exact blank, with its closed-form distance and a frame
+/// of its own, unrelated to the phase of any tessellation.
+#[derive(Clone, Copy, Debug)]
+struct Bar {
+    start: Point3,
+    end: Point3,
+    radius: f64,
+    tolerance: f64,
+}
+
+impl Bar {
+    /// Along X, along a compound tilt, and a short coarse bar whose boundary
+    /// is the eight-sided minimum.
+    fn all() -> [Self; 3] {
+        let turn = DQuat::from_axis_angle(Vec3::new(1.0, -2.0, 3.0).normalize(), 1.1);
+        let shift = p(1.0, -2.0, 0.5);
+        [
+            Self {
+                start: Point3::ZERO,
+                end: p(20.0, 0.0, 0.0),
+                radius: 6.0,
+                tolerance: 0.05,
+            },
+            Self {
+                start: shift,
+                end: shift + turn * p(20.0, 0.0, 0.0),
+                radius: 6.0,
+                tolerance: 0.05,
+            },
+            Self {
+                start: p(-3.0, 4.0, 2.0),
+                end: p(2.0, 1.0, 6.0),
+                radius: 1.5,
+                tolerance: 0.2,
+            },
+        ]
+    }
+
+    fn stock(self) -> AnalyticStock {
+        AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: self.start,
+                end: self.end,
+                radius: self.radius,
+            },
+            self.tolerance,
+        )
+        .unwrap()
+    }
+
+    fn axis(self) -> Vec3 {
+        (self.end - self.start).normalize()
+    }
+
+    fn length(self) -> f64 {
+        (self.end - self.start).length()
+    }
+
+    fn across(self, angle: f64) -> Vec3 {
+        let a = self.axis();
+        let u = a.cross(Vec3::new(0.3, -0.5, 0.81)).normalize();
+        let (sin, cos) = angle.sin_cos();
+        u * cos + a.cross(u) * sin
+    }
+
+    /// `out` beyond the side, `along` from the start.
+    fn at(self, along: f64, angle: f64, out: f64) -> Point3 {
+        self.start + self.axis() * along + self.across(angle) * (self.radius + out)
+    }
+
+    /// Signed distance to the exact bar, negative inside.
+    fn distance(self, point: Point3) -> f64 {
+        let a = self.axis();
+        let v = point - self.start;
+        let z = v.dot(a);
+        let radial = (v - a * z).length() - self.radius;
+        let axial = (-z).max(z - self.length());
+        radial.max(0.0).hypot(axial.max(0.0)) + radial.max(axial).min(0.0)
+    }
+
+    /// The greatest `direction · (q - origin)` over the exact bar.
+    fn support(self, origin: Point3, direction: Vec3) -> f64 {
+        (self.start - origin)
+            .dot(direction)
+            .max((self.end - origin).dot(direction))
+            + self.radius * self.axis().cross(direction).length()
+    }
+
+    /// Angles that sample every phase of any tessellation many times over.
+    fn angles(count: u32) -> impl Iterator<Item = f64> {
+        (0..count).map(move |i| TAU * f64::from(i) / f64::from(count) + 0.013)
+    }
+}
+
+/// The clearance source of an exact round bar holds all of the bar, its
+/// occupancy changes only at its boundary, and it reaches no further beyond
+/// the bar than the tessellation tolerance. Distances to it never exceed
+/// those to the bar, so no clearance is claimed that the bar does not have,
+/// at a facet's middle or its corner, on the side, at a cap or at a rim.
+#[test]
+fn an_analytic_bar_source_holds_the_bar_and_changes_occupancy_only_at_its_boundary() {
+    const EPS: f64 = 1e-9;
+    for bar in Bar::all() {
+        let stock = bar.stock();
+        let source = stock.distance_source().unwrap();
+        let tol = bar.tolerance;
+        let (a, length) = (bar.axis(), bar.length());
+        let mut points = Vec::new();
+        for angle in Bar::angles(61) {
+            for along in [0.4, length / 2.0, length - 0.01] {
+                for out in [-0.6, -0.2, -0.02, 0.02, 0.3, 1.5, 3.0] {
+                    points.push(bar.at(along, angle, out * tol));
+                }
+            }
+            // Beyond, at and just inside a cap, over its middle and its rim.
+            for beyond in [0.3 * tol, 1e-3, -1e-3, -0.3 * tol] {
+                for out in [-bar.radius, -bar.radius / 2.0, -0.3 * tol, 0.3 * tol] {
+                    points.push(bar.at(length + beyond, angle, out));
+                    points.push(bar.at(-beyond, angle, out));
+                }
+            }
+        }
+        let contains: Vec<bool> = points.iter().map(|&q| source.contains(q)).collect();
+        assert_eq!(source.contains_batch(&points), contains, "{bar:?}");
+        let nearest: Vec<_> = points
+            .iter()
+            .map(|&q| source.nearest_boundary(q).unwrap().point)
+            .collect();
+        let batch: Vec<_> = source
+            .nearest_boundary_batch(&points)
+            .into_iter()
+            .map(|hit| hit.unwrap().point.to_array().map(f64::to_bits))
+            .collect();
+        assert_eq!(
+            batch,
+            nearest
+                .iter()
+                .map(|hit| hit.to_array().map(f64::to_bits))
+                .collect::<Vec<_>>()
+        );
+        for ((&point, &inside), &hit) in points.iter().zip(&contains).zip(&nearest) {
+            let exact = bar.distance(point);
+            let d = point.distance(hit);
+            let at = || format!("{bar:?} at {point:?}: exact {exact}, boundary {d}");
+            // All of the bar, and no more than the tolerance beyond it.
+            assert!(exact > 0.0 || inside, "bar material outside: {}", at());
+            assert!(!inside || exact <= tol + EPS, "too far out: {}", at());
+            if !inside {
+                // Never farther than the bar, nor nearer by more than the
+                // tolerance.
+                assert!(d <= exact + EPS, "overestimated clearance: {}", at());
+                assert!(d >= exact - tol - EPS, "underestimated clearance: {}", at());
+                let radius = source.outside_radius(point, d);
+                assert!((radius - d).abs() <= EPS, "exterior {radius}: {}", at());
+            }
+            // Occupancy is the same throughout the ball reaching the boundary.
+            let toward = (hit - point).normalize_or_zero();
+            let side = bar.across(0.0).cross(a);
+            let directions = [
+                toward,
+                a,
+                -a,
+                bar.across(0.0),
+                -bar.across(0.0),
+                side,
+                -side,
+            ]
+            .into_iter()
+            .chain((0..12).map(|i| bar.across(TAU * f64::from(i) / 12.0)));
+            for direction in directions {
+                let q = point + direction * (0.999 * d);
+                assert_eq!(
+                    source.contains(q),
+                    inside,
+                    "occupancy changes inside the boundary ball, at {q:?}: {}",
+                    at()
+                );
+            }
+            // A box round a near point visits the triangle holding its
+            // nearest boundary point.
+            if d < 0.5 * tol {
+                let reach = Vec3::splat(0.5 * tol);
+                let mut found = false;
+                source
+                    .boundary_candidates(&bounds(point - reach, point + reach), &mut |t| {
+                        found |= triangle_distance(t.vertices, hit) <= EPS;
+                    })
+                    .unwrap();
+                assert!(found, "no candidate holds the nearest point: {}", at());
+            }
+        }
+
+        // Every boundary triangle lies on or outside the bar, within the
+        // tolerance of it, and within the round enclosure.
+        let (low, high, round) = source.round_enclosure().unwrap();
+        assert!(round <= bar.radius + tol + EPS, "{round}");
+        let axis = (high - low).normalize();
+        let directions = [
+            a,
+            -a,
+            bar.across(0.3),
+            Vec3::new(-0.3, 0.8, 0.52).normalize(),
+        ];
+        let origin = p(0.7, -0.2, 0.1);
+        let mut supports = [f64::NEG_INFINITY; 4];
+        let mut triangles = 0;
+        source
+            .boundary_candidates(&source.bounds().unwrap(), &mut |triangle| {
+                triangles += 1;
+                let [u, v, w] = triangle.vertices;
+                for q in [
+                    u,
+                    v,
+                    w,
+                    (u + v + w) / 3.0,
+                    u.midpoint(v),
+                    v.midpoint(w),
+                    w.midpoint(u),
+                ] {
+                    let exact = bar.distance(q);
+                    assert!(
+                        (-EPS..=tol + EPS).contains(&exact),
+                        "{bar:?}: boundary point {q:?} is {exact} from the bar"
+                    );
+                    let t = (q - low).dot(axis).clamp(0.0, (high - low).length());
+                    assert!(
+                        q.distance(low + axis * t) <= round + EPS,
+                        "{q:?} out of round"
+                    );
+                }
+                for (support, direction) in supports.iter_mut().zip(directions) {
+                    for q in triangle.vertices {
+                        *support = support.max((q - origin).dot(direction));
+                    }
+                }
+            })
+            .unwrap();
+        assert!(triangles >= 32);
+        for (support, direction) in supports.into_iter().zip(directions) {
+            let reported = source
+                .cylinder_support(origin, Unit3::new(direction).unwrap())
+                .unwrap();
+            assert!(
+                reported >= support,
+                "{bar:?} {direction}: {reported} < {support}"
+            );
+            assert!(reported <= bar.support(origin, direction) + tol + EPS);
+        }
+    }
+}
+
+fn triangle_distance([a, b, c]: [Point3; 3], point: Point3) -> f64 {
+    // Closest point on a triangle (Ericson, Real-Time Collision Detection).
+    let (ab, ac, ap) = (b - a, c - a, point - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return point.distance(a);
+    }
+    let bp = point - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return point.distance(b);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return point.distance(a + ab * (d1 / (d1 - d3)));
+    }
+    let cp = point - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return point.distance(c);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return point.distance(a + ac * (d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        return point.distance(b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6))));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    point.distance(a + ab * (vb * denom) + ac * (vc * denom))
+}
+
+/// Tools placed by closed form against an exact round bar, at every phase
+/// of its tessellation: beside the side, over a cap's rim, and a ball
+/// pointing at the side across the axis. A tool that reaches 0.02 mm into
+/// the bar is blocked, though that is less than the sag of an inscribed
+/// facet. A near miss is clear, and its reported margin is never more than
+/// the true gap, nor less by more than the tessellation tolerance.
+#[test]
+fn analytic_bar_clearance_blocks_shallow_intrusion_between_facets_and_clears_a_near_miss() {
+    const QUERY: f64 = 0.005;
+    const INTRUSION: f64 = -0.02;
+    let flat = flat(0.5, 1.0);
+    let ball = ball(0.5, 1.0);
+    for bar in Bar::all() {
+        let stock = bar.stock();
+        let scenes = stock.clearance_scenes(ContactBackend::Simd).unwrap();
+        let (a, length, tol) = (bar.axis(), bar.length(), bar.tolerance);
+        let near = 2.0 * tol + 0.02;
+        let axis_a = Unit3::new(a).unwrap();
+        // The pose and true distance for a gap `g` at the bar's angle.
+        let place = |kind: usize, angle: f64, g: f64| -> (ToolPose, f64) {
+            match kind {
+                // Beside the side, axes parallel, wholly within its length.
+                0 => (
+                    ToolPose {
+                        tip: bar.at(length / 2.0 - 1.5, angle, 0.5 + g),
+                        axis: axis_a,
+                    },
+                    g,
+                ),
+                // Past the far cap, out over its rim by as much.
+                1 => (
+                    ToolPose {
+                        tip: bar.at(length + g, angle, 0.5 + g),
+                        axis: axis_a,
+                    },
+                    if g > 0.0 { g * 2.0_f64.sqrt() } else { g },
+                ),
+                // A ball end on the side's normal, its shank leading away.
+                _ => (
+                    ToolPose {
+                        tip: bar.at(length / 2.0, angle, g),
+                        axis: Unit3::new(bar.across(angle)).unwrap(),
+                    },
+                    g,
+                ),
+            }
+        };
+        for (kind, tool) in [&flat, &flat, &ball].into_iter().enumerate() {
+            for (gap, blocked) in [(near, false), (INTRUSION, true)] {
+                let cases: Vec<_> = Bar::angles(64).map(|t| place(kind, t, gap)).collect();
+                let poses: Vec<_> = cases.iter().map(|case| case.0).collect();
+                let reports = clearance_batch(&scenes.solid, tool, &poses, QUERY);
+                for ((pose, exact), report) in cases.iter().zip(reports) {
+                    let report = report.unwrap();
+                    let at = || format!("{bar:?} kind {kind} {pose:?}: {report:?}");
+                    if blocked {
+                        assert!(!report.ok, "intrusion of {exact} reported clear: {}", at());
+                        continue;
+                    }
+                    assert!(report.ok, "near miss of {exact} blocked: {}", at());
+                    assert!(
+                        report.min_margin <= exact + QUERY,
+                        "margin {} overstates the gap {exact}: {}",
+                        report.min_margin,
+                        at()
+                    );
+                    assert!(
+                        report.min_margin >= exact - tol - QUERY,
+                        "margin {} understates the gap {exact}: {}",
+                        report.min_margin,
+                        at()
+                    );
+                }
+            }
+        }
+        // Wholly inside, at the axis and just under the side.
+        let buried: Vec<_> = Bar::angles(8)
+            .map(|t| ToolPose {
+                tip: bar.at(length / 2.0 - 1.5, t, -0.6),
+                axis: axis_a,
+            })
+            .chain([ToolPose {
+                tip: bar.start + a * (length / 2.0 - 1.5),
+                axis: axis_a,
+            }])
+            .collect();
+        for report in clearance_batch(&scenes.solid, &flat, &buried, QUERY) {
+            assert!(!report.unwrap().ok, "{bar:?}: a buried tool is clear");
+        }
+    }
+}
+
+/// A move along an exact bar's side is swept against its clearance
+/// boundary with the same answer: a shallow intrusion between facets is not
+/// clear, by the boundary sweep or by the stock's own boxes, and a near miss
+/// is clear.
+#[test]
+fn analytic_bar_sweeps_block_shallow_intrusion_and_clear_a_near_miss() {
+    let tool = flat(0.5, 1.0);
+    for bar in Bar::all() {
+        let stock = bar.stock();
+        let scenes = stock.clearance_scenes(ContactBackend::Simd).unwrap();
+        let (length, tol) = (bar.length(), bar.tolerance);
+        let axis = Unit3::new(bar.axis()).unwrap();
+        for angle in Bar::angles(16) {
+            for (gap, clear) in [(2.0 * tol + 0.02, true), (-0.02, false)] {
+                let pose = |along| ToolPose {
+                    tip: bar.at(along, angle, 0.5 + gap),
+                    axis,
+                };
+                let motion = LinearMove::new(pose(1.0), pose(length - 4.0), &tool).unwrap();
+                let swept = swept_stock_status(
+                    SweptSource::Scenes(&scenes),
+                    &motion,
+                    &tool,
+                    false,
+                    SweepOptions::default(),
+                )
+                .unwrap();
+                assert_eq!(swept.clear, clear, "{bar:?} at {angle}, gap {gap}");
+                if !clear {
+                    assert!(!swept_stock_clear(&stock, &motion, &tool, false, 0.0));
+                }
+            }
         }
     }
 }

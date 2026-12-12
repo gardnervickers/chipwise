@@ -3,7 +3,7 @@ use crate::{
     CommitOptions, Occupancy, Result, SharedStock, StockCache, StockContact, StockError,
     StockModel, StockSnapshot, ToolTable, positive,
 };
-use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3};
+use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec2, Vec3};
 use chipwise_toolpath::Toolpath;
 use serde::Serialize;
 use std::{
@@ -152,6 +152,150 @@ impl StockBlank {
     }
 }
 
+/// The clearance boundary of an exact cylinder, and the occupancy that goes
+/// with it: a prism on a regular polygon circumscribing the circle. It holds
+/// all of the cylinder, so no distance to it exceeds the distance to the
+/// cylinder, and it reaches at most the tessellation tolerance beyond it.
+/// Its faces stand off the cylinder by the rounding of its vertices.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Prism {
+    start: Point3,
+    axis: Vec3,
+    length: f64,
+    u: Vec3,
+    v: Vec3,
+    count: u32,
+    /// Maximum displacement from the blank including the end caps.
+    excess: f64,
+    /// From the axis to each side edge. Each side face stands off the axis
+    /// by the radius and the rounding of the corners.
+    corner: f64,
+}
+
+impl Prism {
+    pub(crate) fn new(start: Point3, end: Point3, radius: f64, tolerance: f64) -> Result<Self> {
+        let axis = Unit3::new(end - start).ok_or(StockError::InvalidInput("Invalid cylinder"))?;
+        let (u, v) = axis.any_orthonormal_pair();
+        let length = (end - start).length();
+        let pad =
+            64.0 * f64::EPSILON * (start.abs().max(end.abs()).max_element() + radius + length);
+        let axis = axis.get();
+        // Reserve room for rounding the side and both caps before
+        // allocating the rest of the distance budget to tessellation.
+        let remaining = tolerance - 4.0 * pad;
+        if remaining <= 0.0 {
+            return Err(StockError::LimitExceeded(
+                "Cylinder coordinates are too large for the clearance tolerance",
+            ));
+        }
+        let count = crate::section::circle_segments(radius + pad, remaining, true)? as u32;
+        let corner = (radius + pad) / chipwise_trig::cos(PI / f64::from(count));
+        // The rim can move both axially and radially. Include rounding of
+        // the stored mesh vertices as well as the mathematical prism.
+        let excess = chipwise_trig::hypot(corner - radius, pad) + pad;
+        if !excess.is_finite() || excess > tolerance {
+            return Err(StockError::LimitExceeded(
+                "Cylinder clearance tolerance exhausted",
+            ));
+        }
+        Ok(Self {
+            start: start - axis * pad,
+            axis,
+            length: length + 2.0 * pad,
+            u: u.get(),
+            v: v.get(),
+            count,
+            excess,
+            corner,
+        })
+    }
+
+    fn end(&self) -> Point3 {
+        self.start + self.axis * self.length
+    }
+
+    /// The corner `index` across the axis.
+    fn corner_at(&self, index: u32) -> Vec2 {
+        let angle = TAU * f64::from(index % self.count) / f64::from(self.count);
+        let (sin, cos) = chipwise_trig::sin_cos(angle);
+        self.corner * Vec2::new(cos, sin)
+    }
+
+    /// The farthest the prism reaches beyond the cylinder.
+    pub(crate) fn excess(&self) -> f64 {
+        self.excess
+    }
+
+    /// Covers the rounding of a vertex placed `from` the origin.
+    fn rounding(&self, from: Point3) -> f64 {
+        let reach = self.start.abs().max(self.end().abs()).max_element();
+        64.0 * f64::EPSILON * (reach + from.abs().max_element() + self.corner + self.length)
+    }
+
+    /// The ends of the axis and a radius within which the prism lies.
+    pub(crate) fn enclosure(&self) -> (Point3, Point3, f64) {
+        let radius = self.corner + self.rounding(Point3::ZERO);
+        (self.start, self.end(), radius)
+    }
+
+    /// The greatest `direction · (p - origin)` over the prism, or more.
+    pub(crate) fn support(&self, origin: Point3, direction: Unit3) -> Option<f64> {
+        let direction = direction.get();
+        let [start, end] = [self.start - origin, self.end() - origin];
+        let axial = start.dot(direction).max(end.dot(direction));
+        let radial = self.corner * self.axis.cross(direction).length();
+        let support = axial + radial + self.rounding(origin);
+        support.is_finite().then_some(support)
+    }
+
+    pub(crate) fn mesh(&self) -> Result<TriMesh> {
+        let end = self.end();
+        let mut vertices = vec![self.start, end];
+        for i in 0..self.count {
+            let corner = self.corner_at(i);
+            let radial = self.u * corner.x + self.v * corner.y;
+            vertices.extend([self.start + radial, end + radial]);
+        }
+        let mut faces = Vec::new();
+        for i in 0..self.count {
+            let a = 2 + 2 * i;
+            let b = 2 + 2 * ((i + 1) % self.count);
+            faces.extend([
+                [0, b, a],
+                [1, a + 1, b + 1],
+                [a, b, a + 1],
+                [b, b + 1, a + 1],
+            ]);
+        }
+        crate::clearance::mesh(vertices, faces)
+    }
+
+    /// Exact distance to the prism, negative inside. Non-finite points are
+    /// outside.
+    pub(crate) fn signed_distance(&self, point: Point3) -> f64 {
+        if !point.is_finite() {
+            return f64::INFINITY;
+        }
+        let p = point - self.start;
+        let z = p.dot(self.axis);
+        let q = Vec2::new(p.dot(self.u), p.dot(self.v));
+        // The side between the corners either side of the point's angle is
+        // the nearest, and its plane the one it is farthest beyond.
+        let angle = chipwise_trig::atan2(q.y, q.x).rem_euclid(TAU);
+        let side = (angle / TAU * f64::from(self.count)) as u32;
+        let [a, b] = [self.corner_at(side), self.corner_at(side + 1)];
+        let normal = (q - a).dot((a + b).normalize());
+        let radial = if normal <= 0.0 {
+            normal
+        } else {
+            let t = ((q - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+            (q - a - (b - a) * t).length()
+        };
+        let q = Vec2::new(radial, (-z).max(z - self.length));
+        q.max(Vec2::ZERO).length() + q.max_element().min(0.0)
+    }
+}
+
 #[derive(Clone)]
 pub struct AnalyticStock {
     blank: StockBlank,
@@ -233,6 +377,16 @@ impl AnalyticStock {
         }
     }
 
+    /// The clearance boundary of a cylinder blank.
+    pub(crate) fn prism(&self) -> Option<Result<Prism>> {
+        match self.blank {
+            StockBlank::Box(_) => None,
+            StockBlank::Cylinder { start, end, radius } => {
+                Some(Prism::new(start, end, radius, self.tolerance))
+            }
+        }
+    }
+
     pub(crate) fn rest_pitch(&self) -> f64 {
         self.tolerance
             .max(self.bounds.extent().max_element() / 256.0)
@@ -289,12 +443,19 @@ impl StockModel for AnalyticStock {
     }
 
     fn mesh(&self) -> Result<Option<TriMesh>> {
-        crate::clearance::blank_mesh(self.blank, self.tolerance).map(Some)
+        match self.blank {
+            StockBlank::Box(bounds) => crate::clearance::box_mesh(bounds),
+            StockBlank::Cylinder { start, end, radius } => {
+                Prism::new(start, end, radius, self.tolerance)?.mesh()
+            }
+        }
+        .map(Some)
     }
 
-    /// The blank's own support. The mesh inscribes a cylinder, phased from
-    /// the part-frame axis, so its vertices fall short of the material by up
-    /// to the tessellation tolerance and by an amount that turns with the frame.
+    /// The blank's own support. The mesh circumscribes a cylinder, phased
+    /// from the part-frame axis, so its vertices reach beyond the material by
+    /// up to the tessellation tolerance and by an amount that turns with the
+    /// frame.
     fn extent_along(&self, direction: Unit3) -> Option<[f64; 2]> {
         Some([
             -self.blank.support_height(-direction),

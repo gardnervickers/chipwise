@@ -6,6 +6,7 @@ publish = false
 description = "Planning queries on in-process stock"
 
 [dependencies]
+chipwise-trig = { path = "../chipwise-trig" }
 chipwise-finding = { path = "../chipwise-finding" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-cutter = { path = "../chipwise-cutter" }

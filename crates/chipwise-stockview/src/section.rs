@@ -799,7 +799,7 @@ pub(crate) fn circle_segments(radius: f64, tolerance: f64, outer: bool) -> Resul
     } else {
         tolerance
     };
-    let half_angle = 2.0 * (sagitta / (2.0 * radius)).sqrt().min(1.0).asin();
+    let half_angle = 2.0 * chipwise_trig::asin((sagitta / (2.0 * radius)).sqrt().min(1.0));
     let count = (std::f64::consts::PI / half_angle).ceil().max(8.0) as usize;
     if count > 32_768 {
         return Err(StockError::LimitExceeded(

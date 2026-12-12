@@ -7,8 +7,8 @@ mod support;
 use chipwise_contact::{
     BoundaryTriangle, ContactBackend, DistanceSource, ToolPose, clearance_batch,
 };
-use chipwise_geom::{Point3, Unit3};
-use chipwise_stockview::{DexelStock, SourceLog, StockBlank, StockView};
+use chipwise_geom::{Point3, Unit3, Vec3};
+use chipwise_stockview::{AnalyticStock, DexelStock, SourceLog, StockBlank, StockView};
 use support::*;
 
 /// An 8 x 8 x 4 block with a slot along Y = 4, so its boundary is no box.
@@ -95,6 +95,63 @@ fn a_logged_source_answers_as_before_and_records_every_question() {
     assert!(log.holds(&stock.distance_source().unwrap()));
     // Replaying does not add to the record.
     assert_eq!(log.reads().len(), 9);
+}
+
+/// A logged exact bar answers as the plain one, with the bar's clearance
+/// contract: a point just off its side, at any phase of the tessellation,
+/// is never further from the boundary than from the bar, and a point just
+/// inside it is held. The record replays on the same bar and not on one
+/// tessellated more finely.
+#[test]
+fn a_logged_analytic_bar_answers_as_before_and_replays_on_its_own_snapshot() {
+    let (start, end, radius) = (p(1.0, -2.0, 0.5), p(3.0, 1.0, 9.0), 4.0);
+    let bar = |tolerance| {
+        AnalyticStock::new(StockBlank::Cylinder { start, end, radius }, tolerance).unwrap()
+    };
+    let (coarse, fine) = (bar(0.1), bar(0.01));
+    let axis = (end - start).normalize();
+    let u = axis.any_orthonormal_vector();
+    let v = axis.cross(u);
+    let middle = start.midpoint(end);
+    let log = SourceLog::default();
+    let plain = coarse.distance_source().unwrap();
+    let logged = coarse.logged_distance_source(log.clone()).unwrap();
+    let mut points = Vec::new();
+    for i in 0..48 {
+        let (sin, cos) = (std::f64::consts::TAU * f64::from(i) / 48.0 + 0.01).sin_cos();
+        let across: Vec3 = u * cos + v * sin;
+        for out in [0.01, -0.01] {
+            let point = middle + across * (radius + out);
+            points.push(point);
+            let inside = logged.contains(point);
+            assert_eq!(inside, plain.contains(point));
+            assert!(out > 0.0 || inside, "the bar's own material at {point:?}");
+            let hit = logged.nearest_boundary(point).unwrap().point;
+            assert_eq!(Some(hit), plain.nearest_boundary(point).map(|h| h.point));
+            if !inside {
+                let gap = point.distance(hit);
+                assert!(
+                    gap <= out + 1e-9,
+                    "{point:?} is {gap} from the boundary, {out} from the bar"
+                );
+                assert_eq!(
+                    logged.outside_radius(point, gap).to_bits(),
+                    plain.outside_radius(point, gap).to_bits()
+                );
+            }
+        }
+    }
+    assert_eq!(
+        logged.contains_batch(&points),
+        plain.contains_batch(&points)
+    );
+    assert_eq!(logged.round_enclosure(), plain.round_enclosure());
+    assert_eq!(
+        logged.cylinder_support(middle, Unit3::Z),
+        plain.cylinder_support(middle, Unit3::Z)
+    );
+    assert!(log.holds(&coarse.distance_source().unwrap()));
+    assert!(!log.holds(&fine.distance_source().unwrap()));
 }
 
 #[test]
