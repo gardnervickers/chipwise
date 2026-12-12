@@ -387,6 +387,41 @@ fn under(profile: &[[f64; 2]], level: f64, least: f64) -> Vec<[f64; 2]> {
     ranges
 }
 
+/// The kind and feed of a fed move between two `[axial position, chart arc,
+/// chart level]` places, the tool radial at each. A descending cut or ramp
+/// goes down the tool axis no faster than the plunge feed, and one with no
+/// travel across the axis is a plunge. Leads keep their feed: the rough holds
+/// each one clear above the stock.
+fn fed(
+    feeds: &MoveFeeds,
+    reference: f64,
+    kind: MoveKind,
+    from: [f64; 3],
+    to: [f64; 3],
+) -> (MoveKind, f64) {
+    let programmed = match kind {
+        MoveKind::Ramp => feeds.ramp,
+        MoveKind::Plunge => feeds.plunge,
+        MoveKind::Lead => feeds.lead,
+        _ => feeds.cut,
+    };
+    let descent = from[2] - to[2];
+    if !matches!(kind, MoveKind::Cut | MoveKind::Ramp) || descent <= 0.0 {
+        return (kind, programmed);
+    }
+    // Around the axis the tip travels at its radius; the lower end's is
+    // the shorter way across, and so the steeper reading.
+    let radius = reference + to[2];
+    let sideways = chipwise_trig::hypot(to[0] - from[0], (to[1] - from[1]) * radius / reference);
+    if sideways <= SAME_PLACE_MM {
+        return (MoveKind::Plunge, feeds.plunge);
+    }
+    (
+        kind,
+        programmed.min(feeds.plunge * chipwise_trig::hypot(descent, sideways) / descent),
+    )
+}
+
 /// The motion so far and where the tool is.
 struct Motion<'a, 'c> {
     ctx: &'a PatternCtx<'c>,
@@ -429,6 +464,8 @@ impl Motion<'_, '_> {
                 .min(std::f64::consts::FRAC_PI_4);
             (angle / widest).ceil().max(1.0) as usize
         });
+        let start = from.map_or([u, arc, level], |([u, arc], level)| [u, arc, level]);
+        let (kind, feed) = fed(self.feeds, self.reference, kind, start, [u, arc, level]);
         for chord in 1..=chords {
             let (u, arc, level) = match from {
                 Some(([from_u, from_arc], from_level)) if chord < chords => {
@@ -441,13 +478,20 @@ impl Motion<'_, '_> {
                 }
                 _ => (u, arc, level),
             };
-            self.pose(u, arc, level, kind)?;
+            self.pose(u, arc, level, kind, feed)?;
         }
         self.at = Some([at, across, level]);
         Ok(())
     }
 
-    fn pose(&mut self, u: f64, arc: f64, level: f64, kind: MoveKind) -> Result<(), PlanError> {
+    fn pose(
+        &mut self,
+        u: f64,
+        arc: f64,
+        level: f64,
+        kind: MoveKind,
+        feed: f64,
+    ) -> Result<(), PlanError> {
         let lifted = self
             .ctx
             .chart
@@ -469,12 +513,7 @@ impl Motion<'_, '_> {
         }) {
             return Ok(());
         }
-        let feed = Feed::PerMinute(match kind {
-            MoveKind::Ramp => self.feeds.ramp,
-            MoveKind::Plunge => self.feeds.plunge,
-            MoveKind::Lead => self.feeds.lead,
-            _ => self.feeds.cut,
-        });
+        let feed = Feed::PerMinute(feed);
         self.samples.push(PoseSample {
             tip: lifted.point,
             axis: lifted.normal,
@@ -1200,6 +1239,155 @@ mod tests {
         assert_eq!(ramp.last(), Some(&[0.0, 1.0]));
         assert!(ramp.contains(&[6.0, 3.0]), "{ramp:?}");
         assert!(ramp.windows(2).all(|pair| pair[0][0] >= pair[1][0]));
+    }
+
+    /// A Ø46 bar with the chart at its surface, and a cut with plunges and
+    /// ramps at one slower feed, as rotary roughing gives them.
+    const REFERENCE: f64 = 23.0;
+    const FEEDS: MoveFeeds = MoveFeeds {
+        cut: 748.59,
+        lead: 748.59,
+        plunge: 160.38,
+        ramp: 160.38,
+        link: 748.59,
+        retract: 748.59,
+        rapid: None,
+    };
+
+    /// Feed along the tool axis of a move at one arc.
+    fn down_the_axis(from: [f64; 3], to: [f64; 3], feed: f64) -> f64 {
+        let descent = from[2] - to[2];
+        feed * descent / chipwise_trig::hypot(descent, to[0] - from[0])
+    }
+
+    #[test]
+    fn a_descent_down_the_tool_axis_is_a_plunge() {
+        // From radius 22 to 18 at one axial position and arc.
+        let (top, bottom) = ([28.5, 0.0, -1.0], [28.5, 0.0, -5.0]);
+        let plunge = (MoveKind::Plunge, FEEDS.plunge);
+        assert_eq!(fed(&FEEDS, REFERENCE, MoveKind::Cut, top, bottom), plunge);
+        assert_eq!(fed(&FEEDS, REFERENCE, MoveKind::Ramp, top, bottom), plunge);
+        // Up the same wall a cut keeps its feed.
+        assert_eq!(
+            fed(&FEEDS, REFERENCE, MoveKind::Cut, bottom, top),
+            (MoveKind::Cut, FEEDS.cut)
+        );
+        // A lead is held clear above the stock and keeps its feed.
+        assert_eq!(
+            fed(&FEEDS, REFERENCE, MoveKind::Lead, top, bottom),
+            (MoveKind::Lead, FEEDS.lead)
+        );
+    }
+
+    #[test]
+    fn a_steep_descent_goes_down_the_axis_at_the_plunge_feed() {
+        for sideways in [1e-4, 0.1, 1.0, 2.0] {
+            let (from, to) = ([28.5, 0.0, -1.0], [28.5 + sideways, 0.0, -5.0]);
+            let (kind, feed) = fed(&FEEDS, REFERENCE, MoveKind::Cut, from, to);
+            assert_eq!(kind, MoveKind::Cut);
+            assert!(feed < FEEDS.cut, "{sideways}: {feed}");
+            let along = down_the_axis(from, to, feed);
+            assert!((along - FEEDS.plunge).abs() < 1e-9, "{sideways}: {along}");
+        }
+    }
+
+    #[test]
+    fn moves_across_or_up_the_axis_keep_their_feed() {
+        let from = [10.0, 0.0, -1.0];
+        // Along the axis, rising along it, straight up, and around the axis
+        // at one level.
+        for to in [
+            [30.0, 0.0, -1.0],
+            [30.0, 0.0, 2.0],
+            [10.0, 0.0, 3.0],
+            [10.0, 5.0, -1.0],
+        ] {
+            assert_eq!(
+                fed(&FEEDS, REFERENCE, MoveKind::Cut, from, to),
+                (MoveKind::Cut, FEEDS.cut),
+                "{to:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cut_feed_holds_down_to_the_slope_at_which_it_meets_the_plunge_feed() {
+        let steepest = chipwise_trig::asin(FEEDS.plunge / FEEDS.cut);
+        let cut = |angle: f64| {
+            let to = [10.0 + 4.0 / chipwise_trig::tan(angle), 0.0, -5.0];
+            fed(&FEEDS, REFERENCE, MoveKind::Cut, [10.0, 0.0, -1.0], to)
+        };
+        assert_eq!(cut(steepest - 1e-3), (MoveKind::Cut, FEEDS.cut));
+        let (kind, feed) = cut(steepest + 1e-3);
+        assert_eq!(kind, MoveKind::Cut);
+        assert!(feed < FEEDS.cut);
+        assert!((feed * chipwise_trig::sin(steepest + 1e-3) - FEEDS.plunge).abs() < 1e-9);
+        // Going down while turning about the axis: 3 mm around at the lower
+        // radius of 18 and 4 mm down is 5 mm of travel.
+        let (kind, feed) = fed(
+            &FEEDS,
+            REFERENCE,
+            MoveKind::Cut,
+            [10.0, 0.0, -1.0],
+            [10.0, 3.0 * REFERENCE / 18.0, -5.0],
+        );
+        assert_eq!(kind, MoveKind::Cut);
+        assert!((feed - FEEDS.plunge * 5.0 / 4.0).abs() < 1e-9, "{feed}");
+    }
+
+    #[test]
+    fn a_ramp_keeps_its_own_feed_unless_it_goes_down_the_axis_faster_than_a_plunge() {
+        let feeds = MoveFeeds {
+            cut: 1000.0,
+            ramp: 200.0,
+            plunge: 100.0,
+            ..FEEDS
+        };
+        let from = [10.0, 0.0, -1.0];
+        // At a 5° ramp angle, 17 mm/min down the axis.
+        let shallow = [
+            10.0 + 1.0 / chipwise_trig::tan(5.0_f64.to_radians()),
+            0.0,
+            -2.0,
+        ];
+        assert_eq!(
+            fed(&feeds, REFERENCE, MoveKind::Ramp, from, shallow),
+            (MoveKind::Ramp, 200.0)
+        );
+        // Down a 45° face of the part, slowed to the plunge feed along it.
+        let (kind, feed) = fed(&feeds, REFERENCE, MoveKind::Ramp, from, [12.0, 0.0, -3.0]);
+        assert_eq!(kind, MoveKind::Ramp);
+        assert!((feed - 100.0 * 2.0_f64.sqrt()).abs() < 1e-9, "{feed}");
+    }
+
+    #[test]
+    fn a_path_down_a_wall_plunges_the_wall_and_cuts_the_floors() {
+        let path = |from: [f64; 2], to: [f64; 2], kind: MoveKind| -> Vec<(MoveKind, f64)> {
+            upper(&STEP, from, to)
+                .windows(2)
+                .map(|pair| {
+                    let place = |[u, level]: [f64; 2]| [u, 0.0, level];
+                    fed(&FEEDS, REFERENCE, kind, place(pair[0]), place(pair[1]))
+                })
+                .collect()
+        };
+        let (cut, plunge) = ((MoveKind::Cut, FEEDS.cut), (MoveKind::Plunge, FEEDS.plunge));
+        // Down the step at 4, and up it the other way.
+        assert_eq!(
+            path([10.0, 0.0], [0.0, 0.0], MoveKind::Cut),
+            vec![cut, plunge, cut]
+        );
+        assert_eq!(
+            path([0.0, 0.0], [10.0, 0.0], MoveKind::Cut),
+            vec![cut, cut, cut]
+        );
+        // A ramp that meets the step goes down its face as a plunge and keeps
+        // the ramp feed elsewhere.
+        let ramp = (MoveKind::Ramp, FEEDS.ramp);
+        assert_eq!(
+            path([10.0, 5.0], [0.0, 0.0], MoveKind::Ramp),
+            vec![ramp, ramp, plunge, ramp, ramp]
+        );
     }
 
     #[test]
