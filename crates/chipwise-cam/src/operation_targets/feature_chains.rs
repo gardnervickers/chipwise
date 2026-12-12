@@ -1334,7 +1334,7 @@ mod tests {
                 .contains("multiple cylindrical segments")
         );
         let mut noncircular = crate::Part {
-            chamfer_surface: None,
+            model: None,
             sha256: part.sha256.clone(),
             bbox: part.bbox,
             analysis: part.analysis.clone(),
@@ -1374,7 +1374,7 @@ mod tests {
     #[test]
     fn open_pocket_floor_and_wall_guides_follow_their_distinct_step_edges() {
         let part = crate::Part {
-            chamfer_surface: None,
+            model: None,
             sha256: String::new(),
             bbox: crate::Bounds {
                 min: [0., 0., 0.],
@@ -1440,7 +1440,7 @@ mod tests {
     #[test]
     fn chamfer_feature_expands_to_its_qualified_directed_edges_independently() {
         let part = crate::Part {
-            chamfer_surface: None,
+            model: None,
             sha256: String::new(),
             bbox: crate::Bounds {
                 min: [0.; 3],

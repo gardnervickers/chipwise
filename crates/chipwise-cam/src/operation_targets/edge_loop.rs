@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn picks_join_in_part_coordinates_and_require_one_topologically_closed_loop() {
         let part = Part {
-            chamfer_surface: None,
+            model: None,
             sha256: String::new(),
             bbox: Bounds {
                 min: [0.; 3],
@@ -323,7 +323,7 @@ mod tests {
     #[test]
     fn open_closed_and_reversed_chain_picks_keep_topological_identity() {
         let part = Part {
-            chamfer_surface: None,
+            model: None,
             sha256: String::new(),
             bbox: Bounds {
                 min: [0.; 3],
@@ -398,7 +398,7 @@ mod tests {
     #[test]
     fn face_wires_preserve_order_and_direction_and_refuse_incomplete_faces() {
         let part = Part {
-            chamfer_surface: None,
+            model: None,
             sha256: String::new(),
             bbox: Bounds {
                 min: [0.; 3],

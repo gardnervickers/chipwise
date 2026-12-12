@@ -5,7 +5,6 @@ pub mod bodies;
 mod catalogs;
 pub mod chain;
 mod chamfer_surface;
-pub use chamfer_surface::ChamferSurface;
 pub mod cutting;
 pub mod engine;
 pub use engine::spec;
@@ -28,6 +27,8 @@ pub use operation_settings::{
     FinishAllowance, OperationPreferences, OperationTargets, TargetFilter,
 };
 pub use operation_targets::GeometryChain;
+mod part_model;
+pub use part_model::PartModel;
 pub mod plan;
 mod problems;
 pub mod reimport;
@@ -70,8 +71,9 @@ use std::{
 use uuid::Uuid;
 
 pub struct Part {
-    /// Original geometry retained for lazy interior chamfer clearance.
-    pub chamfer_surface: Option<ChamferSurface>,
+    /// Checked STEP topology. Only synthetic in-memory fixtures omit it.
+    #[doc(hidden)]
+    pub model: Option<PartModel>,
     pub sha256: String,
     pub bbox: Bounds,
     pub analysis: Value,
@@ -79,6 +81,36 @@ pub struct Part {
 }
 
 impl Part {
+    /// Restore a cached STEP analysis through the same checks as a cold import.
+    #[doc(hidden)]
+    pub fn from_cached_import(
+        source: Arc<Vec<u8>>,
+        sha256: String,
+        bbox: Bounds,
+        analysis: Value,
+        mesh: Value,
+    ) -> Result<Self, String> {
+        if format!("{:x}", Sha256::digest(source.as_slice())) != sha256 {
+            return Err("Cached STEP analysis is for different source bytes".into());
+        }
+        let bbox = bbox.validate("part")?;
+        let identity =
+            geometry_identity::GeometryIdentity::deserialize(&analysis["geometry_identity"])
+                .map_err(|error| format!("Cached STEP geometry identity: {error}"))?;
+        let model = PartModel::new(source, &sha256, bbox, &analysis, &mesh, identity)?;
+        Ok(Self {
+            model: Some(model),
+            sha256,
+            bbox,
+            analysis,
+            mesh,
+        })
+    }
+
+    pub(crate) fn chamfer_surface(&self) -> Option<&chamfer_surface::ChamferSurface> {
+        self.model.as_ref().map(|model| &model.clearance)
+    }
+
     pub fn summary(&self) -> Value {
         let mut features = BTreeMap::<&str, usize>::new();
         for family in self.analysis["features"]
@@ -191,7 +223,7 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
     let _timing = timing::stage("STEP mesh");
     let mut mesh = stitched_mesh(&loaded)?;
     let edge_entities = plan::chamfer_edge_data(&loaded, &mut mesh);
-    geometry_identity::GeometryIdentity::record(&loaded, &mesh, edge_entities, &mut analysis)?;
+    let identity = geometry_identity::GeometryIdentity::from_import(&loaded, edge_entities);
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
@@ -206,8 +238,11 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
     }
     let product = loaded.binding.part;
     let others = bodies::other_products(&file, &loaded, &mesh)?;
+    analysis["product"] = json!(product);
+    analysis["geometry_identity"] = json!(&identity);
+    let model = PartModel::new(loaded.bytes, &sha256, bbox, &analysis, &mesh, identity)?;
     let mut part = Part {
-        chamfer_surface: Some(ChamferSurface::new(loaded.bytes, product)),
+        model: Some(model),
         sha256,
         bbox,
         analysis,
@@ -1194,9 +1229,7 @@ fn plan_job(
                 part.bbox,
                 &part.analysis,
                 &part.mesh,
-                part.chamfer_surface
-                    .as_ref()
-                    .map(ChamferSurface::source_key),
+                part.model.as_ref().map(PartModel::identity_key),
             ))
         })
         .flatten();

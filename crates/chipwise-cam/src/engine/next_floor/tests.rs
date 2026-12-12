@@ -260,7 +260,7 @@ pub(in crate::engine) fn plan_with_stub(
     });
     let (frame, axis) = environment::operation_frame(&resolved_setup).unwrap();
     let part = Part {
-        chamfer_surface: None,
+        model: None,
         sha256: String::new(),
         bbox: Bounds {
             min: [0., 0., -10.],

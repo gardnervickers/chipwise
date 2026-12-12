@@ -418,10 +418,7 @@ fn restricted(part: &Part, keep: &[usize]) -> Result<Part, String> {
         });
     }
     let mut restricted = Part {
-        chamfer_surface: part
-            .chamfer_surface
-            .as_ref()
-            .map(|surface| surface.reopened()),
+        model: part.model.as_ref().map(|model| model.restricted(&keep)),
         sha256: part.sha256.clone(),
         bbox: part.bbox,
         analysis,
@@ -660,6 +657,18 @@ mod tests {
         assert_eq!(machined.bbox.min, [-20., -15., 0.]);
         assert_eq!(machined.bbox.max, [20., 15., 10.]);
         assert_eq!(machined.analysis["machined_faces"], json!(plate.faces));
+        let kept = plate
+            .faces
+            .iter()
+            .copied()
+            .find_map(|slot| part.face_reference(slot).map(|reference| (slot, reference)))
+            .unwrap();
+        assert_eq!(machined.face_slot(&kept.1), Some(kept.0));
+        let removed = (0..part.mesh["faces"].as_array().unwrap().len())
+            .filter(|slot| !plate.faces.contains(slot))
+            .find_map(|slot| part.face_reference(slot))
+            .expect("one excluded source face");
+        assert!(machined.face_slot(&removed).is_none());
         // Sessions pass the restricted part into the planner.
         let mut prepared = planned.job.clone();
         assert!(apply(&machined, &mut prepared).unwrap().is_none());
@@ -679,8 +688,7 @@ mod tests {
         // plate's alone, not the stock block or fixture around it
         // (ux40 r2 S10).
         let surface = machined
-            .chamfer_surface
-            .as_ref()
+            .chamfer_surface()
             .unwrap()
             .mesh(&machined)
             .unwrap();

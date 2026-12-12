@@ -49,17 +49,12 @@ impl NextPlanError {
     /// Whether the operation could cut none of the stock it was aimed at,
     /// which leaves that stock standing rather than making the job wrong.
     pub(crate) fn leaves_stock(&self) -> bool {
-        match self {
-            Self::NoAdaptiveCuts { .. } => true,
-            // The roughing levels' refusal reaches here wrapped in the
-            // planner's own error, under whichever stage reported it.
-            Self::Pipeline { .. } | Self::Strategy { .. } => {
-                let text = self.to_string();
-                text.contains("The selected tool cannot reach the picked roughing floor")
-                    || text.contains("keep-outs cover all the stock")
-            }
-            _ => false,
-        }
+        matches!(self, Self::NoAdaptiveCuts { .. })
+            || matches!(self, Self::Pipeline { source, .. } if matches!(
+                source.kind,
+                PlanErrorKind::RoughingKeepOutsCoverStock
+                    | PlanErrorKind::PickedRoughingFloorUnreachable
+            ))
     }
 
     /// Whether linking left out every piece of a pencil or rest finish,
@@ -172,6 +167,12 @@ impl NextPlanError {
                     PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
                     PlanErrorKind::HoldingTabPlacement => ("tab_placement", message.to_owned()),
                     PlanErrorKind::StockSectionLimit => ("stock_section_limit", message.to_owned()),
+                    PlanErrorKind::RoughingKeepOutsCoverStock => {
+                        ("roughing_keep_outs_cover_stock", message.to_owned())
+                    }
+                    PlanErrorKind::PickedRoughingFloorUnreachable => {
+                        ("picked_roughing_floor_unreachable", message.to_owned())
+                    }
                     PlanErrorKind::InsufficientFluteLength => ("flute_length", message.to_owned()),
                     PlanErrorKind::RegionEmpty
                         if message.starts_with("No part of the selected wall is reachable") =>
@@ -386,6 +387,64 @@ pub(crate) fn stock_diagnostic(reason: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roughing_stock_left_codes_survive_rewording() {
+        use chipwise_camcore::pipeline::{PlanError, Stage};
+        use chipwise_finding::Class;
+        use chipwise_toolpath::OpId;
+
+        for (kind, code) in [
+            (
+                PlanErrorKind::RoughingKeepOutsCoverStock,
+                "roughing_keep_outs_cover_stock",
+            ),
+            (
+                PlanErrorKind::PickedRoughingFloorUnreachable,
+                "picked_roughing_floor_unreachable",
+            ),
+        ] {
+            let failure = |message| {
+                NextPlanError::from(PlanError::new(
+                    &OpId("rough".into()),
+                    Stage::Pattern,
+                    None,
+                    kind.clone(),
+                    message,
+                ))
+            };
+            let first = failure("First explanation.");
+            let revised = failure("New wording.");
+            assert!(first.leaves_stock() && revised.leaves_stock());
+            let finding = first.finding();
+            assert_eq!(finding.id(), revised.finding().id());
+            assert_eq!(finding.code.as_str(), format!("plan.{code}"));
+            assert_eq!(finding.class, Class::Skipped);
+            assert_eq!(revised.diagnostic(&Value::Null)["code"], code);
+            assert_eq!(revised.diagnostic(&Value::Null)["detail"], "New wording.");
+        }
+    }
+
+    #[test]
+    fn misleading_roughing_message_does_not_make_other_errors_stock_left() {
+        use chipwise_camcore::pipeline::{PlanError, Stage};
+        use chipwise_toolpath::OpId;
+
+        let message = "Unexpected adapter failure: keep-outs cover all the stock. The selected tool cannot reach the picked roughing floor";
+        let op = OpId("rough".into());
+        for kind in [PlanErrorKind::InvalidInput, PlanErrorKind::RegionEmpty] {
+            let error =
+                NextPlanError::from(PlanError::new(&op, Stage::Pattern, None, kind, message));
+            assert!(!error.leaves_stock());
+        }
+        let strategy = NextPlanError::Strategy {
+            operation: op.0,
+            stage: "Pattern".into(),
+            location: None,
+            message: message.into(),
+        };
+        assert!(!strategy.leaves_stock());
+    }
 
     #[test]
     fn machine_findings_name_both_bodies_and_travel_names_the_axis() {

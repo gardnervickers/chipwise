@@ -646,7 +646,7 @@ impl PlanarLevels<'_> {
             return Err(error(
                 ctx,
                 Stage::Pattern,
-                PlanErrorKind::RegionEmpty,
+                PlanErrorKind::PickedRoughingFloorUnreachable,
                 level.depth,
                 super::UNREACHABLE_PICKED_FLOOR,
             ));

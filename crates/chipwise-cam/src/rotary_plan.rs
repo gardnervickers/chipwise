@@ -1265,7 +1265,7 @@ mod three_axis_tests {
             })
             .collect();
         let part = crate::Part {
-            chamfer_surface: None,
+            model: None,
             sha256: String::new(),
             bbox: crate::Bounds {
                 min: [0., -12., -12.],

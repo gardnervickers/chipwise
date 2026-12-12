@@ -474,6 +474,9 @@ pub fn part_mesh(part: &Part) -> Result<TriMesh, String> {
 }
 
 pub(super) fn mesh_from_step(part: &Part, swarf: bool) -> Result<TriMesh, String> {
+    if let Some(model) = &part.model {
+        return model.prepared_mesh(swarf);
+    }
     let positions: Vec<f64> = read(&part.mesh["positions"], "STEP mesh positions")?;
     let indices: Vec<u32> = read(&part.mesh["indices"], "STEP mesh indices")?;
     let faces: Vec<[usize; 2]> = read(&part.mesh["faces"], "STEP mesh face ranges")?;
@@ -553,7 +556,7 @@ fn ruled_hint(face: &Value, points: impl Iterator<Item = Point3>) -> Option<Surf
     }
 }
 
-fn cone_hint(
+pub(crate) fn cone_hint(
     axis_point: Point3,
     axis: Unit3,
     points: impl Iterator<Item = Point3>,

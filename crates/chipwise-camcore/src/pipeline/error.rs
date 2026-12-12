@@ -52,6 +52,10 @@ pub enum PlanErrorKind {
     },
     /// The requested region has no usable motion.
     RegionEmpty,
+    /// Keep-outs cover all stock this roughing operation would cut.
+    RoughingKeepOutsCoverStock,
+    /// The cutter cannot reach the picked roughing floor within its allowances.
+    PickedRoughingFloorUnreachable,
     /// No incoming stock in the selected removal region within the planning tolerance.
     NoMaterialRemaining,
     /// Cutting a hole from the incoming stock surface exceeds flute length.
@@ -141,6 +145,10 @@ impl PlanError {
             K::ThreadPilotMissing => ("thread_pilot_missing", Class::Unsupported),
             K::ThreadPitchMismatch { .. } => ("thread_pitch_mismatch", Class::Unsupported),
             K::RegionEmpty => ("empty_region", Class::Skipped),
+            K::RoughingKeepOutsCoverStock => ("roughing_keep_outs_cover_stock", Class::Skipped),
+            K::PickedRoughingFloorUnreachable => {
+                ("picked_roughing_floor_unreachable", Class::Skipped)
+            }
             K::NoMaterialRemaining => ("no_material", Class::Skipped),
             K::InsufficientFluteLength => ("flute_length", Class::Unreachable),
             K::ToleranceNotAchievable => ("tolerance", Class::Inconclusive),
