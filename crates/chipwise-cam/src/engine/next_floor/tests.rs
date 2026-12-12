@@ -220,6 +220,124 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
     assert!(checked_untouched_top);
 }
 
+// A lead set on a flat finish goes in where it fits and the planning record
+// says why where it does not (#177). The pocket coupon's open top face takes
+// it on both patterns. In its closed pocket the rows take it where it clears
+// the walls, and the offset loop, too narrow for the arc, takes none.
+#[test]
+fn a_set_floor_lead_goes_in_where_it_fits_and_says_why_where_not() {
+    use chipwise_camcore::link::LeadObstacle;
+
+    use crate::engine::leads::LeadEnd;
+    let mut checked = 0;
+    let registry = engine::NextRegistry::production();
+    let cancellation = chipwise_camcore::pipeline::CancellationToken::default();
+    let (_, step, _) = COUPONS[0];
+    let part = analyse_step(step).unwrap();
+    let default_job = crate::Planner::default()
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &engine::NextRegistry::default(),
+        )
+        .unwrap();
+    let job = &default_job.job;
+    let stock_bounds = job.stock.bounds(part.bbox).unwrap();
+    let library = effective_tool_library(job).unwrap();
+    let machine = job
+        .machine_overrides
+        .resolve(job.machine_definition().unwrap())
+        .unwrap();
+    let chain_geometry = engine::ChainGeometry::default();
+    for setup in default_job.plan["setups"].as_array().unwrap() {
+        for target in setup["operations"].as_array().unwrap() {
+            if target["kind"] != "flat_finish" || target["enabled"] != true {
+                continue;
+            }
+            let base = job
+                .operations
+                .iter()
+                .find(|op| target["id"] == op.id)
+                .unwrap();
+            let depth = target["flat_levels"][0]["z"].as_f64().unwrap();
+            let stock = precleared_stock(stock_bounds, setup, depth, job.finish_tolerance_mm);
+            for overrides in [
+                json!({}),
+                json!({"lead_in_radius_mm": 1.0}),
+                json!({"lead_in_radius_mm": 1.0, "pattern": "offset"}),
+            ] {
+                let mut operation = base.clone();
+                for (key, value) in overrides.as_object().unwrap() {
+                    operation.overrides.insert(key.clone(), value.clone());
+                }
+                let planned = engine::run(
+                    registry.planner(operation.kind.as_str()).unwrap(),
+                    engine::PlanOperation::unrecorded(&operation),
+                    target,
+                    engine::JobInputs {
+                        part: &part,
+                        job,
+                        stock_bounds,
+                        library: &library,
+                        machine: &machine,
+                        setup,
+                        operation_setup: None,
+                        index: None,
+                        chain_geometry: &chain_geometry,
+                        cache_scope: None,
+                        production: false,
+                        contact_backend: Default::default(),
+                        cancellation: &cancellation,
+                    },
+                    &stock,
+                    &engine::stock_reads::Reads::new(),
+                );
+                let planned = planned.unwrap();
+                let arcs = planned
+                    .path
+                    .iter()
+                    .flat_map(|path| &path.spans)
+                    .filter_map(|span| match span {
+                        Span::ConstantAxis { moves, .. } => Some(moves),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter(|m| {
+                        m.kind == MoveKind::Lead
+                            && matches!(m.curve, chipwise_geom::Curve3::Arc { .. })
+                            && m.curve.start().z == m.curve.end().z
+                    })
+                    .count();
+                let record = &planned.record.leads;
+                let label = format!("{} {overrides}: {arcs} arcs, {record:?}", operation.name);
+                let offset = overrides.get("pattern").is_some();
+                match (operation.name.as_str(), overrides.get("lead_in_radius_mm")) {
+                    (_, None) => assert!(arcs == 0 && record.is_empty(), "{label}"),
+                    ("Finish top face Z-1", Some(_)) => {
+                        assert!(arcs > 0 && record.is_empty(), "{label}")
+                    }
+                    ("Finish floor Z-5", Some(_)) => {
+                        assert_eq!(arcs > 0, !offset, "{label}");
+                        // Both ends of the pass that went without say the part was in the way.
+                        assert!(
+                            [LeadEnd::In, LeadEnd::Out]
+                                .iter()
+                                .all(|end| record.iter().any(|lead| lead.end == *end
+                                    && lead.obstacle == Some(LeadObstacle::Part))),
+                            "{label}"
+                        );
+                    }
+                    (name, _) => panic!("unexpected flat finish {name}"),
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 6);
+}
+
 pub(in crate::engine) fn precleared_stock(
     bounds: Bounds,
     setup: &Value,

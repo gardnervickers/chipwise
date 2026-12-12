@@ -1,10 +1,7 @@
 //! Map setup-local finishing parameters onto the shared strategy chain.
 
 use chipwise_camcore::{
-    link::{
-        EntryProbe, EntryStyle, LeadLog, LeadShape, LeadStyle, LinkOptions, OrderingMode,
-        StockLinking,
-    },
+    link::{EntryProbe, EntryStyle, LinkOptions, OrderingMode, StockLinking},
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
     select::{
@@ -37,7 +34,7 @@ use super::spec::params::{
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error,
-    leads::{Leads, outcomes},
+    leads::{LeadRecord, Leads},
 };
 
 /// Entry ramp angle for surface finishes, in degrees. A finish enters the
@@ -342,75 +339,62 @@ impl NextPlanner for FinishingPlanner {
                 selection,
             )
         };
-        let waterline = |selection: &Selection,
-                         stepdown: f64|
-         -> Result<PlannedOperation, NextPlanError> {
-            let mesh = input.part_mesh().map_err(error)?;
-            let part = Bvh::new(mesh).with_simd_candidates(
-                input.contact_backend == chipwise_contact::ContactBackend::Simd,
-            );
-            let pattern = Waterline {
-                part: &part,
-                allowance,
-                stepdown,
-                detect_flats: true,
-                flat_angle_tolerance: 0.1_f64.to_radians(),
-                stepover: positive(&STEPOVER)?,
-                max_scallop: None,
-            };
-            let mut options = LinkOptions {
-                // Levels finish area by area, each through all its levels,
-                // as Fusion orders contours by area (#183).
-                ordering: link_order(operation, OrderingMode::ByRegion, OrderingMode::ByDepth),
-                stock_linking: StockLinking::Incoming,
-                local_stock_clearance: true,
-                drop_beside_stock_rim: 1.0,
-                // A level steps down the wall to the next one, and
-                // a flat's row steps across to the next, where the
-                // two are within twice their spacing.
-                cutting_step_max_length: 2.0 * positive(&STEPOVER)?.max(stepdown),
-                ..LinkOptions::default()
-            };
-            // A waterline pass has no lead unless one is set. A lead
-            // that is set comes before the pass's own entry and may cut
-            // the finishing skin on its way to the wall. Roughing leaves
-            // steps beside the wall, so the lead is tried again with a
-            // vertical arc that starts above them. Where neither fits,
-            // the planning record says so.
-            let leads = Leads::of(operation, 0.0).map_err(error)?;
-            let lead_log = LeadLog::default();
-            if leads.lead_in.is_some() || leads.lead_out.is_some() {
-                let styles = |lead: Option<LeadShape>| {
-                    let mut styles = Vec::new();
-                    if let Some(lead) = lead {
-                        styles.push(LeadStyle::Shape(lead));
-                        if lead.vertical_radius == 0.0 {
-                            styles.push(LeadStyle::Shape(LeadShape {
-                                vertical_radius: lead.radius.max(lead.line_length).max(stepdown),
-                                ..lead
-                            }));
-                        }
-                    }
-                    styles.push(LeadStyle::None);
-                    styles
+        let waterline =
+            |selection: &Selection, stepdown: f64| -> Result<PlannedOperation, NextPlanError> {
+                let mesh = input.part_mesh().map_err(error)?;
+                let part = Bvh::new(mesh).with_simd_candidates(
+                    input.contact_backend == chipwise_contact::ContactBackend::Simd,
+                );
+                let pattern = Waterline {
+                    part: &part,
+                    allowance,
+                    stepdown,
+                    detect_flats: true,
+                    flat_angle_tolerance: 0.1_f64.to_radians(),
+                    stepover: positive(&STEPOVER)?,
+                    max_scallop: None,
                 };
-                options.lead_in = styles(leads.lead_in);
-                options.lead_out = styles(leads.lead_out);
-                options.cutting_leads = true;
-                options.lead_log = Some(lead_log.clone());
-            }
-            let mut planned = submit(
-                &pattern.fixed(axis.0, feed),
-                &pattern
-                    .fixed(axis.0, feed)
-                    .prefix(WATERLINE_ENTRY_PROBE_PASSES),
-                WATERLINE_ENTRY_PROBE_PASSES,
-                options,
-                selection,
-            )?;
-            planned.record.leads.extend(outcomes(&lead_log.pieces()));
-            Ok(planned)
-        };
+                let mut options = LinkOptions {
+                    // Levels finish area by area, each through all its levels,
+                    // as Fusion orders contours by area (#183).
+                    ordering: link_order(operation, OrderingMode::ByRegion, OrderingMode::ByDepth),
+                    stock_linking: StockLinking::Incoming,
+                    local_stock_clearance: true,
+                    drop_beside_stock_rim: 1.0,
+                    // A level steps down the wall to the next one, and
+                    // a flat's row steps across to the next, where the
+                    // two are within twice their spacing.
+                    cutting_step_max_length: 2.0 * positive(&STEPOVER)?.max(stepdown),
+                    ..LinkOptions::default()
+                };
+                // A waterline pass has no lead unless one is set. A lead
+                // that is set comes before the pass's own entry and may cut
+                // the finishing skin on its way to the wall. Roughing leaves
+                // steps beside the wall, so the lead is tried again with a
+                // vertical arc that starts above them. Where neither fits,
+                // the planning record says so.
+                let leads = Leads::of(operation, 0.0).map_err(error)?;
+                let record = (leads.lead_in.is_some() || leads.lead_out.is_some()).then(|| {
+                    options.cutting_leads = true;
+                    leads.offer(&mut options, |lead| {
+                        Some(lead.radius.max(lead.line_length).max(stepdown))
+                    })
+                });
+                let mut planned = submit(
+                    &pattern.fixed(axis.0, feed),
+                    &pattern
+                        .fixed(axis.0, feed)
+                        .prefix(WATERLINE_ENTRY_PROBE_PASSES),
+                    WATERLINE_ENTRY_PROBE_PASSES,
+                    options,
+                    selection,
+                )?;
+                planned
+                    .record
+                    .leads
+                    .extend(record.iter().flat_map(LeadRecord::outcomes));
+                Ok(planned)
+            };
 
         let mut planned = if kind == FinishKind::Scallop {
             let mesh = input.part_mesh().map_err(error)?;

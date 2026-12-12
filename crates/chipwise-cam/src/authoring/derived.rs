@@ -13,10 +13,17 @@ pub fn derived_parameters(
     mut add: impl FnMut(&'static Setting, &Value, &str),
 ) {
     let calculated = op.calculated.as_ref().unwrap_or(&Value::Null);
-    // Until a lead-in radius is set, its row shows the cutter-sized arc the
-    // toolpath leads in on.
-    if let Some(radius) = crate::engine::leads::default_lead_radius(op, tool) {
-        add(&fields::LEAD_IN_RADIUS, &json!(radius), "calc");
+    // Until the lead is set, its rows show the lead the toolpath takes: the
+    // cutter-sized arc, or the straight line wear compensation turns on along.
+    use crate::engine::leads::{DefaultLead, WEAR_LEAD_LINE_MM, default_lead};
+    match default_lead(op, tool) {
+        Some(DefaultLead::Arc(radius)) => add(&fields::LEAD_IN_RADIUS, &json!(radius), "calc"),
+        Some(DefaultLead::WearLine) => {
+            add(&fields::LEAD_IN_RADIUS, &json!(0.0), "calc");
+            add(&fields::LEAD_IN_LINE, &json!(WEAR_LEAD_LINE_MM), "calc");
+            add(&fields::LEAD_IN_PERPENDICULAR, &json!(true), "calc");
+        }
+        None => {}
     }
     // The Ramp row shows the feed the planned entry ramps run at. Before a
     // plan reports one, and for toolpaths that ramp at their plunge feed

@@ -216,6 +216,12 @@ fn retained_bytes(posted: &tcp::Posted) -> usize {
         + heap(&posted.rotary_position_lines)
         + heap(&posted.spindle_speeds_rpm)
         + posted.spindle_speeds_rpm.iter().map(heap).sum::<usize>()
+        + heap(&posted.cut_feeds)
+        + posted
+            .cut_feeds
+            .iter()
+            .map(|feeds| heap(&feeds.listed))
+            .sum::<usize>()
         + heap(&posted.operation_heights)
         + heap(&posted.path_control)
         + heap(&posted.wear_registers)

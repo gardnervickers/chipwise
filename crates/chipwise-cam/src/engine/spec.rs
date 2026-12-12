@@ -958,6 +958,7 @@ static SPECS: &[StrategySpec] = &[
                     // Heights' Top and Bottom set this band: floors outside it are left.
                     &HEIGHT,
                 ],
+                LEADS,
                 CLEARANCE_LAST,
             ),
             capabilities::FLOOR,
@@ -1648,6 +1649,34 @@ mod tests {
     fn boundary_settings_are_the_keys_adaptive_reads() {
         assert_eq!(BOUNDARY_CONTAINMENT.native, adaptive::BOUNDARY_CONTAINMENT);
         assert_eq!(BOUNDARY_OFFSET.native, adaptive::BOUNDARY_OFFSET);
+    }
+
+    // A lead field the inspector offers is a setting its strategy takes. The
+    // server keeps only edits to settings a strategy takes, so an edit to
+    // any other lead field would show and never be planned.
+    #[test]
+    fn every_lead_field_offered_is_a_setting_its_strategy_takes() {
+        let missing: Vec<_> = specs()
+            .iter()
+            .flat_map(|strategy| {
+                let fields = strategy
+                    .client_kinds
+                    .iter()
+                    .filter_map(|client| client.inspector_fields)
+                    .chain([strategy.inspector_fields]);
+                fields
+                    .flatten()
+                    .filter(|field| LEADS.iter().any(|lead| lead.native == field.native))
+                    .filter(|field| {
+                        !strategy
+                            .settings
+                            .iter()
+                            .any(|setting| setting.native == field.native)
+                    })
+                    .map(|field| format!("{} {}", strategy.native_kind.as_str(), field.client))
+            })
+            .collect();
+        assert!(missing.is_empty(), "{missing:#?}");
     }
 
     #[test]

@@ -149,6 +149,91 @@ fn floor_parameter_defaults_reach_the_chain() {
     assert_eq!(planned.spindle_rpm, Some(1000.));
 }
 
+// A floor pass has no lead unless one is set. A set lead goes to the linker
+// ahead of the pass's own entry: first as set, then, without a vertical arc
+// of its own, on one that starts above the most stock a floor finish takes.
+// A lead out set apart keeps its own shape.
+#[test]
+fn flat_finish_offers_a_set_lead_before_its_own_entry() {
+    use chipwise_camcore::link::{LeadShape, LeadStyle};
+
+    let arc = |radius, vertical_radius| {
+        LeadStyle::Shape(LeadShape {
+            radius,
+            sweep: std::f64::consts::FRAC_PI_2,
+            line_length: 0.0,
+            perpendicular: false,
+            vertical_radius,
+        })
+    };
+    let line = LeadStyle::Shape(LeadShape {
+        radius: 0.0,
+        sweep: std::f64::consts::FRAC_PI_2,
+        line_length: 2.0,
+        perpendicular: true,
+        vertical_radius: 0.0,
+    });
+    let lifted_line = LeadStyle::Shape(LeadShape {
+        vertical_radius: 2.0,
+        ..match line {
+            LeadStyle::Shape(shape) => shape,
+            _ => unreachable!(),
+        }
+    });
+    for (overrides, lead_in, lead_out) in [
+        (json!({}), vec![LeadStyle::None], vec![LeadStyle::None]),
+        // A 0.3 mm arc lifts on the 0.5 mm stepdown limit.
+        (
+            json!({"lead_in_radius_mm": 0.3, "stepdown_mm": 0.5}),
+            vec![arc(0.3, 0.0), arc(0.3, 0.5), LeadStyle::None],
+            vec![arc(0.3, 0.0), arc(0.3, 0.5), LeadStyle::None],
+        ),
+        // A lead with its own vertical arc is offered as set only; a line
+        // lifts on its own length.
+        (
+            json!({
+                "lead_in_radius_mm": 1.0, "lead_in_vertical_radius_mm": 0.25,
+                "lead_out_different": true, "lead_out_radius_mm": 0.0,
+                "lead_out_line_mm": 2.0, "lead_out_perpendicular": true,
+            }),
+            vec![arc(1.0, 0.25), LeadStyle::None],
+            vec![line, lifted_line, LeadStyle::None],
+        ),
+    ] {
+        let mut operation = floor_operation();
+        let leads = overrides
+            .as_object()
+            .unwrap()
+            .keys()
+            .any(|key| key.starts_with("lead"));
+        operation["overrides"] = overrides;
+        plan_with_stub(
+            &Planner,
+            &json!({"floor_z": -3.}),
+            Some(&json!({"id": "test-tool", "type": "end_mill", "diameter": 1.})),
+            &operation,
+            &|_, links| {
+                assert_eq!(links.lead_in, lead_in);
+                assert_eq!(links.lead_out, lead_out);
+                assert_eq!(links.cutting_leads, leads);
+                assert_eq!(links.lead_log.is_some(), leads);
+                Ok(PlannedOperation::default())
+            },
+        )
+        .unwrap();
+    }
+    assert_parameter_errors(
+        &Planner,
+        &json!({"floor_z": -3.}),
+        Some(&json!({"id": "test-tool", "type": "end_mill", "diameter": 1.})),
+        &floor_operation(),
+        &[(
+            json!({"overrides": {"lead_in_sweep_deg": 0.}}),
+            "test-op: Lead-in sweep angle must be more than 0° and at most 180°.",
+        )],
+    );
+}
+
 #[test]
 fn floor_calculated_tool_notes() {
     assert_parameter_errors(

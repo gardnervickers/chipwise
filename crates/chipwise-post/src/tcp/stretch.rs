@@ -25,8 +25,8 @@ use chipwise_kinematics::{Joints, LoweredItem, TcpMove};
 use serde::Serialize;
 
 use super::{
-    AxisDeparture, BlockStore, Checks, DecodedMove, Dialect, Error, JointVelocityWarning, Lines,
-    MoveLines, OperationHeights, OperationPathControl, Options, Posted, Request, ToolChange,
+    AxisDeparture, BlockStore, Checks, CutFeeds, DecodedMove, Dialect, Error, JointVelocityWarning,
+    Lines, MoveLines, OperationHeights, OperationPathControl, Options, Posted, Request, ToolChange,
     controller_blend_mm,
     emit::{self, Modal, Stretch},
     feed_limit,
@@ -65,6 +65,7 @@ pub struct PostedStretch {
     decoded_moves: Vec<DecodedMove>,
     rotary_position_lines: Vec<usize>,
     spindle_speeds_rpm: Vec<Vec<f64>>,
+    cut_feeds: Vec<CutFeeds>,
     operation_heights: Vec<OperationHeights>,
     path_control: Vec<OperationPathControl>,
     tool_change_xyz_by_line: BTreeMap<usize, Xyz>,
@@ -496,6 +497,7 @@ fn post_stretch(
             .collect(),
         rotary_position_lines: std::mem::take(&mut posted.rotary_position_lines),
         spindle_speeds_rpm: evidence.spindle_speeds_rpm[ops.clone()].to_vec(),
+        cut_feeds: evidence.cut_feeds[ops.clone()].to_vec(),
         operation_heights: evidence.operation_heights[ops.clone()].to_vec(),
         path_control: posted.path_control[ops].to_vec(),
         tool_change_xyz_by_line,
@@ -538,6 +540,7 @@ fn join(
     let mut decoded_moves = Vec::new();
     let mut rotary_position_lines = Vec::new();
     let mut spindle_speeds_rpm = vec![Vec::new(); ops];
+    let mut cut_feeds = vec![CutFeeds::default(); ops];
     let mut operation_heights = vec![OperationHeights::default(); ops];
     let mut path_control = vec![
         OperationPathControl {
@@ -626,6 +629,7 @@ fn join(
         rotary_position_lines.extend(part.rotary_position_lines.iter().map(|&at| line(at)));
         for (index, speeds) in part.spindle_speeds_rpm.iter().enumerate() {
             spindle_speeds_rpm[first_op + index].clone_from(speeds);
+            cut_feeds[first_op + index].clone_from(&part.cut_feeds[index]);
             operation_heights[first_op + index] = part.operation_heights[index].clone();
             path_control[first_op + index] = part.path_control[index];
         }
@@ -729,6 +733,7 @@ fn join(
         decoded_moves,
         rotary_position_lines,
         spindle_speeds_rpm,
+        cut_feeds,
         operation_heights,
         readback,
         path_control,

@@ -424,6 +424,7 @@ fn post_sections(
                 "op":path.op.0, "setup":setup.setup, "file":name,
                 "startLine":first.first, "endLine":last.last, "toolNumbers":[tool_number],
                 "spindleSpeedsRpm":posted.spindle_speeds_rpm[index],
+                "cutFeeds":posted.cut_feeds[index],
                 "heights":heights,
                 "bottomZMm":facts.bottom_z_mm(first.first, last.last),
                 "pathControl":posted.path_control[index],

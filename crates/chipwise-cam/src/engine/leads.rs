@@ -2,7 +2,10 @@
 //! cut: a horizontal arc, a straight segment on its outer end and a vertical
 //! arc, for the lead in and for the lead out.
 
-use chipwise_camcore::link::{LeadBlock, LeadObstacle, LeadSelection, LeadShape, PieceLinkReport};
+use chipwise_camcore::link::{
+    LeadBlock, LeadLog, LeadObstacle, LeadSelection, LeadShape, LeadStyle, LinkOptions,
+    PieceLinkReport,
+};
 use chipwise_geom::Point3;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -156,25 +159,106 @@ impl Leads {
             overlap,
         })
     }
+
+    /// Offer these leads to the linker ahead of the styles `links` already
+    /// holds for each end, and log which went in. A lead with no vertical
+    /// arc is offered next on one of `rise(lead)`, where `rise` gives one,
+    /// so it can start above stock standing beside the cut and come down to
+    /// depth off it; that still counts as the lead as set. An end with no
+    /// lead keeps its styles.
+    pub(crate) fn offer(
+        &self,
+        links: &mut LinkOptions,
+        rise: impl Fn(LeadShape) -> Option<f64>,
+    ) -> LeadRecord {
+        let mut as_set = [0; 2];
+        for ((styles, lead), as_set) in [
+            (&mut links.lead_in, self.lead_in),
+            (&mut links.lead_out, self.lead_out),
+        ]
+        .into_iter()
+        .zip(&mut as_set)
+        {
+            let Some(lead) = lead else { continue };
+            let mut offered = vec![LeadStyle::Shape(lead)];
+            if lead.vertical_radius == 0.0
+                && let Some(rise) = rise(lead).filter(|rise| *rise > 0.0)
+            {
+                offered.push(LeadStyle::Shape(LeadShape {
+                    vertical_radius: rise,
+                    ..lead
+                }));
+            }
+            *as_set = offered.len();
+            styles.splice(0..0, offered);
+        }
+        let log = LeadLog::default();
+        links.lead_log = Some(log.clone());
+        LeadRecord { log, as_set }
+    }
 }
 
-/// The arc radius a toolpath leads in on when none is set, for the kinds
-/// that lead in by default: an outside profile under computer compensation
-/// and a wall finish. `tool` is the toolpath's cutter from the tool library.
-pub fn default_lead_radius(operation: &Operation, tool: &Value) -> Option<f64> {
+/// The linker's log of the leads [`Leads::offer`] gave it.
+pub(crate) struct LeadRecord {
+    log: LeadLog,
+    /// How many of each end's first styles are the lead as set.
+    as_set: [usize; 2],
+}
+
+impl LeadRecord {
+    /// The leads of the last accepted plan that did not go in as set.
+    pub(crate) fn outcomes(&self) -> Vec<LeadOutcome> {
+        outcomes_except(&self.log.pieces(), self.as_set)
+    }
+}
+
+/// Length in mm of the straight lead, square to the cut, that a profile
+/// under wear compensation takes while none of its lead shape is set: its
+/// control turns compensation on and off along it.
+pub(crate) const WEAR_LEAD_LINE_MM: f64 = 2.0;
+
+/// The lead-in a toolpath takes before its lead settings are changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DefaultLead {
+    /// A quarter arc of this radius in mm.
+    Arc(f64),
+    /// A [`WEAR_LEAD_LINE_MM`] line square to the cut.
+    WearLine,
+}
+
+/// Whether any part of the lead shape is set, read through `get`.
+pub(crate) fn shape_set<'a>(get: impl Fn(&'static str) -> Option<&'a Value>) -> bool {
+    Leads::shape_keys()
+        .into_iter()
+        .any(|key| get(key).is_some())
+}
+
+/// The lead-in a toolpath takes while its lead settings are unchanged, for
+/// the kinds that lead in by default: an outside profile and a wall finish.
+/// An unset radius stays cutter-sized once other lead settings change; a
+/// profile under wear compensation takes its straight lead only while none
+/// is set. `tool` is the toolpath's cutter from the tool library.
+pub fn default_lead(operation: &Operation, tool: &Value) -> Option<DefaultLead> {
     use super::spec::{params::COMPENSATION, targets};
-    let leads_by_default = match operation.kind {
-        targets::WALL_FINISH => true,
-        // Wear compensation takes a straight lead instead.
-        targets::OUTSIDE_PROFILE => {
-            COMPENSATION.decode(operation.overrides.get(COMPENSATION.key())) != Some("wear")
-        }
-        _ => false,
+    let get = |key: &'static str| {
+        operation
+            .overrides
+            .get(key)
+            .filter(|value| !value.is_null())
     };
+    match operation.kind {
+        targets::WALL_FINISH => {}
+        targets::OUTSIDE_PROFILE => {
+            if COMPENSATION.decode(get(COMPENSATION.key())) == Some("wear") && !shape_set(get) {
+                return Some(DefaultLead::WearLine);
+            }
+        }
+        _ => return None,
+    }
     let diameter = tool["diameter"]
         .as_f64()
         .filter(|diameter| *diameter > 0.0)?;
-    leads_by_default.then(|| Leads::default_radius(diameter / 2.0))
+    Some(DefaultLead::Arc(Leads::default_radius(diameter / 2.0)))
 }
 
 /// The end of a cut a lead belongs to.
@@ -204,8 +288,10 @@ pub struct LeadOutcome {
 }
 
 /// The leads that did not go in as set, from the linker's record of the plan.
-/// A pass that brings its own entry, or took its first lead whole, has none.
-pub(crate) fn outcomes(pieces: &[PieceLinkReport]) -> Vec<LeadOutcome> {
+/// A lead goes in as set when it is one of the first `as_set` styles of its
+/// end, whole, on either side of the cut. A pass that brings its own entry
+/// has none.
+pub(crate) fn outcomes_except(pieces: &[PieceLinkReport], as_set: [usize; 2]) -> Vec<LeadOutcome> {
     pieces
         .iter()
         .flat_map(|piece| {
@@ -226,6 +312,17 @@ pub(crate) fn outcomes(pieces: &[PieceLinkReport]) -> Vec<LeadOutcome> {
                 ),
             ]
             .map(|(end, used, blocked, obstacle, at)| {
+                let as_set = as_set[usize::from(end == LeadEnd::Out)];
+                // The lead as set, lifted or not, is the first style.
+                let used = match used {
+                    LeadSelection::Style { index, scale } if index < as_set => {
+                        if scale == 1.0 {
+                            return None;
+                        }
+                        LeadSelection::Style { index: 0, scale }
+                    }
+                    used => used,
+                };
                 Some(LeadOutcome {
                     pass: piece.pass_id,
                     end,
@@ -342,6 +439,41 @@ mod tests {
         );
     }
 
+    // The lead a toolpath takes before its lead is set: a cutter-sized arc
+    // on a wall finish and a profile, and under wear compensation a straight
+    // line until any part of the lead is set. Other kinds have none.
+    #[test]
+    fn default_lead_is_the_arc_or_the_wear_line_the_planner_takes() {
+        let op = |kind: &str, overrides: Value| -> Operation {
+            serde_json::from_value(json!({"kind": kind, "overrides": overrides})).unwrap()
+        };
+        let tool = json!({"diameter": 6.0});
+        let arc = Some(DefaultLead::Arc(1.5));
+        for (operation, expected) in [
+            (op("wall_finish", json!({})), arc),
+            (op("outside_profile", json!({})), arc),
+            (
+                op("outside_profile", json!({"compensation": "wear"})),
+                Some(DefaultLead::WearLine),
+            ),
+            (
+                op(
+                    "outside_profile",
+                    json!({"compensation": "wear", "lead_in_line_mm": 3.0}),
+                ),
+                arc,
+            ),
+            (op("flat_finish", json!({})), None),
+        ] {
+            assert_eq!(
+                default_lead(&operation, &tool),
+                expected,
+                "{:?}",
+                operation.overrides
+            );
+        }
+    }
+
     #[test]
     fn lead_out_copies_the_lead_in_until_it_is_set_apart() {
         let settings = json!({
@@ -432,13 +564,18 @@ mod tests {
         let full = style(0, 1.0);
         // Every lead as set, and a pass that brings its own entry: nothing to say.
         assert!(
-            outcomes(&[
-                piece(full, None, full, None),
-                piece(LeadSelection::None, None, LeadSelection::None, None),
-            ])
+            outcomes_except(
+                &[
+                    piece(full, None, full, None),
+                    piece(LeadSelection::None, None, LeadSelection::None, None),
+                    // The first side of the cut was blocked; the other took it whole.
+                    piece(full, Some(LeadBlock::Path), full, None),
+                ],
+                [1, 1]
+            )
             .is_empty()
         );
-        let changed = outcomes(&[
+        let pieces = [
             piece(full, None, full, None),
             piece(style(0, 0.5), Some(LeadBlock::Path), full, None),
             piece(style(1, 1.0), Some(LeadBlock::Start), full, None),
@@ -448,8 +585,23 @@ mod tests {
                 LeadSelection::Axial,
                 Some(LeadBlock::Approach),
             ),
-        ]);
+        ];
+        let changed = outcomes_except(&pieces, [1, 1]);
         assert_eq!(changed.len(), 4);
+        // Where the second lead in is the first lifted on a vertical arc, it
+        // is the lead as set, and a shortened one is a shorter lead.
+        let lifted = outcomes_except(
+            &[
+                piece(style(1, 1.0), Some(LeadBlock::Start), full, None),
+                piece(style(1, 0.25), Some(LeadBlock::Start), full, None),
+                piece(style(2, 1.0), Some(LeadBlock::Start), full, None),
+            ],
+            [2, 1],
+        );
+        assert_eq!(
+            lifted.iter().map(|lead| lead.used).collect::<Vec<_>>(),
+            [style(0, 0.25), style(2, 1.0)]
+        );
         assert_eq!(
             changed[0],
             LeadOutcome {

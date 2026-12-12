@@ -1,7 +1,7 @@
 //! Authored tool-tip guide in the resolved operation chart.
 
 use chipwise_camcore::{
-    link::LeadStyle,
+    link::LinkOptions,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_contact::ContactBackend;
@@ -15,7 +15,10 @@ use super::spec::params::{
     FEED, FLOOR_Z, PLUNGE, Param, RAMP_ANGLE, SPINDLE_RPM, STEPDOWN, TRACE_DEPTH, TRACE_DEPTH_FROM,
     TRACE_DEPTH_TO, ramp_angle_deg,
 };
-use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, leads::Leads};
+use super::{
+    NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
+    leads::{LeadRecord, Leads},
+};
 use crate::chain::PlanInput;
 
 /// Picked edges must lie this close to one level in the setup frame, in mm.
@@ -105,11 +108,9 @@ impl NextPlanner for Planner {
         // plunge or ramp of its own, and a lead that does not fit refuses
         // the toolpath.
         let leads = Leads::of(operation, 0.0).map_err(invalid)?;
-        let lead_styles = match (leads.lead_in, leads.lead_out) {
-            (Some(lead_in), Some(lead_out)) => {
-                Some((LeadStyle::Shape(lead_in), LeadStyle::Shape(lead_out)))
-            }
-            (None, None) => None,
+        let leads_set = match (leads.lead_in, leads.lead_out) {
+            (Some(_), Some(_)) => true,
+            (None, None) => false,
             _ => {
                 return Err(invalid(
                     "A trace leads in and out together. Set both leads or neither.".into(),
@@ -125,11 +126,9 @@ impl NextPlanner for Planner {
             final_level,
             stepdown,
             cut_feed_mm_min: feed,
-            plunge_entry_mm_min: plunge_entry.filter(|_| lead_styles.is_none()),
+            plunge_entry_mm_min: plunge_entry.filter(|_| !leads_set),
             // Picked edges enter along their stroke on the setup plane.
-            ramp_angle_rad: plunge_entry
-                .filter(|_| lead_styles.is_none())
-                .map(|_| ramp_angle),
+            ramp_angle_rad: plunge_entry.filter(|_| !leads_set).map(|_| ramp_angle),
         };
         let strokes = if input.geometry.get("points").is_some() {
             // Authored chart points from a template.
@@ -216,6 +215,18 @@ impl NextPlanner for Planner {
             .map(|stroke| stroke.final_level)
             .fold(f64::INFINITY, f64::min);
         let pattern = Engraving(strokes);
+        let mut links = LinkOptions {
+            full_retract_between_pieces: input.geometry["trace_chains"]
+                .as_array()
+                .is_some_and(|v| v.len() > 1),
+            ..link_options()
+        };
+        let lead_record = leads_set.then(|| {
+            links.lead_in.clear();
+            links.lead_out.clear();
+            links.require_lateral_leads = true;
+            leads.offer(&mut links, |_| None)
+        });
         let mut planned = chain(
             &OpInput {
                 op: OpId(operation.id().to_owned()),
@@ -242,22 +253,13 @@ impl NextPlanner for Planner {
                 clearance_margin: 2.0,
                 parameters: Default::default(),
             },
-            {
-                let mut links = chipwise_camcore::link::LinkOptions {
-                    full_retract_between_pieces: input.geometry["trace_chains"]
-                        .as_array()
-                        .is_some_and(|v| v.len() > 1),
-                    ..link_options()
-                };
-                if let Some((lead_in, lead_out)) = lead_styles {
-                    links.lead_in = vec![lead_in];
-                    links.lead_out = vec![lead_out];
-                    links.require_lateral_leads = true;
-                }
-                links
-            },
+            links,
         )?;
         planned.spindle_rpm = Some(rpm);
+        planned
+            .record
+            .leads
+            .extend(lead_record.iter().flat_map(LeadRecord::outcomes));
         Ok(planned)
     }
 }

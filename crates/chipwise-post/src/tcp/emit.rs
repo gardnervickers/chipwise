@@ -531,6 +531,7 @@ pub(super) fn emit<'a>(
                 decoded_moves: Vec::new(),
                 rotary_position_lines: Vec::new(),
                 spindle_speeds_rpm: Vec::new(),
+                cut_feeds: Vec::new(),
                 operation_heights: vec![OperationHeights::default(); request.lowered.ops.len()],
                 readback: Default::default(),
                 path_control: vec![

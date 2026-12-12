@@ -265,6 +265,39 @@ pub struct JointVelocityWarning {
     pub limit: f64,
 }
 
+/// The programmed feeds of one operation's cutting moves, in mm/min: the
+/// first few distinct feeds in program order and the range of them all.
+/// Its size is bounded, however many feeds the program uses.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct CutFeeds {
+    /// Up to [`CutFeeds::LISTED`] distinct feeds, in the order the program
+    /// first cuts at them.
+    pub listed: Vec<f64>,
+    /// Whether the program cuts at further feeds than those listed.
+    pub more: bool,
+    /// The slowest and the fastest feed, when the operation cuts at all.
+    pub range: Option<[f64; 2]>,
+}
+
+impl CutFeeds {
+    /// Most distinct feeds listed.
+    pub const LISTED: usize = 8;
+
+    /// Count a cutting move programmed at `feed`.
+    pub fn add(&mut self, feed: f64) {
+        self.range = Some(self.range.map_or([feed, feed], |[slowest, fastest]| {
+            [slowest.min(feed), fastest.max(feed)]
+        }));
+        if !self.listed.contains(&feed) {
+            if self.listed.len() < Self::LISTED {
+                self.listed.push(feed);
+            } else {
+                self.more = true;
+            }
+        }
+    }
+}
+
 /// Checked program and physical-to-canonical mapping.
 #[derive(Debug, Clone)]
 pub struct Posted {
@@ -289,6 +322,8 @@ pub struct Posted {
     pub rotary_position_lines: Vec<usize>,
     /// Distinct spindle speeds during decoded feed motion, indexed by operation.
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
+    /// Programmed feeds of decoded cutting moves, indexed by operation.
+    pub cut_feeds: Vec<CutFeeds>,
     /// Programmed XYZ heights indexed by operation.
     pub operation_heights: Vec<OperationHeights>,
     /// Interpretation of the NC text used for the mandatory post checks.

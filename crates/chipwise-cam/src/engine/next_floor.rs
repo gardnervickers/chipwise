@@ -20,7 +20,9 @@ use super::spec::params::{
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
-    input_error, next_surface::selection_for_target,
+    input_error,
+    leads::{LeadRecord, Leads},
+    next_surface::selection_for_target,
 };
 
 pub(super) struct Planner;
@@ -195,6 +197,19 @@ impl NextPlanner for Planner {
                 ));
             }
         }
+        // A floor pass has no lead unless one is set. A set lead comes
+        // before the pass's own entry; where it does not fit, as at a row
+        // that ends against a wall, the pass enters as it would without one
+        // and the planning record says so. Stock may stand up to the
+        // stepdown limit over the floor, so the lead is tried again on a
+        // vertical arc that starts above it and comes down onto the floor.
+        let leads = Leads::of(op, 0.0).map_err(error)?;
+        let lead_record = (leads.lead_in.is_some() || leads.lead_out.is_some()).then(|| {
+            links.cutting_leads = true;
+            leads.offer(&mut links, |lead| {
+                Some(lead.radius.max(lead.line_length).max(max_depth))
+            })
+        });
         let one_way = links.full_retract_between_pieces;
         let job = OpInput {
             op: OpId(op.id().to_owned()),
@@ -228,6 +243,10 @@ impl NextPlanner for Planner {
             |error| floor_link_error(error, input.resolved_setup, one_way),
         )?;
         planned.spindle_rpm = Some(rpm);
+        planned
+            .record
+            .leads
+            .extend(lead_record.iter().flat_map(LeadRecord::outcomes));
         if planned.path.is_some() {
             planned.execution = Some(OperationExecution {
                 readouts: json!({"floorFinish": {"faces": faces}}),
