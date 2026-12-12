@@ -609,16 +609,30 @@ impl<'a> StandardLinker<'a> {
         // stock's sampling; the virtual box stands in for no stock and is exact.
         let travel_clearance = travel_clearance(self.stock, env.tolerance.total());
         let fixture_support = fixture_relink.then(|| env.fixture_bounds().flat_map(corners));
-        let support: Vec<_> = env
-            .part
-            .vertices()
+        let part_vertices = env.part.vertices();
+        let support: Vec<_> = part_vertices
             .iter()
             .copied()
             .chain(stock_support.iter().copied())
             .chain(avoid_meshes.iter().flat_map(AvoidMeshes::support))
             .chain(fixture_support.into_iter().flatten())
             .collect();
-        let surface = clearance_surface(passes, job, env, &support, &self.options)?;
+        let stock_range = part_vertices.len()..part_vertices.len() + stock_support.len();
+        // A round proof follows the stock through a change of part frame.
+        // Without a proof the corners stand.
+        let round = || match &initial {
+            Some(stock) => stock.source.round_enclosure(),
+            None => self.stock?.distance_source().ok()?.round_enclosure(),
+        };
+        let surface = clearance_surface(
+            passes,
+            job,
+            env,
+            &support,
+            stock_range,
+            round,
+            &self.options,
+        )?;
         let bands = env.assembly.bounding_cylinders();
         let count = AtomicUsize::new(0);
         let support_cache = SupportCache::default();
