@@ -20,7 +20,8 @@ const MIN_FINISH_CELL: f64 = MIN_CELL / 4.0;
 const MOTION_CELL: f64 = 0.05;
 const MAX_CACHED_BOXES: usize = 16_384;
 const MAX_ABOVE_INTERVALS: usize = 64;
-/// Axial rise per unit length below which a fixed-axis line is swept whole.
+/// Axial rise per unit length, and sine of an arc's tilt off the axis, below
+/// which a fixed-axis line or arc is swept whole.
 const LEVEL_TOLERANCE: f64 = 1e-6;
 
 /// Whether the stock proves a box empty: the one question every swept check
@@ -421,9 +422,13 @@ enum PlanarSweep {
         from: Point3,
         to: Point3,
     },
+    /// A level arc about the tool axis, on any fixed axis.
     Arc {
         center: Point3,
-        axes: [usize; 2],
+        /// Orthonormal directions across the tool axis.
+        plane: [Vec3; 2],
+        /// Axial range of the tips.
+        level: [f64; 2],
         nominal: Seg2,
         correction: f64,
     },
@@ -432,75 +437,140 @@ enum PlanarSweep {
 impl PlanarSweep {
     fn new(path: &dyn PoseCurve) -> Option<Self> {
         let (curve, axis) = path.fixed_curve()?;
-        if !is_cardinal(axis.get()) {
-            return match curve {
-                Curve3::Line { from, to } => Self::tilted_line(from, to, axis.get()),
-                _ => None,
-            };
-        }
-        let axis = axis.get().abs();
-        let axial = axis.max_position();
-        let axes = [(axial + 1) % 3, (axial + 2) % 3];
         // Refine the entire swept volume directly when there is a tight
         // radial bound. This avoids overlapping pose subdivisions near
         // material that is tangent to an entire finishing contour.
         match curve {
-            Curve3::Line { from, to } if from != to && from[axial] == to[axial] => {
-                (axes.iter().any(|&index| from[index] == to[index]))
-                    .then_some(Self::Line { from, to })
+            Curve3::Arc { .. } => Self::arc(curve, axis),
+            Curve3::Line { from, to } if !is_cardinal(axis.get()) => {
+                Self::tilted_line(from, to, axis.get())
             }
-            Curve3::Arc {
-                from,
-                to,
-                center,
-                normal,
-            } if from[axial] == to[axial] && normal.get().abs() == axis => {
-                let start = Self::project(from - center, axes);
-                let end = Self::project(to - center, axes);
-                let r0 = start.length();
-                let r1 = end.length();
-                let sweep = curve.sweep()?;
-                if [r0, r1, sweep]
-                    .into_iter()
-                    .any(|value| !value.is_finite() || value <= 0.0)
-                {
-                    return None;
-                }
-                let radius = r0.min(r1);
-                let full = sweep == std::f64::consts::TAU;
-                let from_2d = start * (radius / r0);
-                let nominal = Seg2::Arc {
-                    center: Point2::ZERO,
-                    from: from_2d,
-                    to: if full { from_2d } else { end * (radius / r1) },
-                    ccw: normal.get()[axial] > 0.0,
-                };
-                let angle_error = (nominal.sweep().abs() - sweep).abs();
-                if angle_error > 128.0 * f64::EPSILON {
-                    return None;
-                }
-                // Curve3 translates the nominal arc by endpoint corrections.
-                // The planar translation is an interpolation of the radius
-                // adjustments at the two ends. A roundoff-closed circle can
-                // additionally carry the stored end-to-start displacement.
-                let roundoff = 128.0 * f64::EPSILON * (1.0 + radius + center.abs().max_element());
-                let correction = (r0 - r1).abs()
-                    + radius * angle_error
-                    + roundoff
-                    + if full { (start - end).length() } else { 0.0 };
-                Some(Self::Arc {
-                    center,
-                    axes,
-                    nominal,
-                    correction,
-                })
+            Curve3::Line { from, to } => {
+                let axial = axis.get().abs().max_position();
+                let axes = [(axial + 1) % 3, (axial + 2) % 3];
+                (from != to
+                    && from[axial] == to[axial]
+                    && axes.iter().any(|&index| from[index] == to[index]))
+                .then_some(Self::Line { from, to })
             }
-            _ => None,
+            Curve3::Helix { .. } => None,
         }
     }
 
-    fn project(p: Point3, [u, v]: [usize; 2]) -> Point2 {
-        Point2::new(p[u], p[v])
+    /// An arc turning about the tool axis, admitted when level and coaxial
+    /// within `LEVEL_TOLERANCE`. Its tips project across the axis onto a planar
+    /// arc; on a Cartesian axis the projection reads two coordinates
+    /// exactly. Cells test the arc's whole axial range.
+    fn arc(curve: Curve3, axis: Unit3) -> Option<Self> {
+        let Curve3::Arc {
+            from,
+            to,
+            center,
+            normal,
+        } = curve
+        else {
+            return None;
+        };
+        let a = axis.get();
+        let normal = normal.get().normalize();
+        let tilt = normal.cross(a).length();
+        if tilt.is_nan() || tilt > LEVEL_TOLERANCE {
+            return None;
+        }
+        // Curve3 places each tip within |from − centre| of the centre plus
+        // its endpoint correction, under |r0 − r1| + |Δh| ≤ 3·reach: within
+        // 4·reach. Its construction turns with its points, so turning the
+        // arc about its centre onto the axis, by ε with sin ε = `tilt`,
+        // moves each tip by d ≤ 4·reach·ε. The turned arc is coaxial. Its
+        // ends move by d, so the nominal built here from the unturned ends
+        // lies within 2d of its nominal and its correction within 2d of
+        // ours: each tip lies within the correction plus 5d across the
+        // axis, and within 2d of the ends' axial range. ε ≤ 1.001·tilt at
+        // `LEVEL_TOLERANCE`, so 24·reach·tilt covers both.
+        let reach = (from - center).length().max((to - center).length());
+        let slack = 24.0 * reach * tilt;
+        let plane = if is_cardinal(a) {
+            let axial = a.abs().max_position();
+            [(axial + 1) % 3, (axial + 2) % 3].map(|index| [Vec3::X, Vec3::Y, Vec3::Z][index])
+        } else {
+            let (u, v) = axis.any_orthonormal_pair();
+            [u.get(), v.get()]
+        };
+        let (s0, s1) = (from.dot(a), to.dot(a));
+        let rise = (s1 - s0).abs();
+        let length = curve.length();
+        if rise.is_nan() || length.is_nan() || rise > LEVEL_TOLERANCE * length {
+            return None;
+        }
+        let start = Self::project(from - center, plane);
+        let end = Self::project(to - center, plane);
+        let r0 = start.length();
+        let r1 = end.length();
+        let sweep = curve.sweep()?;
+        if [r0, r1, sweep]
+            .into_iter()
+            .any(|value| !value.is_finite() || value <= 0.0)
+        {
+            return None;
+        }
+        let radius = r0.min(r1);
+        let full = sweep == std::f64::consts::TAU;
+        let from_2d = start * (radius / r0);
+        let nominal = Seg2::Arc {
+            center: Point2::ZERO,
+            from: from_2d,
+            to: if full { from_2d } else { end * (radius / r1) },
+            ccw: normal.dot(plane[0].cross(plane[1])) > 0.0,
+        };
+        let angle_error = (nominal.sweep().abs() - sweep).abs();
+        if angle_error > 128.0 * f64::EPSILON {
+            return None;
+        }
+        // Curve3 translates the nominal arc by endpoint corrections.
+        // The planar translation is an interpolation of the radius
+        // adjustments at the two ends. A roundoff-closed circle can
+        // additionally carry the stored end-to-start displacement.
+        let roundoff = 128.0 * f64::EPSILON * (1.0 + radius + center.abs().max_element());
+        let correction = (r0 - r1).abs()
+            + radius * angle_error
+            + roundoff
+            + slack
+            + if full { (start - end).length() } else { 0.0 };
+        Some(Self::Arc {
+            center,
+            plane,
+            level: [s0.min(s1) - slack, s0.max(s1) + slack],
+            nominal,
+            correction,
+        })
+    }
+
+    fn project(p: Point3, [u, v]: [Vec3; 2]) -> Point2 {
+        Point2::new(p.dot(u), p.dot(v))
+    }
+
+    /// The largest distance between the projections of a box's centre and
+    /// its corners: the box's reach across the axis.
+    fn projected_half(extent: Vec3, plane: [Vec3; 2]) -> f64 {
+        [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
+            .into_iter()
+            .map(|(y, z)| {
+                Self::project(Vec3::new(extent.x, y * extent.y, z * extent.z), plane).length()
+            })
+            .fold(0.0, f64::max)
+            * 0.5
+    }
+
+    /// Whether `cell` lies wholly below or above the band of every tip whose
+    /// axial coordinate is in `level`. `scale` bounds the coordinates read.
+    fn beyond_band(cell: Aabb3, probe: &Probe, [low, high]: [f64; 2], scale: f64) -> bool {
+        let axis = probe.pose.axis.get();
+        let reach = probe.margin + 128.0 * f64::EPSILON * (1.0 + scale + probe.band.r_max);
+        let (z, z_half) = (
+            cell.center().dot(axis),
+            (cell.extent() * 0.5).dot(axis.abs()),
+        );
+        z + z_half - low < probe.band.z_low - reach || z - z_half - high > probe.band.z_high + reach
     }
 
     /// A line on a tilted fixed axis, admitted when level within
@@ -528,18 +598,11 @@ impl PlanarSweep {
         let axis = probe.pose.axis.get();
         let center = cell.center();
         let half = cell.extent() * 0.5;
-        let reach = probe.margin
-            + 128.0
-                * f64::EPSILON
-                * (1.0
-                    + center.abs().max(from.abs()).max(to.abs()).max_element()
-                    + probe.band.r_max);
+        let scale = center.abs().max(from.abs()).max(to.abs()).max_element();
+        let reach = probe.margin + 128.0 * f64::EPSILON * (1.0 + scale + probe.band.r_max);
         // Axial interval of the cell against the whole segment's.
-        let (z, z_half) = (center.dot(axis), half.dot(axis.abs()));
         let (s0, s1) = (from.dot(axis), to.dot(axis));
-        if z + z_half - s0.min(s1) < probe.band.z_low - reach
-            || z - z_half - s0.max(s1) > probe.band.z_high + reach
-        {
+        if Self::beyond_band(cell, probe, [s0.min(s1), s0.max(s1)], scale) {
             return None;
         }
         // Radial distance to the segment projected along the axis. The
@@ -720,13 +783,18 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
             }
             Some(PlanarSweep::Arc {
                 center: origin,
-                axes,
+                plane,
+                level,
                 nominal,
                 correction,
             }) => {
-                let point = PlanarSweep::project(center - origin, axes);
+                let scale = center.abs().max(origin.abs()).max_element() + nominal.from().length();
+                if PlanarSweep::beyond_band(cell, probe, level, scale) {
+                    return Cell::Clear;
+                }
+                let point = PlanarSweep::project(center - origin, plane);
                 let closest = nominal.closest_point(point);
-                let half = PlanarSweep::project(cell.extent(), axes).length() * 0.5;
+                let half = PlanarSweep::projected_half(cell.extent(), plane);
                 // Radial distance to the trace is 1-Lipschitz in the plane.
                 if point.distance(closest) > probe.band.r_max + half + correction + probe.margin {
                     return Cell::Clear;
@@ -736,7 +804,16 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
                 let angle = (sweep.signum() * start.perp_dot(closest))
                     .atan2(start.dot(closest))
                     .rem_euclid(std::f64::consts::TAU);
-                self.path.pose((angle / sweep.abs()).clamp(0.0, 1.0))
+                // Past the end, take the nearer end: a point just before
+                // the start wraps to nearly a full turn.
+                let fraction = if angle <= sweep.abs() {
+                    angle / sweep.abs()
+                } else if angle - sweep.abs() < std::f64::consts::TAU - angle {
+                    1.0
+                } else {
+                    0.0
+                };
+                self.path.pose(fraction)
             }
             None => probe.pose,
         };

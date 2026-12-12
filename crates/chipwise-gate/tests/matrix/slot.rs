@@ -20,7 +20,7 @@ use chipwise_toolpath::MoveKind;
 
 use super::{FEED, FLAT, FLAT_DIAMETER};
 use crate::{
-    AxisMode, ChartKind, Expect, Observation, Probe, Strategy, XYZ, XYZA,
+    AxisMode, ChartKind, Observation, Probe, Strategy, XYZ, XYZA,
     coupon::{self, Blank, Coupon},
     in_process_stock, rolls_stock,
 };
@@ -195,36 +195,27 @@ fn probe_slot(
 
 /// The matrix's closed cutter-width slot and an open slot wider than the
 /// cutter, planned and lowered on xyz with the chart on the part frame, and
-/// the closed slot again on the xyza table with the chart tilted 18° about X.
-/// Each must reach its floor in layers no thicker than the stepdown from the
-/// top of the stock it was planned on, keep the tool centre where it touches
-/// neither wall nor cap, and plunge only straight down into air or onto a
-/// point an earlier cutting move reached at least as deep: the closed slot
-/// enters by ramping, the open one from beyond the stock. Every move is
-/// judged in the chart frame.
+/// both again on the xyza table with the chart tilted 18° about X; the open
+/// slot also at 30°. The open slot's corner arcs on the tilted axis are
+/// certified against the rolling stock as level arcs (#495). Each must reach
+/// its floor in layers no thicker than the stepdown from the top of the
+/// stock it was planned on, keep the tool centre where it touches neither
+/// wall nor cap, and plunge only straight down into air or onto a point an
+/// earlier cutting move reached at least as deep: the closed slot enters by
+/// ramping, the open one from beyond the stock. Every move is judged in the
+/// chart frame.
 #[test]
 fn open_and_closed_slots_cut_inside_their_walls() {
-    let tilt = DQuat::from_rotation_x(18.0_f64.to_radians());
+    let tilt = |degrees: f64| DQuat::from_rotation_x(degrees.to_radians());
     for (kind, chart, rotation, profile) in [
         (MATRIX, ChartKind::Plane, DQuat::IDENTITY, XYZ),
         (Kind::OpenNarrow, ChartKind::Plane, DQuat::IDENTITY, XYZ),
-        (MATRIX, ChartKind::Tilted, tilt, XYZA),
+        (MATRIX, ChartKind::Tilted, tilt(18.0), XYZA),
+        (Kind::OpenNarrow, ChartKind::Tilted, tilt(18.0), XYZA),
+        (Kind::OpenNarrow, ChartKind::Tilted, tilt(30.0), XYZA),
     ] {
         check_slot(kind, chart, rotation, profile);
     }
-}
-
-/// The open slot on the tilted chart does not plan on the xyza table: the
-/// rolling finish-stock limits cannot certify a layer against the tilted
-/// blank's enclosure, and say so with their own code rather than cutting.
-#[test]
-fn tilted_open_slot_leaves_finish_stock_unresolved() {
-    let tilt = DQuat::from_rotation_x(18.0_f64.to_radians());
-    let (observed, _) = probe_slot(Kind::OpenNarrow, ChartKind::Tilted, tilt, XYZA);
-    assert_eq!(
-        observed.mismatch(Expect::RefuseCode("plan.finish_stock_unresolved")),
-        None
-    );
 }
 
 /// Off a signed axis permutation the enclosure in the chart frame is larger
