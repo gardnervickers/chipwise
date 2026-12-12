@@ -502,6 +502,24 @@ fn an_index_after_many_turns_takes_the_nearest_equivalent_angle() {
     assert!(turned.expanded.len() < 100, "{}", turned.expanded.len());
 }
 
+#[test]
+fn an_index_at_the_winding_limit_uses_the_nearest_legal_turn() {
+    let mut record = profiles::named("xyzac-table-table")
+        .unwrap()
+        .machine()
+        .clone();
+    let c = record.rotaries.iter_mut().find(|r| r.name == "C").unwrap();
+    c.winding_limit_deg = Some(720.);
+    let machine = MachineModel::from_machine(&record).unwrap();
+    let turned = index_after_winding(&machine, None, 2, 30.);
+    let first = turned.expanded.first().unwrap().from[C];
+    let last = turned.expanded.last().unwrap().to[C];
+    // From C720, C750 would exceed travel. C390 is the closest legal
+    // equivalent of the requested C30 and avoids an extra revolution.
+    assert!((first - 720.).abs() < EPS, "{first}");
+    assert!((last - 390.).abs() < EPS, "{last}");
+}
+
 /// A ball of stock below the origin, for a point tool. Counts the per-step
 /// sweeps and clears a turn about a line when the tool stays outside the
 /// ball's enclosing cylinder about it.

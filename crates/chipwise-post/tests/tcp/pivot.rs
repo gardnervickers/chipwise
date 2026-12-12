@@ -364,3 +364,37 @@ fn a_wrapped_table_posts_angles_modulo_a_turn_signed_by_their_direction() {
     assert!(forward.iter().all(|a| (0.0..360.0).contains(a)), "{forward:?}");
     assert_eq!(forward.last(), Some(&340.0));
 }
+
+#[test]
+fn six_turns_then_a_quarter_turn_preserve_winding_in_both_address_modes() {
+    let at = |a| [10., 5., 30., a, 0., 0.];
+    let mut job = Job::new(
+        "xyza-table",
+        vec![line(at(0.), at(-2160.)), line(at(-2160.), at(-2070.))],
+    );
+    for wrapped in [false, true] {
+        let mut record = job.machine.machine().clone();
+        record.rotaries[0].wrapped = wrapped;
+        job.machine = MachineModel::from_machine(&record).unwrap();
+        let posted = job.post(PIVOT, &Options::default());
+        let angles = |index: usize| {
+            let lines = posted.move_lines[index].lines.unwrap();
+            posted
+                .text
+                .lines()
+                .skip(lines.first - 1)
+                .take(lines.last - lines.first + 1)
+                .filter_map(|line| words(line, 'A'))
+                .collect::<Vec<_>>()
+        };
+        let (back, next) = (angles(0), angles(1));
+        if wrapped {
+            assert!(back.iter().all(|a| (-360.0..0.0).contains(a)));
+            assert_eq!(back.last(), Some(&-360.));
+            assert_eq!(next.last(), Some(&90.));
+        } else {
+            assert_eq!(back.last(), Some(&-2160.));
+            assert_eq!(next.last(), Some(&-2070.));
+        }
+    }
+}
