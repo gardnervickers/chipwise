@@ -208,7 +208,8 @@ fn floor_plane(ctx: &PatternCtx<'_>, frame: &PlaneFrame, depth: f64) -> Result<P
 
 impl Contour {
     /// Wrap a profile with a planner that roughs material from incoming stock.
-    /// Use a fixed chart-normal tool axis for stock-aware cuts.
+    /// Requires a planar chart. Use a fixed chart-normal tool axis for stock-aware cuts.
+    /// For an ordinary contour without stock roughing, use the contour directly.
     pub fn from_stock(&self, cutting: StockCutting) -> StockContour<'_> {
         StockContour {
             profile: self,
@@ -239,12 +240,21 @@ impl Contour {
                 "The ramp angle must be above 0 and below 90 degrees.",
             ));
         }
+        // Stock levels and engagement widths both use sections parallel to the
+        // chart plane. A radial section cannot be substituted by skipping rings.
+        let Some(StandardChart::Plane(frame)) = ctx.chart.standard() else {
+            return Err(self.error(
+                ctx,
+                PlanErrorKind::UnsupportedChart,
+                "Stock-aware contour roughing requires a planar chart.",
+            ));
+        };
         // Wear compensation changes on a lead the linker places from the
         // pass's own top, so those profiles keep the top they were given.
         let levels_top = if self.compensation == Compensation::Wear {
             self.top
         } else {
-            self.stock_top(ctx)?.unwrap_or(self.top)
+            self.stock_top(ctx, &frame)?.unwrap_or(self.top)
         };
         let starts = RampStarts {
             open: self.top + ctx.tolerance.total().max(0.5),
@@ -254,6 +264,7 @@ impl Contour {
         };
         self.prepare_from_top(
             ctx,
+            &frame,
             cutting,
             ramped_entries,
             lateral_leads,
@@ -276,13 +287,12 @@ impl Contour {
     /// plan of everything standing above the floor. A grid can miss a peak
     /// narrower than its pitch, a quarter of the cutter's diameter at most;
     /// the first level then takes that much more than a step there.
-    fn stock_top(&self, ctx: &PatternCtx<'_>) -> Result<Option<f64>, PlanError> {
-        let (Some(stock), Some(StandardChart::Plane(frame))) = (ctx.stock, ctx.chart.standard())
-        else {
+    fn stock_top(&self, ctx: &PatternCtx<'_>, frame: &PlaneFrame) -> Result<Option<f64>, PlanError> {
+        let Some(stock) = ctx.stock else {
             return Ok(None);
         };
         let failed = |message: String| self.error(ctx, PlanErrorKind::InvalidInput, &message);
-        let plane = floor_plane(ctx, &frame, self.floor).map_err(failed)?;
+        let plane = floor_plane(ctx, frame, self.floor).map_err(failed)?;
         let incoming = stock
             .section_above(&plane, None, section_pitch(ctx))
             .map_err(|error| failed(error.to_string()))?;
@@ -311,6 +321,7 @@ impl Contour {
     fn prepare_from_top(
         &self,
         ctx: &PatternCtx<'_>,
+        frame: &PlaneFrame,
         cutting: StockCutting,
         ramped_entries: bool,
         lateral_leads: bool,
@@ -329,8 +340,7 @@ impl Contour {
                 )
             })
         };
-        let (Some(stock), Some(StandardChart::Plane(frame))) = (ctx.stock, ctx.chart.standard())
-        else {
+        let Some(stock) = ctx.stock else {
             return finishing_only();
         };
         if self
@@ -368,7 +378,7 @@ impl Contour {
         let section = |depth| -> Result<_, PlanError> {
             let map_error =
                 |message: String| self.error(ctx, PlanErrorKind::InvalidInput, &message);
-            let plane = floor_plane(ctx, &frame, depth).map_err(map_error)?;
+            let plane = floor_plane(ctx, frame, depth).map_err(map_error)?;
             stock
                 .section_above(&plane, None, section_pitch)
                 .map_err(|error| map_error(error.to_string()))

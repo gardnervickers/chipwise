@@ -98,6 +98,7 @@ const MACHINES: [&str; 3] = [XYZ, XYZA, XYZAC];
 enum Expect {
     Pass,
     Refuse,
+    RefuseCode(&'static str),
     Gap(&'static str),
 }
 
@@ -109,7 +110,6 @@ const LOST_CUTS: &str = "lowering returned no cutting moves";
 const FIXED_AXIS_IGNORED: &str = "cutting axes depart from the requested Fixed axis";
 // Pass::Poses skip the axis policy by contract (chipwise-camcore/src/pattern.rs:101).
 const LEAD_LEAN_IGNORED: &str = "planner returned cuts without evaluating LeadLean";
-const STOCK_CONTOUR_FALLBACK: &str = "stock contour silently drops roughing on a cylinder";
 
 // Keep the real LeadLean requests and distinguish a bypass from legal machine
 // projection of a flexible request back onto a fixed machine axis.
@@ -152,6 +152,10 @@ impl Observation {
     fn matches(&self, claim: Expect) -> bool {
         match (self, claim) {
             (Self::Pass, Expect::Pass) | (Self::Refuse(_), Expect::Refuse) => true,
+            (Self::Refuse(error), Expect::RefuseCode(expected)) => error
+                .finding
+                .as_ref()
+                .is_some_and(|finding| finding.code.as_str() == expected),
             (Self::Gap(actual), Expect::Gap(expected)) => *actual == expected,
             (Self::Panic(actual), Expect::Gap(expected)) => actual == expected,
             _ => false,
@@ -174,7 +178,6 @@ impl Observation {
             Self::Refuse(_) => 'R',
             Self::Gap(FIXED_AXIS_IGNORED) => 'F',
             Self::Gap(LEAD_LEAN_IGNORED) => 'L',
-            Self::Gap(STOCK_CONTOUR_FALLBACK) => 'S',
             Self::Gap(_) | Self::Panic(_) => 'G',
             Self::Invalid(_) | Self::Configure(_) => '?',
         }
@@ -506,10 +509,10 @@ fn strategy_capability_matrix() {
     }
     eprintln!(
         "Machine order within each cell: {}\n\
-         P = Pass, R = typed Refuse, F/L/S/G = Gap, ? = invalid probe\n\
+         P = Pass, R = typed Refuse, F/L/G = Gap, ? = invalid probe\n\
          F = {FIXED_AXIS_IGNORED}\n\
          L = {LEAD_LEAN_IGNORED}\n\
-         S = {STOCK_CONTOUR_FALLBACK}\n{table}",
+         {table}",
         MACHINES.join(", "),
     );
     assert!(claims.is_empty(), "claims outside the matrix: {claims:?}");
