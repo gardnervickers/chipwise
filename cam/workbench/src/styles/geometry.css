@@ -1,31 +1,46 @@
 /* The Geometry tab's "In this operation" list. Saved items are drawn blue
-   on the part and the item being picked orange; the swatches match. */
-.geo { --geo-saved: var(--accent); --geo-draft: #ff9a3c; --geo-draft-bg: rgba(255, 154, 60, .12); display: grid; gap: 8px; min-width: 0; }
+   on the part and the item being picked orange; the swatches match, and
+   their shape is the item's: a face set a square, an open chain a line, a
+   closed chain a ring. */
+.geo { --geo-saved: var(--accent); --geo-draft: #ff9a3c; --geo-draft-bg: rgba(255, 154, 60, .10); --geo-draft-line: rgba(255, 154, 60, .55);
+  display: grid; gap: 8px; min-width: 0; }
 .geo-head { display: flex; align-items: center; gap: 8px; }
 .geo-head .label { flex: 1; }
 .geo-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; min-width: 0; }
-.geo-item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; min-height: 30px; padding: 3px 4px 3px 8px; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg-0); }
+.geo-item { --sw: var(--geo-saved); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; min-height: 30px; padding: 3px 4px 3px 8px;
+  border-radius: var(--r); border: 1px solid var(--line); background: var(--bg-0); }
 .geo-item:hover { border-color: rgba(116, 198, 255, .45); background: var(--accent-bg); }
-.geo-item .sw { flex: none; width: 12px; height: 12px; border-radius: 3px; background: var(--geo-saved); opacity: .85; }
+.geo-item .sw { flex: none; box-sizing: border-box; width: 12px; height: 12px; border-radius: 3px; background: var(--sw); }
 .geo-item.chain .sw { height: 3px; border-radius: 2px; }
+.geo-item.chain.closed .sw { width: 12px; height: 12px; border-radius: 50%; background: none; border: 2.5px solid var(--sw); }
 .geo-item .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
-.geo-item > button.what { flex: 1 1 0; display: grid; min-height: 24px; padding: 2px 4px; margin-left: -4px; border-radius: 4px; text-align: left; white-space: normal; }
+.geo-item > button.what { flex: 1 1 0; display: grid; min-height: 24px; padding: 2px 4px; margin-left: -4px; border-radius: 4px; text-align: left; white-space: normal; color: var(--text); }
 .geo-item > button.what .main { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* What is set on a chain wraps rather than being cut off. */
 .geo-item > button.what .detail { color: var(--text-2); font-size: 11.5px; line-height: 1.3; overflow-wrap: anywhere; }
-.geo-item > button.what:hover:not(:disabled) { color: var(--accent); background: var(--hover); }
+.geo-item > button.what:hover:not([aria-disabled]) { color: var(--accent); background: var(--hover); }
+/* Waiting while another item is picked: as readable as ever, only inert. */
+.geo-item > button.what[aria-disabled] { cursor: default; }
 .geo-item .warn { color: var(--amber-ink); font-size: 12px; white-space: nowrap; }
 .geo-item .tools { display: flex; align-items: center; gap: 2px; flex: none; }
 .geo-item .tools .x:hover:not(:disabled) { color: var(--bad); background: var(--bad-bg); }
 
-.geo-item.draft { display: block; padding: 8px 9px; border-color: var(--geo-draft); background: var(--geo-draft-bg); box-shadow: 0 0 0 1px var(--geo-draft); }
-.geo-item.draft:hover { border-color: var(--geo-draft); background: var(--geo-draft-bg); }
+/* The item being picked: orange edge and wash, what is being done in the
+   accent, its count the heaviest line, its shape a tag beside it. */
+.geo-item.draft { --sw: var(--geo-draft); display: block; padding: 7px 8px 8px 10px; border-color: var(--geo-draft-line); background: var(--geo-draft-bg);
+  box-shadow: inset 3px 0 0 var(--geo-draft); }
+.geo-item.draft:hover { border-color: var(--geo-draft-line); background: var(--geo-draft-bg); }
 .geo-item.draft fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
-.geo-item.draft .sw { background: var(--geo-draft); opacity: 1; }
 .geo-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.geo-item.draft .what { display: flex; align-items: baseline; gap: 8px; font-weight: 600; }
-.geo-item.draft .what small { font-weight: 400; color: var(--text-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
-.geo-item.draft .live-hint { font-size: 11px; color: var(--geo-draft); flex: none; }
+.geo-item.draft .what { display: grid; gap: 1px; white-space: normal; overflow: visible; }
+.geo-item.draft .title { display: flex; align-items: baseline; gap: 8px; font-family: var(--f-label); font-size: 12px; font-weight: 600;
+  letter-spacing: .04em; text-transform: uppercase; color: var(--geo-draft); }
+.geo-item.draft .live-hint { font-family: var(--f-body); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text-2); }
+.geo-item.draft .tally { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.geo-item.draft .tally-count { font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.geo-item.draft .tally-count.none { font-weight: 400; font-size: 13px; color: var(--text-2); }
+.geo-item.draft .tally-shape { padding: 0 6px; border-radius: 4px; border: 1px solid var(--geo-draft-line); color: var(--geo-draft); font-size: 11px; line-height: 16px; }
+.geo-item.draft .hist { display: flex; gap: 2px; flex: none; align-self: center; }
 .geo-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .geo-opts .fields { flex-basis: 100%; }
 .geo-opts .plus { margin-left: 6px; color: var(--text-3); font-size: 11px; }

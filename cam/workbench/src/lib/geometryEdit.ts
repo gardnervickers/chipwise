@@ -135,11 +135,13 @@ export function reversedChain(chain: Chain): Chain {
 
 // One item being picked: a new one (index null) or a saved one, kept as it
 // was when the edit began so applying never overwrites a changed item.
-// `steps` are the picks to go back through, latest last.
+// `steps` are the picks to go back through and `redo` the picks undone, to
+// go forward through, latest last. Both are the draft's own: the job's
+// history sees only the item added or saved.
 export interface Step {faces: FaceId[], chain: Chain | null}
 export interface Draft {
   kind: ItemKind, index: number | null, base: string | null,
-  faces: FaceId[], chain: Chain | null, steps: Step[],
+  faces: FaceId[], chain: Chain | null, steps: Step[], redo: Step[],
   message?: string,
 }
 export interface Editor {draft: Draft | null, hideSaved: boolean}
@@ -149,7 +151,7 @@ export const idleEditor: Editor = {draft:null, hideSaved:false};
 // present faces, a chain with lost edges starts over. What was lost leaves
 // only when the draft is applied.
 export function startDraft(items: Items, kind: ItemKind, index: number | null = null, known: Known = {}): Draft {
-  const empty: Draft = {kind, index:null, base:null, faces:[], chain:null, steps:[]};
+  const empty: Draft = {kind, index:null, base:null, faces:[], chain:null, steps:[], redo:[]};
   if (index == null) return empty;
   if (kind === 'faces') {
     const set = items.faceSets[index];
@@ -178,11 +180,14 @@ function onPath(path: Chain, from: Chain | null): {chain: Chain, cleared: boolea
 
 const CLEARED = (closed: boolean) => `Side and offset cleared: the chain is now ${closed ? 'closed' : 'open'}.`;
 
+const current = (draft: Draft): Step => ({faces:draft.faces, chain:draft.chain});
+
+// A new pick: the picks undone before it can no longer be redone.
 function stepped(draft: Draft, faces: FaceId[], path: Chain | null): Draft {
-  const steps = [...draft.steps, {faces:draft.faces, chain:draft.chain}];
-  if (!path) return {...draft, faces, chain:null, steps, message:undefined};
+  const steps = [...draft.steps, current(draft)];
+  if (!path) return {...draft, faces, chain:null, steps, redo:[], message:undefined};
   const {chain, cleared} = onPath(path, draft.chain);
-  return {...draft, faces, chain, steps, message:cleared ? CLEARED(chain.closed) : undefined};
+  return {...draft, faces, chain, steps, redo:[], message:cleared ? CLEARED(chain.closed) : undefined};
 }
 
 // What other items hold, so a pick cannot take it twice.
@@ -216,22 +221,35 @@ export function closeDraft(draft: Draft, closing: Chain): Draft | null {
   return stepped(draft, draft.faces, {...closing, reversed:closing.reversed ?? draft.chain.reversed});
 }
 
-// Back one pick. Choices made since stay while the chain keeps its shape;
-// across opening or closing, the step's own choices come back.
+// The picks as of a step, back or forward. Choices are not picks: those
+// made since stay while the chain keeps its shape; across opening or
+// closing, the step's own choices come back.
+function restore(draft: Draft, step: Step): Step {
+  const now = draft.chain, then = step.chain;
+  const chain = then && now && now.closed === then.closed ? onPath({edges:then.edges, closed:then.closed, reversed:then.reversed}, now).chain : then;
+  return {faces:step.faces, chain};
+}
+
+// Back one pick, kept to redo.
 export function undoPick(draft: Draft): Draft {
   const step = draft.steps.at(-1);
   if (!step) return draft;
-  const now = draft.chain, then = step.chain;
-  const chain = then && now && now.closed === then.closed ? onPath({edges:then.edges, closed:then.closed, reversed:then.reversed}, now).chain : then;
-  return {...draft, faces:step.faces, chain, steps:draft.steps.slice(0, -1), message:undefined};
+  return {...draft, ...restore(draft, step), steps:draft.steps.slice(0, -1), redo:[...draft.redo, current(draft)], message:undefined};
 }
 
-// Reversing turns the steps back too, so undoing a pick keeps the
-// direction chosen.
+// Forward one undone pick, until a new pick drops them.
+export function redoPick(draft: Draft): Draft {
+  const step = draft.redo.at(-1);
+  if (!step) return draft;
+  return {...draft, ...restore(draft, step), steps:[...draft.steps, current(draft)], redo:draft.redo.slice(0, -1), message:undefined};
+}
+
+// Reversing turns every step back and forward too, so undoing or redoing
+// a pick keeps the direction chosen.
 export function reverseDraft(draft: Draft): Draft {
   if (!draft.chain) return draft;
-  const turn = (c: Chain | null) => c && reversedChain(c);
-  return {...draft, chain:turn(draft.chain), steps:draft.steps.map((s) => ({...s, chain:turn(s.chain)})), message:undefined};
+  const turn = (s: Step) => ({...s, chain:s.chain && reversedChain(s.chain)});
+  return {...draft, chain:reversedChain(draft.chain), steps:draft.steps.map(turn), redo:draft.redo.map(turn), message:undefined};
 }
 
 // A typed extension: a finite, nonnegative length in mm on an open chain.
@@ -276,10 +294,17 @@ export function offsetDraft(draft: Draft, text: string): Draft | null {
   return {...draft, chain, message:undefined};
 }
 
-// The draft's shape and count only: what is set on it reads in its controls.
-export function draftLabel(draft: Draft, caps: Caps) {
-  if (draft.kind === 'faces') return draft.faces.length ? plural(draft.faces.length, 'face') : 'No faces yet';
-  return draft.chain ? rowParts({kind:'chain', chain:draft.chain}, caps, false).main : 'No edges yet';
+// The draft's heading, in order of weight: what is being done (a new item,
+// or a saved one edited or, with parts lost, re-picked), how many faces or
+// edges it has, and whether a chain is open or closed. What is set on it
+// reads in its controls.
+export function draftParts(draft: Draft, missing = 0): {title: string, count: string, picked: number, shape: 'Open' | 'Closed' | null} {
+  const faces = draft.kind === 'faces';
+  const what = faces ? 'face set' : 'chain';
+  const title = draft.index == null ? `New ${what}` : missing ? `Re-pick ${what}` : `Editing ${what}`;
+  const picked = faces ? draft.faces.length : draft.chain?.edges.length ?? 0;
+  const count = picked ? plural(picked, faces ? 'face' : 'edge') : faces ? 'No faces yet' : 'No edges yet';
+  return {title, count, picked, shape:draft.chain ? draft.chain.closed ? 'Closed' : 'Open' : null};
 }
 
 // What committing the draft says: adding an item, or changing one.

@@ -8,7 +8,7 @@ import { fitSentence, pickerName } from '../../contracts/adder.js';
 import { suggestedOption } from '../../contracts/options.js';
 import { S, redraw, startSig, toast, viewport } from './state.ts';
 import { enqueue, loadRecent, refreshSoon } from './session.ts';
-import { collisionStops, pauseForEdit, rebuildTimeline, seek, showCollision } from './plan.ts';
+import { collisionStops, followScope, leaveScope, pauseForEdit, rebuildTimeline, seek, showCollision } from './plan.ts';
 import { featureById, selectionFaces, setupOfFeature, syncSnaps } from './picking.ts';
 import { pauseChain } from './chains.ts';
 import { disarm } from './setup.ts';
@@ -61,7 +61,13 @@ export function select(id: string | null) {
   viewport.pinned = null;
   const op = id && S.doc.ops.get(id);
   const home = op ? S.doc.opSetup.get(id) : /^(setup|fixture):/.test(id ?? '') ? id!.split(':')[1] : null;
+  // Playing one toolpath, the timeline follows to the one opened (once its
+  // setup is the one worked in); a setup or fixture opened elsewhere plays
+  // the whole job.
+  const follow = Boolean(op && S.scope);
+  if (!op && home) leaveScope(home);
   if (S.focus && home && home !== S.focus) setFocus(home);
+  if (follow) followScope(id!);
   S.selected = id;
   if (op) {
     pauseForEdit();
@@ -94,6 +100,7 @@ export function deselect() {
 // Turns the view to a setup: the playhead moves to its first toolpath, so
 // playback does not turn the view straight back.
 export function showSetup(setupId: string) {
+  leaveScope(setupId);
   if (viewport.active === setupId) return;
   const span = S.timeline.spans.find((s: any) => s.setup === setupId);
   if (span) seek(span.t0, false, false);

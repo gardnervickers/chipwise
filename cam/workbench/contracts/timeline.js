@@ -146,9 +146,9 @@ export class Timeline {
     const span = this.spans[k];
     const setup = this.setups.find((s) => s.id === span.setup);
     // The setup's own clock leaves out the tool changes before this span,
-    // and stands still through the change before the next one.
-    const waited = span.t0 - setup.t0 - span.local0;
-    let local = Math.max(0, Math.min(t, setup.t1) - setup.t0 - waited);
+    // and stands still through the change before the next one. Measured
+    // from the span's own start, so its exact start is exactly local0.
+    let local = Math.max(0, span.local0 + (Math.min(t, setup.t1) - span.t0));
     const next = this.spans[k+1];
     if (next?.setup === span.setup) local = Math.min(local, next.local0);
     return {span, index:k, setup:span.setup, local};
@@ -176,10 +176,12 @@ export class Timeline {
 
   // One frame of playback from t: where the playhead goes, whether it plays
   // on, and the danger it stops at instead, on the move that makes it.
-  step(t, wall, speed, stops = [], pausedAt = null) {
+  // With an `end` (one toolpath's), playback stops exactly there.
+  step(t, wall, speed, stops = [], pausedAt = null, end = null) {
     let next = this.play(t, wall, speed), playing = true;
+    if (end != null && next >= end) { next = end; playing = false; }
     // At the fence playback waits for the next toolpath, then carries on.
-    if (this.fence != null) next = Math.min(next, this.limit);
+    else if (this.fence != null) next = Math.min(next, this.limit);
     else if (next >= this.total) { next = this.total; playing = false; }
     const stop = stopBetween(stops, t, next, pausedAt);
     return stop ? {t, playing:false, stop} : {t:next, playing, stop:null};

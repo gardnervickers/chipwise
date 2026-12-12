@@ -73,34 +73,40 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     assert.ok(first && far, 'two opposite top edges in sight');
 
     const draft = page.locator('.geo .draft');
-    const state = draft.locator('.what small');
+    // The draft's count and shape, as its heading shows them.
+    const tally = draft.locator('.tally');
     const rung = page.locator('.lens .rung');
-    const shows = (text) => state.filter({hasText:text}).waitFor();
+    const shows = (count, shape) => tally.filter({hasText:new RegExp(`^${count}\\s*${shape}$`)}).waitFor();
     const take = async (edge) => { await page.mouse.move(edge.x, edge.y); await page.mouse.click(edge.x, edge.y); };
 
     await page.mouse.move(first.x, first.y);
     await rung.filter({hasText:'+1 edge'}).waitFor();
     await page.mouse.click(first.x, first.y);
-    await shows('Open chain · 1 edge');
+    await shows('1 edge', 'Open');
 
     // Hover proposes the route along the top face and leaves the draft alone.
     await page.mouse.move(far.x, far.y);
     await rung.filter({hasText:'+2 edges'}).waitFor();
     const plan = await page.evaluate(() => window.__workbench.S.geoAim.plan.path);
     assert.ok(plan.includes(far.id) && !plan.includes(first.id));
-    await shows('Open chain · 1 edge');
+    await shows('1 edge', 'Open');
     await page.mouse.click(far.x, far.y);
-    await shows('Open chain · 3 edges');
+    await shows('3 edges', 'Open');
 
-    // One Undo pick takes the whole route back; Auto close takes the last top edge.
+    // One Undo pick takes the whole route back and Redo pick brings it again,
+    // as do the keys; Auto close takes the last top edge.
     await draft.getByRole('button', {name:'Undo pick'}).click();
-    await shows('Open chain · 1 edge');
-    await take(far);
-    await shows('Open chain · 3 edges');
+    await shows('1 edge', 'Open');
+    await draft.getByRole('button', {name:'Redo pick'}).click();
+    await shows('3 edges', 'Open');
+    await page.keyboard.press('Control+z');
+    await shows('1 edge', 'Open');
+    await page.keyboard.press('Control+Shift+z');
+    await shows('3 edges', 'Open');
     await draft.getByRole('button', {name:'Auto close'}).click();
-    await shows('Closed chain · 4 edges');
+    await shows('4 edges', 'Closed');
     await draft.getByRole('button', {name:'Undo pick'}).click();
-    await shows('Open chain · 3 edges');
+    await shows('3 edges', 'Open');
 
     await draft.getByRole('button', {name:'Cancel'}).click();
     await draft.waitFor({state:'detached'});
@@ -110,9 +116,9 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     // extensions swap: each stays on the same side and the same physical end.
     await start();
     await take(first);
-    await shows('Open chain · 1 edge');
+    await shows('1 edge', 'Open');
     await take(far);
-    await shows('Open chain · 3 edges');
+    await shows('3 edges', 'Open');
     await draft.getByRole('button', {name:'Center', exact:true}).click();
     const offset = draft.getByLabel(/Centerline offset/);
     const startExt = draft.getByLabel('Start extension'), endExt = draft.getByLabel('End extension');

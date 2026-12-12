@@ -9,7 +9,7 @@ import { hasPlan } from '../../contracts/status.js';
 import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
 import { RUNG_WORDS } from '../../contracts/ladder.js';
 import { planEdgePick, type EdgePick } from '../lib/chainRoute.ts';
-import { asModel, capsOf, faceKey, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, reverseRow, sceneOf, startDraft, undoPick,
+import { asModel, capsOf, faceKey, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, redoPick, reverseRow, sceneOf, startDraft, undoPick,
   type Caps, type Chain, type Draft, type Editor, type FaceId, type Items, type Known, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
@@ -94,11 +94,25 @@ export function cancelGeometry(op: any) {
   return true;
 }
 
+function stepDraft(op: any, forward: boolean) {
+  const editor = geometryEditor(op);
+  const next = (forward ? redoPick : undoPick)(editor.draft!);
+  if (next !== editor.draft && !geometrySaving(op)) setGeometryEditor(op, {...editor, draft:next});
+}
+
 // Backspace while picking: the last pick back.
 export function undoGeometryPick(op: any) {
   if (!geometryLive(op)) return false;
-  const editor = geometryEditor(op);
-  if (editor.draft!.steps.length && !geometrySaving(op)) setGeometryEditor(op, {...editor, draft:undoPick(editor.draft!)});
+  stepDraft(op, false);
+  return true;
+}
+
+// Cmd/Ctrl+Z, with Shift to redo, while the draft is in view: its own
+// picks back or forward, even with nothing left to step, so the keys never
+// reach the job's history until the draft is added or cancelled.
+export function geometryHistory(op: any, forward: boolean) {
+  if (!op || S.geometryTab !== op.id || !geometryEditor(op).draft) return false;
+  stepDraft(op, forward);
   return true;
 }
 

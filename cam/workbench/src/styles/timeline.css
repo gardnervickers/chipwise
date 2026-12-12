@@ -1,0 +1,54 @@
+/* The timeline's head, its Job | Operation switch and the track of one
+   toolpath. This file loads before app.css: every rule here is either on a
+   class of its own or more specific than the app.css rule it refines.
+   The layout depends on the timeline's width alone: one row from 920 px,
+   below that the controls on top and what is at the playhead under them.
+   Every item has a fixed height and the controls keep their widths, so
+   nothing played, scrubbed or switched changes the timeline's height. */
+.tl { container: tl / inline-size; }
+.tl > .play { align-self: center; }
+.tl > .head.tl-bar { height: auto; flex-wrap: wrap; column-gap: 12px; row-gap: 4px; }
+.tl > .head.tl-bar > * { flex: none; }
+.tl > .head.tl-bar > .clock { margin-left: 0; text-align: right; }
+.tl > .head.tl-bar > .tl-info { order: 1; flex: 1 1 0; min-width: 0; height: 20px; overflow: hidden; display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; color: var(--text-2); white-space: nowrap; }
+.tl > .head.tl-bar > .play-range { order: 0; }
+.tl > .head.tl-bar > :not(.play-range, .tl-info) { order: 2; }
+.tl > .head.tl-bar > .zoom.idle { visibility: hidden; }
+@container tl (width < 920px) {
+  .tl > .head.tl-bar { column-gap: 6px; }
+  .tl > .head.tl-bar > .clock { margin-left: auto; font-size: 11px; }
+  .tl > .head.tl-bar > .tl-info { order: 3; flex: 1 0 100%; }
+  .tl > .head.tl-bar > .play-range > button { padding: 0 6px; }
+  .tl > .head.tl-bar > .toggle-loads { padding: 2px 6px; }
+  .tl > .head.tl-bar .speed button { width: 18px; }
+}
+.tl-who { display: flex; align-items: center; column-gap: 10px; min-width: 0; flex: 0 1 auto; }
+.tl-name { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tl-move { display: flex; align-items: center; gap: 6px; flex: none; font-weight: 500; color: var(--text); }
+.tl-move i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--mc); }
+.tl-info > .num { flex: none; line-height: 20px; }
+
+.play-range { display: inline-flex; flex: none; padding: 2px; gap: 2px; border-radius: var(--r); background: var(--bg-0); border: 1px solid var(--line); }
+.play-range > button { height: 20px; padding: 0 8px; border-radius: 4px; color: var(--text-2); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.play-range > button:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+.play-range > button[aria-pressed="true"] { background: var(--bg-3); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-2); }
+.play-range > button:disabled { opacity: .45; cursor: default; }
+.tl .zoom { display: flex; gap: 2px; }
+
+.tl > .track, .track.op { height: 44px; }
+.track.op.zoomed { height: 56px; }
+.track.op.wait { background: repeating-linear-gradient(45deg, rgba(190, 220, 255, .04) 0 5px, rgba(190, 220, 255, .12) 5px 8px); border-radius: 3px; height: 26px; margin-bottom: 18px; }
+.track.op .strip { height: 26px; overflow: hidden; }
+.track.op .run { fill: var(--mc); fill-opacity: .16; }
+.track.op .edge { fill: var(--mc); }
+.track.op .labels { position: absolute; left: 0; right: 0; top: 0; height: 23px; pointer-events: none; }
+.track.op .labels span { position: absolute; line-height: 23px; text-align: center; font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+.track.op .ticks { top: 29px; }
+.track.op .ticks span { transform: none; }
+.track.op .head { height: 30px; }
+.track.op .overview { position: absolute; left: 0; right: 0; top: 44px; height: 10px; border-radius: 2px; overflow: hidden; cursor: grab; }
+.track.op .overview svg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .55; }
+.track.op .overview .window { position: absolute; top: 0; bottom: 0; min-width: 3px; border: 1.5px solid var(--accent); border-radius: 2px; background: rgba(116, 198, 255, .12); }
+.track.op .overview .at { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); }
+.track.op .tip { position: absolute; bottom: calc(100% + 6px); padding: 3px 7px; border-radius: 4px; background: var(--bg-3); border: 1px solid var(--line-2); color: var(--text); white-space: nowrap; pointer-events: none; z-index: 2; }
+.track.op .loads { opacity: .9; }

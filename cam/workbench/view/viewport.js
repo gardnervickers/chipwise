@@ -3,9 +3,10 @@
 // (meshes, segments, volumes) and never what kind of toolpath it draws.
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
-import { atTime, heldCut, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js';
+import { heldCut, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js';
 import { StockVolume } from './volume.js';
 import { PathLayer } from './paths.js';
+import { Trail, headAt } from './trail.js';
 import { LOOKS, LineOverlay, faceLooks } from './overlays.js';
 
 const V3 = THREE.Vector3;
@@ -218,6 +219,7 @@ export class Viewport extends EventTarget {
     this.lastFrame = performance.now();
     this.pose = {tip:[0,0,0], axis:[0,0,1]};
     this.motion = null;   // the move at the playhead: {move, feed, rpm}
+    this.live = false;    // the playhead is played or scrubbed: the tool draws its trail
     this.bindInput(cube);
     new ResizeObserver(() => this.resize()).observe(canvas);
     this.resize();
@@ -264,9 +266,12 @@ export class Viewport extends EventTarget {
       fixtures.visible = false;
       this.work.add(group);
       this.fixtures.add(fixtures);
-      this.setups.set(id,{id,group,fixtures,part:null,faces:new Map(),paths:new PathLayer(),volume:null,
-        center:new V3(),radius:80,frame:null,top:0});
-      group.add(this.setups.get(id).paths.group);
+      const s = {id,group,fixtures,part:null,faces:new Map(),paths:new PathLayer(),trail:new Trail(),volume:null,
+        center:new V3(),radius:80,frame:null,top:0};
+      this.setups.set(id,s);
+      // The trail shows and hides with its setup's paths.
+      s.paths.group.add(s.trail.group);
+      group.add(s.paths.group);
     }
     return this.setups.get(id);
   }
@@ -716,6 +721,7 @@ export class Viewport extends EventTarget {
     const s = this.setup(id);
     s.timeline = timeline;
     if (s.volume) s.volume.timeline = timeline;
+    if (this.playhead?.[0] === id) this.redrawTrail();
     if (this.preview?.setup === id) this.previewTool(this.preview);
   }
 
@@ -737,6 +743,8 @@ export class Viewport extends EventTarget {
     }
     if (!target) { this.showTool(null); return; }
     if (this.active !== target.setup && this.setups.has(target.setup)) this.activate(target.setup,true);
+    const s = this.setups.get(target.setup);
+    if (s) this.drawTrail(s,null);
     this.placePreview(this.previewCut());
     this.placeTool();
     this.dirty();
@@ -749,6 +757,7 @@ export class Viewport extends EventTarget {
   holdTool() {
     if (!this.preview) return;
     this.held = true;
+    this.live = false;
     this.heldAt = this.playhead?.[1] ?? null;
     this.previewTool(this.preview);
   }
@@ -775,7 +784,26 @@ export class Viewport extends EventTarget {
     const s = this.setups.get(id);
     if (!s) return;
     s.paths.focus(op, null);
+    this.drawTrail(s,null);
     this.dirty();
+  }
+
+  // While the playhead is played or scrubbed, the tool draws its trail
+  // behind the playhead's move (`headAt`) and its path stays behind as
+  // context. Where the simulation does not reach (no head), and for a held
+  // tool, a path shown whole or picking, the path is drawn as it is.
+  drawTrail(s, head) {
+    const on = this.live && !this.held && !this.picking && head && s.trail.show(s.timeline,head);
+    if (!on) s.trail.hide();
+    s.paths.subdue(Boolean(on));
+    this.dirty();
+  }
+
+  // The trail again at the playhead, after what it depends on changed.
+  redrawTrail() {
+    const [id, t, op] = this.playhead ?? [];
+    const s = this.setups.get(id);
+    if (s) this.drawTrail(s,headAt(s.timeline,t,op));
   }
 
   // t is the setup clock in seconds; op the display op id whose path is in focus.
@@ -795,11 +823,14 @@ export class Viewport extends EventTarget {
     s.volume?.setTime(t);
     s.paths.focus(op,t);
     const timeline = s.timeline;
+    // One move at the playhead, on its own toolpath, places the tool, its
+    // motion and its trail.
+    const head = headAt(timeline,t,op);
+    this.drawTrail(s,head);
     // Past what a simulation of the toolpaths made so far covers, only
     // their paths play.
     if (timeline?.partial && t > timeline.total) this.showTool(null);
-    else if (timeline?.count) {
-      const head = atTime(timeline,t);
+    else if (head) {
       // Between moves (a dwell, a tool change) nothing is moving.
       if (t <= timeline.t1[head.index] + 1e-6) this.motion = motionAt(timeline,head);
       const joints = jointsAt(timeline,head);
@@ -911,7 +942,8 @@ export class Viewport extends EventTarget {
   setPicking(on) {
     if (this.picking === Boolean(on)) return;
     this.picking = Boolean(on);
-    if (this.picking) this.revealed = false;
+    if (this.picking) this.revealed = this.live = false;
+    this.redrawTrail();
     this.syncVisibility();
   }
 
@@ -935,6 +967,7 @@ export class Viewport extends EventTarget {
   // before the open toolpath's first cut, until a tool is held again.
   reveal() {
     this.held = false;
+    this.live = true;
     if (this.revealed) return;
     this.revealed = true;
     this.syncVisibility();
@@ -1014,7 +1047,10 @@ export class Viewport extends EventTarget {
   }
 
   // Quiets everything but what a toolpath cuts, leaving the camera alone.
+  // A toolpath opened is looked at whole: its path plain, with no trail.
   emphasize() {
+    this.live = false;
+    this.redrawTrail();
     this.dimTarget = 1;
     this.dirty();
   }
