@@ -615,7 +615,14 @@ function SetupPanel() {
         : tab === 'hold' ? <HoldTab setup={setup} rotary={rotary} />
           : <>
             <WcsTab setup={setup} rotary={rotary} />
-            <div class="sec"><button type="button" class="btn" onClick={act('restore')}>Restore suggested toolpaths</button></div>
+            {setup.canRestoreSuggestions ? (
+              <div class="sec"><button type="button" class="btn" onClick={act('restore')}>Restore suggested toolpaths</button></div>
+            ) : !setup.ops.length && (
+              <div class="sec">
+                <p class="note">No toolpaths to restore. Review suggestions before adding them.</p>
+                <button type="button" class="btn" onClick={act('suggest')}>Suggest a set for this setup</button>
+              </div>
+            )}
           </>}
     </div>
     <div class="jp-foot">

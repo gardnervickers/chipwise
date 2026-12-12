@@ -6,7 +6,7 @@ import { forSetup, itemsAfter, toWork } from '../../contracts/items.js';
 import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, needsPartBody, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue, loadBodies, pickProduct } from './session.ts';
-import { closePanel, openPanel } from './select.ts';
+import { closePanel, loadSuggestion, openAdder, openPanel } from './select.ts';
 import { selectionFaces, syncSnaps } from './picking.ts';
 import { useRecord, materialRecords, materialSection } from './shop.ts';
 import { update } from './view.ts';
@@ -279,6 +279,11 @@ export function panelAction(act: string, v?: any) {
   }
   const setup = setupNow(setupOf());
   if (!setup) return;
+  if (act === 'suggest') {
+    openAdder(setup.id);
+    void loadSuggestion(setup.id);
+    return;
+  }
   if (act === 'restore') {
     void enqueue('Restore suggested toolpaths', (id) => api.suggest(id, {setup:setup.id, keepEdited:true}));
     return;
