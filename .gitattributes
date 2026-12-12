@@ -1,5 +1,4 @@
-# One sorted fact per line: both sides of a merge are kept, and the golden
-# test (or the lane's re-bless) puts the lines back in order.
+# One sorted fact per line: both sides of a merge are kept. If two branches
+# add lines at the same spot, the golden test fails and the later branch
+# re-blesses it.
 crates/chipwise-cam-server/tests/fixtures/operation-kind-names.txt merge=union
-# Capture goldens: one case per line, matched by case name (stable_json.rs).
-crates/*/tests/fixtures/*.jsonl merge=union

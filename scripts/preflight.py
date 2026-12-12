@@ -7,7 +7,7 @@ The full gate (scripts/check.sh) takes 10+ minutes and most of its reds have
 been stale goldens and ratchets that fail in seconds. Preflight runs exactly
 those, against the whole workspace, so a change in one crate that moves a
 golden owned by another (a new setting reaches operation-kind-names.txt,
-cutting_capture, ...) shows up here:
+operation_metadata_capture, ...) shows up here:
 
 1. crate layering (scripts/check_crate_layers.py), and that the change adds
    no test to the slow list (scripts/suite_rules.py);

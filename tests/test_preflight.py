@@ -25,9 +25,7 @@ def test_test_names_skip_ignored_and_read_attributes():
 def test_contract_tests_cover_the_known_goldens_and_ratchets():
     tests = set(contract_tests())
     for expected in [
-        ("chipwise-cam", "cutting_matches_the_golden"),
         ("chipwise-cam", "the_built_in_stock_model_is_named_only_where_it_is_built"),
-        ("chipwise-cam-server", "display_capture_matches_the_golden"),
         ("chipwise-cam-server", "operation_kinds_match_the_workbench_fixture"),
         ("chipwise-cam-server", "every_client_kind_resolves_to_its_strategy_and_display_id"),
         ("chipwise-cam-server", "every_strategy_setting_maps_to_its_native_key_and_accepts_its_default"),

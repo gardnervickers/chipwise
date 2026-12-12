@@ -28,9 +28,6 @@ mod edge_faces;
 mod edge_loop;
 pub use edge_loop::GeometryChain;
 pub(crate) mod roughing;
-#[cfg(test)]
-#[path = "../tests/support/target_resolution.rs"]
-mod target_resolution;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
