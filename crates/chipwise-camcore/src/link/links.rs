@@ -1239,10 +1239,7 @@ impl State {
                     });
                 }
                 for chord in cross {
-                    let allowed_rapid = checks.options.allow_rapids_inside_stock_bound
-                        || checks
-                            .stock_bounds
-                            .is_none_or(|b| !b.intersects(&chord.curve.bounds()));
+                    let allowed_rapid = !checks.rapid_meets_stock(&chord.curve);
                     let mut tag = tag.clone();
                     let allowed_rapid = if allowed_rapid && checks.options.rapid_air_links {
                         tag.rapid_clearance_certified = checks.air_rapid(chord)?;

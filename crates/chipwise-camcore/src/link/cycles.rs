@@ -176,6 +176,7 @@ impl StandardLinker<'_> {
             avoid: avoid_scenes.as_ref().map(LinkAvoids::new),
             machine: Default::default(),
             stock_bounds,
+            stock_blank: stock.enclosing_blank(),
             stock: None,
             local_stock: Some(LocalStock::new(stock, true, env.scene.backend())),
             entry_screen: None,
