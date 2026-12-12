@@ -70,6 +70,9 @@ pub struct OperationDecision {
     /// Replay allows removal in volumes explicitly provided for this operation.
     pub authorized_removal: bool,
     pub reason: Option<String>,
+    /// Identifies the omission in Plan::planning_findings, independent of wording.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning_finding: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -168,10 +171,11 @@ pub fn decide(
                     .filter(|(_, path)| path.op.0 == op.id)
             };
             let planned_motion = matches().next().is_some();
-            let reason = planned
+            let outcome = planned
                 .operation_outcomes
                 .iter()
-                .find(|outcome| outcome["id"] == op.id && outcome["setup"] == setup.setup)
+                .find(|outcome| outcome["id"] == op.id && outcome["setup"] == setup.setup);
+            let reason = outcome
                 .and_then(|outcome| outcome["reason"].as_str())
                 .map(str::to_owned);
             OperationDecision {
@@ -184,6 +188,9 @@ pub fn decide(
                 planned: planned_motion,
                 emitted: matches().any(|(i, _)| emitted.contains(&i)),
                 reason,
+                planning_finding: outcome
+                    .and_then(|outcome| outcome.planning_finding.as_ref())
+                    .map(Finding::id),
             }
         })
         .collect();

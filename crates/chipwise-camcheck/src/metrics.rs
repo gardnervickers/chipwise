@@ -19,6 +19,7 @@ use crate::{
     benchmark::{CycleTimeModel, PostedMotion},
     case::{geom_error, stock_volume},
     cusp::{self, CuspMetrics},
+    engagement::EngagementEvidence,
     gate::{Location, Measurement, measure_expectations},
     sweep::{Motion, Sweep},
 };
@@ -187,15 +188,17 @@ pub struct Metrics {
     pub collisions: Vec<Collision>,
     /// Connected voxel regions and the source of each worst witness.
     pub regions: Vec<Region>,
-    /// Maximum angular engagement, unavailable until WP-13.
+    /// Maximum sampled angular engagement on resolved, engaged L4 feeds.
     pub engagement_max_deg: Option<f64>,
-    /// p95 angular engagement, unavailable until WP-13.
+    /// Angular p95 weighted by resolved engaged L4 feed time.
     pub engagement_p95_deg: Option<f64>,
-    /// Maximum axial engagement, unavailable until WP-13.
+    /// Maximum sampled axial engagement on resolved, engaged L4 feeds.
     pub axial_engagement_max_mm: Option<f64>,
-    /// Cutting-feed time without removal. Unavailable until per-move material
-    /// removal can be reported; isolated occupancy probes cannot establish it.
+    /// Sampled fraction of resolved L4 cutting-feed time spent in air.
     pub air_cut_fraction: Option<f64>,
+    /// Coverage and witnesses for the sampled L4 engagement metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engagement_evidence: Option<EngagementEvidence>,
     /// Analytic initial stock less integrated dexel volume, in mm³.
     pub removed_volume_mm3: f64,
     /// Achievable duration at L4, or nominal duration at L3, including event gaps, in seconds.
@@ -437,6 +440,7 @@ pub fn measure(
         engagement_p95_deg: None,
         axial_engagement_max_mm: None,
         air_cut_fraction: None,
+        engagement_evidence: None,
         joint_limit_margin: sweep.motion.joint_limit_margin,
         removed_volume_mm3: stock_volume(case.stock) - sim.summary.remaining_mm3,
         cycle_time_s,

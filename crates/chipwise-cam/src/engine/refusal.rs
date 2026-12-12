@@ -8,6 +8,44 @@ use super::NextPlanError;
 use crate::plan::setup_transform;
 
 impl NextPlanError {
+    /// Structured planning evidence before workbench wording or frame conversion.
+    pub(crate) fn finding(&self) -> chipwise_finding::Finding {
+        use chipwise_finding::{At, Body, Class, Code, Finding, Frame, Severity};
+        let (code, class) = match self {
+            Self::Pipeline { source, .. } => return source.finding(),
+            Self::OperationNotFound { .. } => ("operation_not_found", Class::Unsupported),
+            Self::UnsupportedKind { .. } => ("no_strategy", Class::Unsupported),
+            Self::Input { .. } => ("invalid_input", Class::Unsupported),
+            Self::ToolAssembly { .. } => ("tool_assembly_conflict", Class::Unsupported),
+            Self::NoRest { .. } => ("no_rest", Class::Skipped),
+            Self::NoAdaptiveCuts { .. } => ("adaptive_stock_left", Class::Skipped),
+            Self::Index { .. } => ("index", Class::Unreachable),
+            Self::BreakthroughFixture { .. } => ("breakthrough_fixture", Class::Collision),
+            Self::HoldingTabs { .. } => ("tab_setup", Class::Unsupported),
+            Self::Strategy { .. } => ("strategy", Class::Unsupported),
+        };
+        let mut finding = Finding::new(Code::scoped("plan", code), class, Severity::Error);
+        let point = match self {
+            Self::BreakthroughFixture {
+                fixture, location, ..
+            } => {
+                finding.body = Some(Body::Fixture(fixture.clone()));
+                Some(*location)
+            }
+            Self::Strategy { location, .. } => *location,
+            Self::NoAdaptiveCuts { gaps, .. } => {
+                super::adaptive_gap::largest(gaps).and_then(|gap| gap.location())
+            }
+            _ => None,
+        };
+        finding.at = point.map(|xyz| At {
+            frame: Frame::Part,
+            xyz,
+        });
+        finding.detail = Some(self.to_string());
+        finding
+    }
+
     /// Whether the operation could cut none of the stock it was aimed at,
     /// which leaves that stock standing rather than making the job wrong.
     pub(crate) fn leaves_stock(&self) -> bool {

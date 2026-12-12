@@ -42,6 +42,20 @@ pub(super) fn rows(part: &Part, findings: &[&Finding]) -> Vec<Value> {
             let mut faces: Vec<_> = holes.iter().filter_map(|hole| hole.face).collect();
             faces.sort_unstable();
             let mut row = super::issue(holes[0]);
+            if holes.len() > 1 {
+                // Review the entire set of holes, regardless of their order in replay.
+                let mut members: Vec<_> = holes.iter().map(|hole| hole.id()).collect();
+                members.sort_unstable();
+                members.dedup();
+                if members.len() > 1 {
+                    let group = Finding {
+                        op: None,
+                        fingerprint: Some(format!("thread-group:{}", members.join(","))),
+                        ..(*holes[0]).clone()
+                    };
+                    row["finding"] = json!(group.id());
+                }
+            }
             row["message"] = json!(match holes.len() {
                 1 => format!("{thread} hole is not threaded"),
                 count => format!("{count} {thread} holes are not threaded"),
@@ -109,7 +123,14 @@ mod tests {
         assert_eq!(row["faces"], json!(["face-1", "face-2"]));
         assert_eq!(row["features"], json!(["holes:1", "holes:2"]));
         assert_eq!(row["xyz"], json!([2.0, 0.0, 0.0]));
+        let alternate_order = super::rows(&part, &[&b, &a]);
+        assert_eq!(row["finding"], alternate_order[0]["finding"]);
+        let other_hole = thread(3);
+        let changed = super::rows(&part, &[&a, &other_hole]);
+        assert_ne!(row["finding"], changed[0]["finding"]);
         let one = super::rows(&part, &[&a]);
         assert_eq!(one[0]["message"], "M5×0.8 hole is not threaded");
+        assert_eq!(one[0]["finding"], a.id());
+        assert_ne!(row["finding"], one[0]["finding"]);
     }
 }

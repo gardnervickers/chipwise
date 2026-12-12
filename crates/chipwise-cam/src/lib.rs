@@ -14,9 +14,9 @@ mod linked_chains;
 use crate::spec::OpKind;
 use linked_chains::normalize_operations;
 pub mod finish_selection;
+pub mod fixtures;
 pub mod freeform;
 pub mod geometry_identity;
-pub mod fixtures;
 pub mod job;
 mod job_policy;
 mod model;
@@ -174,7 +174,9 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
         let file = part::File::of_bytes(std::path::Path::new("uploaded STEP"), bytes.to_vec())
             .map_err(|error| error.to_string())?;
         let product = product.unwrap_or_else(|| bodies::default_product(&file));
-        let loaded = file.load(Some(product)).map_err(|error| error.to_string())?;
+        let loaded = file
+            .load(Some(product))
+            .map_err(|error| error.to_string())?;
         (file, loaded)
     };
     let mut analysis = {
@@ -251,11 +253,47 @@ pub struct ExportEligibility {
 pub struct OperationOutcome {
     #[serde(flatten)]
     value: Value,
+    /// Planner refusal or omission, before setup-frame presentation.
+    /// Replay findings are reported separately for emitted motion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning_finding: Option<chipwise_finding::Finding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     adaptive_gaps: Vec<engine::AdaptiveGap>,
     /// Runtime metadata is excluded from the canonical plan bytes.
     #[serde(skip)]
     pub planning: Option<OperationPlanning>,
+}
+
+fn planning_finding(
+    outcome: &Value,
+    source: Option<chipwise_finding::Finding>,
+) -> Option<chipwise_finding::Finding> {
+    use chipwise_finding::{Class, Code, Finding, Severity};
+    let status = outcome["status"].as_str()?;
+    // The refused operation is absent from this program. Report the
+    // omission without turning it into a collision on the emitted motion.
+    let severity = match status {
+        "refused" | "unavailable" => Severity::Warning,
+        "skipped" if source.is_some() => Severity::Warning,
+        _ => return None,
+    };
+    let mut finding = source.unwrap_or_else(|| {
+        let code = outcome["diagnostic"]["code"]
+            .as_str()
+            .unwrap_or(if status == "unavailable" {
+                "no_strategy"
+            } else {
+                "invalid_input"
+            });
+        Finding::new(Code::scoped("plan", code), Class::Unsupported, severity)
+    });
+    finding.severity = severity;
+    finding.op = outcome["id"].as_str().map(str::to_owned);
+    finding.setup = outcome["setup"].as_str().map(str::to_owned);
+    if finding.detail.is_none() {
+        finding.detail = outcome["reason"].as_str().map(str::to_owned);
+    }
+    Some(finding)
 }
 
 impl OperationOutcome {
@@ -1483,6 +1521,7 @@ fn plan_job(
             let operation_index = *operation_indices
                 .get(&id)
                 .ok_or("operation is missing from the job")?;
+            let mut refusal = None;
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
             let suggested = production_registry && suggestions.contains(&id);
             let operation = &job.operations[operation_index];
@@ -1544,6 +1583,7 @@ fn plan_job(
                     ) {
                         Ok(operation_setup) => (Some(index), operation_setup),
                         Err(error) => {
+                            refusal = Some(error.finding());
                             outcome["diagnostic"] = error.diagnostic(setup);
                             target["refusal"] = json!(error.to_string());
                             (None, None)
@@ -1551,6 +1591,7 @@ fn plan_job(
                     }
                 }
                 Err(error) => {
+                    refusal = Some(error.finding());
                     outcome["diagnostic"] = error.diagnostic(setup);
                     target["refusal"] = json!(error.to_string());
                     (None, None)
@@ -1597,6 +1638,7 @@ fn plan_job(
                 target["refusal"] = json!(reason);
             }
             if let Some(error) = job_policy::SetupAssemblies::refusal(&setup_stickouts, operation) {
+                refusal = Some(error.finding());
                 outcome["diagnostic"] = error.diagnostic(setup);
                 target["refusal"] = json!(error.to_string());
             }
@@ -1856,6 +1898,7 @@ fn plan_job(
                         {
                             outcome["status"] = json!("skipped");
                             outcome["reason"] = json!(error.reason(setup));
+                            refusal = Some(error.finding());
                             outcome["diagnostic"] = error.diagnostic(setup);
                             if let engine::NextPlanError::NoAdaptiveCuts { gaps, .. } = error {
                                 adaptive_gaps = gaps;
@@ -1873,6 +1916,7 @@ fn plan_job(
                         Err(error @ engine::NextPlanError::Pipeline { .. })
                             if error.left_out_every_piece() =>
                         {
+                            refusal = Some(error.finding());
                             if let Value::Object(skip) = skipped_left_out(&error, setup) {
                                 for (key, value) in skip {
                                     outcome[key] = value;
@@ -1883,6 +1927,7 @@ fn plan_job(
                         Err(error) => {
                             outcome["status"] = json!("refused");
                             outcome["reason"] = json!(error.reason(setup));
+                            refusal = Some(error.finding());
                             outcome["diagnostic"] = error.diagnostic(setup);
                             if let engine::NextPlanError::NoAdaptiveCuts { gaps, .. } = error {
                                 adaptive_gaps = gaps;
@@ -2105,6 +2150,7 @@ fn plan_job(
                 outcome["stockLeft"] = warning;
             }
             operation_outcomes.push(OperationOutcome {
+                planning_finding: planning_finding(&outcome, refusal),
                 value: outcome,
                 adaptive_gaps,
                 planning,
@@ -2151,6 +2197,7 @@ fn plan_job(
             op.planned_order = None;
             publish_operation(op, &outcome);
             operation_outcomes.push(OperationOutcome {
+                planning_finding: planning_finding(&outcome, None),
                 value: outcome,
                 adaptive_gaps: Vec::new(),
                 planning: None,
@@ -2218,6 +2265,7 @@ fn plan_job(
         outcome.value["status"] = json!("refused");
         outcome.value["reason"] = json!(reason);
         outcome.value["diagnostic"] = engine::refusal::stock_diagnostic(&reason);
+        outcome.planning_finding = planning_finding(&outcome.value, None);
         if let Some(fields) = outcome.value.as_object_mut() {
             fields.shift_remove("fixture_leftovers");
             fields.shift_remove("wall_leftovers");

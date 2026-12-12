@@ -223,9 +223,9 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             } else {
                 0.0
             };
-            let tip_error =
-                (norm(sub(p.tip, expected.tip)) + actual.blend_mm - rapid_allowance.max(0.0))
-                    .max(0.0);
+            let tip_error = (norm(sub(p.tip, expected.tip)) + actual.blend_mm
+                - rapid_allowance.max(0.0))
+            .max(0.0);
             let axis_error = norm(cross(p.axis, expected.axis)).atan2(dot(p.axis, expected.axis));
             let lever = posted.levers[&posted.lowered.tools[canonical.tool].id.0];
             let witness = || Location::from_origin(&make_origin(p, p), p.tip.into());
@@ -372,6 +372,12 @@ pub(crate) fn measure(
     point_count: Option<usize>,
 ) -> Result<Metrics, Error> {
     let mut metrics = metrics::measure(case, &replay.sweep, spacing, point_count)?;
+    let engagement = replay.engagement(case, replay.sweep.simulation.resolution_mm().max(0.25))?;
+    metrics.engagement_max_deg = engagement.max_angle_deg;
+    metrics.engagement_p95_deg = engagement.p95_angle_deg;
+    metrics.axial_engagement_max_mm = engagement.max_axial_mm;
+    metrics.air_cut_fraction = engagement.air_fraction;
+    metrics.engagement_evidence = Some(engagement.evidence);
     let physical = |line: usize| {
         line.checked_sub(1)
             .and_then(|i| replay.physical_lines.get(i).copied())

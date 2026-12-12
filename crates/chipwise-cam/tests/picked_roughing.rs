@@ -341,6 +341,18 @@ fn bore_roughing_refuses_a_tool_with_no_room_to_enter() {
     )]);
     let result = outcome(&planned, PICKED);
     assert_eq!(result["status"], "refused", "{result}");
+    let finding = planned
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == PICKED)
+        .unwrap()
+        .planning_finding
+        .as_ref()
+        .unwrap();
+    assert_eq!(finding.op.as_deref(), Some(PICKED));
+    assert_eq!(finding.setup.as_deref(), Some("top"));
+    assert!(!finding.blocks_post());
+    assert_eq!(finding.code.scope(), "plan");
     let reason = result["reason"].as_str().unwrap();
     assert!(
         reason.contains("no room to helix into and clear the picked Ø16 mm bore")
