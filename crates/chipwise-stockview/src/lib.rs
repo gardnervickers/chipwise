@@ -23,9 +23,10 @@ mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
 pub use clearance::{
-    FrozenSourceLog, LocalClearanceStats, LocalStockClearance, SharedStock, SourceLog, SourceRead,
-    StockAbove, StockDistance, StockScenes, SweptSource, SweptStatus, swept_stock_above,
-    swept_stock_clear, swept_stock_probe, swept_stock_status,
+    FrozenSourceLog, LocalClearanceStats, LocalStockClearance, OwnedSweptQuery, SharedStock,
+    SourceLog, SourceRead, StockAbove, StockDistance, StockScenes, SweptAnswer, SweptQuery,
+    SweptSource, SweptStatus, swept_stock_above, swept_stock_clear, swept_stock_probe,
+    swept_stock_status,
 };
 pub use commit::{
     CommitOptions, CommitRecord, DexelStock, Lowered, LoweredMove, StockContact, StockReadTiles,
@@ -540,6 +541,23 @@ pub trait StockView: Send + Sync {
     /// which is stricter. A cutter sweep needs a positive tolerance.
     /// [Region::CutHistoryBox] specifically requires proof from prior cuts.
     fn probe(&self, region: &Region, tolerance: f64) -> ProbeResult;
+
+    /// Whether [Self::probe] proves `region` clear, for a caller that reads
+    /// nothing else of the answer: no witness, depth or column count. Always
+    /// the same as `probe(region, tolerance).is_clear()`. A view recording a
+    /// planner's questions keeps only the verdict.
+    fn proves_clear(&self, region: &Region, tolerance: f64) -> bool {
+        self.probe(region, tolerance).is_clear()
+    }
+
+    /// A swept question answered whole, or `None` to have [SweptQuery::ask_same_snapshot]
+    /// read it from this view's box certificates. The answer must be the
+    /// one the boxes give. A view recording a planner's questions can keep
+    /// the question and its final answer instead of every box asked on the
+    /// way, which can change while the answer does not.
+    fn swept(&self, _query: &SweptQuery<'_>) -> Option<SweptAnswer> {
+        None
+    }
 }
 
 const MAX_CELLS: usize = 64_000_000;

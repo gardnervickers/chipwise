@@ -9,10 +9,11 @@ use std::{
 use chipwise_contact::{
     ContactError, PoseCurve, SweepOptions, SweepStatus, ToolPose, swept_clearance_status,
 };
-use chipwise_cutter::{Assembly, BoundingCylinder, ProfileSegment, SegmentRole};
+use chipwise_cutter::{Assembly, BoundingCylinder, Profile, ProfileSegment, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point2, Point3, Seg2, Unit3, Vec3};
+use serde::Serialize;
 
-use crate::{Region, StockScenes, StockView};
+use crate::{Presence, Region, StockScenes, StockView};
 
 const MAX_BOXES: usize = 8_192;
 const MIN_CELL: f64 = 0.0125;
@@ -29,7 +30,226 @@ const LEVEL_TOLERANCE: f64 = 1e-6;
 /// faces; the probe grows a box once more for the same reason, which only
 /// makes a proof harder by a few units in the last place.
 fn box_is_clear(stock: &dyn StockView, bounds: Aabb3) -> bool {
-    stock.probe(&Region::Box(bounds), 0.0).is_clear()
+    stock.proves_clear(&Region::Box(bounds), 0.0)
+}
+
+/// One swept question of the stock, asked whole: [swept_stock_clear],
+/// [swept_stock_probe](crate::swept_stock_probe), [swept_stock_above], or
+/// the first or last through a [LocalStockClearance]. A view can answer it
+/// in one piece through [StockView::swept].
+#[derive(Clone, Copy)]
+pub struct SweptQuery<'a> {
+    path: &'a dyn PoseCurve,
+    kind: Kind<&'a Profile>,
+    /// The cache the question was asked through. Its verdicts are those of
+    /// the snapshot of the view it was made on.
+    scope: Option<&'a LocalStockClearance<'a>>,
+}
+
+#[derive(Clone, Copy)]
+enum Kind<T> {
+    Clear { tool: T, cutting: bool, margin: f64 },
+    Probe { tool: T, cutting: bool, margin: f64 },
+    Above { height: f64, radius: f64 },
+}
+
+/// The answer to a [SweptQuery], of the kind it asked.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub enum SweptAnswer {
+    Clear(bool),
+    Probe(Presence),
+    Above(StockAbove),
+}
+
+// An answer of another kind than the question, which no view gives, proves
+// nothing.
+impl SweptAnswer {
+    fn clear(self) -> bool {
+        self == Self::Clear(true)
+    }
+
+    pub(super) fn presence(self) -> Presence {
+        match self {
+            Self::Probe(presence) => presence,
+            _ => Presence::Unknown,
+        }
+    }
+
+    fn above(self) -> StockAbove {
+        match self {
+            Self::Above(above) => above,
+            _ => StockAbove::Unresolved,
+        }
+    }
+}
+
+// A wrapper can share an address with the stock it wraps. Only the
+// original call path establishes that a box read went through the wrapper.
+#[derive(Clone, Copy)]
+enum Reader {
+    Direct,
+    Delegated,
+}
+
+impl<'a> SweptQuery<'a> {
+    fn new(path: &'a dyn PoseCurve, kind: Kind<&'a Profile>) -> Self {
+        Self {
+            path,
+            kind,
+            scope: None,
+        }
+    }
+
+    pub(super) fn probe(
+        path: &'a dyn PoseCurve,
+        tool: &'a Profile,
+        cutting: bool,
+        margin: f64,
+    ) -> Self {
+        Self::new(
+            path,
+            Kind::Probe {
+                tool,
+                cutting,
+                margin,
+            },
+        )
+    }
+
+    /// Delegate through another view of this same immutable snapshot.
+    /// A scoped query can reuse the original snapshot’s cached bounds and
+    /// box answers. To query different stock use [Self::owned] first.
+    pub fn ask_same_snapshot(&self, stock: &dyn StockView) -> SweptAnswer {
+        stock
+            .swept(self)
+            .unwrap_or_else(|| self.answer(stock, Reader::Delegated))
+    }
+
+    /// The answer read from the box certificates of `stock`, a view of the
+    /// snapshot the scope caches.
+    fn answer(&self, stock: &dyn StockView, reader: Reader) -> SweptAnswer {
+        let bounds = || match self.scope {
+            Some(scope) => Some(scope.bounds),
+            None => stock.material_bounds(),
+        };
+        let excludes = |bounds: Aabb3| match self.scope {
+            Some(scope) => scope.cached_box(stock, bounds, reader),
+            None => box_is_clear(stock, bounds),
+        };
+        match self.kind {
+            // A stock with no material left has nothing to meet.
+            Kind::Clear {
+                tool,
+                cutting,
+                margin,
+            } => SweptAnswer::Clear(bounds().is_none_or(|bounds| {
+                swept_clear(stock, bounds, self.path, tool, cutting, margin, excludes)
+            })),
+            Kind::Probe {
+                tool,
+                cutting,
+                margin,
+            } => SweptAnswer::Probe(super::probe_sweep::presence(
+                stock, self.path, tool, cutting, margin,
+            )),
+            // With no material left there is no enclosure to measure a top from.
+            Kind::Above { height, radius } => {
+                SweptAnswer::Above(bounds().map_or(StockAbove::Unresolved, |bounds| {
+                    swept_above(stock, bounds, self.path, height, radius, excludes)
+                }))
+            }
+        }
+    }
+
+    /// This question with its own motion and tool, to ask of another
+    /// snapshot. `None` when the motion cannot be kept whole.
+    pub fn owned(&self) -> Option<OwnedSweptQuery> {
+        let (path, path_bytes) = self.path.owned()?;
+        let (kind, tool_bytes) = match self.kind {
+            Kind::Clear {
+                tool,
+                cutting,
+                margin,
+            } => (
+                Kind::Clear {
+                    tool: tool.clone(),
+                    cutting,
+                    margin,
+                },
+                tool.retained_bytes(),
+            ),
+            Kind::Probe {
+                tool,
+                cutting,
+                margin,
+            } => (
+                Kind::Probe {
+                    tool: tool.clone(),
+                    cutting,
+                    margin,
+                },
+                tool.retained_bytes(),
+            ),
+            Kind::Above { height, radius } => (Kind::Above { height, radius }, 0),
+        };
+        Some(OwnedSweptQuery {
+            path,
+            kind,
+            bytes: size_of::<OwnedSweptQuery>()
+                .saturating_add(path_bytes)
+                .saturating_add(tool_bytes),
+        })
+    }
+}
+
+/// A [SweptQuery] that owns its motion and tool. Asked of a snapshot, it
+/// runs the whole sweep there, with the snapshot's own material bounds and
+/// box budget, and no cache.
+pub struct OwnedSweptQuery {
+    path: Box<dyn PoseCurve>,
+    kind: Kind<Profile>,
+    bytes: usize,
+}
+
+impl OwnedSweptQuery {
+    pub fn ask(&self, stock: &dyn StockView) -> SweptAnswer {
+        let kind = match &self.kind {
+            Kind::Clear {
+                tool,
+                cutting,
+                margin,
+            } => Kind::Clear {
+                tool,
+                cutting: *cutting,
+                margin: *margin,
+            },
+            Kind::Probe {
+                tool,
+                cutting,
+                margin,
+            } => Kind::Probe {
+                tool,
+                cutting: *cutting,
+                margin: *margin,
+            },
+            Kind::Above { height, radius } => Kind::Above {
+                height: *height,
+                radius: *radius,
+            },
+        };
+        SweptQuery::new(&*self.path, kind).ask_same_snapshot(stock)
+    }
+
+    /// Whether the answer reads the cutting history as well as the
+    /// material: the stock above a cut does.
+    pub fn reads_cutting_history(&self) -> bool {
+        matches!(self.kind, Kind::Above { .. })
+    }
+
+    /// The bytes kept, the motion's and the tool's included.
+    pub fn retained_bytes(&self) -> usize {
+        self.bytes
+    }
 }
 
 /// Bounded cache of exact clearance queries for one immutable stock snapshot.
@@ -44,7 +264,8 @@ pub struct LocalStockClearance<'a> {
 
 #[derive(Default)]
 struct BoxCache {
-    exclusions: HashMap<([u64; 3], [u64; 3]), bool>,
+    /// Each verdict, and whether the view the cache was made on gave it.
+    exclusions: HashMap<([u64; 3], [u64; 3]), (bool, bool)>,
     hits: usize,
     misses: usize,
 }
@@ -89,17 +310,28 @@ impl<'a> LocalStockClearance<'a> {
 
     /// Prove a padded box is empty using the source stock's own certificate.
     pub fn excludes_box(&self, bounds: Aabb3) -> bool {
+        self.cached_box(self.stock, bounds, Reader::Direct)
+    }
+
+    /// [Self::excludes_box] asked of `stock`, a view of the same snapshot.
+    /// A verdict cached through another view is asked of the cache's own
+    /// view again before that view gives it, so a view that records its
+    /// questions sees every verdict it answers with.
+    fn cached_box(&self, stock: &dyn StockView, bounds: Aabb3, reader: Reader) -> bool {
         if !self.scope.contains_point(bounds.min) || !self.scope.contains_point(bounds.max) {
             self.outside_scope.fetch_add(1, Ordering::Relaxed);
-            return box_is_clear(self.stock, bounds);
+            return box_is_clear(stock, bounds);
         }
+        let own = matches!(reader, Reader::Direct);
         let key = (
             bounds.min.to_array().map(f64::to_bits),
             bounds.max.to_array().map(f64::to_bits),
         );
         {
             let mut boxes = self.boxes.lock().unwrap_or_else(|error| error.into_inner());
-            if let Some(clear) = boxes.exclusions.get(&key).copied() {
+            if let Some(&(clear, asked)) = boxes.exclusions.get(&key)
+                && (asked || !own)
+            {
                 boxes.hits += 1;
                 return clear;
             }
@@ -108,10 +340,10 @@ impl<'a> LocalStockClearance<'a> {
         // The stock is immutable for the lifetime of the cache. Concurrent
         // candidates may compute the same answer, and independent queries
         // can run without holding the cache lock over a native grid walk.
-        let clear = box_is_clear(self.stock, bounds);
+        let clear = box_is_clear(stock, bounds);
         let mut boxes = self.boxes.lock().unwrap_or_else(|error| error.into_inner());
-        if boxes.exclusions.len() < MAX_CACHED_BOXES {
-            boxes.exclusions.insert(key, clear);
+        if boxes.exclusions.len() < MAX_CACHED_BOXES || boxes.exclusions.contains_key(&key) {
+            boxes.exclusions.entry(key).or_insert((clear, own)).1 |= own;
         }
         clear
     }
@@ -124,22 +356,28 @@ impl<'a> LocalStockClearance<'a> {
         cutting: bool,
         margin: f64,
     ) -> bool {
-        swept_clear(
-            self.stock,
-            self.bounds,
-            path,
-            assembly,
+        let tool = assembly.profile();
+        let kind = Kind::Clear {
+            tool,
             cutting,
             margin,
-            |bounds| self.excludes_box(bounds),
-        )
+        };
+        self.ask(path, kind).clear()
     }
 
     /// Check for stock above a cut using the same sweep as [swept_stock_above].
     pub fn swept_above(&self, path: &dyn PoseCurve, height: f64, radius: f64) -> StockAbove {
-        swept_above(self.stock, self.bounds, path, height, radius, |bounds| {
-            self.excludes_box(bounds)
-        })
+        self.ask(path, Kind::Above { height, radius }).above()
+    }
+
+    fn ask<'b>(&'b self, path: &'b dyn PoseCurve, kind: Kind<&'b Profile>) -> SweptAnswer {
+        let query = SweptQuery {
+            scope: Some(self),
+            ..SweptQuery::new(path, kind)
+        };
+        self.stock
+            .swept(&query)
+            .unwrap_or_else(|| query.answer(self.stock, Reader::Direct))
     }
 
     /// Return cache hit, miss and uncached query counts for profiling.
@@ -165,20 +403,38 @@ pub fn swept_stock_clear(
     cutting: bool,
     margin: f64,
 ) -> bool {
-    // A stock with no material left has nothing to meet.
-    let Some(bounds) = stock.material_bounds() else {
-        return true;
+    let tool = assembly.profile();
+    let kind = Kind::Clear {
+        tool,
+        cutting,
+        margin,
     };
-    swept_clear(stock, bounds, path, assembly, cutting, margin, |bounds| {
-        box_is_clear(stock, bounds)
-    })
+    SweptQuery::new(path, kind).ask_same_snapshot(stock).clear()
+}
+
+/// [swept_stock_clear] read from the box certificates of `stock` alone.
+pub(super) fn swept_boxes_clear(
+    stock: &dyn StockView,
+    path: &dyn PoseCurve,
+    tool: &Profile,
+    cutting: bool,
+    margin: f64,
+) -> bool {
+    let kind = Kind::Clear {
+        tool,
+        cutting,
+        margin,
+    };
+    SweptQuery::new(path, kind)
+        .answer(stock, Reader::Direct)
+        .clear()
 }
 
 fn swept_clear(
     stock: &dyn StockView,
     bounds: Aabb3,
     path: &dyn PoseCurve,
-    assembly: &Assembly,
+    tool: &Profile,
     cutting: bool,
     margin: f64,
     excludes: impl Fn(Aabb3) -> bool,
@@ -186,7 +442,7 @@ fn swept_clear(
     let Some(mut sweep) = Sweep::new(stock, bounds, path, margin, excludes) else {
         return false;
     };
-    let bands = assembly.bounding_cylinders();
+    let bands = tool.bounding_cylinders();
     let reach = bands
         .iter()
         .map(|band| band.r_max.hypot(band.z_low.abs().max(band.z_high.abs())))
@@ -199,11 +455,11 @@ fn swept_clear(
     }
     let bands = bands
         .iter()
-        .zip(assembly.profile().segments())
+        .zip(tool.segments())
         .filter(|(band, _)| !cutting || band.role != SegmentRole::Cutting)
         .map(|(&band, &segment)| (band, Some(segment)));
     matches!(
-        sweep.interval(0.0, 1.0, bands, &|z| assembly.radius_at(z)),
+        sweep.interval(0.0, 1.0, bands, &|z| tool.radius_at(z)),
         Cell::Clear
     )
 }
@@ -267,7 +523,7 @@ pub fn swept_stock_status(
 }
 
 /// A sweep through the stock above a cut, with a witness when stock was found.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub enum StockAbove {
     /// The swept cylinder was certified clear.
     Clear {
@@ -290,13 +546,9 @@ pub fn swept_stock_above(
     height: f64,
     radius: f64,
 ) -> StockAbove {
-    // With no material left there is no enclosure to measure a top from.
-    let Some(bounds) = stock.material_bounds() else {
-        return StockAbove::Unresolved;
-    };
-    swept_above(stock, bounds, path, height, radius, |bounds| {
-        box_is_clear(stock, bounds)
-    })
+    SweptQuery::new(path, Kind::Above { height, radius })
+        .ask_same_snapshot(stock)
+        .above()
 }
 
 fn swept_above(
@@ -397,15 +649,13 @@ fn sampled_stock_above(
                 && z <= top
                 && (local - axis * z).length() <= radius
                 && stock.occupied(point).is_ok_and(|sample| sample.inside)
-                && !stock
-                    .probe(
-                        &Region::CutHistoryBox(Aabb3 {
-                            min: point,
-                            max: point,
-                        }),
-                        0.0,
-                    )
-                    .is_clear();
+                && !stock.proves_clear(
+                    &Region::CutHistoryBox(Aabb3 {
+                        min: point,
+                        max: point,
+                    }),
+                    0.0,
+                );
             inside.then_some((tip, point))
         })
     })
@@ -758,10 +1008,7 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
         if probe.disjoint(cell)
             || (self.excludes)(closed)
             || self.check_cutting_history
-                && self
-                    .stock
-                    .probe(&Region::CutHistoryBox(closed), 0.0)
-                    .is_clear()
+                && self.stock.proves_clear(&Region::CutHistoryBox(closed), 0.0)
         {
             return Cell::Clear;
         }
@@ -825,16 +1072,13 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
             && radius_at(z).is_some_and(|r| radial <= r)
             && self.stock.occupied(center).is_ok_and(|point| point.inside)
             && (!self.check_cutting_history
-                || !self
-                    .stock
-                    .probe(
-                        &Region::CutHistoryBox(Aabb3 {
-                            min: center,
-                            max: center,
-                        }),
-                        0.0,
-                    )
-                    .is_clear())
+                || !self.stock.proves_clear(
+                    &Region::CutHistoryBox(Aabb3 {
+                        min: center,
+                        max: center,
+                    }),
+                    0.0,
+                ))
         {
             return Cell::Occupied {
                 tip: witness,
@@ -917,4 +1161,19 @@ impl Probe {
         };
         radial > radius + self.margin
     }
+}
+
+#[test]
+fn swept_delegated_reads_do_not_hide_direct_reads_at_the_same_address() {
+    let bounds = Aabb3 {
+        min: Point3::ZERO,
+        max: Point3::splat(1.0),
+    };
+    let stock = crate::AnalyticStock::new(crate::StockBlank::Box(bounds), 0.01).unwrap();
+    let cache = LocalStockClearance::new(&stock, bounds).unwrap();
+    assert!(!cache.cached_box(&stock, bounds, Reader::Delegated));
+    assert!(!cache.excludes_box(bounds));
+    assert_eq!(cache.stats().cache_misses, 2);
+    assert!(!cache.excludes_box(bounds));
+    assert_eq!(cache.stats().cache_hits, 1);
 }

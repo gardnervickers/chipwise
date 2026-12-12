@@ -224,7 +224,7 @@ impl<'a> LiveStock<'a> {
     /// False leaves it unresolved.
     pub(super) fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
         let cylinder = Region::Cylinder { start, end, radius };
-        self.stock.probe(&cylinder, 0.0).is_clear()
+        self.stock.proves_clear(&cylinder, 0.0)
     }
 
     /// As [Self::top_over_disc] for a disc moved from `from` to `to`,

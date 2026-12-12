@@ -628,18 +628,16 @@ fn within_allowance(
     let CutterShape::Flat { diameter } = cutter.shape() else {
         return false;
     };
-    incoming
-        .probe(
-            &Region::FlatCutterSweep {
-                from,
-                to,
-                axis: *axis,
-                radius: diameter / 2.0,
-                flute: cutter.flute_length(),
-            },
-            tolerance,
-        )
-        .is_clear()
+    incoming.proves_clear(
+        &Region::FlatCutterSweep {
+            from,
+            to,
+            axis: *axis,
+            radius: diameter / 2.0,
+            flute: cutter.flute_length(),
+        },
+        tolerance,
+    )
 }
 
 /// The pitch the job tolerance asks for. The farthest transverse projection

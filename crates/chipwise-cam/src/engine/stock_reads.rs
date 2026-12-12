@@ -7,9 +7,10 @@
 //! the result although cuts elsewhere changed the stock. A live view is
 //! replayable when every question asked of it is recorded too: distance
 //! sources and clearance scenes log theirs, and a trial commit is replayed
-//! on the other stock with the questions asked of its successor. Questions
-//! whose arguments cannot be kept make the record opaque, and the operation
-//! keeps the whole-stock key.
+//! on the other stock with the questions asked of its successor. A swept
+//! check is one question, asked again whole, when its motion can be kept.
+//! Questions whose arguments cannot be kept make the record opaque, and the
+//! operation keeps the whole-stock key.
 
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -23,8 +24,9 @@ use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point2, Point3, TriMesh, Unit3}
 use chipwise_stockview::{
     CommitOptions, CommitRecord, ContactHeights, Engagement, EngagementBand, EngagementDensity,
     FrozenSourceLog, Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Presence,
-    ProbeResult, Profile, Region, RestRegion, RoundFootprint, SourceLog, StockDistance, StockError,
-    StockReadTiles, StockScenes, StockSnapshot, StockView, ToolTable, Toolpath,
+    ProbeResult, Profile, Region, RestRegion, RoundFootprint, SourceLog, StockBlank, StockDistance,
+    StockError, StockReadTiles, StockScenes, StockSnapshot, StockView, SweptAnswer, SweptQuery,
+    ToolTable, Toolpath,
 };
 
 mod inputs;
@@ -61,6 +63,157 @@ enum Evidence {
         replay: Replay,
         successor: usize,
     },
+    /// Clearance verdicts, asked again by their regions alone. A matching
+    /// material key certifies them unless they read the cutting history.
+    Decided {
+        decisions: Box<Decisions>,
+        history: bool,
+    },
+}
+
+/// Clearance verdicts whose callers read nothing else of the answer. A
+/// planner can ask hundreds of thousands, nearly all boxes, so each is kept
+/// as bits with no check of its own, and each question once.
+#[derive(Default)]
+struct Decisions {
+    /// Box corners then tolerance, by verdict: not proved clear, then clear.
+    boxes: [Vec<[u64; 7]>; 2],
+    /// Other regions with their tolerance, by verdict.
+    regions: [Vec<(Region, f64)>; 2],
+    /// Verdicts kept at the last removal of repeats.
+    distinct: usize,
+}
+
+/// A region and tolerance as bits, so that repeats sort together. `None`
+/// for a kind listed nowhere here, which is kept each time it is asked.
+fn region_bits(&(region, tolerance): &(Region, f64)) -> Option<(u8, [u64; 12])> {
+    let (kind, values) = match region {
+        Region::Cylinder { start, end, radius } => {
+            let [a, b, c] = start.to_array();
+            let [d, e, f] = end.to_array();
+            (0, [a, b, c, d, e, f, radius, 0.0, 0.0, 0.0, 0.0])
+        }
+        Region::FlatCutterSweep {
+            from,
+            to,
+            axis,
+            radius,
+            flute,
+        } => {
+            let [a, b, c] = from.to_array();
+            let [d, e, f] = to.to_array();
+            let [g, h, i] = axis.get().to_array();
+            (1, [a, b, c, d, e, f, g, h, i, radius, flute])
+        }
+        _ => return None,
+    };
+    let mut bits = [tolerance.to_bits(); 12];
+    for (bits, value) in bits.iter_mut().zip(values) {
+        *bits = value.to_bits();
+    }
+    Some((kind, bits))
+}
+
+impl Decisions {
+    const BOX: usize = size_of::<[u64; 7]>();
+    const REGION: usize = size_of::<(Region, f64)>();
+
+    /// Keep a verdict, returning the bytes it takes.
+    fn push(&mut self, region: &Region, tolerance: f64, clear: bool) -> usize {
+        let verdict = usize::from(clear);
+        match *region {
+            Region::Box(bounds) | Region::CutHistoryBox(bounds) => {
+                let [a, b, c] = bounds.min.to_array();
+                let [d, e, f] = bounds.max.to_array();
+                self.boxes[verdict].push([a, b, c, d, e, f, tolerance].map(f64::to_bits));
+                Self::BOX
+            }
+            region => {
+                self.regions[verdict].push((region, tolerance));
+                Self::REGION
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.boxes.iter().all(Vec::is_empty) && self.regions.iter().all(Vec::is_empty)
+    }
+
+    fn boxes(&self) -> usize {
+        self.boxes.iter().map(Vec::len).sum()
+    }
+
+    fn regions(&self) -> usize {
+        self.regions.iter().map(Vec::len).sum()
+    }
+
+    /// Drop repeated verdicts, returning the bytes freed. Unless `force`,
+    /// only once half as many verdicts again have been asked since the last
+    /// time, so a log near its budget is not sorted on every question.
+    fn dedup(&mut self, force: bool) -> usize {
+        let (boxes, regions) = (self.boxes(), self.regions());
+        if !force && boxes + regions - self.distinct < self.distinct / 2 {
+            return 0;
+        }
+        for boxes in &mut self.boxes {
+            boxes.sort_unstable();
+            boxes.dedup();
+        }
+        for regions in &mut self.regions {
+            regions.sort_unstable_by_key(region_bits);
+            regions
+                .dedup_by(|a, b| region_bits(a).is_some_and(|bits| Some(bits) == region_bits(b)));
+        }
+        self.distinct = self.boxes() + self.regions();
+        (boxes - self.boxes()) * Self::BOX + (regions - self.regions()) * Self::REGION
+    }
+
+    /// Retained heap bytes after [Self::seal].
+    fn heap_bytes(&self) -> usize {
+        size_of::<Self>() + self.boxes() * Self::BOX + self.regions() * Self::REGION
+    }
+
+    fn seal(&mut self) {
+        self.dedup(true);
+        self.boxes.iter_mut().for_each(Vec::shrink_to_fit);
+        self.regions.iter_mut().for_each(Vec::shrink_to_fit);
+    }
+
+    /// Whether `stock` gives every verdict again. The boxes of the cutting
+    /// history are [Region::CutHistoryBox]es.
+    fn hold(&self, stock: &dyn StockView, history: bool) -> bool {
+        let boxes = self
+            .boxes
+            .iter()
+            .zip([false, true])
+            .flat_map(|(asked, clear)| {
+                asked.iter().map(move |bits| {
+                    let [a, b, c, d, e, f, tolerance] = bits.map(f64::from_bits);
+                    let bounds = Aabb3 {
+                        min: Point3::new(a, b, c),
+                        max: Point3::new(d, e, f),
+                    };
+                    let region = if history {
+                        Region::CutHistoryBox(bounds)
+                    } else {
+                        Region::Box(bounds)
+                    };
+                    (region, tolerance, clear)
+                })
+            });
+        let regions = self
+            .regions
+            .iter()
+            .zip([false, true])
+            .flat_map(|(asked, clear)| {
+                asked
+                    .iter()
+                    .map(move |&(region, tolerance)| (region, tolerance, clear))
+            });
+        boxes
+            .chain(regions)
+            .all(|(region, tolerance, clear)| stock.proves_clear(&region, tolerance) == clear)
+    }
 }
 
 struct SizedCheck {
@@ -147,6 +300,8 @@ pub(crate) struct Observed {
 #[derive(Default)]
 struct Recording {
     checks: Vec<PendingCheck>,
+    /// Verdicts of the material, then of the cutting history.
+    decisions: [Decisions; 2],
     known_bytes: usize,
     tiles: Option<StockReadTiles>,
     /// The planner's snapshot with nothing read, for the footprints of its
@@ -215,8 +370,8 @@ impl Reads {
         self.recording.lock().expect("stock read log").is_some()
     }
 
-    fn push_replay(&self, check: Check) {
-        let check = SizedCheck::replay(check, 0);
+    fn push_replay(&self, check: Check, heap_bytes: usize) {
+        let check = SizedCheck::replay(check, heap_bytes);
         let bytes = check.bytes;
         self.enqueue(PendingCheck::Ready(check), bytes, |_| false);
     }
@@ -256,6 +411,32 @@ impl Reads {
         match unread {
             Some(tiles) => log.with_tiles(tiles),
             None => log,
+        }
+    }
+
+    /// A clearance verdict. Repeats are dropped when the log would
+    /// overflow, and every one is when it is sealed.
+    fn decide(&self, region: &Region, tolerance: f64, clear: bool, history: bool) {
+        let mut slot = self.recording.lock().expect("stock read log");
+        let Some(recording) = slot.as_mut() else {
+            return;
+        };
+        let bytes = recording.decisions[usize::from(history)].push(region, tolerance, clear);
+        recording.known_bytes = recording.known_bytes.saturating_add(bytes);
+        if recording.known_bytes > MAX_EVIDENCE_BYTES {
+            for decisions in &mut recording.decisions {
+                recording.known_bytes -= decisions.dedup(false);
+            }
+            if recording.known_bytes > MAX_EVIDENCE_BYTES {
+                *slot = None;
+                return;
+            }
+        }
+        // Only a box of material has a footprint.
+        if let Some(tiles) = recording.tiles.as_mut()
+            && !tiles.probe(region)
+        {
+            recording.tiles = None;
         }
     }
 
@@ -352,6 +533,22 @@ impl Reads {
                 }
                 checks.push(check.verify);
             }
+            for (history, decisions) in [false, true].into_iter().zip(&mut recording.decisions) {
+                if decisions.is_empty() {
+                    continue;
+                }
+                decisions.seal();
+                bytes = bytes
+                    .saturating_add(size_of::<Evidence>())
+                    .saturating_add(decisions.heap_bytes());
+                if bytes > MAX_EVIDENCE_BYTES {
+                    return None;
+                }
+                checks.push(Evidence::Decided {
+                    decisions: Box::new(std::mem::take(decisions)),
+                    history,
+                });
+            }
             records[index] = checks.into();
         }
         if let Some(tiles) = &tiles {
@@ -432,6 +629,9 @@ impl ReadLog {
                         || verify(stock)
                 }
                 Evidence::Replay(check) => check(stock),
+                Evidence::Decided { decisions, history } => {
+                    (same_material && !history) || decisions.hold(stock, *history)
+                }
                 Evidence::Trial { replay, successor } => replay(stock).is_some_and(|next| {
                     successors.extend(next.map(|next| (*successor, next)));
                     true
@@ -492,8 +692,6 @@ pub(crate) enum HeldBy {
     Answers,
 }
 
-impl ReadLog {}
-
 /// A commit record as its readers see it. Planners read its collisions,
 /// with their times, and whether it removed any material, never how much.
 /// A record without collisions is the same answer at any position on the
@@ -547,11 +745,9 @@ impl<'a> Recorder<'a> {
     pub(crate) fn new(inner: &'a dyn StockSnapshot, reads: &'a Reads) -> Self {
         if let Some(recording) = reads.recording.lock().expect("stock read log").as_mut() {
             recording.unread = StockReadTiles::for_snapshot(inner);
-            recording.tiles = recording
-                .checks
-                .is_empty()
-                .then(|| recording.unread.clone())
-                .flatten();
+            let unasked =
+                recording.checks.is_empty() && recording.decisions.iter().all(Decisions::is_empty);
+            recording.tiles = unasked.then(|| recording.unread.clone()).flatten();
         }
         Self {
             inner: View::Borrowed(inner),
@@ -704,7 +900,14 @@ trait InlineAnswer {
 macro_rules! inline_answers {
     ($($ty:ty),*) => { $(impl InlineAnswer for $ty { fn is_inline(&self) -> bool { true } })* };
 }
-inline_answers!(bool, f64, Option<f64>, Option<Aabb3>, Presence);
+inline_answers!(
+    bool,
+    f64,
+    Option<f64>,
+    Option<Aabb3>,
+    Option<StockBlank>,
+    Presence
+);
 impl<T: Copy> InlineAnswer for Answer<T> {
     fn is_inline(&self) -> bool {
         self.is_ok()
@@ -865,9 +1068,10 @@ impl StockView for Recorder<'_> {
             return answer;
         }
         match input_key(&answer) {
-            Some(expected) => self
-                .reads()
-                .push_replay(Box::new(move |stock| input_key(&ask(stock)) == Some(expected))),
+            Some(expected) => self.reads().push_replay(
+                Box::new(move |stock| input_key(&ask(stock)) == Some(expected)),
+                0,
+            ),
             None => self.reads().opaque(),
         }
         answer
@@ -1043,10 +1247,10 @@ impl StockView for Recorder<'_> {
             // Equal material does not imply equal cutting history.
             Region::CutHistoryBox(_) => {
                 self.reads().seen.cutting.store(true, Ordering::Relaxed);
-                self.reads().push_replay(check);
+                self.reads().push_replay(check, 0);
             }
             // Prepared travel also observes the number of columns examined.
-            Region::FlatCutterSweep { .. } => self.reads().push_replay(check),
+            Region::FlatCutterSweep { .. } => self.reads().push_replay(check, 0),
             _ => self
                 .reads()
                 .push_local(check, 0, |tiles| tiles.probe(&region)),
@@ -1054,8 +1258,26 @@ impl StockView for Recorder<'_> {
         answer
     }
 
+    /// Only the verdict is kept, so a witness or column count that moved
+    /// with the material does not change the answer. A sweep's verdict
+    /// depends on the material alone; the cutting history decides a
+    /// [Region::CutHistoryBox], as for [Self::probe].
+    fn proves_clear(&self, region: &Region, tolerance: f64) -> bool {
+        let clear = self.inner().proves_clear(region, tolerance);
+        let history = matches!(region, Region::CutHistoryBox(_));
+        if history {
+            self.reads().seen.cutting.store(true, Ordering::Relaxed);
+        }
+        self.reads().decide(region, tolerance, clear, history);
+        clear
+    }
+
     fn boundary_within_bounds(&self) -> bool {
         self.ask(|stock| stock.boundary_within_bounds())
+    }
+
+    fn enclosing_blank(&self) -> Option<StockBlank> {
+        self.ask(|stock| stock.enclosing_blank())
     }
 
     fn entry_support_height(&self, origin: Point3, axis: Unit3) -> Option<f64> {
@@ -1088,11 +1310,46 @@ impl StockView for Recorder<'_> {
         let record = self.inner().last_commit();
         let full = self.reads().full_record;
         let expected = record.map(|value| commit_answer(value, full));
-        self.reads().push_replay(Box::new(move |stock| {
-            expected != Some(None)
-                && stock.last_commit().map(|value| commit_answer(value, full)) == expected
-        }));
+        self.reads().push_replay(
+            Box::new(move |stock| {
+                expected != Some(None)
+                    && stock.last_commit().map(|value| commit_answer(value, full)) == expected
+            }),
+            0,
+        );
         record
+    }
+
+    /// A sweep's final answer, not the boxes it asked on the way: a box
+    /// can change where the sweep does not. The sweep is asked again whole
+    /// on another stock, with that stock's bounds and the same budget; a
+    /// scope's cache only saves work. A motion that cannot be kept leaves
+    /// the sweep to ask this view each box, cached ones included.
+    fn swept(&self, query: &SweptQuery<'_>) -> Option<SweptAnswer> {
+        if !self.reads().recording() {
+            return None;
+        }
+        let owned = query.owned()?;
+        // Asked of the snapshot itself, so no box is recorded as well.
+        let answer = query.ask_same_snapshot(self.inner());
+        let bytes = owned.retained_bytes();
+        let history = owned.reads_cutting_history();
+        let key = OnceLock::new();
+        let check: Check = Box::new(move |stock| {
+            let actual = owned.ask(stock);
+            actual == answer
+                && key
+                    .get_or_init(|| input_key(&answer))
+                    .is_some_and(|key| input_key(&actual) == Some(key))
+        });
+        if history {
+            // Equal material does not imply equal cutting history.
+            self.reads().seen.cutting.store(true, Ordering::Relaxed);
+            self.reads().push_replay(check, bytes);
+        } else {
+            self.reads().push_local(check, bytes, |_| false);
+        }
+        Some(answer)
     }
 }
 

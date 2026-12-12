@@ -210,6 +210,7 @@ pub struct DirectRetractLinker;
 const AXIS_ROUNDOFF: f64 = 1.0e-12;
 
 /// Tool motion along a validated curve at a single part-frame axis.
+#[derive(Clone, Copy)]
 pub(crate) struct FixedAxisCurve {
     curve: Curve3,
     axis: Unit3,
@@ -294,6 +295,10 @@ impl PoseCurve for FixedAxisCurve {
 
     fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
         Some((self.curve.bounds().expanded(self.roundoff), self.axis))
+    }
+
+    fn owned(&self) -> Option<(Box<dyn PoseCurve>, usize)> {
+        Some((Box::new(*self), size_of::<Self>()))
     }
 }
 

@@ -554,7 +554,11 @@ fn certificates(
     for candidate in regions {
         let region = candidate.region;
         let bounds = region_bounds(&region);
-        match stock.probe(&region, PROBE_TOLERANCE_MM).presence {
+        let presence = stock.probe(&region, PROBE_TOLERANCE_MM).presence;
+        if stock.proves_clear(&region, PROBE_TOLERANCE_MM) != presence.is_clear() {
+            report.fail(|| format!("{stage}: the verdict alone disagrees with {region:?}"));
+        }
+        match presence {
             Presence::Unknown => {}
             Presence::Material {
                 witness,
