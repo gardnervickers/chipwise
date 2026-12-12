@@ -1,98 +1,139 @@
-//! A second host of the library, unlike the workbench: one batch run with
-//! no session, no proposals shown to anyone and no web shapes.
+//! A batch host that authors a job with the public Chipwise library.
 //!
-//! It takes a STEP file and sets the job up through the configuration layer
-//! the workbench also uses: one setup top face up, 2 mm of stock on top, a
-//! facing and a roughing toolpath. It replays the posted program against the
-//! stock, prints what the replay found and writes the NC file.
+//! Give it a STEP file and the zero-based face slot of the pocket floor in
+//! that import. The host translates the pick to an importer-issued face
+//! reference, faces 2 mm of stock, and roughs only the selected pocket.
+//! It records the stock between operations, verifies the NC and writes it.
 //!
-//! ```text
-//! cargo run -p chipwise --example coupon -- part.step out-dir
+//! ```sh
+//! mkdir -p out-dir
+//! cargo run -p chipwise --example coupon -- cam/fixtures/coupons/pocket.step 14 out-dir
 //! ```
 
-use std::{error::Error, fs, path::Path};
+use std::{fs, path::Path, sync::Arc};
 
 use chipwise::{
-    Document, Engine, EngineOptions, Part, PlanControl, PostRequest, ProgramFile, SimControl,
-    Verification, config::Draft,
+    Document, Engine, EngineOptions, Error, Job, Part, PlanControl, PostRequest, Posted,
+    SimControl, Verification,
+    job::{OperationTargets, Setup, Stock, ToolSelection},
+    stock::StockView,
 };
-use serde_json::json;
 
-/// The toolpaths this host makes.
-const KINDS: [&str; 2] = ["facing", "roughing"];
-
-/// Stock this host leaves on top of the part, in millimetres.
+/// Stock this host adds on top of the part, in millimetres.
 pub const STOCK_TOP_MM: f64 = 2.0;
 
 /// What one run made.
 pub struct Run {
     pub document: Document,
+    pub stock_after_facing: Arc<dyn StockView>,
+    pub final_stock: Arc<dyn StockView>,
     pub verification: Verification,
-    pub files: Vec<ProgramFile>,
+    pub posted: Posted,
 }
 
-pub fn run(step: &[u8], name: &str) -> Result<Run, chipwise::Error> {
-    let engine = Engine::new(EngineOptions::default());
+pub fn run(step: &[u8], name: &str, floor_face: usize) -> Result<Run, Error> {
     let part = Part::from_step(step)?;
-    // The host says how the part is held, one setup top face up, and how
-    // much stock is on top, as settings. Nothing is planned for faces it
-    // did not ask for.
-    let mut draft = Draft::new(name, part.sha256());
-    config(draft.add_setup("top", None))?;
-    draft.every_face = false;
-    config(draft.edit(
-        "settings",
-        None,
-        &json!({"stock":{"top":STOCK_TOP_MM}}),
-        None,
-        part.inner(),
-    ))?;
-    // The first plan lists the operations the setup's features offer. This
-    // host deletes all but two of them, as an operator would.
-    let offered = engine.plan(
-        &Document::new(part.clone(), config(draft.prepare(part.inner()))?),
-        &PlanControl::default(),
-    )?;
-    draft.reconcile(offered.planned());
-    let others: Vec<_> = draft
-        .engine
-        .operations
-        .iter()
-        .filter(|operation| !KINDS.contains(&operation.kind.as_str()))
-        .map(|operation| operation.id.clone())
-        .collect();
-    for id in others {
-        config(draft.edit("delete", Some(&id), &json!({}), None, part.inner()))?;
-    }
-    let document = Document::new(part.clone(), config(draft.prepare(part.inner()))?);
-    let plan = engine.plan(&document, &PlanControl::default())?;
+    let floor = part.face_reference(floor_face).ok_or_else(|| {
+        Error::InvalidJob(format!("Pocket floor face {floor_face} is unresolved."))
+    })?;
+    let setup = Setup {
+        suggest: false,
+        ..Setup::default()
+    };
+    let setup_id = setup.id.clone();
+    let mut job = Job {
+        stock: Stock::Relative {
+            x_min: 0.0,
+            x_max: 0.0,
+            y_min: 0.0,
+            y_max: 0.0,
+            z_min: 0.0,
+            z_max: STOCK_TOP_MM,
+        },
+        setups: vec![setup],
+        tools: ToolSelection {
+            restrict: true,
+            allowed: vec!["em8".into()],
+            ..ToolSelection::default()
+        },
+        ..Job::default()
+    };
+    job.step.filename = name.into();
+    let facing = job
+        .add_operation(
+            "facing",
+            &setup_id,
+            Default::default(),
+            None,
+            Default::default(),
+        )
+        .map_err(Error::InvalidJob)?;
+    let roughing = job
+        .add_operation(
+            "roughing",
+            &setup_id,
+            OperationTargets {
+                face_references: vec![floor],
+                ..OperationTargets::default()
+            },
+            Some(&facing),
+            Default::default(),
+        )
+        .map_err(Error::InvalidJob)?;
+
+    let document = Document::new(part, job);
+    let engine = Engine::new(EngineOptions::default());
+    let mut control = PlanControl::default();
+    control.record_stock = true;
+    control.keep_final_stock = true;
+    let plan = engine.plan(&document, &control)?;
     let verification = engine.verify(&document, &plan, &SimControl::default())?;
-    let files = engine
-        .post(&document, &plan, &verification, &PostRequest::default())?
-        .files;
+    let posted = engine.post(&document, &plan, &verification, &PostRequest::default())?;
+    if let Some(omitted) = posted
+        .decisions
+        .iter()
+        .flat_map(|decision| &decision.operations)
+        .find(|operation| operation.requested && !operation.emitted)
+    {
+        let name = if omitted.id == facing {
+            "Facing"
+        } else {
+            "Pocket roughing"
+        };
+        let reason = omitted.reason.as_deref().unwrap_or("no motion was emitted");
+        return Err(Error::Plan(format!("{name} was omitted: {reason}")));
+    }
+    let stock_after_facing = plan
+        .stock_before(&roughing)
+        .ok_or_else(|| Error::Plan("No stock checkpoint before pocket roughing.".into()))?;
+    let final_stock = plan
+        .final_stock()
+        .ok_or_else(|| Error::Plan("No final stock checkpoint.".into()))?;
     Ok(Run {
         document,
+        stock_after_facing,
+        final_stock,
         verification,
-        files,
+        posted,
     })
 }
 
-/// A settings edit the configuration layer refused.
-fn config<T>(result: Result<T, String>) -> Result<T, chipwise::Error> {
-    result.map_err(chipwise::Error::InvalidJob)
-}
-
 #[allow(dead_code)]
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
-    let (Some(step), Some(out)) = (arguments.next(), arguments.next()) else {
-        return Err("usage: coupon <part.step> <out-dir>".into());
+    let (Some(step), Some(floor), Some(out), None) = (
+        arguments.next(),
+        arguments.next(),
+        arguments.next(),
+        arguments.next(),
+    ) else {
+        return Err("usage: coupon <part.step> <pocket-floor-face> <out-dir>".into());
     };
     let name = Path::new(&step)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("part.step");
-    let run = run(&fs::read(&step)?, name)?;
+    let run = run(&fs::read(&step)?, name, floor.parse()?)?;
     for simulation in run.verification.setups() {
         let removed: f64 = simulation.stock().removed_volume_by_line().values().sum();
         println!("{}: removed {removed:.0} mm3", simulation.setup());
@@ -100,7 +141,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for finding in run.verification.findings() {
         println!("{:?} {}", finding.severity, finding.text());
     }
-    for file in &run.files {
+    for file in &run.posted.files {
         fs::write(Path::new(&out).join(&file.name), &file.text)?;
         println!("wrote {}", file.name);
     }
