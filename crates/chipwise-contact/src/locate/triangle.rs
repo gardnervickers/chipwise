@@ -2,7 +2,7 @@ use chipwise_geom::{Point3, Vec2, Vec3};
 
 use super::ContactFeature;
 use super::edge::Edge;
-use super::surface::{Hit, Patch, circle_half_chord, length, radial, roundoff};
+use super::surface::{Patch, Peak, circle_half_chord, length, radial, roundoff};
 
 pub(super) struct Triangle {
     points: [Point3; 3],
@@ -13,6 +13,8 @@ pub(super) struct Triangle {
     xy_distance: f64,
     pub(super) min_z: f64,
     pub(super) max_z: f64,
+    /// Largest coordinate, whose roundoff bounds a tie between features.
+    pub(super) scale: f64,
 }
 
 impl Triangle {
@@ -21,18 +23,20 @@ impl Triangle {
         let min = a.min(b).min(c);
         let max = a.max(b).max(c);
         let closest = Vec2::ZERO.clamp(radial(min), radial(max));
+        let scale = min.abs().max(max.abs()).max_element();
         Self {
             points,
             ids,
             radii: points.map(|p| length(radial(p))),
             edges: std::array::from_fn(|i| {
                 let j = (i + 1) % 3;
-                Edge::new(points[i], points[j], [ids[i], ids[j]])
+                Edge::new(points[i], points[j], [ids[i], ids[j]], scale)
             }),
-            facet: Facet::new(points),
+            facet: Facet::new(points, scale),
             xy_distance: length(closest),
             min_z: min.z,
             max_z: max.z,
+            scale,
         }
     }
 
@@ -105,13 +109,11 @@ impl Triangle {
         p.length_squared()
     }
 
-    pub(super) fn maximize(
-        &self,
-        patch: Patch,
-        tolerance: f64,
-        best: &mut Option<Hit>,
-    ) -> Result<(), ()> {
-        if best.is_some_and(|hit| self.max_z - patch.start.z < hit.t) {
+    pub(super) fn maximize(&self, patch: Patch, tolerance: f64, best: &mut Peak) -> Result<(), ()> {
+        // A patch that could tie the best is still solved for its feature.
+        if best.top().is_some_and(|hit| {
+            self.max_z - patch.start.z < hit.t - roundoff(self.scale.max(hit.t.abs()))
+        }) {
             return Ok(());
         }
         let pad = roundoff(patch.end.r);
@@ -124,7 +126,13 @@ impl Triangle {
                 } else {
                     self.radii[i]
                 };
-                patch.hit(self.points[i], r, ContactFeature::Vertex(self.ids[i]), best);
+                patch.hit(
+                    self.points[i],
+                    r,
+                    ContactFeature::Vertex(self.ids[i]),
+                    self.scale,
+                    best,
+                );
             }
         }
         if let Some(facet) = &self.facet {
@@ -142,10 +150,11 @@ struct Facet {
     projected_edges: [Vec2; 3],
     // Unit normal oriented toward tool +Z.
     normal: Vec3,
+    scale: f64,
 }
 
 impl Facet {
-    fn new(points: [Point3; 3]) -> Option<Self> {
+    fn new(points: [Point3; 3], tie_scale: f64) -> Option<Self> {
         let [a, b, c] = points;
         let ab = b - a;
         let ac = c - a;
@@ -172,6 +181,7 @@ impl Facet {
             points,
             projected_edges,
             normal,
+            scale: tie_scale,
         })
     }
 
@@ -186,7 +196,7 @@ impl Facet {
             })
     }
 
-    fn test(&self, patch: Patch, best: &mut Option<Hit>) {
+    fn test(&self, patch: Patch, best: &mut Peak) {
         let xy_normal = radial(self.normal);
         let s = length(xy_normal);
         let outward = if s == 0.0 {
@@ -206,7 +216,7 @@ impl Facet {
         } else {
             -xy_normal / s
         };
-        let submit = |r: f64, best: &mut Option<Hit>| {
+        let submit = |r: f64, best: &mut Peak| {
             let xy = outward * r;
             if self.contains(xy) {
                 let delta = self.points.map(|p| radial(p) - xy);
@@ -229,7 +239,7 @@ impl Facet {
                 if sum > 0.0 {
                     let [a, b, c] = self.points;
                     let z = a.z + ((b.z - a.z) * weights[1] + (c.z - a.z) * weights[2]) / sum;
-                    patch.hit(xy.extend(z), r, ContactFeature::Facet, best);
+                    patch.hit(xy.extend(z), r, ContactFeature::Facet, self.scale, best);
                 }
             }
         };
@@ -250,7 +260,7 @@ impl Facet {
             let point = a + ((b - a) + (c - a)) / 3.0;
             let r = length(radial(point));
             if (patch.start.r..=patch.end.r).contains(&r) {
-                patch.hit(point, r, ContactFeature::Facet, best);
+                patch.hit(point, r, ContactFeature::Facet, self.scale, best);
             }
         }
     }

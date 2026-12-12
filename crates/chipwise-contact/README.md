@@ -57,6 +57,12 @@ flank or an assembly component outside the cutting envelope. Check
 
 The reduction compares the travel parameter, triangle index, feature, then band order.
 Vertex precedes edge, then facet, for equal heights on one triangle.
+Heights equal within roundoff are one height: the triangle's coordinates
+for its own features, and the query's part-frame coordinates across
+triangles. The contact keeps the higher height, witnessed by the first
+triangle and feature among them, so a shared edge, or two surfaces the
+tool meets together, reports the same source in any frame. A surface
+closer by more than that roundoff is the contact.
 The returned witness is deterministic at any Rayon thread count.
 
 ## Batch execution

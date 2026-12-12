@@ -580,17 +580,16 @@ impl<'m> Locator<'m> {
         let bound = self.swept_bound;
         // Cover roundoff in the part-frame BVH query. All geometric
         // inclusion decisions then use the local coordinates.
-        let padding = roundoff(
-            query
-                .guide
-                .abs()
-                .max_element()
-                .max(query.t_min.abs())
-                .max(query.t_max.abs())
-                .max(bound.r_max)
-                .max(bound.z_low.abs())
-                .max(bound.z_high.abs()),
-        );
+        // A longer search interval can expand the broad phase but must
+        // not turn distinct contacts into a tie.
+        let scale = query
+            .guide
+            .abs()
+            .max_element()
+            .max(bound.r_max)
+            .max(bound.z_low.abs())
+            .max(bound.z_high.abs());
+        let padding = roundoff(scale.max(query.t_min.abs()).max(query.t_max.abs()));
         let frame = if block.is_some() {
             pose.to_tool_frame()?
         } else if let Some(indices) = candidates {
@@ -604,7 +603,9 @@ impl<'m> Locator<'m> {
                 padding,
             )?
         };
-        let mut best: Option<(Hit, u32, &Piece)> = None;
+        // The witness, and the first contact height of all hits so far.
+        let mut best = surface::Peak::new();
+        let key = |(index, piece): (u32, &Piece), hit: Hit| (index, hit.feature, piece.band_index);
         let precision = || ContactError::Precision {
             location: query.guide,
         };
@@ -612,7 +613,8 @@ impl<'m> Locator<'m> {
         let radial_limit_squared = padded_radius * padded_radius;
         let candidates = block.map_or(scratch.triangles.len(), |block| block.hits.len());
         for i in 0..candidates {
-            let minimum = best.map_or(query.t_min, |(hit, _, _)| hit.t);
+            // A triangle that could tie the first contact is still solved.
+            let minimum = best.top().map_or(query.t_min, |hit| hit.t - padding);
             let (candidate, points, radial_squared, max_z) = if let Some(block) = block {
                 let hit = block.hits[i];
                 let cached = &block.triangles[hit.candidate as usize];
@@ -753,19 +755,10 @@ impl<'m> Locator<'m> {
                     continue;
                 }
                 hit.t = hit.t.clamp(query.t_min, query.t_max);
-                // The BVH indices are sorted. An exact cross-triangle tie
-                // therefore keeps the first triangle.
-                if best.is_none_or(|(other, index, _)| {
-                    hit.t > other.t
-                        || (hit.t == other.t
-                            && candidate.index == index
-                            && hit.feature < other.feature)
-                }) {
-                    best = Some((hit, candidate.index, piece));
-                }
+                best.consider(hit, (candidate.index, piece), scale, key);
             }
         }
-        let Some((hit, index, piece)) = best else {
+        let Some((hit, (index, piece), t)) = best.finish(scale, key) else {
             return Ok(miss(query.t_min, end_tip));
         };
         let cc_normal = contact_normal(self.bvh.mesh(), index, hit.feature);
@@ -788,8 +781,8 @@ impl<'m> Locator<'m> {
         });
         let band_index = (!implicit_cap).then_some(piece.band_index);
         Ok(Contact {
-            t: hit.t,
-            tip: tip_at(hit.t),
+            t,
+            tip: tip_at(t),
             touched: true,
             triangle: Some(index),
             feature: hit.feature,
