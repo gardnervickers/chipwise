@@ -2,6 +2,7 @@
 
 use crate::engine::spec::settings as setting;
 use crate::spec::OpKind;
+use chipwise_ops_surface::rest::ReferenceTool;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
@@ -148,6 +149,37 @@ impl<'a> Library<'a> {
     pub(crate) fn with_max_shank(mut self, limit: Option<f64>) -> Self {
         self.max_shank = limit;
         self
+    }
+
+    pub(crate) fn finish_reference(
+        &self,
+        kind: OpKind,
+        tool_id: &str,
+        allowance_mm: f64,
+    ) -> Option<ReferenceTool> {
+        if !matches!(
+            kind,
+            OpKind::ParallelFinish
+                | OpKind::SteepShallowFinish
+                | OpKind::ScallopFinish
+                | OpKind::WaterlineFinish
+                | OpKind::Rest
+        ) {
+            return None;
+        }
+        let tool = self.tools.iter().copied().find(|t| id(t) == tool_id)?;
+        let diameter_mm = diameter(tool);
+        let corner_radius_mm = match tool["type"].as_str()? {
+            "ball_mill" => diameter_mm / 2.0,
+            "bull_mill" => tool["corner_radius"].as_f64()?,
+            "end_mill" => 0.0,
+            _ => return None,
+        };
+        Some(ReferenceTool {
+            diameter_mm,
+            corner_radius_mm,
+            allowance_mm,
+        })
     }
 
     /// Whether the machine's spindle can hold the tool's shank.
@@ -455,6 +487,26 @@ impl<'a> Library<'a> {
             _ => default,
         };
         let peck_drill = operation.method.as_deref() == Some("peck");
+        // The same stock band as the spot/drill/ream recipe. A pilot
+        // belongs on the pick list, never in the automatic choice for a
+        // finished hole. Respect a recipe's pinned diameter and thread fits.
+        let offer_pilots = (model == CutModel::Drilling
+            || model == CutModel::Holes
+                && (wanted["hole_method"] == crate::spec::targets::DRILL_METHOD
+                    || matches!(operation.method.as_deref(), Some("drill" | "peck"))))
+            && wanted["hole_method"] != "bore"
+            && !thread_pilot
+            && wanted.get(setting::PILOT_DIAMETER.native).is_none()
+            && self.tools.iter().any(|tool| {
+                tool["type"] == "reamer"
+                    && self.holdable(tool)
+                    && (diameter(target) - diameter(tool)).abs() <= 0.005
+            });
+        let pilot = |tool: &Value| {
+            let hole = diameter(target);
+            (hole - 2.0 * crate::authoring::MAX_REAM_STOCK_MM..=hole - 0.05)
+                .contains(&diameter(tool))
+        };
         let tool_kind = |tool: &Value| {
             let shape = tool["type"].as_str().unwrap_or("");
             let preferred_shape = shapes.contains(&shape);
@@ -473,7 +525,9 @@ impl<'a> Library<'a> {
                 }
                 CutModel::RestFinish if preferred_shape => Some(finish_kind(CutKind::Parallel)),
                 CutModel::Holes | CutModel::Drilling
-                    if shape == "drill" && wanted["hole_method"] != "bore" && drill(tool) =>
+                    if shape == "drill"
+                        && wanted["hole_method"] != "bore"
+                        && (drill(tool) || offer_pilots && pilot(tool)) =>
                 {
                     Some(CutKind::Drilling)
                 }
@@ -706,10 +760,12 @@ impl<'a> Library<'a> {
                     let drill_pick =
                         self.preferred(shapes, |tool| tool["type"] == "drill" && drill(tool));
                     let preferred_drill = || drill_pick;
-                    let mill = if flat_floor {
-                        bore_mill(&flat_bore)
-                    } else {
-                        bore_mill(&bore)
+                    let mill = || {
+                        if flat_floor {
+                            bore_mill(&flat_bore)
+                        } else {
+                            bore_mill(&bore)
+                        }
                     };
                     // A chosen drill cycle takes a drill or nothing: a mill
                     // would make it a bore.
@@ -719,13 +775,13 @@ impl<'a> Library<'a> {
                     {
                         preferred_drill()
                     } else if flat_floor || wanted["hole_method"] == "bore" {
-                        mill.or_else(|| {
+                        mill().or_else(|| {
                             (wanted["hole_method"] != "bore")
                                 .then(preferred_drill)
                                 .flatten()
                         })
                     } else {
-                        preferred_drill().or(mill)
+                        preferred_drill().or(mill())
                     }
                 }
                 CutModel::Drilling | CutModel::Reaming => self.preferred(shapes, drill),
@@ -764,6 +820,9 @@ impl<'a> Library<'a> {
                 CutModel::Unsupported => None,
             })
         })();
+        if offer_pilots {
+            self.preferred(&["drill"], pilot);
+        }
         self.choosing.set(false);
         let auto = auto?;
         let selected = if let Some(wanted) = wanted.get(setting::TOOL.native) {
@@ -1145,6 +1204,44 @@ fn chamfer_calculation_target(regions: &[Value], wanted: &Value, reach: f64) -> 
     Some(combined)
 }
 
+/// The last actual finish at one fixed orientation. A nominal cutter
+/// envelope assumes it could reach to the bottom of the rest operation.
+pub(crate) struct FinishedSurface {
+    orientation: Option<crate::Orientation>,
+    floor: Option<f64>,
+    tool: ReferenceTool,
+}
+
+impl FinishedSurface {
+    fn limit(op: &Operation) -> Option<f64> {
+        op.overrides
+            .get(setting::FLOOR_Z.native)
+            .and_then(Value::as_f64)
+    }
+
+    pub(crate) fn new(op: &Operation, tool: ReferenceTool) -> Self {
+        Self {
+            orientation: op.orientation,
+            floor: Self::limit(op),
+            tool,
+        }
+    }
+
+    pub(crate) fn reference(history: &[Self], op: &Operation) -> Option<ReferenceTool> {
+        if op.kind != OpKind::Rest {
+            return None;
+        }
+        let last = history
+            .iter()
+            .rev()
+            .find(|s| s.orientation == op.orientation)?;
+        // Below an earlier finish's explicit depth limit, use the actual stock.
+        last.floor
+            .is_none_or(|z| Self::limit(op).is_some_and(|limit| limit >= z))
+            .then_some(last.tool)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct CutContext<'a> {
     pub tools: &'a Library<'a>,
@@ -1162,6 +1259,7 @@ pub(crate) struct CutContext<'a> {
     pub finish_tolerance_mm: f64,
     pub roughing_full_depth: bool,
     pub facing_handoff: FacingHandoff,
+    pub previous_finish: Option<ReferenceTool>,
 }
 
 impl CutContext<'_> {
@@ -1278,7 +1376,10 @@ impl CutContext<'_> {
         }
         operation.readouts = values["readouts"].clone();
         let fits = self.tools.take_fits();
-        if !fits.is_empty() && operation.readouts.is_object() {
+        if !fits.is_empty()
+            && (operation.readouts.is_object()
+                || matches!(operation.kind, OpKind::Drilling | OpKind::Holes))
+        {
             operation.readouts["toolFits"] = json!(fits);
         }
         if !notes.is_empty() {
@@ -1493,6 +1594,19 @@ impl CutContext<'_> {
             settings.resolve("spring_passes", wanted, &Value::Null, json!(0));
         }
         if kind == Drilling {
+            // Pass the explicitly chosen undersize drill through the same
+            // pilot-diameter check as a scripted reaming process.
+            if model != CutModel::Spot
+                && wanted.get(setting::TOOL.native).is_some()
+                && wanted.get(setting::PILOT_DIAMETER.native).is_none()
+                && diameter(target) - diameter(tool) > self.tools.drill_tolerance
+            {
+                settings.set(
+                    setting::PILOT_DIAMETER.native,
+                    json!(diameter(tool)),
+                    "calc",
+                );
+            }
             settings.resolve(
                 "breakthrough_mm",
                 wanted,
@@ -1591,7 +1705,12 @@ impl CutContext<'_> {
             }
         }
         if crate::operation_targets::rest_kind(operation.kind.as_str()) {
-            operation_settings::resolve_rest(&mut settings, wanted, operation.kind);
+            operation_settings::resolve_rest(
+                &mut settings,
+                wanted,
+                operation.kind,
+                self.previous_finish,
+            );
         }
         if matches!(kind, Facing | Flat) {
             // Recessed floors can need an in-floor ramp through the skin
@@ -2004,6 +2123,49 @@ mod calculation_target_ties {
 #[cfg(test)]
 mod bore_tools {
     use super::*;
+
+    #[test]
+    fn a_reaming_pilot_is_a_manual_drill_choice_only() {
+        let data = cutting::default_library();
+        let library = Library::new(&data).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let select = |target: Value, wanted: Value| {
+            library
+                .select(
+                    &Operation::new(OpKind::Holes),
+                    &target,
+                    &wanted,
+                    0.,
+                    cutting::DEFAULT_MATERIAL,
+                    &machine,
+                    CoolantMode::Flood,
+                    0.,
+                    0.,
+                )
+                .map(|(tool, _, _)| id(tool))
+        };
+        let hole = json!({"diameter":4.0});
+        let pilot = json!({"hole_method":"drill", "tool":"drill3.8"});
+        let auto = select(hole.clone(), json!({"hole_method":"drill"}));
+        assert!(auto.is_err());
+        assert_eq!(library.take_fits(), ["drill3.8"]);
+        assert_eq!(select(hole.clone(), pilot.clone()).unwrap(), "drill3.8");
+        assert!(
+            select(
+                hole.clone(),
+                json!({"hole_method":"drill", "tool":"drill3.3"})
+            )
+            .is_err()
+        );
+        assert!(select(hole, json!({"hole_method":"bore", "tool":"drill3.8"})).is_err());
+        assert!(
+            select(
+                json!({"diameter":4., "thread":{"start_diameter":4.}}),
+                pilot
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn a_deep_bore_prefers_a_smaller_mill_with_axial_reach() {

@@ -68,6 +68,8 @@ pub use chipwise_dexel::stock::MoveSource;
 pub enum Timing {
     Trapezoid,
     Feed,
+    /// Jerk-limited time with the selected controller's path mode.
+    Controller,
 }
 
 #[derive(Clone, Copy, Debug)]

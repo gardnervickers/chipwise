@@ -252,3 +252,68 @@ fn rest_malformed_values_that_use_defaults_reach_the_chain() {
     )
     .unwrap();
 }
+
+#[test]
+fn rest_uses_the_last_finish_profile_and_refuses_equal_diameter_before_linking() {
+    use crate::{
+        catalogs,
+        job::Library,
+        operation_settings::{Settings, resolve_rest},
+        spec::OpKind,
+    };
+    let tools = catalogs::default_library();
+    let library = Library::new(&tools).unwrap();
+    let previous = library.finish_reference(OpKind::ParallelFinish, "bm3", 0.125);
+    assert!(
+        library
+            .finish_reference(OpKind::Drilling, "bm3", 0.0)
+            .is_none()
+    );
+    let resolve = |kind, wanted: Value| {
+        let mut settings = Settings::default();
+        resolve_rest(&mut settings, &wanted, kind, previous);
+        settings.report(&Value::Null, &wanted)
+    };
+    let params = resolve(OpKind::Rest, json!({}));
+    assert_eq!(params["rest_source"]["value"], "reference_tool");
+    assert_eq!(params["reference_diameter_mm"]["value"], 3.0);
+    assert_eq!(params["reference_corner_radius_mm"]["value"], 1.5);
+    assert_eq!(params["reference_allowance_mm"]["value"], 0.125);
+    rest_errors(
+        "Rest",
+        &[(
+            json!({"params": params}),
+            "test-op: The previous finish used a 3 mm cutter. Select a smaller rest cutter or choose In-process stock.",
+        )],
+    );
+
+    // Pinning in-process still permits clearing areas the previous finish skipped.
+    let wanted = json!({"rest_source":"in_process"});
+    let mut op = rest_operation("Rest");
+    op["params"] = resolve(OpKind::Rest, wanted.clone());
+    assert_eq!(op["params"]["rest_source"]["value"], "in_process");
+    op["overrides"] = wanted;
+    op["calculated"]["spindle_rpm"] = json!(10000.0);
+    plan_with_stub(
+        &RestPlanner,
+        &Value::Null,
+        Some(&rest_tool()),
+        &op,
+        &|_, links| {
+            assert!(
+                !links
+                    .entry
+                    .iter()
+                    .any(|style| matches!(style, super::EntryStyle::RampZigzag { .. }))
+            );
+            Ok(PlannedOperation::default())
+        },
+    )
+    .unwrap();
+    for kind in [OpKind::Pencil, OpKind::RestRough] {
+        assert_eq!(
+            resolve(kind, json!({}))["rest_source"]["value"],
+            "in_process"
+        );
+    }
+}

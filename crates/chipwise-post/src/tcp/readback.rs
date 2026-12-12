@@ -166,16 +166,15 @@ pub(super) fn verify(
     } = decode(plan, text, carry.state.as_ref(), stretch.last);
     let decoded = &readback.program;
     let fail = |line, message: String| located(request, plan, line, ErrorKind::Readback, message);
-    // The modeled tool change already arrives at the clearance target.
-    // Zero-length blocks are omitted from decoded motion, so check both
-    // explicit entry commands in the source as well.
+    // The nominal M6 arrival may already be at its target. Check explicit
+    // positioning and return blocks even when they decode to no motion.
     let mut lines = source_lines(text);
     let mut previous = 0;
-    for (&line, block) in &plan.xyz_entry_blocks {
+    for (&line, block) in &plan.positioning_blocks {
         if lines.nth(line - previous - 1).map(str::trim) != Some(block.as_str()) {
             return Err(fail(
                 Some(line),
-                format!("Expected XYZ clearance entry block {block}"),
+                format!("Expected clearance positioning block {block}"),
             ));
         }
         previous = line;

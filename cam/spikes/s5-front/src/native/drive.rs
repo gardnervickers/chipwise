@@ -11,7 +11,7 @@ use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
 use crate::{
     polygon_flow::takes_skipped_load,
     section::{HelixEntry, LINK_MARGIN},
-    section::{Level, MoveKind, PathPoint, Point},
+    section::{Level, MoveKind, PathPoint, Point, PostedModel},
 };
 
 /// A floor route longer than a hop is tried first only when it is no
@@ -482,9 +482,26 @@ fn helix(orbit: &[Point], top: f64, depth: f64) -> Result<Vec<PathPoint>, String
     Ok(path)
 }
 
+/// A pass may start with its centre outside the blank but its cutting
+/// edge on a thin rim. Land with the whole cutter outside and feed in
+/// normally to the original start. Since the centre approaches along the
+/// outward normal in reverse, every point of the blank swept by this lead
+/// is already inside the disc at the start of the cut.
+fn outside_start(to: Point, radius: f64, model: PostedModel) -> Option<Point> {
+    let offset: Point =
+        std::array::from_fn(|i| to[i] - to[i].clamp(model.blank_min[i], model.blank_max[i]));
+    let distance = offset[0].hypot(offset[1]);
+    if distance <= SAME_POINT_MM || distance >= radius {
+        return None;
+    }
+    let shift = (radius + LINK_MARGIN - distance) / distance;
+    Some(std::array::from_fn(|i| to[i] + offset[i] * shift))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level(
     level: &Level,
+    model: PostedModel,
     passes: Vec<Vec<Point>>,
     entries: Vec<HelixEntry>,
     proposed: Vec<Option<Vec<Point>>>,
@@ -587,11 +604,29 @@ pub(super) fn level(
             let stay_down = stay_down.filter(|_| whole);
             let mut refused_at = None;
             let mut cut_ok = false;
-            let choice = choose(*tail, piece[0], depth, level, heights, stay_down);
+            let start = piece[0];
+            let arrived = tail.is_some_and(|p| p.xy() == start && p.z_chart_depth == depth);
+            let approach = outside_start(start, level.tool_radius, model).filter(|_| !arrived);
+            let to = approach.unwrap_or(start);
+            let mut shifted;
+            let stay_down = if let (Some(route), Some(_)) = (stay_down, approach)
+                && let Some(end) = route.last()
+                && (end[0] - start[0]).abs().max((end[1] - start[1]).abs()) <= SAME_POINT_MM
+            {
+                shifted = route.to_vec();
+                *shifted.last_mut().unwrap() = to;
+                Some(shifted.as_slice())
+            } else {
+                stay_down
+            };
+            let choice = choose(*tail, to, depth, level, heights, stay_down);
             let order = choice.order(heights.rates);
             let mut tried = order.len();
             for (attempt, &way) in order.iter().enumerate() {
                 let mut path = choice.candidate(way).to_vec();
+                if approach.is_some() {
+                    path.push(at(start, depth, MoveKind::Lead));
+                }
                 let arrival = path.len();
                 path.extend(
                     piece[1..]
@@ -718,6 +753,63 @@ mod tests {
             },
             choices: None,
         }
+    }
+
+    #[test]
+    fn an_outside_arrival_feeds_onto_the_rim_after_clearing_the_blank() {
+        // Heat sink, 12 mm cutter. A link all the way to the first cut
+        // took a sliver off the rim on the last 2% of the move (#394).
+        let model = PostedModel {
+            blank_min: [0.0, 0.0, -28.0],
+            blank_max: [65.0, 55.0, 0.0],
+            cut_feed_mm_min: 3000.0,
+            entry_feed_mm_min: 500.0,
+            ramp_feed_mm_min: 500.0,
+            flute_length_mm: 18.0,
+        };
+        let start = [-4.03125, 13.73];
+        let end = [-3.85, 14.07];
+        let level = Level {
+            tool_radius: 6.0,
+            ..level()
+        };
+        for retraction in [None, Some(Retraction::Full)] {
+            let heights = Heights {
+                retraction,
+                ..heights()
+            };
+            let prior = [-8.0, 11.8];
+            let mut tail = None;
+            let result = super::level(
+                &level,
+                model,
+                vec![vec![[-8.0, 8.0], prior], vec![start, end]],
+                vec![],
+                vec![None, Some(vec![prior, start])],
+                &mut tail,
+                heights,
+                0,
+                &mut |_, path, pass| {
+                    if pass == 1 {
+                        let (travel, cut) = path.split_at(path.len() - 2);
+                        assert!(!travel.is_empty());
+                        assert!(travel.iter().all(|point| point.x <= -6.0));
+                        assert_eq!(cut[0].kind, MoveKind::Lead);
+                        assert_eq!(cut[0].xy(), start);
+                        assert_eq!(cut[1].kind, MoveKind::Cut);
+                        assert_eq!(cut[1].xy(), end);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(result.passes, 2);
+            assert!(result.missed.is_empty());
+        }
+        assert_eq!(outside_start([10.0, 5.0], 6.0, model), None);
+        assert_eq!(outside_start([-7.0, 5.0], 6.0, model), None);
+        let corner = outside_start([-3.0, -4.0], 6.0, model).unwrap();
+        assert!((corner[0].hypot(corner[1]) - 6.0 - LINK_MARGIN).abs() < 1e-9);
     }
 
     /// The first arrival offered from the end of a pass at depth to the

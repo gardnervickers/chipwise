@@ -27,6 +27,7 @@ export function pill(job, {planning, offline, error, blocking} = {}) {
   if (!job) return {tone:'', text:'Open a part'};
   // A plan being made outranks what the last plan said.
   if (planning) return {tone:'busy', text:'Planning toolpaths'};
+  if (job.planError && !job.planning) return {tone:'bad', text:job.planError.message, target:{op:job.planError.op}};
   // A job still being set up has nothing wrong with it, only nothing to cut.
   if (!job.setups?.some((s) => s.ops?.length)) return {tone:'', text:job.setups?.length ? 'No toolpaths yet' : 'No setups yet'};
   const state = job.readiness?.state;

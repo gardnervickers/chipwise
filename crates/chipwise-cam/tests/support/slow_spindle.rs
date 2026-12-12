@@ -50,6 +50,7 @@ fn a_12_mm_adaptive_on_the_tormach_slows_the_spindle_instead_of_refusing() {
         finish_tolerance_mm: defaults.finish_tolerance_mm,
         roughing_full_depth: false,
         facing_handoff: FacingHandoff::default(),
+        previous_finish: None,
     };
     let cut = context
         .calculate(roughing, target, &json!({"tool": "em12"}))

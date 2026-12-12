@@ -330,6 +330,21 @@ impl StandardLinker<'_> {
 fn plunge_error(checks: &Checks<'_, '_, '_>, plunge: Motion) -> PlanError {
     let bottom = plunge.end().tip;
     let hit = fixture_hit(checks, plunge);
+    // The selected axis can line up with a modeled hole even though
+    // retained material covers part of its mouth. Name the obstruction
+    // only when the rejected sweep actually witnessed it.
+    if hit.is_none()
+        && matches!(
+            checks.obstacle(plunge, true, checks.options.stock_margin),
+            Ok(super::LeadObstacle::Part)
+        )
+    {
+        return checks.error(
+            bottom,
+            PlanErrorKind::HolePartCollision,
+            "The cutter would gouge the part. Check the hole opening, depth and tool direction.",
+        );
+    }
     let mut error = checks.error(
         bottom,
         hit.as_ref()

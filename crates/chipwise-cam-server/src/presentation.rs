@@ -16,7 +16,7 @@ use crate::{
         native_param, param_error,
     },
     geometry,
-    program::LoweredSetup,
+    program::PlaybackProgram,
     setup_context::SetupContext,
 };
 
@@ -1238,8 +1238,27 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         }
         values
     };
-    if invalid && let Some(frame) = op.readouts.get("selectionFrame") {
-        readouts["selectionFrame"] = frame.clone();
+    if invalid {
+        for key in ["selectionFrame", "toolFits"] {
+            if let Some(value) = op.readouts.get(key) {
+                readouts[key] = value.clone();
+            }
+        }
+    }
+    // A bore's model works at the contour. Show the programmed tool-center
+    // feeds separately, before rounding the editable fields for display.
+    if status == "generated"
+        && calculated_kind == Some("bore")
+        && let Some(rpm) = params.get("rpm").and_then(|p| p["value"].as_f64())
+        && let Some(feed) = params.get("feed").and_then(|p| p["value"].as_f64())
+    {
+        readouts["programmedSpindleRpm"] = json!(rpm.round());
+        readouts["borePasses"] = json!({"boring":{"feedMmMin": feed}});
+        if let Some(ramp) = params.get("plunge").and_then(|p| p["value"].as_f64())
+            && ramp != feed
+        {
+            readouts["borePasses"]["ramp"] = json!({"feedMmMin": ramp});
+        }
     }
     if let Some(mut heights) = heights_readout {
         // The indexed roughing plane is the programmed limit, normally
@@ -1446,6 +1465,13 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
             }
             readouts["operationNotes"] = json!(notes);
             readouts["avoidance"] = json!(spans);
+        }
+        if let Some(omission) = outcome["stockOmission"].as_str() {
+            let notes = &mut view["readouts"]["operationNotes"];
+            if !notes.is_array() {
+                *notes = json!([]);
+            }
+            notes.as_array_mut().unwrap().push(json!(omission));
         }
         let errors: Vec<Value> = rows(&outcome["errors"])
             .map(|error| {
@@ -1888,19 +1914,16 @@ pub(crate) fn operation_motion_summary(
         if setup.toolpaths.is_empty() {
             continue;
         }
-        let (Ok(lowered), Ok(frame)) = (
-            match memo {
-                Some(memo) => LoweredSetup::build_remembering(part, planned, setup, None, memo),
-                None => LoweredSetup::build(part, planned, setup, None),
-            },
+        let (Ok(playback), Ok(frame)) = (
+            PlaybackProgram::build(part, planned, setup, None, memo, false),
             geometry::display_frame(planned, Some(&setup.setup)),
         ) else {
             continue;
         };
-        let motion = lowered.lowering.lowered;
+        let motion = playback.lowered();
         summaries
             .setup_times
-            .insert(setup.setup.clone(), motion.total_time_s);
+            .insert(setup.setup.clone(), playback.total_s());
         if crate::program::has_collision(planned, &setup.setup) {
             for outcome in planned
                 .operation_outcomes
@@ -1918,14 +1941,14 @@ pub(crate) fn operation_motion_summary(
                     }
                 }
             }
-            collision_clock::record(&mut summaries, &motion, &setup.toolpaths, frame);
+            collision_clock::record(&mut summaries, motion, &setup.toolpaths, frame);
         }
         let mut active = None;
-        for movement in motion.moves() {
+        for (movement, start, duration) in playback.moves() {
             let id = &motion.ops[movement.op].0;
             let summary = summaries.operations.entry(id.clone()).or_default();
-            summary.first_move_start.get_or_insert(movement.start_s);
-            summary.last_move_end = movement.start_s + movement.achievable_duration_s();
+            summary.first_move_start.get_or_insert(start);
+            summary.last_move_end = start + duration;
             if active != Some(movement.tool) {
                 active = Some(movement.tool);
                 summary.tool_changes += 1;
@@ -1940,20 +1963,18 @@ pub(crate) fn operation_motion_summary(
             }
             match movement.semantic {
                 MoveKind::Cut => {
-                    summary.cutting += movement.achievable_duration_s();
+                    summary.cutting += duration;
                 }
                 MoveKind::Ramp | MoveKind::Plunge => {
-                    summary.ramps += movement.achievable_duration_s();
+                    summary.ramps += duration;
                 }
                 MoveKind::Rapid => {
-                    summary.rapids += movement.achievable_duration_s();
+                    summary.rapids += duration;
                     let high = z(movement.from).max(z(movement.to));
                     summary.rapid_z =
                         Some(summary.rapid_z.map_or(high, |previous| previous.max(high)));
                 }
-                MoveKind::Lead | MoveKind::Retract | MoveKind::Link => {
-                    summary.linking += movement.achievable_duration_s()
-                }
+                MoveKind::Lead | MoveKind::Retract | MoveKind::Link => summary.linking += duration,
             }
         }
         for path in &setup.toolpaths {
@@ -2961,6 +2982,36 @@ mod tests {
         assert_eq!(op.calculated.unwrap()["stepdown_mm"], 4.12459);
         // Whole-part roughing lists what it covers, not picks.
         assert_eq!(view["targets"], json!({}));
+    }
+
+    #[test]
+    fn bore_feed_is_shown_at_the_tool_center_before_rounding() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation {
+            calculated: Some(json!({
+                "operation_kind":"bore", "spindle_rpm":10349.9,
+                "feed_mm_min":69.8625, "plunge_mm_min":54.45, "chipload_mm":0.023625,
+            })),
+            ..Operation::new(OpKind::Holes)
+        };
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &op,
+            &Value::Null,
+            &json!({}),
+            &json!({"status":"generated"}),
+            1,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut Vec::new(),
+        );
+        let readouts = &view["readouts"];
+        assert_eq!(readouts["programmedSpindleRpm"], 10350.);
+        assert_eq!(readouts["borePasses"]["boring"]["feedMmMin"], 69.8625);
+        assert_eq!(readouts["borePasses"]["ramp"]["feedMmMin"], 54.45);
+        assert_eq!(readouts["chipLoad"], 0.0236);
     }
 
     #[test]

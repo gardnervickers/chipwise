@@ -103,6 +103,11 @@ impl NextPlanError {
                         )
                     }
                     PlanErrorKind::CollisionUnresolved
+                        if message.starts_with("The shank or holder cannot clear stock") =>
+                    {
+                        ("stock_clearance", message.to_owned())
+                    }
+                    PlanErrorKind::CollisionUnresolved
                         if message == "The tool assembly cannot clear target." =>
                     {
                         let detail = source.assembly_contact.as_deref().map_or_else(
@@ -122,6 +127,7 @@ impl NextPlanError {
                         );
                         ("tool_clearance", detail)
                     }
+                    PlanErrorKind::HolePartCollision => ("hole_part_collision", message.to_owned()),
                     PlanErrorKind::ThreadPilotMissing => {
                         ("thread_pilot_missing", message.to_owned())
                     }
@@ -418,6 +424,15 @@ mod tests {
             "Incoming stock stands 4.00 mm above the entry."
         );
         assert_eq!(entry["at"], at);
+        let stock = failure(
+            PlanErrorKind::CollisionUnresolved,
+            "The shank or holder cannot clear stock on this cutting piece.",
+            false,
+        )
+        .diagnostic(&setup);
+        assert_eq!(stock["code"], "stock_clearance");
+        assert_eq!(stock["at"], at);
+
         let bare = failure(PlanErrorKind::NoAdmissibleEntry, "No entry.", false).diagnostic(&setup);
         assert_eq!(bare["code"], "entry_blocked");
         assert_eq!(bare["detail"], "");

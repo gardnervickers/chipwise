@@ -3,6 +3,7 @@
 // time in Fusion's order of tabs: where the work zero is (WCS), the stock,
 // and what holds the part. Every press goes to panelAction in app/setup.ts.
 import '../../styles/jobpanel.css';
+import { CornerBlend } from '../CornerBlend.tsx';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { axisMap, barSize, lineAxis, needsPartBody, relativeRows, reimportLines, rotaryWords, stockKind, toSetup } from '../../../contracts/setuppanel.js';
@@ -99,7 +100,11 @@ function MachinePanel() {
           <button type="button" class="btn primary small" title={`Switch the job to ${m.name}`} onClick={act('machine-yes', m.id)}>Switch machine</button>
         </div>}
       </div>)}
-    </div></div></div>
+    </div></div>
+    {current && <Sec label="Corner blending">
+      <CornerBlend profile={current} value={S.job!.settings.machine.cornerBlendMm} commit={(v) => panelAction('corner-blend', v)} />
+    </Sec>}
+    </div>
   </>;
 }
 
@@ -331,7 +336,7 @@ function Rotary({setup, rotary}: {setup: any, rotary: any}) {
     </Sec>
     <Sign sign={rotary.sign} />
     <Sec label="X0 at">
-      <Choices full name="ax0" value={setup.origin?.x ?? 'min'} items={[['min', 'Left end'], ['center', 'Middle'], ['max', 'Right end']]} label="X0 along the A axis" />
+      <Choices full name="ax0" value={setup.origin?.x ?? (setup.rotaryReversed ? 'min' : 'max')} items={[['min', 'Left end'], ['center', 'Middle'], ['max', 'Right end']]} label="X0 along the A axis" />
     </Sec>
   </>;
 }
@@ -371,14 +376,14 @@ function Zero({setup}: {setup: any}) {
   </Sec>;
 }
 
-function Offsets({setup}: {setup: any}) {
+function Offsets({setup, onAxis}: {setup: any, onAxis: boolean}) {
   const shift = setup.origin?.offset ?? [0, 0, 0];
   return <>
     <Sec label="Work offset">
       <Choices full name="wcs" value={setup.wcs ?? 'G54'} label="Work offset" items={['G54', 'G55', 'G56', 'G57', 'G58', 'G59'].map((g) => [g, g])} />
     </Sec>
     <Sec label="Shift the zero">
-      {AX.map((a, i) => <Row key={a} label={<><Axis a={a} />Shift</>}><Stepper label={`${a} shift`} k={`shift.${i}`} value={shift[i] ?? 0} /></Row>)}
+      {(onAxis ? AX.slice(0, 1) : AX).map((a, i) => <Row key={a} label={<><Axis a={a} />Shift</>}><Stepper label={`${a} shift`} k={`shift.${i}`} value={shift[i] ?? 0} /></Row>)}
     </Sec>
   </>;
 }
@@ -387,7 +392,7 @@ function WcsTab({setup, rotary}: {setup: any, rotary: any}) {
   return <>
     {rotary.machine && <Machine3or4 rotary={rotary} />}
     {rotary.on ? <Rotary setup={setup} rotary={rotary} /> : <><Orientation setup={setup} /><Zero setup={setup} /></>}
-    <Offsets setup={setup} />
+    <Offsets setup={setup} onAxis={rotary.on} />
   </>;
 }
 

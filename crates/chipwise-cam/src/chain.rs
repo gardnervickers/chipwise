@@ -558,7 +558,12 @@ fn lower_program(
             .unwrap_or_default(),
         ..LowerOptions::default()
     };
-    if input.machine.rotaries().is_empty() && input.setup.start_joints.is_none() {
+    let axes = input.machine.rotaries();
+    if input.setup.start_joints.is_none()
+        && axes
+            .iter()
+            .all(|axis| axis.side == chipwise_tools::RotarySide::Table)
+    {
         // The distance source's box is the material box when its boundary
         // stays inside it, so only a boundary that may reach past it is built.
         let stock = if input.stock.boundary_within_bounds() {
@@ -582,8 +587,15 @@ fn lower_program(
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        options.xyz_entry_clearance_z =
-            Some(xyz_setup_top(input.setup, stock, obstacles) + options.rewind_distance_mm);
+        if axes.is_empty() {
+            options.xyz_entry_clearance_z =
+                Some(xyz_setup_top(input.setup, stock, obstacles) + options.rewind_distance_mm);
+        } else {
+            options.table_clearance_z = Some(
+                table_sweep_top(input.machine, input.setup, stock, obstacles)
+                    + options.rewind_distance_mm,
+            );
+        }
     }
     let all = AssemblyClearance {
         tools: &clearances,
@@ -609,6 +621,7 @@ fn lower_program(
             if collision_preview =>
         {
             options.xyz_entry_clearance_z = None;
+            options.table_clearance_z = None;
             lower_with_control(
                 input.paths,
                 &input.machine.without_bodies(),
@@ -627,6 +640,53 @@ fn lower_program(
         options,
         collision_preview,
     })
+}
+
+/// Upper bound on the machine-aligned work Z of the mounted material
+/// through every table turn. A single axis sweeps circles. For a trunnion,
+/// bound the inner sweep by a sphere and move its centre about the outer
+/// pivot. Maxima of this convex bound occur at corners of the source box.
+fn table_sweep_top(
+    machine: &MachineModel,
+    setup: &Setup,
+    stock: Aabb3,
+    obstacles: impl IntoIterator<Item = (Aabb3, f64)>,
+) -> f64 {
+    let axes = machine.rotaries();
+    let inner = &axes[0];
+    let pivot = Vec3::from_array(inner.pivot);
+    let m = setup.work_from_part;
+    let height = |point: Vec3| {
+        let work = Vec3::from_array(std::array::from_fn(|i| {
+            let row = &m[4 * i..];
+            Vec3::new(row[0], row[1], row[2]).dot(point) + row[3]
+        }));
+        let delta = work - pivot;
+        let direction = inner.direction.get();
+        let centre = pivot + direction * direction.dot(delta);
+        let radius = delta.cross(direction).length();
+        if let Some(outer) = axes.get(1) {
+            let base = Vec3::from_array(outer.pivot);
+            base.z + centre.distance(base) + radius
+        } else {
+            centre.z + radius * direction.cross(Vec3::Z).length()
+        }
+    };
+    std::iter::once((stock, 0.))
+        .chain(obstacles)
+        .flat_map(|(bounds, margin)| {
+            (0..8).map(move |corner| {
+                let point = std::array::from_fn(|i| {
+                    if corner & (1 << i) == 0 {
+                        bounds.min[i]
+                    } else {
+                        bounds.max[i]
+                    }
+                });
+                height(Vec3::from_array(point)) + margin
+            })
+        })
+        .fold(f64::NEG_INFINITY, f64::max)
 }
 
 pub(crate) fn xyz_setup_top(
@@ -1056,6 +1116,16 @@ fn certify<'scene>(
             for [from, to] in &swept {
                 for value in from[..3].iter().chain(&to[..3]) {
                     hash.update(value.to_bits().to_le_bytes());
+                }
+            }
+            // Equal chords can span different programmed legs. Their
+            // clearance decides whether a blocked chord is due to rounding.
+            hash.update((corners.len() as u64).to_le_bytes());
+            for &first in &corners {
+                for point in [moves[first].from, moves[first].to, moves[first + 1].to] {
+                    for value in &point[..3] {
+                        hash.update(value.to_bits().to_le_bytes());
+                    }
                 }
             }
             Some(digest(hash))
@@ -1503,6 +1573,22 @@ mod machine_scene_tests {
     use chipwise_stockview::{AnalyticStock, StockBlank};
 
     use super::machine_scene;
+
+    #[test]
+    fn table_clearance_covers_stock_and_fixtures_through_a_full_turn() {
+        let mut machine = chipwise_kinematics::profiles::named("xyza-table").unwrap();
+        machine.zero_on_a_axis();
+        let stock = Aabb3 {
+            min: Point3::new(-100., -3., -4.),
+            max: Point3::new(100., 3., 4.),
+        };
+        let jaw = Aabb3 {
+            min: Point3::new(0., -12., -5.),
+            max: Point3::new(5., 0., 0.),
+        };
+        let top = super::table_sweep_top(&machine, &Default::default(), stock, [(jaw, 2.)]);
+        assert_eq!(top, 15.);
+    }
 
     /// From #154: the machine bodies clear the original blank. A round
     /// blank's tessellated boundary sits inside the true cylinder, so it is

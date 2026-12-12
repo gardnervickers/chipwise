@@ -9,6 +9,7 @@ import { chainsFor } from '../../contracts/chains.js';
 import { S, viewport } from './state.ts';
 import { onPickStep } from './picking.ts';
 import { update } from './view.ts';
+import { closeDial } from './angle.ts';
 import { template } from '../lib/format.ts';
 
 const isTool = (f: any) => widgetOf(f) === 'tool';
@@ -76,6 +77,7 @@ export function opPickStep() {
 export function openTab(id: string) {
   const op = S.doc?.ops.get(S.selected);
   if (!op) return;
+  closeDial();
   S.ostep = {op:op.id, open:id};
   update();
 }

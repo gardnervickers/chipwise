@@ -1,0 +1,196 @@
+// Exercise the session controller and its transport without a WebGL context.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {Manifest} from '../contracts/manifest.js';
+import {pill} from '../contracts/status.js';
+
+globalThis.document = {addEventListener() {}, querySelector() {}};
+globalThis.history = {replaceState() {}};
+const {S, setViewport, startSig, clockSig} = await import('../src/app/state.ts');
+const {apply, attach, create, enqueue, hideStart, onEvent, refresh, showStart} = await import('../src/app/session.ts');
+const {planning} = await import('../src/app/plan.ts');
+const {api, ApiError} = await import('../src/api.ts');
+const turn = () => new Promise(setImmediate);
+const viewport = {
+  active:'top', setups:new Map(), tool:{}, layers:{}, picking:false,
+  clearSetups() {}, placeSetup() {}, setPart() {}, layoutMachine() {}, home() {}, setOpen() {},
+  setBodyLook() {}, setMarker() {}, showTool() {}, setWorking() {}, setEditing() {}, previewTool() {},
+  setAxis() {}, setErrors() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, setLines() {},
+  setPaths() {}, setTimeline() {}, setPlayhead() {}, showPath() {}, putPath() {},
+};
+setViewport(viewport);
+S.manifest = new Manifest({toolpathKinds:[{id:'k', name:'Mill', schema:{fields:[]}}], featureKinds:[], entityKinds:{setup:{label:'Setup', fields:[]}}});
+Object.assign(api, {
+  events:() => ({close() {}}), recent:async () => [], features:async () => [], mesh:async () => null,
+  bodies:async () => [], built:async () => [], toolpaths:() => new Promise(() => {}),
+});
+function snapshot(jobId, rev = 1, planning = true) {
+  return {jobId, rev, planning, planRevision:planning ? null : 1,
+    file:{name:'part.step'}, settings:{machine:{profileId:'mill'}},
+    readiness:{state:planning ? 'working' : 'checking'},
+    setups:[{id:'top', ops:[{id:'hole', name:'Drill', kind:'k', playbackTime:4}]}]};
+}
+
+test('Open sends saved jobs as JSON. A missing STEP can be supplied and retried without losing the job', async t => {
+  const saved = {engine:{step:{filename:'part.step', sha256:'abc'}}};
+  const file = new File([JSON.stringify(saved)], 'part.chipwise.JSON');
+  const replies = [404, 422, 200, 200];
+  const bodies = [];
+  t.mock.method(globalThis, 'fetch', async (_url, {body}) => {
+    bodies.push(body);
+    const status = replies.shift();
+    return Response.json(status === 200 ? {jobId:'saved'} :
+      {error:'Supply the original STEP', details:{file:{name:'part.step', sha256:'abc'}}}, {status});
+  });
+  api.job = async id => snapshot(id, 1, false);
+  showStart();
+  await create(file);
+  assert.deepEqual(JSON.parse(bodies[0]), {saved});
+  assert.equal(startSig.value.missing.name, 'part.step');
+  await create(new File(['wrong'], 'wrong.step'));
+  assert.equal(startSig.value.missing.name, 'part.step');
+  await create(new File(['correct'], 'part.step'));
+  for (const body of bodies.slice(1)) assert.deepEqual(JSON.parse(body.get('saved')), saved);
+  assert.equal(bodies[2].get('file').name, 'part.step');
+  assert.equal(S.jobId, 'saved');
+  assert.equal(startSig.value.open, false);
+  assert.equal(startSig.value.missing, undefined);
+  await create(file);
+  assert.deepEqual(JSON.parse(bodies[3]), {saved});
+});
+
+test('invalid JSON and cancellation leave the original job open', async () => {
+  api.job = async id => snapshot(id, 1, false);
+  await attach('saved');
+  showStart();
+  await create(new File(['{'], 'bad.json'));
+  assert.match(startSig.value.note, /saved job/);
+  const pending = Promise.withResolvers();
+  const attempt = create({name:'delayed.json', text:() => pending.promise});
+  hideStart();
+  pending.resolve('{}');
+  await attempt;
+  assert.equal(S.jobId, 'saved');
+  assert.equal(startSig.value.open, false);
+});
+
+test('switching jobs resets the clock and issues even with overlapping IDs and late edits and partial paths', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date'], now:100000});
+  const built = Promise.withResolvers();
+  const edit = Promise.withResolvers();
+  t.mock.method(api, 'built', id => id === 'old' ? built.promise : Promise.resolve([]));
+  api.job = async id => snapshot(id);
+  await attach('old');
+  const oldEdit = enqueue('Old', () => edit.promise);
+  await turn();
+  S.timeline.total = 1928;
+  S.issues = {asked:1, issues:[{title:'Wrapped pocket collision'}]};
+  S.axisAngles.set('hole', {A:90});
+  S.lastAxis.set('hole', {A:90});
+  S.playing = true;
+  clockSig.value = {t:123, playing:true, motion:{}, label:'Old job'};
+  await attach('next');
+  let ran = false;
+  const next = enqueue('Next', async () => { ran = true; return {job:snapshot('next')}; });
+  await turn();
+  assert.equal(ran, true);
+  assert.equal(S.jobId, 'next');
+  assert.equal(S.playing, false);
+  assert.equal(clockSig.value.t, 0);
+  assert.equal(S.timeline.total, 4);
+  assert.equal(S.issues, null);
+  assert.equal(S.axisAngles.size + S.lastAxis.size, 0);
+  built.resolve([{id:'hole'}]);
+  edit.resolve({job:snapshot('old', 2, false)});
+  assert.equal(await oldEdit, undefined);
+  assert.equal((await next).job.jobId, 'next');
+  assert.equal(S.gen.paths.size, 0);
+  assert.equal(S.job.jobId, 'next');
+  apply(snapshot('next', 1, false));
+});
+
+test('reconciliation recovers a lost ready event and a failed read of a reused plan', async t => {
+  // Capture requests explicitly so a missed event cannot be masked by
+  // another timer firing in the same tick.
+  const timers = new Set();
+  t.mock.method(globalThis, 'setTimeout', (fire, delay) => {
+    const timer = {fire, delay};
+    timers.add(timer);
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', timer => timers.delete(timer));
+  const poll = async () => {
+    assert.equal(timers.size, 1);
+    const [timer] = timers;
+    assert.equal(timer.delay, 3000);
+    timers.delete(timer);
+    await timer.fire();
+  };
+  api.job = async id => snapshot(id, 2);
+  await attach('cycle');
+  // Only the outstanding snapshot remains. No ready event will ask for the plan.
+  S.phase = {type:'phase', phase:'planning', rev:2, pct:100};
+  assert.equal(planning().loading, true);
+  let reads = 0;
+  api.job = async id => {
+    if (++reads === 1) throw new ApiError('Temporarily unavailable', 503);
+    return snapshot(id, 2, false);
+  };
+  await poll();
+  assert.equal(reads, 1);
+  assert.equal(S.offline, 'Temporarily unavailable');
+  await poll();
+  assert.equal(S.offline, null);
+  assert.equal(S.published, 2);
+  assert.equal(S.job.planRevision, 1);
+  // A stale edit response and a delayed progress notification must not
+  // restart revision 2 after its reused plan was published.
+  apply(snapshot('cycle', 2));
+  onEvent({type:'phase', phase:'planning', rev:2, op:'hole'});
+  assert.equal(planning(), null);
+  assert.equal(pill(S.job).text, 'Checking toolpaths');
+  assert.equal(timers.size, 0);
+  assert.equal(reads, 2);
+});
+
+test('failed planning ends progress, rejects late events and allows a later edit', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date'], now:100000});
+  api.job = async id => snapshot(id, 3);
+  await attach('failed');
+  const failed = {...snapshot('failed', 3), planning:false, planError:{op:'hole', message:'Missing peck distance'}};
+  api.job = async () => failed;
+  await refresh();
+  apply(snapshot('failed', 3));
+  onEvent({type:'phase', phase:'planning', rev:3, op:'hole'});
+  assert.equal(S.gen, null);
+  assert.equal(planning(), null);
+  assert.equal(pill(S.job).text, failed.planError.message);
+  await enqueue('Cycle', async id => ({job:snapshot(id, 4, false)}));
+  assert.equal(S.published, 4);
+  assert.equal(planning(), null);
+});
+
+test('a ready event during a stalled read is retained and the plan survives the read timeout', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date'], now:100000});
+  api.job = async id => snapshot(id, 5);
+  await attach('stalled');
+  let reads = 0;
+  api.job = (id, signal) => {
+    if (++reads === 1) return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason));
+    });
+    return Promise.resolve(snapshot(id, 5, false));
+  };
+  const stalled = refresh();
+  onEvent({type:'rev', state:'ready', rev:5});
+  t.mock.timers.tick(15000);
+  await stalled;
+  assert.match(S.offline, /timed out/);
+  assert.equal(reads, 1);
+  t.mock.timers.tick(1);
+  await turn();
+  assert.equal(reads, 2);
+  assert.equal(S.published, 5);
+  assert.equal(planning(), null);
+  assert.equal(S.offline, null);
+});

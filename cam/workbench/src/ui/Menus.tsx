@@ -1,5 +1,6 @@
 // Menus that drop from the top bar (file, post, issues) and the toolpath
 // right-click menu. Each menu is a popover under the button that opened it.
+import { dialAvailable } from '../app/angle.ts';
 import '../styles/menus.css';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { postStatus } from '../../contracts/menus.js';
@@ -301,6 +302,7 @@ function OpMenu() {
     style={pos ? {left:`${pos.left}px`, top:`${pos.top}px`} : {left:`${m.x}px`, top:`${m.y}px`}}>
     <button role="menuitem" onClick={() => ctxAct('toggle')}><Icon name="power" />{op.enabled === false ? 'Switch on' : 'Switch off'}</button>
     <button role="menuitem" onClick={() => ctxAct('duplicate')}><Icon name="copy" />Duplicate</button>
+    {dialAvailable(op) && <button role="menuitem" onClick={() => ctxAct('duplicate-angle')}><Icon name="copy" />Duplicate at angle</button>}
     <hr />
     <button role="menuitem" class="danger" onClick={() => ctxAct('delete')}><Icon name="trash" />Delete</button>
   </div>;

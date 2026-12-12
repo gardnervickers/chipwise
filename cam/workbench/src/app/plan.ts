@@ -123,7 +123,9 @@ export function beginGen(rev: number) {
 // Toolpaths made before this page heard about the plan.
 async function builtSoFar(rev: number) {
   try {
+    const gen = S.gen;
     const ops = await api.built(S.jobId!, rev);
+    if (S.gen !== gen) return;
     for (const op of ops) addBuilt(rev, op);
     rebuildTimeline();
     if (ops.length) simulateBuiltSoon(0);
@@ -135,7 +137,9 @@ export async function built(event: any) {
   if (!(S.gen?.rev >= event.rev)) beginGen(event.rev);
   if (S.gen?.rev !== event.rev) return;
   try {
+    const gen = S.gen;
     const [op] = await api.built(S.jobId!, event.rev, event.op);
+    if (S.gen !== gen) return;
     if (!op || !addBuilt(event.rev, op)) return;
     rebuildTimeline();
     // The open toolpath shows its new path as soon as it is made, before
@@ -272,13 +276,19 @@ export function showWorking() {
 let requests: PlaybackRequests | null = null;
 
 export function clearPlayback() {
+  stopSimulatingBuilt();
+  S.controller?.abort();
+  dropRequests();
+}
+
+function dropRequests() {
   requests?.controller.abort();
   requests = null;
 }
 
 function playbackRequests(jobId: string, rev: number) {
   if (!requests || requests.rev !== rev || requests.controller.signal.aborted) {
-    clearPlayback();
+    dropRequests();
     requests = new PlaybackRequests(api.simUrl.bind(null, jobId), rev, viewport.canRenderVolume,
       (id: string) => viewport.setups.get(id)?.volume?.key);
   }
@@ -355,14 +365,14 @@ export async function loadPlan(job: Job) {
 // The simulation plays before its plan is checked. Once the check of this
 // revision is done, what it found is added to the simulations playing: the
 // same motion and stock, now with the check's findings on the clock.
-let checking = false;
+let checking: AbortSignal | undefined;
 export async function syncChecks() {
   const job = S.job, v = job?.verification;
-  if (checking || !(v?.current && v.pct >= 100) || S.planKey !== `${job!.jobId}:${job!.rev}`) return;
+  if (!(v?.current && v.pct >= 100) || S.planKey !== `${job!.jobId}:${job!.rev}`) return;
   const signal = S.controller?.signal;
   const waiting = awaitingChecks(S.sims, job!.rev);
-  if (!signal || !waiting.length) return;
-  checking = true;
+  if (!signal || signal.aborted || signal === checking || !waiting.length) return;
+  checking = signal;
   try {
     for (const id of waiting) {
       const sim = S.sims.get(id);
@@ -378,7 +388,7 @@ export async function syncChecks() {
   } catch (error: any) {
     if (!signal.aborted && error.status !== 409) console.warn('simulation checks', error);
   } finally {
-    checking = false;
+    if (signal === checking) checking = undefined;
   }
   void syncChecks();
 }

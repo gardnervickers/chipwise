@@ -14,8 +14,9 @@ import { keptRow, planning } from '../app/plan.ts';
 import { openAdder, openPanel, select, setAddView, setFocus, showSetup, togglePanel } from '../app/select.ts';
 import { addSetup, rotaryOf } from '../app/setup.ts';
 import { edit } from '../app/edits.ts';
+import { indexA } from '../app/angle.ts';
 import { materialChosen, materialRecords } from '../app/shop.ts';
-import { clock, get, plural } from '../lib/format.ts';
+import { clock, get, num, plural } from '../lib/format.ts';
 import { Icon, IconButton, LabTag, Seg, cx } from './kit.tsx';
 
 // A setup row's second line: its work offset and which way is up.
@@ -86,6 +87,10 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
   const done = S.timeline.span(op.id)?.t1 <= S.t + 1e-6;
   const time = shown.playbackTime ?? (shown.time > 0 ? shown.time : null);
   const lab = opIsExperimental(S.manifest, op);
+  const home = S.job!.setups.find(({id}) => id === setup);
+  const rotaryCut = S.manifest?.kind(op.kind)?.schema?.app_supported?.some((cell: any) => cell.chart === 'cylinder');
+  const indexed = op.orientation || op.readouts?.rotaryIndex || (home?.rotaryAxis?.zeroOnAxis && !home.threeAxis && !rotaryCut);
+  const a = S.job!.rotaryAxes?.includes('A') && indexed ? indexA(op) : null;
   let sub;
   if (state && !off) sub = <small>{rowText(state, state === 'calc' ? elapsed(plan) : '')}</small>;
   else if (refused) sub = <small>{shown.refusal?.title ?? shown.reason ?? 'No toolpath'}</small>;
@@ -108,7 +113,7 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
     onDragEnd={() => drag.end()}>
     <span class="n">{state === 'built' && !off ? <Check /> : <span>{shown.n}</span>}</span>
     <span class="t"><b><span>{shown.name}</span>{shown.isNew && <span class="tag new">New</span>}</b>{sub}</span>
-    <span class="num">{off ? 'off' : time ? clock(time) : ''}</span>
+    <span class="op-row-meta num">{a != null && <span class="op-index">A{num(a, 1)}°</span>}{off ? 'off' : time ? clock(time) : ''}</span>
   </button>;
 }
 
