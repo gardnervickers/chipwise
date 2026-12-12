@@ -220,3 +220,18 @@ fn a_link_climbs_to_the_machine_safe_height_when_the_ladder_cannot_clear() {
     .unwrap();
     assert!((8.0..=40.0).contains(&cradle), "{cradle}");
 }
+
+#[test]
+fn a_four_axis_link_lifts_the_holder_over_the_chuck_jaw() {
+    // At A0 the jaw reaches X -106 and Z 35 in the table datum.
+    // The connecting row sits at X -91. Its 16 mm holder radius
+    // overlaps the jaw by 1 mm, so the tip must clear Z 35 - 10.
+    let setup = Setup {
+        table_from_work: Some([-125.0, 0.0, 0.0]),
+        ..Setup::default()
+    };
+    let open = crossing_height("xyza-table", Setup::default()).unwrap();
+    assert!(open < 3.0, "{open}");
+    let jaw = crossing_height("xyza-table", setup).unwrap();
+    assert!(jaw >= 25.0, "{jaw}");
+}
