@@ -407,9 +407,9 @@ impl Holes {
             path: None,
             notes: Vec::new(),
         };
-        if self.holes.is_empty() {
+        let Some(first) = self.holes.first() else {
             return Ok(result);
-        }
+        };
         self.validate(job, env)?;
         let Some(StandardChart::Plane(frame)) = job.chart.standard() else {
             return Err(invalid(job, None, "Hole planning needs a plane chart."));
@@ -425,6 +425,9 @@ impl Holes {
                 "The hole chart and setup axis disagree.",
             ));
         }
+        // Both cycle strokes and interpolated holes use this axis. Check
+        // it against the caller before the interpolation fixes its policy.
+        job.check_explicit_axis(first.mouth, self.axis)?;
         let projected = env.admissible.project(self.axis);
         let reach = env.assembly.reach();
         let angular_mm = 2.0 * reach * (projected.error_rad / 2.0).sin();
@@ -433,7 +436,7 @@ impl Holes {
             return Err(PlanError::new(
                 &job.op,
                 Stage::Admissibility,
-                self.holes.first().map(|hole| hole.mouth),
+                Some(first.mouth),
                 PlanErrorKind::UnreachableOrientation {
                     error_rad: projected.error_rad,
                 },

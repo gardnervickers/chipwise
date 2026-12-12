@@ -1,6 +1,6 @@
 use chipwise_camcheck::{Case, Fixture};
 use chipwise_camcore::{
-    axis::{AxisCtx, AxisPolicy, AxisRequest, PassPoint},
+    axis::Fixed,
     chart::PlaneChart,
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::PlanError,
@@ -40,20 +40,12 @@ impl Pattern for RulingPoses {
                 },
             })
             .collect();
-        // Pass::Poses is the public adapter for authored poses. Camcore
-        // validates their motion but bypasses policy and contact location.
+        // The authored tips need no locator. Camcore checks their axes
+        // against the fixed ruling and validates the resulting motion.
         Ok(vec![Pass::Poses {
             info: PassInfo::cut(0, ctx.depth),
             samples,
         }])
-    }
-}
-
-struct UnusedPolicy;
-
-impl AxisPolicy for UnusedPolicy {
-    fn axis(&self, _: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
-        panic!("ruled-wall poses already supply their axes")
     }
 }
 
@@ -76,7 +68,8 @@ fn ruled_wall_uses_authored_flank_poses() {
     case.tools.push(tool(ToolKind::FlatEndmill, 2.0, 3.5));
     let chart =
         PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
-    let op = operation(&case, "ruled-wall", &chart, &RulingPoses, &UnusedPolicy);
+    let axis = Fixed(ruling());
+    let op = operation(&case, "ruled-wall", &chart, &RulingPoses, &axis);
     let report = GateRun::verify_twice(&Slice {
         preparation: &[],
         case: &case,

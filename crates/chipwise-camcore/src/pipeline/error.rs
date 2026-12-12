@@ -43,6 +43,8 @@ pub enum PlanErrorKind {
     InvalidInput,
     /// The strategy cannot honor its contract on this chart.
     UnsupportedChart,
+    /// The policy cannot evaluate this pass or disagrees with a solved axis.
+    AxisPolicyConflict,
     /// Incoming material still occupies a thread mill's required pilot.
     ThreadPilotMissing,
     /// The cutter pitch cannot produce the selected thread.
@@ -242,6 +244,7 @@ impl PlanError {
                 ("wear_lead_out", Class::Unreachable)
             }
             K::InvalidInput => ("invalid_input", Class::Unsupported),
+            K::AxisPolicyConflict => ("axis_policy_conflict", Class::Unsupported),
             K::UnsupportedChart => ("unsupported_chart", Class::Unsupported),
             K::ThreadPilotMissing => ("thread_pilot_missing", Class::Unsupported),
             K::ThreadPitchMismatch { .. } => ("thread_pitch_mismatch", Class::Unsupported),

@@ -1,7 +1,7 @@
 use std::f64::consts::TAU;
 
 use chipwise_camcheck::Case;
-use chipwise_camcore::{axis::ChartNormal, pipeline::OpInput};
+use chipwise_camcore::{axis::SolverAxes, pipeline::OpInput};
 use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{
@@ -293,7 +293,7 @@ fn pocket_on(machine_name: &str) {
         "wrapped-pocket",
         frame.chart(),
         &pattern,
-        &ChartNormal,
+        &SolverAxes,
     );
     op.allowance = 0.0;
     op.depth = FLOOR - RADIUS;
@@ -343,7 +343,7 @@ fn wrapped_pocket_posts_for_a_controller_without_tcp() {
         "wrapped-pocket",
         frame.chart(),
         &pattern,
-        &ChartNormal,
+        &SolverAxes,
     );
     op.allowance = 0.0;
     op.depth = FLOOR - RADIUS;
@@ -375,7 +375,7 @@ fn export_wrapped_pocket_lab_case() {
         "wrapped-pocket",
         frame.chart(),
         &pattern,
-        &ChartNormal,
+        &SolverAxes,
     );
     op.allowance = 0.0;
     op.depth = FLOOR - RADIUS;
@@ -417,7 +417,7 @@ fn wrapped_groove_runs_all_the_way_around() {
         "wrapped-groove",
         frame.chart(),
         &pattern,
-        &ChartNormal,
+        &SolverAxes,
     );
     op.allowance = 0.0;
     op.depth = FLOOR - RADIUS;

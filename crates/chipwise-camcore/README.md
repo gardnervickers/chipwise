@@ -44,9 +44,15 @@ Patterns return cutting passes in travel order with stable operation-local
 IDs. Traverse moves come from the linker. A pass can supply a chart path,
 a part-frame guide already placed at its depth floor, or explicit tool
 poses. An explicit pose source supplies its own motion intent, feed,
-attribution and contact where known. It bypasses chart lift, policy
-evaluation and contact location. Reachability, pose checks, swept clearance and swept gouge
-still apply. Patterns can poll the shared cancellation token.
+attribution and contact where known. Use `SolverAxes` when the strategy
+solves orientation and contact together, or `Fixed` to require every
+supplied direction to agree within 1e-9 radians. A mixed guide and pose
+pattern can use `Fixed` for both. Guide policies such as `LeadLean` require
+a guide at every pass, and `SolverAxes` rejects guides. Incompatible inputs
+produce `plan.axis_policy_conflict` at the offending point. Prepared streams
+and hole cycles check the supplied axis too. Explicit poses skip chart lift
+and contact location. Reachability, pose checks, swept clearance and swept
+gouge still apply. Patterns can poll the shared cancellation token.
 Feeds are already part-frame tool-tip speeds. For timing a chart
 displacement in a pattern, convert its length with the chart metric.
 Canonical moves use their resolved part-frame tip geometry and the

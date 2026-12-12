@@ -72,7 +72,8 @@ const SEAM_JOIN_MM: f64 = 1e-4;
 /// The region is given in continuous chart coordinates at the reference
 /// radius. A helical groove may wind past a turn if the cutter can
 /// clear the neighbouring turn. Levels are signed offsets from the
-/// reference radius, so cutting into the part uses negative levels.
+/// reference radius, so cutting into the part uses negative levels. This
+/// pattern supplies the exact radial poses. Use [`chipwise_camcore::axis::SolverAxes`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct WrappedPocket {
     /// Pocket boundary, with islands as holes, in chart millimetres.

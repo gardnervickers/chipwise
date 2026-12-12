@@ -22,8 +22,9 @@ points from the tip toward the spindle. Distances are in millimetres.
   part, fixtures and other configured obstacles.
 
 Create the pattern with `Swarf::new(input, options)` and use it as the
-operation's `pattern` with `OpInput::with_selection`. The operation
-supplies feeds, cutter setup, chart for containment and the stock allowance.
+operation's `pattern` with `OpInput::with_selection`. Select `SolverAxes`
+for the explicit axes from the flank solver. The operation supplies feeds,
+cutter setup, chart for containment and the stock allowance.
 Use the standard linker with as-given ordering to preserve the axial
 sequence. A caller can use `Swarf::plan` to obtain the linked path,
 deviation report and measured camcore plan stats together. When using
@@ -39,7 +40,11 @@ let selection = Selection {
     target: Target::Faces(vec![wall_face]),
     ..Selection::default()
 };
-let job = OpInput { pattern: &swarf, ..job };
+let job = OpInput {
+    pattern: &swarf,
+    policy: &chipwise_camcore::axis::SolverAxes,
+    ..job
+};
 let selected = job.with_selection(&selection);
 let plan = swarf.plan(&selected.as_input(), &mut env, &linker, &PlanOptions::default())?;
 ```

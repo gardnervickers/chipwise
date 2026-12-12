@@ -11,8 +11,8 @@ use chipwise_camcheck::{
     run_case_with_l4,
 };
 use chipwise_camcore::{
-    axis::{ChartNormal, MachineAdmissible},
-    chart::{Chart, ChartGeometry, CylinderChart, PlaneChart},
+    axis::{Fixed, MachineAdmissible},
+    chart::{ChartGeometry, CylinderChart, PlaneChart},
     link::StandardLinker,
     pattern::{LineDirection, Pass, Pattern, PatternCtx},
     pipeline::{
@@ -69,7 +69,7 @@ fn plane() -> PlaneChart {
 
 fn build(
     case: &Case,
-    chart: &dyn Chart,
+    chart: &PlaneChart,
     pattern: &dyn Pattern,
     stock: &dyn StockView,
     mount: Rigid<Part, Part>,
@@ -106,13 +106,14 @@ fn build(
         cancellation: Default::default(),
         progress: None,
     };
+    let axis = Fixed(chart.lift(Point2::ZERO, 0.0).unwrap().normal);
     let op = OpInput {
         op: OpId(OP.into()),
         tool: ToolId(case.tools[0].id().into()),
         chart,
         region: None,
         pattern,
-        policy: &ChartNormal,
+        policy: &axis,
         projection: Default::default(),
         fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,

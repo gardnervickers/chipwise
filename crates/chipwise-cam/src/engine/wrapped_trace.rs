@@ -1,7 +1,7 @@
 //! A line engraved into the surface of a bar turning on the rotary.
 
 use chipwise_camcore::{
-    axis::ChartNormal,
+    axis::SolverAxes,
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError},
 };
@@ -243,7 +243,7 @@ impl NextPlanner for Planner {
                 chart: frame.chart(),
                 region: None,
                 pattern: &pattern,
-                policy: &ChartNormal,
+                policy: &SolverAxes,
                 projection: Default::default(),
                 fit_located_arcs: false,
                 collision_response: CollisionResponse::Fail,

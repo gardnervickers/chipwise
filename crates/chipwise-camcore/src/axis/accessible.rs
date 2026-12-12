@@ -232,6 +232,10 @@ pub struct Accessible<'a> {
 }
 
 impl AxisPolicy for Accessible<'_> {
+    fn supports_guides(&self) -> bool {
+        self.primary.supports_guides()
+    }
+
     fn fingerprint(&self, h: &mut FingerprintHasher) {
         h.write_str("chipwise/accessible-axis");
         h.write_value(&self.options.map);

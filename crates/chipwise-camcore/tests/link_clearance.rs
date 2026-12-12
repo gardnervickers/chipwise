@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use chipwise_camcore::{
-    axis::{Admissible, ChartNormal},
+    axis::{Admissible, SolverAxes},
     chart::PlaneChart,
     link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
@@ -539,7 +539,7 @@ fn operation<'a>(chart: &'a PlaneChart, pattern: &'a Poses) -> OpInput<'a> {
         tool: ToolId("cutter".into()),
         chart,
         region: None,
-        policy: &ChartNormal,
+        policy: &SolverAxes,
         projection: Default::default(),
         fit_located_arcs: false,
         pattern,

@@ -180,6 +180,9 @@ impl NextPlanError {
                         }
                     }
                     PlanErrorKind::HolePartCollision => ("hole_part_collision", message.to_owned()),
+                    PlanErrorKind::AxisPolicyConflict => {
+                        ("axis_policy_conflict", message.to_owned())
+                    }
                     PlanErrorKind::UnsupportedChart => ("unsupported_chart", message.to_owned()),
                     PlanErrorKind::ThreadPilotMissing => {
                         ("thread_pilot_missing", message.to_owned())

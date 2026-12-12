@@ -184,8 +184,29 @@ pub struct ContactSeed {
     pub normal: Unit3,
 }
 
+/// Which already located cutter poses can satisfy a policy without re-locating contact.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ExplicitAxes {
+    /// The policy needs a guide and must run before contact is solved.
+    Reject,
+    /// Every supplied axis must agree with this part-frame direction.
+    Fixed(Unit3),
+    /// The strategy solved contact and orientation together.
+    Solver,
+}
+
 /// Part-frame tool-axis policy, usable behind a shared trait object.
 pub trait AxisPolicy: Send + Sync {
+    /// Explicit poses bypass guide evaluation, so policies must opt in.
+    fn explicit_axes(&self) -> ExplicitAxes {
+        ExplicitAxes::Reject
+    }
+
+    /// Whether the policy can generate requests for chart and spatial guides.
+    fn supports_guides(&self) -> bool {
+        true
+    }
+
     /// Request the axis at a guide point.
     fn axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> AxisRequest;
 
@@ -326,6 +347,18 @@ impl<'a> AxisStack<'a> {
 }
 
 impl AxisPolicy for AxisStack<'_> {
+    fn supports_guides(&self) -> bool {
+        self.primary.supports_guides()
+    }
+
+    fn explicit_axes(&self) -> ExplicitAxes {
+        if self.tilt_limit.is_some() {
+            ExplicitAxes::Reject
+        } else {
+            self.primary.explicit_axes()
+        }
+    }
+
     fn fingerprint(&self, h: &mut FingerprintHasher) {
         h.write_str("chipwise/axis-stack");
         h.write_value(&self.tilt_limit);
@@ -429,11 +462,45 @@ impl AdmissibleAxes for TiltedAdmissible<'_> {
     }
 }
 
+/// Keep the axes supplied by a pose solver. Machine limits and clearance
+/// checks still apply. This policy cannot generate axes for guides.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SolverAxes;
+
+impl AxisPolicy for SolverAxes {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/solver-axes");
+    }
+
+    fn explicit_axes(&self) -> ExplicitAxes {
+        ExplicitAxes::Solver
+    }
+
+    fn supports_guides(&self) -> bool {
+        false
+    }
+
+    fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
+        // Raw preview only. Planning rejects guides before evaluation.
+        AxisRequest::new(at.chart_normal, AxisFreedom::Exact)
+    }
+
+    fn try_axis(&self, _: &PassPoint, _: &AxisCtx<'_>) -> Result<AxisRequest, AxisPolicyError> {
+        Err(AxisPolicyError::new(
+            "Solver axes require explicit tool poses.",
+        ))
+    }
+}
+
 /// A constant, exact tool axis.
 #[derive(Debug, Clone, Copy)]
 pub struct Fixed(pub Unit3);
 
 impl AxisPolicy for Fixed {
+    fn explicit_axes(&self) -> ExplicitAxes {
+        ExplicitAxes::Fixed(self.0)
+    }
+
     fn fingerprint(&self, h: &mut FingerprintHasher) {
         h.write_str("chipwise/fixed-axis");
         h.write_value(&self.0);

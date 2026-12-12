@@ -1,5 +1,5 @@
 use chipwise_camcore::{
-    axis::{Admissible, ChartNormal},
+    axis::{Admissible, SolverAxes},
     chart::PlaneChart,
     link::{
         ClearanceChoice, EntrySelection, EntryStyle, LeadBlock, LeadLog, LeadObstacle,
@@ -258,7 +258,7 @@ fn linked_on_part(
         chart: &chart,
         region: None,
         pattern,
-        policy: &ChartNormal,
+        policy: &SolverAxes,
         projection: Default::default(),
         fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,

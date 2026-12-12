@@ -9,7 +9,7 @@ use chipwise_camcheck::{
     },
 };
 use chipwise_camcore::{
-    axis::{Fixed, MachineAdmissible},
+    axis::{MachineAdmissible, SolverAxes},
     chart::PlaneChart,
     link::{ClearanceChoice, EntryStyle, LeadStyle, LinkOptions, StandardLinker},
     pattern::{Pass, Pattern, PatternCtx},
@@ -53,7 +53,7 @@ fn selection(case: &Case, face: &str) -> Selection {
 }
 
 fn op<'a>(case: &Case, chart: &'a PlaneChart, pattern: &'a dyn Pattern) -> OpInput<'a> {
-    let mut op = operation(case, "swarf", chart, pattern, &Fixed(Unit3::Z));
+    let mut op = operation(case, "swarf", chart, pattern, &SolverAxes);
     op.depth = 0.0;
     op.allowance = 0.0;
     op

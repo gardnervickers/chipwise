@@ -1,6 +1,6 @@
 use chipwise_camcheck::coupon::swarf::drafted_wall;
 use chipwise_camcore::{
-    axis::{Admissible, Fixed},
+    axis::{Admissible, SolverAxes},
     chart::PlaneChart,
     pipeline::{
         CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanErrorKind, Projection, resolve,
@@ -61,7 +61,7 @@ fn short_flute_requires_steps_and_cuts_the_floor_offset_last() {
         chart: &chart,
         region: None,
         pattern: &single,
-        policy: &Fixed(Unit3::Z),
+        policy: &SolverAxes,
         projection: Projection::CheckOnly,
         fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
@@ -105,6 +105,14 @@ fn short_flute_requires_steps_and_cuts_the_floor_offset_last() {
     assert_eq!(result.passes.len(), 3);
     for pass in &result.passes {
         assert!(pass.samples.first().unwrap().tip.x < pass.samples.last().unwrap().tip.x);
+        for sample in &pass.samples {
+            // The flat cutter follows the 8-degree draft with the allowed local tilt.
+            let tilt = sample.axis.angle_to(&Unit3::Z).to_degrees();
+            assert!(
+                (tilt - 8.0).abs() <= options.max_tilt_deg + 1e-6,
+                "{tilt:.6}°"
+            );
+        }
     }
     let depths: Vec<_> = result
         .passes

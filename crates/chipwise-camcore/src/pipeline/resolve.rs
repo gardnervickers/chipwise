@@ -1109,11 +1109,23 @@ fn prepare(
                         }
                     }
                 }
+                job.check_explicit_axis(sample.tip, sample.axis)?;
                 sample.tag.pass = Some(info.id);
             }
             PreparedGeometry::Explicit(samples)
         }
     };
+    if let PreparedGeometry::Guide(guide) = &geometry
+        && !job.policy.supports_guides()
+    {
+        return Err(PlanError::new(
+            &job.op,
+            Stage::AxisPolicy,
+            Some(guide.path.points()[0]),
+            PlanErrorKind::AxisPolicyConflict,
+            "This pass needs an axis policy that can evaluate guides.",
+        ));
+    }
     Ok(PreparedPass { info, geometry })
 }
 

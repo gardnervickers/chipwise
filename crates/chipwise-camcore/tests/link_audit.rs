@@ -567,7 +567,8 @@ fn direct_link_retraces_stock_cleared_by_this_operation() {
         explicit(0, 0.20, &forward),
         explicit(1, 0.20, &forward),
     ]);
-    let job = job("in-process cut then retrace", &chart, &pattern);
+    let mut job = job("in-process cut then retrace", &chart, &pattern);
+    job.policy = &chipwise_camcore::axis::SolverAxes;
     assert!(incoming.occupied(start.midpoint(end)).unwrap().inside);
 
     let (path, report, _) = make_path(
@@ -611,7 +612,8 @@ fn nearby_ramp_entry_uses_a_certified_local_transfer() {
             &[(end + offset, Unit3::Z), (start + offset, Unit3::Z)],
         ),
     ]);
-    let job = job("short transfer to a separate ramp", &chart, &pattern);
+    let mut job = job("short transfer to a separate ramp", &chart, &pattern);
+    job.policy = &chipwise_camcore::axis::SolverAxes;
     assert!(incoming.occupied(end + offset).unwrap().inside);
 
     let (path, report, _) = make_path(
@@ -891,7 +893,8 @@ fn simultaneous_passes_request_spherical_clearance_between_orientations() {
             ],
         ),
     ]);
-    let job = job("simultaneous orientation transfer", &chart, &pattern);
+    let mut job = job("simultaneous orientation transfer", &chart, &pattern);
+    job.policy = &chipwise_camcore::axis::SolverAxes;
     let (path, report, _) = make_path(
         &job,
         &env,

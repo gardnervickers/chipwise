@@ -11,7 +11,7 @@ use chipwise_toolpath::{Feed, MoveKind, OpId, PoseSample, ToolId, Toolpath};
 use rayon::ThreadPoolBuilder;
 
 use crate::{
-    axis::{Admissible, ChartNormal},
+    axis::{Admissible, SolverAxes},
     chart::PlaneChart,
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
@@ -134,7 +134,7 @@ impl Coupon {
             chart: &chart,
             region: None,
             pattern: &self.rows,
-            policy: &ChartNormal,
+            policy: &SolverAxes,
             projection: Default::default(),
             fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,

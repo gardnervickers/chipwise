@@ -11,7 +11,7 @@ use chipwise_camcheck::{
     run_case_with_l4,
 };
 use chipwise_camcore::{
-    axis::{ChartNormal, MachineAdmissible},
+    axis::{AxisPolicy, Fixed, MachineAdmissible, SolverAxes},
     chart::{Chart, PlaneChart},
     link::StandardLinker,
     pipeline::{self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind},
@@ -19,7 +19,8 @@ use chipwise_camcore::{
 use chipwise_contact::ClearanceScene;
 use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
-    Bvh, Curve3, Part, Point3, PointIn, Rigid, Vec3, glam::DQuat, tolerance::ToleranceBudget,
+    Bvh, Curve3, Part, Point2, Point3, PointIn, Rigid, Vec3, glam::DQuat,
+    tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_prismatic::trace::{Trace, link_options};
@@ -43,13 +44,20 @@ fn plan_case(
     machine: &str,
     setup: &Setup,
 ) -> Result<Toolpath, PlanError> {
+    let axis;
+    let policy: &dyn AxisPolicy = if chart.period().is_some() {
+        &SolverAxes
+    } else {
+        axis = Fixed(chart.lift(Point2::ZERO, 0.0).unwrap().normal);
+        &axis
+    };
     let operation = OpInput {
         op: OpId(OP.into()),
         tool: ToolId(case.tools[0].id().into()),
         chart,
         region: None,
         pattern: trace,
-        policy: &ChartNormal,
+        policy,
         projection: Default::default(),
         fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,

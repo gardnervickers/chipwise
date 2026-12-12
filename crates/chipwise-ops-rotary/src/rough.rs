@@ -67,7 +67,8 @@ const RING_LINE_PITCH_MM: [f64; 2] = [0.5, 2.0];
 ///
 /// The band is the chart range along the axis that the tool's centre
 /// covers; every level goes all the way round. Levels are chart levels:
-/// signed distances from the chart's reference radius.
+/// signed distances from the chart's reference radius. This pattern supplies
+/// the exact radial poses. Use [`chipwise_camcore::axis::SolverAxes`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RotaryLevels {
     /// First and last chart position along the axis, in millimetres.

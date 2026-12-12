@@ -1,5 +1,5 @@
 use chipwise_camcore::{
-    axis::{Admissible, AdmissibleAxes, AxisPolicy, ChartNormal, Fixed},
+    axis::{Admissible, AdmissibleAxes, AxisPolicy, ChartNormal, Fixed, SolverAxes},
     chart::PlaneChart,
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
@@ -649,6 +649,44 @@ fn planar_boundary_separation_does_not_clear_an_open_mesh_burial() {
 }
 
 #[test]
+fn axis_contract_checks_each_pass_and_each_solved_sample() {
+    use chipwise_camcore::axis::AxisStack;
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let (bvh, scene) = (Bvh::new(&part), scene(&part));
+    let env = env(&bvh, &scene, &assembly, &Admissible::All);
+    let first = Point3::new(-4.0, 0.0, 0.25);
+    let last = Point3::new(4.0, 0.0, 0.25);
+    let mut mixed = linear_guide();
+    mixed.0.push(Pass::Poses {
+        info: PassInfo::cut(29, 0.25),
+        samples: vec![
+            explicit(first),
+            PoseSample {
+                axis: Unit3::X,
+                ..explicit(last)
+            },
+        ],
+    });
+    let conflict = |passes: &Passes, policy: &dyn AxisPolicy| {
+        let err = resolve(&op(&chart, passes, policy), &env).unwrap_err();
+        assert_eq!(err.stage, Stage::AxisPolicy);
+        assert!(matches!(err.kind, PlanErrorKind::AxisPolicyConflict));
+        err.location
+    };
+    assert_eq!(conflict(&mixed, &ChartNormal), Some(first));
+    let fixed = Fixed(Unit3::Z);
+    assert_eq!(conflict(&mixed, &AxisStack::new(&fixed)), Some(last));
+    let limited = AxisStack::new(&fixed).max_tilt_from(Unit3::Z, 0.1).unwrap();
+    assert_eq!(conflict(&mixed, &limited), Some(first));
+    let solver = AxisStack::new(&SolverAxes)
+        .max_tilt_from(Unit3::Z, 0.1)
+        .unwrap();
+    for policy in [&SolverAxes as &dyn AxisPolicy, &solver] {
+        assert_eq!(conflict(&mixed, policy), Some(Point3::new(-4.0, 0.0, -1.0)));
+    }
+}
+
+#[test]
 fn explicit_poses_keep_supplied_geometry_and_check_between_sample_clearance() {
     let (part, assembly, chart) = (flat_part(), ball(), chart());
     let jaw = box_mesh(Point3::new(-0.25, 0.25, 0.25), Point3::new(0.25, 1.0, 1.5));
@@ -661,9 +699,8 @@ fn explicit_poses_keep_supplied_geometry_and_check_between_sample_clearance() {
         info: PassInfo::cut(29, -1.0),
         samples: samples.clone(),
     }]);
-    // The policy's request would fail for guides, and contact locate would
-    // lower the tip by 0.25 mm. Neither may alter this supplied path.
-    let job = op(&chart, &pattern, &Fixed(Unit3::NEG_Z));
+    // Contact location would lower the tip by 0.25 mm.
+    let job = op(&chart, &pattern, &SolverAxes);
     let admissible = Admissible::Single(Unit3::Z);
     let result = {
         let mut env = env(&bvh, &scene, &assembly, &admissible);
@@ -788,7 +825,7 @@ fn direct_linker_checks_clearance_for_orientation_changes() {
         },
     ]);
     let (job, mut env) = (
-        op(&chart, &pattern, &Fixed(Unit3::Z)),
+        op(&chart, &pattern, &SolverAxes),
         env(&bvh, &scene, &assembly, &Admissible::All),
     );
     let path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
