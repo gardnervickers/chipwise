@@ -33,6 +33,35 @@ fn an_unsupported_version_is_its_own_error() {
 }
 
 #[test]
+fn a_method_change_parks_a_chain_side_the_new_kind_cannot_use() {
+    use spec::OpKind;
+    let placed = crate::GeometryChain {
+        edges: vec!["edge-1".into()],
+        closed: true,
+        side: Some(crate::ChainSide::Outside),
+        offset: 1.5,
+        ..Default::default()
+    };
+    let plain = crate::GeometryChain {
+        edges: vec!["edge-2".into()],
+        closed: true,
+        ..Default::default()
+    };
+    let targets = OperationTargets {
+        chains: vec![placed.clone(), plain.clone()],
+        ..Default::default()
+    };
+    let split =
+        |kind: OpKind| split_targets(targets.clone(), Some(&kind.spec().targets), kind.as_str());
+    let (kept, parked) = split(OpKind::OutsideProfile);
+    assert_eq!(kept.chains, [placed.clone(), plain.clone()]);
+    assert!(parked.is_none());
+    let (kept, parked) = split(OpKind::Trace);
+    assert_eq!(kept.chains, [plain]);
+    assert_eq!(parked.unwrap().chains, [placed]);
+}
+
+#[test]
 fn every_kind_in_the_table_reads_and_writes_its_command_and_method() {
     for command in commands() {
         for method in command.methods {

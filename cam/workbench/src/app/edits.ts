@@ -10,7 +10,7 @@ import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
 import { collisionStops, seek, showCollision, stockAfterSpan } from './plan.ts';
 import { selectionFaces, setTargets, syncPlanes, syncSnaps, targetsOf } from './picking.ts';
-import { chainAction, pauseChain } from './chains.ts';
+import { pauseChain } from './chains.ts';
 import { enqueueAdded, select } from './select.ts';
 import { openDrawer, showShop } from './shop.ts';
 import { list, set } from '../lib/format.ts';
@@ -191,7 +191,6 @@ export function orient(opId: string, request: any, label: string) {
 
 // An action on the open toolpath.
 export function opAction(op: any, name: string, data: any = {}) {
-  if (name.startsWith('chain-')) { chainAction(op, name, data); return; }
   if (name === 'stock-after') {
     const span = stockAfterSpan(op.id);
     if (!span) return;
@@ -216,12 +215,10 @@ export function opAction(op: any, name: string, data: any = {}) {
   }
   if (name === 'live-field' && data.key === '__stock') {
     // The Stock contours box picks closed loops.
-    const was = S.chain?.op === op.id && S.chain.into === 'stock' && !S.chain.paused;
-    if (was) return;
+    if (S.chain?.op === op.id) return;
     S.valuePick = S.orientPick = S.live = null;
     S.cutLive = null;
-    S.chain = {op:op.id, mode:'loop', into:'stock', path:null, message:''};
-    viewport.setLines();
+    S.chain = {op:op.id, message:''};
     update();
     return;
   }
@@ -240,7 +237,6 @@ export function opAction(op: any, name: string, data: any = {}) {
     const was = data.key ? S.live?.op === op.id && S.live.key === data.key && (S.live.slot ?? '') === (data.slot ?? '') : S.cutLive === op.id && !S.chain;
     if (was && !data.stop) return;
     pauseChain();
-    S.chain = null;
     S.valuePick = S.orientPick = null;
     S.cutLive = !data.key && !data.stop ? op.id : null;
     S.live = data.key && !data.stop ? {op:op.id, key:data.key, ...(data.slot ? {slot:data.slot} : {})} : null;
@@ -249,13 +245,11 @@ export function opAction(op: any, name: string, data: any = {}) {
     return;
   }
   if (name === 'pick-type') {
-    // The Cut box's selection type; choosing one switches the box on.
+    // The features box's selection type; choosing one switches the box on.
     S.valuePick = S.orientPick = S.live = null;
     S.cutLive = op.id;
     S.pickType = {op:op.id, value:data.value};
-    if (data.value === 'loop' || data.value === 'manual') { chainAction(op, 'chain-start', {value:data.value}); return; }
-    S.chain = null;
-    viewport.setLines();
+    pauseChain();
     update();
     return;
   }

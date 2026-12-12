@@ -50,9 +50,12 @@ export function select(id: string | null) {
   if (S.live && !S.live.slot) S.live = null;
   S.ostep = null;
   if (S.orientPick !== id) S.orientPick = null;
-  if (S.chainFocus?.op !== id) S.chainFocus = null;
-  if (S.chainReview?.draft.op !== id) S.chainReview = null;
-  if (S.chain) { S.chain = null; viewport.setLines(); }
+  // A face set or chain being drawn stays with its toolpath, unsaved, and
+  // goes when another is opened.
+  if (S.geoReview?.op !== id) S.geoReview = null;
+  if (S.geo?.op !== id) S.geo = null;
+  S.geoHover = S.geoAim = null;
+  pauseChain();
   if (S.valuePick?.op !== id) S.valuePick = null;
   S.panel = null;
   viewport.pinned = null;

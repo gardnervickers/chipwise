@@ -12,6 +12,7 @@ import { openTabAt } from './inspect.ts';
 import { closeDrawer, hideShop } from './shop.ts';
 import { update } from './view.ts';
 import { closeDial } from './angle.ts';
+import { cancelGeometry } from './geometry.ts';
 
 export function deletesToolpath(target: Element | null) {
   return Boolean(S.doc?.ops.has(S.selected) && !pickBox(openOp()) && !S.sel && !S.panel && target?.closest?.('.left'));
@@ -39,8 +40,12 @@ export function onKey(e: KeyboardEvent) {
     if (S.menu) { closeMenu(); return; }
     if (S.panel) { closePanel(); return; }
     if (leaveAdding()) return;
-    if (S.chain && !S.chain.paused) { S.chain = null; viewport.setLines(); update(); return; }
+    if (S.chain) { S.chain = null; update(); return; }
     if (S.live) { S.live = null; S.heightGhost = null; viewport.setHighlight(selectionFaces()); update(); return; }
+    if (S.cutLive) { S.cutLive = null; update(); return; }
+    // The face set or chain being drawn goes; what the toolpath has stays.
+    const op = openOp();
+    if (op && S.geometryTab === op.id && cancelGeometry(op)) return;
     if (S.sel) setSelection(null);
     else if (S.doc?.ops.has(S.selected)) deselect();
     else if (S.focus) setFocus(null);

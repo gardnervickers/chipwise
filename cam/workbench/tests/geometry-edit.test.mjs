@@ -1,0 +1,465 @@
+// The Geometry tab's item editor: face sets over the host's flat face list,
+// edge chains, and the one draft applied or cancelled as a whole. Every
+// edit keeps the other items and every target it does not own.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { CHANGED, addChoices, applyDraft, asModel, capsOf, clearPlacement, closeDraft, commitLabel, draftLabel, extendDraft, featureChains,
+  heldEdges, heldFaces, itemsOf, linkChains, misplaced, offsetDraft, pickChain, pickFaces, placeDraft, placementWords, ready, removeRow,
+  reverseDraft, reverseRow, reversedChain, rowLabel, rowParts, rowsOf, sceneOf, startDraft, undoPick, withClosure } from '../src/lib/geometryEdit.ts';
+
+// What a guide toolpath and an area toolpath take, as the host serves them.
+const guide = capsOf({faces:['planar'], chainKinds:['open', 'closed'], chainExtensions:true, chainClosures:[]});
+const contour = capsOf({chainKinds:['open', 'closed'], chainExtensions:true, chainClosures:[], chainPlacement:true});
+const area = capsOf({faces:['planar'], chainKinds:['open', 'closed'], chainExtensions:false, chainClosures:['tangent', 'closest', 'parallel', 'join']});
+const closedOnly = capsOf({chainKinds:['closed']});
+const holes = capsOf({faces:['hole'], chainKinds:[]});
+
+const open3 = {edges:['edge-4', 'edge-5', 'edge-6'], closed:false, reversed:false};
+const loop4 = {edges:['edge-0', 'edge-1', 'edge-2', 'edge-3'], closed:true, reversed:false};
+// Targets this editor does not own, which every edit must carry through.
+const others = {features:['pocket:1.2'], edges:['edge-40'], stockChains:[{edges:['edge-90'], closed:true, reversed:false}], filter:{kind:'x'}};
+
+const multiset = (ids) => ids.map(String).sort();
+
+test('the list reads the host face sets, however its faces are spelled', () => {
+  const targets = {faces:[3, 'face-7', '9', 12], faceSetSizes:[2, 1, 1]};
+  assert.deepEqual(itemsOf(targets, null).faceSets, [[3, 'face-7'], ['9'], [12]]);
+  // Sizes that do not partition the list read as one set of every face.
+  for (const sizes of [[2, 1], [2, 2, 1], [4, 0], [2, -1, 3]]) assert.deepEqual(itemsOf({...targets, faceSetSizes:sizes}, null).faceSets, [targets.faces]);
+  assert.deepEqual(itemsOf({faces:[1, 2]}, null).faceSets, [[1, 2]]);
+  assert.deepEqual(itemsOf({faceSetSizes:[1]}, null).faceSets, []);
+  // Duplicate host ids are kept, not deduplicated away.
+  assert.deepEqual(multiset(itemsOf({faces:['face-1', 'face-1']}, null).faceSets.flat()), ['face-1', 'face-1']);
+});
+
+test('the part lights each face as the model spells it', () => {
+  const model = ['face-3', 'face-7', 'face-12'];
+  assert.deepEqual(asModel([3, '7', 'face-12', 40], model), ['face-3', 'face-7', 'face-12', 40]);
+  assert.deepEqual(asModel(['face-3', 'face-12'], [3, 12]), [3, 12]);
+  assert.deepEqual(asModel([], model), []);
+});
+
+test('applying a face set replaces only that set and keeps every other target', () => {
+  const targets = {...others, faces:['face-1', 'face-2', 'face-3', 'face-4', 'face-5'], faceSetSizes:[2, 1, 2], chains:[open3]};
+  const items = itemsOf(targets, null);
+  let draft = startDraft(items, 'faces', 1);
+  draft = pickFaces(draft, ['face-8'], heldFaces(items, draft));
+  draft = pickFaces(draft, ['face-3'], heldFaces(items, draft));
+  const out = applyDraft(targets, items, draft);
+  assert.deepEqual(itemsOf(out.targets, null).faceSets, [['face-1', 'face-2'], ['face-8'], ['face-4', 'face-5']]);
+  assert.deepEqual(out.targets.faceSetSizes, [2, 1, 2]);
+  for (const key of Object.keys(others)) assert.deepEqual(out.targets[key], others[key], key);
+  assert.deepEqual(out.targets.chains, [open3]);
+  // A new set joins after the others.
+  const added = applyDraft(targets, items, pickFaces(startDraft(items, 'faces'), ['face-20', 'face-21'], heldFaces(items, null)));
+  assert.deepEqual(itemsOf(added.targets, null).faceSets.at(-1), ['face-20', 'face-21']);
+  assert.deepEqual(added.targets.faceSetSizes, [2, 1, 2, 2]);
+  assert.deepEqual(multiset(added.targets.faces), multiset([...targets.faces, 'face-20', 'face-21']));
+});
+
+test('a face set that changed under the edit is not overwritten', () => {
+  const items = itemsOf({faces:[1, 2, 3], faceSetSizes:[2, 1]}, null);
+  const draft = pickFaces(startDraft(items, 'faces', 0), [9], new Set());
+  const moved = itemsOf({faces:[1, 3], faceSetSizes:[1, 1]}, null);
+  assert.deepEqual(applyDraft({faces:[1, 3]}, moved, draft), {error:CHANGED});
+  // An empty draft has nothing to apply: removing a set is its own action.
+  assert.equal(ready(startDraft(items, 'faces'), guide), false);
+  assert.ok(applyDraft({faces:[1, 2, 3]}, items, startDraft(items, 'faces')).error);
+});
+
+test('removing the last face set drops the face list and nothing else', () => {
+  const targets = {...others, faces:[5, 6]};
+  const out = removeRow(targets, itemsOf(targets, null), {kind:'faces', index:0});
+  assert.equal('faces' in out.targets, false);
+  assert.deepEqual(out, {targets:others});
+  // With two sets, removing one keeps the other's faces exactly, and no sizes for one set.
+  const two = {faces:[5, 6, 7], faceSetSizes:[1, 2]};
+  assert.deepEqual(removeRow(two, itemsOf(two, null), {kind:'faces', index:0}), {targets:{faces:[6, 7]}});
+  const three = {faces:[5, 6, 7, 8], faceSetSizes:[1, 2, 1]};
+  assert.deepEqual(removeRow(three, itemsOf(three, null), {kind:'faces', index:1}), {targets:{faces:[5, 8], faceSetSizes:[1, 1]}});
+});
+
+test('face picks toggle, refuse faces another set holds, and undo one pick at a time', () => {
+  const items = itemsOf({faces:['a', 'b'], faceSetSizes:[1, 1]}, null);
+  const held = heldFaces(items, null);
+  assert.deepEqual([...held].sort(), ['a', 'b']);
+  let draft = startDraft(items, 'faces');
+  assert.equal(pickFaces(draft, ['b'], held), null);
+  assert.equal(pickFaces(draft, ['c', 'b'], held), null);
+  assert.equal(pickFaces(draft, [], held), null);
+  draft = pickFaces(draft, ['c', 'd'], held);
+  assert.deepEqual(draft.faces, ['c', 'd']);
+  draft = pickFaces(draft, ['e'], held);
+  // A click on faces all in the draft takes them away.
+  const less = pickFaces(draft, ['c', 'd'], held);
+  assert.deepEqual(less.faces, ['e']);
+  const back = undoPick(less);
+  assert.deepEqual(back.faces, ['c', 'd', 'e']);
+  assert.deepEqual(undoPick(back).faces, ['c', 'd']);
+  const start = undoPick(undoPick(back));
+  assert.deepEqual(start.faces, []);
+  assert.equal(start.steps.length, 0);
+  assert.equal(undoPick(start), start);
+  // Editing a set frees its own faces for re-picking.
+  const own = startDraft(items, 'faces', 1);
+  assert.deepEqual([...heldFaces(items, own)], ['a']);
+});
+
+test('a chain draft carries its extensions while open and drops them when closed', () => {
+  const items = itemsOf({}, null);
+  let draft = pickChain(startDraft(items, 'chain'), {edges:['edge-4'], closed:false, reversed:true});
+  assert.equal(draft.chain.reversed, true);
+  draft = extendDraft(draft, 'startExtension', '2,5');
+  draft = extendDraft(draft, 'endExtension', '4');
+  assert.deepEqual([draft.chain.startExtension, draft.chain.endExtension], [2.5, 4]);
+  draft = pickChain(draft, {edges:['edge-4', 'edge-5'], closed:false, reversed:true});
+  assert.deepEqual([draft.chain.startExtension, draft.chain.endExtension], [2.5, 4]);
+  // A planner that sets an extension itself is not overridden.
+  assert.equal(pickChain(draft, {...open3, startExtension:1}).chain.startExtension, 1);
+  const closed = pickChain(draft, loop4);
+  assert.equal('startExtension' in closed.chain || 'endExtension' in closed.chain, false);
+  // Undo goes back one pick: to the open chain with its extensions, then
+  // to the one-edge chain, keeping the extensions set since.
+  assert.deepEqual(undoPick(closed).chain, draft.chain);
+  assert.deepEqual(undoPick(undoPick(closed)).chain, {edges:['edge-4'], closed:false, reversed:true, startExtension:2.5, endExtension:4});
+  // The pick that takes the last edge away leaves no chain to apply.
+  assert.equal(pickChain(draft, null).chain, null);
+  assert.equal(ready(pickChain(draft, null), guide), false);
+});
+
+test('extensions are finite nonnegative lengths on open chains only', () => {
+  const draft = pickChain(startDraft(itemsOf({}, null), 'chain'), open3);
+  for (const bad of ['-1', 'x', 'Infinity', 'NaN']) assert.equal(extendDraft(draft, 'endExtension', bad), null, bad);
+  // A typed zero is kept as typed; an empty box clears the field.
+  assert.ok(Object.is(extendDraft(draft, 'endExtension', '0').chain.endExtension, 0));
+  assert.equal('endExtension' in extendDraft(extendDraft(draft, 'endExtension', '3'), 'endExtension', '').chain, false);
+  assert.equal(extendDraft(pickChain(draft, loop4), 'startExtension', '1'), null);
+  // A host that takes no extensions refuses an extended chain.
+  const extended = extendDraft(draft, 'startExtension', '1');
+  assert.equal(ready(extended, guide), true);
+  assert.equal(ready(extended, area), false);
+});
+
+// Where a chain's choices sit on the part, worked out from geometry alone.
+// The chain is a straight run from point A to point B along +X in plan; it
+// travels A→B unless reversed. Left of travel is +Y going A→B and −Y going
+// B→A. For a closed chain inside and outside are fixed, and a centred
+// offset's plus is outside, whichever way it runs.
+function onPart(c) {
+  if (c.closed) return {side:c.side ?? null, shift:c.offset ?? null};
+  const leftY = c.reversed ? -1 : 1;
+  const [atA, atB] = c.reversed ? [c.endExtension, c.startExtension] : [c.startExtension, c.endExtension];
+  const sideY = c.side === 'inside' ? leftY : c.side === 'outside' ? -leftY : c.side === 'on' ? 0 : null;
+  // A centred offset moves the path toward +left; a sided one toward its side.
+  // (+ 0 so a zero shift compares equal whichever way it was multiplied.)
+  const shiftY = c.offset == null || c.side == null ? null : (c.side === 'on' ? c.offset * leftY : c.offset * sideY) + 0;
+  return {atA:atA ?? null, atB:atB ?? null, sideY, shiftY, unsided:c.side == null ? c.offset ?? null : null};
+}
+
+test('reversing keeps every end, side and offset where it is on the part', () => {
+  const run = {edges:['edge-4', 'edge-5'], closed:false};
+  for (const chain of [
+    {...run, reversed:false, startExtension:5, side:'inside', offset:1.5},
+    {...run, reversed:true, endExtension:2, side:'outside', offset:-0.4},
+    {...run, reversed:false, startExtension:1, endExtension:3, side:'on', offset:-2},
+    {...run, reversed:true, side:'on', offset:0},
+    {...run, reversed:false, side:'on'},
+    {...run, reversed:false, startExtension:4},      // no placement at all
+    {...run, reversed:false, offset:0.7},            // an offset with no side: its sign is not read
+    {...loop4, side:'inside', offset:0.25},
+    {...loop4, reversed:true, side:'on', offset:-1},
+  ]) {
+    const back = reversedChain(chain);
+    assert.equal(back.reversed, !chain.reversed);
+    assert.deepEqual(onPart(back), onPart(chain), JSON.stringify(chain));
+    assert.deepEqual(reversedChain(back), chain, JSON.stringify(chain));
+    // Nothing absent is added, nothing present is dropped.
+    assert.deepEqual(Object.keys(back).filter((k) => !/Extension$/.test(k)).sort(), Object.keys(chain).filter((k) => !/Extension$/.test(k)).sort());
+  }
+  // A centred zero stays zero, not minus zero.
+  assert.ok(Object.is(reversedChain({...run, side:'on', offset:0}).offset, 0));
+  assert.equal('offset' in reversedChain({...run, side:'on'}), false);
+  // The extension on the start end moves to the end field, absence too.
+  const one = reversedChain({...run, startExtension:5});
+  assert.deepEqual([one.startExtension, one.endExtension], [undefined, 5]);
+  assert.equal('startExtension' in one, false);
+});
+
+test('a reversed draft keeps its ends and side through later picks and undo', () => {
+  const caps = contour;
+  let draft = pickChain(startDraft(itemsOf({}, null), 'chain'), {edges:['edge-4'], closed:false, reversed:false});
+  draft = pickChain(draft, {edges:['edge-4', 'edge-5'], closed:false, reversed:false});
+  draft = extendDraft(draft, 'startExtension', '5');
+  draft = placeDraft(draft, 'inside');
+  draft = offsetDraft(draft, '1');
+  const before = onPart(draft.chain);
+  const flipped = reverseDraft(draft);
+  assert.deepEqual(onPart(flipped.chain), before);
+  assert.deepEqual([flipped.chain.side, flipped.chain.endExtension], ['outside', 5]);
+  // The planner keeps the travel when the chain grows; the choices stay on it.
+  const grown = pickChain(flipped, {edges:['edge-4', 'edge-5', 'edge-6'], closed:false, reversed:true});
+  assert.deepEqual([grown.chain.side, grown.chain.offset, grown.chain.endExtension], ['outside', 1, 5]);
+  assert.equal(ready(grown, caps), true);
+  // Undo walks back one pick at a time, in the direction chosen.
+  const one = undoPick(grown);
+  assert.deepEqual(one.chain.edges, ['edge-4', 'edge-5']);
+  assert.deepEqual(onPart(one.chain), before);
+  const two = undoPick(one);
+  assert.deepEqual(two.chain.edges, ['edge-4']);
+  assert.equal(two.chain.reversed, true);
+  assert.equal(undoPick(two).chain, null);
+  assert.equal(undoPick(undoPick(two)).steps.length, 0);
+});
+
+test('a saved chain reverses in place, every other chain and target kept', () => {
+  const placedOpen = {...open3, startExtension:3, side:'inside', offset:0.5};
+  const targets = {...others, faces:[1], chains:[loop4, placedOpen], openClosure:'closest'};
+  const out = reverseRow(targets, itemsOf(targets, null), 1);
+  assert.deepEqual(out.targets.chains[0], loop4);
+  assert.deepEqual(onPart(out.targets.chains[1]), onPart(placedOpen));
+  for (const key of [...Object.keys(others), 'faces', 'openClosure']) assert.deepEqual(out.targets[key], targets[key], key);
+});
+
+test('auto close takes only a closed route for an open draft', () => {
+  const open = pickChain(startDraft(itemsOf({}, null), 'chain'), {...open3, startExtension:2});
+  assert.equal(closeDraft(open, open3), null);
+  const closed = closeDraft(open, {edges:[...open3.edges, 'edge-7'], closed:true});
+  assert.equal(closed.chain.closed, true);
+  assert.equal('startExtension' in closed.chain, false);
+  assert.equal(closeDraft(closed, loop4), null);
+  assert.deepEqual(undoPick(closed).chain, open.chain);
+  // Closed-only toolpaths apply a draft only once it is closed.
+  assert.equal(ready(open, closedOnly), false);
+  assert.equal(ready(closed, closedOnly), true);
+});
+
+test('applying a chain keeps the other chains and every other target', () => {
+  const targets = {...others, faces:[1], chains:[open3, loop4], openClosure:'closest'};
+  const items = itemsOf(targets, null);
+  const edited = pickChain(startDraft(items, 'chain', 0), {edges:['edge-4', 'edge-5'], closed:false, reversed:false});
+  const out = applyDraft(targets, items, edited);
+  assert.deepEqual(out.targets.chains, [edited.chain, loop4]);
+  for (const key of [...Object.keys(others), 'faces', 'openClosure']) assert.deepEqual(out.targets[key], targets[key], key);
+  // Closing the only open chain leaves no open end to close against stock.
+  const shut = applyDraft(targets, items, closeDraft(edited, {edges:['edge-4', 'edge-5', 'edge-8'], closed:true}));
+  assert.equal('openClosure' in shut.targets, false);
+  // A saved chain that moved under the edit is not overwritten.
+  const moved = itemsOf({...targets, chains:[loop4, open3]}, null);
+  assert.deepEqual(applyDraft(targets, moved, edited), {error:CHANGED});
+});
+
+test('chains from another toolpath or from feature picks are kept when one is added', () => {
+  // Linked: the draft makes a local copy of every linked chain plus the new one.
+  const linked = {chainSource:'op-2', features:['pocket:1.2']};
+  const li = itemsOf(linked, [open3, loop4]);
+  assert.equal(li.origin, 'linked');
+  const added = {edges:['edge-30'], closed:true, reversed:false};
+  const out = applyDraft(linked, li, pickChain(startDraft(li, 'chain'), added));
+  assert.deepEqual(out.targets, {features:['pocket:1.2'], chains:[open3, loop4, added]});
+  // From a pocket pick: its loops are the pick's, not items, yet adding a
+  // chain keeps them, since own chains replace what the picks would give.
+  const fromPick = {features:['pocket:1.2']};
+  const fi = itemsOf(fromPick, [loop4]);
+  assert.equal(fi.origin, 'feature');
+  assert.equal(rowsOf(fi).length, 0);
+  assert.deepEqual(applyDraft(fromPick, fi, pickChain(startDraft(fi, 'chain'), added)).targets.chains, [loop4, added]);
+  // Automatic: no targets yet; removing one keeps the rest as its own list.
+  const ai = itemsOf(null, [open3, loop4]);
+  assert.equal(ai.origin, 'auto');
+  assert.deepEqual(removeRow(null, ai, {kind:'chain', index:0}).targets, {chains:[loop4]});
+});
+
+test('reversing a saved chain changes only that chain', () => {
+  const targets = {...others, chains:[open3, loop4]};
+  const items = itemsOf(targets, null);
+  const out = reverseRow(targets, items, 1);
+  assert.deepEqual(out.targets.chains, [open3, {...loop4, reversed:true}]);
+  assert.equal(reverseRow(targets, items, 5), null);
+});
+
+test('a repair starts from what the model still has and names what is lost', () => {
+  const targets = {faces:['face-1', 'face-2', 'face-3'], chains:[open3, loop4]};
+  const known = {faces:new Set(['face-1', 'face-3']), edges:new Set(['edge-0', 'edge-1', 'edge-2', 'edge-3', 'edge-4'])};
+  const items = itemsOf(targets, null);
+  const rows = rowsOf(items, known);
+  assert.deepEqual(rows.map((r) => [r.kind, r.missing]), [['faces', 1], ['chain', 2], ['chain', 0]]);
+  // Without the model's lists nothing is known to be missing.
+  assert.deepEqual(rowsOf(items).map((r) => r.missing), [0, 0, 0]);
+  assert.deepEqual(startDraft(items, 'faces', 0, known).faces, ['face-1', 'face-3']);
+  assert.equal(startDraft(items, 'chain', 0, known).chain, null);
+  assert.deepEqual(startDraft(items, 'chain', 1, known).chain, loop4);
+  // Applying the repaired chain replaces the broken one only.
+  const fixed = {edges:['edge-4', 'edge-0'], closed:false, reversed:false};
+  const out = applyDraft(targets, items, pickChain(startDraft(items, 'chain', 0, known), fixed));
+  assert.deepEqual(out.targets.chains, [fixed, loop4]);
+  assert.deepEqual(out.targets.faces, targets.faces);
+});
+
+test('labels say what an item is without ids or names', () => {
+  const items = itemsOf({faces:['face-17'], chains:[open3, {...loop4, reversed:true}, {...open3, reversed:true, endExtension:2}]}, null);
+  const labels = rowsOf(items).map((r) => rowLabel(r, area, false));
+  assert.deepEqual(labels, ['1 face', 'Open chain · 3 edges', 'Closed chain · 4 edges', 'Open chain · 3 edges · reversed · extended']);
+  // A guide follows a closed loop in a direction; an area loop has none.
+  assert.equal(rowLabel(rowsOf(items)[2], guide, false), 'Closed chain · 4 edges · reversed');
+  assert.equal(rowLabel(rowsOf(items)[1], area, true), 'Chain closed by a line · 3 edges');
+  for (const label of labels) assert.doesNotMatch(label, /edge-|face-|\d+\.\d|op-/);
+  assert.equal(draftLabel(startDraft(items, 'chain'), area), 'No edges yet');
+  assert.equal(draftLabel(startDraft(items, 'faces'), area), 'No faces yet');
+});
+
+test('a row keeps shape and count apart from what is set on it; a draft names only its shape and count', () => {
+  const busy = {...open3, reversed:true, endExtension:2, side:'outside', offset:-0.25};
+  const parts = rowParts({kind:'chain', chain:busy}, contour, false);
+  assert.deepEqual(parts, {main:'Open chain · 3 edges', detail:['reversed', 'extended', 'right', 'offset -0.25 mm']});
+  assert.deepEqual(rowParts({kind:'chain', chain:loop4}, contour, false), {main:'Closed chain · 4 edges', detail:[]});
+  assert.deepEqual(rowParts({kind:'faces', faces:[1, 2]}, contour, false), {main:'2 faces', detail:[]});
+  // The whole label (for screen readers) is both parts.
+  assert.equal(rowLabel({kind:'chain', index:0, chain:busy, missing:0}, contour, false), 'Open chain · 3 edges · reversed · extended · right · offset -0.25 mm');
+  const draft = pickChain(startDraft(itemsOf({}, null), 'chain'), {...busy, edges:['edge-4']});
+  assert.equal(draftLabel(draft, contour), 'Open chain · 1 edge');
+  assert.equal(draftLabel(closeDraft(draft, {edges:['edge-4', 'edge-5'], closed:true}), contour), 'Closed chain · 2 edges');
+});
+
+test('Add geometry offers only the kinds the host takes', () => {
+  assert.deepEqual(addChoices(guide), ['faces', 'chain']);
+  assert.deepEqual(addChoices(closedOnly), ['chain']);
+  assert.deepEqual(addChoices(holes), ['faces']);
+  assert.deepEqual(addChoices(capsOf(null)), []);
+});
+
+test('the part shows saved items and the draft apart, and can hide the saved', () => {
+  const targets = {faces:[1, 2, 3], faceSetSizes:[1, 2], chains:[open3, loop4]};
+  const items = itemsOf(targets, null);
+  const draft = pickChain(startDraft(items, 'chain', 1), {edges:['edge-0', 'edge-1'], closed:false});
+  const scene = sceneOf(items, {draft, hideSaved:false});
+  assert.deepEqual(scene.saved, {faces:[1, 2, 3], chains:[open3]});
+  assert.deepEqual(scene.draft, {faces:[], chain:draft.chain});
+  assert.deepEqual(sceneOf(items, {draft, hideSaved:true}).saved, {faces:[], chains:[]});
+  const faceDraft = startDraft(items, 'faces', 1);
+  assert.deepEqual(sceneOf(items, {draft:faceDraft, hideSaved:false}).saved.faces, [1]);
+  assert.deepEqual([...heldEdges(items, draft)], open3.edges);
+});
+
+test('toolpath-wide chain settings pass only what the host takes', () => {
+  assert.equal(withClosure({chains:[open3]}, guide, 'join'), null);
+  assert.deepEqual(withClosure({chains:[open3]}, area, 'join'), {chains:[open3], openClosure:'join'});
+  assert.deepEqual(linkChains({chains:[open3], faces:[1]}, 'op-3'), {faces:[1], chainSource:'op-3'});
+  assert.deepEqual(linkChains({chainSource:'op-3', faces:[1]}, ''), {faces:[1]});
+  assert.deepEqual(featureChains({chains:[open3], chainSource:'x', openClosure:'join', features:['p']}), {features:['p']});
+});
+
+test('a side or offset the toolpath cannot take is shown and can be cleared', () => {
+  // Indexed toolpaths take no placement, even where the kind offers it.
+  const indexed = capsOf({chainKinds:['open', 'closed'], chainExtensions:true, chainPlacement:true}, true);
+  assert.equal(indexed.placement, false);
+  assert.equal(capsOf({chainKinds:['open'], chainPlacement:true}, false).placement, true);
+  for (const saved of [{...open3, side:'inside', offset:1}, {...loop4, offset:0}, {...open3, side:'on'}]) {
+    const targets = {chains:[saved, loop4], faces:[1]};
+    const items = itemsOf(targets, null);
+    assert.equal(misplaced(indexed, saved), true);
+    assert.equal(misplaced(contour, saved), false);
+    const opened = startDraft(items, 'chain', 0);
+    assert.equal(ready(opened, indexed), false, JSON.stringify(saved));
+    const cleared = clearPlacement(opened);
+    assert.equal('side' in cleared.chain || 'offset' in cleared.chain, false);
+    assert.equal(ready(cleared, indexed), true);
+    // Everything else on the chain and the toolpath stays.
+    const out = applyDraft(targets, items, cleared);
+    assert.deepEqual(out.targets.chains, [{edges:saved.edges, closed:saved.closed, reversed:saved.reversed}, loop4]);
+    assert.deepEqual(out.targets.faces, [1]);
+  }
+  // A chain with nothing placed is left as it is.
+  const plain = pickChain(startDraft(itemsOf({}, null), 'chain'), open3);
+  assert.equal(clearPlacement(plain), plain);
+});
+
+test('a planned path that leaves a field unset does not unset the draft', () => {
+  let draft = pickChain(startDraft(itemsOf({}, null), 'chain'), {edges:['edge-4'], closed:false, reversed:true});
+  draft = pickChain(draft, {edges:['edge-4', 'edge-5'], closed:false, reversed:undefined, startExtension:undefined});
+  assert.equal(draft.chain.reversed, true);
+  assert.equal('startExtension' in draft.chain, false);
+});
+
+test('placement is offered only where the host advertises it', () => {
+  for (const flag of [undefined, false, 'true', 1]) assert.equal(capsOf({chainKinds:['open'], chainPlacement:flag}).placement, false, String(flag));
+  assert.equal(contour.placement, true);
+  const draft = placeDraft(pickChain(startDraft(itemsOf({}, null), 'chain'), open3), 'on');
+  assert.equal(ready(draft, contour), true);
+  assert.equal(ready(draft, guide), false);
+  assert.equal(ready(offsetDraft(pickChain(startDraft(itemsOf({}, null), 'chain'), open3), '1'), guide), false);
+  assert.equal(placeDraft(draft, 'left'), null);
+});
+
+test('the side and offset are named for the chain shape, plus toward the chosen side', () => {
+  const words = (c) => { const w = placementWords(c); return [w.sides.map(([, l]) => l).join('/'), w.side, w.offsetLabel, w.plus]; };
+  assert.deepEqual(words({...loop4, side:'inside'}), ['Inside/Outside/Center', 'Inside', 'Chain offset', '+ inside']);
+  assert.deepEqual(words({...loop4, side:'outside'}), ['Inside/Outside/Center', 'Outside', 'Chain offset', '+ outside']);
+  assert.deepEqual(words({...loop4, side:'on'}), ['Inside/Outside/Center', 'Center', 'Centerline offset', '+ outside']);
+  assert.deepEqual(words({...open3, side:'inside'}), ['Left/Right/Center', 'Left', 'Chain offset', '+ left']);
+  assert.deepEqual(words({...open3, side:'outside'}), ['Left/Right/Center', 'Right', 'Chain offset', '+ right']);
+  assert.deepEqual(words({...open3, side:'on'}), ['Left/Right/Center', 'Center', 'Centerline offset', '+ left']);
+  // No side: no direction is claimed for the offset.
+  assert.deepEqual(words({...open3, offset:2}), ['Left/Right/Center', null, 'Chain offset', null]);
+});
+
+test('side and offset are typed inline and kept exactly as typed', () => {
+  const draft = pickChain(startDraft(itemsOf({}, null), 'chain'), loop4);
+  const inside = placeDraft(draft, 'inside');
+  assert.equal(inside.chain.side, 'inside');
+  // The pressed side again clears it.
+  assert.equal('side' in placeDraft(inside, null).chain, false);
+  assert.ok(Object.is(offsetDraft(inside, '0').chain.offset, 0));
+  assert.equal(offsetDraft(inside, '-1,25').chain.offset, -1.25);
+  assert.equal('offset' in offsetDraft(offsetDraft(inside, '2'), ' ').chain, false);
+  for (const bad of ['x', 'Infinity', '1e999']) assert.equal(offsetDraft(inside, bad), null, bad);
+  // Choices are not picks: they leave the undo steps alone.
+  assert.equal(offsetDraft(inside, '2').steps.length, draft.steps.length);
+});
+
+test('opening or closing a chain clears what its side meant; undo brings it back', () => {
+  let draft = pickChain(startDraft(itemsOf({}, null), 'chain'), open3);
+  draft = offsetDraft(placeDraft(extendDraft(draft, 'endExtension', '2'), 'inside'), '0.5');
+  // A path change that keeps the chain open keeps every choice.
+  const longer = pickChain(draft, {edges:[...open3.edges, 'edge-7'], closed:false, reversed:false});
+  assert.deepEqual([longer.chain.side, longer.chain.offset, longer.chain.endExtension], ['inside', 0.5, 2]);
+  assert.equal(longer.message, undefined);
+  for (const closed of [closeDraft(longer, {edges:[...longer.chain.edges, 'edge-8'], closed:true}),
+    pickChain(longer, {edges:[...longer.chain.edges, 'edge-8'], closed:true, reversed:false})]) {
+    assert.equal(closed.chain.closed, true);
+    for (const key of ['side', 'offset', 'startExtension', 'endExtension']) assert.equal(key in closed.chain, false, key);
+    assert.match(closed.message, /cleared/);
+    assert.deepEqual(undoPick(closed).chain, longer.chain);
+  }
+  // A chain with no side or offset closes without a word.
+  const plain = closeDraft(pickChain(startDraft(itemsOf({}, null), 'chain'), open3), {edges:[...open3.edges, 'edge-8'], closed:true});
+  assert.equal(plain.message, undefined);
+  // Fields the editor does not know travel with the path.
+  const extra = pickChain(pickChain(startDraft(itemsOf({}, null), 'chain'), {...loop4, tag:'kept'}), {...loop4, edges:['edge-0']});
+  assert.equal(extra.chain.tag, 'kept');
+});
+
+test('opening a saved chain and applying it unchanged writes it back as it was', () => {
+  for (const saved of [{...open3, offset:0}, {...loop4, side:'on', offset:0}, {...open3, startExtension:0, side:'outside'}, {...open3}]) {
+    const targets = {...others, chains:[saved, loop4]};
+    const items = itemsOf(targets, null);
+    const out = applyDraft(targets, items, startDraft(items, 'chain', 0));
+    assert.deepEqual(out.targets.chains, [saved, loop4], JSON.stringify(saved));
+    assert.equal(ready(startDraft(items, 'chain', 0), contour), true);
+  }
+});
+
+test('the commit says what it does', () => {
+  const items = itemsOf({faces:[1], chains:[open3]}, null);
+  assert.equal(commitLabel(startDraft(items, 'chain')), 'Add chain');
+  assert.equal(commitLabel(startDraft(items, 'faces')), 'Add face set');
+  assert.equal(commitLabel(startDraft(items, 'chain', 0)), 'Apply changes');
+  assert.equal(commitLabel(startDraft(items, 'faces', 0)), 'Apply changes');
+});
+
+test('a placed chain reads its side and offset, never its ids', () => {
+  const items = itemsOf({chains:[{...loop4, side:'inside', offset:0.5}, {...open3, side:'on', offset:-1}, {...open3, offset:0}]}, null);
+  const labels = rowsOf(items).map((r) => rowLabel(r, contour, false));
+  assert.deepEqual(labels, ['Closed chain · 4 edges · inside · offset +0.5 mm', 'Open chain · 3 edges · center · offset -1 mm', 'Open chain · 3 edges · offset 0 mm']);
+  for (const label of labels) assert.doesNotMatch(label, /edge-|face-/);
+});

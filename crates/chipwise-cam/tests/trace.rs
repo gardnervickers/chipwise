@@ -195,9 +195,7 @@ fn a_tangential_extension_runs_a_trace_past_both_ends() {
                     chains: vec![chipwise_cam::GeometryChain {
                         edges: vec!["edge-6".into()],
                         closed: false,
-                        reversed: false,
-                        start_extension: 0.0,
-                        end_extension: 0.0,
+                        ..Default::default()
                     }],
                     ..Default::default()
                 },

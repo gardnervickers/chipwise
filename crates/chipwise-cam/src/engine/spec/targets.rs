@@ -365,6 +365,11 @@ pub fn chain_extensions(kind: OpKind) -> bool {
     matches!(kind, OpKind::Trace | OpKind::OutsideProfile)
 }
 
+/// Methods that take a cutter side and signed offset on each guide chain.
+pub fn chain_placement(kind: OpKind) -> bool {
+    kind == OpKind::OutsideProfile
+}
+
 /// Methods that interpret closed stock contours as the blank's XY limits.
 pub fn stock_contours(kind: OpKind) -> bool {
     matches!(

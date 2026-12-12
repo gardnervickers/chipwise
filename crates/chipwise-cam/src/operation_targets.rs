@@ -26,7 +26,7 @@ mod guide_chains;
 pub use area_chains::OpenClosure;
 mod edge_faces;
 mod edge_loop;
-pub use edge_loop::GeometryChain;
+pub use edge_loop::{ChainSide, GeometryChain};
 pub(crate) mod roughing;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -348,6 +348,18 @@ fn resolve_geometry(
         if !supported.contains(&form) {
             return Err(format!("{kind} does not accept {form} chains."));
         }
+        if chain.has_placement() {
+            if !spec::targets::chain_placement(kind) {
+                return Err(format!("{kind} takes no cutter side or offset on a chain."));
+            }
+            // Guide offsets are proven only in the setup's own plane.
+            if operation.orientation.is_some() {
+                return Err("A chain side or offset needs the setup's own tool axis.".into());
+            }
+        }
+    }
+    if targets.stock_chains.iter().any(GeometryChain::has_placement) {
+        return Err("A stock contour takes no cutter side or offset.".into());
     }
     if targets.open_closure.is_some()
         && (spec::targets::chain_closures(kind).is_empty()

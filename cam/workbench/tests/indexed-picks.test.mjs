@@ -51,8 +51,11 @@ test('From part at 28° lets the tilted floor be picked only from its outward si
   assert.equal(aimAtCursor(pointer).rungs[0].rung, 'oneFace');
   click(pointer);
   assert.deepEqual(targetsOf(op), {faces:['face-16']});
+  // The face is now a face set of the Geometry list: a second click from
+  // the features box neither takes it off nor lists it again.
   click(pointer);
-  assert.deepEqual(targetsOf(op), {});
+  assert.deepEqual(targetsOf(op), {faces:['face-16']});
+  S.pending.get(op.id).targets = {};
   assert.equal(tilted.looks, 'sloped');
   for (const orientation of [null, {kind:'tool_axis', axis:[0,c,-s]}]) {
     op.orientation = orientation;

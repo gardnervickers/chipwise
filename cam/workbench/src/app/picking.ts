@@ -5,9 +5,9 @@
 // suggestions fill the settings pane. Picking a zero, an axis, a value off
 // the part or a height works the same way, each while its box is on.
 import { api } from '../api.ts';
-import { alongAxis, pickAt, picksOf, withoutEntries } from '../../contracts/picks.js';
+import { alongAxis, faceKey, keepFaceSets, pickAt, picksOf, withoutEntries } from '../../contracts/picks.js';
 import { accepts, withTarget } from '../../contracts/proposals.js';
-import { chainEnds, chainPreview, chainsFor } from '../../contracts/chains.js';
+import { chainPreview, chainsFor } from '../../contracts/chains.js';
 import { Ladder, RUNG_WORDS, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../../contracts/ladder.js';
 import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
@@ -18,7 +18,8 @@ import { activeDial, pickDialFace, syncDial } from './angle.ts';
 import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
 import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
-import { activeChain, chainAction, chainPick, displayedChain, loopName } from './chains.ts';
+import { activeChain, chainPick, loopName } from './chains.ts';
+import { geometryAim, geometryClick, geometryLive, partScene, reverseSavedChain, savedFaces, undoGeometryPick } from './geometry.ts';
 import { pickFree, select, setSelection } from './select.ts';
 import { aFromPick, editSetup, panelNumber, pickSetupAxisDone, setupOf, stockHandles, stockNow, axisMapOf } from './setup.ts';
 import { orient, withPending } from './edits.ts';
@@ -37,13 +38,15 @@ export function openOp() {
 export function targetsOf(op: any) { return S.pending.get(op.id)?.targets ?? op.targets ?? {}; }
 
 // Picking runs while a selection box on the Geometry tab is switched on:
-// the Cut box (S.cutLive, on as the tab opens), a chain being drawn in it,
-// or another pick list (S.live). Then the view shows the bare part and the chip.
+// the features box (S.cutLive), the stock contours box, another pick list
+// (S.live), or the face set or chain being drawn in the tab's list. None is
+// on as the tab opens: each starts from its own box or Add geometry.
 export function pickBox(op: any) {
   if (!op || S.geometryTab !== op.id) return null;
-  if (activeChain(op)?.into === 'stock') return 'stock';
-  if (S.cutLive === op.id || activeChain(op)) return 'cut';
-  return S.live?.op === op.id && !S.live.slot ? S.live.key : null;
+  if (activeChain(op)) return 'stock';
+  if (S.cutLive === op.id) return 'cut';
+  if (S.live?.op === op.id && !S.live.slot) return S.live.key;
+  return geometryLive(op) ? 'geometry' : null;
 }
 
 // The Select type a click on the part takes for this toolpath: the one
@@ -56,55 +59,47 @@ export function pickMode(op: any) {
   return t?.featureKinds?.length ? 'pockets' : t?.faces?.length ? 'faces' : null;
 }
 
+// With the Geometry tab open the view shows the bare part and what the
+// toolpath has picked on it, whether or not a box takes clicks.
 export function syncPicking() {
   const op = openOp();
-  const on = Boolean(pickBox(op));
-  if (on && op.orientation?.kind === 'rotary' && !op.readouts?.selectionFrame) previewPickAxis(op);
-  if (viewport.picking !== on) {
-    viewport.setPicking(on);
-    viewport.setHighlight(selectionFaces());
-    showChain(displayedChain(openOp()));
-  }
+  const box = pickBox(op);
+  if (box && op.orientation?.kind === 'rotary' && !op.readouts?.selectionFrame) previewPickAxis(op);
+  const shown = Boolean(box || op && S.geometryTab === op.id);
+  if (viewport.picking !== shown) viewport.setPicking(shown);
+  // Drawn again only when what it shows can have changed, so the lines a
+  // hover drew stay until the pointer moves.
+  const key = shown ? JSON.stringify([op.id, box, S.job?.rev, targetsOf(op), S.geo, S.geoSave, Boolean(S.valuePick), Boolean(S.orientPick),
+    S.features.get(S.doc.opSetup.get(op.id))?.length]) : null;
+  if (key !== (S.pickShown ?? null)) { S.pickShown = key; showPicks(); }
 }
 
-// Opening the Geometry tab switches its Cut box on, as Fusion's first
-// selection box is live when its tab opens; Done or a click elsewhere
-// switches it off, and a click on the box back on.
+// Opening the Geometry tab lists what the toolpath has; nothing takes
+// clicks until a box is switched on or Add geometry starts an item.
 export function onPickStep(op: any) {
-  const entering = op && S.geometryTab !== op.id;
   S.geometryTab = op?.id ?? null;
-  if (entering && !S.cutLive && !S.chain && !S.live) S.cutLive = op.id;
-  // Leaving the Geometry tab ends any picking.
+  // Leaving the Geometry tab ends any picking; a draft waits for the tab.
   if (!op && (S.cutLive || S.chain || S.live && !S.live.slot)) { S.cutLive = null; S.chain = null; if (!S.live?.slot) S.live = null; }
   syncPicking();
 }
 
-// While a toolpath's picks are being made, a chip over the view says what a
-// click takes and how many picks it has, with the one way out.
-export interface PickChip {what: string, state: string, chain: null | {canJoin: boolean, joined: boolean, valid: boolean, saving: boolean, label: string}}
+// While features, stock contours or another pick list take clicks, a chip
+// over the view says what a click takes and how many picks it has, with
+// the one way out. The item drawn in the Geometry tab's list has its own
+// actions there.
+export interface PickChip {what: string, state: string}
 export function pickChip(): PickChip | null {
   const op = viewport?.picking && openOp();
-  if (!op) return null;
-  const draft = activeChain(op);
-  const mode = draft?.mode;
-  const box = pickBox(op);
+  const box = op && pickBox(op);
+  if (!box || box === 'geometry') return null;
+  const picker = activeChain(op);
   const t = targetsOf(op);
   const field = box !== 'cut' && box !== 'stock' && S.manifest!.fields(op.kind).find((f: any) => f.key === box);
-  const count = field ? 0 : picksFor(op).length + (t.chains?.length ?? 0);
-  const what = box === 'stock' ? 'Picking stock contours' : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
-  const spec = S.manifest!.kind(op.kind)?.schema?.targets;
-  const path = draft?.path;
-  let state = count ? `${count} picked` : 'Nothing picked';
-  let chain: PickChip['chain'] = null;
-  if (draft && draft.mode !== 'loop' && draft.into !== 'stock') {
-    // The draft's state and its three actions, in fixed places.
-    const edges = path ? `${path.edges.length} edge${path.edges.length === 1 ? '' : 's'}` : 'No edges yet';
-    state = draft.message || (path ? `${path.closed ? 'Closed loop' : draft.join ? 'Closed by a line' : 'Open chain'} · ${edges}` : edges);
-    const canJoin = Boolean(path && !path.closed && spec?.chainClosures?.includes('join'));
-    const valid = Boolean(path && !draft.saving && !draft.invalid && (draft.join || spec?.chainKinds?.includes(path.closed ? 'closed' : 'open')));
-    chain = {canJoin, joined:Boolean(draft.join), valid, saving:Boolean(draft.saving), label:draft.index == null ? 'Add chain' : 'Save chain'};
-  } else if (draft?.message) state = draft.message;
-  return {what, state, chain};
+  const setup = S.doc.opSetup.get(op.id);
+  // Faces are counted as face sets in the list, not here.
+  const count = box === 'stock' ? t.stockChains?.length ?? 0 : field ? 0 : featurePicks(op).length;
+  const what = box === 'stock' ? 'Picking stock contours' : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : 'Picking features';
+  return {what, state:picker?.message || (count ? `${count} picked` : 'Nothing picked')};
 }
 
 // Done on the pick chip.
@@ -112,7 +107,6 @@ export function pickDone() {
   S.chain = null;
   S.cutLive = null;
   if (!S.live?.slot) S.live = null;
-  viewport.setLines();
   update();
 }
 
@@ -138,12 +132,7 @@ export function aimAtCursor(detail: any): any {
   const r = viewport.canvas.getBoundingClientRect();
   const edge = ladder.nearestEdge((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, edgesOnly || activeChain(op) ? 12 : 6, (p: any) => viewport.seen(p));
   if (activeChain(op)) {
-    // In loop mode the cursor names the whole loop a click would take.
-    // A click takes the edge's tangent chain, as Fusion's does; Alt takes the edge alone.
-    if (S.chain.mode !== 'loop') {
-      const chain = S.chain.mode === 'manual' && edge && !detail.alt ? ladder.chain(edge) : null;
-      return {hit, feature:chain ?? edge, rung:chain ? 'chain' : 'oneEdge', rungs:[]};
-    }
+    // Picking stock contours, the cursor names the whole loop a click would take.
     const rungs = loopOptions(op, edge, hit?.face, detail);
     const spot = `loop|${rungs.map((o) => o.face).join()}|${op.id}`;
     if (S.rung?.spot !== spot) S.rung = {spot, index:0};
@@ -180,6 +169,8 @@ export function aimAtCursor(detail: any): any {
 
 // Tab steps the ladder at the cursor; Shift-Tab steps back.
 export function stepRung(back: boolean) {
+  // The draft in the Geometry tab takes one face or edge at a time.
+  if (pickBox(openOp()) === 'geometry') return false;
   const aim = S.lastHover && aimAtCursor(S.lastHover);
   if (!aim?.rungs || aim.rungs.length < 2) return false;
   S.rung.index = (aim.index + (back ? aim.rungs.length - 1 : 1)) % aim.rungs.length;
@@ -238,6 +229,21 @@ export function picksFor(op: any) {
   return picksOf(S.manifest, S.features.get(setup), targetsOf(op), geoOf(setup));
 }
 
+// The picks the features box holds: all but faces, which are the Geometry
+// list's face sets and are changed only there.
+export function featurePicks(op: any) {
+  const setup = S.doc.opSetup.get(op.id);
+  return picksOf(S.manifest, S.features.get(setup), {...targetsOf(op), faces:[]}, geoOf(setup));
+}
+
+// Whether the Geometry tab shows the features box: for a kind that takes
+// recognized features, or edges with no chains in the list to draw them,
+// and wherever it still holds picks, so they stay listed and removable.
+export function featuresBox(op: any) {
+  const t = S.manifest!.kind(op.kind)?.schema?.targets;
+  return Boolean(t?.featureKinds?.length || t?.edges?.length && !t.chainKinds?.length || featurePicks(op).length);
+}
+
 // A rejected selection can leave an indexed operation without its frame.
 // Ask the machine for the axis once for this revision, including its table
 // sign and mounting. Never guess the direction from the angle alone.
@@ -278,7 +284,8 @@ function pickAxes(op: any) {
 
 const dot = (a: number[], b: number[]) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 
-function pickProblem(op: any, feature: any) {
+// Why the open toolpath can't take this feature or face, or null.
+export function pickProblem(op: any, feature: any) {
   const axes = pickAxes(op);
   if (!axes && (feature.normal || feature.axis)) {
     return S.job?.planning ? 'Waiting for the tool direction' : 'Tool direction unavailable';
@@ -309,11 +316,21 @@ export function targetFaces(op: any) {
 }
 
 // The faces lit as picked: the free selection, or while a toolpath's picks
-// are being made, what it cuts (its chains are drawn as lines instead).
+// are shown, what it cuts (its chains are drawn as lines instead).
 export function selectionFaces() {
   if (S.sel) return S.sel.ids.flatMap((id: string) => featureById(id)?.faces ?? []);
   const op = viewport.picking && openOp();
-  return op ? facesOf(S.doc.opSetup.get(op.id), {...targetsOf(op), chains:[]}) : [];
+  return op ? savedFaces(op) : [];
+}
+
+// The open toolpath's picks on the part (geometry.ts partScene), with what
+// the pointer is over: faces lit faintly, edges as lines.
+export function showPicks(hoverFaces: any[] = [], hoverLines: any[] = []) {
+  const op = viewport.picking && openOp();
+  if (!op) { viewport.setHighlight(selectionFaces(), hoverFaces); viewport.setLines(hoverLines); return; }
+  const scene = partScene(op);
+  viewport.setHighlight(scene.saved, [...scene.hover, ...hoverFaces], scene.draft);
+  viewport.setLines([...scene.savedLines, ...hoverLines], scene.labels, scene.draftLines, scene.proposed);
 }
 
 // ---------- the tag at the cursor ----------
@@ -336,12 +353,12 @@ function tagFor(feature: any, rung: string, loop: any) {
   return {text:pickName(feature), word, on, light:true};
 }
 
-function canvasPoint(detail: any) {
+export function canvasPoint(detail: any) {
   const r = viewport.canvas.getBoundingClientRect();
   return {x:detail.x - r.left + 16, y:detail.y - r.top + 14};
 }
 
-function hideLens() { if (lensSig.value) lensSig.value = null; }
+export function hideLens() { if (lensSig.value) lensSig.value = null; }
 
 function showTag(detail: any, aim: any) {
   const {feature, hit} = aim;
@@ -373,7 +390,7 @@ export function hover(detail: any) {
   if (!detail) {
     hideLens();
     if (S.heightGhost) { S.heightGhost = null; syncPlanes(); }
-    if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); showChain(displayedChain(openOp())); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
+    if (S.hover || S.geoAim) { S.hover = S.geoAim = null; showPicks(); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
   // Picking a value off the part: the edge or face it would come from
@@ -412,22 +429,22 @@ export function hover(detail: any) {
   if (idle && !pickBox(idle)) {
     // Nothing to pick into: no tags, nothing lit.
     hideLens();
-    if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); showChain(displayedChain(idle)); lightChips([]); }
+    if (S.hover || S.geoAim) { S.hover = S.geoAim = null; showPicks(); lightChips([]); }
     viewport.canvas.style.cursor = 'grab';
     return;
   }
+  if (idle && pickBox(idle) === 'geometry') { geometryAim(idle, detail); return; }
   const aim = aimAtCursor(detail);
   const {feature} = aim;
   const tag: any = showTag(detail, aim);
   const op = openOp();
   const chain = activeChain(op);
   const loop = aim.loop;
-  const key = `${feature?.id}:${tag?.light}:${chain?.mode ?? ''}:${loop?.edges.join() ?? ''}`;
+  const key = `${feature?.id}:${tag?.light}:${chain ? 'stock' : ''}:${loop?.edges.join() ?? ''}`;
   if (key !== S.hover?.key) {
     S.hover = feature || loop ? {id:feature?.id, key} : null;
     const edge = feature && S.manifest!.feature(feature.kind).address === 'edges';
-    viewport.setHighlight(selectionFaces(), loop ? [aim.rim] : tag?.light && !edge && !chain ? feature.faces ?? [] : []);
-    showChain(displayedChain(op), loop ? edgeLines(loop) : tag?.light && edge ? edgeLines(feature) : []);
+    showPicks(loop ? [aim.rim] : tag?.light && !edge && !chain ? feature.faces ?? [] : [], loop ? edgeLines(loop) : tag?.light && edge ? edgeLines(feature) : []);
     viewport.canvas.style.cursor = tag?.light || loop ? 'pointer' : feature ? 'not-allowed' : 'grab';
     lightChips(feature ? feature.edges ?? [feature.id] : []);
   }
@@ -451,12 +468,13 @@ export function click(detail: any) {
   const open = openOp();
   if (open && !pickBox(open) && !S.live?.slot) return;
   if (viewport.markAt(detail.x, detail.y)) return;
+  const op = openOp();
+  if (op && pickBox(op) === 'geometry') { geometryClick(op, detail); return; }
   const at = aimAtCursor(detail);
   const {hit, feature} = at;
-  const op = openOp();
   // The arrow on a picked open chain flips the side it cuts, as Fusion's red arrow does.
   const flip = op && pickBox(op) === 'cut' ? arrowAt(op, detail) : null;
-  if (flip != null) { chainAction(op, 'chain-reverse', {index:flip}); return; }
+  if (flip != null) { reverseSavedChain(op, flip); return; }
   if (activeChain(op)) { chainPick(op, feature, hit?.face, at.loop); return; }
   const live = op && liveField(op);
   const info = live?.control.pick && S.live?.slot && heightsOf(op);
@@ -498,9 +516,12 @@ export function click(detail: any) {
 // one plan, not one per click.
 function togglePick(op: any, feature: any, single = false) {
   const before = targetsOf(op);
-  // A click on what is picked takes that pick off, however it was picked.
-  const picked = pickAt(picksFor(op), feature);
+  // A click on what the box holds takes that pick off, however it was picked.
+  const picked = pickAt(featurePicks(op), feature);
   if (picked) { setTargets(op, withoutEntries(before, picked.entries)); return; }
+  // Faces the list's face sets hold are neither taken off nor taken again here.
+  const held = new Set((before.faces ?? []).map(faceKey));
+  if (S.manifest!.feature(feature.kind)?.address === 'faces' && (feature.faces ?? []).every((f: any) => held.has(faceKey(f)))) return;
   let next = withTarget(S.manifest, before, feature);
   // Same diameter: every other hole of its size along the tool, as Fusion's
   // Select same diameter. Off, a click takes the one hole under it.
@@ -515,7 +536,16 @@ function togglePick(op: any, feature: any, single = false) {
       if (!pickAt(picksOf(S.manifest, S.features.get(setup), next, geoOf(setup)), other)) next = withTarget(S.manifest, next, other);
     }
   }
-  setTargets(op, next);
+  setTargets(op, withNewFaces(before, next));
+}
+
+// Targets after a pick from outside the list: faces it adds, each once
+// however it is spelled, make one new face set after those already held,
+// and the sizes never go stale.
+export function withNewFaces(before: any, next: any) {
+  const seen = new Set<string>();
+  const faces = (next.faces ?? []).filter((id: any) => !seen.has(faceKey(id)) && Boolean(seen.add(faceKey(id))));
+  return keepFaceSets(before, faces.length ? {...next, faces} : next);
 }
 
 // The lowest height a feature reaches: a pocket's floor.
@@ -551,12 +581,14 @@ export function setTargets(op: any, next: any) {
 }
 
 // Backspace while picking takes the last pick off, so a wrong pick never
-// leaves the toolpath stuck: its chip's × does the same for any pick.
+// leaves the toolpath stuck: its chip's × does the same for any pick. In
+// the item being drawn in the Geometry tab, it takes back the last click.
 export function removeLastPick() {
   const op = openOp();
+  if (op && pickBox(op) === 'geometry') return undoGeometryPick(op);
   if (!op || pickBox(op) !== 'cut') return false;
-  const setup = S.doc.opSetup.get(op.id);
-  const last = picksOf(S.manifest, S.features.get(setup), targetsOf(op), geoOf(setup)).at(-1);
+  // Face sets are the list's own: the features box takes back features.
+  const last = featurePicks(op).at(-1);
   if (!last) return false;
   setTargets(op, withoutEntries(targetsOf(op), last.entries));
   return true;
@@ -569,7 +601,7 @@ export function untarget(op: any, entries: any) {
 
 // The camera stays where it is: what was clicked is already in view.
 function refreshPicks(op: any) {
-  viewport.setHighlight(selectionFaces(), viewport.lit?.[1] ?? []);
+  showPicks(viewport.lit?.[1] ?? []);
   if (S.selected === op.id) update();
 }
 
@@ -640,24 +672,6 @@ function toggleLive(op: any, live: any, feature: any) {
 
 // ---------- chains drawn on the part ----------
 
-// An edge, or each edge of a chain, as a polyline in the setup frame.
-export function showChain(path: any, hoverLines: any[] = [], focus = false) {
-  const op = openOp();
-  const saved = pickedLines(op);
-  if (!path) { viewport.setLines([...saved, ...hoverLines]); return; }
-  const spec = op && S.manifest!.kind(op.kind)?.schema?.targets;
-  // When the operation has its own chart, setup XY alone cannot identify
-  // its physical left side. The planner owns the chart projection.
-  const area = Boolean(spec?.chainClosures?.length);
-  const edges = ladderOf(viewport.active)?.edges ?? [];
-  const joined = !path.closed && (S.chain?.path === path ? S.chain.join : targetsOf(op ?? {}).openClosure === 'join');
-  const {lines, labels} = chainPreview(edges, path, !op?.orientation && area && !joined, !area);
-  const join = joined ? chainEnds(edges, path) : null;
-  // A chain closed by a line bounds an area: no start, end or stock side to name.
-  viewport.setLines([...saved, ...lines, ...(join ? [join] : []), ...hoverLines], joined ? [] : labels);
-  if (focus) viewport.dive([], lines.flat());
-}
-
 // The picked open chain whose direction arrow is under the cursor, by index.
 function arrowAt(op: any, detail: any) {
   const edges = ladderOf(viewport.active)?.edges ?? [];
@@ -672,17 +686,6 @@ function arrowAt(op: any, detail: any) {
     if (Math.hypot(tip.x - (detail.x - r.left), tip.y - (detail.y - r.top)) < 14) return i;
   }
   return null;
-}
-
-// While its picks are being made, a toolpath's saved chains stay drawn.
-function pickedLines(op: any) {
-  if (!op || !viewport.picking) return [];
-  const edges = ladderOf(viewport.active)?.edges ?? [];
-  const joined = targetsOf(op).openClosure === 'join';
-  return [...chainsFor(withPending(op)), ...(targetsOf(op).stockChains ?? [])].flatMap((chain: any) => {
-    const ends = joined && !chain.closed ? chainEnds(edges, chain) : null;
-    return [...chainPreview(edges, chain, false, false).lines, ...(ends ? [ends] : [])];
-  });
 }
 
 export function edgeLines(feature: any) {

@@ -1,0 +1,257 @@
+// The Geometry tab's draft driven through the workbench's actual hover,
+// click, key and save handlers on a 10 mm square coupon, with a viewport
+// that records what it is asked to draw and a server that answers in turn.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Manifest } from '../contracts/manifest.js';
+
+globalThis.document ??= {addEventListener() {}, querySelector() { return null; }, visibilityState:'hidden', activeElement:null};
+globalThis.location ??= {origin:'http://127.0.0.1/'};
+const { S, jobState, lensSig, setViewport } = await import('../src/app/state.ts');
+const { click, featuresBox, hover, onPickStep, pickBox, pickChip, removeLastPick, targetsOf, untarget } = await import('../src/app/picking.ts');
+const { withoutTarget } = await import('../contracts/proposals.js');
+const geo = await import('../src/app/geometry.ts');
+const { applyDraft, startDraft } = await import('../src/lib/geometryEdit.ts');
+const { api } = await import('../src/api.ts');
+
+// A square floor 0..10 in X and Y, its rim as four edges, an upright wall
+// face, another floor, and an edge 30 mm away touching nothing.
+const at = {0:[0, 0, 0], 1:[10, 0, 0], 2:[10, 10, 0], 3:[0, 10, 0], 4:[40, 0, 0], 5:[50, 0, 0]};
+const edge = (n, a, b) => ({id:`edge-${n}`, kind:'edge', vertices:[a, b], faces:['face-1'], points:[at[a], at[b]]});
+const face = (id, normal, looks) => ({id, kind:'plane', shape:'plane', faces:[id], normal, looks});
+const edges = [edge(0, 0, 1), edge(1, 1, 2), edge(2, 2, 3), edge(3, 3, 0), edge(4, 4, 5)];
+const features = [face('face-1', [0, 0, 1], 'up'), face('face-2', [0, 1, 0], 'upright'), face('face-3', [0, 0, 1], 'up'), ...edges];
+const points = (...ids) => ids.map((id) => edges.find((e) => e.id === id).points);
+const length = (lines) => lines.reduce((sum, [a, b]) => sum + Math.hypot(...a.map((v, i) => v - b[i])), 0);
+
+// Screen pixels are 10 per mm; the pointer is over the given part point.
+const pointer = (x, y) => ({x:x * 10, y:y * 10});
+const view = {
+  active:'top', layers:{}, picking:false, lit:[[], [], []], lines:null, under:null,
+  canvas:{getBoundingClientRect:() => ({left:0, top:0}), style:{}},
+  pick() { return this.under == null ? null : {face:this.under}; },
+  project:(p) => ({x:p[0] * 10, y:p[1] * 10}), seen:() => true, markAt:() => null,
+  setPicking(on) { this.picking = on; },
+  setHighlight(saved = [], hover = [], draft = []) { this.lit = [saved, hover, draft]; },
+  setLines(saved = [], labels = [], draft = [], proposed = []) { this.lines = {saved, labels, draft, proposed}; },
+  setEditing() {}, setAxis() {}, previewTool() {}, setBodyLook() {}, setSnaps() {}, setPlanes() {}, setTurn() {},
+};
+setViewport(view);
+
+function open() {
+  const op = {id:'trace', kind:'trace', name:'Trace', params:{}, targets:{}};
+  const setup = {id:'top', frame:{rotation:[[1, 0, 0], [0, 1, 0], [0, 0, 1]]}, ops:[op]};
+  const manifest = new Manifest({
+    toolpathKinds:[{id:'trace', name:'Trace floors', schema:{targets:{faces:['floor'], chainKinds:['open', 'closed'], chainExtensions:true}}}],
+    featureKinds:[{id:'plane', label:'Plane', address:'faces', generic:true}, {id:'edge', label:'Edge', address:'edges'}],
+    operationRoute:[{id:'geometry', label:'Geometry', targets:true}],
+  });
+  Object.assign(S, jobState('test'), {manifest, selected:op.id, job:{jobId:'test', rev:1, setups:[setup]},
+    doc:{ops:new Map([[op.id, op]]), opSetup:new Map([[op.id, setup.id]])}});
+  S.features.set(setup.id, features);
+  Object.assign(view, {picking:false, lit:[[], [], []], lines:null, under:null});
+  lensSig.value = null;
+  onPickStep(op);
+  return op;
+}
+const draftOf = (op) => geo.geometryEditor(op).draft;
+const start = (op, kind) => geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:startDraft(geo.geometryItems(op), kind)});
+const flush = async () => { for (let i = 0; i < 4; i++) await new Promise(setImmediate); };
+// What GeometryEditor's Add or Save does with the draft.
+const add = (op) => geo.geometryTargets(op, {...applyDraft(targetsOf(op), geo.geometryItems(op), draftOf(op)), applied:draftOf(op)});
+
+test('the tab shows the part and its picks but takes no clicks until Add geometry starts one item', () => {
+  const op = open();
+  assert.equal(view.picking, true);
+  assert.equal(pickBox(op), null);
+  assert.equal(S.cutLive, null);
+  click(pointer(5, 0));
+  assert.deepEqual(op.targets, {});
+  start(op, 'chain');
+  assert.equal(pickBox(op), 'geometry');
+  // The draft has its own actions in the list: no picking chip and Done over the view.
+  assert.equal(pickChip(), null);
+  // Another box takes the clicks; the draft waits, then a press on it takes them back.
+  S.cutLive = op.id;
+  assert.equal(pickBox(op), 'cut');
+  geo.resumeGeometry(op);
+  assert.equal(pickBox(op), 'geometry');
+  assert.equal(S.cutLive, null);
+});
+
+test('a chain grows by the shortest route from either open end to the one edge pointed at', () => {
+  const op = open();
+  start(op, 'chain');
+  hover(pointer(5, 0));
+  assert.equal(lensSig.value.title, 'Edge');
+  assert.deepEqual(view.lines.proposed, points('edge-0'));
+  click(pointer(5, 0));
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+  assert.deepEqual(view.lines.draft.slice(0, 1), points('edge-0'));
+  assert.deepEqual(view.lit[2], []);
+  // The far side: two 10 mm routes tie, either way 20 mm and two edges.
+  hover(pointer(5, 10));
+  assert.equal(view.lines.proposed.length, 2);
+  assert.equal(length(view.lines.proposed), 20);
+  assert.ok(view.lines.proposed.some((l) => l === edges[2].points));
+  // An edge joined to neither end is refused, and a click on it changes nothing.
+  hover(pointer(45, 0));
+  assert.equal(lensSig.value.no, 'Not joined to this chain');
+  assert.deepEqual(view.lines.proposed, []);
+  click(pointer(45, 0));
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+  assert.equal(draftOf(op).message, 'Not joined to this chain');
+  click(pointer(10, 5));
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0', 'edge-1']);
+  // Auto close offers the two remaining sides; pointing at it, off the
+  // part, draws them offered.
+  hover(null);
+  assert.deepEqual(view.lines.proposed, []);
+  const closing = geo.closingRoute(op);
+  assert.equal(closing.closed, true);
+  assert.deepEqual([...closing.edges].sort(), ['edge-0', 'edge-1', 'edge-2', 'edge-3']);
+  geo.geometryListHover(op, {chain:closing, closing:true});
+  assert.deepEqual(new Set(view.lines.proposed), new Set(points('edge-2', 'edge-3')));
+  geo.geometryListHover(op, null);
+  // Backspace takes back one click at a time; Esc drops the draft. Nothing was saved.
+  assert.equal(removeLastPick(), true);
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+  removeLastPick();
+  assert.equal(draftOf(op).chain, null);
+  assert.equal(removeLastPick(), true);
+  assert.equal(geo.cancelGeometry(op), true);
+  assert.equal(draftOf(op), null);
+  assert.deepEqual(op.targets, {});
+});
+
+test('with no closed chains taken, Auto close is never offered', () => {
+  const op = open();
+  S.manifest.kind('trace').schema.targets.chainKinds = ['open'];
+  start(op, 'chain');
+  click(pointer(5, 0));
+  click(pointer(10, 5));
+  click(pointer(5, 10));
+  assert.equal(draftOf(op).chain.edges.length, 3);
+  assert.equal(geo.closingRoute(op), null);
+});
+
+test('faces: only those the toolpath takes, one set saved on Add, a refused save keeps the draft', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const op = open();
+  start(op, 'faces');
+  view.under = 'face-2';
+  hover(pointer(5, 5));
+  assert.equal(lensSig.value.no, 'Not for Trace floors');
+  click(pointer(5, 5));
+  assert.deepEqual(draftOf(op).faces, []);
+  view.under = 'face-1';
+  click(pointer(5, 5));
+  assert.deepEqual(draftOf(op).faces, ['face-1']);
+  assert.deepEqual(view.lit[2], ['face-1']);
+  assert.deepEqual(op.targets, {});
+
+  const sent = [];
+  api.commands = async (id, commands) => { sent.push(commands); throw Object.assign(new Error('Those faces are not floors.'), {status:422}); };
+  const draft = draftOf(op);
+  add(op);
+  assert.equal(geo.geometrySaving(op), true);
+  click(pointer(5, 5));
+  assert.deepEqual(draftOf(op).faces, ['face-1'], 'no picks while saving');
+  await flush();
+  assert.deepEqual(sent, [[{action:'edit', target:'trace', body:{targets:{faces:['face-1']}}}]]);
+  assert.equal(geo.geometrySaving(op), false);
+  assert.deepEqual(draftOf(op).faces, draft.faces);
+  assert.equal(draftOf(op).message, 'Those faces are not floors.');
+  assert.deepEqual(op.targets, {});
+
+  api.commands = async (id, commands) => { sent.push(commands); op.targets = commands[0].body.targets; return {rev:2}; };
+  add(op);
+  await flush();
+  assert.equal(draftOf(op), null);
+  assert.deepEqual(geo.geometryItems(op).faceSets, [['face-1']]);
+
+  // A second set stays its own set while the host holds exactly these faces.
+  start(op, 'faces');
+  view.under = 'face-1';
+  click(pointer(5, 5));
+  assert.equal(draftOf(op).message, 'In another face set');
+  view.under = 'face-3';
+  click(pointer(5, 5));
+  add(op);
+  await flush();
+  assert.deepEqual(geo.geometryItems(op).faceSets, [['face-1'], ['face-3']]);
+  assert.deepEqual(op.targets, {faces:['face-1', 'face-3'], faceSetSizes:[1, 1]});
+  assert.deepEqual(view.lit[0], ['face-1', 'face-3']);
+  // Pointing at a set in the list shows it alone, even with the rest hidden.
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), hideSaved:true});
+  assert.deepEqual(view.lit[0], []);
+  geo.geometryListHover(op, {faces:['face-3']});
+  assert.deepEqual(view.lit[0], ['face-3']);
+  geo.geometryListHover(op, null);
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), hideSaved:false});
+
+  // The plan for that revision refuses it: the set comes back as a draft, with why.
+  op.refusal = {title:'Nothing to cut on that face.'};
+  S.job = {...S.job, rev:2, planRevision:2, planning:false};
+  geo.checkGeometryReview(S.job);
+  assert.deepEqual(draftOf(op).faces, ['face-3']);
+  assert.equal(draftOf(op).index, 1);
+  assert.equal(draftOf(op).message, 'Nothing to cut on that face.');
+  assert.deepEqual(op.targets, {faces:['face-1', 'face-3'], faceSetSizes:[1, 1]});
+});
+
+test('a draft waits while another tab is open and takes clicks again on return', () => {
+  const op = open();
+  start(op, 'chain');
+  click(pointer(5, 0));
+  onPickStep(null);
+  assert.equal(pickBox(op), null);
+  click(pointer(10, 5));
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+  onPickStep(op);
+  assert.equal(pickBox(op), 'geometry');
+  click(pointer(10, 5));
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0', 'edge-1']);
+  assert.deepEqual(op.targets, {});
+});
+
+test('the features box shows only where the list cannot hold its picks, and keeps picks it holds', () => {
+  const op = open();
+  const t = S.manifest.kind('trace').schema.targets;
+  t.edges = ['edge'];
+  // Chains in the list draw edges: no second, empty edge box.
+  assert.equal(featuresBox(op), false);
+  op.targets = {edges:['edge-4']};
+  assert.equal(featuresBox(op), true);
+  op.targets = {features:['pocket-1']};
+  assert.equal(featuresBox(op), true);
+  op.targets = {faces:['face-1']};
+  assert.equal(featuresBox(op), false, 'faces are the list’s face sets');
+  delete t.chainKinds;
+  assert.equal(featuresBox(op), true, 'edges with no chains to draw them');
+  t.chainKinds = ['open'];
+  delete t.edges;
+  t.featureKinds = ['plane'];
+  assert.equal(featuresBox(op), true);
+});
+
+test('a features-box click never takes a face set’s face again or off, and new faces make one new set', () => {
+  const op = open();
+  S.ladder = null;
+  Object.assign(S.manifest.kind('trace').schema.targets, {featureKinds:['plane']});
+  // Unsent picks fold into this edit, so no server is needed.
+  S.pending.set(op.id, {targets:{faces:[1, 'face-2'], faceSetSizes:[1, 1]}, sent:false});
+  S.cutLive = op.id;
+  view.under = 'face-1';
+  click(pointer(5, 5));
+  assert.deepEqual(targetsOf(op), {faces:[1, 'face-2'], faceSetSizes:[1, 1]});
+  view.under = 'face-3';
+  click(pointer(5, 5));
+  assert.deepEqual(targetsOf(op), {faces:[1, 'face-2', 'face-3'], faceSetSizes:[1, 1, 1]});
+  // Its chip's × and a kind change keep the other sets as they were.
+  untarget(op, [['faces', 'face-2']]);
+  assert.deepEqual(targetsOf(op), {faces:[1, 'face-3'], faceSetSizes:[1, 1]});
+  const plane = features.find((f) => f.id === 'face-3');
+  assert.deepEqual(withoutTarget(S.manifest, {faces:['1', 'face-2', '3'], faceSetSizes:[2, 1]}, plane), {faces:['1', 'face-2']});
+  assert.deepEqual(withoutTarget(S.manifest, {faces:['1', 'face-2', '3'], faceSetSizes:[1, 2]}, plane), {faces:['1', 'face-2'], faceSetSizes:[1, 1]});
+});

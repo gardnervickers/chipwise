@@ -374,9 +374,7 @@ mod open_floor_tests {
             .map(|(id, _)| crate::GeometryChain {
                 edges: vec![format!("edge-{id}")],
                 closed: false,
-                reversed: false,
-                start_extension: 0.,
-                end_extension: 0.,
+                ..Default::default()
             })
             .collect();
         assert_eq!(rims.len(), 2);

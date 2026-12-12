@@ -3,7 +3,7 @@
 // at a time, each tab's fields drawn from the kind's schema. What went wrong
 // sits under the tab, where it can grow without moving the fields under the
 // cursor. Every edit applies at once and undoes.
-import { chainSources, chainsFor, hasChainSource, missingEdges } from '../../contracts/chains.js';
+import { chainsFor } from '../../contracts/chains.js';
 import { kindChoice } from '../../contracts/proposals.js';
 import { cutChips } from '../lib/cuts.ts';
 import { compound } from '../../contracts/compound.js';
@@ -16,7 +16,11 @@ import { activeDial, closeDial, commitAngle, dial, toggleDialTurn } from '../app
 import { cutData, indexes, needsTargets, openStep, openTab, targetSpec, opGroups } from '../app/inspect.ts';
 import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
-import { featureById, geoOf, pickMode, selectionFaces, untarget } from '../app/picking.ts';
+import { featureById, featuresBox, geoOf, pickMode, showPicks, untarget } from '../app/picking.ts';
+import { activeChain } from '../app/chains.ts';
+import { closingRoute, geometryCaps, geometryEditor, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving, geometrySources,
+  geometryTargets, resumeGeometry, setGeometryEditor } from '../app/geometry.ts';
+import { GeometryEditor } from './GeometryEditor.tsx';
 import { clock, num, rotaryDirection, sentence } from '../lib/format.ts';
 import { programmedFeeds } from '../lib/values.ts';
 import { Check, IconButton, Input, cx } from './kit.tsx';
@@ -29,7 +33,7 @@ const inFeedTable = (f: any) => f.table === 'feeds';
 
 // Pointing at a chip lights its features on the part.
 function light(ids: string[]) {
-  viewport.setHighlight(selectionFaces(), ids.flatMap((id) => featureById(id)?.faces ?? []));
+  showPicks(ids.flatMap((id) => featureById(id)?.faces ?? []));
 }
 
 function Chip({label, ids, onShow, onRemove, removeLabel}: {label: string, ids?: string[], onShow?: () => void, onRemove?: () => void, removeLabel?: string}) {
@@ -40,120 +44,64 @@ function Chip({label, ids, onShow, onRemove, removeLabel}: {label: string, ids?:
   </span>;
 }
 
-// The edge chains a toolpath cuts along, in its Cut list: each saved chain
-// as a chip (shows it; × takes it away) with Edit and Reverse, where its
-// chains come from, and how an open chain's ends close.
-function Chains({op, t, draft, known, name}: {op: any, t: any, draft: any, known: Set<string> | null, name: (c: any) => string | null}) {
-  const kinds = t?.chainKinds, closures = t?.chainClosures;
-  const targets = op.targets;
-  const saved = chainsFor({targets, resolvedTargets:op.resolvedTargets});
-  if (!kinds?.length && !saved.length) return null;
-  const sources = kinds?.length ? chainSources(S.job, op, kinds) : [];
-  const link = targets?.chainSource;
-  // In the Cut list a feature's own loops are the feature's chip.
-  const fromFeature = saved.length && !link && !targets?.chains?.length && !targets?.edges?.length && hasChainSource(targets);
-  if (fromFeature) return null;
-  const act = (cmd: string, data: any = {}) => opAction(op, `chain-${cmd}`, data);
-  const count = (chain: any) => chain.edges.length + (chain.edges.length === 1 ? ' edge' : ' edges');
-  const describe = (chain: any) => {
-    const named = name(chain);
-    return named ? `${named} · ${count(chain)}` : `${chain.closed ? 'Closed loop' : targets?.openClosure === 'join' ? 'Chain closed by a line' : 'Open chain'} · ${count(chain)}`;
-  };
-  // An area loop bounds material; only a followed or open chain has a direction.
-  const directed = (chain: any) => !chain.closed || !closures?.length;
-  const live = draft && !draft.paused ? draft : null;
-  const labels: Record<string, string> = {tangent:'Tangent', closest:'Closest boundary', parallel:'Parallel', join:'Join the ends'};
-  return <fieldset class="chains" disabled={Boolean(draft?.saving)}>
-    {saved.map((chain: any, i: number) => {
-      const lost = missingEdges(chain, known);
-      const label = describe(chain) + (chain.reversed && directed(chain) ? ' · reversed' : '');
-      return <div key={i} class="chainrow">
-        <Chip label={label} onShow={() => act('show', {index:i})} onRemove={() => act('remove', {index:i})} />
-        {lost > 0 && <span class="warn">{lost === 1 ? '1 edge' : `${lost} edges`} no longer in the model</span>}
-        <button class="btn small quiet" onClick={() => act('edit', {index:i})}>{lost ? 'Re-pick' : 'Edit'}</button>
-        {directed(chain) && !lost && <button class="btn small quiet" onClick={() => act('reverse', {index:i})}>Reverse</button>}
-      </div>;
-    })}
-    {(sources.length > 0 || link) && <div class="fld"><label>Chains from</label>
-      <select class="input" value={link ?? ''} onChange={(e) => { const v = (e.currentTarget as HTMLSelectElement).value; if (v || link) act('link', {value:v}); }}>
-        <option value="">This toolpath</option>
-        {sources.map((s: any) => <option key={s.id} value={s.id}>{s.label}</option>)}
-        {link && !sources.some((s: any) => s.id === link) && <option value={link}>Missing toolpath</option>}
-      </select></div>}
-    <div class="acts">
-      {link && saved.length > 0 && <button class="btn small quiet" onClick={() => act('detach')}>Make local copy</button>}
-      {!link && saved.length > 0 && hasChainSource(targets) && targets.chains?.length > 0 && <button class="btn small quiet" onClick={() => act('feature')}>Use feature geometry</button>}
-      {(link || saved.length > 1) && <button class="btn small quiet" onClick={() => act('clear')}>Reset to automatic</button>}
-    </div>
-    {saved.some((c: any) => !c.closed) && closures?.length > 0 && <div class="fld"><label>Open ends</label>
-      <select class="input" value={targets.openClosure ?? closures[0]} onChange={(e) => act('closure', {value:(e.currentTarget as HTMLSelectElement).value})}>
-        {closures.map((key: string) => <option key={key} value={key}>{labels[key] ?? key}</option>)}
-      </select></div>}
-    {live && t?.chainExtensions && live.path && !live.path.closed && <div class="fields">
-      {[['startExtension', 'Start extension'], ['endExtension', 'End extension']].map(([key, label]) =>
-        <div key={key} class="fld"><label>{label}</label><div class="box unit">
-          <Input class="num" value={String(live.path[key] ?? 0)} inputMode="decimal" onCommit={(v) => act('extension', {key, value:v})} /><span class="u">mm</span></div></div>)}
-    </div>}
-    {live?.ranges?.length > 1 && <div class="acts"><button class="btn small" onClick={() => act('arc')}>Use other arc</button></div>}
-    {draft?.paused && <div class="acts"><button class="btn small" onClick={() => act('resume')}>Resume chain edit</button><button class="btn small quiet" onClick={() => act('cancel')}>Discard draft</button></div>}
-  </fieldset>;
-}
-
-// The Cut list and the other pick lists of the Geometry tab. The list lit
-// is the one clicks on the part go to.
+// The Geometry tab: the face sets and edge chains the toolpath cuts, each
+// picked in its own draft (GeometryEditor); the features box, whose clicks
+// take recognized features; the stock contours box; and the other pick
+// lists. A box takes clicks once it is clicked; nothing does as the tab opens.
 function Targets({op}: {op: any}) {
-  const {kind, fields, t, lists} = targetSpec(op);
+  const {kind, t, lists} = targetSpec(op);
   const setup = S.doc.opSetup.get(op.id);
   const features = S.features.get(setup ?? viewport.active);
   const geo = geoOf(setup ?? viewport.active);
-  const cuts = cutChips(S.manifest, op.targets, features, geo);
-  const chains = chainsFor(op);
-  const needs = needsTargets(op, cuts.length > 0);
-  const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
+  const items = geometryItems(op);
+  const caps = geometryCaps(op);
+  // Faces are the list's face sets, so the features box leaves them out.
+  const cuts = cutChips(S.manifest, {...op.targets, faces:[]}, features, geo);
+  const listed = items.faceSets.length > 0 || items.origin === 'own' || items.origin === 'linked' || items.origin === 'auto';
+  const needs = needsTargets(op, cuts.length > 0 || items.faceSets.length > 0);
   // Holes only: a click takes the one hole, or with Same diameter every
   // hole of its size along the tool, as Fusion's Select same diameter.
-  const holeOnly = t?.featureKinds?.length && t.featureKinds.every((k: string) => S.manifest!.feature(k).dimensions?.includes('{dia}'));
-  const cutDraft = S.chain?.op === op.id && S.chain.into !== 'stock' ? S.chain : null;
-  const drafting = cutDraft && !cutDraft.paused ? cutDraft.mode : null;
+  const holeOnly = Boolean(t?.featureKinds?.length && t.featureKinds.every((k: string) => S.manifest!.feature(k).dimensions?.includes('{dia}')));
+  const takesFeatures = featuresBox(op);
+  const what = holeOnly ? 'Holes' : t?.featureKinds?.length ? 'Features' : 'Edges';
   // What a click on the part takes, named as Fusion names its selection types.
-  const edgeFirst = t?.edges?.length && t.featureKinds?.some((k: string) => /chamfer/.test(k));
-  const facesFirst = t?.faces?.length && t.featureKinds?.includes('any');
+  const edgeFirst = Boolean(t?.edges?.length && t.featureKinds?.some((k: string) => /chamfer/.test(k)));
   const modes: [string, string][] = [
     ...(edgeFirst ? [['edges', 'Edges']] as [string, string][] : []),
-    ...(facesFirst ? [['faces', 'Faces']] as [string, string][] : []),
     ...(t?.featureKinds?.length ? [['pockets', holeOnly ? 'Holes' : 'Pockets']] as [string, string][] : []),
-    ...(t?.faces?.length && !facesFirst ? [['faces', 'Faces']] as [string, string][] : []),
-    ...(t?.chainKinds?.includes('closed') ? [['loop', 'Loop']] as [string, string][] : []),
-    ...(t?.chainKinds?.includes('open') ? [['manual', 'Chain']] as [string, string][] : []),
   ];
-  const current = drafting ?? (modes.some(([key]) => key === pickMode(op)) ? pickMode(op) : modes[0]?.[0]);
-  const cutLive = S.cutLive === op.id || Boolean(drafting);
-  const inside = chains.some((c: any) => c.closed) ? `Auto, inside the ${chains.length === 1 ? 'loop' : 'loops'}` : '';
+  const current = modes.some(([key]) => key === pickMode(op)) ? pickMode(op) : modes[0]?.[0];
+  const cutLive = S.cutLive === op.id;
   const stockChains = op.targets?.stockChains ?? [];
-  const stockLive = S.chain?.op === op.id && S.chain.into === 'stock' && !S.chain.paused;
-  const known = features?.length ? new Set<string>(features.filter((f: any) => f.id?.startsWith('edge-')).map((f: any) => f.id)) : null;
+  const stockLive = Boolean(activeChain(op));
   const stops = op.readouts?.limitNotes ?? [];
+  const editor = geometryEditor(op);
   // A click on a list switches its picking on, unless it was on a control in it.
   const box = (key: string) => (e: MouseEvent) => {
     if ((e.target as HTMLElement).closest('button, input, select, label, summary, fieldset')) return;
     opAction(op, 'live-field', {key});
   };
   return <>
-    <div class="sec">
-      <div class={cx('pick', cutLive && 'live')} onClick={box('')}>
-        <div class="phd"><span class="label">Cut</span>{cutLive && <span class="live-hint">Picking</span>}</div>
+    {(caps.faces || caps.chains.length > 0 || listed) && <div class="sec">
+      <GeometryEditor targets={op.targets ?? {}} items={items} caps={caps} editor={editor} known={geometryKnown(op)}
+        sources={geometrySources(op)} closing={closingRoute(op)} saving={geometrySaving(op)} picking={geometryLive(op)}
+        onEditor={(next) => setGeometryEditor(op, next)} onTargets={(edit) => geometryTargets(op, edit)}
+        onHover={(hover) => geometryListHover(op, hover)} onResume={() => resumeGeometry(op)} />
+    </div>}
+    {(takesFeatures || t?.stockContours || lists.length > 0) && <div class="sec">
+      {takesFeatures && <div class={cx('pick', cutLive && 'live')} onClick={box('')}>
+        <div class="phd"><span class="label">{what}</span>{cutLive && <span class="live-hint">Picking</span>}</div>
         <div class="chips">
           {cuts.map((c) => <Chip key={c.name} label={c.name} ids={c.ids} onShow={() => light(c.ids)} onRemove={() => untarget(op, c.entries)} removeLabel={`Stop cutting ${c.base}`} />)}
-          {!cuts.length && <span class={cx('empty', needs && 'warn')}>{needs ? `No ${what} picked` : chains.length ? inside : 'Auto'}</span>}
+          {!cuts.length && <span class={cx('empty', needs && 'warn')}>{needs ? `No ${what.toLowerCase()} picked` : listed ? 'None' : 'Auto'}</span>}
         </div>
-        <Chains op={op} t={t} draft={cutDraft} known={known} name={(c) => geo?.chainName?.(c) ?? null} />
         {modes.length > 1 && <div class="picktype">
           <div class="seg full" role="group" aria-label="Select">{modes.map(([key, label]) =>
             <button type="button" key={key} aria-pressed={key === current} onClick={() => opAction(op, 'pick-type', {value:key})}>{label}</button>)}</div>
           {current === 'pockets' && !holeOnly && <Check checked={Boolean(S.samePlane)} onChange={(on) => opAction(op, 'same-plane', {value:on})}>Same plane faces</Check>}
         </div>}
         {holeOnly && <Check checked={Boolean(S.sameDia)} onChange={(on) => opAction(op, 'same-dia', {value:on})}>Same diameter</Check>}
-      </div>
+      </div>}
       {t?.stockContours && <div class={cx('pick', stockLive && 'live')} onClick={box('__stock')}>
         <div class="phd"><span class="label">Stock contours</span>{stockLive && <span class="live-hint">Picking loops</span>}</div>
         <div class="chips">{stockChains.length ? stockChains.map((c: any, i: number) =>
@@ -172,7 +120,7 @@ function Targets({op}: {op: any}) {
           {control.editor && (control === compound.boundary || c.state.value != null) && <details><summary>{control === compound.boundary ? 'Machining boundary' : 'Setup XY limits'}</summary><CompoundControl c={c} widget={widget} /></details>}
         </div>;
       })}
-    </div>
+    </div>}
     {stops.length > 0 && <div class="sec"><details class="stops"><summary class="warn">{stops.length === 1 ? '1 note' : `${stops.length} notes`} on this path</summary>
       {stops.map((n: string, i: number) => <p key={i} class="note">{n}</p>)}</details></div>}
   </>;

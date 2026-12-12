@@ -2,6 +2,7 @@
 //! the selected geometry or an explicit contour setting.
 mod capsule;
 mod fins;
+mod placement;
 mod profile;
 mod slot;
 use chipwise_geom::{Point2, plane2d::Contour2};
@@ -93,8 +94,14 @@ pub(super) fn geometry(
                     .and_then(|b| b["floor_z"].as_f64())
                     .unwrap_or(z);
                 let profile = profile::bulges(surface.part, chain, &guide.points, &transform)?;
-                regions.push(json!({"guide_profile":profile, "closed":guide.closed,
-                    "guide_side":band.as_ref().map(|b| &b["side"]), "floor_z":floor}));
+                let profile = placement::offset(chain, profile)?;
+                let mut region = json!({"guide_profile":profile, "closed":guide.closed,
+                    "guide_side":band.as_ref().map(|b| &b["side"]), "floor_z":floor});
+                // The chain's own side outranks the operation's and the wall's.
+                if let Some(side) = chain.side {
+                    region["chain_side"] = json!(side.as_str());
+                }
+                regions.push(region);
             }
             OpKind::WallFinish => {
                 let mut band = wall_band(&profile, guide.closed, z, &ids, templates, surface)?

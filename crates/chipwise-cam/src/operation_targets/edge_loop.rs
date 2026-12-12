@@ -8,7 +8,7 @@ use crate::Part;
 
 /// A connected path on the part. The default direction starts at the
 /// lowest-numbered endpoint (lowest vertex, then edge, for a closed loop).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeometryChain {
     pub edges: Vec<String>,
@@ -19,6 +19,35 @@ pub struct GeometryChain {
     pub start_extension: f64,
     #[serde(rename = "endExtension", default, skip_serializing_if = "is_zero")]
     pub end_extension: f64,
+    /// The cutter's side of this chain, over the operation's side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<ChainSide>,
+    /// Signed distance in mm by which the guide moves before the cutter
+    /// keeps its side. On a side, positive moves the guide toward the
+    /// cutter. On the chain, positive moves it outside a closed loop and
+    /// left along an open one.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset: f64,
+}
+
+/// Where the cutter runs on one chain. On an open chain, inside is left
+/// and outside is right along the chain's direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChainSide {
+    Inside,
+    Outside,
+    On,
+}
+
+impl ChainSide {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inside => "inside",
+            Self::Outside => "outside",
+            Self::On => "on",
+        }
+    }
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -28,6 +57,21 @@ fn is_zero(value: &f64) -> bool {
 impl GeometryChain {
     pub fn has_extensions(&self) -> bool {
         self.start_extension != 0.0 || self.end_extension != 0.0
+    }
+
+    /// Whether the chain authors its own cutter side or offset.
+    pub fn has_placement(&self) -> bool {
+        self.side.is_some() || self.offset != 0.0
+    }
+
+    pub(super) fn validate_placement(&self) -> Result<(), String> {
+        if !self.offset.is_finite() {
+            return Err("A chain offset must be a finite distance in mm.".into());
+        }
+        if self.offset != 0.0 && self.side.is_none() {
+            return Err("Choose the cutter side of a chain before offsetting it.".into());
+        }
+        Ok(())
     }
 
     fn validate_extensions(&self) -> Result<(), String> {
@@ -114,8 +158,7 @@ impl Walk {
                 .collect(),
             closed: self.closed,
             reversed,
-            start_extension: 0.0,
-            end_extension: 0.0,
+            ..Default::default()
         }
     }
 }
@@ -144,6 +187,7 @@ impl Part {
     /// samples to curve consumers. Keep the source chain for provenance.
     pub(super) fn resolve_curve(&self, chain: &GeometryChain) -> Result<DirectedCurve, String> {
         chain.validate_extensions()?;
+        chain.validate_placement()?;
         let walk = self.walk_edges(&chain.edges, CHAIN_HELP)?;
         if walk.closed != chain.closed {
             return Err(
@@ -393,6 +437,41 @@ mod tests {
             chain.end_extension = value;
             assert!(chain.extend_ends(&mut points).is_err());
         }
+    }
+
+    #[test]
+    fn a_chain_side_and_signed_offset_round_trip_and_an_offset_needs_a_side() {
+        let json =
+            json!({"edges":["edge-1"],"closed":false,"reversed":true,"side":"on","offset":-1.5});
+        let chain: GeometryChain = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!((chain.side, chain.offset), (Some(ChainSide::On), -1.5));
+        assert_eq!(serde_json::to_value(&chain).unwrap(), json);
+        let plain = json!({"edges":["edge-1"],"closed":false,"reversed":false});
+        let chain: GeometryChain = serde_json::from_value(plain.clone()).unwrap();
+        assert!(!chain.has_placement());
+        assert_eq!(serde_json::to_value(&chain).unwrap(), plain);
+        for bad in [json!({"side":"left"}), json!({"offset":"1"})] {
+            let mut value = plain.clone();
+            value.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+            assert!(serde_json::from_value::<GeometryChain>(value).is_err());
+        }
+        let part = Part {
+            model: None,
+            sha256: String::new(),
+            bbox: Bounds {
+                min: [0.; 3],
+                max: [6.; 3],
+            },
+            analysis: Value::Null,
+            mesh: json!({"edges":[[0,0,0,1,0,0],[0,0,0,2,0,0]], "edge_vertices":[[1,0],[0,2]]}),
+        };
+        let mut chain = part.geometry_chain(&["edge-1".into()], false).unwrap();
+        chain.offset = 1.0;
+        assert!(part.resolve_chain(&chain).is_err());
+        chain.side = Some(ChainSide::Outside);
+        assert!(part.resolve_chain(&chain).is_ok());
+        chain.offset = f64::INFINITY;
+        assert!(part.resolve_chain(&chain).is_err());
     }
 
     #[test]

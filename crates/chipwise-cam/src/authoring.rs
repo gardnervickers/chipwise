@@ -610,10 +610,13 @@ fn split_targets(
     let shapes = kind.map_or(&[][..], spec::targets::chain_kinds);
     let closure_supported =
         kind.is_some_and(|kind| !spec::targets::chain_closures(kind).is_empty());
+    let placement = kind.is_some_and(spec::targets::chain_placement);
     for chain in targets.chains {
         let shape = if chain.closed { "closed" } else { "open" };
+        // A chain with its own cutter side or offset needs a kind that takes one.
         if shapes.contains(&shape)
             && (chain.closed || targets.open_closure.is_none() || closure_supported)
+            && (placement || !chain.has_placement())
         {
             kept.chains.push(chain);
         } else {

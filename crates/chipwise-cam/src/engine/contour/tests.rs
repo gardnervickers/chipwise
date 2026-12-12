@@ -1337,6 +1337,153 @@ fn nested_loops_cut_before_the_loops_around_them() {
     assert_eq!(order, [4.0, 16.0, 40.0, 10.0, 100.0]);
 }
 
+/// The cube's top loop, picked as one chain with its own side and offset,
+/// reaches the contour as that loop moved by the offset. A square of side
+/// L grown by d has area L² + 4Ld + πd²; shrunk by d it is (L - 2d)².
+#[test]
+fn a_chain_side_and_offset_reach_the_contour_boundary() {
+    use crate::{ChainSide, GeometryChain, OperationTargets, operation_targets};
+    use chipwise_ops_prismatic::contour::Side;
+    let part = analyse_step(CUBE).unwrap();
+    let plan = crate::plan::plan(
+        &part.analysis,
+        Some(&part.mesh),
+        &crate::plan::Options {
+            setups: vec![Setup::default()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let setup = &plan["setups"][0];
+    let templates = setup["operations"].as_array().unwrap();
+    let top = part.bbox.max[2];
+    let faces = part.mesh["faces"].as_array().unwrap().len();
+    let rim = (0..faces)
+        .filter_map(|face| part.face_chains(face).ok())
+        .map(|mut wires| wires.remove(0))
+        .find(|wire| {
+            let points = part.resolve_chain(wire).unwrap();
+            points.iter().all(|p| (p[2] - top).abs() < 1e-9)
+        })
+        .expect("the cube's top loop");
+    let length = part.bbox.max[0] - part.bbox.min[0];
+    let surface = operation_targets::SurfaceTargets::new(&part, setup);
+    let resolve = |kind: OpKind, chain: GeometryChain, operation_side: Value| {
+        let mut operation = crate::Operation {
+            targets: Some(OperationTargets {
+                chains: vec![chain],
+                ..Default::default()
+            }),
+            ..crate::Operation::new(kind)
+        };
+        if !operation_side.is_null() {
+            let key = super::params::SIDE.key();
+            operation.overrides.insert(key.into(), operation_side.clone());
+        }
+        let target = operation_targets::geometry(&operation, templates, &surface)?;
+        let [boundary] = boundaries(&target, &operation_side, 1e-6)?
+            .try_into()
+            .map_err(|_| "one boundary".to_owned())?;
+        Ok::<_, String>((target, boundary))
+    };
+    let placed = |side, offset, reversed| GeometryChain {
+        side: Some(side),
+        offset,
+        reversed,
+        ..rim.clone()
+    };
+    let grown = |d: f64| length * length + 4. * length * d + std::f64::consts::PI * d * d;
+    let shrunk = |d: f64| (length - 2. * d).powi(2);
+    // Without its own side, the chain takes the operation's, unmoved.
+    let plain = resolve(OpKind::OutsideProfile, rim.clone(), json!("on")).unwrap().1;
+    assert_eq!(plain.side, Side::On);
+    assert!((plain.contour.signed_area().abs() - shrunk(0.)).abs() < 1e-9);
+    for (side, offset, reversed, operation_side, area) in [
+        (ChainSide::Outside, 1.5, false, "inside", grown(1.5)),
+        (ChainSide::Inside, 2., false, "outside", shrunk(2.)),
+        (ChainSide::On, -3., true, "outside", shrunk(3.)),
+        (ChainSide::On, 0.5, true, "inside", grown(0.5)),
+    ] {
+        let chain = placed(side, offset, reversed);
+        let (target, boundary) =
+            resolve(OpKind::OutsideProfile, chain.clone(), json!(operation_side)).unwrap();
+        // The chain's side wins over the operation's, and the area is the
+        // offset area whatever the loop's direction.
+        let expected = match side {
+            ChainSide::Inside => Side::Inside,
+            ChainSide::Outside => Side::Outside,
+            ChainSide::On => Side::On,
+        };
+        assert_eq!(boundary.side, expected);
+        let contour = &boundary.contour;
+        assert!((contour.signed_area().abs() - area).abs() < 1e-4, "{chain:?}");
+        // The loop keeps the direction it was picked in.
+        let same = chain.reversed == rim.reversed;
+        assert_eq!(contour.is_ccw() == plain.contour.is_ccw(), same);
+        // Editing reads the chain back with its side and offset.
+        assert_eq!(target["resolved_chains"][0]["side"], json!(chain.side));
+        assert_eq!(target["resolved_chains"][0]["offset"], json!(chain.offset));
+    }
+    // A loop shrunk past its middle, an offset with no side, a side on a
+    // method that takes none, and an indexed tool axis are refused.
+    for (kind, chain, reason) in [
+        (
+            OpKind::OutsideProfile,
+            placed(ChainSide::Inside, length / 2. + 0.1, false),
+            "closes",
+        ),
+        (
+            OpKind::OutsideProfile,
+            GeometryChain {
+                offset: 1.,
+                ..rim.clone()
+            },
+            "cutter side",
+        ),
+        (
+            OpKind::Trace,
+            placed(ChainSide::On, 0., false),
+            "no cutter side",
+        ),
+        (
+            OpKind::WallFinish,
+            placed(ChainSide::Outside, 1., false),
+            "no cutter side",
+        ),
+        (
+            OpKind::Roughing,
+            placed(ChainSide::Inside, 0.5, false),
+            "no cutter side",
+        ),
+    ] {
+        let refused = resolve(kind, chain, Value::Null).unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
+    let indexed = crate::Operation {
+        orientation: Some(crate::Orientation::ToolAxis {
+            axis: [0., 0., 1.],
+            from: None,
+        }),
+        targets: Some(OperationTargets {
+            chains: vec![placed(ChainSide::On, 1., false)],
+            ..Default::default()
+        }),
+        ..crate::Operation::new(OpKind::OutsideProfile)
+    };
+    let refused = operation_targets::geometry(&indexed, templates, &surface).unwrap_err();
+    assert!(refused.contains("tool axis"), "{refused}");
+    // A stock contour bounds the blank and takes no side.
+    let stock = crate::Operation {
+        targets: Some(OperationTargets {
+            stock_chains: vec![placed(ChainSide::Outside, 0., false)],
+            ..Default::default()
+        }),
+        ..crate::Operation::new(OpKind::Roughing)
+    };
+    let refused = operation_targets::geometry(&stock, templates, &surface).unwrap_err();
+    assert!(refused.contains("stock contour"), "{refused}");
+}
+
 /// Pair checks for the profile's holding tabs and wear compensation (#79):
 /// switching either on changes the decoded motion of the same profile.
 #[test]
