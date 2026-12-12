@@ -178,21 +178,34 @@ fn public_chain_matches_gate_z_up_linuxcnc() {
         tolerance.total(),
     )
     .unwrap();
-    let planned = chain::plan_and_link(
-        &operation,
-        PlanInput {
-            part: &case.part,
-            fixtures: &[],
-            assembly: &assembly,
-            machine: &machine,
-            setup: &setup,
-            tolerance,
-            stock: &stock,
-            link_options: stock_entry(),
-            cancellation: Default::default(),
-        },
-    )
-    .unwrap();
+    let input = || PlanInput {
+        part: &case.part,
+        fixtures: &[],
+        assembly: &assembly,
+        machine: &machine,
+        setup: &setup,
+        tolerance,
+        stock: &stock,
+        link_options: stock_entry(),
+        cancellation: Default::default(),
+    };
+    // Direct hosts know startup at planning time. A host that chooses it
+    // after planning must get exactly the same events and limits.
+    let start = Some(chain::OperationStart {
+        rpm: 7200.0,
+        direction: chipwise_toolpath::SpindleDirection::Ccw,
+        coolant: Some(chipwise_toolpath::CoolantMode::Mist),
+    });
+    let direct = chain::plan_and_link(&operation, input(), start)
+        .unwrap()
+        .into_path();
+    let draft = chain::draft_and_link(&operation, input()).unwrap();
+    let delayed = draft.finish(start).unwrap();
+    assert_eq!(&*direct, delayed.path().as_ref());
+    assert_eq!(direct.options(), delayed.path().options());
+    assert_eq!(direct.options().axis_lever, assembly.reach());
+    assert_eq!(direct.options().budget, tolerance);
+    let planned = chain::plan_and_link(&operation, input(), None).unwrap();
     let run = |paths: &[Toolpath],
                setup: &Setup,
                tools: &BTreeMap<String, LowerTool<'_>>,
@@ -203,7 +216,7 @@ fn public_chain_matches_gate_z_up_linuxcnc() {
                 machine: &machine,
                 setup,
                 tolerance,
-                scene: &planned.scene,
+                scene: planned.scene(),
                 stock: &stock,
                 tools,
             },
@@ -230,7 +243,7 @@ fn public_chain_matches_gate_z_up_linuxcnc() {
         },
     )]);
     let (lowering, posted) = run(
-        std::slice::from_ref(&planned.path),
+        std::slice::from_ref(planned.path().as_ref()),
         &setup,
         &tools,
         &assignments,
@@ -249,7 +262,7 @@ fn public_chain_matches_gate_z_up_linuxcnc() {
     chipwise_gate::decode_posted(lowering, posted, 0.12).unwrap();
 
     // Run the same path with a second physical tool of matching geometry.
-    let mut second = planned.path.clone();
+    let mut second = Toolpath::clone(planned.path());
     second.op.0.push_str("-second");
     second.tool.0.push_str("-second");
     setup
@@ -265,7 +278,7 @@ fn public_chain_matches_gate_z_up_linuxcnc() {
             comment: None,
         },
     );
-    let paths = [planned.path.clone(), second];
+    let paths = [Toolpath::clone(planned.path()), second];
     let (lowering, posted) = run(&paths, &setup, &tools, &assignments);
     assert_eq!(lowering.lowered.ops, paths.map(|path| path.op));
     let changes: Vec<_> = posted

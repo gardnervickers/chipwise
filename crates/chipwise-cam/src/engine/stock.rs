@@ -218,11 +218,7 @@ impl Sweep {
     /// The limits a path swept by this assembly is validated to: the job
     /// budget, with the assembly's reach as the axis lever.
     pub(super) fn validate_options(&self) -> ValidateOptions {
-        ValidateOptions {
-            budget: self.budget,
-            axis_lever: self.assembly.reach(),
-            ..ValidateOptions::default()
-        }
+        chipwise_camcore::pipeline::operation_limits(self.budget, &self.assembly)
     }
 }
 

@@ -18,7 +18,7 @@ use chipwise_camcore::{
     pattern::{LineDirection, ParallelLines},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
-use chipwise_chain::{FixtureMesh, PlanInput, plan_and_link};
+use chipwise_chain::{FixtureMesh, PlanInput, draft_and_link};
 use chipwise_contact::{
     ClearanceScene, LinearMove, ObstacleKind, SweepOptions, SweepStatus, ToolPose, swept_clearance,
 };
@@ -397,7 +397,7 @@ fn planar_pocket_trims_an_edge_fixture_with_clearance() {
     )
     .unwrap();
     let clearance = 0.25;
-    let planned = plan_and_link(
+    let planned = draft_and_link(
         &op,
         PlanInput {
             part: &case.part,

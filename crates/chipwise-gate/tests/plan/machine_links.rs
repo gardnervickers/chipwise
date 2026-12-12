@@ -145,14 +145,15 @@ fn crossing_height(machine: &str, setup: Setup) -> Result<f64, chipwise_chain::F
             link_options: links,
             cancellation: Default::default(),
         },
+        None,
     )
     .unwrap_or_else(|error| panic!("{machine} plan failed: {error:?}"));
     lower(LowerInput {
-        paths: std::slice::from_ref(&plan.path),
+        paths: std::slice::from_ref(plan.path().as_ref()),
         machine: &model,
         setup: &setup,
         tolerance,
-        scene: &plan.scene,
+        scene: plan.scene(),
         stock: &stock,
         tools: &BTreeMap::from([(
             operation.tool.0.clone(),
@@ -162,7 +163,7 @@ fn crossing_height(machine: &str, setup: Setup) -> Result<f64, chipwise_chain::F
             },
         )]),
     })?;
-    Ok(crossing(&plan.path))
+    Ok(crossing(plan.path()))
 }
 
 fn crossing(path: &Toolpath) -> f64 {

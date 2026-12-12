@@ -18,7 +18,7 @@ use chipwise_camcore::{
     },
     select::{Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, ToolContainment},
 };
-use chipwise_chain::{PlanInput, plan_and_link};
+use chipwise_chain::{PlanInput, draft_and_link};
 use chipwise_contact::ClearanceScene;
 use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice, Stage};
@@ -342,7 +342,7 @@ fn timed_plan(case: &Case, op: &OpInput<'_>, ordering: OrderingMode, machine: &s
     };
     let stock = AnalyticStock::new(blank, tol.total()).unwrap();
     let start = Instant::now();
-    let planned = plan_and_link(
+    let planned = draft_and_link(
         op,
         PlanInput {
             part: &case.part,

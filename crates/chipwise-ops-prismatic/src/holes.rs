@@ -44,7 +44,7 @@ use chipwise_camcore::{
 use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Aabb3, Point2, Point3, Unit3, tolerance::ToleranceStage};
-use chipwise_toolpath::{HoleCycle, HoleTarget, Toolpath, ValidateOptions};
+use chipwise_toolpath::{HoleCycle, HoleTarget, Toolpath};
 use serde::{Deserialize, Serialize};
 
 use self::{helix::Interpolated, stock::StockLevels};
@@ -744,17 +744,23 @@ impl Holes {
             }
         };
         if let Some(milling) = interpolated_path {
-            path.spans.extend(milling.spans);
-            path.tolerance = milling.tolerance;
+            path = cycles_then_milling(path, milling).map_err(|message| {
+                PlanError::new(
+                    &job.op,
+                    Stage::Linking,
+                    None,
+                    PlanErrorKind::InvalidInput,
+                    message,
+                )
+            })?;
         }
         path.tolerance
             .record(ToleranceStage::Orientation, orientation_mm)
             .map_err(|error| invalid(job, Some(cuts[0].mouth), error.to_string()))?;
-        path.validate(&ValidateOptions {
-            budget: env.tolerance,
-            axis_lever: reach,
-            ..ValidateOptions::default()
-        })
+        path.validate(&chipwise_camcore::pipeline::operation_limits(
+            env.tolerance,
+            env.assembly,
+        ))
         .map_err(|errors| {
             let first = errors.first();
             PlanError::new(
@@ -899,4 +905,193 @@ fn invalid(job: &OpInput<'_>, at: Option<Point3>, message: impl Into<String>) ->
         PlanErrorKind::InvalidInput,
         message,
     )
+}
+
+/// The cycles, then the milled holes, as one toolpath: both drafts of one
+/// operation and tool, as `steep_shallow::join` composes surface bands.
+/// Neither may set the spindle, coolant or tool, since the operation is
+/// started once when it is finished. The cycle linker ends the cycles where
+/// the milling starts, so it owns the connector and none is added here; the
+/// structural check of the whole path follows. The cycles keep their span
+/// numbers, which their contacts name. Tolerance use merges stage by stage.
+fn cycles_then_milling(cycles: Toolpath, milling: Toolpath) -> Result<Toolpath, &'static str> {
+    use chipwise_toolpath::composition::{JoinError, join_drafts};
+    join_drafts(cycles, milling, [], |_, _| Ok(None))
+        .map(|(path, _)| path)
+        .map_err(|error| match error {
+            JoinError::Operation | JoinError::Tool => {
+                "The hole cycles and milling belong to different operations or tools."
+            }
+            JoinError::ProcessState => {
+                "A hole toolpath part sets the spindle, coolant or tool itself."
+            }
+            JoinError::PassIds | JoinError::Spans => {
+                "The hole toolpath has too many passes or spans."
+            }
+            JoinError::Transition => "The hole cycles cannot connect to the milling.",
+        })
+}
+
+#[cfg(test)]
+mod compound_tests {
+    use chipwise_geom::Vec3;
+    use chipwise_toolpath::{
+        CoolantMode, CycleKind, Feed, Move, MoveKind, MoveTag, OpId, SpindleDirection, ToolId,
+        ValidationCode,
+    };
+    use chipwise_toolpath::{MachineEvent, Span, ValidateOptions};
+
+    use super::*;
+
+    fn roughing() -> ValidateOptions {
+        ValidateOptions {
+            budget: chipwise_geom::tolerance::ToleranceBudget::roughing(),
+            ..ValidateOptions::default()
+        }
+    }
+
+    /// A drill cycle at the origin returning 1 mm above it, then the
+    /// linker's transfer to `to`.
+    fn cycles(to: Point3) -> Toolpath {
+        let home = Point3::new(0.0, 0.0, 1.0);
+        let mut path = Toolpath {
+            op: OpId("holes".into()),
+            tool: ToolId("mill".into()),
+            spans: vec![
+                Span::Cycle {
+                    axis: Unit3::Z,
+                    cycle: HoleCycle {
+                        kind: CycleKind::Drill,
+                        feed: Feed::PerMinute(100.0),
+                        dwell_s: None,
+                        peck: None,
+                        reentry: None,
+                        lift: None,
+                        shift: None,
+                        shift_angle: None,
+                        pitch: None,
+                    },
+                    holes: vec![HoleTarget {
+                        top: Point3::ZERO,
+                        depth: 2.0,
+                        retract: 1.0,
+                    }],
+                },
+                line(home, to, MoveKind::Link, None),
+            ],
+            tolerance: Default::default(),
+        };
+        path.tolerance
+            .record(ToleranceStage::Orientation, 0.001)
+            .unwrap();
+        path
+    }
+
+    fn line(from: Point3, to: Point3, kind: MoveKind, pass: Option<u32>) -> Span {
+        Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: vec![Move {
+                curve: chipwise_geom::Curve3::line(from, to).unwrap(),
+                kind,
+                feed: Feed::PerMinute(200.0),
+                tag: MoveTag {
+                    pass,
+                    ..MoveTag::default()
+                },
+            }],
+        }
+    }
+
+    /// A milled hole from `from` down 1 mm, its pass tagged 4.
+    fn milling(from: Point3) -> Toolpath {
+        let mut path = Toolpath {
+            op: OpId("holes".into()),
+            tool: ToolId("mill".into()),
+            spans: vec![line(from, from - Vec3::Z, MoveKind::Cut, Some(4))],
+            tolerance: Default::default(),
+        };
+        path.tolerance
+            .record(ToleranceStage::Contact, 0.002)
+            .unwrap();
+        path
+    }
+
+    /// The cycles keep their spans and numbers, the milling follows unchanged
+    /// with its own pass, and each part's tolerance use is kept.
+    #[test]
+    fn cycle_then_milling_keeps_both_parts_in_order_and_merges_tolerance() {
+        let start = Point3::new(3.0, 0.0, 1.0);
+        for milled in [milling(start), {
+            // A milling part with a comment and a second hole after a link.
+            let mut path = milling(start);
+            let bottom = start - Vec3::Z;
+            let next = Point3::new(6.0, 0.0, 0.0);
+            path.spans
+                .insert(0, Span::Event(MachineEvent::Comment("bore".into())));
+            path.spans.push(line(bottom, next, MoveKind::Link, None));
+            path.spans
+                .push(line(next, next - Vec3::Z, MoveKind::Cut, Some(5)));
+            path
+        }] {
+            let joined = cycles_then_milling(cycles(start), milled.clone()).unwrap();
+            assert_eq!(joined.spans[..2], cycles(start).spans[..]);
+            assert_eq!(joined.spans[2..], milled.spans[..]);
+            assert_eq!(joined.tolerance.used(ToleranceStage::Orientation), 0.001);
+            assert_eq!(joined.tolerance.used(ToleranceStage::Contact), 0.002);
+            assert_eq!(joined.validate(&roughing()), Ok(()));
+        }
+    }
+
+    /// The parts must be one operation and tool and set no process state;
+    /// a seam the cycle linker left open is the structural check's to find,
+    /// at the milling's first span, and nothing is added to bridge it.
+    #[test]
+    fn cycle_to_milling_refuses_other_parts_and_leaves_the_seam_to_validation() {
+        let start = Point3::new(3.0, 0.0, 1.0);
+        let mut other = milling(start);
+        other.op = OpId("other".into());
+        assert!(cycles_then_milling(cycles(start), other).is_err());
+        let mut other = milling(start);
+        other.tool = ToolId("drill".into());
+        assert!(cycles_then_milling(cycles(start), other).is_err());
+        for event in [
+            MachineEvent::Spindle {
+                rpm: 6_000.0,
+                direction: SpindleDirection::Cw,
+            },
+            MachineEvent::SpindleStop,
+            MachineEvent::Coolant(CoolantMode::Mist),
+            MachineEvent::ToolChange {
+                tool: ToolId("mill".into()),
+                number: 2,
+                length_register: 2,
+            },
+        ] {
+            let mut started = milling(start);
+            started.spans.insert(0, Span::Event(event.clone()));
+            assert!(
+                cycles_then_milling(cycles(start), started).is_err(),
+                "{event:?}"
+            );
+            let mut started = cycles(start);
+            started.spans.push(Span::Event(event.clone()));
+            assert!(
+                cycles_then_milling(started, milling(start)).is_err(),
+                "{event:?}"
+            );
+        }
+
+        // The linker stopped 0.5 mm short of the milling's start.
+        let joined =
+            cycles_then_milling(cycles(Point3::new(2.5, 0.0, 1.0)), milling(start)).unwrap();
+        assert_eq!(joined.spans.len(), 3);
+        let errors = joined.validate(&roughing()).unwrap_err();
+        assert_eq!(
+            errors
+                .iter()
+                .map(|error| (error.code, error.span))
+                .collect::<Vec<_>>(),
+            [(ValidationCode::SpanTipDiscontinuity, Some(2))]
+        );
+    }
 }

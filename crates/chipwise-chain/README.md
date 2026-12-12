@@ -4,16 +4,24 @@ The standard plan, link, lower and post chain. The app plans through it, and
 `chipwise-gate` runs the same chain before its replay checks. Supply the resolved inputs in
 the part frame and use the same machine, setup and tolerance throughout.
 
-- `plan_and_link(&OpInput, PlanInput) -> Result<Planned, Failure>` builds
+- `draft_and_link(&OpInput, PlanInput) -> Result<Draft, Failure>` builds
   the planning environment and clearance scene from the part and fixture
   meshes, then runs the standard planner and linker. Provide the tool
   assembly, the incoming `&dyn StockView`, and `LinkOptions`. The chain
   shares the snapshot directly with `PlanEnv`, `PatternCtx`, and
   `StandardLinker`. A caller can plan from an `AnalyticStock` blank or pass
-  the `DexelStock` committed by an earlier operation. The result contains
-  the validated canonical path and the scene used for linking. The chain
-  uses `MachineAdmissible` for projection and supplies fixed part-frame
-  fixtures. Camcore reserves `PlanEnv::pose_obstacles` for moving bodies.
+  the `DexelStock` committed by an earlier operation. The draft holds the
+  editable canonical path, without a startup, and the scene used for
+  linking. The chain uses `MachineAdmissible` for projection and supplies
+  fixed part-frame fixtures. Camcore reserves `PlanEnv::pose_obstacles` for
+  moving bodies.
+- `Draft::finish(Option<OperationStart>) -> Result<Planned, Failure>` inserts
+  the startup once through `finalize_operation` and checks the path under the
+  limits it was planned to. `plan_and_link(&OpInput, PlanInput,
+  Option<OperationStart>)` does both for a host whose startup is already
+  known; `None` posts none. A `Planned` is read only, and its path is a
+  `ValidatedToolpath` that keeps its limits. The app finishes its drafts on
+  publish, once their spindle and coolant are resolved.
 - `lower_and_post(LowerInput, PostInput) -> Result<(LowerOutput, PostOutput), Failure>`
   accepts one or more paths in job order. Supply the shared scene and
   stock snapshot used for linking, the assembly for each canonical tool ID,

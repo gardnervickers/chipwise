@@ -628,14 +628,20 @@ fn join_error(operation: super::PlanOperation<'_>, join: JoinError) -> NextPlanE
     }
 }
 
-/// One operation that runs `first`, then `then`, with the same cutter. The
-/// second operation's diagnostics keep pointing at its own spans and passes
-/// in the joined path, including passes no move is tagged with; one that
-/// cannot is refused.
+/// One operation that runs `first`, then `then`, with the same cutter, as
+/// [`steep_shallow::join`] composes their drafts. The second operation's
+/// diagnostics keep pointing at its own spans and passes in the joined path,
+/// including passes no move is tagged with; one that cannot is refused. The
+/// joined operation starts its spindle once, so parts asking for different
+/// speeds are refused; a part that asks none takes the other's.
 fn followed_by(
     mut first: PlannedOperation,
     mut then: PlannedOperation,
 ) -> Result<PlannedOperation, JoinError> {
+    first.spindle_rpm = match (first.spindle_rpm, then.spindle_rpm) {
+        (Some(rpm), Some(other)) if rpm != other => return Err(JoinError::ProcessState),
+        (rpm, other) => rpm.or(other),
+    };
     first.path = match (first.path.take(), then.path.take()) {
         (Some(path), Some(next)) => {
             let named = first
@@ -667,7 +673,6 @@ fn followed_by(
     first.authorized_removal.extend(then.authorized_removal);
     first.adaptive_gaps.extend(then.adaptive_gaps);
     first.hole_notes.extend(then.hole_notes);
-    first.spindle_rpm = first.spindle_rpm.or(then.spindle_rpm);
     first.record.leads.extend(then.record.leads);
     match (&mut first.execution, then.execution) {
         (Some(execution), Some(next)) => {
@@ -1502,6 +1507,75 @@ mod tests {
         assert!(matches!(
             super::followed_by(band(0.0, 5.0, 0, "steep"), other),
             Err(super::JoinError::Tool)
+        ));
+    }
+
+    /// The joined bands start the spindle once: a speed either band asks
+    /// for is kept, equal speeds are one, and different speeds are refused.
+    /// Finishing the joined draft puts the one startup ahead of both bands,
+    /// and each band's collision moves past it onto its own motion.
+    #[test]
+    fn joined_bands_start_once_and_refuse_differing_compound_spindle_speeds() {
+        use chipwise_chain::{OperationStart, finalize_operation};
+        use chipwise_toolpath::{MachineEvent, Span, SpindleDirection, ValidateOptions};
+
+        let with = |rpm: Option<f64>, x: f64, name: &str| super::PlannedOperation {
+            spindle_rpm: rpm,
+            ..band(x, 5.0, 0, name)
+        };
+        for (steep, shallow, expected) in [
+            (None, None, Ok(None)),
+            (Some(8_000.0), None, Ok(Some(8_000.0))),
+            (None, Some(6_000.0), Ok(Some(6_000.0))),
+            (Some(8_000.0), Some(8_000.0), Ok(Some(8_000.0))),
+            (Some(8_000.0), Some(6_000.0), Err(())),
+        ] {
+            let joined =
+                super::followed_by(with(steep, 0.0, "steep"), with(shallow, 6.0, "shallow"));
+            match expected {
+                Ok(rpm) => assert_eq!(joined.unwrap().spindle_rpm, rpm),
+                Err(()) => assert!(
+                    matches!(joined, Err(super::JoinError::ProcessState)),
+                    "{steep:?} {shallow:?}"
+                ),
+            }
+        }
+
+        let steep = band(0.0, 5.0, 0, "steep");
+        let shallow = band(6.0, 5.0, 0, "shallow");
+        let joined = super::followed_by(steep, shallow).unwrap();
+        let draft = joined.path.clone().unwrap();
+        let start = OperationStart {
+            rpm: 8_000.0,
+            direction: SpindleDirection::Cw,
+            coolant: None,
+        };
+        let finished =
+            finalize_operation(draft.clone(), Some(start), &ValidateOptions::default()).unwrap();
+        let spindles = finished
+            .spans
+            .iter()
+            .enumerate()
+            .filter(|(_, span)| matches!(span, Span::Event(MachineEvent::Spindle { .. })))
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>();
+        assert_eq!(spindles, [0]);
+        for collision in &joined.collisions {
+            let published = finished.published_span(collision.span).unwrap();
+            assert_eq!(finished.spans[published], draft.spans[collision.span]);
+        }
+        // A band carrying its own startup is not a draft, and is not joined.
+        let mut started = band(6.0, 5.0, 0, "shallow");
+        started.path.as_mut().unwrap().spans.insert(
+            0,
+            Span::Event(MachineEvent::Spindle {
+                rpm: 8_000.0,
+                direction: SpindleDirection::Cw,
+            }),
+        );
+        assert!(matches!(
+            super::followed_by(band(0.0, 5.0, 0, "steep"), started),
+            Err(super::JoinError::ProcessState)
         ));
     }
 

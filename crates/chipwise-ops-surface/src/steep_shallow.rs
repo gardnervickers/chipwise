@@ -19,7 +19,7 @@ use chipwise_camcore::{
     select::Selection,
 };
 use chipwise_geom::Unit3;
-use chipwise_toolpath::{Clearance, MoveTag, Pose, RepositionReason, Span, Toolpath};
+use chipwise_toolpath::{Clearance, Pose, RepositionReason, Toolpath};
 
 /// The crossover and overlap, in radians from the chart's nominal axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -181,98 +181,26 @@ pub fn plan_bands<T, E>(
     }
 }
 
-/// Where the second path's spans and pass IDs sit in a joined path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Shift {
-    /// Added to each span index of the second path.
-    pub spans: usize,
-    /// Added to each pass ID of the second path.
-    pub passes: u32,
-    /// The index of the reposition between the paths, if one was needed.
-    pub connector: Option<usize>,
-}
+pub use chipwise_toolpath::composition::{JoinError, Shift};
 
-impl Shift {
-    /// The joined index of the second path's span `index`, which a
-    /// diagnostic may name past the path's own spans.
-    pub fn span(&self, index: usize) -> Result<usize, JoinError> {
-        index.checked_add(self.spans).ok_or(JoinError::Spans)
-    }
-
-    /// The joined ID of the second path's pass `id`, which a diagnostic may
-    /// name though no move is tagged with it.
-    pub fn pass(&self, id: u32) -> Result<u32, JoinError> {
-        id.checked_add(self.passes).ok_or(JoinError::PassIds)
-    }
-}
-
-/// Why two paths cannot be joined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JoinError {
-    /// The paths belong to different operations.
-    Operation,
-    /// The paths use different tools.
-    Tool,
-    /// The second path's pass IDs do not fit after the first's.
-    PassIds,
-    /// A span index of the second path does not fit after the first's.
-    Spans,
-    /// The tool axes at the join point in opposite directions.
-    Transition,
-}
-
-/// One toolpath that runs `first`, then `then`. Pass IDs of `then` move past
-/// every ID `first` uses, in its moves or in `first_passes`, the IDs its
-/// diagnostics name. Where `first` ends at another pose than `then` starts,
-/// the tool crosses on a plane normal to the mean of the two tool axes,
-/// through whichever end stands higher along it.
+/// Join two surface bands using the shared operation draft rules.
+/// Where `first` ends at another pose than `then` starts, the tool crosses on
+/// a plane normal to the mean of the two tool axes, through whichever end
+/// stands higher along it. The crossing runs from the one pose to the other,
+/// so it is continuous by construction. Its clearance is not checked here:
+/// lowering checks every reposition against the scene, stock and machine,
+/// and the whole path is checked structurally once, when it is finished.
 pub fn join(
-    mut first: Toolpath,
-    mut then: Toolpath,
+    first: Toolpath,
+    then: Toolpath,
     first_passes: impl IntoIterator<Item = u32>,
 ) -> Result<(Toolpath, Shift), JoinError> {
-    if first.op != then.op {
-        return Err(JoinError::Operation);
-    }
-    if first.tool != then.tool {
-        return Err(JoinError::Tool);
-    }
-    let mut used = first_passes.into_iter().max();
-    for_each_tag(&mut first.spans, |tag| used = used.max(tag.pass));
-    let passes = match used {
-        Some(id) => id.checked_add(1).ok_or(JoinError::PassIds)?,
-        None => 0,
-    };
-    let mut overflow = false;
-    for_each_tag(&mut then.spans, |tag| {
-        if let Some(id) = &mut tag.pass {
-            match id.checked_add(passes) {
-                Some(shifted) => *id = shifted,
-                None => overflow = true,
-            }
-        }
-    });
-    if overflow {
-        return Err(JoinError::PassIds);
-    }
-    let connector = match (first.end_pose(), then.start_pose()) {
-        (Some(from), Some(to)) if from != to => {
-            first.spans.push(crossing(from, to)?);
-            Some(first.spans.len() - 1)
-        }
-        _ => None,
-    };
-    let shift = Shift {
-        spans: first.spans.len(),
-        passes,
-        connector,
-    };
-    first.spans.append(&mut then.spans);
-    first.tolerance.merge(&then.tolerance);
-    Ok((first, shift))
+    chipwise_toolpath::composition::join_drafts(first, then, first_passes, |from, to| {
+        Ok(Some((crossing(from, to)?, RepositionReason::BetweenPasses)))
+    })
 }
 
-fn crossing(from: Pose, to: Pose) -> Result<Span, JoinError> {
+fn crossing(from: Pose, to: Pose) -> Result<Clearance, JoinError> {
     let normal = if from.axis == to.axis {
         from.axis
     } else {
@@ -284,25 +212,7 @@ fn crossing(from: Pose, to: Pose) -> Result<Span, JoinError> {
     } else {
         to.tip
     };
-    Ok(Span::Reposition {
-        from,
-        to,
-        via: Clearance::Plane { point, normal },
-        reason: RepositionReason::BetweenPasses,
-    })
-}
-
-fn for_each_tag(spans: &mut [Span], mut visit: impl FnMut(&mut MoveTag)) {
-    for span in spans {
-        match span {
-            Span::ConstantAxis { moves, .. } => moves.iter_mut().for_each(|m| visit(&mut m.tag)),
-            Span::Spline { tag, .. } => visit(tag),
-            Span::Simultaneous { samples, .. } => {
-                samples.iter_mut().for_each(|sample| visit(&mut sample.tag))
-            }
-            Span::Cycle { .. } | Span::Reposition { .. } | Span::Event(_) => {}
-        }
-    }
+    Ok(Clearance::Plane { point, normal })
 }
 
 #[cfg(test)]
@@ -317,7 +227,10 @@ mod tests {
         Curve3, FaceId, Point3, Vec3,
         tolerance::{ToleranceStage, ToleranceUse},
     };
-    use chipwise_toolpath::{Feed, Move, MoveKind, OpId, PoseSample, ToolId};
+    use chipwise_toolpath::{
+        Feed, MachineEvent, Move, MoveKind, MoveTag, OpId, PoseSample, Span, ToolId,
+        composition::for_each_tag,
+    };
 
     use super::*;
 
@@ -913,5 +826,69 @@ mod tests {
             0.0,
         );
         assert_eq!(join(base, high, []).unwrap_err(), JoinError::PassIds);
+    }
+
+    /// A part that starts or stops the spindle, sets coolant or changes the
+    /// tool, in either part and anywhere in it, is refused: the joined
+    /// operation is started once when finished. Comments, dwells and stops
+    /// set no process state and join.
+    #[test]
+    fn a_part_that_sets_the_spindle_coolant_or_tool_is_not_joined() {
+        use chipwise_toolpath::{CoolantMode, SpindleDirection};
+
+        let first = || {
+            path(
+                Unit3::Z,
+                &[(Point3::ZERO, Some(0)), (Point3::X, Some(0))],
+                0.0,
+            )
+        };
+        let then = || {
+            path(
+                Unit3::Z,
+                &[(Point3::X, Some(0)), (Point3::new(2.0, 0.0, 0.0), Some(1))],
+                0.0,
+            )
+        };
+        let setting = [
+            MachineEvent::Spindle {
+                rpm: 8_000.0,
+                direction: SpindleDirection::Cw,
+            },
+            MachineEvent::SpindleStop,
+            MachineEvent::Coolant(CoolantMode::Flood),
+            MachineEvent::Coolant(CoolantMode::Off),
+            MachineEvent::ToolChange {
+                tool: ToolId("ball".into()),
+                number: 1,
+                length_register: 1,
+            },
+        ];
+        for event in setting {
+            for (in_first, at) in [(true, 0), (true, 2), (false, 0), (false, 1)] {
+                let (mut a, mut b) = (first(), then());
+                let part = if in_first { &mut a } else { &mut b };
+                part.spans.insert(at, Span::Event(event.clone()));
+                assert_eq!(
+                    join(a, b, []).unwrap_err(),
+                    JoinError::ProcessState,
+                    "{event:?} in first {in_first} at {at}"
+                );
+            }
+        }
+        for event in [
+            MachineEvent::Comment("band".into()),
+            MachineEvent::Dwell { seconds: 0.5 },
+            MachineEvent::Stop { optional: true },
+        ] {
+            let mut b = then();
+            b.spans.insert(0, Span::Event(event.clone()));
+            let (joined, shift) = join(first(), b.clone(), []).unwrap();
+            assert_eq!(
+                joined.spans[shift.span(0).unwrap()],
+                b.spans[0],
+                "{event:?}"
+            );
+        }
     }
 }

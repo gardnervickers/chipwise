@@ -16,7 +16,7 @@ use chipwise_camcore::{
     link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
     pipeline::{
         self, CancellationToken, LazyStockDistance, MachineObstacles, OpInput, PlanEnv, PlanError,
-        PlanOptions, PoseObstacles, Stage as PlanStage,
+        PlanErrorKind, PlanOptions, PoseObstacles, Stage as PlanStage,
     },
 };
 use chipwise_contact::{ClearanceScene, ContactBackend, ObstacleKind};
@@ -29,7 +29,7 @@ use chipwise_kinematics::{
 };
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::StockView;
-use chipwise_toolpath::{Span, Toolpath};
+use chipwise_toolpath::{Span, Toolpath, ValidateOptions};
 
 pub mod capabilities;
 mod execution;
@@ -146,39 +146,155 @@ pub struct PlanInput<'a, 'scene> {
     pub cancellation: CancellationToken,
 }
 
-/// Validated planning result and the scene used for linking.
-pub struct Planned<'scene> {
-    /// Canonical toolpath in the part frame.
+/// One operation as planned and linked, before it is finished. The path
+/// passed the planner's own validation and may be edited or joined with
+/// another draft of the same operation; it carries no startup, which
+/// [`Draft::finish`] adds once, checking the result under the limits the
+/// draft was planned to.
+pub struct Draft<'scene> {
+    /// Canonical toolpath in the part frame, without a startup.
     pub path: Toolpath,
     /// Setup fixture IDs where planned cutting motion was trimmed.
     pub fixture_leftovers: Vec<String>,
-    /// Collision responses taken on each resolved pass.
+    /// Collision responses taken on each resolved pass, by pass ID.
     pub avoidance: Vec<pipeline::Avoidance>,
     /// Part and fixtures with the operation's allowance applied to the part.
     pub scene: ClearanceScene<'scene>,
+    limits: ValidateOptions,
 }
 
-/// Generate passes, resolve contact and tool axes, and link and validate one operation.
+/// A finished operation: its path started as asked and checked under the
+/// limits it was planned to, with the scene used for linking. It is read
+/// only; plan a [`Draft`] to change it.
+pub struct Planned<'scene> {
+    path: ValidatedToolpath,
+    fixture_leftovers: Vec<String>,
+    avoidance: Vec<pipeline::Avoidance>,
+    scene: ClearanceScene<'scene>,
+}
+
+impl<'scene> Draft<'scene> {
+    /// The limits the draft was planned to and is finished under.
+    pub fn limits(&self) -> &ValidateOptions {
+        &self.limits
+    }
+
+    /// Insert `start` once and check the path under [`Draft::limits`]: a
+    /// structural check, not a clearance one. Pass `None` when the host
+    /// posts no startup of its own. A refusal is located at the first
+    /// error, with span numbers that count the startup, at
+    /// [`Stage::Validate`].
+    pub fn finish(self, start: Option<OperationStart>) -> Result<Planned<'scene>, Failure> {
+        let Self {
+            path,
+            fixture_leftovers,
+            avoidance,
+            scene,
+            limits,
+        } = self;
+        let op = path.op.clone();
+        let path = finalize_operation(path, start, &limits).map_err(|errors| {
+            let first = errors.first();
+            let error = PlanError::new(
+                &op,
+                PlanStage::Validation,
+                first.and_then(|error| error.location),
+                PlanErrorKind::Validation,
+                first.map_or_else(
+                    || "Canonical toolpath validation failed.".into(),
+                    ToString::to_string,
+                ),
+            );
+            Failure {
+                stage: Stage::Validate,
+                detail: error.to_string(),
+                finding: Some(Box::new(error.finding())),
+                plan_error: Some(Box::new(error)),
+            }
+        })?;
+        Ok(Planned {
+            path,
+            fixture_leftovers,
+            avoidance,
+            scene,
+        })
+    }
+}
+
+impl<'scene> Planned<'scene> {
+    /// The finished path, startup included, with the limits it passed.
+    pub fn path(&self) -> &ValidatedToolpath {
+        &self.path
+    }
+
+    /// Hand the checked path to a program without copying its spans.
+    pub fn into_path(self) -> ValidatedToolpath {
+        self.path
+    }
+
+    /// Setup fixture IDs where planned cutting motion was trimmed.
+    pub fn fixture_leftovers(&self) -> &[String] {
+        &self.fixture_leftovers
+    }
+
+    /// Collision responses taken on each resolved pass, by pass ID. The
+    /// startup carries no pass, so these name the same passes as the draft.
+    pub fn avoidance(&self) -> &[pipeline::Avoidance] {
+        &self.avoidance
+    }
+
+    /// Part and fixtures with the operation's allowance applied to the part.
+    pub fn scene(&self) -> &ClearanceScene<'scene> {
+        &self.scene
+    }
+}
+
+/// Plan, link and finish one operation with the startup its host already
+/// knows, `None` for a host that posts none. See [`draft_and_link`] and
+/// [`Draft::finish`].
 ///
 /// Reuse the returned scene and the incoming stock snapshot for lowering clearance.
 /// Failures identify configuration, planning, linking or canonical validation.
 pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
+    start: Option<OperationStart>,
 ) -> Result<Planned<'scene>, Failure> {
-    plan_and_link_with_backend(operation, input, ContactBackend::default())
+    plan_and_link_with_backend(operation, input, ContactBackend::default(), start)
 }
 
-/// Plan and link using the caller's contact backend.
+/// [`plan_and_link`] using the caller's contact backend.
 pub fn plan_and_link_with_backend<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
+    start: Option<OperationStart>,
 ) -> Result<Planned<'scene>, Failure> {
+    draft_and_link_with_backend(operation, input, backend)?.finish(start)
+}
+
+/// Generate passes, resolve contact and tool axes, and link and validate one
+/// operation as a [`Draft`], for a host that edits or joins it, or whose
+/// startup is not known yet.
+pub fn draft_and_link<'scene>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+) -> Result<Draft<'scene>, Failure> {
+    draft_and_link_with_backend(operation, input, ContactBackend::default())
+}
+
+/// [`draft_and_link`] using the caller's contact backend.
+pub fn draft_and_link_with_backend<'scene>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
+) -> Result<Draft<'scene>, Failure> {
     let options = PlanOptions {
         trim_setup_fixtures: true,
         ..planning_options(&input.link_options)
     };
+    // The limits the pipeline validates the path to.
+    let limits = pipeline::operation_limits(input.tolerance, input.assembly);
     let ((path, fixture_leftovers, avoidance), scene, _) = with_environment(
         operation,
         input,
@@ -194,11 +310,12 @@ pub fn plan_and_link_with_backend<'scene>(
             }
         },
     )?;
-    Ok(Planned {
+    Ok(Draft {
         path,
         fixture_leftovers,
         avoidance,
         scene,
+        limits,
     })
 }
 
@@ -546,4 +663,173 @@ pub fn canonical_arcs(path: &Toolpath) -> usize {
             _ => 0,
         })
         .sum()
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use chipwise_geom::tolerance::ToleranceStage;
+    use chipwise_toolpath::{
+        CoolantMode, Feed, MachineEvent, Move, MoveKind, MoveTag, OpId, SpindleDirection, ToolId,
+        ValidationCode,
+    };
+
+    use super::*;
+
+    /// A unit square after a comment, that used 0.01 mm of contact
+    /// tolerance: it passes roughing limits and fails finishing ones.
+    fn rough() -> Toolpath {
+        let corners = [Point3::ZERO, Point3::X, Point3::X + Point3::Y, Point3::Y];
+        let moves = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .map(|(&from, &to)| Move {
+                curve: Curve3::Line { from, to },
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(500.0),
+                tag: MoveTag::default(),
+            })
+            .collect();
+        let mut path = Toolpath {
+            op: OpId("rough".into()),
+            tool: ToolId("tool".into()),
+            spans: vec![
+                Span::Event(MachineEvent::Comment("rough".into())),
+                Span::ConstantAxis {
+                    axis: Unit3::Z,
+                    moves,
+                },
+            ],
+            tolerance: Default::default(),
+        };
+        path.tolerance
+            .record(ToleranceStage::Contact, 0.01)
+            .unwrap();
+        path
+    }
+
+    fn roughing() -> ValidateOptions {
+        ValidateOptions {
+            budget: ToleranceBudget::roughing(),
+            ..ValidateOptions::default()
+        }
+    }
+
+    fn draft(path: Toolpath, limits: ValidateOptions) -> Draft<'static> {
+        Draft {
+            path,
+            fixture_leftovers: vec!["clamp".into()],
+            avoidance: Vec::new(),
+            scene: ClearanceScene::new(),
+            limits,
+        }
+    }
+
+    fn start(rpm: f64, coolant: Option<CoolantMode>) -> OperationStart {
+        OperationStart {
+            rpm,
+            direction: SpindleDirection::Cw,
+            coolant,
+        }
+    }
+
+    fn spindles(path: &Toolpath) -> usize {
+        path.spans
+            .iter()
+            .filter(|span| matches!(span, Span::Event(MachineEvent::Spindle { .. })))
+            .count()
+    }
+
+    /// The same draft and start finish to the same path, each time with
+    /// exactly one startup, under the draft's own limits; the wire form
+    /// restores to it without a second startup.
+    #[test]
+    fn a_draft_finishes_with_one_startup_under_its_own_limits_and_restores_unchanged() {
+        let limits = roughing();
+        let flood = start(9_000.0, Some(CoolantMode::Flood));
+        for start in [None, Some(start(9_000.0, None)), Some(flood)] {
+            let first = draft(rough(), limits).finish(start).unwrap();
+            let again = draft(rough(), limits).finish(start).unwrap();
+            assert_eq!(**first.path(), **again.path(), "{start:?}");
+            assert_eq!(first.path().options(), &limits);
+            assert_eq!(first.fixture_leftovers(), ["clamp"]);
+            let count = start.map_or(0, |start| 1 + usize::from(start.coolant.is_some()));
+            assert_eq!(first.path().spans.len(), rough().spans.len() + count);
+            assert_eq!(spindles(first.path()), usize::from(start.is_some()));
+            // The same as finalizing the planned path directly.
+            let direct = finalize_operation(rough(), start, &limits).unwrap();
+            assert_eq!(**first.path(), *direct);
+            // Restoring the wire form inserts nothing.
+            let wire = (**first.path()).clone();
+            let restored =
+                ValidatedToolpath::restore(wire.clone(), first.path().options()).unwrap();
+            assert_eq!(*restored, wire);
+            assert_eq!(spindles(&restored), usize::from(start.is_some()));
+        }
+        // A different start is a different finished path from the same draft.
+        let slow = draft(rough(), limits)
+            .finish(Some(start(4_000.0, None)))
+            .unwrap();
+        let fast = draft(rough(), limits)
+            .finish(Some(start(9_000.0, None)))
+            .unwrap();
+        assert_ne!(**slow.path(), **fast.path());
+        assert_eq!(slow.path().spans[1..], fast.path().spans[1..]);
+    }
+
+    /// A draft is checked under the limits it was planned to, not looser or
+    /// tighter ones, and an invalid edit or start is refused at Validate,
+    /// located, with spans counted as published.
+    #[test]
+    fn an_invalid_draft_edit_or_start_is_refused_where_the_published_path_fails() {
+        let finishing = ValidateOptions::default();
+        let refused = draft(rough(), finishing)
+            .finish(Some(start(9_000.0, None)))
+            .err()
+            .unwrap();
+        assert_eq!(refused.stage, Stage::Validate);
+        let error = refused.plan_error.unwrap();
+        assert_eq!(
+            (error.stage, error.kind.clone()),
+            (PlanStage::Validation, PlanErrorKind::Validation)
+        );
+        assert!(refused.finding.is_some());
+
+        // A zero feed on the second corner, edited into the draft.
+        let mut edited = draft(rough(), roughing());
+        let Span::ConstantAxis { moves, .. } = &mut edited.path.spans[1] else {
+            unreachable!()
+        };
+        moves[1].feed = Feed::PerMinute(0.0);
+        let errors = finalize_operation(
+            edited.path.clone(),
+            Some(start(9_000.0, Some(CoolantMode::Mist))),
+            edited.limits(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            errors
+                .iter()
+                .map(|error| (error.code, error.span))
+                .collect::<Vec<_>>(),
+            [(ValidationCode::InvalidFeed, Some(3))]
+        );
+        let refused = edited
+            .finish(Some(start(9_000.0, Some(CoolantMode::Mist))))
+            .err()
+            .unwrap();
+        let error = refused.plan_error.unwrap();
+        assert_eq!(error.location, errors[0].location);
+        assert_eq!(error.message, errors[0].to_string());
+
+        // A start validation refuses is refused the same way.
+        let refused = draft(rough(), roughing())
+            .finish(Some(start(0.0, None)))
+            .err()
+            .unwrap();
+        assert_eq!(refused.stage, Stage::Validate);
+        // An emptied draft is refused even though the start gives it spans.
+        let mut emptied = draft(rough(), roughing());
+        emptied.path.spans.clear();
+        assert!(emptied.finish(Some(start(9_000.0, None))).is_err());
+    }
 }
