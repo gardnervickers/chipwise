@@ -127,7 +127,7 @@
   "crates/chipwise-stockview/src/analytic_shell.rs": 1,
   "crates/chipwise-stockview/src/clearance.rs": 1,
   "crates/chipwise-stockview/src/clearance/sweep.rs": 5,
-  "crates/chipwise-stockview/src/commit.rs": 6,
+  "crates/chipwise-stockview/src/commit.rs": 2,
   "crates/chipwise-stockview/src/engagement.rs": 6,
   "crates/chipwise-stockview/src/engagement/tests.rs": 5,
   "crates/chipwise-stockview/src/section.rs": 3,
