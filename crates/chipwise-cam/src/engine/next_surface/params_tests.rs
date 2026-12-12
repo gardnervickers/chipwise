@@ -409,3 +409,41 @@ fn every_surface_finish_keeps_the_passes_it_can_enter() {
         .unwrap();
     }
 }
+
+#[test]
+fn scallop_routes_independent_arcs_locally_and_keeps_authored_order() {
+    use chipwise_camcore::link::{EntryStyle, OrderingMode};
+    for (overrides, order) in [
+        (json!({}), OrderingMode::ShortestLink),
+        (
+            json!({"scallop_seeds": [[1.0, 2.0, 0.0]]}),
+            OrderingMode::AsGiven,
+        ),
+        (json!({"scallop_spiral": true}), OrderingMode::AsGiven),
+    ] {
+        let mut operation = baseline("Scallop");
+        operation["overrides"] = overrides;
+        plan_with_stub(
+            &FinishingPlanner,
+            &json!({"floor_z": -2.}),
+            Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+            &operation,
+            &|_, links| {
+                assert_eq!(links.ordering, order);
+                assert!(links.rapid_air_links);
+                assert!(matches!(
+                    links.entry.first(),
+                    Some(EntryStyle::FromOutsideStock { .. })
+                ));
+                assert!(
+                    links
+                        .entry
+                        .iter()
+                        .any(|entry| matches!(entry, EntryStyle::Helix { .. }))
+                );
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+    }
+}

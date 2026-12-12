@@ -56,7 +56,7 @@ pub struct PreparedPreview {
 }
 
 /// Audit final prepared motion for inspection. Tentative links must still
-/// pass their audit, and an indeterminate check still refuses the operation.
+/// pass their audit. An unresolved sweep on the final path blocks posting.
 pub fn preview_prepared(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
@@ -627,7 +627,7 @@ impl Walk<'_> {
                 let (next, findings) = match result {
                     Ok(result) => result,
                     Err(witness) => {
-                        if witness.finding.is_some() {
+                        if witness.depth.is_some() {
                             row.contacts += 1;
                         } else {
                             row.unresolved += 1;
@@ -638,10 +638,18 @@ impl Walk<'_> {
                 if findings.contacts.is_empty() {
                     row.clear += 1;
                 } else {
-                    row.contacts += 1;
+                    if findings
+                        .contacts
+                        .iter()
+                        .any(|witness| witness.depth.is_some())
+                    {
+                        row.contacts += 1;
+                    } else {
+                        row.unresolved += 1;
+                    }
                     let start = run.collisions.len();
                     for mut witness in findings.contacts {
-                        let (fraction, text) = witness.finding.take().expect("witnessed contact");
+                        let (fraction, text) = witness.finding.take().expect("located finding");
                         run.collisions.push(PathCollision {
                             span: index,
                             item: 0,
@@ -867,7 +875,8 @@ fn cardinal(axis: Unit3) -> [f64; 3] {
 }
 
 /// A tentative offer or a strict audit stops on its first witness. A
-/// preview records confirmed contacts and still propagates unknown results.
+/// preview can record contacts and unresolved sweep intervals. A query
+/// without a valid sweep position still fails the operation.
 struct LegFindings {
     keep: bool,
     contacts: Vec<Witness>,
@@ -950,10 +959,16 @@ impl Witness {
                     contact,
                 })
             }
-            SweepStatus::Unknown { s_range } => Err(Self::unknown(
-                curve.pose(s_range[0].midpoint(s_range[1])).tip,
-                format!("{label} unresolved on {s_range:?}"),
-            )),
+            SweepStatus::Unknown { s_range } => {
+                let s = s_range[0].midpoint(s_range[1]);
+                Err(Self {
+                    finding: Some((s, format!("Could not verify {label} here."))),
+                    ..Self::unknown(
+                        curve.pose(s).tip,
+                        format!("{label} unresolved on {s_range:?}"),
+                    )
+                })
+            }
         }
     }
 }

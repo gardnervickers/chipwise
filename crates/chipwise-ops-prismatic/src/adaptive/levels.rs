@@ -649,7 +649,7 @@ impl PlanarLevels<'_> {
                 Stage::Pattern,
                 PlanErrorKind::RegionEmpty,
                 level.depth,
-                "The selected tool cannot reach the picked roughing floor with the programmed allowances. Select a smaller tool or adjust the allowances.",
+                super::UNREACHABLE_PICKED_FLOOR,
             ));
         }
         let approach_stock = if ctx.region.is_some()

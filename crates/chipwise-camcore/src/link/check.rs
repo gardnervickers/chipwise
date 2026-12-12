@@ -96,7 +96,7 @@ impl Motion {
     }
 }
 
-struct SplinePoseCurve {
+pub(crate) struct SplinePoseCurve {
     curve: CubicSpline,
     axis: Unit3,
     max_speed: f64,
@@ -104,7 +104,7 @@ struct SplinePoseCurve {
 }
 
 impl SplinePoseCurve {
-    fn new(curve: CubicSpline, axis: Unit3) -> Self {
+    pub(crate) fn new(curve: CubicSpline, axis: Unit3) -> Self {
         let control = curve.control_points();
         // The derivative is itself a Bézier curve. Its control polygon
         // bounds speed everywhere, and every material point translates by
@@ -550,6 +550,26 @@ pub(super) struct Checks<'a, 'job, 'env> {
     /// Set when the part stopped a move only because an entry is held to
     /// less than the cut's tolerance.
     pub(super) entry_held: std::sync::atomic::AtomicBool,
+}
+
+fn cutter_offsets(axis: Vec3, radius: f64) -> impl Iterator<Item = Vec3> {
+    let side = Unit3::new(axis.any_orthonormal_vector()).map_or(Vec3::X, Unit3::get);
+    let other = axis.cross(side);
+    // Eight rim directions at 45 degree steps, without trigonometry.
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    std::iter::once(Vec3::ZERO).chain(
+        [
+            (1.0, 0.0),
+            (half, half),
+            (0.0, 1.0),
+            (-half, half),
+            (-1.0, 0.0),
+            (-half, -half),
+            (0.0, -1.0),
+            (half, -half),
+        ]
+        .map(|(cos, sin)| (side * cos + other * sin) * radius),
+    )
 }
 
 impl<'a> Checks<'a, '_, '_> {
@@ -1476,6 +1496,24 @@ impl<'a> Checks<'a, '_, '_> {
                     })
             }));
         }
+        // Wall lead approaches and withdrawals run close to stock beside
+        // a boss. Where available, test the straight cylinder sweeps on the
+        // stock model's own rays, as the prepared-motion audit does.
+        if self.options.finish_wall_stock
+            && !cutting
+            && let Some(local) = &self.local_stock
+            && matches!(path.fixed_curve(), Some((Curve3::Line { .. }, _)))
+        {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            return Ok(chipwise_stockview::swept_stock_probe(
+                local.view,
+                path,
+                self.env.assembly,
+                false,
+                margin,
+            )
+            .is_clear());
+        }
         // One source answers each sweep: the scoped box cache, the stock's
         // own box certificates, or its boundary mesh. A source that cannot
         // prove the sweep is not followed by another.
@@ -1567,6 +1605,27 @@ impl<'a> Checks<'a, '_, '_> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
         self.stock_certificates
             .query(pose, pose, false, margin, || {
+                // Near a boss many proposed lead starts still sit in
+                // material, just above the floor. A point inside the flat
+                // cutter can disprove clearance. A miss proves nothing.
+                if self.options.finish_wall_stock
+                    && let Some(local) = &self.local_stock
+                    && let CutterShape::Flat { diameter } = self.env.assembly.cutter().shape()
+                {
+                    let axis = pose.axis.get();
+                    let inset = 0.05_f64
+                        .min(diameter / 8.)
+                        .min(self.env.assembly.cutter().flute_length() / 2.);
+                    let base = pose.tip + axis * inset;
+                    if cutter_offsets(axis, diameter / 2. - inset).any(|delta| {
+                        local
+                            .view
+                            .occupied(base + delta)
+                            .is_ok_and(|sample| sample.inside)
+                    }) {
+                        return Ok(false);
+                    }
+                }
                 self.stock_sweep(&path, false, margin)
             })
     }
@@ -2280,25 +2339,7 @@ impl<'a> Checks<'a, '_, '_> {
         // Columns under the cutter rim, sampled up the move. Material the
         // samples miss is caught by the proof or by the caller's checks.
         let radius = self.env.assembly.cutter().profile().max_radius();
-        let side = Unit3::new(axis.any_orthonormal_vector()).map_or(Vec3::X, Unit3::get);
-        let other = axis.cross(side);
-        // Eight rim directions at 45 degree steps, without trigonometry.
-        let half = std::f64::consts::FRAC_1_SQRT_2;
-        let offsets: Vec<Vec3> = std::iter::once(Vec3::ZERO)
-            .chain(
-                [
-                    (1.0, 0.0),
-                    (half, half),
-                    (0.0, 1.0),
-                    (-half, half),
-                    (-1.0, 0.0),
-                    (-half, -half),
-                    (0.0, -1.0),
-                    (half, -half),
-                ]
-                .map(|(cos, sin)| (side * cos + other * sin) * radius),
-            )
-            .collect();
+        let offsets: Vec<Vec3> = cutter_offsets(axis, radius).collect();
         let step = AXIAL_PROBE_STEP_MM.max(length / AXIAL_PROBE_STEPS);
         let levels = (length / step).ceil() as usize;
         let points = || -> Vec<Point3> {

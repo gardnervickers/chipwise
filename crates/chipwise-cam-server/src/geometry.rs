@@ -180,7 +180,12 @@ pub(crate) fn mesh(
                     "kind": fixture["kind"],
                     "appliesTo": fixture["appliesTo"],
                 });
-                // A chuck or tailstock is drawn round; its box is for checks.
+                if let Some(centre) = fixture.get("liveCentre") {
+                    let centre: chipwise_cam::fixtures::LiveCentre = read(centre, "live centre")?;
+                    let (points, triangles) = centre.mesh();
+                    glb.triangles(&points, triangles.as_flattened(), None, extras)?;
+                    continue;
+                }
                 let cylinder = &fixture["cylinder"];
                 if cylinder.is_object() {
                     glb.cylinder_mesh(
@@ -265,6 +270,9 @@ pub(crate) fn features(
             "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags":tags,
         });
+        if let Some(torus) = part.mesh["face_tori"][index].as_array() {
+            row["surfaceKey"] = json!(format!("torus:{torus:?}"));
+        }
         // Expose only complete B-rep wires. Legacy meshes without wire data
         // still support single edges through their vertex incidence.
         if let Ok(chains) = part.face_chains(index) {

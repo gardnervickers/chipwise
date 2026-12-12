@@ -14,7 +14,7 @@ use serde_json::Value;
 pub use crate::operation_targets::roughing::{extend_open_mouth, min_bore_diameter};
 use crate::operation_targets::{WORKBENCH_TARGETS, roughing::PickedBore};
 
-use super::{NextPlanInput, spec::params::CONTAINMENT};
+use super::NextPlanInput;
 
 /// The triangles, in the part frame, of every authored setup keep-out that
 /// applies to this operation and of the chuck holding the setup's bar.
@@ -149,16 +149,6 @@ pub fn picked_scope(input: &NextPlanInput<'_>, region: Option<&Region2>) -> Resu
         }) || op.overrides().contains_key(WORKBENCH_TARGETS))
     {
         return Err("Selected roughing targets require a resolved floor footprint.".into());
-    }
-    if region.is_none()
-        && op
-            .overrides()
-            .get(CONTAINMENT.key())
-            .is_some_and(|value| !value.is_null())
-    {
-        return Err(
-            "Roughing containment requires selected pocket features or floor faces.".into(),
-        );
     }
     // An oriented operation's picks resolve in its own index frame.
     if region.is_some()

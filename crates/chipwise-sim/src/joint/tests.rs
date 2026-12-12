@@ -122,6 +122,47 @@ fn analytic_slot_is_continuous_and_inherits_across_a_flip() {
     assert!(second.contains([4.0, 4.0, 3.5], 0.0));
 }
 
+/// Rotate and translate a milled slot. The old slot must still be empty,
+/// and the extra corners of the new axis-aligned envelope must be air.
+#[test]
+fn oblique_remount_inherits_the_cut_and_clips_the_blank() {
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let config = MachineConfig {
+        initial_machine_xyz: [1., 2., 4.],
+        initial_tool: Some(1),
+        ..MachineConfig::default()
+    };
+    let motion = decode(
+        "G90 G94\nG1 Z3 F120\nG1 X5\nM2\n",
+        &config,
+        &machine,
+        &[],
+        None,
+    );
+    let tools = [Tool::from_shape(1, CutterShape::Flat { diameter: 2. }, 3., 4., 2., &[]).unwrap()];
+    let settings = Settings {
+        spacing: Some(0.1),
+        ..Default::default()
+    };
+    let first = simulate(&machine, &motion.moves, SHAPE, &tools, None, settings).unwrap();
+    for angle in [0.61_f64, -2.32] {
+        let (s, c) = chipwise_trig::sin_cos(angle);
+        let transform = [c, -s, 0., 3., s, c, 0., 2., 0., 0., 1., 3., 0., 0., 0., 1.];
+        let transfer = StockTransfer::new(&first, transform).unwrap();
+        let second =
+            simulate_with_transfer(&machine, &[], SHAPE, &[], None, settings, Some(transfer))
+                .unwrap();
+        assert!(!second.contains([0., 0., 0.5], 0.));
+        assert!(second.contains([0., 0., -0.5], 0.));
+        assert!(second.contains([1.5 * s, 1.5 * c, 0.5], 0.));
+        assert!(!second.contains([3., 3., -1.], 0.));
+        assert!((first.summary.remaining_mm3 - second.summary.remaining_mm3).abs() < 0.8);
+    }
+    let mut shear = IDENTITY;
+    shear[1] = 0.1;
+    assert!(StockTransfer::new(&first, shear).is_none());
+}
+
 /// A view plays a stock that was swept and not judged. Its volume is the
 /// judged simulation's: the same bytes where both class voxels at their own
 /// centres, and the same classes where the judged one reads its cells.

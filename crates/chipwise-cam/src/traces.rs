@@ -126,12 +126,71 @@ impl<K: PartialEq, R, V> TraceStore<K, R, V> {
         self.entries.back()
     }
 
+    /// Plans keyed without stamped settings can have several valid answers
+    /// under the same key. A different answer today does not invalidate an
+    /// older one when an edit is undone. Try the most recent answer first.
+    /// Discard corrupt answers immediately, including their byte charge.
+    pub(crate) fn matching(
+        &mut self,
+        key: &K,
+        intact: impl Fn(&V) -> bool,
+        applies: impl Fn(&R, &V) -> bool,
+    ) -> Option<&V> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let mut found = false;
+        for index in (0..self.entries.len()).rev() {
+            let entry = &self.entries[index];
+            if &entry.key != key {
+                continue;
+            }
+            found = true;
+            if !intact(&entry.value) {
+                self.bytes -= self.entries.remove(index)?.bytes;
+                continue;
+            }
+            if applies(&entry.reads, &entry.value) {
+                self.stats.hits += 1;
+                let entry = self.entries.remove(index)?;
+                self.entries.push_back(entry);
+                return self.entries.back().map(|entry| &entry.value);
+            }
+        }
+        if found {
+            self.stats.verification_misses += 1;
+        } else {
+            self.stats.key_misses += 1;
+        }
+        None
+    }
+
+    /// Keep the previous answer as well, subject to the same byte and
+    /// entry limits as every other trace. Used by the operation path store.
+    pub(crate) fn insert_variant(&mut self, key: K, reads: R, value: V, bytes: usize) {
+        if let Some((index, _)) = self
+            .entries
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, entry)| entry.key == key)
+            .nth(1)
+        {
+            self.bytes -= self.entries.remove(index).expect("previous variant").bytes;
+        }
+        self.append(key, reads, value, bytes);
+    }
+
     /// Replace any prior trace for these inputs. The caller supplies the
     /// retained size, including any heap allocations it wants charged.
     pub fn insert(&mut self, key: K, reads: R, value: V, bytes: usize) {
         if let Some(index) = self.entries.iter().position(|entry| entry.key == key) {
             self.bytes -= self.entries.remove(index).expect("located trace").bytes;
         }
+        self.append(key, reads, value, bytes);
+    }
+
+    fn append(&mut self, key: K, reads: R, value: V, bytes: usize) {
         if self.max_entries == 0 || bytes > self.max_bytes {
             return;
         }

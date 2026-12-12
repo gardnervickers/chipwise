@@ -4,9 +4,7 @@ use std::collections::BTreeSet;
 
 use chipwise_camcore::{
     link::{LeadShape, LeadStyle, StockLinking},
-    pipeline::{
-        CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
-    },
+    pipeline::{CollisionResponse, OpInput, PlanError, PlanErrorKind, Projection, Stage},
 };
 use chipwise_geom::{FaceId, Point3, PointIn, plane2d::Contour2};
 use chipwise_ops_prismatic::{
@@ -107,6 +105,8 @@ impl NextPlanner for Planner {
                     .ok_or_else(|| error("Floor depth must be finite.".into()))
             })
             .transpose()?;
+        let wall_stock = input.job().prefs().finish_allowance.values().0;
+        let radial_allowance_mm = allowance(&LEAVE_WALLS, wall_stock)?;
         let mut faces = BTreeSet::new();
         let mut bands = Vec::new();
         // The deepest wall floor a floor depth asked to go below. A wall
@@ -161,17 +161,34 @@ impl NextPlanner for Planner {
                 }
                 let contour = Contour2::from_bulges(&band.profile, band.closed, tolerance)
                     .map_err(|err| error(format!("Invalid wall profile. {err}")))?;
-                bands.push(WallBand {
-                    boundary: Boundary {
-                        contour,
-                        side: match band.side {
-                            WallSide::Inside => Side::Inside,
-                            WallSide::Outside => Side::Outside,
+                let contours = if let Some(pocket) = region.get("island_pocket")
+                    && region["max_tool_diameter"]
+                        .as_f64()
+                        .is_some_and(|limit| 2.0 * cutter_radius > limit)
+                {
+                    island_runs(
+                        &contour,
+                        pocket,
+                        2.0 * cutter_radius + radial_allowance_mm,
+                        tolerance,
+                    )
+                    .map_err(error)?
+                } else {
+                    vec![contour]
+                };
+                for contour in contours {
+                    bands.push(WallBand {
+                        boundary: Boundary {
+                            contour,
+                            side: match band.side {
+                                WallSide::Inside => Side::Inside,
+                                WallSide::Outside => Side::Outside,
+                            },
                         },
-                    },
-                    top: band.top_z,
-                    floor,
-                });
+                        top: band.top_z,
+                        floor,
+                    });
+                }
             }
         }
         let depth = bands
@@ -199,7 +216,6 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let wall_stock = input.job().prefs().finish_allowance.values().0;
         let max_radial = positive(&STEPOVER)?
             .min(wall_stock.max(0.01))
             .min((cutter_radius - tolerance) / 2.0);
@@ -219,7 +235,7 @@ impl NextPlanner for Planner {
         let leads = Leads::of(operation, default_lead).map_err(error)?;
         let options = WallOptions {
             stepdown_mm: stepdown,
-            radial_allowance_mm: allowance(&LEAVE_WALLS, wall_stock)?,
+            radial_allowance_mm,
             max_radial_stock_mm: max_radial,
             floor_clearance_mm: floor_clearance,
             flute_length_mm: flute.min(stickout),
@@ -292,9 +308,14 @@ impl NextPlanner for Planner {
                 .ok_or_else(|| error("The setup stock has no top height.".into()))?;
             links.safe_distance = links.safe_distance.max(z - top);
         }
-        let feed = positive(&FEED)?;
-        let plunge = positive(&PLUNGE)?;
-        let rpm = positive(&SPINDLE_RPM)?;
+        let (feeds, rpm, timing_log) =
+            super::ramp_feed::planar(operation, input.machine.max_feed_mm_min, false, || {
+                let feed = positive(&FEED)?;
+                let plunge = positive(&PLUNGE)?;
+                let rpm = positive(&SPINDLE_RPM)?;
+                Ok((feed, plunge, rpm))
+            })?;
+        links.timing_log = timing_log;
         let clearance_margin = links.safe_distance;
         let job = OpInput {
             op: OpId(operation.id().to_owned()),
@@ -308,22 +329,7 @@ impl NextPlanner for Planner {
             collision_response: CollisionResponse::Fail,
             allowance: 0.0,
             depth,
-            feeds: MoveFeeds {
-                cut: feed,
-                lead: feed,
-                plunge,
-                ramp: super::ramp_feed::entry_ramp_feed(
-                    calculated,
-                    Some(rpm),
-                    plunge,
-                    feed,
-                    input.machine.max_feed_mm_min,
-                    3.0,
-                ),
-                link: feed,
-                retract: feed,
-                rapid: None,
-            },
+            feeds,
             clearance_margin,
             parameters: Default::default(),
         };
@@ -483,6 +489,46 @@ pub(super) fn link_error(mut error: NextPlanError, setup: &Value) -> NextPlanErr
         }
     }
     error
+}
+
+/// Where the gap closes, keep the part of the island with room for the
+/// cutter and its first radial pass. The linker still checks the actual
+/// stock on each resulting pass and its approach.
+fn island_runs(
+    island: &Contour2,
+    pocket: &Value,
+    width: f64,
+    tolerance: f64,
+) -> Result<Vec<Contour2>, String> {
+    use chipwise_geom::plane2d::{EdgeKind, Region2, classify_open_contour};
+    let profile: Vec<[f64; 3]> =
+        serde_json::from_value(pocket.clone()).map_err(|err| err.to_string())?;
+    let tol = tolerance.min(0.0002);
+    let boundary = Contour2::from_bulges(&profile, true, tol).map_err(|e| e.to_string())?;
+    let pocket = Region2::from_contours(vec![boundary], tol).map_err(|e| e.to_string())?;
+    let mut edges = classify_open_contour(island, &pocket, width).map_err(|e| e.to_string())?;
+    let Some(gap) = edges.iter().position(|edge| edge.kind == EdgeKind::Open) else {
+        return Ok(vec![island.clone()]);
+    };
+    edges.rotate_left(gap);
+    let mut runs = Vec::new();
+    for run in edges
+        .split(|edge| edge.kind == EdgeKind::Open)
+        .filter(|run| !run.is_empty())
+    {
+        let segments = run
+            .iter()
+            .map(|edge| edge.subsegment(tol))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        runs.push(Contour2::new(segments, false, tol).map_err(|e| e.to_string())?);
+    }
+    if runs.is_empty() {
+        return Err(
+            "No room between the island and the pocket wall. Select a smaller cutter.".into(),
+        );
+    }
+    Ok(runs)
 }
 
 #[cfg(test)]

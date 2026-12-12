@@ -11,16 +11,11 @@ const TALL_BLOCK: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/tall-
 fn a_12_mm_adaptive_on_the_tormach_slows_the_spindle_instead_of_refusing() {
     let tool_library = crate::catalogs::default_library();
     let tools = Library::new(&tool_library).unwrap();
-    let defaults = Job::default();
     let part = analyse_step(TALL_BLOCK).unwrap();
-    let outline = Planner::default()
-        .outline(
-            &part,
-            Planner::default()
-                .with_suggested_setups(&part, defaults.clone())
-                .unwrap(),
-            NextRegistry::production(),
-        )
+    let mut planner = Planner::default();
+    let defaults = planner.with_suggested_setups(&part, Job::default()).unwrap();
+    let outline = planner
+        .outline(&part, defaults.clone(), NextRegistry::production())
         .unwrap();
     let mut normalized = (*outline.setup_geometry).clone();
     crate::normalize_operations(&mut normalized, &mut defaults.clone(), &part, Some(&tools))

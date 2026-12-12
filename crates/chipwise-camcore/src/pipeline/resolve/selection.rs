@@ -233,7 +233,82 @@ impl PassResolver<'_, '_, '_> {
             samples.push(sample(points[i + 1], guide.axes[i + 1]));
             distances.push(to);
         }
+        if self.densifies_to_trim(info.depth)
+            && job.collision_response == super::CollisionResponse::Trim
+            && samples.len() > certified_chords.len() + 1
+        {
+            return self.refine_trim(guide, samples, distances, &certified_chords);
+        }
         Ok((samples, distances, certified_chords))
+    }
+
+    /// Bracket a change in clearance on the original guide, before the
+    /// normal pose and sweep checks. Add both sides of each transition so
+    /// the ledger and the retained piece agree to within the tolerance.
+    fn refine_trim(
+        &self,
+        guide: &WorkGuide,
+        samples: Vec<PoseSample>,
+        distances: Vec<f64>,
+        certified: &[usize],
+    ) -> Result<CheckOnlySamples, PlanError> {
+        let ResolveCtx { job, env, .. } = self.context;
+        let tolerance = env.tolerance.total() * 0.5;
+        let clear = |sample: &PoseSample| -> Result<bool, PlanError> {
+            env.cancellation.check(&job.op, Stage::Clearance)?;
+            Ok(self.machine_pose(sample).is_none()
+                && self.pose_clear(&self.pose_report(sample, Stage::Clearance)?))
+        };
+        let mut refined = Vec::with_capacity(samples.len());
+        let mut parameters: Vec<f64> = Vec::with_capacity(samples.len());
+        let mut certificates = Vec::new();
+        let mut previous_clear = None;
+        for (i, (sample, distance)) in samples.into_iter().zip(distances).enumerate() {
+            if certified.binary_search(&i).is_ok() {
+                certificates.push(refined.len());
+                previous_clear = None;
+            } else if let Some(previous) = refined.last() {
+                let previous: &PoseSample = previous;
+                let from = *parameters.last().expect("one parameter per pose");
+                if previous.axis == sample.axis && distance - from > tolerance {
+                    let start_clear = match previous_clear {
+                        Some(value) => value,
+                        None => clear(previous)?,
+                    };
+                    let end_clear = clear(&sample)?;
+                    previous_clear = Some(end_clear);
+                    if start_clear != end_clear {
+                        let (mut lo, mut hi) = (from, distance);
+                        while hi - lo > tolerance {
+                            let mid = lo.midpoint(hi);
+                            if mid == lo || mid == hi {
+                                break;
+                            }
+                            let mut probe = sample.clone();
+                            probe.tip = guide.field.at(job, mid - guide.original_start)?.0.guide;
+                            if clear(&probe)? == start_clear {
+                                lo = mid;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        for s in [lo, hi] {
+                            if s > from && s < distance {
+                                let mut pose = sample.clone();
+                                pose.tip = guide.field.at(job, s - guide.original_start)?.0.guide;
+                                refined.push(pose);
+                                parameters.push(s);
+                            }
+                        }
+                    }
+                } else {
+                    previous_clear = None;
+                }
+            }
+            refined.push(sample);
+            parameters.push(distance);
+        }
+        Ok((refined, parameters, certificates))
     }
 
     pub(super) fn selection_chord(

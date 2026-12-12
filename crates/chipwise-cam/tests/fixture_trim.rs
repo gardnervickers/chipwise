@@ -500,6 +500,44 @@ fn check_finishing_fixture_trim(kind: &str) {
     );
     assert!(distant.readiness.get("leftoverCount").is_none(), "{kind}");
 
+    if kind == "parallel_finish" {
+        for response in ["refuse", "trim", "pullAway"] {
+            let mut blocked = with_clamp(&job, 0.);
+            let op = blocked
+                .operations
+                .iter_mut()
+                .find(|op| op.id == id)
+                .unwrap();
+            op.overrides.insert("when_blocked".into(), json!(response));
+            let plan = planner.plan_preview(&part, blocked).unwrap();
+            let outcome = plan
+                .operation_outcomes
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap();
+            if response == "refuse" {
+                // This clamp covers the entry, so there is no complete
+                // linked route. Refuse must not silently trim the first row.
+                assert_eq!(outcome["status"], "refused", "{outcome:?}");
+                assert_eq!(outcome["diagnostic"]["code"], "fixture_clearance");
+                assert_eq!(outcome["diagnostic"]["fixture"], "C-finish");
+                assert!(outcome["diagnostic"]["at"]["xyz"].is_array());
+                assert!(
+                    plan.programs
+                        .iter()
+                        .flat_map(|s| &s.toolpaths)
+                        .all(|p| p.op.0 != id)
+                );
+            } else {
+                assert!(
+                    outcome["avoidance"]
+                        .as_array()
+                        .is_some_and(|spans| !spans.is_empty()),
+                    "{response}: {outcome:?}"
+                );
+            }
+        }
+    }
     let trimmed = planner.plan_preview(&part, with_clamp(&job, 0.)).unwrap();
     check_fixture_leftover(&part, &trimmed, &id, "C-finish", 0.2);
     let path = registry.plan_operation(&trimmed, &id).unwrap();

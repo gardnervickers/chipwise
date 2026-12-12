@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::{HashMap, VecDeque};
 
-const MAX_RUNS: usize = 8_000_000;
+pub(super) const MAX_RUNS: usize = 8_000_000;
 const MAX_TIE_WORDS: usize = 2_000_000;
 
 pub(super) enum Classes {
@@ -68,6 +68,9 @@ struct Run {
     deepest: u16,
     class: u8,
     tied: bool,
+    /// One-based cell offset inside a verdict block. A cycle through the
+    /// runs of a component preserves its connectivity on cache hits.
+    next: u16,
     distance: f32,
 }
 
@@ -82,29 +85,37 @@ impl RowWriter<'_> {
         if self.x == end {
             return;
         }
+        self.append(Run {
+            row: self.row,
+            start: self.x,
+            end,
+            deepest: self.x,
+            class: cell.class,
+            tied: end - self.x > 1,
+            next: 0,
+            distance: cell.distance,
+        });
+    }
+
+    fn append(&mut self, next: Run) {
+        debug_assert_eq!(self.x, next.start);
         if let Some(run) = self.runs.last_mut().filter(|run| {
-            run.row == self.row && run.class == cell.class && run.cell().region() == cell.region()
+            run.row == self.row
+                && run.class == next.class
+                && run.cell().region() == next.cell().region()
         }) {
-            run.end = end;
-            if cell.distance > run.distance {
-                run.distance = cell.distance;
-                run.deepest = self.x;
-                run.tied = end - self.x > 1;
-            } else if cell.distance == run.distance {
+            run.end = next.end;
+            if next.distance > run.distance {
+                run.distance = next.distance;
+                run.deepest = next.deepest;
+                run.tied = next.tied;
+            } else if next.distance == run.distance {
                 run.tied = true;
             }
         } else {
-            self.runs.push(Run {
-                row: self.row,
-                start: self.x,
-                end,
-                deepest: self.x,
-                class: cell.class,
-                tied: end - self.x > 1,
-                distance: cell.distance,
-            });
+            self.runs.push(next);
         }
-        self.x = end;
+        self.x = next.end;
     }
 }
 
@@ -129,6 +140,123 @@ pub(super) struct RunGrid {
 }
 
 impl RunGrid {
+    pub(super) fn bytes(&self) -> usize {
+        self.runs.capacity() * size_of::<Run>() + self.rows.capacity() * size_of::<u32>()
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.runs.len()
+    }
+
+    /// The block keeps X runs, with X in grid coordinates. A row's maxima
+    /// and multiplicity are sufficient to join it to adjacent blocks.
+    pub(super) fn block(
+        begin: [usize; 3],
+        end: [usize; 3],
+        canceled: &AtomicBool,
+        mut cell: impl FnMut([usize; 3]) -> Cell,
+    ) -> Result<Self, String> {
+        let mut runs = Vec::new();
+        let mut rows = Vec::with_capacity((end[1] - begin[1]) * (end[2] - begin[2]) + 1);
+        for z in begin[2]..end[2] {
+            check_canceled(canceled)?;
+            for y in begin[1]..end[1] {
+                let row = rows.len() as u32;
+                rows.push(runs.len() as u32);
+                let mut writer = RowWriter {
+                    runs: &mut runs,
+                    row,
+                    x: begin[0] as u16,
+                };
+                for x in begin[0]..end[0] {
+                    writer.push((x + 1) as u16, cell([x, y, z]));
+                }
+            }
+        }
+        rows.push(runs.len() as u32);
+        let mut block = Self {
+            nx: end[0] - begin[0],
+            rows,
+            runs,
+        };
+        block.link_components(begin, end);
+        Ok(block)
+    }
+
+    /// Record each block's local face-connected components. The global
+    /// join then needs only the faces on the six sides of each block.
+    fn link_components(&mut self, begin: [usize; 3], end: [usize; 3]) {
+        const _: () = assert!(REPLAY_TILE.pow(3) <= u16::MAX as usize);
+        let ny = end[1] - begin[1];
+        let nz = end[2] - begin[2];
+        let mut seen = vec![false; self.runs.len()];
+        let mut queue = Vec::new();
+        for id in 0..self.runs.len() {
+            let Some(kind) = self.runs[id].cell().region() else {
+                continue;
+            };
+            if seen[id] {
+                continue;
+            }
+            seen[id] = true;
+            queue.clear();
+            queue.push(id);
+            let mut i = 0;
+            while let Some(&current) = queue.get(i) {
+                self.adjacent(current, ny, nz, false, |neighbor| {
+                    if !seen[neighbor] && self.runs[neighbor].cell().region() == Some(kind) {
+                        seen[neighbor] = true;
+                        queue.push(neighbor);
+                    }
+                });
+                i += 1;
+                let next = self.runs[queue.get(i).copied().unwrap_or(id)];
+                let row = next.row as usize;
+                let local = next.start as usize - begin[0]
+                    + REPLAY_TILE * (row % ny + REPLAY_TILE * (row / ny));
+                self.runs[current].next = (local + 1) as u16;
+            }
+        }
+    }
+
+    pub(super) fn join(
+        grid: Grid,
+        blocks: &[(Arc<VerdictBlock>, Option<[u8; 32]>)],
+        canceled: &AtomicBool,
+    ) -> Result<Self, String> {
+        let [_, ny, _] = grid.dims;
+        let [bx, by, _] = grid.dims.map(|n| n.div_ceil(REPLAY_TILE));
+        let (joined, _) = Self::build(grid, canceled, |row, writer, _| {
+            let y = row % ny;
+            let z = row / ny;
+            let start = (z / REPLAY_TILE * by + y / REPLAY_TILE) * bx;
+            let height = REPLAY_TILE.min(ny - y / REPLAY_TILE * REPLAY_TILE);
+            let local = z % REPLAY_TILE * height + y % REPLAY_TILE;
+            for (block, _) in &blocks[start..start + bx] {
+                let Block::Cells { runs, .. } = &block.0 else {
+                    unreachable!("cell block")
+                };
+                for &segment in &runs.runs[runs.row(local)] {
+                    // Keep the local run boundaries. Merging at an X seam
+                    // would drop one of the two component links.
+                    writer.runs.push(Run {
+                        row: row as u32,
+                        ..segment
+                    });
+                    writer.x = segment.end;
+                }
+            }
+        })?;
+        Ok(joined)
+    }
+
+    pub(super) fn labels(&self) -> Vec<u8> {
+        self.runs
+            .iter()
+            .flat_map(|run| std::iter::repeat_n(run.class, (run.end - run.start) as usize))
+            .collect()
+    }
+
     /// Generate rows in parallel, keeping only run endpoints and the largest
     /// deviation within each run. The run budget is shared by all workers.
     fn build(
@@ -190,7 +318,7 @@ impl RunGrid {
         row.start + self.runs[row].partition_point(|run| run.end <= x)
     }
 
-    fn regions(
+    pub(super) fn regions(
         &self,
         sim: &Simulation,
         part: &PartMesh,
@@ -227,6 +355,44 @@ impl RunGrid {
             },
         )?;
         Ok(regions)
+    }
+
+    fn adjacent(
+        &self,
+        id: usize,
+        ny: usize,
+        nz: usize,
+        seams_only: bool,
+        mut add: impl FnMut(usize),
+    ) {
+        let run = self.runs[id];
+        let row = run.row as usize;
+        let y = row % ny;
+        let z = row / ny;
+        let face = |p: usize| !seams_only || p.is_multiple_of(REPLAY_TILE);
+        let same = self.row(row);
+        if id > same.start && face(run.start as usize) {
+            add(id - 1);
+        }
+        if id + 1 < same.end && face(run.end as usize) {
+            add(id + 1);
+        }
+        let neighbors = [
+            (y > 0 && face(y)).then(|| row - 1),
+            (y + 1 < ny && face(y + 1)).then_some(row + 1),
+            (z > 0 && face(z)).then(|| row - ny),
+            (z + 1 < nz && face(z + 1)).then_some(row + ny),
+        ];
+        for row in neighbors.into_iter().flatten() {
+            let row = self.row(row);
+            let first = self.runs[row.clone()].partition_point(|other| other.end <= run.start);
+            for neighbor in row.start + first..row.end {
+                if self.runs[neighbor].start >= run.end {
+                    break;
+                }
+                add(neighbor);
+            }
+        }
     }
 
     fn visit_components(
@@ -287,30 +453,18 @@ impl RunGrid {
                         members.push(neighbor);
                     }
                 };
-                let same = self.row(row);
-                if id > same.start {
-                    add(id - 1);
+                if run.next != 0 {
+                    let next = (run.next - 1) as usize;
+                    let within = [
+                        next % REPLAY_TILE,
+                        next / REPLAY_TILE % REPLAY_TILE,
+                        next / (REPLAY_TILE * REPLAY_TILE),
+                    ];
+                    let neighbor =
+                        std::array::from_fn(|a| start[a] / REPLAY_TILE * REPLAY_TILE + within[a]);
+                    add(self.at(grid.index(neighbor)));
                 }
-                if id + 1 < same.end {
-                    add(id + 1);
-                }
-                let neighbors = [
-                    (y > 0).then(|| row - 1),
-                    (y + 1 < ny).then_some(row + 1),
-                    (z > 0).then(|| row - ny),
-                    (z + 1 < nz).then_some(row + ny),
-                ];
-                for row in neighbors.into_iter().flatten() {
-                    let row = self.row(row);
-                    let first =
-                        self.runs[row.clone()].partition_point(|other| other.end <= run.start);
-                    for neighbor in row.start + first..row.end {
-                        if self.runs[neighbor].start >= run.end {
-                            break;
-                        }
-                        add(neighbor);
-                    }
-                }
+                self.adjacent(id, ny, nz, run.next != 0, add);
             }
             let run = self.runs[deepest];
             let deepest = if tied {
@@ -541,4 +695,54 @@ impl Simulation {
             regions,
         })
     }
+}
+
+/// A three-arm cross leaves its block along all axes. The first maximum
+/// in row order is X; the first in the voxel BFS is Y, tied with Z.
+#[test]
+fn joined_blocks_preserve_face_adjacency_and_bfs_ties() {
+    let n = REPLAY_TILE + 2;
+    let grid = Grid::new([0.; 3], [n as f64; 3], 1.).unwrap();
+    let classify = |p: [usize; 3]| {
+        if p.iter().filter(|&&v| v == 0).count() >= 2 || p == [n - 1; 3] {
+            let peak = p[0] == n - 1 || p[1] == n - 2 || p[2] == n - 2;
+            Cell {
+                class: LEFTOVER,
+                distance: if peak { 2. } else { 1. },
+            }
+        } else {
+            Cell::default()
+        }
+    };
+    let mut blocks = Vec::new();
+    for z in [0, REPLAY_TILE] {
+        for y in [0, REPLAY_TILE] {
+            for x in [0, REPLAY_TILE] {
+                let begin = [x, y, z];
+                let end = begin.map(|i| (i + REPLAY_TILE).min(n));
+                let runs = RunGrid::block(begin, end, &NEVER_CANCELED, classify).unwrap();
+                blocks.push((
+                    Arc::new(VerdictBlock(Block::Cells {
+                        runs,
+                        samples: Samples::default(),
+                    })),
+                    None,
+                ));
+            }
+        }
+    }
+    let joined = RunGrid::join(grid, &blocks, &NEVER_CANCELED).unwrap();
+    let mut found = Vec::new();
+    joined
+        .visit_components(
+            grid,
+            |_, i| classify(grid.xyz(i)).distance,
+            &NEVER_CANCELED,
+            |_, c, _| {
+                found.push((c.count, grid.xyz(c.deepest)));
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(found, vec![(3 * n - 2, [0, n - 2, 0]), (1, [n - 1; 3])]);
 }

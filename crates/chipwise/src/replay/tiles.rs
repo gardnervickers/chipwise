@@ -4,7 +4,9 @@
 //! what removal is authorized.
 
 use chipwise_cam::traces::{TraceStats, reuse_enabled};
-use chipwise_dexel::stock::{ReplayTile, ReplayTileStore};
+use chipwise_dexel::stock::{
+    Checkpoint, CheckpointStore, CompiledPath, CompiledStore, ReplayTile, ReplayTileStore,
+};
 use chipwise_sim::verdict::{VerdictBlock, VerdictStore};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -19,7 +21,17 @@ const VERDICT_BYTES: usize = 256 << 20;
 
 pub(super) struct Kept<V>(Mutex<Store<V>>);
 
-pub(super) type Tiles = Kept<ReplayTile>;
+pub(super) struct Tiles {
+    complete: Kept<ReplayTile>,
+    prefixes: Kept<Checkpoint>,
+    compiled: Kept<CompiledPath>,
+}
+
+impl Tiles {
+    pub(super) fn stats(&self) -> TraceStats {
+        self.complete.stats()
+    }
+}
 pub(super) type Verdicts = Kept<VerdictBlock>;
 
 struct Store<V> {
@@ -91,7 +103,11 @@ impl<V> Kept<V> {
 
 impl Default for Tiles {
     fn default() -> Self {
-        Self::new(TILE_BYTES)
+        Self {
+            complete: Kept::new(TILE_BYTES - (192 << 20)),
+            compiled: Kept::new(64 << 20),
+            prefixes: Kept::new(128 << 20),
+        }
     }
 }
 
@@ -101,14 +117,52 @@ impl Default for Verdicts {
     }
 }
 
-impl ReplayTileStore for Tiles {
-    fn lookup(&self, key: &[u8; 32]) -> Option<Arc<ReplayTile>> {
+impl CheckpointStore for Kept<Checkpoint> {
+    fn lookup(&self, key: &[u8; 32]) -> Option<Arc<Checkpoint>> {
         Kept::lookup(self, key)
+    }
+    fn insert(&self, key: [u8; 32], value: Arc<Checkpoint>) {
+        let bytes = value.estimated_bytes();
+        Kept::insert(self, key, value, bytes)
+    }
+}
+
+impl CompiledStore for Kept<CompiledPath> {
+    fn lookup(&self, key: &[u8; 32]) -> Option<Arc<CompiledPath>> {
+        Kept::lookup(self, key)
+    }
+    fn insert(&self, key: [u8; 32], value: Arc<CompiledPath>) {
+        let bytes = value.estimated_bytes();
+        Kept::insert(self, key, value, bytes)
+    }
+}
+
+impl ReplayTileStore for Tiles {
+    fn compiled(&self) -> Option<&dyn CompiledStore> {
+        self.compiled
+            .0
+            .lock()
+            .expect("compiled store")
+            .enabled
+            .then_some(&self.compiled)
+    }
+
+    fn checkpoints(&self) -> Option<&dyn CheckpointStore> {
+        self.prefixes
+            .0
+            .lock()
+            .expect("prefix store")
+            .enabled
+            .then_some(&self.prefixes)
+    }
+
+    fn lookup(&self, key: &[u8; 32]) -> Option<Arc<ReplayTile>> {
+        Kept::lookup(&self.complete, key)
     }
 
     fn insert(&self, key: [u8; 32], tile: Arc<ReplayTile>) {
         let bytes = tile.estimated_bytes();
-        Kept::insert(self, key, tile, bytes);
+        Kept::insert(&self.complete, key, tile, bytes);
     }
 }
 

@@ -685,6 +685,13 @@ impl<'a> Library<'a> {
                     };
                     self.preferred(shapes, |tool| finish(tool) && reaches(tool))
                         .or_else(|| self.preferred(shapes, finish))
+                        .or_else(|| {
+                            // The closest gap may admit no cutter at all.
+                            // Prefer one that can still turn inside the
+                            // enclosing pocket to finish the accessible side.
+                            let limit = target["pocket_tool_diameter"].as_f64()?;
+                            self.preferred(shapes, |tool| reaches(tool) && diameter(tool) <= limit)
+                        })
                         .or_else(|| self.preferred(shapes, reaches))
                         .or_else(|| self.preferred(shapes, |_| true))
                 }
@@ -2150,7 +2157,6 @@ mod shank_tests {
         let job = Job {
             machine: "compact-er11-router".into(),
             setups: vec![crate::Setup::default()],
-            plan_every_face: true,
             ..Job::default()
         };
         let library = crate::effective_tool_library(&job).unwrap();

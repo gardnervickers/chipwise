@@ -147,7 +147,7 @@ impl NextPlanner for Planner {
             Some(_) => positive(&params::RAMP)?,
             None => plunge,
         };
-        // The spindle speed is only written out: a valid one is a placeholder.
+        // The spindle speed is stamped at publication.
         let rpm = match op.stamp_spindle_speed(std::sync::Arc::new(|op| {
             parameter(op, &params::SPINDLE_RPM)
                 .and_then(|value| params::SPINDLE_RPM.decode(Some(value)))

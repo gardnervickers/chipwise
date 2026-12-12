@@ -169,22 +169,61 @@ export class Timeline {
   }
 }
 
-// Loads each setup's simulation for one plan revision. `onLoaded(id,
-// timeline, volume, decoded)` hears of each once its stock volume is in
-// hand too, so a setup's clock and stock always change together. Abort with
-// the signal when the revision moves on.
-export async function loadSimulations(urlFor, rev, setups, onLoaded, signal, withVolume = true) {
-  for (const id of setups) {
-    try {
-      const url = urlFor(rev, id);
-      const result = await loadSimulationManifest(url, {rev, setup:id, timeline:true}, signal);
-      if (result.empty) continue;
-      const decoded = result.volume && withVolume
-        ? await loadSimulationVolume(new URL(result.volume.url, url).href, result.volume, signal) : null;
-      await onLoaded(id, result.timeline, decoded && result.volume, decoded);
-    } catch (error) {
-      if (signal.aborted) return;
-      console.warn('simulation', id, error);
+// One revision's fetches. An announcement can beat both the job snapshot
+// and a slow first setup. Start its download immediately, but only install
+// it when loadPlan has the paths and the clock for that same revision.
+export class PlaybackRequests {
+  constructor(urlFor, rev, withVolume, installed = () => null, manifest = loadSimulationManifest, volume = loadSimulationVolume) {
+    Object.assign(this, {urlFor, rev, withVolume, installed, manifest, volume});
+    this.controller = new AbortController();
+    this.pending = new Map();
+    this.installs = new Map();
+  }
+
+  request(id) {
+    const {signal} = this.controller;
+    if (signal.aborted || (this.setups && !this.setups.has(id))) return;
+    if (!this.pending.has(id) && !this.installs.has(id)) {
+      this.pending.set(id, this.fetch(id, signal).catch(error => ({error})));
     }
+    if (this.install && !this.installs.has(id)) {
+      const download = this.pending.get(id);
+      this.pending.delete(id);
+      this.installs.set(id, download.then(async result => {
+        if (signal.aborted || result.empty) return;
+        if (result.error) throw result.error;
+        // A partial preview can replace the on-screen volume between
+        // prefetch and installation. Recheck before adopting its clock.
+        if (result.reused && this.installed(id) !== result.volume.key) {
+          result.decoded = await this.volume(result.address, result.volume, signal);
+        }
+        if (!signal.aborted) await this.install(id, result.timeline, result.volume, result.decoded);
+      }).catch(error => {
+        if (!signal.aborted) console.warn('simulation', id, error);
+      }));
+    }
+    return this.installs.get(id);
+  }
+
+  async fetch(id, signal) {
+    const url = this.urlFor(this.rev, id);
+    const result = await this.manifest(url, {rev:this.rev, setup:id, timeline:true}, signal);
+    if (result.volume && this.withVolume) {
+      result.address = new URL(result.volume.url, url).href;
+      result.reused = result.volume.key && this.installed(id) === result.volume.key;
+      if (!result.reused) result.decoded = await this.volume(result.address, result.volume, signal);
+    }
+    return result;
+  }
+
+  async load(setups, install) {
+    this.setups = new Set(setups);
+    this.install = install;
+    for (const id of this.pending.keys()) this.request(id);
+    // SSE can be missed on reconnect. Finish in machining order while
+    // still letting a newly announced setup install independently.
+    for (const id of setups) await this.request(id);
+    this.pending.clear();
+    this.install = null;
   }
 }

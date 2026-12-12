@@ -167,7 +167,9 @@ fn restores_preparation_before_finishes(
     finished: &[&str],
 ) {
     let part = analyse_step(step).unwrap();
-    let job = Draft::new(filename, &part.sha256).prepare(&part).unwrap();
+    let job = Draft::new(filename, &part.sha256)
+        .prepare_for_plan(&part)
+        .unwrap();
     let mut job = Planner::default()
         .outline(&part, job, NextRegistry::production())
         .unwrap()
@@ -300,7 +302,7 @@ fn finishes_after_roughing(
         } else {
             filename.to_owned()
         };
-        let job = draft.prepare(&part).unwrap();
+        let job = draft.prepare_for_plan(&part).unwrap();
         let mut planner = Planner::default();
         let outline = planner
             .outline(&part, job.clone(), NextRegistry::production())

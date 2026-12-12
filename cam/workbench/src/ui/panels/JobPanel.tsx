@@ -5,7 +5,7 @@
 import '../../styles/jobpanel.css';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { axisMap, barSize, lineAxis, relativeRows, reimportLines, rotaryWords, stockKind, toSetup } from '../../../contracts/setuppanel.js';
+import { axisMap, barSize, lineAxis, needsPartBody, relativeRows, reimportLines, rotaryWords, stockKind, toSetup } from '../../../contracts/setuppanel.js';
 import { PLACES, PRESETS, clearOfEverything, forSetup, inWork } from '../../../contracts/items.js';
 import { originWords } from '../../../contracts/snaps.js';
 import { stateOf, widgetOf } from '../../../contracts/fields.js';
@@ -226,10 +226,11 @@ function BodiesPanel() {
   version.value;
   const role = S.panel?.role ?? 'part';
   const sel = S.bodies?.selection ?? {};
+  const needsPart = needsPartBody(S.job, S.bodies);
   const size = (b: any) => [0, 1, 2].map((k) => num(b.bounds.max[k] - b.bounds.min[k], 1)).join(' × ');
   const roleLabel = ROLES.find(([r]) => r === role)?.[1] ?? '';
   return <>
-    <Head title="Bodies" sub={S.bodies?.bodies?.length} />
+    <Head title={needsPart && role === 'part' ? 'Pick the part' : 'Bodies'} sub={S.bodies?.bodies?.length} />
     <div class="pbody">
       <Sec label="Roles"><div class="jp-roles">
         {ROLES.map(([r, label, none]) => {
@@ -237,7 +238,8 @@ function BodiesPanel() {
           // In an assembly the part is the product the job read, unless
           // one of its own solids is picked.
           const read = (S.bodies?.bodies ?? []).find((b: any) => b.product == null && b.name);
-          if (r === 'part' && v == null && read) none = read.name;
+          if (r === 'part' && needsPart) none = 'No part selected';
+          else if (r === 'part' && v == null && read) none = read.name;
           return <div key={r} class={cx('jp-role', role === r && 'on')}>
             <button type="button" aria-pressed={role === r} onClick={act('role', r)}>
               <small>{label}</small><b class={cx(v == null && 'faint')}>{v != null ? bodyName(v) : none}</b>

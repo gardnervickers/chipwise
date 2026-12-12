@@ -1,6 +1,7 @@
 //! Shared part-frame linking, entry and ordering for CAM strategies.
 
 mod check;
+pub(crate) use check::SplinePoseCurve;
 mod clearance;
 mod cleared_plane;
 mod cycles;
@@ -22,6 +23,7 @@ pub use options::{
     Between, ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadLog, LeadShape, LeadSide,
     LeadStyle, LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
 };
+pub use timing::TimingLog;
 pub use prepared::{
     DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,
     PreparedTurn,
@@ -764,10 +766,16 @@ impl<'a> StandardLinker<'a> {
                         && !(retry_after_prefix && error.kind == PlanErrorKind::NoAdmissibleEntry)
                         && error.pose_hit.is_none()
                     {
+                        let mut previous = None;
                         for back in TRIM_BACK_MM {
                             let Some(shorter) = pass.stopped_short(back) else {
                                 break;
                             };
+                            // On an arc several distances can end at the
+                            // same sample. Retry each distinct piece once.
+                            if previous.as_ref() == Some(&shorter) {
+                                continue;
+                            }
                             let mark = state.checkpoint(&cut_track);
                             match state.piece(&checks, surface, &shorter, *item, retry_after_prefix)
                             {
@@ -775,7 +783,10 @@ impl<'a> StandardLinker<'a> {
                                     result = Ok(cut);
                                     break;
                                 }
-                                Err(_) => state.restore(mark, &cut_track),
+                                Err(_) => {
+                                    state.restore(mark, &cut_track);
+                                    previous = Some(shorter);
+                                }
                             }
                         }
                     }

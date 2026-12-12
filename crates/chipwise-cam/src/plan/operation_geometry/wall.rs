@@ -385,6 +385,12 @@ pub(super) fn inner_walls(
                 });
                 if let Some(band) = band {
                     set_bands(&mut target, &[band], Some(width), Some(mesh_error));
+                    if let Some(host) = &pocket {
+                        target["island_pocket"] = json!(host.profile);
+                        if let Some(radius) = host.concave_corner_radius.filter(|r| *r > 0.0) {
+                            target["pocket_tool_diameter"] = json!(2.0 * radius - 0.06);
+                        }
+                    }
                 } else {
                     unresolved(&mut target);
                 }

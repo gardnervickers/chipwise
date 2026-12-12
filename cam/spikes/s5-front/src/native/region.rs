@@ -16,7 +16,7 @@ use chipwise_ops_prismatic::adaptive::{
 /// protected.
 pub(super) struct RegionBound<'a> {
     pub inner: &'a dyn LevelFamily,
-    pub region: &'a Region2,
+    pub region: Option<&'a Region2>,
     pub centre_limit: Option<&'a Region2>,
     /// A rest roughing, which cuts nothing outside its region.
     pub rest: bool,
@@ -24,7 +24,7 @@ pub(super) struct RegionBound<'a> {
 
 impl RegionBound<'_> {
     fn bounded<'a>(&'a self, ctx: &PatternCtx<'a>) -> PatternCtx<'a> {
-        scoped(ctx, Some(self.region))
+        scoped(ctx, self.region)
     }
 }
 
@@ -67,7 +67,7 @@ impl KeepOutShape {
 /// the stock under it is not this operation's to remove and is left.
 pub(super) struct KeepOuts<'a> {
     pub inner: &'a dyn LevelFamily,
-    pub shape: &'a KeepOutShape,
+    pub shapes: &'a [KeepOutShape],
 }
 
 /// Below the top of the vise jaws the tool keeps inside the part's
@@ -227,6 +227,44 @@ impl LevelFamily for BelowJaws<'_> {
     }
 }
 
+impl KeepOuts<'_> {
+    fn restrict(
+        &self,
+        ctx: &PatternCtx<'_>,
+        level: RoughingLevel,
+        mut section: AdaptiveSection,
+    ) -> Result<AdaptiveSection, PlanError> {
+        let options = OffsetOptions {
+            tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
+        };
+        let invalid = |err: Plane2dError| {
+            PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::InvalidInput,
+                format!("Keeping the roughing section off avoid zones: {err}"),
+            )
+        };
+        let combine = |left: &Region2, right: &Region2, op| {
+            left.boolean(right, op, options)
+                .map(|result| result.region)
+                .map_err(invalid)
+        };
+        for shape in self.shapes {
+            let Some((centres, material)) = shape.at(level.depth).map_err(invalid)? else {
+                continue;
+            };
+            section.removable = combine(&section.removable, &material, BooleanOp::Difference)?;
+            section.centre_domain =
+                combine(&section.centre_domain, &centres, BooleanOp::Difference)?;
+            section.protected = combine(&section.protected, &material, BooleanOp::Union)?;
+            section.wall_offset = combine(&section.wall_offset, &centres, BooleanOp::Union)?;
+        }
+        Ok(section)
+    }
+}
+
 impl LevelFamily for KeepOuts<'_> {
     fn levels(
         &self,
@@ -242,35 +280,7 @@ impl LevelFamily for KeepOuts<'_> {
         level: RoughingLevel,
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
-        let section = self.inner.section(ctx, level, params)?;
-        let options = OffsetOptions {
-            tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
-        };
-        let invalid = |err: Plane2dError| {
-            PlanError::new(
-                ctx.op,
-                Stage::Pattern,
-                None,
-                PlanErrorKind::InvalidInput,
-                format!("Keeping the roughing section off the setup keep-outs: {err}"),
-            )
-        };
-        let Some((centres, material)) = self.shape.at(level.depth).map_err(invalid)? else {
-            return Ok(section);
-        };
-        let (centres, material) = (&centres, &material);
-        let combine = |left: &Region2, right: &Region2, op| {
-            left.boolean(right, op, options)
-                .map(|result| result.region)
-                .map_err(invalid)
-        };
-        Ok(AdaptiveSection {
-            removable: combine(&section.removable, material, BooleanOp::Difference)?,
-            centre_domain: combine(&section.centre_domain, centres, BooleanOp::Difference)?,
-            protected: combine(&section.protected, material, BooleanOp::Union)?,
-            wall_offset: combine(&section.wall_offset, centres, BooleanOp::Union)?,
-            ..section
-        })
+        self.restrict(ctx, level, self.inner.section(ctx, level, params)?)
     }
 
     fn floor_sections(
@@ -279,7 +289,11 @@ impl LevelFamily for KeepOuts<'_> {
         params: &RoughingParams,
         schedule: &[RoughingLevel],
     ) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
-        self.inner.floor_sections(ctx, params, schedule)
+        self.inner
+            .floor_sections(ctx, params, schedule)?
+            .into_iter()
+            .map(|(level, section)| Ok((level, self.restrict(ctx, level, section)?)))
+            .collect()
     }
 
     fn refines_sloping_pockets(&self) -> bool {
@@ -353,14 +367,33 @@ impl LevelFamily for RegionBound<'_> {
                 format!("Bounding the roughing section to the picked region: {err}"),
             )
         };
+        let options = OffsetOptions {
+            tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
+        };
+        let radius = ctx.cutter.profile().max_radius();
+        let Some(region) = self.region else {
+            let limit = self.centre_limit.expect("a region or a centre limit");
+            let (centre_domain, removable) = limit_centres(
+                limit,
+                &bounded.centre_domain,
+                &bounded.removable,
+                radius,
+                options,
+            )
+            .map_err(geometry)?;
+            return Ok(AdaptiveSection {
+                centre_domain,
+                removable,
+                ..bounded
+            });
+        };
         // A rest roughing's centres and travel stay beside its region, so
         // the part's section is read only that far around it: the region's
         // bounds grown by the air margin, a cutter radius and a pitch.
         let window = if self.rest {
-            let radius = ctx.cutter.profile().max_radius();
             let pitch = ctx.tolerance.total().min(0.1);
             let margin = radius + (radius * 0.5).max(4.0 * pitch);
-            let bounds = self.region.bounds().expanded(margin + radius + pitch);
+            let bounds = region.bounds().expanded(margin + radius + pitch);
             Some(Region2::rectangle(bounds.min, bounds.max).map_err(geometry)?)
         } else {
             None
@@ -368,15 +401,12 @@ impl LevelFamily for RegionBound<'_> {
         let open = self
             .inner
             .section(&scoped(ctx, window.as_ref()), level, params)?;
-        let options = OffsetOptions {
-            tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
-        };
         let combine = |left: &Region2, right: &Region2, op| {
             left.boolean(right, op, options)
                 .map(|result| result.region)
                 .map_err(geometry)
         };
-        let outside = combine(&open.stock, self.region, BooleanOp::Difference)?;
+        let outside = combine(&open.stock, region, BooleanOp::Difference)?;
         let keep_out = outside
             .offset(
                 ctx.cutter.profile().max_radius() + options.tolerance_mm,
@@ -386,14 +416,8 @@ impl LevelFamily for RegionBound<'_> {
             .region;
         let domain = combine(&open.centre_domain, &keep_out, BooleanOp::Difference)?;
         let (centre_domain, removable) = match self.centre_limit {
-            Some(limit) => limit_centres(
-                limit,
-                &domain,
-                &bounded.removable,
-                ctx.cutter.profile().max_radius(),
-                options,
-            )
-            .map_err(geometry)?,
+            Some(limit) => limit_centres(limit, &domain, &bounded.removable, radius, options)
+                .map_err(geometry)?,
             None => (domain, bounded.removable),
         };
         Ok(AdaptiveSection {
@@ -551,7 +575,7 @@ mod tests {
             };
             let bound = RegionBound {
                 inner: &pocket,
-                region: &region,
+                region: Some(&region),
                 centre_limit: None,
                 rest,
             };

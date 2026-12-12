@@ -121,6 +121,7 @@ pub struct DexelStock {
 }
 
 struct State {
+    mesh_blank: bool,
     blank: StockBlank,
     bounds: Aabb3,
     settings: Settings,
@@ -236,10 +237,39 @@ impl DexelStock {
         })
         .map_err(StockError::Simulation)?
         .stock;
+        Self::from_grid(blank.blank(), settings, sim, false)
+    }
+
+    /// Seed the stock from the mesh. Its enclosing box supplies the grid
+    /// for subsequent commits and is never advertised as analytic stock.
+    pub fn from_blank(
+        blank: StockBlank,
+        mesh: Option<&chipwise_dexel::part::PartMesh>,
+        settings: Settings,
+    ) -> Result<Self> {
+        let Some(mesh) = mesh else {
+            return Self::new(blank, settings);
+        };
+        let sim = planning::mesh_blank(mesh, settings).map_err(StockError::Simulation)?;
+        let (min, max) = mesh.bounds();
+        let bounds = Aabb3 {
+            min: min.into(),
+            max: max.into(),
+        };
+        Self::from_grid(StockBlank::Box(bounds), settings, sim, true)
+    }
+
+    fn from_grid(
+        blank: StockBlank,
+        settings: Settings,
+        sim: PlanningStock,
+        mesh_blank: bool,
+    ) -> Result<Self> {
         let grid = sim.sampling_grid();
         Ok(Self {
             state: Arc::new(State {
-                blank: blank.blank(),
+                mesh_blank,
+                blank,
                 bounds: Aabb3 {
                     min: Point3::from_array(grid.min),
                     max: Point3::from_array(grid.max),
@@ -703,6 +733,7 @@ impl DexelStock {
             removed_mm3 = result.removed_mm3;
             collisions = result.collisions;
             Arc::new(State {
+                mesh_blank: self.state.mesh_blank,
                 blank: self.state.blank,
                 bounds: self.state.bounds,
                 settings: self.state.settings,
@@ -782,7 +813,7 @@ impl StockModel for DexelStock {
     }
 
     fn dexel_blank(&self) -> Option<StockBlank> {
-        Some(self.blank())
+        (!self.state.mesh_blank).then(|| self.blank())
     }
 
     fn contains(&self, point: Point3) -> bool {

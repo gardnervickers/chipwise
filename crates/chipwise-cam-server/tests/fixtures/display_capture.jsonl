@@ -434,6 +434,8 @@
 {"case":"unit/trace_depth_mm","unit":""}
 {"case":"unit/trace_depth_to","unit":""}
 {"case":"unit/unknownSetting","unit":""}
+{"case":"unit/whenBlocked","unit":""}
+{"case":"unit/when_blocked","unit":""}
 {"case":"unit/width","unit":""}
 {"case":"unit/width_mm","unit":""}
 {"case":"unit/width_step_mm","unit":""}

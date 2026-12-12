@@ -88,11 +88,13 @@ function Boundary({c}: {c: CompoundCtx}) {
   const saved = c.state.value?.source;
   const sources = SOURCES.filter(([k]) => k !== 'edgeLoop' || saved?.kind === 'edgeLoop')
     .map(([k, l]) => [k, k === 'edgeLoop' ? `${l} · ${saved.edges?.length ?? 0} edges` : l] as [string, string]);
+  const stockContours = c.kind?.schema?.targets?.stockContours;
+  const cutter = stockContours ? CUTTER.filter(([key]) => key !== 'on') : CUTTER;
   return <div class="fields">
     <PartSelect c={c} control={control} part="mode" label="Cut inside" list={sources} />
     {p.mode === 'rectangle' && RECT.map(([k, l]) => <Part key={k} c={c} control={control} part={k} label={l} />)}
     {p.mode !== 'whole' && <>
-      <PartSelect c={c} control={control} part="cutter" label="At the boundary" list={CUTTER} />
+      <PartSelect c={c} control={control} part="cutter" label="At the boundary" list={cutter} />
       <Part c={c} control={control} part="offset" label="Offset, + outward" />
     </>}
     <Error c={c} />

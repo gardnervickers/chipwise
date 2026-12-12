@@ -754,6 +754,7 @@ export class Viewport extends EventTarget {
   setTimeline(id, timeline) {
     const s = this.setup(id);
     s.timeline = timeline;
+    if (s.volume) s.volume.timeline = timeline;
     if (this.preview?.setup === id) this.previewTool(this.preview);
   }
 

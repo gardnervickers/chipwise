@@ -3,7 +3,7 @@
 // turn behind a plan and show as typed until a snapshot has them.
 import { api } from '../api.ts';
 import { forSetup, itemsAfter, toWork } from '../../contracts/items.js';
-import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from '../../contracts/setuppanel.js';
+import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, needsPartBody, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { apply, enqueue, loadBodies, pickProduct } from './session.ts';
 import { closePanel, openPanel } from './select.ts';
@@ -35,8 +35,15 @@ export function pickSetupAxisDone() {
 
 // A new setup: the first looks down on the part as modelled, the next ones
 // from underneath. It opens on its WCS tab.
-export function addSetup() {
+export async function addSetup() {
   if (!S.job?.settings?.machine?.profileId) { openPanel({kind:'machine'}); return; }
+  const jobId = S.jobId;
+  if (!S.job.setups.length && !S.bodies) await loadBodies();
+  if (S.jobId !== jobId || !S.job) return;
+  if (needsPartBody(S.job, S.bodies)) {
+    openPanel({kind:'bodies', role:'part'});
+    return;
+  }
   const n = S.job.setups.length;
   void enqueue('Add a setup', async (id) => {
     const result = await api.addSetup(id, n ? {faceUp:'bottom'} : {});

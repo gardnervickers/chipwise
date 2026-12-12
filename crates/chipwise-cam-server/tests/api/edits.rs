@@ -71,10 +71,32 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
         .edit("PATCH", &path, json!({"params":{"feed":feed}}), 2)
         .await;
     assert_eq!(changed["job"]["planRevision"], 3);
-    assert_eq!(facing(&changed["job"])["planning"]["source"], "planned");
+    // A feed edit publishes and verifies a new clock even when the facing
+    // planner can keep every move and write the new rates onto that path.
+    assert_eq!(
+        facing(&changed["job"])["planning"],
+        json!({"source":"reused","timeMs":0.0})
+    );
     assert_eq!(changed["op"]["params"]["feed"]["source"], "override");
     assert_eq!(changed["job"]["verification"]["current"], false);
     assert_eq!(job.verify(3).await["rev"], 3);
+    let slower = json_request(
+        "GET",
+        &job.path("/sim?rev=3&resolution=32"),
+        Value::Null,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(slower["rev"], 3);
+    assert!(slower["total"].as_f64().unwrap() > playback["total"].as_f64().unwrap());
+    for field in ["from", "to", "move"] {
+        assert!(playback["segments"][field].is_array(), "{field}");
+        assert!(
+            slower["segments"][field] == playback["segments"][field],
+            "feed changed {field}"
+        );
+    }
 }
 
 #[tokio::test]

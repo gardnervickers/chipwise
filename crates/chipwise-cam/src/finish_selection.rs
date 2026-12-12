@@ -160,7 +160,10 @@ fn supports_setting(kind: &str, key: &str) -> bool {
     match FinishClass::for_native_kind(kind) {
         FinishClass::Surface => true,
         FinishClass::Rest | FinishClass::LimitedSelection => key != "boundary",
-        FinishClass::None => kind == crate::engine::spec::targets::ROUGHING && key == "containment",
+        FinishClass::None => {
+            kind == crate::engine::spec::targets::ROUGHING
+                && matches!(key, "containment" | "boundary" | "avoid")
+        }
     }
 }
 

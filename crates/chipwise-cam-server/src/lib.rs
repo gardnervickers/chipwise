@@ -182,7 +182,7 @@ fn read_job_with_draft(part: &Part, bytes: &[u8]) -> Result<(Job, Option<draft::
             .collect::<Vec<_>>()
             .join("\n"));
     }
-    Ok((draft.prepare(part)?, Some(draft)))
+    Ok((draft.prepare_for_plan(part)?, Some(draft)))
 }
 
 pub fn plan_for_part(part: &Part, filename: &str, job: Job) -> Result<Planned, String> {

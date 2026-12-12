@@ -100,6 +100,12 @@ impl PlanCache {
         ordered: OrderedInputs,
         plan: &Planned,
     ) -> io::Result<bool> {
+        // SetupProgram.entry_stock is an in-memory snapshot. Lowering a
+        // body blank needs that material even on the first setup, so a
+        // resumed job must rebuild it from the saved picks and STEP.
+        if matches!(plan.job.stock, chipwise_cam::Stock::Mesh { .. }) {
+            return Ok(false);
+        }
         self.store(keys, &CheckedPlan { ordered, plan })
     }
 
@@ -372,6 +378,50 @@ mod tests {
         )
         .unwrap();
         assert!(cache.load(&foreign, [1; 32]).is_none());
+    }
+
+    #[test]
+    fn a_body_blank_rebuilds_its_entry_stock_after_restart() {
+        use chipwise_cam::{Setup, bodies, engine::NextRegistry};
+
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/bodies.step"
+        ))
+        .unwrap();
+        let mut job = Job {
+            setups: vec![Setup::default()],
+            ..Job::default()
+        };
+        for body in bodies::bodies(&part) {
+            match body.bounds.unwrap().min[2] {
+                -1.0 => job.bodies.stock = Some(body.id),
+                -6.0 => job.bodies.fixture = Some(body.id),
+                _ => {}
+            }
+        }
+        let target = bodies::machined(&part, &job.bodies).unwrap().unwrap();
+        let plan = Planner::default()
+            .outline(&target, job, &NextRegistry::default())
+            .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let cache = PlanCache::new(workspace.path());
+        let key = PlanCache::key(&part.sha256, &serde_json::to_value(&plan.job).unwrap());
+        let stored = cache
+            .store_plan(
+                PlanKeys {
+                    input: key.clone(),
+                    reconciled: key.clone(),
+                    overwrite: true,
+                },
+                OrderedInputs {
+                    input: [1; 32],
+                    reconciled: [1; 32],
+                },
+                &plan,
+            )
+            .unwrap();
+        assert!(!stored);
+        assert!(cache.load(&key, [1; 32]).is_none());
     }
 
     #[test]

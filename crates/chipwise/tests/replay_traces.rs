@@ -17,7 +17,6 @@ const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.ste
 fn facing_job() -> Job {
     serde_json::from_value(json!({
         "machine":"pm728vt", "material":"aluminum", "workholding":"none",
-        "plan_every_face":false,
         "setups":[{"id":"top","suggest":false,"work_offset":"G54",
             "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},
             "origin":{"custom":[0.,0.,0.]}}],
@@ -200,7 +199,6 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
         }))
         .unwrap();
     }
-    job.plan_every_face = false;
     job.setups = vec![chipwise::job::Setup::default()];
     let engine = Engine::new(EngineOptions::default());
     let mut document = Document::new(Part::from_step(POCKET).unwrap(), job);
@@ -340,7 +338,7 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
         .unwrap();
         let volume = result
             .stock
-            .volume_until(16, result.motion.total, &canceled)
+            .volume_until(16, result.motion.moves.len() as f64, &canceled)
             .unwrap();
         let segments = chipwise_sim::playback::segments(
             &result.motion.moves,
@@ -454,6 +452,8 @@ fn a_later_stock_transfer_does_not_repair_a_replay_gap() {
     );
 
     assert!(!last.stock_coverage.is_complete());
+    let evidence = chipwise::release::ReplayEvidence::from_replay(&last);
+    assert!(evidence.coverage.transferred && !evidence.coverage.stock_chain_complete);
 
     let (top, _) = run(&planned, "top", None);
     assert!(top.stock_coverage.is_complete());

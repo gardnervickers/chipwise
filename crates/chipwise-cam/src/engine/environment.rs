@@ -294,9 +294,8 @@ pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, Str
     }))
 }
 
-/// The job currently supplies resolved workholding boxes and vise jaws. Mesh
-/// those boxes in the part frame. Setups with no applicable geometry supply
-/// no fixture obstacles.
+/// Selected bodies are already in the part frame. Workholding boxes
+/// and vise jaws are transformed into that frame before meshing.
 pub fn fixture_meshes(setup: &Value, operations: &[&str]) -> Result<Vec<ResolvedFixture>, String> {
     collect_fixture_meshes(setup, |item| {
         operations
@@ -385,9 +384,30 @@ pub(crate) fn collect_fixture_meshes(
             }
             let a = to_part(min);
             let b = to_part(max);
+            let mesh = if item["kind"] == "mesh" {
+                read::<crate::bodies::BodyMesh>(&item["mesh_model"], "fixture body")?.solid()?
+            } else if let Some(centre) = item.get("liveCentre") {
+                let centre: crate::fixtures::LiveCentre = read(centre, "live centre")?;
+                let (vertices, triangles) = centre.mesh();
+                let ids = vec![FaceId(0); triangles.len()];
+                let info = vec![FaceInfo {
+                    id: FaceId(0),
+                    hint: SurfaceHint::Freeform,
+                }];
+                TriMesh::new(
+                    vertices.into_iter().map(to_part).collect(),
+                    triangles,
+                    ids,
+                    info,
+                    MeshBuildOptions::default(),
+                )
+                .map_err(|error| error.to_string())?
+            } else {
+                box_mesh(a.min(b), a.max(b))?
+            };
             Ok(ResolvedFixture {
                 name,
-                mesh: box_mesh(a.min(b), a.max(b))?,
+                mesh,
                 operations: (item["appliesTo"] != "all").then(|| {
                     item["appliesTo"]
                         .as_array()

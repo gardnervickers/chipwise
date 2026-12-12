@@ -9,6 +9,9 @@ pub(crate) use import::edge_data as chamfer_edge_data;
 #[derive(Clone, Debug, Serialize)]
 struct ChamferPath {
     edge_id: String,
+    /// The top trim can select this modeled bevel's lower tool guide.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    upper_edges: Vec<String>,
     start: [f64; 2],
     end: [f64; 2],
     arc: Option<([f64; 2], f64)>,
@@ -126,6 +129,7 @@ impl Edge {
         };
         Some(ChamferPath {
             edge_id: self.id.clone(),
+            upper_edges: Vec::new(),
             start,
             end,
             arc,
@@ -163,6 +167,7 @@ fn sharp_path(
     };
     let mut path = ChamferPath {
         edge_id: edge_id.to_owned(),
+        upper_edges: Vec::new(),
         start: [a[0], a[1]],
         end: [b[0], b[1]],
         arc,
@@ -236,6 +241,16 @@ impl Group {
             "features": self.features,
             "chamfer_paths": self.paths,
         });
+        if self.modeled {
+            let upper_edges: std::collections::BTreeSet<_> = self
+                .paths
+                .iter()
+                .flat_map(|path| &path.upper_edges)
+                .collect();
+            if !upper_edges.is_empty() {
+                result["upper_edge_ids"] = json!(upper_edges);
+            }
+        }
         if let Some(paths) = self.machining_paths {
             result["machining_paths"] = json!(paths);
         }
@@ -280,13 +295,18 @@ fn modeled(
 ) -> (Vec<Group>, HashSet<String>) {
     let mut groups: Vec<Group> = Vec::new();
     let mut all_modeled_edges = HashSet::new();
-    for feature in features
+    let beveled_faces = features
         .iter()
         .filter(|f| matches!(f["family"].as_str(), Some("chamfers" | "oriented_chamfers")))
-    {
-        let Some(id) = feature["faces"][0].as_u64() else {
-            continue;
-        };
+        .flat_map(|feature| {
+            feature["faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .map(move |face| (feature, face))
+        });
+    for (feature, id) in beveled_faces {
         let Some(triangles) = section.face(id).filter(|triangles| !triangles.is_empty()) else {
             continue;
         };
@@ -353,11 +373,18 @@ fn modeled(
         if width <= LEVEL_EPS || !(1. ..89.).contains(&angle) {
             continue;
         }
+        let upper_edges = edges
+            .iter()
+            .filter(|edge| (edge.z - top).abs() < LEVEL_EPS && edge.faces.contains(&id))
+            .map(|edge| edge.id.clone())
+            .collect::<Vec<_>>();
         for edge in edges
             .iter()
             .filter(|edge| (edge.z - top).abs() < LEVEL_EPS || (edge.z - low).abs() < LEVEL_EPS)
         {
-            if !near_footprint(edge, triangles) {
+            if (!edge.faces.is_empty() && !edge.faces.contains(&id))
+                || !near_footprint(edge, triangles)
+            {
                 continue;
             }
             all_modeled_edges.insert(edge.id.clone());
@@ -367,6 +394,11 @@ fn modeled(
             let Some(mut path) = edge.path(center) else {
                 continue;
             };
+            // An upper-trim pick belongs to this exact bevel face. The
+            // plotted path continues to follow its lower-edge geometry.
+            if upper_edges.len() == 1 && edge.faces.contains(&id) {
+                path.upper_edges.clone_from(&upper_edges);
+            }
             if let Some([nx, ny]) = planar_outward {
                 let (_, [tx, ty]) = path.tangent_midpoint();
                 if ty * nx - tx * ny < 0. {
@@ -400,7 +432,9 @@ fn modeled(
             }
             if let Some(id) = feature["id"].as_str() {
                 path.features.push(id.into());
-                group.features.push(id.into());
+                if !group.features.iter().any(|feature| feature == id) {
+                    group.features.push(id.into());
+                }
             }
             group.paths.push(path);
         }

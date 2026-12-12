@@ -1039,6 +1039,27 @@ mod three_axis_tests {
             });
             assert!(!overlaps, "{item} overlaps the stock {stock}");
         }
+        let tail_item = fixtures
+            .iter()
+            .find(|item| item["id"] == "tailstock")
+            .unwrap();
+        let centre: crate::fixtures::LiveCentre =
+            serde_json::from_value(tail_item["liveCentre"].clone()).unwrap();
+        let (vertices, triangles) = centre.mesh();
+        assert_eq!(triangles.len(), 2 * vertices.len() - 4);
+        assert_eq!(centre.setback(0.), 0.);
+        assert!(centre.setback(1.) > 1.7);
+        // Only the point contacts the stock. The broad shoulder is set back.
+        let tip = vertices[0][0];
+        assert!(vertices[1..].iter().all(|v| v[0] > tip + 1.));
+        let meshes =
+            crate::engine::environment::fixture_meshes(&planned.plan["setups"][0], &["op"])
+                .unwrap();
+        let checked = meshes
+            .iter()
+            .find(|fixture| fixture.name == "tailstock")
+            .unwrap();
+        assert_eq!(checked.mesh.vertices().len(), vertices.len());
         let tail = size("tailstock");
         assert!(
             (tail[0] - 80.).abs() < 1e-9 && (tail[1] - 40.).abs() < 1e-9,
@@ -1061,14 +1082,17 @@ mod three_axis_tests {
             )
         };
         assert_eq!(chuck_x(&planned), (true, false));
-        // The held end sticks out its grip and 10 mm more, so the jaws stop
-        // 10 mm short of the part; the bar's other end grows by 1.
+        // The held end sticks out its grip and 25 mm more, so the jaws stop
+        // 25 mm short of the part; the bar's other end grows by 1.
         let bounds = &planned.plan["setups"][0]["part_bounds"];
         let reach = jaws
             .iter()
             .map(|jaw| at(&jaw["max"], 0))
             .fold(f64::NEG_INFINITY, f64::max);
-        assert!((at(&bounds["min"], 0) - reach - 11.).abs() < 1e-3, "{reach} {bounds}");
+        assert!(
+            (at(&bounds["min"], 0) - reach - 26.).abs() < 1e-3,
+            "{reach} {bounds}"
+        );
         assert!((at(&stock["max"], 0) - at(&bounds["max"], 0) - 1.).abs() < 1e-3);
         let mut reversed = job(false);
         reversed.setups[0].rotary_reversed = true;

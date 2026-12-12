@@ -27,6 +27,9 @@
 //! Every host decides with these functions, so the same finding gets the
 //! same answer whichever way the program leaves Chipwise.
 
+mod decision;
+pub use decision::*;
+
 use chipwise_cam::{NO_TOOLPATHS, Planned};
 use chipwise_finding::{Finding, Severity};
 

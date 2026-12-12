@@ -107,6 +107,56 @@ impl Connection {
         }
     }
 
+    /// Only promote the chosen connection. A retrace may have been accepted
+    /// on scene clearance alone, and a layer return as a cutting move. Require
+    /// the same full sweep as travel even for these. The stock proof cache
+    /// can reuse the original check for an ordinary straight connection.
+    fn travel_feeds(&mut self, checks: &Checks<'_, '_, '_>) -> Result<(), PlanError> {
+        let Some(feed) = checks.options.air_feed_mm_min else {
+            return Ok(());
+        };
+        if checks.virtual_stock || checks.entry_screen.is_some() {
+            return Ok(());
+        }
+        if feed <= checks.job.feeds.link {
+            // If this edit starts qualifying for air promotion, the stock
+            // check skipped here must run before choosing a new feed.
+            if let Some(log) = &checks.options.timing_log
+                && self.spans.iter().any(|span| matches!(span, Span::ConstantAxis { moves, .. } if moves.iter().any(|m| m.kind == MoveKind::Link)))
+            {
+                log.keep(move |now| feed <= now.link);
+            }
+            return Ok(());
+        }
+        let margin = checks.travel_margin(checks.options.stock_margin);
+        for span in &mut self.spans {
+            let Span::ConstantAxis { axis, moves } = span else {
+                continue;
+            };
+            for movement in moves.iter_mut().filter(|m| m.kind == MoveKind::Link) {
+                let motion = Motion {
+                    axis: *axis,
+                    curve: movement.curve,
+                    kind: movement.kind,
+                };
+                // This is an optional, stronger check on motion already
+                // accepted at the ordinary link feed. An inconclusive stock
+                // proof leaves that feed alone. Cancellation still aborts.
+                match checks.stock_clear(motion, false, margin) {
+                    Ok(true) => movement.feed = chipwise_toolpath::Feed::PerMinute(feed),
+                    Ok(false) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind,
+                            PlanErrorKind::Contact(_) | PlanErrorKind::CollisionUnresolved
+                        ) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn add(
         &mut self,
         motions: impl IntoIterator<Item = Motion>,
@@ -183,7 +233,7 @@ impl State {
         {
             return Err(checks.no_entry(at(&pass.samples[0])));
         }
-        let Some((lead, connection)) = selected else {
+        let Some((lead, mut connection)) = selected else {
             if checks.options.allow_partial_coverage && wear.is_none() {
                 let refusal = self.refusal(checks, pass, without_machine)?;
                 self.entry_refusals.push(refusal);
@@ -259,6 +309,7 @@ impl State {
                 .push(Span::Event(MachineEvent::Comment(section.name().into())));
         }
         self.section = pass.info.section;
+        connection.travel_feeds(checks)?;
         self.spans.extend(connection.spans);
         if let Some(wear) = wear {
             let lead_moves = |lead: Lead, incoming: bool, transition: CompensationChange| {

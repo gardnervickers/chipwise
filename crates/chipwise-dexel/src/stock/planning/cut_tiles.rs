@@ -167,13 +167,31 @@ impl TileCut {
         let width = (a0 + TILE).min(grid.dims[u]) - a0;
         // The same sharing the solver gives the rays of one tile.
         let mut shared = HashSet::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3));
+        let mut shifted = HashMap::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3));
         for (index, after) in &self.changes {
             let input = &previous[*index];
             let (a, b) = (index % grid.dims[u], index / grid.dims[u]);
             let recorded = &self.inputs[a - a0 + (b - b0) * width];
-            if offset == self.offset && Arc::ptr_eq(&input.0, &recorded.0) {
-                // The very ray the commit was given, numbered the same.
-                changes.push((*index, after.clone()));
+            if Arc::ptr_eq(&input.0, &recorded.0) {
+                // This input includes exactly the same earlier removals. The
+                // cut can move along the program without changing any slot
+                // or endpoint. Renumber only its own sources, once per shared
+                // output. The record owns every Arc for this local map's life.
+                let ray = if offset == self.offset {
+                    after
+                } else {
+                    shifted.entry(Arc::as_ptr(&after.0)).or_insert_with(|| {
+                        let intervals = after.intervals.map_sources(|source| {
+                            if source < self.offset {
+                                source
+                            } else {
+                                source - self.offset + offset
+                            }
+                        });
+                        Ray::new(intervals, after.material, after.live_check)
+                    })
+                };
+                changes.push((*index, ray.clone()));
                 continue;
             }
             let mut intervals: Vec<_> =
@@ -267,7 +285,7 @@ pub(super) fn sweeps_key(grid: Grid, sweeps: &[RecordedSweep]) -> Option<Key> {
     }
     hash.update((sweeps.len() as u64).to_le_bytes());
     for record in sweeps {
-        record.sweep.hash_replay_geometry(&mut hash)?;
+        record.sweep.hash_replay_geometry(&mut hash);
     }
     Some(hash.finalize().into())
 }
@@ -374,31 +392,14 @@ pub(super) fn changed_rays(
         .collect();
     let mut changes = Vec::new();
     if hits < found.len() {
-        // A ray without material costs the solver one test per sweep and
-        // changes nothing, so the tiles taken from the record are emptied.
-        let masked = (hits > 0).then(|| {
-            let blank = Ray::default();
-            let mut empty: Vec<_> = found
-                .iter()
-                .filter(|(_, _, cut, _)| cut.is_some())
-                .flat_map(|(bin, _, _, _)| {
-                    let [a0, b0] = [bin % ntu * TILE, bin / ntu * TILE];
-                    let a1 = (a0 + TILE).min(grid.dims[u]);
-                    let b1 = (b0 + TILE).min(grid.dims[v]);
-                    (b0..b1).flat_map(move |b| (a0..a1).map(move |a| a + b * grid.dims[u]))
-                })
-                .map(|index| (index, blank.clone()))
-                .collect();
-            empty.sort_unstable_by_key(|(index, _)| *index);
-            previous.replace_sorted(empty)
-        });
-        let swept = sparse::changed_rays(
-            grid,
-            axis,
-            masked.as_ref().unwrap_or(previous),
-            sweeps,
-            offset,
-        )?;
+        let mut skip = Vec::new();
+        if hits > 0 {
+            skip.resize(ntu * grid.dims[v].div_ceil(TILE), false);
+            for cut in &reused {
+                skip[cut.bin] = true;
+            }
+        }
+        let swept = sparse::changed_rays(grid, axis, previous, sweeps, offset, &skip)?;
         let mut by_bin = HashMap::<usize, Vec<(usize, Ray)>>::new();
         for (index, ray) in &swept {
             by_bin
@@ -435,7 +436,7 @@ pub(super) fn changed_rays(
     changes.extend(rebuilt.into_iter().flatten());
     changes.sort_unstable_by_key(|(index, _)| *index);
     if hits > 0 && tiles.verify.load(Ordering::Relaxed) {
-        let fresh = sparse::changed_rays(grid, axis, previous, sweeps, offset)?;
+        let fresh = sparse::changed_rays(grid, axis, previous, sweeps, offset, &[])?;
         assert!(
             fresh.len() == changes.len()
                 && fresh

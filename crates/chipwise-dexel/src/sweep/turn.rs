@@ -68,6 +68,36 @@ pub(crate) struct Turn {
 }
 
 impl Turn {
+    /// Everything the wedge solver reads, including the selected crossing
+    /// and whether the near or far side of the rim bounds the sweep.
+    pub(super) fn hash_geometry(self, hash: &mut sha2::Sha256) {
+        use sha2::Digest;
+        let Self {
+            centre,
+            line,
+            first,
+            ahead,
+            ahead_last,
+            angle,
+            inner,
+            outer,
+            radius,
+            reach,
+            half,
+        } = self;
+        for value in centre
+            .into_iter()
+            .chain(line)
+            .chain(first)
+            .chain(ahead)
+            .chain(ahead_last)
+            .chain([angle, inner, outer, radius])
+        {
+            hash.update(value.to_bits().to_le_bytes());
+        }
+        hash.update([reach as u8, half as u8]);
+    }
+
     /// Both halves of the wedge a layer of `radius` sweeps between
     /// distances `inner` and `outer` from the line, turning by `angle`
     /// about `line` from the direction `first`.
@@ -321,7 +351,8 @@ mod tests {
         // On the centre plane at 45°, 20 mm out: the 4 mm flank leads by
         // asin(4 / 20).
         let at = [0.0, 20.0 * 0.5_f64.sqrt(), 20.0 * 0.5_f64.sqrt()];
-        let expected = (std::f64::consts::FRAC_PI_4 - chipwise_trig::asin(0.2)) / std::f64::consts::FRAC_PI_2;
+        let expected =
+            (std::f64::consts::FRAC_PI_4 - chipwise_trig::asin(0.2)) / std::f64::consts::FRAC_PI_2;
         assert!((turn.first_contact(at).unwrap() - expected).abs() < 1e-12);
         assert_eq!(turn.first_contact([5.0, 20.0, 0.0]), None);
     }

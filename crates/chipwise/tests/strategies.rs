@@ -68,7 +68,7 @@ fn facing_pattern_is_local_to_each_engine() {
     let normal = Engine::new(EngineOptions::default());
     let other = custom();
     let job: Job = serde_json::from_value(serde_json::json!({
-        "machine":"pm728vt", "material":"aluminum", "workholding":"none", "plan_every_face":false,
+        "machine":"pm728vt", "material":"aluminum", "workholding":"none",
         "setups":[{"id":"top","suggest":false,"work_offset":"G54",
           "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},"origin":{"custom":[0.,0.,0.]}}],
         "operations":[{"id":"47c64c77-c46b-4f1d-94c1-b5fe700bb133","setup":"top","kind":"facing",
