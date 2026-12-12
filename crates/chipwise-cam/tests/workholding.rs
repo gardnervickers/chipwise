@@ -175,15 +175,29 @@ fn tiny_vise_workholding_refuses_facing() {
     );
     assert_eq!(planned.readiness["state"], "blocked");
     assert!(!planned.export.eligible);
+    let blocker = planned.readiness["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| {
+            finding["kind"] == "workholding_adequacy_refused"
+                && finding["target"]["op"] == heaviest["id"]
+        })
+        .unwrap();
+    let factor = planned
+        .workholding_findings
+        .iter()
+        .find(|finding| finding.code == chipwise_finding::code::HOLDING_FACTOR)
+        .expect("typed refusal threshold");
+    assert!(!factor.blocks_post(), "workholding estimates are advisory");
+    assert_eq!(factor.op.as_deref(), heaviest["id"].as_str());
+    assert_eq!(factor.limit, Some(1.));
+    assert_eq!(factor.observed, assessment["safetyFactor"].as_f64());
     assert!(
-        planned.readiness["blockers"]
+        blocker["workholdingFindings"]
             .as_array()
             .unwrap()
-            .iter()
-            .any(|finding| {
-                finding["kind"] == "workholding_adequacy_refused"
-                    && finding["target"]["op"] == heaviest["id"]
-            })
+            .contains(&json!(factor))
     );
 }
 

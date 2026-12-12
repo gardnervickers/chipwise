@@ -333,6 +333,9 @@ fn rewrite(job: &Job, row: Value) -> Value {
         }
     }
     let mut issue = Value::Object(issue);
+    if row["workholdingFindings"].is_array() {
+        issue["workholdingFindings"] = row["workholdingFindings"].clone();
+    }
     // The typed findings behind this row, kept while rows merge.
     issue["findings"] = json!(row["finding"].as_str().into_iter().collect::<Vec<_>>());
     issue["setup"] = setup_id.map_or(
@@ -564,47 +567,50 @@ fn explain(
     if row["kind"] == "vise_grip" {
         return ("Check the vise grip".into(), text.to_owned());
     }
-    if text.contains("sticks out") && text.contains("from the chuck") {
-        return (
-            "Long reach from the chuck".into(),
-            text.split_once("workholding. ")
-                .map_or(text, |(_, detail)| detail)
-                .to_owned(),
-        );
-    }
-    if text.starts_with("workholding") || text.contains("Holding factor") {
-        let support = number_after(text, "Support ");
-        let overhang = number_after(text, "Cut overhang ");
+    if matches!(
+        row["kind"].as_str(),
+        Some("workholding_adequacy_warning" | "workholding_adequacy_refused")
+    ) {
+        use chipwise_finding::{Finding, code};
+        let findings: Vec<Finding> =
+            serde_json::from_value(row["workholdingFindings"].clone()).unwrap_or_default();
+        if let Some(chuck) = findings
+            .iter()
+            .find(|finding| finding.code == code::CHUCK_OVERHANG)
+        {
+            return (
+                "Long reach from the chuck".into(),
+                round_numbers(&chuck.text()),
+            );
+        }
+        if findings.is_empty() {
+            return ("The part is lightly held".into(), text.to_owned());
+        }
         let mut why = Vec::new();
         // What would hold it better: each reason has its own remedy.
         let mut remedies = Vec::new();
-        // Name support only when it failed the planner's contact check.
-        if let Some(support) = support
-            .filter(|_| text.contains("Support contact is") || text.contains("No support contact"))
-        {
-            why.push(if support.parse::<f64>().is_ok_and(|v| v < 0.005) {
-                "the setup has no confirmed support under the stock".to_owned()
-            } else {
-                format!("only {support}% of the part rests on supports")
+        if let Some(support) = findings.iter().find(|finding| {
+            finding.code == code::SUPPORT_PERCENT || finding.code == code::SUPPORT_MISSING
+        }) {
+            why.push(match support.observed.filter(|percent| *percent >= 0.005) {
+                Some(percent) => format!(
+                    "only {}% of the part rests on supports",
+                    trim_number(&format!("{percent:.2}"))
+                ),
+                None => "the setup has no confirmed support under the stock".into(),
             });
             remedies.push(
                 "put parallels or supports under more of the part (a deeper vise grip does not change this)",
             );
         }
-        if let Some(overhang) =
-            overhang.filter(|overhang| overhang.parse::<f64>().is_ok_and(|v| v > 0.005))
-        {
+        if let Some(overhang) = row["overhangMm"].as_f64().filter(|mm| *mm > 0.005) {
             why.push(format!(
                 "cuts reach {} mm past the supports",
-                trim_number(overhang)
+                trim_number(&format!("{overhang:.2}"))
             ));
             remedies.push("support it nearer the cuts");
         }
         remedies.push("take a lighter cut");
-        let heaviest = text
-            .split_once("Heaviest op ")
-            .and_then(|(_, rest)| rest.split_once(" at "))
-            .map(|(name, _)| name);
         return (
             "The part is lightly held".into(),
             format!(
@@ -614,8 +620,7 @@ fn explain(
                 } else {
                     why.join(" and ")
                 },
-                heaviest
-                    .map(|n| format!(" during \u{201c}{n}\u{201d}"))
+                op.map(|op| format!(" during “{}”", op.name()))
                     .unwrap_or_default(),
                 match remedies.as_slice() {
                     [only] => (*only).to_owned(),
@@ -1333,9 +1338,14 @@ mod tests {
             json!({"kind":"vise_grip","severity":"warn","source":"plan","target":{"setup":"bottom"},
                 "text":"The stock stands 36.50 mm above the jaws for a 6.00 mm grip."}),
             json!({"kind":"workholding_adequacy_warning","severity":"warn","source":"plan","target":{"setup":"top"},
-                "text":"Support 35.29% (528.0/1496 mm^2, resolved supports). Holding factor 1.98."}),
+                "text":"The note's wording no longer mentions the factor or support.",
+                "workholdingFindings":[{"code":"workholding.holding_factor","class":"inconclusive",
+                    "severity":"warning","setup":"top","observed":1.98,"limit":2.0}]}),
             json!({"kind":"workholding_adequacy_warning","severity":"warn","source":"plan","target":{"setup":"bottom"},
-                "text":"Setup bottom workholding. The bar sticks out 200 mm from the chuck. Support its end with the tailstock."}),
+                "text":"Review the long bar.",
+                "workholdingFindings":[{"code":"workholding.chuck_overhang","class":"inconclusive",
+                    "severity":"warning","setup":"bottom","observed":200.0,"limit":96.0,
+                    "detail":"The bar sticks out 200 mm from the chuck. Support its end with the tailstock."}]}),
         ];
         let issues = present(&job, raw);
         assert_eq!(issues.len(), 3);
@@ -1390,7 +1400,10 @@ mod tests {
             a,
             b,
             json!({"id":"note:7","severity":"warn","source":"plan","kind":"workholding_adequacy_warning",
-                "text":"Setup bottom workholding. Support 1.86% (178.7/9600 mm^2, seating supports). Cut overhang 50.16 mm. Heaviest op Face stock at 127 N tangential. Holding factor 1.98. Support contact is 6.14 percentage points below 8%.",
+                "text":"Check holding on the second setup.",
+                "overhangMm":50.16,
+                "workholdingFindings":[{"code":"workholding.support_percent","class":"inconclusive",
+                    "severity":"warning","setup":"bottom","observed":1.86,"limit":8.0}],
                 "target":{"setup":"bottom","op":"bf"}}),
             corner(1, 36.0),
             corner(2, 48.0),
@@ -1438,6 +1451,16 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("50.16 mm past the supports")
+        );
+        assert_eq!(
+            issues[1]["workholdingFindings"][0]["code"],
+            "workholding.support_percent"
+        );
+        assert!(
+            issues[1]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("during “Face stock”")
         );
         // It names what would hold it better; more grip is not one of them.
         assert!(

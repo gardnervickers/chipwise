@@ -199,6 +199,13 @@ impl Plan {
         &self.planned.job
     }
 
+    /// Workholding estimates, independent of post eligibility. The producer
+    /// supplies the setup, the limiting operation when known, and the units
+    /// documented by each finding code.
+    pub fn workholding_findings(&self) -> &[crate::Finding] {
+        &self.planned.workholding_findings
+    }
+
     /// Located planner refusals and omissions in operation order.
     /// These describe work that could not be planned. Verification covers
     /// the program actually produced and its replay.

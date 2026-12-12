@@ -2,9 +2,10 @@
 //! Defaults and the limits of the model are documented in cam/workholding-adequacy.md.
 
 mod grip;
-pub(crate) use grip::grip_finding;
+pub(crate) use grip::grip_findings;
 
 use crate::{Bounds, Operation, SetupProgram, fixtures, plan};
+use chipwise_finding::{Class, Code, Finding, Severity, code};
 use chipwise_geom::{Aabb2, Aabb3, Point2, Point3, Unit3, Vec2};
 use chipwise_stockview::StockSnapshot;
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
@@ -20,6 +21,21 @@ const MIN_FACTOR: f64 = 2.;
 const MIN_NOMINAL_GRIP_MM: f64 = 3.;
 const PLATE_CLAMP_N: f64 = 1500.;
 const CONTACT_TOLERANCE_MM: f64 = 0.05;
+
+fn caution(code: Code, detail: impl Into<String>) -> Finding {
+    Finding {
+        detail: Some(detail.into()),
+        ..Finding::new(code, Class::Inconclusive, Severity::Warning)
+    }
+}
+
+fn threshold(code: Code, observed: f64, limit: f64, detail: impl Into<String>) -> Finding {
+    Finding {
+        observed: Some(observed),
+        limit: Some(limit),
+        ..caution(code, detail)
+    }
+}
 
 pub(crate) fn carried_center(setup: &Value, stock: &dyn StockSnapshot) -> Option<[f64; 3]> {
     let center = stock.center_of_volume()?.to_array();
@@ -417,6 +433,8 @@ pub(crate) enum Classification {
 pub(crate) struct Assessment {
     pub classification: Classification,
     pub summary: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
     seat_source: &'static str,
     support_contact_mm2: f64,
     footprint_mm2: f64,
@@ -425,7 +443,7 @@ pub(crate) struct Assessment {
     cog_projection_mm: Option<Point2>,
     cog_source: &'static str,
     cog_margin_mm: Option<f64>,
-    overhang_mm: Option<f64>,
+    pub overhang_mm: Option<f64>,
     axial_overhang_mm: Option<f64>,
     safety_factor: Option<f64>,
     pub heaviest_operation: Option<OperationLoad>,
@@ -810,7 +828,7 @@ const MAX_CHUCK_STICK_OUT_DIAMETERS: f64 = 4.;
 /// How a setup turning on the rotary is held, when a chuck holds it: held
 /// between the chuck and tailstock, held by the chuck alone, or sticking
 /// too far out of the chuck without a tailstock.
-fn chuck_held(setup: &Value) -> Option<(Classification, String)> {
+fn chuck_held(setup: &Value) -> Option<(Classification, String, Vec<Finding>)> {
     let fixtures: Vec<&str> = rows(&setup["fixtures"])
         .filter_map(|item| item["id"].as_str())
         .collect();
@@ -825,18 +843,24 @@ fn chuck_held(setup: &Value) -> Option<(Classification, String)> {
         (
             Classification::Ok,
             format!("Held in the chuck and supported by the tailstock ({length:.1} mm of bar)."),
+            Vec::new(),
         )
     } else if length > MAX_CHUCK_STICK_OUT_DIAMETERS * diameter {
-        (
-            Classification::Warn,
-            format!(
-                "The bar sticks out {length:.1} mm from the chuck, more than {MAX_CHUCK_STICK_OUT_DIAMETERS:.0} times its {diameter:.1} mm diameter. Support its end with the tailstock."
-            ),
-        )
+        let detail = format!(
+            "The bar sticks out {length:.1} mm from the chuck, more than {MAX_CHUCK_STICK_OUT_DIAMETERS:.0} times its {diameter:.1} mm diameter. Support its end with the tailstock."
+        );
+        let finding = threshold(
+            code::CHUCK_OVERHANG,
+            length,
+            MAX_CHUCK_STICK_OUT_DIAMETERS * diameter,
+            detail.clone(),
+        );
+        (Classification::Warn, detail, vec![finding])
     } else {
         (
             Classification::Ok,
             format!("Held in the chuck ({length:.1} mm of Ø{diameter:.1} mm bar)."),
+            Vec::new(),
         )
     })
 }
@@ -927,67 +951,109 @@ pub(crate) fn assess(
         }
     }
     let safety_factor = heaviest.as_ref().and_then(|load| load.safety_factor);
-    let mut reasons = Vec::new();
-    if seat.edges.is_empty() {
-        reasons.push("No support contact was established.".into());
-    } else if support_percent < MIN_SUPPORT_PERCENT {
-        reasons.push(format!(
-            "Support contact is {:.2} percentage points below {MIN_SUPPORT_PERCENT:.0}%.",
-            MIN_SUPPORT_PERCENT - support_percent
-        ));
-    }
-    if let Some(margin) = cog_margin {
-        if margin < 0. {
-            reasons.push(format!(
-                "CoG is {:.2} mm outside the support polygon.",
-                -margin
-            ));
-        } else if margin < MIN_COG_MARGIN_MM {
-            reasons.push(format!(
-                "CoG margin is {:.2} mm below {MIN_COG_MARGIN_MM:.0} mm.",
-                MIN_COG_MARGIN_MM - margin
-            ));
-        }
-    } else if !seat.edges.is_empty() {
-        reasons.push("The CoG margin is unestablished.".into());
-    }
-    if overhang > MAX_OVERHANG_MM {
-        reasons.push(format!(
-            "Cut overhang exceeds {MAX_OVERHANG_MM:.0} mm by {:.2} mm.",
-            overhang - MAX_OVERHANG_MM
-        ));
-    }
-    if axial_overhang > MAX_AXIAL_OVERHANG_MM {
-        reasons.push(format!(
-            "Axial cut overhang exceeds {MAX_AXIAL_OVERHANG_MM:.0} mm by {:.2} mm.",
-            axial_overhang - MAX_AXIAL_OVERHANG_MM
-        ));
-    }
-    if let Some(factor) = safety_factor.filter(|factor| *factor < MIN_FACTOR) {
-        let threshold = if factor < 1. { 1. } else { MIN_FACTOR };
-        reasons.push(format!(
-            "Holding factor is {:.2} below {threshold:.0}.",
-            threshold - factor
-        ));
-    }
-    if missing_holding {
-        reasons.push("Clamp contact and preload could not be established for every cut.".into());
-    }
-    if missing_load {
-        reasons.push("Cutting load is unavailable for one or more operations.".into());
-    }
     let overload = safety_factor.is_some_and(|factor| factor < 1.);
     let zero_contact = heaviest
         .as_ref()
         .is_some_and(|load| load.holding_contact_mm2 == Some(0.));
     let provisional_overload = overload && material.provisional_capacity && !zero_contact;
+    let mut findings = Vec::new();
+    if seat.edges.is_empty() {
+        findings.push(Finding {
+            observed: Some(support_percent),
+            ..caution(code::SUPPORT_MISSING, "No support contact was established.")
+        });
+    } else if support_percent < MIN_SUPPORT_PERCENT {
+        findings.push(threshold(
+            code::SUPPORT_PERCENT,
+            support_percent,
+            MIN_SUPPORT_PERCENT,
+            format!(
+                "Support contact is {:.2} percentage points below {MIN_SUPPORT_PERCENT:.0}%.",
+                MIN_SUPPORT_PERCENT - support_percent
+            ),
+        ));
+    }
+    if let Some(margin) = cog_margin {
+        if margin < 0. {
+            findings.push(threshold(
+                code::COG_OUTSIDE,
+                margin,
+                0.,
+                format!("CoG is {:.2} mm outside the support polygon.", -margin),
+            ));
+        } else if margin < MIN_COG_MARGIN_MM {
+            findings.push(threshold(
+                code::COG_MARGIN,
+                margin,
+                MIN_COG_MARGIN_MM,
+                format!(
+                    "CoG margin is {:.2} mm below {MIN_COG_MARGIN_MM:.0} mm.",
+                    MIN_COG_MARGIN_MM - margin
+                ),
+            ));
+        }
+    } else if !seat.edges.is_empty() {
+        findings.push(caution(
+            code::COG_UNKNOWN,
+            "The CoG margin is unestablished.",
+        ));
+    }
+    if overhang > MAX_OVERHANG_MM {
+        findings.push(threshold(
+            code::CUT_OVERHANG,
+            overhang,
+            MAX_OVERHANG_MM,
+            format!(
+                "Cut overhang exceeds {MAX_OVERHANG_MM:.0} mm by {:.2} mm.",
+                overhang - MAX_OVERHANG_MM
+            ),
+        ));
+    }
+    if axial_overhang > MAX_AXIAL_OVERHANG_MM {
+        findings.push(threshold(
+            code::AXIAL_OVERHANG,
+            axial_overhang,
+            MAX_AXIAL_OVERHANG_MM,
+            format!(
+                "Axial cut overhang exceeds {MAX_AXIAL_OVERHANG_MM:.0} mm by {:.2} mm.",
+                axial_overhang - MAX_AXIAL_OVERHANG_MM
+            ),
+        ));
+    }
+    if let Some(factor) = safety_factor.filter(|factor| *factor < MIN_FACTOR) {
+        let limit = if factor < 1. { 1. } else { MIN_FACTOR };
+        findings.push(Finding {
+            op: heaviest.as_ref().map(|load| load.id.clone()),
+            ..threshold(
+                code::HOLDING_FACTOR,
+                factor,
+                limit,
+                format!("Holding factor is {:.2} below {limit:.0}.", limit - factor),
+            )
+        });
+    }
+    if missing_holding {
+        findings.push(caution(
+            code::HOLDING_UNKNOWN,
+            "Clamp contact and preload could not be established for every cut.",
+        ));
+    }
+    if missing_load {
+        findings.push(caution(
+            code::LOAD_UNKNOWN,
+            "Cutting load is unavailable for one or more operations.",
+        ));
+    }
     if provisional_overload {
-        reasons.push("The generic wax profile lacks a measured jaw friction and pressure limit. Verify holding capacity for the selected wax blend.".into());
+        findings.push(caution(
+            code::PROVISIONAL_CAPACITY,
+            "The generic wax profile lacks a measured jaw friction and pressure limit. Verify holding capacity for the selected wax blend.",
+        ));
     }
     let classification =
         if cog_margin.is_some_and(|margin| margin < 0.) || (overload && !provisional_overload) {
             Classification::Refuse
-        } else if !reasons.is_empty() || safety_factor.is_none() {
+        } else if !findings.is_empty() || safety_factor.is_none() {
             Classification::Warn
         } else {
             Classification::Ok
@@ -1026,9 +1092,20 @@ pub(crate) fn assess(
     } else if safety_factor.is_none() {
         summary.push_str(" Holding factor unavailable.");
     }
-    if !reasons.is_empty() {
+    for finding in &findings {
         summary.push(' ');
-        summary.push_str(&reasons.join(" "));
+        summary.push_str(&finding.text());
+    }
+    if !has_cut {
+        findings.push(Finding {
+            class: Class::Skipped,
+            ..caution(code::NO_CHECKED_CUTS, "No checked cuts to rate.")
+        });
+    } else if safety_factor.is_none() {
+        findings.push(caution(
+            code::HOLDING_FACTOR_UNKNOWN,
+            "Holding factor unavailable.",
+        ));
     }
     if classification == Classification::Warn && has_cut {
         summary.push_str(" Light clamping only / add support.");
@@ -1038,10 +1115,15 @@ pub(crate) fn assess(
     }
     // Turned work held in a chuck does not rest on a seat: what holds it is
     // the chuck and, between centres, the tailstock.
-    let (classification, summary) = chuck_held(setup).unwrap_or((classification, summary));
+    let (classification, summary, mut findings) =
+        chuck_held(setup).unwrap_or((classification, summary, findings));
+    for finding in &mut findings {
+        finding.setup = Some(program.setup.clone());
+    }
     Some(Assessment {
         classification,
         summary,
+        findings,
         seat_source: seat.source,
         support_contact_mm2: seat.contact_area_mm2,
         footprint_mm2: seat.footprint_mm2,
@@ -1090,6 +1172,12 @@ mod tests {
         );
         assert!(report.summary.contains("No support contact"));
         assert!(!report.summary.contains("percentage points"));
+        assert_eq!(report.findings[0].code, code::SUPPORT_MISSING);
+        assert_eq!(report.findings[0].observed, Some(0.));
+        assert_eq!(report.findings[1].code, code::NO_CHECKED_CUTS);
+        assert_eq!(report.findings[1].class, Class::Skipped);
+        assert_eq!(report.findings[1].severity, Severity::Warning);
+        assert_eq!(report.findings[1].setup.as_deref(), Some("top"));
     }
 
     fn plate() -> (Seat, Bounds) {
@@ -1112,10 +1200,13 @@ mod tests {
                 "rotary_line": {"along": [0., length], "stock_radius": 12.},
             })
         };
-        let held = |value: &Value| chuck_held(value).map(|(class, _)| class);
+        let held = |value: &Value| chuck_held(value).map(|(class, _, _)| class);
         assert_eq!(held(&setup(&["chuck", "tailstock"], 150.)), Some(Classification::Ok));
         assert_eq!(held(&setup(&["chuck"], 90.)), Some(Classification::Ok));
-        let (class, text) = chuck_held(&setup(&["chuck"], 150.)).unwrap();
+        let (class, text, findings) = chuck_held(&setup(&["chuck"], 150.)).unwrap();
+        assert_eq!(findings[0].code, code::CHUCK_OVERHANG);
+        assert_eq!(findings[0].observed, Some(150.));
+        assert_eq!(findings[0].limit, Some(96.));
         assert_eq!(class, Classification::Warn);
         assert!(text.contains("tailstock"), "{text}");
         assert_eq!(held(&setup(&["vise"], 150.)), None);

@@ -90,6 +90,8 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "reason": problem.map(|p| &p["reason"]),
             "finding": problem.map(|p| &p["finding"]),
             "causedByFinding": problem.map(|p| &p["causedByFinding"]),
+            "workholdingFindings": blocker["workholdingFindings"],
+            "overhangMm": blocker["overhangMm"],
             "acceptable": false,
         }));
     }
@@ -176,6 +178,8 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "count": note["count"],
             "targets": note["targets"],
             "target": note["target"],
+            "workholdingFindings": note["workholdingFindings"],
+            "overhangMm": note["overhangMm"],
             "at": Value::Null,
             "acceptable": false,
         }));
@@ -216,6 +220,37 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_workholding_evidence_reaches_issues() {
+        let finding = chipwise_finding::Finding {
+            setup: Some("top".into()),
+            observed: Some(2.),
+            limit: Some(8.),
+            ..chipwise_finding::Finding::new(
+                chipwise_finding::code::SUPPORT_PERCENT,
+                chipwise_finding::Class::Inconclusive,
+                chipwise_finding::Severity::Warning,
+            )
+        };
+        let snapshot = json!({
+            "setups":[{"id":"top","name":"Top"}],
+            "readiness":{"notes":[{
+                "kind":"workholding_adequacy_warning","severity":"warning",
+                "text":"Review the setup","target":{"setup":"top"},
+                "workholdingFindings":[finding],
+            }]},
+        });
+        let issues = collect(&snapshot, None);
+        let [issue] = issues.as_slice() else {
+            panic!("{issues:?}");
+        };
+        assert_eq!(issue["setup"]["id"], "top");
+        assert_eq!(issue["severity"], "warn");
+        assert_eq!(issue["acceptable"], false);
+        assert_eq!(issue["workholdingFindings"], json!([finding]));
+        assert!(issue["detail"].as_str().unwrap().contains("only 2%"));
+    }
 
     #[test]
     fn one_list_without_repeating_blocked_problems() {
