@@ -67,6 +67,16 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// A typed field that reads as absent when it does not parse, so one odd
+/// value never loses the rest of the snapshot.
+fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+
 pub(crate) fn tool_number(id: &str) -> Option<u32> {
     id.strip_prefix(['T', 't']).unwrap_or(id).parse().ok()
 }
@@ -280,10 +290,21 @@ pub struct Readiness {
     pub state: String,
     pub blockers: Vec<Note>,
     pub notes: Vec<Note>,
-    pub unfinished: Option<Vec<String>>,
-    pub blocked_coverage: Vec<String>,
+    /// What the program leaves undone, counted. Absent for a snapshot that
+    /// has no machining coverage for its revision.
+    pub coverage: Option<Coverage>,
     /// How many warnings stand: the workbench's "Worth a look" rows.
     pub warnings: u64,
+}
+
+/// The counts that leave a job unfinished: toolpaths not in the program and
+/// switched off. Any other count, such as places with material left, is not
+/// read: stock left is not reported.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Coverage {
+    pub left_out: u64,
+    pub switched_off: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -314,6 +335,8 @@ pub struct NoteDetails {
     pub text: String,
     pub detail: Option<String>,
     pub status: String,
+    #[serde(deserialize_with = "null_to_default")]
+    pub severity: String,
     pub kind: String,
     pub target: Option<NoteTarget>,
     pub count: Option<usize>,
@@ -343,7 +366,16 @@ pub struct NoteTarget {
     pub problem: String,
     #[serde(deserialize_with = "identifier")]
     pub feature: String,
+    /// The planner's code for what it says of the target's feature, such as
+    /// [NoteTarget::FEATURE_SKIPPED].
+    #[serde(rename = "warningCode", deserialize_with = "null_to_default")]
+    pub warning_code: String,
     pub text: String,
+}
+
+impl NoteTarget {
+    /// The planner made no toolpath for the feature: stock left on it.
+    pub const FEATURE_SKIPPED: &str = "feature_skipped";
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -936,6 +968,12 @@ pub struct Verification {
 #[serde(default, rename_all = "camelCase")]
 pub struct Problem {
     pub finding_evidence: Option<chipwise_finding::FindingEvidence>,
+    /// Stable code of the finding the row reports, when it carries no evidence.
+    #[serde(deserialize_with = "lenient")]
+    pub code: Option<chipwise_finding::Code>,
+    /// Identity of the finding the row reports, or of the group it stands for.
+    #[serde(deserialize_with = "identifier")]
+    pub finding: String,
     #[serde(deserialize_with = "identifier")]
     pub id: String,
     pub kind: String,
@@ -953,6 +991,23 @@ pub struct Problem {
     pub text: String,
     pub acceptance_note: String,
     pub nearest_op: Option<ProblemOperation>,
+}
+
+impl Problem {
+    pub(crate) fn code(&self) -> Option<&chipwise_finding::Code> {
+        self.finding_evidence
+            .as_ref()
+            .map(|evidence| &evidence.finding.code)
+            .or(self.code.as_ref())
+    }
+
+    /// Identity of the finding the row reports, if it has one.
+    pub(crate) fn finding_id(&self) -> &str {
+        match &self.finding_evidence {
+            Some(evidence) if self.finding.is_empty() => &evidence.id,
+            _ => &self.finding,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

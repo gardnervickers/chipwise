@@ -387,7 +387,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
     // Old post results without an export state still get the existing checks
     // on their posting evidence.
     let legacy_post = post_state.is_empty();
-    let legacy_input = legacy_post && (post.is_some() || job.readiness.unfinished.is_none());
+    let legacy_input = legacy_post && (post.is_some() || job.readiness.coverage.is_none());
     let mut blockers = if state == "blocked" || legacy_input {
         readiness::blockers(job, post, verify)
     } else {
@@ -423,7 +423,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
     if blockers.is_empty() {
         if !matches!(state, "ready" | "incomplete") {
             blockers.push("The job has no current ready state.".into());
-        } else if legacy_post && job.readiness.unfinished.is_none() {
+        } else if legacy_post && job.readiness.coverage.is_none() {
             blockers.push("The job has no machining coverage for this revision.".into());
         }
         if post.is_none() {
@@ -449,7 +449,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         } else {
             None
         };
-        blockers.extend_from_slice(&job.readiness.blocked_coverage);
+        blockers.extend(unfinished(job).into_iter().map(|line| format!("{line}.")));
         return Status {
             class: "bad",
             label: "NOT READY — DO NOT RUN".into(),
@@ -464,6 +464,9 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         post.and_then(|p| p.checks.iter().find(|c| c.status == "pass"))
             .map_or("", |c| &c.text),
     );
+    let unfinished = unfinished(job);
+    // Coverage explains the posted state. Missing counts never authorize a
+    // sheet to upgrade an explicitly incomplete program to ready.
     let incomplete = state == "incomplete";
     let notes = checks.iter().filter(|check| check.tag == "Note").count();
     let accepted = checks
@@ -474,16 +477,13 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         summary,
         "Current posted program is eligible for export",
     ));
-    let summary = if incomplete {
-        let unfinished = job.readiness.unfinished.as_deref().unwrap_or_default();
-        if unfinished.is_empty() {
-            format!("The program leaves part of the job undone. {summary}")
-        } else {
-            format!(
-                "The program leaves part of the job undone: {}. {summary}",
-                unfinished.join(", ")
-            )
-        }
+    let summary = if incomplete && unfinished.is_empty() {
+        format!("The program leaves part of the job undone. {summary}")
+    } else if incomplete {
+        format!(
+            "The program leaves part of the job undone: {}. {summary}",
+            unfinished.join(", ")
+        )
     } else {
         summary
     };
@@ -521,6 +521,30 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
             ),
         ],
     }
+}
+
+/// What the program leaves undone, from the typed counts: a toolpath not in
+/// the program or switched off. Stock left is never named.
+fn unfinished(job: &Job) -> Vec<String> {
+    let Some(coverage) = &job.readiness.coverage else {
+        return Vec::new();
+    };
+    [
+        (
+            coverage.left_out,
+            "toolpath not in the program",
+            "toolpaths not in the program",
+        ),
+        (
+            coverage.switched_off,
+            "operation switched off",
+            "operations switched off",
+        ),
+    ]
+    .into_iter()
+    .filter(|(count, _, _)| *count > 0)
+    .map(|(count, one, many)| format!("{count} {}", if count == 1 { one } else { many }))
+    .collect()
 }
 
 fn check_tag(status: &str, default: &'static str) -> &'static str {
@@ -1139,7 +1163,7 @@ fn op_row(
             verify
                 .problems
                 .iter()
-                .filter(|p| p.accepted && for_op(p, setup, i, op))
+                .filter(|p| p.accepted && !readiness::leaves_stock(p) && for_op(p, setup, i, op))
                 .map(|p| Tagged::new("Accepted", accepted_text(problem_text(p), p, true))),
         );
     }
@@ -2688,13 +2712,18 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
         sha = [sha[..4].to_vec(), vec!['…'], sha[sha.len() - 4..].to_vec()].concat();
     }
     let facts = facts(input, &tools, &total_time, total_changes);
+    // Each finding once, however many rows refer to it.
+    let mut listed = BTreeSet::new();
     let findings = input
         .verify
         .as_ref()
         .filter(|verify| verification_is_current(verify, job.rev))
         .into_iter()
         .flat_map(|verify| &verify.problems)
-        .filter_map(|problem| problem.finding_evidence.clone())
+        .filter(|problem| !readiness::leaves_stock(problem))
+        .filter_map(|problem| problem.finding_evidence.as_ref())
+        .filter(|evidence| listed.insert(evidence.id.as_str()))
+        .cloned()
         .collect();
     SheetModel {
         stem: stem.into(),
