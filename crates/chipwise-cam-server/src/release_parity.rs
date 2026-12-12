@@ -126,6 +126,9 @@ fn hosts_agree_on_the_setup_held_by_an_overlapping_fixture() {
         )
         .unwrap()
         .job;
+    // Fixture overlap is checked against the solid part. Replay only
+    // needs to establish that the other setup has a releasable program.
+    job.stock_accuracy = chipwise_cam::StockAccuracy::Custom(0.5);
     job.prefs.keep_operation_order = true;
     for op in &mut job.operations {
         op.enabled = op.kind == chipwise_cam::spec::targets::FACING;
@@ -248,6 +251,37 @@ fn hosts_agree_on_the_setup_held_by_an_overlapping_fixture() {
         assert_eq!(export["blockedReasons"], json!(named));
         let rows = export["heldBy"].as_array().unwrap();
         assert_eq!(rows.len(), named.len());
+        let sheet = output::setup_sheet(
+            snapshot.clone(),
+            Some(&report),
+            Some(&web),
+            "",
+            crate::presentation::libraries(),
+        )
+        .unwrap();
+        let lines_on_sheet: Vec<_> = sheet
+            .status
+            .sentences
+            .iter()
+            .filter(|line| line.contains("Clamp"))
+            .collect();
+        assert_eq!(lines_on_sheet.len(), held.len() * 2, "{:?}", sheet.status);
+        let serialized = serde_json::to_value(&sheet).unwrap();
+        let sheet_holds = serialized["holds"].as_array().unwrap();
+        assert_eq!(sheet_holds.len(), rows.len(), "{sheet_holds:?}");
+        for setup in held {
+            for fixture in ["interference", "second"] {
+                let matches: Vec<_> = sheet_holds
+                    .iter()
+                    .filter(|hold| {
+                        hold["setup"]["id"] == *setup && hold["target"]["fixture"] == fixture
+                    })
+                    .collect();
+                assert_eq!(matches.len(), 1, "{sheet_holds:?}");
+                assert_eq!(matches[0]["code"], "fixture");
+                assert!(matches[0]["text"].as_str().unwrap().contains(fixture));
+            }
+        }
         for file in export["held"].as_array().unwrap() {
             let expected: Vec<_> = rows
                 .iter()

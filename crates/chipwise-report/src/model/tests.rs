@@ -1033,26 +1033,36 @@ fn single_program_is_shared_and_op_hints_are_derived() {
 }
 
 #[test]
-fn not_ready_fixture_lists_each_issue_once_with_specific_details() {
+fn not_ready_fixture_keeps_unlinked_failed_checks_and_explicit_reasons() {
     let model = build(json!({
         "job": serde_json::from_str::<Value>(include_str!("../../tests/fixtures/not-ready/job.json")).unwrap(),
         "post": serde_json::from_str::<Value>(include_str!("../../tests/fixtures/not-ready/post.json")).unwrap(),
         "verify": serde_json::from_str::<Value>(include_str!("../../tests/fixtures/not-ready/verify.json")).unwrap(),
     }));
     assert_eq!(model.status.class, "bad");
+    // The export's reason has no typed source, so it is kept as it reads:
+    // its words are never parsed for the issues they may name.
     assert_eq!(
         model.status.sentences,
         [
             "Setup 1, op 1: invalid feed. Maximum permitted feed is 1120 mm/min.",
             "Setup 1, op 2 (Counterbore Ø12 × 2): No counterbore tool in the selected carousel.",
+            "Fix the invalid feed, missing tool and clamp collision.",
+            "The retract move at op 1 hits clamp C2.",
+            "The commanded feed is outside the machine limits.",
             "Collision involving holder and C2 at line 48 at X 38.0 Y 36.0 Z −1.0 (setup 1, op 1).",
         ]
     );
     assert_eq!(model.status.more, None);
+    assert!(model.holds.is_empty());
 }
 
+/// A readiness blocker and the verification row it names are one line.
+/// Rows are told apart by their own identity, not by their operation and
+/// kind: a row with none is its own line. Lines with no typed cause are one
+/// when they read the same.
 #[test]
-fn distinct_blockers_use_structured_operations_and_normalized_fallback_text() {
+fn distinct_blockers_use_typed_causes_and_normalized_fallback_text() {
     let mut value = ready();
     value["job"]["setups"] = json!([
         {"id":"top", "ops":[{"id":"op-1"}]},
@@ -1080,8 +1090,9 @@ fn distinct_blockers_use_structured_operations_and_normalized_fallback_text() {
         model.status.sentences,
         [
             "Check material.",
-            "Holder collided with C1 at line 48 at X 38.0 Y 36.0 Z −1.0 (setup 1, op 1).",
+            "Holder hit C1 (setup 1, op 1).",
             "Holder hit C1 (setup 2, op 1).",
+            "Holder collided with C1 at line 48 at X 38.0 Y 36.0 Z −1.0 (setup 1, op 1).",
         ]
     );
 }

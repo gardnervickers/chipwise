@@ -53,6 +53,48 @@ fn read_input(path: &Path) -> ReportInput {
     serde_json::from_value(input).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+/// The report's first six status lines are a presentation limit. They must
+/// never truncate the evidence available to a host reading the sheet.
+#[test]
+fn sheet_holds_survive_the_status_limit_and_expire_with_the_post() {
+    let holds: Vec<_> = (0..8)
+        .map(|i| {
+            json!({
+                "type":"blocker", "kind":"fixture", "setup":{"id":"side","name":"Side"},
+                "text":"The clamp overlaps the part.",
+                "target":{"setup":"side","fixture":format!("jaw-{i}")}
+            })
+        })
+        .collect();
+    let mut input = json!({
+        "generatedAt": GENERATED_AT,
+        "job":{"rev":7,"readiness":{"state":"ready","coverage":{}}},
+        "post":{"rev":7,"export":{"state":"blocked","eligible":false,
+            "heldBy":holds,"blockedReasons":vec!["The clamp overlaps the part.";8],
+            "held":[{"name":"side.nc","setup":"side","holds":holds,"heldBy":holds[0]}]}}
+    });
+    let sheet = |value: Value| build_model(&serde_json::from_value(value).unwrap());
+    let model = sheet(input.clone());
+    assert_eq!(model.status.more, Some(2));
+    assert_eq!(
+        model.checks.iter().filter(|row| row.tag == "Fail").count(),
+        2
+    );
+    let rendered = serde_json::to_value(&model).unwrap();
+    let evidence = rendered["holds"].as_array().unwrap();
+    assert_eq!(evidence.len(), 8);
+    for i in 0..8 {
+        let id = format!("jaw-{i}");
+        assert!(evidence.iter().any(|row| row["target"]["fixture"] == id));
+    }
+    input["job"]["rev"] = json!(8);
+    let stale = sheet(input);
+    assert_eq!(stale.status.class, "draft");
+    assert!(serde_json::to_value(stale).unwrap()["holds"]
+        .as_array()
+        .is_none_or(Vec::is_empty));
+}
+
 #[test]
 fn every_sheet_uses_evidence_to_separate_coverage_from_diagnostics() {
     use chipwise_finding::{code, Class, Finding, FindingEvidence, Severity};

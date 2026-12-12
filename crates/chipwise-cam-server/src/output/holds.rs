@@ -149,6 +149,26 @@ pub(super) fn state(decisions: &[SetupDecision], verified: bool) -> Option<&'sta
     }
 }
 
+/// A readback check reports the first line beyond tolerance. Only link
+/// it to a unique witness for that exact program, setup and line.
+pub(super) fn axis_witness(
+    decision: &SetupDecision,
+    line: usize,
+) -> Option<chipwise_finding::FindingEvidence> {
+    if decision.program_identity.is_none()
+        || decision.replayed_identity != decision.program_identity
+    {
+        return None;
+    }
+    let mut matches = decision.findings().filter(|f| {
+        f.code == chipwise_finding::code::AXIS_MISMATCH
+            && f.line == Some(line)
+            && f.setup.as_ref().is_none_or(|id| id == &decision.setup)
+    });
+    let witness = matches.next()?;
+    matches.next().is_none().then(|| witness.into())
+}
+
 #[cfg(test)]
 mod tests {
     use chipwise_finding::{At, Class, Finding, Frame, Severity, code};
@@ -204,6 +224,26 @@ mod tests {
 
     /// Two gouges worded alike in one toolpath are two lines and two
     /// entries, each with its own finding, place and Issues row.
+    #[test]
+    fn readback_identifies_only_the_matching_axis_witness() {
+        let mut finding = Finding {
+            setup: Some("side".into()),
+            line: Some(14),
+            ..Finding::new(code::AXIS_MISMATCH, Class::Collision, Severity::Error)
+        };
+        let mut d = decision("side", vec![found(&finding), found(&pending("side"))]);
+        assert!(axis_witness(&d, 14).is_none());
+        d.program_identity = Some("a".into());
+        d.replayed_identity = Some("b".into());
+        assert!(axis_witness(&d, 14).is_none());
+        d.replayed_identity = d.program_identity.clone();
+        assert!(axis_witness(&d, 15).is_none());
+        assert_eq!(axis_witness(&d, 14).unwrap().id, finding.id());
+        finding.op = Some("other".into());
+        d.holds.push(found(&finding));
+        assert!(axis_witness(&d, 14).is_none());
+    }
+
     #[test]
     fn the_same_words_in_two_places_are_two_holds() {
         let gouge = |z| Finding {

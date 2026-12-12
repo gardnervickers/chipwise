@@ -366,6 +366,8 @@ pub struct NoteTarget {
     pub problem: String,
     #[serde(deserialize_with = "identifier")]
     pub feature: String,
+    #[serde(deserialize_with = "identifier")]
+    pub fixture: String,
     /// The planner's code for what it says of the target's feature, such as
     /// [NoteTarget::FEATURE_SKIPPED].
     #[serde(rename = "warningCode", deserialize_with = "null_to_default")]
@@ -947,6 +949,9 @@ pub struct Check {
     pub setup: String,
     pub status: String,
     pub text: String,
+    /// The post's refusal, for a check that failed because the post refused.
+    #[serde(deserialize_with = "lenient")]
+    pub finding: Option<chipwise_finding::FindingEvidence>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -954,8 +959,54 @@ pub struct Check {
 pub struct Export {
     pub state: String,
     pub eligible: Option<bool>,
+    /// One line for each entry of `held_by`, for showing.
     pub blocked_reasons: Vec<Note>,
     pub limitations: Vec<Note>,
+    /// Each hold of each setup, by its own cause.
+    pub held_by: Vec<HeldBy>,
+    /// Each program held back, with its setup's holds.
+    pub held: Vec<HeldFile>,
+}
+
+/// One thing that holds a setup's program, as the export names it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct HeldBy {
+    /// `finding` or `blocker`.
+    #[serde(rename = "type")]
+    pub cause: String,
+    /// A blocker's kind.
+    pub kind: String,
+    /// A finding's evidence, with its identity.
+    #[serde(deserialize_with = "lenient")]
+    pub finding: Option<chipwise_finding::FindingEvidence>,
+    /// Its line in `blockedReasons`.
+    pub text: String,
+    #[serde(deserialize_with = "lenient")]
+    pub setup: Option<HeldSetup>,
+    /// What it is about within its setup.
+    #[serde(deserialize_with = "lenient")]
+    pub target: Option<NoteTarget>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct HeldSetup {
+    #[serde(deserialize_with = "identifier")]
+    pub id: String,
+    pub name: String,
+}
+
+/// A program held back, and what holds it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HeldFile {
+    pub name: String,
+    #[serde(deserialize_with = "identifier")]
+    pub setup: String,
+    #[serde(deserialize_with = "lenient")]
+    pub held_by: Option<HeldBy>,
+    pub holds: Vec<HeldBy>,
 }
 
 #[derive(Debug, Default, Deserialize)]
