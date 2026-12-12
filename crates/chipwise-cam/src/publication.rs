@@ -64,7 +64,7 @@ pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use chipwise_geom::{
         Curve3, Point3, Unit3,
         tolerance::{ToleranceBudget, ToleranceStage},
@@ -88,7 +88,7 @@ mod tests {
         }
     }
 
-    fn path(op: &str, spans: Vec<Span>) -> Toolpath {
+    pub(crate) fn path(op: &str, spans: Vec<Span>) -> Toolpath {
         Toolpath {
             op: OpId(op.into()),
             tool: ToolId("t".into()),
@@ -142,7 +142,9 @@ mod tests {
         (paths, limits)
     }
 
-    fn program(toolpaths: ValidatedPaths) -> SetupProgram {
+    /// The one way tests build a program: from paths already validated,
+    /// never from hand-written wire fields.
+    pub(crate) fn program(toolpaths: ValidatedPaths) -> SetupProgram {
         SetupProgram {
             setup: "top".into(),
             work_offset: "G54".into(),
@@ -178,7 +180,10 @@ mod tests {
         // An empty program round-trips too.
         let empty = serde_json::to_value(program(ValidatedPaths::default())).unwrap();
         assert_eq!(empty["toolpaths"], json!([]));
-        assert!(restore(&empty).unwrap().toolpaths.is_empty());
+        assert_eq!(empty["toolpath_limits"], json!([]));
+        let restored = restore(&empty).unwrap();
+        assert!(restored.toolpaths.is_empty());
+        assert_eq!(serde_json::to_value(&restored).unwrap(), empty);
     }
 
     #[test]
@@ -258,6 +263,15 @@ mod tests {
         );
         // The unchanged bytes still restore.
         assert!(restore(&wire).is_ok());
+        // An empty program needs its limits too: no paths is not leave to
+        // drop the field.
+        let mut empty = serde_json::to_value(program(ValidatedPaths::default())).unwrap();
+        empty
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("toolpath_limits");
+        let error = restore(&empty).err().expect("missing limits are refused");
+        assert!(error.contains("missing field `toolpath_limits`"), "{error}");
     }
 
     /// Three paths of a fourth-axis setup at A0, A90 and A180 by tool axis.
