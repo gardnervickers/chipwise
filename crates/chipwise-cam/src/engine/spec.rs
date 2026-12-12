@@ -451,6 +451,10 @@ pub enum ChartKind {
 pub enum AxisMode {
     Fixed,
     LeadLean,
+    /// Contact geometry determines the tool direction at each solved pose.
+    SolverOwned,
+    /// The guide policy follows the radial field, including any contact offset.
+    Radial,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -461,7 +465,7 @@ pub enum Machine {
 }
 
 /// Passing cells for the backing library strategy in the gate's coupon matrix.
-/// App planners currently use the setup PlaneChart with a Fixed axis.
+/// See [StrategySpec::app_supported] for the modes exposed by the application.
 pub struct Capabilities {
     pub library: Option<&'static str>,
     pub supported: &'static [(ChartKind, AxisMode, Machine)],
@@ -832,7 +836,7 @@ static SPECS: &[StrategySpec] = &[
         client_kinds: client_aliases!(SWARF_CLIENT => ClientDisplay::named("Swarf flank finish")),
         inspector_fields: client::SWARF_FIELDS,
         overrides: client::SWARF,
-        app_supported: capabilities::SETUP_FIXED,
+        app_supported: capabilities::SWARF_APP,
         targets: targets::SWARF,
         cutting: cutting::SWARF,
         naming: naming::SWARF,
@@ -1409,7 +1413,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::WRAPPED_POCKET_FIELDS,
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
-        app_supported: capabilities::WRAPPED_APP,
+        app_supported: capabilities::WRAPPED_SOLVER,
         turns_during_cut: true,
         template: Some(TemplateSpec::new(&[
             "region",
@@ -1437,7 +1441,7 @@ static SPECS: &[StrategySpec] = &[
         chain: Chain::Custom(trace::engraved_path),
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
-        app_supported: capabilities::WRAPPED_APP,
+        app_supported: capabilities::WRAPPED_SOLVER,
         turns_during_cut: true,
         template: Some(TemplateSpec::new(&[
             "points",
@@ -1465,7 +1469,7 @@ static SPECS: &[StrategySpec] = &[
         chain: Chain::Custom(crate::chain::plan_rotary_rough),
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
-        app_supported: capabilities::WRAPPED_APP,
+        app_supported: capabilities::WRAPPED_SOLVER,
         turns_during_cut: true,
         ..StrategySpec::new(
             ui_kinds!("Rotary rough", Other, targets::ROTARY_ROUGH.as_str()),
@@ -1496,7 +1500,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::ROTARY_FINISH_FIELDS,
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
-        app_supported: capabilities::WRAPPED_APP,
+        app_supported: capabilities::ROTARY_FINISH_APP,
         turns_during_cut: true,
         ..StrategySpec::new(
             ui_kinds!("Rotary finish", Other, targets::ROTARY_FINISH.as_str()),

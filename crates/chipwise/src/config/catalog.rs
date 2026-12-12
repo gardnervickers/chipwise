@@ -453,6 +453,8 @@ fn schema_cells(cells: &[(spec::ChartKind, spec::AxisMode, spec::Machine)]) -> V
             let axis = match axis {
                 spec::AxisMode::Fixed => "fixed",
                 spec::AxisMode::LeadLean => "lead-lean",
+                spec::AxisMode::Radial => "radial",
+                spec::AxisMode::SolverOwned => "solver-owned",
             };
             let machine = match machine {
                 spec::Machine::Xyz => "xyz",

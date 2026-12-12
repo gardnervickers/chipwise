@@ -91,7 +91,9 @@ enum Axis {
     SolverOwned,
 }
 
-const AXES: [Axis; 2] = [Axis::Fixed, Axis::LeadLean];
+// Every strategy/chart/machine still needs a Fixed and LeadLean claim.
+const REQUESTED_AXES: [Axis; 2] = [Axis::Fixed, Axis::LeadLean];
+const CYLINDER_AXES: [Axis; 3] = [Axis::Fixed, Axis::LeadLean, Axis::SolverOwned];
 const XYZ: &str = "xyz";
 const XYZA: &str = "xyza-table";
 const XYZAC: &str = "xyzac-table-table";
@@ -453,45 +455,6 @@ fn has_cylindrical_solver_axes(path: &Toolpath, strategy: Strategy) -> bool {
     }
 }
 
-#[test]
-fn solver_owned_cylindrical_trace_and_swarf_preserve_cut_axes_through_lowering() {
-    let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
-    let setup = Setup::default();
-    let kind = ChartKind::Cylinder;
-    for (strategy, machines) in [
-        (Strategy::Trace, &[XYZA, XYZAC][..]),
-        (Strategy::Swarf, &[XYZAC][..]),
-    ] {
-        let coupon = Coupon::new(strategy, kind, tolerance);
-        let bvh = Bvh::new(&coupon.part);
-        for &name in machines {
-            let machine = profiles::named(name).unwrap();
-            let probe = Probe {
-                strategy,
-                kind,
-                chart: coupon.chart.as_ref(),
-                axis: coupon.axis,
-                axis_case: Axis::SolverOwned,
-                policy: &SolverAxes,
-                part: &coupon.part,
-                bvh: &bvh,
-                stock: &coupon.stock,
-                region: &coupon.region,
-                rotation: coupon.rotation,
-                machine: &machine,
-                setup: &setup,
-                tolerance,
-            };
-            let actual = probe.run();
-            assert!(
-                actual.matches(Expect::Pass),
-                "{strategy:?} on {name}: {}",
-                actual.detail()
-            );
-        }
-    }
-}
-
 fn panic_message(payload: Box<dyn Any + Send>) -> String {
     if let Some(message) = payload.downcast_ref::<String>() {
         message.clone()
@@ -523,6 +486,7 @@ fn strategy_capability_matrix() {
         "Tilted LeadLean",
         "Cylinder Fixed",
         "Cylinder LeadLean",
+        "Cylinder Solver",
     ];
     let mut table = format!("{:<14}", "Strategy");
     for heading in headings {
@@ -543,7 +507,12 @@ fn strategy_capability_matrix() {
                 },
                 evaluated: AtomicBool::new(false),
             };
-            for axis in AXES {
+            let axes: &[Axis] = if kind == ChartKind::Cylinder {
+                &CYLINDER_AXES
+            } else {
+                &REQUESTED_AXES
+            };
+            for &axis in axes {
                 let mut results = String::new();
                 let policy: &dyn AxisPolicy = match axis {
                     Axis::Fixed => &fixed,
@@ -552,9 +521,14 @@ fn strategy_capability_matrix() {
                 };
                 for (name, machine) in MACHINES.into_iter().zip(&machines) {
                     let cell = (strategy, kind, axis, name);
-                    let expected = claims
-                        .remove(&cell)
-                        .unwrap_or_else(|| panic!("add a row for {cell:?}"));
+                    let expected = match claims.remove(&cell) {
+                        Some(expected) => expected,
+                        None if axis == Axis::SolverOwned => {
+                            results.push('-');
+                            continue;
+                        }
+                        None => panic!("add a row for {cell:?}"),
+                    };
                     lead_lean.evaluated.store(false, Ordering::Relaxed);
                     let probe = Probe {
                         strategy,
@@ -596,7 +570,7 @@ fn strategy_capability_matrix() {
     }
     eprintln!(
         "Machine order within each cell: {}\n\
-         P = Pass, R = typed Refuse, F/L/G = Gap, ? = invalid probe\n\
+         P = Pass, R = typed Refuse, F/L/G = Gap, ? = invalid probe, - = no claim\n\
          F = {FIXED_AXIS_IGNORED}\n\
          L = {LEAD_LEAN_IGNORED}\n\
          {table}",
