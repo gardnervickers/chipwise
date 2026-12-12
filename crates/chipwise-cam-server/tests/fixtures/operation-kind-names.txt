@@ -299,5 +299,7 @@ setting traceDepth
 setting traceDepthTo
 setting trace_depth_mm
 setting trace_depth_to
+setting whenBlocked
+setting when_blocked
 setting width
 setting width_mm

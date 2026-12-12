@@ -362,17 +362,16 @@ impl<'a> Evaluator<'a> {
                 tooth_feed * (2.0 * immersion) / engagement_rad,
             )
         };
-        let chip_factor = chip_thickness_power_factor(mean_chip, material.chip_thickness_exponent);
-        let helix_adjustment = if drill_like {
-            1.0
-        } else {
-            1.0 - 0.01 * (tool.helix_angle_deg - 14.0)
-        };
-        let unit_power = material.unit_power_kw_per_cm3_min
-            * helix_adjustment
-            * chip_factor
-            * TOOL_WEAR_POWER_FACTOR
-            * machine.energy_factor(&material.name);
+        let unit_power = specific_energy(
+            material,
+            machine,
+            mean_chip,
+            if drill_like {
+                None
+            } else {
+                Some(tool.helix_angle_deg)
+            },
+        );
         let power = mrr * unit_power;
         let torque = power * TORQUE_CONSTANT / rpm;
         let (available_torque, spindle_power, spindle_range, range_gap) =
@@ -950,6 +949,21 @@ pub(crate) fn tool_modulus_gpa(tool: &ToolProfile) -> f64 {
     })
 }
 
+/// Shared by recommendation search, programmed replay and lateral contact.
+pub(crate) fn specific_energy(
+    material: &MaterialProfile,
+    machine: &MachineProfile,
+    mean_chip: f64,
+    helix_deg: Option<f64>,
+) -> f64 {
+    let helix = helix_deg.map_or(1.0, |angle| 1.0 - 0.01 * (angle - 14.0));
+    material.unit_power_kw_per_cm3_min
+        * helix
+        * chip_thickness_power_factor(mean_chip, material.chip_thickness_exponent)
+        * TOOL_WEAR_POWER_FACTOR
+        * machine.energy_factor(&material.name)
+}
+
 pub(crate) fn chip_thickness_power_factor(mean_chip: f64, exponent: f64) -> f64 {
     (REFERENCE_CHIP_THICKNESS_MM / mean_chip.max(MIN_KIENZLE_CHIP_THICKNESS_MM))
         .powf(exponent)
@@ -1009,7 +1023,7 @@ impl Cantilever {
         }
         compliance
     }
-    fn stress(&self, force: f64, load_from_tip: f64) -> f64 {
+    pub(crate) fn stress(&self, force: f64, load_from_tip: f64) -> f64 {
         let load = load_from_tip.clamp(0.0, self.length);
         self.sections
             .iter()
@@ -1027,7 +1041,7 @@ impl Cantilever {
 // Reflect the immersed arc to [0, engagement]. Over one pitch, the straight
 // flutes contribute sum(sin(x + j*pitch)), with one change of tooth count.
 // A helical edge averages that periodic function over a window of length lag.
-fn peak_ratio(flutes: i32, engagement: f64, lag: f64) -> f64 {
+pub(crate) fn peak_ratio(flutes: i32, engagement: f64, lag: f64) -> f64 {
     let pitch = 2.0 * PI / f64::from(flutes);
     let area = 2.0 * chipwise_trig::sin(engagement / 2.0).powi(2);
     let mean = area / pitch;

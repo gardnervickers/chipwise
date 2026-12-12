@@ -23,6 +23,7 @@ pub mod models;
 pub mod operation_modes;
 pub mod operations;
 pub mod path_feed;
+pub mod physics;
 mod programmed;
 pub mod ramp_feed;
 pub mod reach;
