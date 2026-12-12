@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { api } from '../src/api.ts';
-import { bins, LoadRequests, reading, targets } from '../src/lib/loads.ts';
+import { bins, trace, LoadRequests, reading, targets } from '../src/lib/loads.ts';
 import { jobState } from '../src/app/state.ts';
 
 const sample = (start_s, end_s, spindle_pct, force_n) => ({start_s, end_s, spindle_pct, force_n});
@@ -88,4 +88,9 @@ test('graphs preserve short peaks, true zero, gaps and the nonlinear span widths
   assert.deepEqual([...force], [0,-1,-1,50,50,-1,7,-1,-1,-1]);
   assert.equal(maxPct, 123);
   assert.equal(maxN, 50);
+});
+
+test('overlay keeps isolated peaks and breaks the line across unmodeled intervals', () => {
+  assert.equal(trace(Float64Array.of(0, 100, -1, 50), 100), 'M0 25h1V3h1M3 14h1');
+  assert.equal(trace(Float64Array.of(-1, -1), 0), '');
 });

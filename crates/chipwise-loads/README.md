@@ -60,11 +60,12 @@ See [the external library tests](tests/library.rs) for complete examples.
 
 ## Workbench playback
 
-Turn on **Loads** beside the simulation timeline. The two traces show estimated
-spindle utilization and peak resultant cutter force. Scrub either trace to
-inspect both meters. Each pixel retains the largest estimate it covers.
+Toggle **Loads** beside the simulation timeline to show or hide the overlay.
+It starts off. The blue spindle utilization and purple peak cutter force
+traces share the stock timeline and its playhead. Scrub the timeline to
+inspect both estimated values at the upper left of the 3D view. Each pixel retains the largest estimate it covers.
 The meters show the interval at the cursor, so a narrow peak can be higher
-than the current reading. The dashed line marks 100% spindle utilization.
+than the current reading. When spindle utilization exceeds 100%, a dashed line marks that threshold.
 
 The workbench requests `/api/jobs/{id}/sim/loads` per setup only while the
 mode is enabled. It uses the existing stock sweep, the job calculator's

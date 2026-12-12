@@ -103,7 +103,7 @@ function Track({timeline, L}: {timeline: any, L: Layout}) {
     e.preventDefault();
     scrubTo(Math.max(0, Math.min(total, to)));
   };
-  return <div class={cx('track', timeline.fence != null && 'fenced', S.showLoads && L.spans.length > 0 && 'with-loads')} ref={track} role="slider" tabIndex={0} aria-label="Position in the job"
+  return <div class={cx('track', timeline.fence != null && 'fenced')} ref={track} role="slider" tabIndex={0} aria-label="Position in the job"
     aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(head / 10)} onKeyDown={keys}
     onPointerDown={(e) => { if ((e.target as HTMLElement).closest('.marks button')) return; dragging.current = true; track.current!.setPointerCapture(e.pointerId); at(e); }}
     onPointerMove={(e) => { if (dragging.current) at(e); }}
@@ -116,6 +116,7 @@ function Track({timeline, L}: {timeline: any, L: Layout}) {
           <rect class="pf" x={L.x[j][0]} y={26} height={2} width={j < k ? L.x[j][1] - L.x[j][0] : j === k ? Math.max(0, head - L.x[j][0]) : 0} />
         </g>)}
         {burn && <path d={burn} fill="rgba(245,165,36,.28)" stroke="#f5a524" stroke-width="1.5" vector-effect="non-scaling-stroke" />}
+        {S.showLoads && <Loads timeline={timeline} x={L.x} width={width} units={W} />}
       </svg>
       <div class="ticks">{ticks.map((tk) => <span key={tk.k} class={tk.k === k ? 'on' : ''} style={{left:`${(tk.mid / W * 100).toFixed(2)}%`, maxWidth:`${Math.max(24, tk.room).toFixed(0)}px`}} title={tk.title}>{tk.label}</span>)}</div>
       <div class="marks">{marks.map((m) => {
@@ -123,7 +124,6 @@ function Track({timeline, L}: {timeline: any, L: Layout}) {
         return <button key={m.key} class={m.hot ? 'hot' : ''} style={{left:`${(m.x / W * 100).toFixed(2)}%`}} title={label} aria-label={label}
           onPointerDown={(e) => e.stopPropagation()} onClick={() => showMark(m.key)} />;
       })}</div>
-      {S.showLoads && <Loads timeline={timeline} x={L.x} width={width} head={head / W} />}
       <div class="head" style={{left:`${head / W * 100}%`}} />
     </>}
   </div>;
@@ -156,7 +156,7 @@ export function Timeline() {
       <span class="now">{label}</span>
       <Motion motion={motion} />
       <span class="num clock">{timeline.total ? `${clock(t)} / ${clock(timeline.total)}` : ''}</span>
-      <button class="toggle-loads" aria-pressed={S.showLoads} title="Estimated spindle load and peak cutter force"
+      <button class="toggle-loads" aria-pressed={S.showLoads} title={S.showLoads ? "Hide estimated loads" : "Show estimated spindle load and peak cutter force"}
         onClick={() => { S.showLoads = !S.showLoads; redraw(); }}>Loads</button>
       <span class="speed" role="group" aria-label="Playback speed">
         <button onClick={() => stepSpeed(-1)} disabled={S.speed === SPEEDS[0]} title="Slower ( [ key )" aria-label="Slower">−</button>

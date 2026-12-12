@@ -1,6 +1,7 @@
 // What sits over the 3D view: the view cube and camera controls, the
 // display switches, the one-setup chip, the picking chip, the tag at the
 // cursor, the height-plane labels and the toast.
+import { LoadMeters } from './Loads.tsx';
 import { AngleDial } from './AngleDial.tsx';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { STOCK_SCALE, scalePosition } from '../../view/volume.js';
@@ -153,6 +154,7 @@ export function ViewOverlays() {
     {setup && <div class="scope">Setup {S.job!.setups.indexOf(setup) + 1} only
       <button onClick={() => setFocus(null)} aria-label="Play the whole job" title="Play the whole job (Esc)"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" /></svg></button></div>}
     {S.leftOpen === false && <button class="vchip" style={{position:'absolute', left:'12px', top:setup ? '50px' : '12px', zIndex:2}} onClick={() => { S.leftOpen = true; redraw(); }}><Icon name="panel" />Job</button>}
+    {S.showLoads && <LoadMeters top={12 + (setup ? 38 : 0) + (S.leftOpen === false ? 38 : 0)} />}
     <PickChip />
     <PlaneTags />
     <AngleDial />

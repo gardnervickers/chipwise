@@ -129,3 +129,18 @@ export function bins(spans: Span[], x: [number, number][], series: Map<string, S
   });
   return {spindle, force, maxPct, maxN};
 }
+
+// Draw one horizontal step per pixel. Restart after each gap so unsupported
+// moves stay blank and an isolated peak still has a visible width.
+export function trace(values: Float64Array, max: number) {
+  let path = '', previous = -1;
+  values.forEach((v, i) => {
+    if (v < 0) { previous = -1; return; }
+    const y = 25 - Math.round(22*v/(max || 1));
+    if (previous < 0) path += `M${i} ${y}`;
+    else if (previous !== y) path += `V${y}`;
+    path += 'h1';
+    previous = y;
+  });
+  return path;
+}
