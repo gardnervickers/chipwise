@@ -23,10 +23,10 @@ use chipwise_camcore::{
     axis::{
         AxisCtx, AxisPolicy, AxisPolicyError, AxisRequest, Fixed, LeadLean, PassPoint, SolverAxes,
     },
-    chart::Chart,
+    chart::{Chart, ChartGeometry, ChartPoint, LiftedPolyline, Metric2},
     link::{LinkOptions, StockLinking},
     pattern::Pattern,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
     select::Selection,
 };
 use chipwise_chain::{
@@ -35,8 +35,15 @@ use chipwise_chain::{
 };
 use chipwise_contact::ClearanceScene;
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
-use chipwise_geom::{Bvh, Region2, TriMesh, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
+use chipwise_geom::{
+    Bvh, GeomError, Point2, Point3, Polyline2, Region2, TriMesh, Unit3, Vec3, glam::DQuat,
+    tolerance::ToleranceBudget,
+};
 use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
+use chipwise_ops_prismatic::{
+    floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern},
+    holes::{Hole, HoleKind, Holes},
+};
 use chipwise_stockview::{
     AnalyticStock, DexelSettings, DexelStock, StockError, StockModel, StockView,
 };
@@ -989,4 +996,292 @@ fn removed_motion_and_an_empty_region_never_satisfy_each_other() {
              selected region.)"
         )
     );
+}
+
+/// The strategies that plan only on a planar stock-section chart.
+const PLANAR_ONLY: [Strategy; 9] = [
+    Strategy::Facing,
+    Strategy::Holes,
+    Strategy::Floor,
+    Strategy::Wall,
+    Strategy::Chamfer,
+    Strategy::Slot,
+    Strategy::Rest,
+    Strategy::RestRough,
+    Strategy::Pencil,
+];
+
+/// A planar coupon's chart behind a chart that does not name its geometry,
+/// as a host's own chart would. Its coordinates are `scale` times the plane's,
+/// and `uniform` is whether it says its metric is constant.
+struct CustomChart<'a> {
+    plane: &'a dyn Chart,
+    scale: f64,
+    uniform: bool,
+}
+
+impl CustomChart<'_> {
+    fn stretch(&self, at: ChartPoint) -> ChartPoint {
+        let square = self.scale * self.scale;
+        let Metric2 { uu, uv, vv } = at.metric;
+        ChartPoint {
+            metric: Metric2 {
+                uu: uu * square,
+                uv: uv * square,
+                vv: vv * square,
+            },
+            ..at
+        }
+    }
+}
+
+impl ChartGeometry for CustomChart<'_> {
+    fn to_chart(&self, p: Point3) -> Result<Point2, GeomError> {
+        Ok(self.plane.to_chart(p)? / self.scale)
+    }
+
+    fn lift(&self, q: Point2, depth: f64) -> Result<ChartPoint, GeomError> {
+        Ok(self.stretch(self.plane.lift(q * self.scale, depth)?))
+    }
+
+    fn uniform_metric(&self) -> bool {
+        self.uniform
+    }
+}
+
+impl Chart for CustomChart<'_> {
+    fn lift_polyline(
+        &self,
+        path: &Polyline2,
+        depth: f64,
+        tolerance: f64,
+    ) -> Result<LiftedPolyline, GeomError> {
+        let path = Polyline2::new(path.points().iter().map(|&q| q * self.scale).collect())?;
+        let mut lifted = self.plane.lift_polyline(&path, depth, tolerance)?;
+        for (q, at) in &mut lifted.vertices {
+            *q /= self.scale;
+            *at = self.stretch(*at);
+        }
+        Ok(lifted)
+    }
+}
+
+/// What `run` observes on a Fixed probe on xyz over `coupon`, with its
+/// chart read as `chart`.
+fn observe_fixed(
+    strategy: Strategy,
+    kind: ChartKind,
+    coupon: &Coupon,
+    chart: &dyn Chart,
+    tolerance: ToleranceBudget,
+    run: impl FnOnce(&Probe<'_>) -> Observation,
+) -> Observation {
+    let machine = profiles::named(XYZ).unwrap();
+    let setup = Setup::default();
+    let bvh = Bvh::new(&coupon.part);
+    let fixed = Fixed(coupon.axis);
+    let probe = Probe {
+        strategy,
+        kind,
+        chart,
+        axis: coupon.axis,
+        axis_case: AxisMode::Fixed,
+        policy: &fixed,
+        part: &coupon.part,
+        bvh: &bvh,
+        fixtures: &[],
+        stock: &coupon.stock,
+        region: &coupon.region,
+        rotation: coupon.rotation,
+        machine: &machine,
+        setup: &setup,
+        tolerance,
+    };
+    std::panic::catch_unwind(AssertUnwindSafe(|| run(&probe)))
+        .unwrap_or_else(|payload| Observation::Panic(panic_message(payload)))
+}
+
+/// Why `actual` is not an unsupported-chart refusal found while generating
+/// the pattern, if it is not.
+fn not_unsupported_at_pattern(actual: &Observation) -> Option<String> {
+    use chipwise_camcore::pipeline::Stage as PlanStage;
+
+    actual
+        .mismatch(Expect::RefuseCode("plan.unsupported_chart"))
+        .or_else(|| match actual {
+            Observation::Refuse(Failure {
+                plan_error: Some(error),
+                ..
+            }) if error.stage == PlanStage::Pattern => None,
+            _ => Some(format!("refused outside the pattern: {}", actual.detail())),
+        })
+}
+
+/// Every planar-only strategy refuses a chart it cannot section as an
+/// unsupported chart while generating its pattern, whatever that chart is:
+/// the plane coupon's chart unnamed, stretched to twice its coordinates, or
+/// not saying its metric is constant, beside the cylinder rows of the matrix.
+/// Facing reads a chart by what it is, so it plans on the unnamed plane as
+/// on the named one and refuses only the two it cannot section.
+#[test]
+fn custom_charts_are_unsupported_unless_the_strategy_can_section_them() {
+    let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
+    let mut failures = Vec::new();
+    for strategy in PLANAR_ONLY {
+        let coupon = Coupon::new(strategy, ChartKind::Plane, tolerance);
+        for (scale, uniform) in [(1.0, true), (2.0, true), (1.0, false)] {
+            let chart = CustomChart {
+                plane: coupon.chart.as_ref(),
+                scale,
+                uniform,
+            };
+            let actual = observe_fixed(
+                strategy,
+                ChartKind::Plane,
+                &coupon,
+                &chart,
+                tolerance,
+                |probe| probe.run(),
+            );
+            let sections = strategy == Strategy::Facing && scale == 1.0 && uniform;
+            let failure = if sections {
+                actual.mismatch(Expect::Pass)
+            } else {
+                not_unsupported_at_pattern(&actual)
+            };
+            failures.extend(failure.map(|failure| {
+                format!("{strategy:?} at scale {scale}, uniform {uniform}: {failure}")
+            }));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+const MATRIX_FLAT: CutterShape = CutterShape::Flat { diameter: 0.8 };
+const MATRIX_BALL: CutterShape = CutterShape::Ball { diameter: 0.8 };
+
+fn floor_with(probe: &Probe<'_>, stepover_mm: f64, cutter: CutterShape) -> Observation {
+    let pattern = FloorFinish::new(FloorOptions {
+        stepover_mm,
+        wall_allowance_mm: 0.0,
+        floor_allowance_mm: 0.02,
+        pattern: FloorPattern::Parallel {
+            angle_rad: Some(0.0),
+            zigzag: false,
+        },
+        boundary_cleanup: false,
+        direction: FloorDirection::Climb,
+        detect_z: Some(0.0),
+        cut_over_holes_mm: 0.0,
+    });
+    probe.plan(&pattern, cutter, pattern.link_options(0.30, 0.27), |op| {
+        op.region = None;
+        op.projection = Projection::CheckOnlyAnalytic;
+    })
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "the public gate planning callback returns the hole planner's PlanError"
+)]
+fn spot_with(probe: &Probe<'_>, retract_mm: f64) -> Observation {
+    let diameter = 0.8;
+    let mouth = probe.chart.lift(Point2::ZERO, 0.24).unwrap().point;
+    let pattern = Holes {
+        holes: vec![Hole {
+            mouth,
+            axis: probe.axis,
+            depth_mm: 0.12,
+            diameter_mm: diameter,
+            through: false,
+            thread_pitch_mm: None,
+            thread: None,
+            tip_depth_mm: Some(0.12),
+        }],
+        axis: probe.axis,
+        kind: HoleKind::SpotDrill,
+        tool_diameter_mm: diameter,
+        point_angle_rad: None,
+        spot_diameter_mm: None,
+        peck_mm: None,
+        chip_break_mm: None,
+        dwell_s: None,
+        bore_stop: false,
+        tap_pitch_mm: None,
+        tap_lead_mm: None,
+        tap_pilot_diameter_mm: None,
+        helix_pitch_mm: None,
+        bore_finish_allowance_mm: None,
+        thread_mill: None,
+        breakthrough_mm: 0.0,
+        axial_stock_mm: 0.0,
+        radial_stock_mm: 0.0,
+        retract_mm,
+        initial_clearance_mm: None,
+        r_plane: None,
+    };
+    probe.plan_with(
+        &pattern,
+        CutterShape::Drill {
+            diameter,
+            point_angle: std::f64::consts::FRAC_PI_2,
+        },
+        LinkOptions::default(),
+        |op| op.region = None,
+        |op, input| {
+            chain::with_planning_environment(op, input, |job, env, linker| {
+                Ok(pattern.plan(job, env, linker)?.path)
+            })
+        },
+    )
+}
+
+/// Floor finishing and hole cycles check their own parameters before the
+/// chart, so on the cylinder coupon a zero stepover, a ball cutter for a
+/// floor, or a zero retract is still an invalid input, while the same
+/// operations with valid parameters are an unsupported chart.
+#[test]
+fn invalid_parameters_on_a_cylinder_chart_stay_invalid_input() {
+    let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
+    let invalid = Expect::RefuseCode("plan.invalid_input");
+    let cases: [(
+        Strategy,
+        &str,
+        Option<Expect>,
+        &dyn Fn(&Probe<'_>) -> Observation,
+    ); 5] = [
+        (Strategy::Floor, "valid", None, &|probe| {
+            floor_with(probe, 0.55, MATRIX_FLAT)
+        }),
+        (Strategy::Floor, "zero stepover", Some(invalid), &|probe| {
+            floor_with(probe, 0.0, MATRIX_FLAT)
+        }),
+        (Strategy::Floor, "ball cutter", Some(invalid), &|probe| {
+            floor_with(probe, 0.55, MATRIX_BALL)
+        }),
+        (Strategy::Holes, "valid", None, &|probe| {
+            spot_with(probe, 0.45)
+        }),
+        (Strategy::Holes, "zero retract", Some(invalid), &|probe| {
+            spot_with(probe, 0.0)
+        }),
+    ];
+    let mut failures = Vec::new();
+    for (strategy, case, expect, run) in cases {
+        let coupon = Coupon::new(strategy, ChartKind::Cylinder, tolerance);
+        let actual = observe_fixed(
+            strategy,
+            ChartKind::Cylinder,
+            &coupon,
+            coupon.chart.as_ref(),
+            tolerance,
+            run,
+        );
+        let failure = match expect {
+            Some(expect) => actual.mismatch(expect),
+            None => not_unsupported_at_pattern(&actual),
+        };
+        failures.extend(failure.map(|failure| format!("{strategy:?} with {case}: {failure}")));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

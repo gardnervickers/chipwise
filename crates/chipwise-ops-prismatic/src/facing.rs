@@ -122,6 +122,7 @@ impl Pattern for Facing<'_> {
         let error = |kind, message| PlanError::new(ctx.op, Stage::Pattern, at_floor, kind, message);
         let invalid = |message: &str| error(PlanErrorKind::InvalidInput, message.to_owned());
         let geometry_error = |message| error(PlanErrorKind::ToleranceNotAchievable, message);
+        let section_error = |(kind, message): (PlanErrorKind, String)| error(kind, message);
 
         let radius = ctx.cutter.profile().max_radius();
         if !matches!(ctx.cutter.shape(), CutterShape::Flat { .. }) {
@@ -154,13 +155,16 @@ impl Pattern for Facing<'_> {
             ));
         }
         if !ctx.chart.uniform_metric() || ctx.chart.period().is_some() {
-            return Err(invalid("Facing needs a planar stock-section chart."));
+            return Err(error(
+                PlanErrorKind::UnsupportedChart,
+                "Facing needs a planar stock-section chart.".into(),
+            ));
         }
         let stock = ctx
             .stock
             .or(self.blank)
             .ok_or_else(|| invalid("Define the incoming stock for facing."))?;
-        let frame = plane_at(ctx, 0.0).map_err(geometry_error)?;
+        let frame = plane_at(ctx, 0.0).map_err(section_error)?;
         let local = frame.inverse();
         let (sin, cos) = params.angle.sin_cos();
         let tangent = Vec2::new(cos, sin);
@@ -233,7 +237,7 @@ impl Pattern for Facing<'_> {
         let section = |depth| {
             stock
                 .section_above(
-                    &plane_at(ctx, depth).map_err(geometry_error)?,
+                    &plane_at(ctx, depth).map_err(section_error)?,
                     None,
                     section_pitch,
                 )
@@ -267,7 +271,12 @@ impl Pattern for Facing<'_> {
         let seeds: Vec<_> = self
             .stand_off
             .iter()
-            .map(|&point| local.apply_point(PointIn::new(point)).into_inner().truncate())
+            .map(|&point| {
+                local
+                    .apply_point(PointIn::new(point))
+                    .into_inner()
+                    .truncate()
+            })
             .collect();
         for points in obstacles.iter().filter(|_| seeds.is_empty()) {
             if let Some((high, projection)) = above_plane(*points, params.floor + tolerance)
@@ -396,8 +405,16 @@ impl Facing<'_> {
     }
 }
 
-fn plane_at(ctx: &PatternCtx<'_>, depth: f64) -> Result<PlaneFrame, String> {
-    let sample = |point| ctx.chart.lift(point, depth).map_err(|e| e.to_string());
+/// The stock-section plane at `depth`. A chart that does not lift to a
+/// right-handed plane in millimetres is unsupported; a lift or frame that
+/// fails on one that does cannot be achieved.
+fn plane_at(ctx: &PatternCtx<'_>, depth: f64) -> Result<PlaneFrame, (PlanErrorKind, String)> {
+    let failed = |message: String| (PlanErrorKind::ToleranceNotAchievable, message);
+    let sample = |point| {
+        ctx.chart
+            .lift(point, depth)
+            .map_err(|e| failed(e.to_string()))
+    };
     let origin = sample(Point2::ZERO)?;
     let x = sample(Point2::X)?.point - origin.point;
     let y = sample(Point2::Y)?.point - origin.point;
@@ -405,11 +422,14 @@ fn plane_at(ctx: &PatternCtx<'_>, depth: f64) -> Result<PlaneFrame, String> {
         || (y.length() - 1.0).abs() > 1e-8
         || x.cross(y).distance(origin.normal.get()) > 1e-8
     {
-        return Err("Facing needs a right-handed plane chart scaled in millimetres.".into());
+        return Err((
+            PlanErrorKind::UnsupportedChart,
+            "Facing needs a right-handed plane chart scaled in millimetres.".into(),
+        ));
     }
-    let x = Unit3::new(x).ok_or("Invalid chart X direction.")?;
-    let y = Unit3::new(y).ok_or("Invalid chart Y direction.")?;
-    PlaneFrame::from_axes(origin.point, x, y, 1e-8).map_err(|e| e.to_string())
+    let x = Unit3::new(x).ok_or_else(|| failed("Invalid chart X direction.".into()))?;
+    let y = Unit3::new(y).ok_or_else(|| failed("Invalid chart Y direction.".into()))?;
+    PlaneFrame::from_axes(origin.point, x, y, 1e-8).map_err(|e| failed(e.to_string()))
 }
 
 fn levels(top: f64, params: FacingParams) -> Option<Vec<f64>> {
