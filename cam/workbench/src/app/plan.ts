@@ -7,7 +7,7 @@ import { api } from '../api.ts';
 import { Timeline, PlaybackRequests } from '../../contracts/timeline.js';
 import { loadSimulationManifest, loadSimulationVolume } from '../../sim.js';
 import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefix } from '../../contracts/replan.js';
-import { collisions, hasPlan, stopBetween } from '../../contracts/status.js';
+import { collisions, hasPlan, restAt, restOn, stopBetween } from '../../contracts/status.js';
 import { publishedPlan } from '../../contracts/progress.js';
 import { S, clockSig, redraw, viewport } from './state.ts';
 import { syncPlanes, syncSnaps, targetFaces } from './picking.ts';
@@ -449,6 +449,13 @@ export function rebuildTimeline() {
     seek(fresh.t0 + (fresh.t1 - fresh.t0) * .5, false, false);
     return;
   }
+  // Paused on a danger, the playhead stays on it and what was shown there
+  // stays shown, however the clock was laid out again.
+  collisionStops();
+  if (S.pausedAt) {
+    seek(S.pausedAt.t, true, false);
+    return;
+  }
   // The playhead stays on the same toolpath, the same way through, however
   // the clock was laid out again; without time for that toolpath, it goes
   // back to where it was left, not where a half-built clock pushed it.
@@ -580,9 +587,12 @@ export function onTick(dt: number) {
 export function collisionStops(): any[] {
   if (!S.doc) return [];
   if (S.stops?.timeline !== S.timeline || S.stops.doc !== S.doc) {
-    const own = collisions(S.doc, S.timeline).map((c: any) => ({...c, key:`${c.op}:${c.index}`}));
+    const own = collisions(S.doc, S.timeline).map((c: any) => ({...c, key:`${c.op}:${c.index}`, rev:S.job?.planRevision}));
     const list = [...own, ...S.timeline.dangers()].sort((a, b) => (a.t ?? Infinity) - (b.t ?? Infinity));
     S.stops = {timeline:S.timeline, doc:S.doc, list};
+    // A rest goes with every new list: on to the stops it showed still
+    // there, or gone with them, so a finding that comes back is new.
+    S.pausedAt = S.pausedAt?.t === S.t ? restOn(list, S.pausedAt) : null;
   }
   return S.stops.list;
 }
@@ -605,7 +615,7 @@ export function showCollision(stop: any) {
   if (stop.setup && stop.setup !== viewport.active) viewport.activate(stop.setup, true);
   if (stop.t != null) {
     seek(stop.t, false, false);
-    S.pausedAt = stop;
+    S.pausedAt = restAt(S.pausedAt, stop);
   }
   syncPlanes();
   renderErrors();

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { StockVolume } from '../view/volume.js';
 import { PlaybackRequests, Timeline } from '../contracts/timeline.js';
+import { restAt } from '../contracts/status.js';
 
 const url = (rev, id) => `http://localhost/sim?rev=${rev}&setup=${id}`;
 
@@ -141,10 +142,10 @@ test('one frame skips a change it starts in, lands on or crosses, several at onc
 test('a skipped tool change keeps every danger stop and waits at the fence', () => {
   const clock = Timeline.fromDocument(changeJob({a:8, c:8, d:8}), dwelling);
   // A finding during a tool change sits at the start of the next toolpath.
-  const stops = [{t:28}, {t:33}];
+  const stops = [{key:'x', t:28}, {key:'y', t:33}];
   const at = clock.step(17, 50, 1, stops);
   assert.deepEqual([at.stop, at.playing, at.t], [stops[0], false, 17]);
-  assert.equal(clock.step(28, 6, 1, stops, stops[0]).stop, stops[1]);
+  assert.equal(clock.step(28, 6, 1, stops, restAt(null, stops[0])).stop, stops[1]);
   // A stop the clock puts inside a skipped change is not jumped over.
   assert.equal(clock.step(19, 1, 1, [{t:24}]).stop.t, 24);
   // Behind a fence, playback skips the change up to the fence and waits.

@@ -7,7 +7,7 @@ import { hasPlan, subscribe } from '../../contracts/status.js';
 import { firstUnzeroed, gateStep } from '../../contracts/route.js';
 import { openWork } from '../../contracts/adder.js';
 import { S, STORE, clockSig, jobState, lensSig, litSig, redraw, startSig, tagsSig, toast, viewport } from './state.ts';
-import { beginGen, built, clearPlayback, finished, prefetchPlayback, loadPlan, pauseForEdit, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
+import { beginGen, built, clearPlayback, collisionStops, finished, prefetchPlayback, loadPlan, pauseForEdit, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
 import { checkGeometryReview } from './geometry.ts';
 import { openPanel, syncIssues, syncMark } from './select.ts';
 import { selectionFaces, syncSnaps } from './picking.ts';
@@ -237,6 +237,8 @@ export function apply(job: Job) {
   }
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
+  // Paused on a danger, the rest keeps only what this snapshot still finds.
+  collisionStops();
   // What each toolpath was when last planned, shown on its row while a
   // replan has not reached it yet.
   if (hasPlan(job)) S.planned = new Map(S.doc.ops);
