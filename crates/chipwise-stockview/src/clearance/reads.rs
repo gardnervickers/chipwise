@@ -9,6 +9,15 @@
 //! The hash only has to tell two answers apart within one process: a log
 //! is never stored or sent. A clearance query can visit a whole stock mesh,
 //! so it is a fast keyed hash, not a cryptographic one.
+//!
+//! A log of a dexel snapshot can also keep where each answer was read
+//! ([SourceLog::with_tiles]). A snapshot with the same material there, and
+//! the same whole-stock facts read, gives every answer again without being
+//! asked. Boundary answers have such a footprint only on the native contour,
+//! whose triangles near a box, and their order, depend on nearby rays alone.
+//! A question read from the global boundary (its box, when the boundary
+//! leaves the stock's box) or from a failed one has none, and the log is
+//! then verified by asking every question again.
 
 use std::{
     hash::{BuildHasher, Hasher},
@@ -20,6 +29,7 @@ use chipwise_contact::{BoundaryTriangle, ContactError, DistanceSource};
 use chipwise_geom::{Aabb3, Point3, Unit3};
 
 use super::StockDistance;
+use crate::StockReadTiles;
 
 /// Two independent 64-bit hashes of the same bytes.
 type Digest = [u64; 2];
@@ -104,6 +114,8 @@ struct Recording {
     entries: Vec<Entry>,
     batch_bytes: usize,
     limit: Option<usize>,
+    /// Where every answer so far was read, while each had a footprint.
+    tiles: Option<StockReadTiles>,
 }
 
 /// An immutable prefix of the questions recorded by a distance source.
@@ -111,14 +123,28 @@ struct Recording {
 pub struct FrozenSourceLog {
     entries: Arc<[Entry]>,
     batch_bytes: usize,
+    tiles: Option<Arc<StockReadTiles>>,
 }
 
 impl FrozenSourceLog {
     const BASE_BYTES: usize = size_of::<Self>() + ARC_HEADER;
 
-    /// Includes the handle, entry allocation and the retained batch arguments.
+    /// Includes the handle, entry allocation, the retained batch arguments
+    /// and the footprint.
     pub fn retained_bytes(&self) -> usize {
-        Self::BASE_BYTES + size_of_val(self.entries.as_ref()) + self.batch_bytes
+        Self::BASE_BYTES
+            + size_of_val(self.entries.as_ref())
+            + self.batch_bytes
+            + self
+                .tiles
+                .as_ref()
+                .map_or(0, |tiles| ARC_HEADER + tiles.retained_bytes())
+    }
+
+    /// Where every recorded answer was read, when each has a footprint.
+    /// A snapshot it [holds](StockReadTiles::holds) for gives every answer.
+    pub fn tiles(&self) -> Option<&Arc<StockReadTiles>> {
+        self.tiles.as_ref()
     }
 
     /// Replay the captured prefix without appending to a candidate's log.
@@ -159,12 +185,34 @@ impl SourceLog {
             entries: Vec::new(),
             batch_bytes: 0,
             limit: (max_bytes >= FrozenSourceLog::BASE_BYTES).then_some(max_bytes),
+            tiles: None,
         })))
     }
 
-    fn record(&self, batch_bytes: usize, read: impl FnOnce() -> Entry) {
+    /// Also keep where each answer is read on the snapshot `tiles` names,
+    /// which must be the one the logged source asks. Only a log with no
+    /// questions yet can start one.
+    pub fn with_tiles(self, tiles: StockReadTiles) -> Self {
+        {
+            let mut log = self.0.lock().expect("stock source log");
+            if log.entries.is_empty() {
+                log.tiles = Some(tiles);
+            }
+        }
+        self
+    }
+
+    fn record(
+        &self,
+        batch_bytes: usize,
+        read: impl FnOnce() -> Entry,
+        footprint: impl FnOnce(&mut StockReadTiles) -> bool,
+    ) {
         let mut log = self.0.lock().expect("stock source log");
         let Some(limit) = log.limit else { return };
+        if log.tiles.as_mut().is_some_and(|tiles| !footprint(tiles)) {
+            log.tiles = None;
+        }
         let batch_total = log.batch_bytes.saturating_add(batch_bytes);
         let max_entries = limit
             .saturating_sub(FrozenSourceLog::BASE_BYTES)
@@ -197,6 +245,7 @@ impl SourceLog {
         Some(FrozenSourceLog {
             entries: log.entries.as_slice().into(),
             batch_bytes: log.batch_bytes,
+            tiles: log.tiles.clone().map(Arc::new),
         })
     }
 
@@ -273,9 +322,14 @@ impl StockDistance<'_> {
         self
     }
 
-    pub(crate) fn record(&self, read: impl FnOnce() -> (SourceRead, Question)) {
+    /// Record a question, its answer and where on the snapshot it was read.
+    pub(crate) fn record(
+        &self,
+        read: impl FnOnce() -> (SourceRead, Question),
+        footprint: impl FnOnce(&mut StockReadTiles) -> bool,
+    ) {
         if let Some(log) = &self.log {
-            log.record(0, read);
+            log.record(0, read, footprint);
         }
     }
 
@@ -283,9 +337,10 @@ impl StockDistance<'_> {
         &self,
         points: &[Point3],
         read: impl FnOnce() -> (SourceRead, Question),
+        footprint: impl FnOnce(&mut StockReadTiles) -> bool,
     ) {
         if let Some(log) = &self.log {
-            log.record(ARC_HEADER + size_of_val(points), read);
+            log.record(ARC_HEADER + size_of_val(points), read, footprint);
         }
     }
 

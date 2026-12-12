@@ -337,6 +337,44 @@ fn local_pages_verify_a_trace_across_branches_without_replaying() {
 }
 
 #[test]
+fn clearance_reads_hold_by_their_pages_when_both_boundaries_are_native_contours() {
+    let blank = wide_block();
+    let recorded = local_cut(&blank, 26.0, 48.0);
+    let above = Point3::new(5.0, 5.0, 10.5);
+    let ask = |stock: &dyn StockView| {
+        let scenes = stock.clearance_scenes(ContactBackend::Scalar).unwrap();
+        assert!(!scenes.source.contains(above));
+        scenes.source.nearest_boundary(above).unwrap();
+        scenes.source.outside_radius(above, 0.25);
+    };
+    let clearance = log(&recorded, ask).unwrap();
+    assert!(clearance.has_tiles(), "every clearance answer has pages");
+    let sibling = local_cut(&blank, 22.0, 50.0);
+    assert!(clearance.holds(&sibling));
+    assert_eq!(clearance.held_by(&sibling, None), Some(HeldBy::Tiles));
+    let hit = local_cut(&sibling, 5.0, 4.0);
+    assert!(!clearance.holds(&hit));
+    assert_eq!(clearance.held_by(&hit, None), None);
+    // The uncut block is meshed as a faced box: only its answers can tell.
+    assert_eq!(
+        clearance.held_by(&blank, None),
+        clearance.holds(&blank).then_some(HeldBy::Answers)
+    );
+
+    // A whole-stock question leaves the plan without pages; the scenes'
+    // own pages still answer for their questions.
+    let mixed = log(&recorded, |stock| {
+        stock.material_bounds();
+        ask(stock);
+    })
+    .unwrap();
+    assert!(!mixed.has_tiles());
+    assert!(mixed.holds(&sibling));
+    assert_eq!(mixed.held_by(&sibling, None), Some(HeldBy::Answers));
+    assert_eq!(mixed.held_by(&hit, None), None);
+}
+
+#[test]
 fn external_planners_verify_complete_successor_records() {
     let blank = block();
     let reads = Reads::exact();

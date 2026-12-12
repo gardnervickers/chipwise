@@ -534,6 +534,7 @@ fn sweep_continuation(
             material_chunks,
             columns,
             native_patches,
+            native_triangles: OnceLock::new(),
             native_patch_budget: planning_predecessor
                 .map_or_else(Arc::default, |p| p.native_patch_budget.clone()),
             uncompressible: std::sync::atomic::AtomicBool::new(planning_predecessor.is_some_and(
@@ -666,6 +667,9 @@ pub struct PlanningStock {
     track_planes: std::sync::atomic::AtomicBool,
     material_chunks: OnceLock<tiles::MaterialChunks>,
     native_patches: OnceLock<boundary::NativePatches>,
+    /// See [Self::native_boundary_triangles]. Kept even when the patch
+    /// budget declines the slabs, so the count is contoured once.
+    native_triangles: OnceLock<Option<usize>>,
     native_patch_budget: Arc<boundary::PatchBudget>,
     /// This stock, or one it was cut from, has too many changed slices for
     /// its boundary to be meshed on them. See [boundary::mesh].
@@ -1222,6 +1226,20 @@ impl PlanningStock {
             return Ok(StockMesh::default());
         }
         boundary::mesh(self)
+    }
+
+    /// The triangle count of [Self::mesh] when it is the contour of the
+    /// native lattice. Then each of its triangles, with its coordinates and
+    /// its place relative to the others, depends only on the rays through
+    /// the corners of its cell, so a read of the boundary near a box depends
+    /// on the rays a cell beyond it. `None` for an empty stock and for every
+    /// other boundary: the faced box, a compressed or coarse contour or one
+    /// past its budget. Contours only the slabs this stock has not kept,
+    /// and only once.
+    pub fn native_boundary_triangles(&self) -> Option<usize> {
+        *self
+            .native_triangles
+            .get_or_init(|| boundary::native_triangles(self))
     }
 
     /// Build a spatial index over the commanded envelopes retained by this

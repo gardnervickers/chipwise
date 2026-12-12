@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 /// A set of projected ray pages on the immutable grid of its recording stock.
 /// The proof succeeds when both stocks hold the same material on every page.
+#[derive(Clone)]
 pub struct RayTileReads {
     grid: Grid,
     // One bit per 64-ray page. Even a footprint covering two million
@@ -58,6 +59,33 @@ impl RayTileReads {
             }
         }
         true
+    }
+
+    /// No pages, on the same grid.
+    pub fn unread(&self) -> Self {
+        Self {
+            grid: self.grid,
+            pages: Default::default(),
+        }
+    }
+
+    /// Add the pages of another footprint on the same grid. False, adding
+    /// nothing, for a footprint on another grid.
+    pub fn include(&mut self, other: &Self) -> bool {
+        let same = self.grid.dims == other.grid.dims
+            && [self.grid.min, self.grid.max, self.grid.pitch].map(|p| p.map(f64::to_bits))
+                == [other.grid.min, other.grid.max, other.grid.pitch].map(|p| p.map(f64::to_bits));
+        if same {
+            for (mine, theirs) in self.pages.iter_mut().zip(&other.pages) {
+                if mine.len() < theirs.len() {
+                    mine.resize(theirs.len(), 0);
+                }
+                for (word, bits) in mine.iter_mut().zip(theirs) {
+                    *word |= bits;
+                }
+            }
+        }
+        same
     }
 
     /// Whether every page read holds the same material in both stocks: the
