@@ -130,7 +130,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
         "hole_part_collision" => "The part blocks this hole",
         "finish_stock" => "Too much stock for finishing",
         "finish_stock_unresolved" => "Could not verify stock for finishing",
-        "stock_clearance" => "Shank or holder cannot clear the stock",
+        "stock_clearance" => "Could not verify shank and holder clearance from stock",
         "tab_setup" | "tab_placement" => {
             if code == "tab_setup" {
                 actions.push(field("Review depth limit…", "floorZ"));
@@ -201,12 +201,23 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
         "fixture_clearance" => {
             actions.push(field("Move the fixture clear…", "fixtures"));
             actions.push(field("Choose a cutter with more reach…", "toolId"));
-            "Tool assembly would hit a fixture"
+            if diagnostic["signedDistanceMm"]
+                .as_f64()
+                .is_some_and(|mm| mm > 0.)
+            {
+                "Insufficient clearance from a fixture"
+            } else {
+                "Tool assembly would hit a fixture"
+            }
         }
-        "machine_collision" => {
+        "machine_collision" | "machine_clearance" => {
             actions.push(field("Change tool axis…", "orientation"));
             actions.push(field("Review workholding…", "fixtures"));
-            "Machine would collide"
+            if code == "machine_clearance" {
+                "Could not verify machine clearance"
+            } else {
+                "Machine would collide"
+            }
         }
         "machine_travel" => {
             actions.push(field("Change tool axis…", "orientation"));
@@ -301,6 +312,9 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
         "contactAt",
         "component",
         "penetrationMm",
+        "signedDistanceMm",
+        "requiredClearanceMm",
+        "fixture",
         "bodies",
         "entryBlock",
         "stockAboveTipMm",
@@ -484,6 +498,32 @@ mod tests {
 
     /// A machine body that hits a fixture is a machine collision, even when
     /// a body's name holds the word "stock" (ux40 r2 S2).
+    #[test]
+    fn clearance_evidence_does_not_claim_an_unproved_collision() {
+        let labels = DiagnosticLabels::new(None, None);
+        let present = |diagnostic: Value| {
+            refusal(
+                &json!({"status":"refused","diagnostic":diagnostic}),
+                "parallel",
+                &labels,
+            )
+        };
+        let info = present(json!({"code":"fixture_clearance", "fixture":"clamp",
+            "signedDistanceMm":0.125,"requiredClearanceMm":0.375,"penetrationMm":0.0}));
+        assert_eq!(info["title"], "Insufficient clearance from a fixture");
+        assert_eq!(info["fixture"], "clamp");
+        assert_eq!(info["signedDistanceMm"], 0.125);
+        assert_eq!(info["requiredClearanceMm"], 0.375);
+        assert_eq!(
+            present(json!({"code":"machine_clearance"}))["title"],
+            "Could not verify machine clearance"
+        );
+        assert_eq!(
+            present(json!({"code":"machine_collision"}))["title"],
+            "Machine would collide"
+        );
+    }
+
     #[test]
     fn a_body_hit_is_not_read_as_stock() {
         let labels = DiagnosticLabels::new(None, None);

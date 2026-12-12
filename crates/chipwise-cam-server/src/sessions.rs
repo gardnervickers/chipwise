@@ -2102,6 +2102,8 @@ impl Session {
                             | "stock_section_limit"
                             | "tool_clearance"
                             | "fixture_clearance"
+                            | "stock_clearance"
+                            | "machine_clearance"
                             | "machine_collision"
                             | "machine_travel"
                             | "empty_region"

@@ -127,7 +127,7 @@ impl NextPlanError {
                                 format!("The {} would leave its travel at this point.", hit.first),
                             ),
                             _ if hit.unresolved => (
-                                "machine_collision",
+                                "machine_clearance",
                                 format!(
                                     "The {} could not be certified clear of the {} at this point.",
                                     machine_name(&hit.first),
@@ -145,40 +145,24 @@ impl NextPlanError {
                         }
                     }
                     PlanErrorKind::CollisionUnresolved
-                    | PlanErrorKind::HoleFixtureCollision { .. }
-                        if source
-                            .assembly_contact
-                            .as_deref()
-                            .is_some_and(|hit| hit.obstacle_kind == ObstacleKind::Fixture) =>
-                    {
-                        let hit = source.assembly_contact.as_deref().expect("checked");
-                        (
-                            "fixture_clearance",
-                            format!(
-                                "The {} {} fixture {} at this point.",
-                                component_name(hit.tool_component),
-                                if hit.distance <= 0.0 {
-                                    "contacts"
-                                } else {
-                                    "falls short of the required clearance from"
-                                },
-                                hit.obstacle_name
+                    | PlanErrorKind::HoleFixtureCollision { .. } => {
+                        match source.assembly_contact.as_deref() {
+                            Some(hit) if hit.obstacle_kind == ObstacleKind::Fixture => (
+                                "fixture_clearance",
+                                format!(
+                                    "The {} {} fixture {} at this point.",
+                                    component_name(hit.tool_component),
+                                    if hit.distance <= 0.0 {
+                                        "contacts"
+                                    } else {
+                                        "falls short of the required clearance from"
+                                    },
+                                    hit.obstacle_name
+                                ),
                             ),
-                        )
-                    }
-                    PlanErrorKind::CollisionUnresolved
-                        if message.starts_with("The shank or holder cannot clear stock") =>
-                    {
-                        ("stock_clearance", message.to_owned())
-                    }
-                    PlanErrorKind::CollisionUnresolved
-                        if message == "The tool assembly cannot clear target." =>
-                    {
-                        let detail = source.assembly_contact.as_deref().map_or_else(
-                            || "The tool assembly could not be certified clear of the retained part at this point.".into(),
-                            |hit| {
+                            Some(hit) if hit.obstacle_kind == ObstacleKind::Part => {
                                 let component = component_name(hit.tool_component);
-                                if hit.distance <= 0.0 {
+                                let detail = if hit.distance <= 0.0 {
                                     format!(
                                         "The {component} contacts the retained part at this point."
                                     )
@@ -186,10 +170,14 @@ impl NextPlanError {
                                     format!(
                                         "The {component} falls short of the required clearance from the retained part."
                                     )
-                                }
-                            },
-                        );
-                        ("tool_clearance", detail)
+                                };
+                                ("tool_clearance", detail)
+                            }
+                            None if source.link_refusal == Some(LinkRefusal::CutStockClearance) => {
+                                ("stock_clearance", message.to_owned())
+                            }
+                            _ => ("unspecified", String::new()),
+                        }
                     }
                     PlanErrorKind::HolePartCollision => ("hole_part_collision", message.to_owned()),
                     PlanErrorKind::ThreadPilotMissing => {
@@ -315,7 +303,7 @@ impl NextPlanError {
                         diagnostic["stockAboveTipMm"] = json!(height);
                     }
                 }
-                None => {}
+                Some(LinkRefusal::CutStockClearance) | None => {}
             }
         }
         if let Self::Pipeline { source, .. } = self
@@ -351,6 +339,10 @@ impl NextPlanError {
                 diagnostic["contactAt"] =
                     json!({"frame":"setup", "xyz":transform(hit.witness_part_point.to_array())});
                 diagnostic["component"] = json!(hit.tool_component);
+                diagnostic["signedDistanceMm"] = json!(hit.distance);
+                if let Some(required) = hit.required_clearance_mm() {
+                    diagnostic["requiredClearanceMm"] = json!(required);
+                }
                 diagnostic["penetrationMm"] = json!((-hit.distance).max(0.0));
                 if hit.obstacle_kind == ObstacleKind::Fixture {
                     diagnostic["fixture"] = json!(hit.obstacle_name);
@@ -516,7 +508,7 @@ mod tests {
         use chipwise_toolpath::OpId;
 
         let setup = json!({"origin_model":[0.,0.,0.],"rotation":[[1,0,0],[0,1,0],[0,0,1]]});
-        let failure = |kind, first: &str, second: &str| NextPlanError::Pipeline {
+        let failure = |kind, first: &str, second: &str, unresolved| NextPlanError::Pipeline {
             linear_lead_proven: false,
             source: Box::new(PlanError::machine(
                 &OpId("op".into()),
@@ -526,13 +518,13 @@ mod tests {
                     first: first.into(),
                     second: second.into(),
                     location: Point3::new(1., 2., 3.),
-                    unresolved: false,
+                    unresolved,
                 },
             )),
             stage: "Plan".into(),
             message: String::new(),
         };
-        let hit = failure(PoseHitKind::Body, "A bearing stand", "target").diagnostic(&setup);
+        let hit = failure(PoseHitKind::Body, "A bearing stand", "target", false).diagnostic(&setup);
         assert_eq!(hit["code"], "machine_collision");
         assert_eq!(
             hit["detail"],
@@ -540,7 +532,10 @@ mod tests {
         );
         assert_eq!(hit["bodies"], json!(["A bearing stand", "part"]));
         assert_eq!(hit["at"], json!({"frame":"setup","xyz":[1.,2.,3.]}));
-        let travel = failure(PoseHitKind::Travel, "X axis", "").diagnostic(&setup);
+        let uncertain = failure(PoseHitKind::Body, "A bearing stand", "target", true);
+        assert_eq!(uncertain.finding().code.as_str(), "plan.machine_clearance");
+        assert_eq!(uncertain.diagnostic(&setup)["code"], "machine_clearance");
+        let travel = failure(PoseHitKind::Travel, "X axis", "", false).diagnostic(&setup);
         assert_eq!(travel["code"], "machine_travel");
         assert_eq!(
             travel["detail"],
@@ -590,14 +585,61 @@ mod tests {
         assert_eq!(entry["entryBlock"], "holder");
         assert_eq!(entry["stockAboveTipMm"], 4.021);
         assert_eq!(entry["at"], at);
-        let stock = failure(
-            PlanErrorKind::CollisionUnresolved,
+        for wording in [
+            "The tool assembly cannot clear target.",
             "The shank or holder cannot clear stock on this cutting piece.",
+        ] {
+            let generic = failure(PlanErrorKind::CollisionUnresolved, wording, false);
+            assert_eq!(generic.diagnostic(&setup)["code"], "unspecified");
+        }
+        let mut stock = failure(
+            PlanErrorKind::CollisionUnresolved,
+            "Changed explanation",
             false,
-        )
-        .diagnostic(&setup);
+        );
+        let NextPlanError::Pipeline { source, .. } = &mut stock else {
+            unreachable!()
+        };
+        source.link_refusal = Some(LinkRefusal::CutStockClearance);
+        let stock = stock.diagnostic(&setup);
         assert_eq!(stock["code"], "stock_clearance");
         assert_eq!(stock["at"], at);
+
+        for (kind, code) in [
+            (ObstacleKind::Part, "tool_clearance"),
+            (ObstacleKind::Fixture, "fixture_clearance"),
+        ] {
+            let mut error = failure(
+                PlanErrorKind::CollisionUnresolved,
+                "Changed explanation",
+                false,
+            );
+            let NextPlanError::Pipeline { source, .. } = &mut error else {
+                unreachable!()
+            };
+            let witness = Point3::new(12., 23., 31.);
+            source.assembly_contact = Some(Box::new(chipwise_contact::Contact {
+                obstacle_name: "renamed".into(),
+                obstacle_kind: kind,
+                tool_component: ComponentKind::Holder,
+                surface_class: chipwise_cutter::SegmentRole::NonCutting,
+                witness_part_point: witness,
+                witness_tool_point: witness,
+                face_id: None,
+                distance: 0.125,
+                margin: -0.25,
+                buried: false,
+            }));
+            let diagnostic = error.diagnostic(&setup);
+            assert_eq!(diagnostic["code"], code);
+            assert_eq!(error.finding().observed, Some(0.125));
+            assert_eq!(error.finding().limit, Some(0.375));
+            assert_eq!(diagnostic["signedDistanceMm"], 0.125);
+            assert_eq!(diagnostic["requiredClearanceMm"], 0.375);
+            assert_eq!(diagnostic["penetrationMm"], 0.0);
+            assert_eq!(diagnostic["contactAt"]["xyz"], json!([2., 1., -3.]));
+            assert_eq!(diagnostic["at"], at);
+        }
 
         let bare = failure(PlanErrorKind::NoAdmissibleEntry, "No entry.", false).diagnostic(&setup);
         assert_eq!(bare["code"], "entry_blocked");

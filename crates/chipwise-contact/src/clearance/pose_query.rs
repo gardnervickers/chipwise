@@ -60,6 +60,15 @@ pub struct Contact {
     pub buried: bool,
 }
 
+impl Contact {
+    /// Clearance or allowance debited from the signed distance, in mm.
+    /// An unbounded margin does not supply a finite threshold.
+    pub fn required_clearance_mm(&self) -> Option<f64> {
+        let required = self.distance - self.margin;
+        required.is_finite().then_some(required)
+    }
+}
+
 /// Cutting surfaces checked against the finished part and its allowance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GougeReport {
