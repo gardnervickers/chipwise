@@ -56,12 +56,19 @@ fn xyz_tool_change_entry_rounds_up_to_keep_fractional_clearance() {
     let floor = 15.00004;
     let mut job = Job::new(
         "xyz",
-        vec![super::line(
-            [1.0, 2.0, floor, 0.0, 0.0, 0.0],
-            [1.0, 2.0, -1.0, 0.0, 0.0, 0.0],
-        )],
+        vec![
+            super::line(
+                [1.0, 2.0, floor, 0.0, 0.0, 0.0],
+                [1.0, 2.0, -1.0, 0.0, 0.0, 0.0],
+            ),
+            LoweredItem::Move(movement(
+                TcpMotion::Rapid,
+                [1.0, 2.0, -1.0, 0.0, 0.0, 0.0],
+                [1.0, 2.0, floor, 0.0, 0.0, 0.0],
+            )),
+        ],
     );
-    job.options.xyz_entry_clearance_z = Some(10.1);
+    job.options.xyz_entry_clearance_z = Some(floor);
     job.options
         .xyz_rapid_clearance_by_op
         .insert("fixture-op".into(), floor);
@@ -75,6 +82,11 @@ fn xyz_tool_change_entry_rounds_up_to_keep_fractional_clearance() {
         Some(15.0001)
     );
     assert!(post.text.contains("G0 Z15.0001\nG0 X1 Y2\n"));
+    assert!(post.text.contains("G0 X1 Y2 Z15.0001\n"));
+    let low = post.text.replace("G0 X1 Y2 Z15.0001", "G0 X1 Y2 Z15");
+    let failure = job.verify("linuxcnc-tcp", &options, &low);
+    assert_eq!(failure.kind, ErrorKind::Readback);
+    assert!(failure.message.contains("below setup clearance"));
 }
 
 fn program() -> Job {
@@ -281,6 +293,15 @@ fn xyz_posts_a_z_only_rapid_then_xy_at_clearance_after_every_m6() {
         assert_eq!(descend.start_work[..2], descend.end_work[..2]);
         assert!((descend.end_work[2] - 3.0).abs() < 1e-9);
     }
+    let last = decoded.segments.last().unwrap();
+    assert!(last.is_rapid());
+    assert_eq!(last.start_work[..2], last.end_work[..2]);
+    assert!((last.end_work[2] - 8.).abs() < 1e-9);
+    let missing = mutate(&post.text, last.line, |_| "(omitted shutdown lift)".into());
+    assert_eq!(
+        job.verify("linuxcnc-tcp", &options, &missing).kind,
+        ErrorKind::Readback
+    );
     let first_lift = post.tool_changes[0].length_line + 3;
     let missing = mutate(&post.text, first_lift, |_| "(omitted lift)".into());
     let error = job.verify("linuxcnc-tcp", &options, &missing);
@@ -309,7 +330,7 @@ fn both_dialects_preserve_two_tool_modal_sequence_ranges_and_decode() {
                 "G43 H7",
                 "G43.4 H7",
                 &[
-                    "S1200.123457 M3",
+                    "S1200 M3",
                     "M8",
                     "G4 P0.312346",
                     "M1",
@@ -322,13 +343,7 @@ fn both_dialects_preserve_two_tool_modal_sequence_ranges_and_decode() {
                 "G0 B15 C14",
                 "G43 H13",
                 "G43.4 H13",
-                &[
-                    "S923.765432 M4",
-                    "M7",
-                    "M9",
-                    "M0",
-                    "G1 X8 Y9 Z4 B19 C16 G94 F120",
-                ][..],
+                &["S924 M4", "M7", "M9", "M0", "G1 X8 Y9 Z4 B19 C16 G94 F120"][..],
             ),
         ] {
             let start = expected.len() + 1;
@@ -456,12 +471,8 @@ fn each_operation_reports_only_the_spindle_speeds_its_own_feed_moves_run_at() {
     for dialect in ["iso-tcp", "linuxcnc-tcp"] {
         let post = job.post(dialect, &options());
         assert_eq!(post.spindle_speeds_rpm.len(), 2, "{dialect}");
-        // The speeds are read back from the posted text, which prints six decimals.
-        for (speeds, commanded) in post
-            .spindle_speeds_rpm
-            .iter()
-            .zip([1200.1234567, 923.7654321])
-        {
+        // The speeds come from the actual rounded spindle commands.
+        for (speeds, commanded) in post.spindle_speeds_rpm.iter().zip([1200., 924.]) {
             assert_eq!(speeds.len(), 1, "{dialect}: {speeds:?}");
             assert!(
                 (speeds[0] - commanded).abs() < 1e-6,
@@ -485,8 +496,8 @@ fn modal_readback_rejects_event_feed_offset_and_tcp_mutations_at_the_source_line
         };
         let m6_off = post.item_lines[6].unwrap().first + 1;
         let mut edits = vec![
-            (find("S1200"), "S1200.123457 M4", 1),
-            (find("S923"), "S924 M4", 7),
+            (find("S1200"), "S1200 M4", 1),
+            (find("S924"), "S923 M4", 7),
             (find("M8"), "(missing flood)", 2),
             (find("M8"), "M7", 2),
             (find("M1"), "(missing optional stop)", 4),
@@ -682,5 +693,39 @@ fn table_indexes_at_clearance_and_approaches_the_new_tools_own_start() {
             bad.message.contains("Retract above table clearance"),
             "{bad}"
         );
+    }
+}
+
+#[test]
+fn ordinary_feeds_are_rounded_modal_and_read_back_at_the_commanded_speed() {
+    let point = |x| [x, 0., 0., 0., 0., 0.];
+    let mut moves = vec![LoweredItem::Event(MachineEvent::Spindle {
+        rpm: 3565.070725,
+        direction: SpindleDirection::Cw,
+    })];
+    for (i, feed) in [178.253536, 178.253536, 200.7, 0.125]
+        .into_iter()
+        .enumerate()
+    {
+        let mut m = movement(TcpMotion::Linear, point(i as f64), point(i as f64 + 1.));
+        m.feed = Feed::PerMinute(feed);
+        m.spindle_rpm = Some(3565.070725);
+        moves.push(LoweredItem::Move(m));
+    }
+    let job = Job::new("xyz", moves);
+    for dialect in ["iso-tcp", "linuxcnc-tcp"] {
+        let posted = job.post(dialect, &Options::default());
+        assert!(posted.text.contains("S3565 M3"));
+        assert!(
+            posted.text.contains(
+                "G1 X1 Y0 Z0 G94 F178\nG1 X2 Y0 Z0\nG1 X3 Y0 Z0 F201\nG1 X4 Y0 Z0 F0.125\n"
+            ),
+            "{}",
+            posted.text
+        );
+        let changed = posted.text.replace("G1 X2 Y0 Z0", "G1 X2 Y0 Z0 F179");
+        let error = job.verify(dialect, &Options::default(), &changed);
+        assert_eq!(error.kind, ErrorKind::Readback);
+        assert_eq!(error.line, Some(posted.move_lines[1].lines.unwrap().first));
     }
 }

@@ -840,7 +840,8 @@ fn assert_program(text: &str, expected: &BTreeMap<&str, usize>) -> Result<(), St
         "G81", "G82", "G83", "G73", "G84", "G85", "G86", "G89", "G33.1",
     ];
     let mut actual = BTreeMap::new();
-    let mut active = false;
+    let mut active = None;
+    let mut starts = 0;
     let mut cancelled = 0;
     for block in text.lines() {
         let words = block
@@ -849,21 +850,27 @@ fn assert_program(text: &str, expected: &BTreeMap<&str, usize>) -> Result<(), St
             .unwrap_or("")
             .split_whitespace()
             .collect::<Vec<_>>();
-        if words.contains(&"G80") && active {
-            active = false;
+        if words.contains(&"G80") && active.take().is_some() {
             cancelled += 1;
         }
         if let Some(word) = words.iter().find(|word| WORDS.contains(word)) {
-            if active || words.iter().any(|word| word.starts_with(['A', 'B', 'C'])) {
+            if active.is_some() || words.iter().any(|word| word.starts_with(['A', 'B', 'C'])) {
                 return Err(format!("Uncancelled cycle or moving rotary: {block}"));
             }
             *actual.entry(*word).or_insert(0) += 1;
-            active = true;
+            starts += 1;
+            active = Some(*word);
+        } else if active == Some("G81") && !words.is_empty() {
+            // Each XY continuation positions and drills one more hole.
+            if !matches!(words.as_slice(), [x, y] if x.starts_with('X') && y.starts_with('Y')) {
+                return Err(format!("Unexpected drill continuation: {block}"));
+            }
+            *actual.entry("G81").or_insert(0) += 1;
         }
     }
-    if active || &actual != expected || cancelled != actual.values().sum::<usize>() {
+    if active.is_some() || &actual != expected || cancelled != starts {
         return Err(format!(
-            "Expected {expected:?} and one G80 per cycle block, found {actual:?} and {cancelled} cancels.\n{text}"
+            "Expected {expected:?} and one G80 per cycle group, found {actual:?} and {cancelled} cancels.\n{text}"
         ));
     }
     Ok(())

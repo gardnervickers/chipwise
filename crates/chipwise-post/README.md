@@ -87,11 +87,23 @@ step fits the rapid chord tolerance. All contributing moves map to that
 line. Readback compares each interval of the decoded turn against the
 corresponding lowered chord.
 
+The setup tool list follows first use. For fixed XYZ setups with a
+checked entry plane, the final operation withdraws vertically to at least
+that plane before shutdown. This is a setup move and leaves each operation's
+own retract height unchanged. The post does not choose a machine home.
+The LinuxCNC posts keep M2. [LinuxCNC documents M30](https://linuxcnc.org/docs/stable/html/gcode/m-code.html)
+as also exchanging pallet shuttles.
+
 XYZ and arc centre words default to four decimals, overridable with
 `linear_decimals` or the machine profile's `decimals` field. Physical
 angles use at least four decimals and increase up to nine to fit the post
 share at the largest supplied tool lever, or 50 mm if lowering options
-are omitted. Tool vectors use nine decimals and feeds use six. The
+are omitted. Tool vectors use nine decimals. Ordinary spindle speeds and
+linear G94 feeds round to whole units at 100 or more. Lower values keep
+at least three significant digits, subject to the dialect's six-place
+limit. Spindle speeds retain full precision when a program includes
+per-revolution feeds or rigid tapping. Timed rotary feeds, G93, G95,
+synchronized feeds and joint rate limits retain their precision. The
 format removes trailing decimal zeros and negative zero, and uses fixed
 decimal notation. The post sets mm, absolute positioning, incremental
 IJK arc offsets and exact path mode.
@@ -103,7 +115,9 @@ profile's joint velocities. A reduced feed is rounded down to the dialect's
 feed grid. For canned cycles the limit applies to all fed legs in the
 block. A synchronized tap that needs a lower feed requires lowering the
 spindle speed while retaining the specified thread pitch. XYZ output uses
-the existing feed behavior.
+the ordinary G94 rounding above. Repeated G94 and unchanged F words
+are removed after limiting and before final readback. The first feed of
+each operation remains explicit.
 
 Set `feed_limit: "warn"` to retain the original feed words and collect
 `Posted::joint_velocity_warnings`, with a line, joint, requested velocity,
@@ -121,6 +135,9 @@ plane and the rounded centre, sweep and helix rise fit the budget.
 Otherwise it becomes G1 chords. Stationary-rotary drilling and boring can
 use G81, G82, G83, G73, G85 or G89 along a supported positive plane normal
 if the rounded cycle expands to the planned legs and return levels.
+G81 holes at a common R, depth and return level can share one cycle
+activation and cancellation. The post compares the entire modal group
+with the lowered legs and retains the NC line of each hole.
 The peck and chip-break strategies must match the interpreter's reentry
 and lift. If rounding changes the peck count, the post uses the
 expanded moves. ISO G84 and LinuxCNC G33.1 require declared rigid tapping

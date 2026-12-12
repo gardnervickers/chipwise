@@ -120,6 +120,8 @@ pub struct StretchKey<'a> {
     /// The operation's items in the stretch, counted from its first item,
     /// or from the stretch's first when the program has no item ranges.
     pub own_items: (usize, usize),
+    /// Whether the program needs unrounded spindle words for synchronized moves.
+    pub precise_spindle: bool,
 
     /// Items before the operation's own: events the operation before it
     /// left after its last move.
@@ -256,6 +258,43 @@ impl BlockStore for Counting<'_> {
     }
 }
 
+/// Omit modal G94 and F only after every TCP block has its own velocity
+/// limit. Keep explicit words in the block cache and reset at operation
+/// boundaries, mode changes and cycles. The resulting text is read back
+/// before a stretch can be reused.
+fn compact_feeds(program: &str) -> String {
+    let mut text = String::with_capacity(program.len());
+    let mut previous = None;
+    for block in program.lines() {
+        let first = match block.split_once(' ') {
+            Some(("G17" | "G18" | "G19", rest)) => rest,
+            _ => block,
+        };
+        let movement = matches!(first.split_once(' '), Some(("G1" | "G2" | "G3" | "G5", _)));
+        if movement && let Some((motion, tail)) = block.rsplit_once(" G94 F") {
+            let (feed, comment) = tail.split_at(tail.find(' ').unwrap_or(tail.len()));
+            if let Some(last) = previous {
+                text.push_str(motion);
+                if feed != last {
+                    text.push_str(" F");
+                    text.push_str(feed);
+                }
+                text.push_str(comment);
+            } else {
+                text.push_str(block);
+            }
+            previous = Some(feed);
+        } else {
+            if !block.starts_with("G0 ") {
+                previous = None;
+            }
+            text.push_str(block);
+        }
+        text.push('\n');
+    }
+    text
+}
+
 #[allow(clippy::too_many_arguments)]
 fn post_stretches(
     request: &Request<'_>,
@@ -284,6 +323,7 @@ fn post_stretches(
         .filter(|ranges: &Vec<(usize, usize)>| ranges.last().is_none_or(|r| r.1 == request.lowered.items.len()));
     let start = moves.first().map(|(_, motion)| motion.from);
     let mut entry = StretchState::default();
+    let precise_spindle = emit::precise_spindle(request.lowered);
     let mut parts = Vec::with_capacity(cut.len());
     let mut line_offset = 0;
     for &stretch in cut {
@@ -304,6 +344,7 @@ fn post_stretches(
                 operation,
                 own: &request.lowered.items[own_start..own_end],
                 own_items: (own_start - base, own_end - base),
+                precise_spindle,
                 before: &request.lowered.items[a..own_start],
                 after: &request.lowered.items[own_end..b],
                 name: operation.map(|op| {
@@ -375,9 +416,8 @@ fn post_stretch(
         entry.feed.as_ref(),
         stretch.last,
     )?;
-    let text = std::mem::take(&mut plan.posted.text);
-    let (evidence, readback) =
-        readback::verify(request, &plan, &text, stretch, &entry.readback)?;
+    let text = compact_feeds(&plan.posted.text);
+    let (evidence, readback) = readback::verify(request, &plan, &text, stretch, &entry.readback)?;
     let exit = if stretch.last {
         None
     } else {
