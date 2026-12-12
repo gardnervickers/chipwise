@@ -83,8 +83,9 @@ pub(super) const CONTOUR: Capabilities = library("Contour", ALL_CHARTS);
 pub(super) const HOLES: Capabilities = library("Holes", PLANAR_FIXED);
 pub(super) const WALL: Capabilities = library("Wall", PLANAR_FIXED);
 pub(super) const CHAMFER: Capabilities = library("Chamfer", PLANE_ONLY);
+// With exact level fibre ends, rest roughing passes on the same cells as Rest.
 pub(super) const REST: Capabilities = library("Rest", PLANE_AND_TILTED);
-pub(super) const REST_ROUGH: Capabilities = library("RestRough", PLANE_ONLY);
+pub(super) const REST_ROUGH: Capabilities = library("RestRough", PLANE_AND_TILTED);
 pub(super) const PENCIL: Capabilities = library("Pencil", PLANAR_FIXED);
 pub(super) const TRACE: Capabilities = library("Trace", TRACE_CELLS);
 
