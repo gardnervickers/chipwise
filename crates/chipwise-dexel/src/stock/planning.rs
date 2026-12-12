@@ -376,6 +376,7 @@ fn sweep_continuation(
         remaining_mm3: 0.0,
         removed_mm3: 0.0,
         collisions: BTreeMap::new(),
+        reach: BTreeMap::new(),
     };
     let (rays, sparse_remaining) = if let Some(tiles) = prepared {
         let predecessor =
@@ -444,9 +445,12 @@ fn sweep_continuation(
     let ReplayTotals {
         remaining_mm3,
         removed_mm3,
-        collisions,
+        mut collisions,
+        reach,
         ..
     } = totals;
+    // The contact rule the full replay applies (see [super::CONTACT_NOISE_MM]).
+    collisions.retain(|key, _| reach[key] >= super::CONTACT_NOISE_MM);
     let collisions: Vec<_> = collisions.into_values().collect();
     // Capture which parent views already exist exactly once. Another reader
     // can initialize a previously cold view at any time during this commit.
@@ -558,6 +562,8 @@ struct ReplayTotals<'a> {
     remaining_mm3: f64,
     removed_mm3: f64,
     collisions: BTreeMap<(usize, Component), Collision>,
+    /// The longest run of stock each contact removes along one ray.
+    reach: BTreeMap<(usize, Component), f64>,
 }
 
 fn ray_area(grid: Grid, axis: usize) -> f64 {
@@ -613,6 +619,9 @@ impl ReplayTotals<'_> {
                 continue;
             }
             let m = &self.moves[record.motion];
+            let key = (record.motion, record.component);
+            let longest = self.reach.entry(key).or_default();
+            *longest = longest.max(interval.range.high - interval.range.low);
             let mut location = ray_point(
                 self.grid,
                 axis,
@@ -621,19 +630,16 @@ impl ReplayTotals<'_> {
             );
             location[axis] = interval.range.low.midpoint(interval.range.high);
             let time = contact_time(record, &recorded(m), location);
-            let collision = self
-                .collisions
-                .entry((record.motion, record.component))
-                .or_insert(Collision {
-                    t: time,
-                    line: m.line,
-                    source: None,
-                    op: m.op,
-                    rotary: record.rotary,
-                    component: record.component,
-                    location,
-                    volume_mm3: 0.0,
-                });
+            let collision = self.collisions.entry(key).or_insert(Collision {
+                t: time,
+                line: m.line,
+                source: None,
+                op: m.op,
+                rotary: record.rotary,
+                component: record.component,
+                location,
+                volume_mm3: 0.0,
+            });
             collision.volume_mm3 += volume;
             if time < collision.t {
                 collision.t = time;
@@ -1653,6 +1659,61 @@ mod contains_tests {
         assert_ne!(before.cutting_fingerprint(), shifted.cutting_fingerprint());
         assert_ne!(before.cutting_fingerprint(), inset.cutting_fingerprint());
         assert_eq!(before.material_fingerprint(), inset.material_fingerprint());
+    }
+
+    /// #531: the planning replay keeps a contact by the full replay's rule.
+    /// A cut along X leaves a wall at y = -0.35, between the rays; a rapid
+    /// beside it, set `into` the wall, removes a slab that thick, which
+    /// the rays across it read. Retracing the cut or half a micrometre in
+    /// is under what the replay resolves; five micrometres is a contact.
+    #[test]
+    fn a_planning_contact_is_kept_by_the_full_replay_noise_rule() {
+        let shape = StockShape::Box {
+            min: [-2.0; 3],
+            max: [2.0; 3],
+        };
+        let settings = Settings {
+            spacing: Some(0.5),
+            ..Settings::default()
+        };
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0.0, 2.0],
+                radius: SlabRadius::Linear {
+                    low: 0.75,
+                    high: 0.75,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let motion = |y: f64, rapid, t0| PoseMove {
+            from: Pose {
+                tip: [-1.0, y, -1.0],
+                axis: [0.0, 0.0, 1.0],
+            },
+            to: Pose {
+                tip: [1.0, y, -1.0],
+                axis: [0.0, 0.0, 1.0],
+            },
+            rapid,
+            tool: Some(1),
+            op: Some(0),
+            line: 1,
+            t0,
+            t1: t0 + 1.0,
+        };
+        let contacts = |into: f64| {
+            let moves = [motion(-1.1, false, 0.0), motion(-1.1 + into, true, 1.0)];
+            sweep(&moves, shape, &slabs, settings, None)
+                .unwrap()
+                .collisions
+                .len()
+        };
+        // A rapid back along the cut itself.
+        assert_eq!(contacts(0.0), 0);
+        assert_eq!(contacts(0.5e-3), 0);
+        assert_eq!(contacts(5e-3), 1);
     }
 
     fn shapes() -> [StockShape; 2] {

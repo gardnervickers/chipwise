@@ -307,6 +307,77 @@ fn preview_reports_each_blocked_travel_and_replays_subsequent_cut() {
     assert_eq!((counts.audited, counts.clear, counts.contacts), (4, 2, 2));
 }
 
+/// #531: travel that grazes real stock by less than the stock model's
+/// sampling error. The column audit lets travel sit that far into stock;
+/// the replay of the leg, which meets the stock on its own rays, sees the
+/// graze the posted replay reports. A 2 mm cutter at Z -0.5 runs beside
+/// stock: along the side of a block standing over y >= 0, square to the
+/// grid, and at 30° to the grid past a round bar 4 mm across, on rays 0.1
+/// and 0.07 mm apart. Stock 20 µm inside the cutter refuses the leg, as
+/// half a millimetre does; 50 µm clear of it the leg stands.
+#[test]
+fn prepared_travel_grazing_stock_inside_the_sampling_error_is_refused() {
+    let tool = flat(2.0, 4.0);
+    let radius = 1.0;
+    let travel = |spacing: f64, square: bool, overlap: f64| {
+        let blank = if square {
+            StockBlank::Box(Aabb3 {
+                min: Point3::new(0.0, 0.0, -1.0),
+                max: Point3::new(4.0, 2.0, 1.0),
+            })
+        } else {
+            StockBlank::Cylinder {
+                start: Point3::new(2.0, 2.0, -1.0),
+                end: Point3::new(2.0, 2.0, 1.0),
+                radius: 2.0,
+            }
+        };
+        let settings = DexelSettings {
+            spacing: Some(spacing),
+            finish_tolerance: 0.02,
+        };
+        let stock = DexelStock::new(blank, settings).unwrap();
+        if overlap < 0.1 {
+            assert!(chipwise_stockview::StockModel::sampling_error(&stock) > overlap);
+        }
+        // Square to the side the line runs along y = overlap - radius. At
+        // 30° it passes that far inside the cutter's rim of the bar, its
+        // nearest approach to the bar's axis at right angles to the line.
+        let (direction, through) = if square {
+            (Vec3::X, Point3::new(2.0, overlap - radius, -0.5))
+        } else {
+            let direction = Vec3::new(0.75_f64.sqrt(), 0.5, 0.0);
+            let normal = Vec3::new(0.5, -(0.75_f64.sqrt()), 0.0);
+            (
+                direction,
+                Point3::new(2.0, 2.0, -0.5) + normal * (2.0 + radius - overlap),
+            )
+        };
+        let from = through - direction * 3.0;
+        let to = through + direction * 3.0;
+        let pattern = pattern(vec![leg(
+            from,
+            to,
+            MoveKind::Link,
+            PreparedIntent::Travel,
+            1,
+        )]);
+        run(&pattern, &stock, &tool, None)
+    };
+    for spacing in [0.1, 0.07] {
+        for square in [true, false] {
+            let case = format!("{spacing} mm rays, square {square}");
+            assert!(travel(spacing, square, -0.05).is_ok(), "{case}");
+            for overlap in [0.02, 0.5] {
+                assert!(
+                    travel(spacing, square, overlap).is_err(),
+                    "{case}, {overlap} mm in"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn preview_excludes_collisions_from_an_offer_the_planner_discarded() {
     let (stock, left, right) = lane();
