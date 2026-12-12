@@ -151,6 +151,9 @@ pub(crate) fn snapshot(
                     };
                     // Attach evidence after rendering so cached wording cannot carry
                     // a previous revision's witness into the current operation.
+                    if !stale && view["switchedOff"].is_string() && outcome.and_then(|row| row.planning_finding.as_ref()).is_some_and(|finding| finding.code.as_str() == "plan.no_strategy") {
+                        view["switchedOff"] = json!("No strategy available yet.");
+                    }
                     if !stale && view["refusal"].is_object()
                         && let Some(finding) = outcome.and_then(|row| row.planning_finding.as_ref())
                     {
@@ -380,6 +383,7 @@ pub(crate) fn snapshot(
                     json!({"op":view["id"], "name":name}),
                 );
                 note["severity"] = json!("warning");
+                note["reason"] = json!(reason);
                 notes.push(note);
             }
             // One note per tool the spindle holds below the material's speed.
@@ -421,19 +425,14 @@ pub(crate) fn snapshot(
                         continue;
                     };
                     if view["enabled"] == false
-                        || !view["readouts"]["fixtureNote"]
-                            .as_str()
-                            .is_some_and(|note| note.starts_with("depth limited by vise"))
+                        || view["readouts"]["viseLimited"] != true
                         || deepest - bottom <= 1e-6
                     {
                         continue;
                     }
                     let note = issue(
                         "vise",
-                        &format!(
-                            "{name}: stops at Z{deepest:.1}, above the vise jaws. The lowest {:.1} mm of the part is left for another setup.",
-                            deepest - bottom
-                        ),
+                        &format!("{name}: stops at Z{deepest:.1}, above the vise jaws."),
                         json!({"op":view["id"], "name":name}),
                     );
                     notes.push(note);
@@ -479,13 +478,8 @@ pub(crate) fn snapshot(
                             .iter()
                             .any(|note| note["kind"] == "leftOut" && note["target"]["op"] == id)
                     {
-                        let kind = if message.starts_with("depth limited by vise") {
-                            "vise"
-                        } else {
-                            "operation"
-                        };
                         notes.push(issue(
-                            kind,
+                            "operation",
                             &labels.for_operation(id, message),
                             json!({"op":id}),
                         ));
@@ -611,27 +605,16 @@ pub(crate) fn snapshot(
     if !working && let Some(plan) = planned {
         settings["stockResult"] = plan.plan["stock_result"].clone();
     }
-    let leftover_count = verification.map_or_else(
-        || {
-            planned
-                .filter(|_| !working)
-                .and_then(|plan| plan.readiness.get("leftoverCount").cloned())
-                .unwrap_or(Value::Null)
-        },
-        |report| {
-            json!(chipwise_cam::verification::leftover_count(rows(
-                &report["problems"]
-            )))
-        },
-    );
-    // Before a report, the plan's own stock-left notes, counted as the
-    // report counts its rows.
-    let planned_left = notes
-        .iter()
-        .filter(|note| chipwise_cam::verification::leaves_part_unfinished(note))
-        .count() as u64;
+    // Attach producer evidence after the row cache and omission merge.
+    // A previous plan must never locate a current refusal.
+    if !stale
+        && !working
+        && let Some(plan) = planned
+    {
+        attach_planning_evidence(&mut notes, &plan.operation_outcomes);
+    }
     let notes = group_notes(notes);
-    let (mut switched_off, mut vise_stopped, mut features_without_cut) = (0, 0, 0);
+    let (mut switched_off, mut vise_stopped) = (0, 0);
     let mut left_out_count = 0;
     for note in &notes {
         if matches!(note["status"].as_str(), Some("pass" | "fail" | "info")) {
@@ -642,65 +625,24 @@ pub(crate) fn snapshot(
         match kind {
             "switchedOff" => switched_off += count,
             "leftOut" => left_out_count += count,
-            "left" => {}
             "vise" => vise_stopped += count,
-            _ => {
-                if names_features_without_cut(note) {
-                    features_without_cut += count;
-                }
-            }
+            _ => {}
         }
     }
-    let material_left = leftover_count.as_u64().unwrap_or(planned_left);
-    let phrase = |count, one, many| format!("{count} {}", if count == 1 { one } else { many });
-    let off_summary = phrase(
-        switched_off,
-        "operation switched off",
-        "operations switched off",
-    );
-    let left_summary = phrase(
-        material_left,
-        "place with material left",
-        "places with material left",
-    );
-    let vise_summary = phrase(
-        vise_stopped,
-        "operation stopped above the vise",
-        "operations stopped above the vise",
-    );
-    let left_out_summary = phrase(
-        left_out_count,
-        "toolpath not in the program",
-        "toolpaths not in the program",
-    );
-    // What keeps the job from reading ready: a toolpath that is switched
-    // off or not in the program. Material left does not, and is not
-    // reported (Gardner, 2026-12-10): the stock view shows it.
-    let unfinished: Vec<_> = [
-        (left_out_count, &left_out_summary),
-        (switched_off, &off_summary),
-    ]
-    .into_iter()
-    .filter_map(|(count, text)| (count > 0).then_some(text))
-    .collect();
-    // Coverage that is worth knowing but does not leave the job unfinished:
-    // a note, which neither makes the job incomplete nor counts as a
-    // warning. A vise holding a cut above the part's bottom is the ordinary
-    // one-setup job. A feature no toolpath names is not said at all:
-    // roughing may well have cleared it, and stock left shows in the stock
-    // view.
-    let coverage_notes: Vec<_> = [(vise_stopped, &vise_summary)]
-        .into_iter()
-        .filter_map(|(count, text)| (count > 0).then_some(text))
-        .collect();
-    let blocked_coverage: Vec<_> = [
-        (left_out_count > 0).then(|| format!("{left_out_summary}.")),
-        (switched_off > 0).then(|| format!("{off_summary}.")),
-        (material_left > 0 || !leftover_count.is_null()).then(|| format!("{left_summary}.")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let coverage =
+        json!({"leftOut":left_out_count, "switchedOff":switched_off, "viseStopped":vise_stopped});
+    let lines = |causes: &[&str]| -> Vec<String> {
+        causes
+            .iter()
+            .filter_map(|cause| {
+                let count = coverage[*cause].as_u64().filter(|count| *count > 0)?;
+                Some(coverage_line(cause, count))
+            })
+            .collect()
+    };
+    let unfinished = lines(&UNFINISHED);
+    let coverage_notes = lines(&COVERAGE_NOTES);
+    let blocked_coverage: Vec<_> = unfinished.iter().map(|line| format!("{line}.")).collect();
     let state = if !blockers.is_empty() {
         "blocked"
     } else if working || planned.is_none() || verification.is_none() {
@@ -718,9 +660,8 @@ pub(crate) fn snapshot(
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
-            "leftoverCount":leftover_count, "unfinished":unfinished, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
-            "coverage":{"leftOut":left_out_count, "switchedOff":switched_off, "materialLeft":material_left,
-                "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
+            "unfinished":unfinished, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
+            "coverage":coverage}});
     // A Tap is offered only on a machine that taps rigidly.
     view["rigidTap"] = json!(draft.engine.rigid_tapping());
     // Turning the part is offered only on a machine that can.
@@ -737,6 +678,35 @@ pub(crate) fn snapshot(
             .count()
     );
     view
+}
+
+/// The coverage counts that keep a job from reading ready: a toolpath that
+/// is switched off or not in the program. Material left does not, and is
+/// not reported (Gardner, 2026-12-10): the stock view shows it.
+pub(crate) const UNFINISHED: [&str; 2] = ["leftOut", "switchedOff"];
+
+/// Coverage that is worth knowing but does not leave the job unfinished: a
+/// note, which neither makes the job incomplete nor counts as a warning. A
+/// vise holding a cut above the part's bottom is the ordinary one-setup job.
+/// A feature no toolpath names is not said at all: roughing may well have
+/// cleared it, and stock left shows in the stock view.
+pub(crate) const COVERAGE_NOTES: [&str; 1] = ["viseStopped"];
+
+/// How one of the readiness coverage counts reads.
+pub(crate) fn coverage_line(cause: &str, count: u64) -> String {
+    let (one, many) = match cause {
+        "leftOut" => (
+            "toolpath not in the program",
+            "toolpaths not in the program",
+        ),
+        "switchedOff" => ("operation switched off", "operations switched off"),
+        "viseStopped" => (
+            "operation stopped above the vise",
+            "operations stopped above the vise",
+        ),
+        _ => return format!("{count} {cause}"),
+    };
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// Whether a plan note only says that no toolpath names a feature. The
@@ -765,6 +735,35 @@ fn listed_plan_note(note: &Value, verified: bool) -> bool {
             .is_some_and(calculator_notes::is_problem),
         Some("left") => !verified,
         _ => false,
+    }
+}
+
+/// The typed facts a plan note carries beside its words.
+const NOTE_EVIDENCE: [&str; 6] = [
+    "diagnostic",
+    "reason",
+    "fix",
+    "workholdingFindings",
+    "overhangMm",
+    "coolantCause",
+];
+
+fn attach_planning_evidence(notes: &mut [Value], outcomes: &[chipwise_cam::OperationOutcome]) {
+    for note in notes {
+        if !matches!(note["kind"].as_str(), Some("switchedOff" | "leftOut")) {
+            continue;
+        }
+        let Some(op) = note["target"]["op"].as_str() else {
+            continue;
+        };
+        if let Some(finding) = outcomes
+            .iter()
+            .find(|o| o["id"] == op)
+            .and_then(|o| o.planning_finding.as_ref())
+        {
+            note["target"]["planningFinding"] =
+                json!(chipwise_finding::FindingEvidence::from(finding));
+        }
     }
 }
 
@@ -819,6 +818,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                 ("left", _, true) if fixture.is_some() => first_text.to_owned(),
                 (_, count, _) => format!("{count} {} notes", kind.replace('_', " ")),
             };
+            // Each target keeps its own evidence, whatever its words.
             let targets = entries
                 .iter()
                 .map(|entry| {
@@ -826,20 +826,20 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                     if !same_reason {
                         target["text"] = entry["text"].clone();
                     }
+                    for key in NOTE_EVIDENCE {
+                        if let Some(value) = entry.get(key)
+                            && target.get(key).is_none()
+                        {
+                            target[key] = value.clone();
+                        }
+                    }
                     target
                 })
                 .collect::<Vec<_>>();
             let mut note = json!({"kind":kind, "text":text, "target":first["target"], "count":count, "targets":targets,
                 "severity":first["severity"],
                 "detail":(same_reason && text != first_text).then_some(first_text)});
-            for key in [
-                "diagnostic",
-                "reason",
-                "fix",
-                "workholdingFindings",
-                "overhangMm",
-                "coolantCause",
-            ] {
+            for key in NOTE_EVIDENCE {
                 if let Some(value) = first.get(key) {
                     note[key] = value.clone();
                 }
@@ -2068,9 +2068,6 @@ fn split_speed_limit(notes: Option<Vec<String>>) -> (Option<String>, Option<Vec<
 
 /// The cause without the operation name and planning stages that precede it.
 fn switched_off_reason(reason: &str, name: &str) -> String {
-    if reason.starts_with("no strategy available yet for ") {
-        return "No strategy available yet.".into();
-    }
     let mut text = reason;
     while let Some((_, rest)) = text
         .strip_prefix(name)
@@ -2249,6 +2246,44 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
+    fn switched_off_evidence_follows_each_target_across_grouping() {
+        let mut notes = Vec::new();
+        let mut outcomes = Vec::new();
+        for (op, cause) in [("a", "no_strategy"), ("b", "invalid_input")] {
+            let mut finding = chipwise_finding::Finding::new(
+                chipwise_finding::Code::scoped("plan", cause),
+                chipwise_finding::Class::Unsupported,
+                chipwise_finding::Severity::Warning,
+            );
+            finding.op = Some(op.into());
+            finding.setup = Some("rear".into());
+            outcomes
+                .push(serde_json::from_value(json!({"id":op,"planning_finding":finding})).unwrap());
+            notes.push(issue("switchedOff", "Same reason", json!({"op":op})));
+        }
+        notes.push(issue("leftOut", "Same reason", json!({"op":"b"})));
+        attach_planning_evidence(&mut notes, &outcomes);
+        let grouped = group_notes(notes);
+        assert_eq!(grouped.len(), 2);
+        for group in grouped {
+            for target in rows(&group["targets"]) {
+                let evidence = &target["planningFinding"];
+                assert_eq!(evidence["op"], target["op"]);
+                assert_eq!(evidence["setup"], "rear");
+                assert_eq!(
+                    evidence["code"],
+                    if target["op"] == "a" {
+                        "plan.no_strategy"
+                    } else {
+                        "plan.invalid_input"
+                    }
+                );
+                assert!(evidence["id"].is_string());
+            }
+        }
+    }
+
+    #[test]
     fn switched_off_reasons_drop_the_operation_and_stages() {
         for (reason, expected) in [
             (
@@ -2261,7 +2296,7 @@ mod tests {
             ),
             (
                 "no strategy available yet for test_unknown_operation",
-                "No strategy available yet.",
+                "no strategy available yet for test_unknown_operation",
             ),
             (
                 "No rest cuts in the selected region.",

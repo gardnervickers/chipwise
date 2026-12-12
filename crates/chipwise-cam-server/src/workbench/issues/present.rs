@@ -4,8 +4,10 @@
 //! belongs to, duplicates merged, numbers rounded, and one-click fixes where
 //! the edit is known.
 //!
-//! Only `serde_json` and the planner's typed coolant cause are used here, so
-//! the rules stay easy to test.
+//! Only `serde_json`, the planner's typed coolant cause and the readiness
+//! coverage wording are used here, so the rules stay easy to test. Coverage
+//! summaries and switched-off toolpaths are read from their typed fields, and
+//! rows merge by those, never by their words.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -134,17 +136,10 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
         }
     }
     // A summary that only repeats other rows goes when those rows are there.
-    let mut kinds: BTreeSet<String> = out
+    let kinds: BTreeSet<String> = out
         .iter()
         .filter_map(|issue| issue["kind"].as_str().map(str::to_owned))
         .collect();
-    // Stock left that is a warning of its own needs no count beside it.
-    if out
-        .iter()
-        .any(|issue| issue["kind"] == "left" && issue["severity"] == "warn")
-    {
-        kinds.insert("left:warn".into());
-    }
     out.retain(|issue| {
         !issue["duplicate"]
             .as_str()
@@ -168,15 +163,6 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
         if let Some(cause) = cause {
             issue["causedBy"] = cause;
         }
-    }
-    // A roughing toolpath's gaps are one row; its title counts them.
-    for issue in out.iter_mut().filter(|issue| issue["gaps"] == true) {
-        let n = rows(&issue["items"]).count();
-        issue["count"] = json!(n);
-        issue["title"] = json!(format!(
-            "Roughing leaves {n} small {} for later toolpaths",
-            if n == 1 { "area" } else { "areas" }
-        ));
     }
     // One coolant the machine or post lacks is one row for every toolpath
     // posted without it.
@@ -221,7 +207,7 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
         if let Some(fields) = issue.as_object_mut() {
             for key in [
                 "mergeOp",
-                "gaps",
+                "identity",
                 "coolantOff",
                 "generic",
                 "duplicate",
@@ -244,9 +230,11 @@ fn sentence(text: &str) -> String {
     }
 }
 
-/// Rows about one toolpath merge when they say the same thing; a planner
-/// refusal and the readiness blocker for the same toolpath are one problem.
-/// Coolant posted off merges by its typed cause, whatever its words.
+/// Rows merge by what they are, never by their words: a planner refusal and
+/// the readiness blocker for the same toolpath are one problem, coolant
+/// posted off merges by its typed cause, and otherwise only rows that are
+/// the same in everything but their id are one. Two targets, findings or
+/// places stay two rows however alike they read.
 fn merge_key(issue: &Value) -> (String, String, String) {
     let op = issue["op"]["id"].as_str().unwrap_or_default().to_owned();
     let setup = issue["setup"]["id"].as_str().unwrap_or_default().to_owned();
@@ -257,7 +245,7 @@ fn merge_key(issue: &Value) -> (String, String, String) {
     } else if issue["coolantOff"].is_object() {
         format!("coolantOff:{}", issue["coolantOff"])
     } else {
-        issue["title"].as_str().unwrap_or_default().to_owned()
+        issue["identity"].to_string()
     };
     (op, setup, topic)
 }
@@ -276,6 +264,9 @@ fn absorb(existing: &mut Value, issue: Value) {
         existing["generic"] = json!(false);
     } else if existing["detail"].as_str().is_none_or(str::is_empty) {
         existing["detail"] = issue["detail"].clone();
+    }
+    if existing["targets"].is_null() && issue["targets"].is_array() {
+        existing["targets"] = issue["targets"].clone();
     }
     if existing["at"].is_null() {
         existing["at"] = issue["at"].clone();
@@ -338,12 +329,23 @@ fn rewrite(job: &Job, row: Value) -> Value {
         "accept",
         "code",
         "causedByFinding",
+        "cause",
     ] {
         if let Some(value) = row.get(key) {
             issue.insert(key.into(), value.clone());
         }
     }
     let mut issue = Value::Object(issue);
+    if row["targets"].is_array() && matches!(row["kind"].as_str(), Some("switchedOff" | "leftOut"))
+    {
+        issue["targets"] = row["targets"].clone();
+    }
+    // What the row is, apart from where it was listed.
+    let mut identity = row.clone();
+    if let Some(fields) = identity.as_object_mut() {
+        fields.remove("id");
+    }
+    issue["identity"] = identity;
     if row["workholdingFindings"].is_array() {
         issue["workholdingFindings"] = row["workholdingFindings"].clone();
     }
@@ -364,12 +366,22 @@ fn rewrite(job: &Job, row: Value) -> Value {
     issue
 }
 
-/// The per-target lines of a grouped plan note, when they differ.
+/// One line per target of a grouped plan note. Targets alike in words are
+/// still separate places, each with its own line.
 fn items(row: &Value) -> Vec<Value> {
-    rows(&row["targets"])
-        .filter_map(|target| {
-            let text = target["text"].as_str()?;
-            Some(json!({"text":plain(text, None, None), "target":target}))
+    let targets: Vec<_> = rows(&row["targets"]).collect();
+    if targets.len() < 2 {
+        return Vec::new();
+    }
+    targets
+        .into_iter()
+        .map(|target| {
+            let text = target["text"]
+                .as_str()
+                .or_else(|| row["detail"].as_str())
+                .or_else(|| row["text"].as_str())
+                .unwrap_or_default();
+            json!({"text":plain(text, None, None), "target":target})
         })
         .collect()
 }
@@ -576,6 +588,7 @@ fn explain(
     if row["kind"] == "machine_fit" {
         // Every setup reports the same fit; one row says it for the job.
         issue["setup"] = Value::Null;
+        issue["identity"] = json!("machine_fit");
         if let Some(fix) = job
             .other_machine_fix()
             .filter(|_| issue["fixes"].as_array().is_none_or(Vec::is_empty))
@@ -661,93 +674,24 @@ fn explain(
             ),
         );
     }
-    if let Some((place, rest)) = text.split_once(" leaves a ")
-        && let Some((radius, rest)) = rest.split_once(" mm radius and ")
-        && let Some((left, _)) = rest.split_once(" mm of material")
+    // A coverage summary reads from its cause and count. Each toolpath it
+    // counts has its own row saying why, so it goes when those are listed.
+    if row["source"] == "coverage"
+        && let Some(cause) = row["cause"].as_str()
     {
-        let place = place
-            .split_once(" at setup ")
-            .map_or(place, |(name, _)| name);
-        issue["items"] = json!([{"text":place, "target":issue["target"], "at":issue["at"],
-            "accept": if issue["acceptable"] == true { issue["accept"].clone() } else { Value::Null }}]);
-        return (
-            format!("Inside corners stay round ({radius} mm radius)"),
-            format!(
-                "The cutter can't reach into these corners and leaves up to {left} mm of material."
-            ),
-        );
-    }
-    if row["source"] == "coverage" {
-        let many = |one: &str, many: &str| {
-            text.strip_suffix(many)
-                .or_else(|| text.strip_suffix(one))
-                .map(str::trim)
-        };
-        if many(" operation switched off", " operations switched off").is_some() {
-            // The switched-off row lists each one with its reason and a
-            // switch-on button; this summary only repeats it.
-            issue["duplicate"] = json!("switchedOff");
-            return (text.to_owned(), String::new());
-        }
-        if many(
-            " toolpath not in the program",
-            " toolpaths not in the program",
-        )
-        .is_some()
-        {
-            // Each toolpath left out has its own row saying why.
-            issue["duplicate"] = json!("leftOut");
-            return (text.to_owned(), String::new());
-        }
-        if many(
-            " feature without its own cut",
-            " features without their own cut",
-        )
-        .is_some()
-        {
-            return (
-                text.to_owned(),
-                "Roughing reaches them, but no finishing toolpath is aimed at each one, so their size and finish aren't checked."
-                    .into(),
-            );
-        }
-        if many(
-            " operation stopped above the vise",
-            " operations stopped above the vise",
-        )
-        .is_some()
-        {
-            // Each toolpath stopped above the vise has its own row.
-            issue["duplicate"] = json!("vise");
-            return (
-                text.to_owned(),
+        let count = row["count"].as_u64().unwrap_or(1);
+        let (kind, detail) = match cause {
+            "viseStopped" => (
+                "vise",
                 "The vise jaws are in the way, so these toolpaths stop short of full depth. \
-                 Raise the part on parallels, or cut the rest from a second setup on the other side."
-                    .into(),
-            );
-        }
-    }
-    // A gap one roughing level left, which the toolpaths after it are there
-    // to clear: one row per roughing toolpath lists them all (once per cause),
-    // each with its place.
-    if row["gap"].is_string() {
-        let what = text.strip_prefix("stock left: ").unwrap_or(text);
-        let what = what
-            .split_once(" near part ")
-            .map_or(what, |(what, _)| what);
-        let level = issue["at"]["xyz"][2]
-            .as_f64()
-            .map(|z| format!(" at Z{}", trim_number(&format!("{z:.2}"))))
-            .unwrap_or_default();
-        issue["items"] = json!([{"text":format!("{}{level}", capitalise(what)), "target":issue["target"],
-            "at":issue["at"],
-            "accept": if issue["acceptable"] == true { issue["accept"].clone() } else { Value::Null }}]);
-        issue["gaps"] = json!(true);
+                 Raise the part on parallels, or cut the rest from a second setup on the other side.",
+            ),
+            other => (other, ""),
+        };
+        issue["duplicate"] = json!(kind);
         return (
-            "Roughing leaves small areas for later toolpaths".into(),
-            "This cutter can't clear them at its engagement; the toolpaths after it are there to. \
-             The simulation shows anything still left at the end."
-                .into(),
+            crate::presentation::coverage_line(cause, count),
+            detail.into(),
         );
     }
     if row["kind"] == "speed_limit" {
@@ -790,13 +734,6 @@ fn explain(
         && let Some((title, detail)) = text.split_once(". ")
     {
         return (capitalise(title), sentence(detail));
-    }
-    if text.ends_with(" places with material left") || text == "1 place with material left" {
-        issue["duplicate"] = json!("left:warn");
-        return (
-            text.to_owned(),
-            "The simulation shows them on the part.".into(),
-        );
     }
     // The machine, post and combined cases all carry their own cause.
     if row["kind"] == "coolant_fallback"
@@ -854,16 +791,6 @@ fn explain(
             ),
         );
     }
-    if text.contains("No verified operation explicitly targets the feature") {
-        let feature = text
-            .split_once(": ")
-            .map_or("This feature", |(name, _)| name);
-        return (
-            format!("{feature} is only roughed"),
-            "Roughing reaches it, but no finishing toolpath is aimed at it, so its size and finish aren't checked."
-                .into(),
-        );
-    }
     if row["kind"] == "switchedOff" {
         issue["severity"] = json!("warn");
         return switched_off(row, op, issue);
@@ -878,13 +805,6 @@ fn explain(
             .as_str()
             .map(|kind| format!("{}s", kind.replace('_', " ")))
             .unwrap_or_else(|| "features".into());
-        if detail.contains("No verified operation explicitly targets") {
-            return (
-                format!("{count} {things} are only roughed"),
-                "Roughing reaches them, but no finishing toolpath is aimed at them, so their size and finish aren't checked."
-                    .into(),
-            );
-        }
         if detail.is_empty() {
             return (
                 format!("{count} {things} need a look"),
@@ -961,9 +881,12 @@ fn speed_limit(row: &Value, text: &str, issue: &mut Value) -> (String, String) {
     )
 }
 
+/// The toolpaths the planner switched off, each by its id with the reason
+/// it carries, whatever the note's words.
 fn switched_off(row: &Value, op: Option<Op>, issue: &mut Value) -> (String, String) {
     let mut ids = BTreeSet::new();
     let mut items = Vec::new();
+    let mut reasons = Vec::new();
     for target in rows(&row["targets"]).chain(std::iter::once(&row["target"])) {
         let Some(id) = target["op"].as_str() else {
             continue;
@@ -972,11 +895,16 @@ fn switched_off(row: &Value, op: Option<Op>, issue: &mut Value) -> (String, Stri
             continue;
         }
         let name = target["name"].as_str().unwrap_or("Toolpath");
-        let reason = target["text"]
+        let reason = target["reason"]
             .as_str()
-            .or_else(|| row["detail"].as_str())
+            .or_else(|| {
+                (target["op"] == row["target"]["op"])
+                    .then(|| row["reason"].as_str())
+                    .flatten()
+            })
             .map(|reason| plain(reason, Some(name), None))
-            .filter(|reason| !reason.is_empty() && !reason.contains(" switched off"));
+            .filter(|reason| !reason.is_empty());
+        reasons.push(reason.clone());
         items.push(json!({
             "text": match reason {
                 Some(reason) => format!("{name}: {reason}"),
@@ -1001,11 +929,11 @@ fn switched_off(row: &Value, op: Option<Op>, issue: &mut Value) -> (String, Stri
             "They couldn't be planned on this job, so the program leaves their cuts undone.".into(),
         )
     } else {
-        let reason = items
-            .first()
-            .and_then(|item| item["text"].as_str())
-            .and_then(|text| text.split_once(": "))
-            .map(|(_, reason)| sentence(reason))
+        let reason = reasons
+            .into_iter()
+            .next()
+            .flatten()
+            .map(|reason| sentence(&reason))
             .unwrap_or_default();
         if let Some(id) = op
             .map(|op| op.id())
@@ -1315,8 +1243,8 @@ mod tests {
             json!({"id":"note:6","severity":"info","source":"plan","kind":"rubbing","text":"Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.","target":{"op":"op2","setup":"top"}}),
             json!({"id":"note:7","severity":"info","source":"plan","kind":"switchedOff","count":2,"text":"2 operations switched off: Finish floor Z-11, Finish floor Z-18",
                 "target":{"op":"ff1","name":"Finish floor Z-11"},
-                "targets":[{"op":"ff1","name":"Finish floor Z-11","text":"Finish floor Z-11: No pass reaches material."},
-                           {"op":"ff2","name":"Finish floor Z-18","text":"Finish floor Z-18: Prepare the wall first."}]}),
+                "targets":[{"op":"ff1","name":"Finish floor Z-11","reason":"No pass reaches material."},
+                           {"op":"ff2","name":"Finish floor Z-18","reason":"Prepare the wall first."}]}),
         ]
     }
 
@@ -1422,7 +1350,7 @@ mod tests {
     }
 
     #[test]
-    fn fit_corners_and_grip_read_plainly() {
+    fn fit_and_grip_read_plainly() {
         let snapshot = json!({
             "settings":{"machine":{"profileId":"xyzac-table-table"},"material":"aluminum"},
             "setups":[
@@ -1439,12 +1367,6 @@ mod tests {
             "text":format!("Setup {setup}: The stock and vise (124 \u{d7} 84 mm, 150 mm vise) don't fit on the xyzac-table-table table: the machine leaves 92 mm clear across X at the Left cradle cheek. Choose a larger machine or a smaller fixture."),
             "target":{"setup":setup,"fix":{"settings":{"machine.profileId":DEFAULT_MACHINE}}}})
         };
-        let corner = |n: u64, y: f64| {
-            json!({"id":format!("problem:{n}"),"severity":"info","source":"verification","kind":"left",
-            "text":format!("Slot corner {n} at setup X33.000, Y{y:.3}, Z-11 mm leaves a 5 mm radius and 2.07 mm of material at the corner."),
-            "target":{"problem":n,"op":"op-s","setup":"top"},"at":{"setup":"top","xyz":[33.0,y,-11.0]},
-            "acceptable":true,"accept":n})
-        };
         let mut a = fit("top");
         a["id"] = json!("blocker:0");
         let mut b = fit("bottom");
@@ -1458,8 +1380,6 @@ mod tests {
                 "workholdingFindings":[{"code":"workholding.support_percent","class":"inconclusive",
                     "severity":"warning","setup":"bottom","observed":1.86,"limit":8.0}],
                 "target":{"setup":"bottom","op":"bf"}}),
-            corner(1, 36.0),
-            corner(2, 48.0),
         ];
         let job = Job::new(&snapshot);
         let issues = present(&job, raw);
@@ -1472,7 +1392,6 @@ mod tests {
             [
                 "The part doesn't fit on this machine",
                 "The part is lightly held",
-                "Inside corners stay round (5 mm radius)",
             ],
             "{issues:#?}"
         );
@@ -1523,13 +1442,8 @@ mod tests {
             "{}",
             issues[1]["detail"]
         );
-        let corners = &issues[2];
-        assert_eq!(corners["items"].as_array().unwrap().len(), 2);
-        assert_eq!(corners["items"][1]["accept"], 2);
-        assert_eq!(corners["acceptable"], false);
-        assert_eq!(corners["items"][0]["text"], "Slot corner 1");
         for issue in &issues {
-            for key in ["mergeOp"] {
+            for key in ["mergeOp", "identity"] {
                 assert!(issue.get(key).is_none(), "{issue}");
             }
         }
@@ -1539,49 +1453,62 @@ mod tests {
         );
     }
 
-    /// The gaps one roughing toolpath leaves for later ones are one note
-    /// for that toolpath, listing every place, whatever their number.
+    /// Two findings on one toolpath in the same words are two rows, each
+    /// with its own place, finding and accept key. Only a row repeated in
+    /// everything but its id is one.
     #[test]
-    fn a_roughing_toolpaths_gaps_are_one_note() {
+    fn findings_alike_in_words_keep_their_identity() {
         let snapshot = json!({"setups":[{"id":"top","name":"Top","ops":[
             {"id":"op-1","n":1,"name":"Rough stock"},
-            {"id":"op-2","n":2,"name":"Rough floor rest"},
         ]}]});
-        let gap = |n: u64, op: &str, x: f64, z: f64| {
-            json!({"id":format!("problem:{n}"),"severity":"info","source":"verification","kind":"left",
-                "gap":"engagement_limited_slot",
-                "text":format!("stock left: slot too narrow for the engagement setting (0.29 mm²) near part X {x}, Y 12.76, Z {z} mm"),
-                "target":{"problem":n,"op":op,"setup":"top"},"at":{"setup":"top","xyz":[x,12.76,z]},
-                "acceptable":true,"accept":n})
+        let gouge = |n: u64, x: f64| {
+            json!({"id":format!("problem:{n}"),"severity":"warn","source":"verification","kind":"gouge",
+                "code":"replay.gouge","finding":format!("gouge-{n}"),
+                "text":"Cutter removes material inside the part",
+                "target":{"problem":n,"op":"op-1","setup":"top"},"at":{"setup":"top","xyz":[x,0.0,0.0]},
+                "acceptable":true,"accept":format!("gouge-{n}")})
         };
-        // Two gaps alike but for their place stay two items.
-        let raw = vec![
-            gap(1, "op-1", -0.29, 21.68),
-            gap(2, "op-1", 25.73, 21.68),
-            gap(3, "op-1", -0.29, 17.81),
-            gap(4, "op-2", 3.0, 7.0),
-        ];
-        let issues = present(&Job::new(&snapshot), raw);
+        let issues = present(&Job::new(&snapshot), vec![gouge(1, 1.0), gouge(2, 2.0)]);
         assert_eq!(issues.len(), 2, "{issues:#?}");
-        let first = &issues[0];
-        assert_eq!(first["severity"], "info");
-        assert_eq!(first["op"]["id"], "op-1");
-        assert_eq!(first["count"], 3);
-        assert_eq!(
-            first["title"],
-            "Roughing leaves 3 small areas for later toolpaths"
+        for (issue, n) in issues.iter().zip(1..) {
+            assert_eq!(issue["title"], "Cutter removes material inside the part");
+            assert_eq!(issue["count"], 1);
+            assert_eq!(issue["target"]["problem"], n);
+            assert_eq!(issue["at"]["xyz"][0], n as f64);
+            assert_eq!(issue["accept"], format!("gouge-{n}"));
+            assert_eq!(issue["acceptable"], true);
+        }
+        // Readiness repeating one blocker is still one row.
+        let blocker = |id: &str| {
+            json!({"id":id,"severity":"blocks-post","source":"readiness","kind":"limit",
+                "text":"Feed out of range","target":{"setup":"top"}})
+        };
+        let issues = present(
+            &Job::new(&snapshot),
+            vec![blocker("blocker:0"), blocker("blocker:1")],
         );
-        let items: Vec<_> = rows(&first["items"]).collect();
-        assert_eq!(items.len(), 3);
-        assert_eq!(
-            items[0]["text"],
-            "Slot too narrow for the engagement setting (0.29 mm²) at Z21.68"
-        );
-        assert_eq!(items[1]["accept"], 2);
-        assert_eq!(
-            issues[1]["title"],
-            "Roughing leaves 1 small area for later toolpaths"
-        );
+        assert_eq!(issues.len(), 1, "{issues:#?}");
+        assert_eq!(issues[0]["count"], 1);
+    }
+
+    /// A grouped plan note lists every target, alike in words or not, and
+    /// counts them all.
+    #[test]
+    fn a_grouped_note_lists_targets_alike_in_words() {
+        let snapshot = json!({"setups":[]});
+        let note = json!({"id":"note:0","severity":"warn","source":"plan","kind":"limitation","count":2,
+            "text":"2 limitation notes","detail":"The post ignores this setting.",
+            "target":{"field":"a"},"targets":[{"field":"a"},{"field":"b"}]});
+        let issues = present(&Job::new(&snapshot), vec![note]);
+        let [issue] = issues.as_slice() else {
+            panic!("{issues:#?}");
+        };
+        assert_eq!(issue["count"], 2);
+        let items: Vec<_> = rows(&issue["items"]).collect();
+        assert_eq!(items.len(), 2, "{issue:#}");
+        assert_eq!(items[0]["text"], items[1]["text"]);
+        assert_eq!(items[0]["target"]["field"], "a");
+        assert_eq!(items[1]["target"]["field"], "b");
     }
 
     /// A planner's typed coolant cause for a toolpath, or for the job's
@@ -1756,27 +1683,6 @@ mod tests {
         );
     }
 
-    /// A through hole a limited drill leaves short is its own warning; the
-    /// count of places with material left does not stand beside it.
-    #[test]
-    fn a_stock_left_warning_needs_no_count_beside_it() {
-        let snapshot = json!({"setups":[{"id":"top","name":"Top","ops":[{"id":"op-2","n":2,"name":"Drill"}]}]});
-        let raw = vec![
-            json!({"id":"unfinished:0","severity":"warn","source":"coverage","text":"1 place with material left"}),
-            json!({"id":"problem:3","severity":"warn","source":"verification","kind":"left",
-                "text":"Drilled hole 1 (Ø5 mm) is not drilled through; it stops 0.6 mm above the exit. Raise the part on parallels or relieve the fixture under it to drill through.",
-                "target":{"problem":3,"op":"op-2","setup":"top"},"at":{"setup":"top","xyz":[0.0,0.0,-11.4]}}),
-        ];
-        let issues = present(&Job::new(&snapshot), raw);
-        assert_eq!(issues.len(), 1, "{issues:#?}");
-        assert_eq!(issues[0]["severity"], "warn");
-        assert_eq!(
-            issues[0]["title"],
-            "Drilled hole 1 (Ø5 mm) is not drilled through; it stops 0.6 mm above the exit"
-        );
-        assert_eq!(issues[0]["at"]["xyz"], json!([0.0, 0.0, -11.4]));
-    }
-
     /// The spindle's top speed is one cause for every tool it slows.
     #[test]
     fn a_slow_spindle_is_one_note_for_the_machine() {
@@ -1819,7 +1725,7 @@ mod tests {
             {"id":"op-4","n":4,"name":"Mill outside profile"},
         ]}]});
         let raw = vec![
-            json!({"id":"coverageNote:0","severity":"info","source":"coverage","text":"1 operation stopped above the vise"}),
+            json!({"id":"coverage:viseStopped","severity":"info","source":"coverage","cause":"viseStopped","count":1}),
             json!({"id":"note:1","severity":"info","source":"plan","kind":"vise","count":1,
                 "text":"Mill outside profile: stops at Z-7.0, above the vise jaws. The lowest 6.0 mm of the part is left for another setup.",
                 "target":{"op":"op-4","name":"Mill outside profile"},
@@ -1833,43 +1739,127 @@ mod tests {
         assert_eq!(vise["title"], "Stops at Z-7, above the vise jaws");
     }
 
+    fn summary(cause: &str, severity: &str, count: u64) -> Value {
+        json!({"id":format!("coverage:{cause}"),"severity":severity,"source":"coverage",
+            "cause":cause,"count":count,"target":null,"at":null,"acceptable":false})
+    }
+
+    /// A coverage summary reads from its typed cause and count and keeps
+    /// both; it goes when the toolpaths it counts are listed.
     #[test]
-    fn coverage_summaries_say_what_to_do_and_do_not_repeat() {
-        let snapshot = json!({"setups":[{"id":"top","name":"Top","ops":[
-            {"id":"a1","n":1,"name":"Finish floor Z-11","enabled":false},
-            {"id":"a2","n":2,"name":"Finish floor Z-18","enabled":false},
-        ]}]});
+    fn coverage_summaries_read_their_cause_and_do_not_repeat() {
+        let snapshot = json!({"setups":[{"id":"top","name":"Top","ops":[]}]});
         let raw = vec![
-            json!({"id":"unfinished:0","severity":"warn","source":"coverage","text":"2 operations switched off"}),
-            json!({"id":"coverageNote:0","severity":"info","source":"coverage","text":"10 features without their own cut"}),
-            json!({"id":"note:2","severity":"warn","source":"plan","kind":"switchedOff","count":2,
-                "text":"2 operations switched off: Finish floor Z-11, Finish floor Z-18","target":{"op":"a1","name":"Finish floor Z-11"},
-                "targets":[{"op":"a1","name":"Finish floor Z-11","text":"No pass reaches material."},{"op":"a2","name":"Finish floor Z-18","text":"Prepare the wall."}]}),
-            json!({"id":"note:3","severity":"info","source":"plan","kind":"fillet","count":4,"text":"4 fillet notes",
-                "detail":"General roughing targets this area. No verified operation explicitly targets the feature.",
-                "targets":[{"feature":"fillets:1"}]}),
-            json!({"id":"note:4","severity":"info","source":"plan","kind":"step_level","count":3,"text":"3 step level notes",
-                "targets":[{"feature":"s:1","text":"Step 1: below the vise"},{"feature":"s:2","text":"Step 2: below the vise"}]}),
+            summary("leftOut", "warn", 1),
+            summary("switchedOff", "warn", 3),
+            summary("viseStopped", "info", 2),
         ];
-        let job = Job::new(&snapshot);
-        let issues = present(&job, raw);
-        let titles: Vec<_> = issues
+        let issues = present(&Job::new(&snapshot), raw.clone());
+        let read: Vec<_> = issues
             .iter()
-            .map(|i| i["title"].as_str().unwrap())
+            .map(|i| {
+                (
+                    i["cause"].as_str().unwrap(),
+                    i["title"].as_str().unwrap(),
+                    i["count"].clone(),
+                )
+            })
             .collect();
         assert_eq!(
-            titles,
+            read,
             [
-                "2 suggested toolpaths were switched off",
-                "10 features without their own cut",
-                "4 fillets are only roughed",
-                "3 step levels need a look",
+                ("leftOut", "1 toolpath not in the program", json!(1)),
+                ("switchedOff", "3 operations switched off", json!(3)),
+                (
+                    "viseStopped",
+                    "2 operations stopped above the vise",
+                    json!(2)
+                ),
             ],
             "{issues:#?}"
         );
-        for issue in &issues {
-            assert!(!issue["detail"].as_str().unwrap().is_empty(), "{issue}");
+        // Listed toolpaths of each cause stand in for its summary.
+        let mut listed = raw;
+        listed.extend([
+            json!({"id":"note:1","severity":"warn","source":"plan","kind":"leftOut",
+                "reason":"Reworded.","target":{"op":"x"}}),
+            json!({"id":"note:2","severity":"warn","source":"plan","kind":"switchedOff",
+                "reason":"Reworded.","target":{"op":"y","name":"Y"}}),
+            json!({"id":"note:3","severity":"info","source":"plan","kind":"vise",
+                "text":"Reworded. Again.","target":{"op":"z"}}),
+        ]);
+        let issues = present(&Job::new(&snapshot), listed);
+        assert_eq!(issues.len(), 3, "{issues:#?}");
+        assert!(
+            issues.iter().all(|i| i.get("cause").is_none()),
+            "{issues:#?}"
+        );
+    }
+
+    /// Switched-off toolpaths are known by id with their own reasons: names
+    /// and reasons alike in words, or using the summary's words, change
+    /// neither the count nor any reason.
+    #[test]
+    fn switched_off_toolpaths_keep_their_identity_and_reasons() {
+        let snapshot = json!({"setups":[{"id":"top","name":"Top","ops":[
+            {"id":"a1","n":1,"name":"Finish floor","enabled":false},
+            {"id":"a2","n":2,"name":"Finish floor","enabled":false},
+            {"id":"a3","n":3,"name":"Operations switched off","enabled":false},
+        ]}]});
+        let target =
+            |id: &str, name: &str, reason: &str| json!({"op":id,"name":name,"reason":reason});
+        let note = |targets: Vec<Value>| {
+            json!({"id":"note:0","severity":"warn","source":"plan","kind":"switchedOff",
+                "count":targets.len(),"text":"Any words","target":targets[0],"targets":targets})
+        };
+        let same = "No pass reaches material.";
+        let issues = present(
+            &Job::new(&snapshot),
+            vec![note(vec![
+                target("a1", "Finish floor", same),
+                target("a2", "Finish floor", same),
+                target(
+                    "a3",
+                    "Operations switched off",
+                    "It was switched off: no tool fits.",
+                ),
+            ])],
+        );
+        let [issue] = issues.as_slice() else {
+            panic!("{issues:#?}");
+        };
+        assert_eq!(issue["count"], 3);
+        assert_eq!(issue["title"], "3 suggested toolpaths were switched off");
+        let items: Vec<_> = rows(&issue["items"])
+            .map(|item| {
+                (
+                    item["target"]["op"].as_str().unwrap(),
+                    item["text"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("a1", "Finish floor: No pass reaches material."),
+                ("a2", "Finish floor: No pass reaches material."),
+                (
+                    "a3",
+                    "Operations switched off: It was switched off: no tool fits."
+                ),
+            ]
+        );
+        assert_eq!(issue["fixes"][0]["commands"].as_array().unwrap().len(), 3);
+
+        // One toolpath reads its reason as the detail, renamed or not.
+        for name in ["Finish floor", "Renamed: floor pass"] {
+            let issues = present(
+                &Job::new(&snapshot),
+                vec![note(vec![target("a1", name, "Prepare the wall first")])],
+            );
+            assert_eq!(issues[0]["title"], "Switched off: it couldn't be planned");
+            assert_eq!(issues[0]["detail"], "Prepare the wall first.");
+            assert_eq!(issues[0]["fixes"][0]["commands"][0]["target"], "a1");
         }
-        assert_eq!(issues[3]["items"].as_array().unwrap().len(), 2);
     }
 }

@@ -114,39 +114,25 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             }));
         }
     }
-    // What the program leaves undone (material left, switched-off or missing
-    // toolpaths): the same lines the setup sheet reports as incomplete.
-    for (index, text) in snapshot["readiness"]["unfinished"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .enumerate()
-    {
+    // What the program leaves undone (switched-off or missing toolpaths) is
+    // a warning, and coverage worth knowing that leaves nothing undone
+    // (toolpaths the vise holds above the part's bottom) a note: one summary
+    // per counted cause, read from the counts, not the readiness lines.
+    let unfinished = crate::presentation::UNFINISHED.map(|cause| (cause, "warn"));
+    let noted = crate::presentation::COVERAGE_NOTES.map(|cause| (cause, "info"));
+    for (cause, severity) in unfinished.into_iter().chain(noted) {
+        let Some(count) = snapshot["readiness"]["coverage"][cause]
+            .as_u64()
+            .filter(|count| *count > 0)
+        else {
+            continue;
+        };
         out.push(json!({
-            "id": format!("unfinished:{index}"),
-            "severity": "warn",
+            "id": format!("coverage:{cause}"),
+            "severity": severity,
             "source": "coverage",
-            "text": text,
-            "target": Value::Null,
-            "at": Value::Null,
-            "acceptable": false,
-        }));
-    }
-    // Coverage worth knowing that leaves nothing undone (toolpaths the vise
-    // holds above the part's bottom): notes, not warnings.
-    for (index, text) in snapshot["readiness"]["coverageNotes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .enumerate()
-    {
-        out.push(json!({
-            "id": format!("coverageNote:{index}"),
-            "severity": "info",
-            "source": "coverage",
-            "text": text,
+            "cause": cause,
+            "count": count,
             "target": Value::Null,
             "at": Value::Null,
             "acceptable": false,
@@ -161,9 +147,12 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
         if problem.is_some_and(|pid| problems.iter().any(|p| p["id"].as_u64() == Some(pid))) {
             continue;
         }
-        // That no toolpath names a feature is not an issue: stock left on
-        // its faces is, and the replay lists that.
-        if crate::presentation::names_features_without_cut(note) {
+        // That no toolpath names a feature is not an issue, and neither is
+        // stock left on the part: the stock view shows it. A leftover the
+        // planner raises as a warning names a defect and stays.
+        if crate::presentation::names_features_without_cut(note)
+            || note["kind"] == "left" && note["severity"] != "warning"
+        {
             continue;
         }
         out.push(json!({
@@ -204,7 +193,6 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "causedByFinding": problem["causedByFinding"],
             "coolantCause": problem["coolantCause"],
             "text": problem["text"],
-            "gap": problem["gapReason"],
             // The faces a stock-left row is about are outlined on the part.
             "target": {"problem": pid, "op": problem["op"], "setup": problem["setup"],
                 "faces": problem["faces"]},
@@ -356,20 +344,54 @@ mod tests {
         );
     }
 
+    /// What the program leaves undone is read from the typed coverage
+    /// counts, whatever the readiness lines say. Stock left, counted or as
+    /// a plan note, and features no toolpath names are not listed; a
+    /// leftover the planner raises as a warning names a defect and is.
     #[test]
-    fn lists_what_the_program_leaves_undone() {
+    fn lists_what_the_program_leaves_undone_by_its_counts() {
         let snapshot = json!({
             "readiness": {"state":"incomplete","blockers":[],
-                "unfinished":["2 features have no toolpath"],
-                "notes":[{"kind":"left","text":"Stock left on a wall","target":{"op":"a"}},
-                         {"kind":"left","text":"Listed below","target":{"problem":4}}]},
+                "unfinished":["7 places with material left", "Reworded"],
+                "coverage":{"leftOut":2,"switchedOff":0,"materialLeft":7,
+                    "viseStopped":0,"featuresWithoutCut":3},
+                "notes":[{"kind":"left","severity":"note","text":"Stock left on a wall","target":{"op":"a"}},
+                         {"kind":"left","severity":"note","text":"Corner round","radiusMm":2.0,"target":{"op":"a"}},
+                         {"kind":"left","severity":"warning","text":"Clamp keeps the tool off","target":{"op":"a","fixture":"f"}},
+                         {"kind":"left","text":"Listed below","target":{"problem":4}},
+                         {"kind":"fillet","count":3,"text":"3 fillet notes","targets":[{"feature":"fillets:1"}]}]},
             "setups": [],
         });
-        let verification = json!({"problems":[{"id":4,"severity":"warning","kind":"left","text":"Left","setup":"top"}]});
+        let verification = json!({"problems":[
+            {"id":4,"severity":"warning","kind":"left","text":"Drilled hole 1 is not drilled through","setup":"top"},
+        ]});
         let issues = collect(&snapshot, Some(&verification));
         let ids: Vec<_> = issues.iter().map(|i| i["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["unfinished:0", "problem:4", "note:1"]);
+        assert_eq!(
+            ids,
+            ["coverage:leftOut", "note:1", "problem:4"],
+            "{issues:#?}"
+        );
         assert_eq!(issues[0]["severity"], "warn");
+        assert_eq!(issues[0]["cause"], "leftOut");
+        assert_eq!(issues[0]["count"], 2);
+        assert_eq!(issues[0]["title"], "2 toolpaths not in the program");
+        assert!(
+            issues
+                .iter()
+                .all(|issue| !issue["text"].as_str().unwrap().contains("material")),
+            "{issues:#?}"
+        );
+
+        // Nothing switched off or left out: no summary, however many
+        // places keep stock.
+        let mut done = snapshot.clone();
+        done["readiness"]["coverage"]["leftOut"] = json!(0);
+        let issues = collect(&done, Some(&verification));
+        assert!(
+            issues.iter().all(|issue| issue["source"] != "coverage"),
+            "{issues:#?}"
+        );
     }
 
     /// A toolpath the vise holds above the part's bottom is a note, not a
@@ -379,7 +401,7 @@ mod tests {
     fn a_vise_hold_up_is_a_note_and_an_unnamed_feature_is_not_listed() {
         let snapshot = json!({
             "readiness": {"state":"ready","blockers":[],"unfinished":[],
-                "coverageNotes":["1 operation stopped above the vise"],
+                "coverage":{"viseStopped":1,"featuresWithoutCut":4},
                 "notes":[{"kind":"vise","count":1,
                     "text":"Mill outside profile: stops at Z-7.0, above the vise jaws. The lowest 6.0 mm of the part is left for another setup.",
                     "target":{"op":"op-4","name":"Mill outside profile"},

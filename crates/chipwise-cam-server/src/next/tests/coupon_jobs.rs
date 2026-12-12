@@ -185,7 +185,7 @@ async fn coupon_corner_blending_without_a_limit_is_warned_where_it_could_reach_t
 // bottom of the part. The job says so in one line, with how much is left:
 // a note, as in Fusion, since a one-setup vise job always leaves the bottom.
 #[tokio::test]
-async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
+async fn coupon_outside_profile_reports_the_vise_limit() {
     let mut draft = draft_running("blind-hole.step", BLIND_HOLE, |op| {
         op["name"] == "Mill outside profile"
     })
@@ -217,10 +217,7 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
     assert_ne!(note["severity"], "warning", "{note}");
     assert_eq!(
         note["text"],
-        format!(
-            "Mill outside profile: stops at Z{limit:.1}, above the vise jaws. The lowest {:.1} mm of the part is left for another setup.",
-            limit - bottom
-        )
+        format!("Mill outside profile: stops at Z{limit:.1}, above the vise jaws.")
     );
     let revision = snapshot["rev"].as_u64().unwrap();
     verified(&app, &job, revision).await;

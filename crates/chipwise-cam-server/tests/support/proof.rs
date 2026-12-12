@@ -35,7 +35,6 @@ enum Check {
     ExportReadiness,
     SnapshotReadiness,
     SwitchedOffCount,
-    MaterialLeftCount,
     ReadyWithUnfinishedWork,
     BottomZ(u64, u64), // sheet setup and operation numbers
     ApproachZ(u64, u64),
@@ -59,9 +58,7 @@ enum Evidence<'a> {
     Unfinished {
         switched_off: usize,
         blockers: usize,
-        material_left: usize,
         stopped_above_vise: usize,
-        features_without_cut: usize,
     },
     Z(Option<f64>),
     Tools(BTreeSet<u32>),
@@ -274,15 +271,11 @@ fn compare_readiness<'a>(
     }
 
     let coverage = readiness["coverage"].as_object().expect("coverage counts");
-    assert_eq!(coverage.len(), 5);
+    assert_eq!(coverage.len(), 3);
     let count = |field| coverage[field].as_u64().unwrap() as usize;
-    let (left_out, off, left, vise, features) = (
-        count("leftOut"),
-        count("switchedOff"),
-        count("materialLeft"),
-        count("viseStopped"),
-        count("featuresWithoutCut"),
-    );
+    let (left_out, off, vise) = (count("leftOut"), count("switchedOff"), count("viseStopped"));
+    assert!(!coverage.contains_key("materialLeft") && !coverage.contains_key("featuresWithoutCut"));
+    assert!(blocked_status_summary(sheet, "with material left").is_none());
     let server_unfinished = rows(&readiness["unfinished"])
         .map(|phrase| phrase.as_str().expect("unfinished phrase"))
         .collect::<Vec<_>>();
@@ -293,48 +286,25 @@ fn compare_readiness<'a>(
         assert!(sentences.ends_with(readiness["blockedCoverage"].as_array().unwrap()));
     }
     assert_eq!(off, ops(snapshot).filter(|op| is_switched_off(op)).count());
-    assert_eq!(verification["leftoverCount"], left);
-    let counts = vec![
-        (
-            SwitchedOffCount,
-            sheet_count(
-                unfinished.or_else(|| blocked_status_summary(sheet, "switched off")),
-                "operation switched off",
-                "operations switched off",
-            )
-            .or_else(|| (sheet_state == "blocked" && off == 0).then_some(0)),
-            off,
-        ),
-        (
-            MaterialLeftCount,
-            // Only a blocked sheet counts material left, among what its
-            // status lists.
-            sheet_count(
-                blocked_status_summary(sheet, "with material left"),
-                "place with material left",
-                "places with material left",
-            ),
-            left,
-        ),
-    ];
+    let off_on_sheet = sheet_count(
+        unfinished.or_else(|| blocked_status_summary(sheet, "switched off")),
+        "operation switched off",
+        "operations switched off",
+    )
+    .or_else(|| (sheet_state == "blocked" && off == 0).then_some(0));
     // Toolpaths stopped above the vise are a note: the sheet does not list
     // them as unfinished, and they do not keep a job from reading ready.
-    // Features no toolpath names are not said; stock left on them is.
     assert!(
         rows(&readiness["coverageNotes"]).count() == usize::from(vise > 0),
         "{case:?}: {readiness}"
     );
-    // Material left holds nothing (it may be meant), so the sheet names
-    // its count only among what blocks a job.
-    for (check, sheet, other) in counts {
-        if sheet != Some(other) && !(check == MaterialLeftCount && sheet.is_none()) {
-            gaps.push(Disagreement {
-                case,
-                check,
-                sheet: Evidence::Count(sheet),
-                other: Evidence::Count(Some(other)),
-            });
-        }
+    if off_on_sheet != Some(off) {
+        gaps.push(Disagreement {
+            case,
+            check: SwitchedOffCount,
+            sheet: Evidence::Count(off_on_sheet),
+            other: Evidence::Count(Some(off)),
+        });
     }
 
     let blockers = rows(&readiness["blockers"])
@@ -369,9 +339,7 @@ fn compare_readiness<'a>(
             other: Evidence::Unfinished {
                 switched_off: off,
                 blockers,
-                material_left: left,
                 stopped_above_vise: vise,
-                features_without_cut: features,
             },
         });
     }
