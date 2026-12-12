@@ -226,8 +226,8 @@ fn plan_pattern(
         parameters: Default::default(),
     };
     let mut links = profile.link_options(run.lead_in, run.lead_out);
-    links.entry.clone_from(&run.entry);
-    links.stock_margin = 0.02;
+    links.entry.styles.clone_from(&run.entry);
+    links.stock.margin = 0.02;
     let result = pipeline::plan(
         &operation,
         &mut env,

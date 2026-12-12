@@ -169,26 +169,33 @@ fn env<'a>(bvh: &'a Bvh<'a>, scene: &'a ClearanceScene<'a>, assembly: &'a Assemb
 
 fn options() -> LinkOptions {
     LinkOptions {
-        stock_margin: STOCK_MARGIN,
-        max_stay_down_distance: Some(0.70),
-        min_lift_height: 0.30,
-        direct_link_max_length: 0.01,
-        ..LinkOptions::default()
+        stock: chipwise_camcore::link::StockOptions {
+            margin: STOCK_MARGIN,
+            ..Default::default()
+        },
+        transfers: chipwise_camcore::link::TransferOptions {
+            max_stay_down_distance: Some(0.70),
+            min_lift_height: 0.30,
+            direct_link_max_length: 0.01,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
 fn cutting_options() -> LinkOptions {
     let ramp_angle = 25.0_f64.to_radians();
-    LinkOptions {
-        entry: vec![
+    {
+        let mut policy = options();
+        policy.entry.styles = vec![
             EntryStyle::RampAlongPass { ramp_angle },
             EntryStyle::Helix {
                 radius_fraction: 0.6,
                 ramp_angle,
             },
             EntryStyle::RampZigzag { ramp_angle },
-        ],
-        ..options()
+        ];
+        policy
     }
 }
 
@@ -473,15 +480,11 @@ fn pocket_levels_and_separate_regions_are_audited_at_both_plane_orientations() {
         );
         let mut run = Vec::new();
         for ordering in [OrderingMode::ByDepth, OrderingMode::ByRegion] {
-            let (path, report, _) = make_path(
-                &job,
-                &env,
-                &incoming,
-                LinkOptions {
-                    ordering,
-                    ..options()
-                },
-            );
+            let (path, report, _) = make_path(&job, &env, &incoming, {
+                let mut policy = options();
+                policy.schedule.ordering = ordering;
+                policy
+            });
             assert!(
                 audit_with_margin(&path, &scene, &assembly, &incoming, STOCK_MARGIN).unwrap() > 0.0
             );
@@ -571,16 +574,12 @@ fn direct_link_retraces_stock_cleared_by_this_operation() {
     job.policy = &chipwise_camcore::axis::SolverAxes;
     assert!(incoming.occupied(start.midpoint(end)).unwrap().inside);
 
-    let (path, report, _) = make_path(
-        &job,
-        &env,
-        &incoming,
-        LinkOptions {
-            direct_link_max_length: 3.0,
-            entry: vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }],
-            ..options()
-        },
-    );
+    let (path, report, _) = make_path(&job, &env, &incoming, {
+        let mut policy = options();
+        policy.transfers.direct_link_max_length = 3.0;
+        policy.entry.styles = vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }];
+        policy
+    });
     assert_eq!(report.pieces[1].incoming, LinkKind::Direct);
     assert!(path.spans.iter().any(|span| matches!(
         span,
@@ -616,20 +615,16 @@ fn nearby_ramp_entry_uses_a_certified_local_transfer() {
     job.policy = &chipwise_camcore::axis::SolverAxes;
     assert!(incoming.occupied(end + offset).unwrap().inside);
 
-    let (path, report, _) = make_path(
-        &job,
-        &env,
-        &incoming,
-        LinkOptions {
-            prefer_local_link: true,
-            local_stock_clearance: true,
-            max_stay_down_distance: Some(3.0),
-            entry: vec![EntryStyle::RampAlongPass {
-                ramp_angle: 25.0_f64.to_radians(),
-            }],
-            ..options()
-        },
-    );
+    let (path, report, _) = make_path(&job, &env, &incoming, {
+        let mut policy = options();
+        policy.transfers.prefer_local_link = true;
+        policy.stock.local_clearance = true;
+        policy.transfers.max_stay_down_distance = Some(3.0);
+        policy.entry.styles = vec![EntryStyle::RampAlongPass {
+            ramp_angle: 25.0_f64.to_radians(),
+        }];
+        policy
+    });
     assert_eq!(report.pieces[1].incoming, LinkKind::StayDown);
     assert!(report.pieces[1].entry.is_some());
     assert!(audit(&path, &scene, &assembly, &incoming).unwrap() > 0.0);
@@ -895,16 +890,12 @@ fn simultaneous_passes_request_spherical_clearance_between_orientations() {
     ]);
     let mut job = job("simultaneous orientation transfer", &chart, &pattern);
     job.policy = &chipwise_camcore::axis::SolverAxes;
-    let (path, report, _) = make_path(
-        &job,
-        &env,
-        &stock,
-        LinkOptions {
-            max_stay_down_distance: Some(0.0),
-            direct_link_max_length: 0.0,
-            ..cutting_options()
-        },
-    );
+    let (path, report, _) = make_path(&job, &env, &stock, {
+        let mut policy = cutting_options();
+        policy.transfers.max_stay_down_distance = Some(0.0);
+        policy.transfers.direct_link_max_length = 0.0;
+        policy
+    });
     assert!(audit(&path, &scene, &cutter, &stock).unwrap() > 0.0);
     assert!(matches!(report.clearance, Clearance::Sphere { .. }));
     assert!(
@@ -1015,10 +1006,11 @@ fn mold_contact_trim_leaves_uncut_stock_in_the_gap() {
         // An off-window stock view runs the exact same part queries and establishes
         // that the low connector is admissible in the absence of machining stock.
         let air = box_stock(Point3::new(-15.0, 9.0, 0.0), Point3::new(-14.6, 9.4, 0.4));
-        let options = LinkOptions {
-            max_stay_down_distance: Some(2.0),
-            direct_link_max_length: 2.0,
-            ..cutting_options()
+        let options = {
+            let mut policy = cutting_options();
+            policy.transfers.max_stay_down_distance = Some(2.0);
+            policy.transfers.direct_link_max_length = 2.0;
+            policy
         };
         let resolved = resolve(&job, &env).unwrap();
         let (_, in_air) = StandardLinker::new(options.clone(), Some(&air))
@@ -1089,16 +1081,12 @@ fn mold_fixture_trim_prevents_low_transfer_through_the_jaw() {
             radius: 2.5,
         });
 
-        let (path, report, pieces) = make_path(
-            &job,
-            &env,
-            &blank,
-            LinkOptions {
-                max_stay_down_distance: Some(4.0),
-                direct_link_max_length: 4.0,
-                ..cutting_options()
-            },
-        );
+        let (path, report, pieces) = make_path(&job, &env, &blank, {
+            let mut policy = cutting_options();
+            policy.transfers.max_stay_down_distance = Some(4.0);
+            policy.transfers.direct_link_max_length = 4.0;
+            policy
+        });
         assert!(audit(&path, &scene, &cutter, &blank).unwrap() > 0.0);
         let gap = pieces
             .windows(2)
@@ -1264,7 +1252,7 @@ fn a_turn_about_the_bar_stays_at_the_first_clearance_rung() {
     let rows = Rows(passes);
     let job = job("two rows round a bar", &chart, &rows);
     let options = cutting_options();
-    let retract = options.retract_distance;
+    let retract = options.clearance.retract_distance;
     let (path, report, _) = make_path(&job, &env, &stock, options);
     assert!(audit(&path, &scene, &long, &stock).unwrap() > 0.0);
     let Clearance::Cylinder {

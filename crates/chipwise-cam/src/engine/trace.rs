@@ -1,9 +1,6 @@
 //! Authored tool-tip guide in the resolved operation chart.
 
-use chipwise_camcore::{
-    link::LinkOptions,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
-};
+use chipwise_camcore::pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection};
 use chipwise_contact::ContactBackend;
 use chipwise_geom::{Point2, Point3, PointIn, Polyline2};
 use chipwise_ops_prismatic::trace::{Engraving, Trace, TracePath, link_options};
@@ -215,16 +212,17 @@ impl NextPlanner for Planner {
             .map(|stroke| stroke.final_level)
             .fold(f64::INFINITY, f64::min);
         let pattern = Engraving(strokes);
-        let mut links = LinkOptions {
-            full_retract_between_pieces: input.geometry["trace_chains"]
+        let mut links = {
+            let mut policy = link_options();
+            policy.transfers.full_retract_between_pieces = input.geometry["trace_chains"]
                 .as_array()
-                .is_some_and(|v| v.len() > 1),
-            ..link_options()
+                .is_some_and(|v| v.len() > 1);
+            policy
         };
         let lead_record = leads_set.then(|| {
-            links.lead_in.clear();
-            links.lead_out.clear();
-            links.require_lateral_leads = true;
+            links.leads.inbound.clear();
+            links.leads.outbound.clear();
+            links.leads.require_lateral = true;
             leads.offer(&mut links, |_| None)
         });
         let mut planned = chain(

@@ -272,10 +272,19 @@ fn linked_preview_keeps_the_complete_cut_and_reports_the_machine_contacts() {
     job.depth = 0.05;
     let linker = StandardLinker::new(
         LinkOptions {
-            entry: vec![EntryStyle::Plunge],
-            lead_in: vec![LeadStyle::None],
-            stock_margin: 0.0,
-            ..LinkOptions::default()
+            entry: chipwise_camcore::link::EntryOptions {
+                styles: vec![EntryStyle::Plunge],
+                ..Default::default()
+            },
+            leads: chipwise_camcore::link::LeadOptions {
+                inbound: vec![LeadStyle::None],
+                ..Default::default()
+            },
+            stock: chipwise_camcore::link::StockOptions {
+                margin: 0.0,
+                ..Default::default()
+            },
+            ..Default::default()
         },
         None,
     );
@@ -387,10 +396,19 @@ fn rows_plan(
     job.depth = ROW_LEVEL;
     let linker = StandardLinker::new(
         LinkOptions {
-            entry: vec![EntryStyle::Plunge],
-            lead_in: vec![LeadStyle::None],
-            stock_margin: 0.0,
-            ..LinkOptions::default()
+            entry: chipwise_camcore::link::EntryOptions {
+                styles: vec![EntryStyle::Plunge],
+                ..Default::default()
+            },
+            leads: chipwise_camcore::link::LeadOptions {
+                inbound: vec![LeadStyle::None],
+                ..Default::default()
+            },
+            stock: chipwise_camcore::link::StockOptions {
+                margin: 0.0,
+                ..Default::default()
+            },
+            ..Default::default()
         },
         None,
     );

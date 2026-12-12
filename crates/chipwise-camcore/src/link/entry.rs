@@ -255,9 +255,9 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
         }];
     }
     let styles = if incoming {
-        &checks.options.lead_in
+        &checks.options.leads.inbound
     } else {
-        &checks.options.lead_out
+        &checks.options.leads.outbound
     };
     let mut candidates = Vec::new();
     let mut terminal = LeadSelection::Axial;
@@ -278,7 +278,7 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
             break;
         };
         for scale in LEAD_SCALES {
-            let sides = frame.sides(sample, checks.options.lead_side);
+            let sides = frame.sides(sample, checks.options.leads.side);
             for side in sides.into_iter().flatten().take(
                 if matches!(
                     style,
@@ -307,7 +307,7 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
         pass.split_after
     };
     if !wear
-        && (!checks.options.require_lateral_leads
+        && (!checks.options.leads.require_lateral
             || split.is_some_and(crate::pipeline::SplitReason::at_obstacle))
     {
         candidates.push(Lead {
@@ -347,7 +347,7 @@ pub(super) struct Access {
 }
 
 pub(super) fn air(checks: &Checks<'_, '_, '_>, pose: ToolPose) -> Result<bool, PlanError> {
-    if checks.station_air(pose, checks.options.stock_margin)? {
+    if checks.station_air(pose, checks.options.stock.margin)? {
         return Ok(true);
     }
     // A feed approach may terminate at the stock boundary. Match the swept
@@ -375,7 +375,7 @@ pub(super) fn axial_approach(
     // starts at the top of this same column, where the post has already
     // positioned the tool, as it does for the hole strategies that have
     // always rapid-positioned their first approach.
-    if !checks.options.allow_rapids_inside_stock_bound {
+    if !checks.options.stock.allow_rapids_inside_stock_bound {
         // Check the fed remainder and the scene first; only then prove the
         // rapid part, with the rapid margin.
         let split = |clear: ToolPose| {
@@ -400,7 +400,7 @@ pub(super) fn axial_approach(
         }
     }
     if checks.stock_clear(motion, false, 0.0)? && checks.line_clear(motion)? {
-        if checks.options.allow_rapids_inside_stock_bound {
+        if checks.options.stock.allow_rapids_inside_stock_bound {
             let clear = checks.rapid_axial_breakpoint(to, from)?;
             let rapid = Motion::line(from.tip, clear.tip, to.axis, MoveKind::Rapid);
             let plunge = Motion::line(clear.tip, to.tip, to.axis, MoveKind::Plunge);
@@ -409,12 +409,14 @@ pub(super) fn axial_approach(
         // The first posted block can start from the controller's tool-change
         // position. Only promote approaches whose start is established in
         // the same linked path.
-        let kind =
-            if has_previous_motion && checks.options.rapid_air_links && checks.air_rapid(motion)? {
-                MoveKind::Rapid
-            } else {
-                motion.kind
-            };
+        let kind = if has_previous_motion
+            && checks.options.transfers.rapid_air_links
+            && checks.air_rapid(motion)?
+        {
+            MoveKind::Rapid
+        } else {
+            motion.kind
+        };
         Ok(Some(vec![Motion { kind, ..motion }]))
     } else {
         Ok(None)
@@ -479,7 +481,7 @@ pub(super) fn through_air(
 /// stock margin. The live height field proposes it; a stock sweep proves it.
 fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanError> {
     let length = motion.curve.length();
-    let margin = checks.options.stock_margin;
+    let margin = checks.options.stock.margin;
     // Not worth the proofs where the whole move fed as a link would save
     // next to nothing.
     let kind = motion.kind;
@@ -491,7 +493,7 @@ fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanEr
         60.0 * (minutes(kind) - minutes(MoveKind::Link)) < AIR_MIN_SAVING_S
     };
     let skipped = skip(checks.job.feeds);
-    if let Some(log) = &checks.options.timing_log {
+    if let Some(log) = &checks.options.runtime.timing_log {
         log.keep(move |now| skip(now) == skipped);
     }
     if skipped {
@@ -701,7 +703,11 @@ pub(super) fn drop_beside_stock(
 ) -> Result<Option<Access>, PlanError> {
     let radius = checks.env.assembly.cutter().profile().max_radius();
     // A small cutter gives up two fifths of its radius at the most.
-    let rim = checks.options.drop_beside_stock_rim.min(0.4 * radius);
+    let rim = checks
+        .options
+        .transfers
+        .drop_beside_stock_rim
+        .min(0.4 * radius);
     let Some(live) = checks.live.filter(|_| rim > 0.0) else {
         return Ok(None);
     };
@@ -767,7 +773,7 @@ pub(super) fn drop_down_own_column(
     target: ToolPose,
 ) -> Option<Access> {
     let cutter = checks.env.assembly.cutter();
-    if checks.options.drop_beside_stock_rim <= 0.0
+    if checks.options.transfers.drop_beside_stock_rim <= 0.0
         || !matches!(
             cutter.shape(),
             CutterShape::Flat { .. }
@@ -823,8 +829,7 @@ pub(super) fn candidates(
     let target = lead.map_or_else(|| at(&samples[0]), |lead| lead.outer);
     let stock_top = checks.entry_stock_top(target) + 4.0 * CURVE_EPS;
     // The top of an entry is where travel arrives over the stock.
-    let rise =
-        (stock_top + checks.travel_margin(checks.options.stock_margin)).max(4.0 * CURVE_EPS);
+    let rise = (stock_top + checks.travel_margin(checks.options.stock.margin)).max(4.0 * CURVE_EPS);
     let cutter_radius = checks.env.assembly.cutter().profile().max_radius();
     let slope = |angle: f64| angle.tan();
     let ramp_rises = |footprint: &dyn Fn(f64) -> Option<f64>| {
@@ -837,7 +842,7 @@ pub(super) fn candidates(
         // an entry: the caller still sweeps the descent and its access
         // against stock and scene.
         let mut heights = Vec::with_capacity(6);
-        if let Some(limits) = checks.options.finish_stock {
+        if let Some(limits) = checks.options.stock.finish {
             let top = stock_top.max(4.0 * CURVE_EPS);
             let tolerance = checks.env.tolerance;
             heights.extend([
@@ -885,7 +890,7 @@ pub(super) fn candidates(
     };
     let diameter = 2.0 * checks.env.assembly.cutter().profile().max_radius();
     let mut choices = Vec::new();
-    let style = &checks.options.entry[index];
+    let style = &checks.options.entry.styles[index];
     // The linear portion of the selected lead supplies a checked ramp runway.
     // Other entry styles use the cut endpoint and its frame.
     if lead.is_some()
@@ -913,7 +918,7 @@ pub(super) fn candidates(
         } => {
             if let Some(frame) = frame {
                 let radius = diameter * radius_fraction;
-                let sides = frame.sides(&samples[0], checks.options.lead_side);
+                let sides = frame.sides(&samples[0], checks.options.leads.side);
                 let mut helices = Vec::new();
                 for side in sides.into_iter().flatten() {
                     // The cutter stays over a disc around the helix axis.
@@ -1143,12 +1148,12 @@ pub(super) fn candidates(
                     }
                 }
             }
-            if checks.options.stock_linking == super::StockLinking::Incoming {
+            if checks.options.stock.linking == super::StockLinking::Incoming {
                 // Try the shortest station provably outside the enclosure
                 // before spending a sweep on ambiguous stations near stock.
                 // The ramp and its approach still get their normal checks.
                 choices.sort_by_key(|choice| {
-                    !checks.station_outside_bound(choice.start, checks.options.stock_margin)
+                    !checks.station_outside_bound(choice.start, checks.options.stock.margin)
                 });
             }
         }
@@ -1164,9 +1169,9 @@ pub(super) fn candidates(
                 let above = raised(
                     opening,
                     (checks.entry_stock_top(opening)
-                        + checks.travel_margin(checks.options.stock_margin)
+                        + checks.travel_margin(checks.options.stock.margin)
                         + 4.0 * CURVE_EPS)
-                        .max(checks.options.min_lift_height),
+                        .max(checks.options.transfers.min_lift_height),
                 );
                 if let Some(mut approach) = axial_approach(checks, above, opening, false)? {
                     approach.extend(Motion::line(point, target.tip, target.axis, MoveKind::Ramp));
@@ -1202,7 +1207,7 @@ pub(super) fn fixture_ramps(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass) ->
         return Vec::new();
     }
     let rise = (checks.entry_stock_top(target)
-        + checks.travel_margin(checks.options.stock_margin)
+        + checks.travel_margin(checks.options.stock.margin)
         + 4.0 * CURVE_EPS)
         .max(4.0 * CURVE_EPS);
     let run = rise / 8.0_f64.to_radians().tan();

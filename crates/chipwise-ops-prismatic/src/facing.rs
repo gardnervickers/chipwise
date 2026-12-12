@@ -99,13 +99,22 @@ const MAX_ROWS: usize = 1_000_000;
 /// Link through the row's programmed air entry, with full retracts for one-way cuts.
 pub fn link_options(direction: LineDirection) -> LinkOptions {
     LinkOptions {
-        entry: Vec::new(),
-        exterior_row_links: true,
-        full_retract_between_pieces: direction == LineDirection::OneWay,
-        // Row starts carry the air gap explicitly. Clearances for the
-        // shorter exit are checked at the operation's geometric tolerance.
-        stock_margin: 0.0,
-        ..LinkOptions::default()
+        entry: chipwise_camcore::link::EntryOptions {
+            styles: Vec::new(),
+            ..Default::default()
+        },
+        transfers: chipwise_camcore::link::TransferOptions {
+            exterior_row_links: true,
+            full_retract_between_pieces: direction == LineDirection::OneWay,
+            ..Default::default()
+        },
+        stock: chipwise_camcore::link::StockOptions {
+            // Row starts carry the air gap explicitly. Clearances for the
+            // shorter exit are checked at the operation's geometric tolerance.
+            margin: 0.0,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 

@@ -215,8 +215,8 @@ impl Strategy for ConeFacing {
         strategy::builtin(OpKind::Facing).plan(input, &|op, mut links| {
             let mut framed = op.with_frame(&Cone, &ConeLead, None)?;
             framed.projection = Projection::CheckOnly;
-            links.entry = vec![EntryStyle::FromOutsideStock { max_distance: 14.0 }];
-            links.exterior_row_links = false;
+            links.entry.styles = vec![EntryStyle::FromOutsideStock { max_distance: 14.0 }];
+            links.transfers.exterior_row_links = false;
             chain(&framed.with_pattern(&ConePass).as_input(), links)
         })
     }

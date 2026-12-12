@@ -1,13 +1,21 @@
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    f64::consts::{FRAC_PI_2, PI},
+    fmt,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use super::PieceLinkReport;
 
 use chipwise_geom::{Point3, Unit3};
 use chipwise_toolpath::Clearance;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, MapAccess, SeqAccess, Visitor},
+    ser::SerializeStruct,
+};
 
 /// Scheduling preference subject to depth overlap and same-pass precedence.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,7 +121,7 @@ impl PartialEq for LeadLog {
 
 /// How the linker chooses the way from one piece to the next, among the
 /// ways its checks find clear. Full retraction is
-/// [`LinkOptions::full_retract_between_pieces`].
+/// [`TransferOptions::full_retract_between_pieces`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Between {
@@ -276,115 +284,94 @@ pub enum EntryStyle {
     Plunge,
 }
 
-/// Shared linking parameters. Missing fields take the defaults documented here.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+/// Shared linking parameters, grouped by purpose. Each group documents its
+/// defaults.
+///
+/// Jobs and fingerprints see one flat struct named `LinkOptions`, keyed by
+/// the table at the end of this module. Missing keys keep their defaults,
+/// unknown or repeated keys are refused, and observers are never written.
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct LinkOptions {
+    /// Which stock the linker certifies against, and how close it may go.
+    pub stock: StockOptions,
+    /// Order and direction of pieces, and which may be left out.
+    pub schedule: ScheduleOptions,
+    /// Lateral leads onto and off each pass.
+    pub leads: LeadOptions,
+    /// Ways into solid stock.
+    pub entry: EntryOptions,
+    /// Connections between pieces below the clearance surface.
+    pub transfers: TransferOptions,
+    /// Clearance surface and the retract heights around it.
+    pub clearance: ClearanceOptions,
+    /// Runtime entry probes and decision logs, excluded from the job format.
+    pub runtime: LinkRuntime,
+}
+
+/// Stock snapshot, finishing engagement limits and stock clearance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StockOptions {
     /// Stock policy for this operation. Default is rolling replay.
-    pub stock_linking: StockLinking,
+    pub linking: StockLinking,
     /// Refuse cuts that exceed the configured engagement limits. Rolling
     /// stock certifies each pass against the preceding replay.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub finish_stock: Option<FinishStockLimits>,
+    pub finish: Option<FinishStockLimits>,
     /// Measure wall finish stock by radial thickness from the cutter rim.
     /// The axial limit applies within the remaining inner disc of the cutter.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub finish_wall_stock: bool,
+    pub finish_wall: bool,
     /// Use local swept-band exclusion when supported by the current stock
     /// snapshot. Inconclusive bounds decline the candidate.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub local_stock_clearance: bool,
-    /// Check entries in an initial prefix without returning motion. Use with
-    /// incoming stock and a fixed-axis pattern sorted by descending depth
-    /// and increasing pass ID throughout the full operation.
-    #[serde(skip)]
-    pub entry_probe: Option<EntryProbe>,
-    /// Record the accepted lead choices here. It changes no decision.
-    #[serde(skip)]
-    pub lead_log: Option<LeadLog>,
-    /// Keep the linker's decisions that depend on the operation feeds.
-    #[serde(skip)]
-    pub timing_log: Option<super::TimingLog>,
+    pub local_clearance: bool,
+    /// Clearance to uncut stock in mm. The default of 0.4 is twice the roughing planner pitch.
+    pub margin: f64,
+    /// Permit lateral rapids within the original stock bound when the stock
+    /// is proved clear, and search the stock sweep for the height where an
+    /// axial move changes between rapid and feed. Default is false: axial
+    /// moves take that height from the live stock under the tool.
+    pub allow_rapids_inside_stock_bound: bool,
+}
+
+impl Default for StockOptions {
+    fn default() -> Self {
+        Self {
+            linking: StockLinking::Rolling,
+            finish: None,
+            finish_wall: false,
+            local_clearance: false,
+            margin: 0.4,
+            allow_rapids_inside_stock_bound: false,
+        }
+    }
+}
+
+impl StockOptions {
+    fn valid(&self, ordering: OrderingMode) -> bool {
+        nonnegative(self.margin)
+            && (!self.finish_wall || self.finish.is_some())
+            && self.finish.is_none_or(|limit| {
+                (self.linking == StockLinking::Incoming
+                    || self.finish_wall
+                    || ordering == OrderingMode::AsPrepared)
+                    && nonnegative(limit.skin_mm)
+                    && (positive(limit.max_depth_mm)
+                        || (self.finish_wall && limit.max_depth_mm == 0.0))
+                    && limit.skin_mm <= limit.max_depth_mm
+                    && positive(limit.max_width_mm)
+            })
+    }
+}
+
+/// Piece order and direction, and which pieces may be left out.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ScheduleOptions {
     /// Piece scheduling preference. Default is AsGiven.
     pub ordering: OrderingMode,
     /// Permit reversal of eligible passes when either milling direction is allowed. Default is false.
     pub allow_reverse: bool,
     /// Balance closed rings in scheduled order when reversal is permitted.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub winding_balance: Option<WindingBalance>,
-    /// Lead-in styles, in priority order. Default is no lateral lead.
-    pub lead_in: Vec<LeadStyle>,
-    /// Lead-out styles, in priority order. Default is no lateral lead.
-    pub lead_out: Vec<LeadStyle>,
-    /// Prefer checked connections at cut endpoints and nearby air-entry stations.
-    /// Uncompensated passes that allow bare endpoints try those before lateral leads.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub prefer_local_link: bool,
-    /// Preferred side for horizontal lead motion. Default is automatic.
-    pub lead_side: LeadSide,
-    /// Require a lateral lead on intact ends of a pass. Ends trimmed at a
-    /// fixture or collision may use a checked axial approach or departure.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub require_lateral_leads: bool,
-    /// Permit a lead's cutting surfaces to enter stock. Its outer endpoint
-    /// must be in air, and the entire lead still clears the part, fixtures,
-    /// and non-cutting tool surfaces. Default is false.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub cutting_leads: bool,
-    /// Solid-stock entries. Default is a 0.6-diameter helix at 3°, then
-    /// a straight ramp, a zigzag ramp, an outside entry up to 20 mm and a
-    /// plunge if the tool is a drill.
-    pub entry: Vec<EntryStyle>,
-    /// Longest stay-down transfer in mm. Default is none: how long a
-    /// stay-down may be is left to [`Self::between`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_stay_down_distance: Option<f64>,
-    /// How the way between pieces is chosen when it is not a full retract.
-    #[serde(skip_serializing_if = "is_default")]
-    pub between: Between,
-    /// Height of the local lift in mm. Default is 1.
-    pub min_lift_height: f64,
-    /// Gap between a minimum-lift transfer and the stock top under its
-    /// endpoints, in mm, beyond the stock margin. A transfer that only
-    /// reaches the stock top can rub a finished top face. Default is 0.
-    pub min_lift_stock_gap: f64,
-    /// Try a tangent-matched fed spline between consecutive pieces at the same
-    /// tool orientation. An unavailable or uncleared spline leaves the other
-    /// connector choices available. Default is false.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub spline_stay_down: bool,
-    /// Stay-down tip profile. Default is lift/line/drop.
-    pub lift_profile: LiftProfile,
-    /// Join consecutive rows running out into air at their common depth.
-    /// Automatic considers a straight link only outside the stock and
-    /// obstacle enclosures. Stay low can also try a swept stock check.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub exterior_row_links: bool,
-    /// Maximum direct fed link length in mm. Default is 2.
-    pub direct_link_max_length: f64,
-    /// Widest band of stock in mm, measured in from the cutter's rim, that
-    /// a straight fed drop onto the start of a pass may shave on its way
-    /// down, as beside a wall that still carries its finishing allowance.
-    /// The cutter inside that band must be proved clear of stock down to
-    /// the skin over the start. Default is 0, which never drops this way.
-    #[serde(skip_serializing_if = "is_zero")]
-    pub drop_beside_stock_rim: f64,
-    /// Longest step in mm that may be cut straight from the end of one
-    /// piece to the start of the next, as between rows that cut both ways.
-    /// Its flutes may meet stock; a longer or blocked step is linked
-    /// through air. Default is 0, which never cuts a step.
-    #[serde(skip_serializing_if = "is_zero")]
-    pub cutting_step_max_length: f64,
-    /// Require a transfer on the retract surface between pieces, bypassing
-    /// direct links, stay-down links and local lifts. Default is false.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub full_retract_between_pieces: bool,
-    /// Skip the automatic back-and-forth ramp on a fixture-trimmed path.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub disable_fixture_ramps: bool,
     /// Omit a piece with no certified entry. All pieces must use incoming
     /// stock, so a later piece cannot depend on material the omission leaves.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub allow_partial_coverage: bool,
     /// Leave out a piece that cannot be entered, linked or cleared, after
     /// any retry against the stock its accepted predecessors leave, and
@@ -392,188 +379,57 @@ pub struct LinkOptions {
     /// comment. Later pieces are still checked against the material the
     /// omission leaves. When every piece is left out, linking refuses with
     /// the first, whose `left_out` lists them all. Default is false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_unlinkable: bool,
-    /// Clearance surface selection. Default is automatic.
-    pub clearance: ClearanceChoice,
-    /// Point on the minimum transfer plane for automatic fixed-axis links.
-    /// Its projection onto the tool axis is the minimum height for full
-    /// approach, transfer and retract, including the retract separation.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub minimum_transfer_plane_point: Option<Point3>,
-    /// Point on the lowest plane the retract surface may lie under, as over
-    /// blocks the user placed above the stock. Unlike the minimum transfer
-    /// plane, it leaves lower transfers wherever they are proved clear.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retract_floor_point: Option<Point3>,
-    /// Point on the lowest plane fixed-axis hole cycles move between holes
-    /// at. A move between holes whose R plane is below it goes by the
-    /// cycles' initial plane instead. Unlike the minimum transfer plane it
-    /// works with an explicit clearance, which is that initial plane.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cycle_transfer_floor_point: Option<Point3>,
-    /// Minimum gap from the support envelope in mm. Default is 2.
-    pub safe_distance: f64,
-    /// Additional separation when withdrawing to the clearance surface. Default is 3 mm.
-    pub retract_distance: f64,
-    /// Axis angle above which a connector requires a reposition. Default is 10°.
-    pub reposition_axis_change: f64,
-    /// Clearance to uncut stock in mm. The default of 0.4 is twice the roughing planner pitch.
-    pub stock_margin: f64,
-    /// Permit lateral rapids within the original stock bound when the stock
-    /// is proved clear, and search the stock sweep for the height where an
-    /// axial move changes between rapid and feed. Default is false: axial
-    /// moves take that height from the live stock under the tool.
-    pub allow_rapids_inside_stock_bound: bool,
-    /// Use rapid for certified air moves and consider an air transfer for
-    /// long retraces between previously cut flat-tool stations.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub rapid_air_links: bool,
-    /// Travel feed in mm/min for linked motions whose complete tool sweep
-    /// clears the incoming stock by the travel margin. Default is the link feed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub air_feed_mm_min: Option<f64>,
-    /// Time transfers with exact corners when the post overrides the
-    /// controller's default blending on links.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub exact_link_corners: bool,
-    /// Periodically withdraw from deep enclosed flat-tool roughing cuts.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub chip_clearance: bool,
-    /// Rejoin the pieces of a prepared-entry pass that resolution split at a
-    /// contact transition or an uncertified contact interval, with a fed cut
-    /// up to the stay-down distance, keeping the tool down. The join is
-    /// checked against the part, fixtures and holder; the pass's own earlier
-    /// cuts account for the stock. Default is false.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub join_contact_transitions: bool,
 }
 
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
+impl ScheduleOptions {
+    fn valid(&self, linking: StockLinking) -> bool {
+        !self.allow_partial_coverage || linking == StockLinking::Incoming
+    }
 }
 
-fn is_zero(value: &f64) -> bool {
-    *value == 0.0
+/// Lateral leads onto and off each pass.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeadOptions {
+    /// Lead-in styles, in priority order. Default is no lateral lead.
+    pub inbound: Vec<LeadStyle>,
+    /// Lead-out styles, in priority order. Default is no lateral lead.
+    pub outbound: Vec<LeadStyle>,
+    /// Preferred side for horizontal lead motion. Default is automatic.
+    pub side: LeadSide,
+    /// Require a lateral lead on intact ends of a pass. Ends trimmed at a
+    /// fixture or collision may use a checked axial approach or departure.
+    pub require_lateral: bool,
+    /// Permit a lead's cutting surfaces to enter stock. Its outer endpoint
+    /// must be in air, and the entire lead still clears the part, fixtures,
+    /// and non-cutting tool surfaces. Default is false.
+    pub cutting: bool,
 }
 
-impl Default for LinkOptions {
+impl Default for LeadOptions {
     fn default() -> Self {
-        let ramp_angle = 3.0_f64.to_radians();
         Self {
-            stock_linking: StockLinking::Rolling,
-            finish_stock: None,
-            finish_wall_stock: false,
-            local_stock_clearance: false,
-            entry_probe: None,
-            lead_log: None,
-            timing_log: None,
-            ordering: OrderingMode::AsGiven,
-            allow_reverse: false,
-            winding_balance: None,
-            lead_in: vec![LeadStyle::None],
-            lead_out: vec![LeadStyle::None],
-            prefer_local_link: false,
-            lead_side: LeadSide::Auto,
-            require_lateral_leads: false,
-            cutting_leads: false,
-            entry: vec![
-                EntryStyle::Helix {
-                    radius_fraction: 0.6,
-                    ramp_angle,
-                },
-                EntryStyle::RampAlongPass { ramp_angle },
-                EntryStyle::RampZigzag { ramp_angle },
-                EntryStyle::FromOutsideStock { max_distance: 20.0 },
-                EntryStyle::Plunge,
-            ],
-            max_stay_down_distance: None,
-            between: Between::Quickest,
-            min_lift_height: 1.0,
-            min_lift_stock_gap: 0.0,
-            spline_stay_down: false,
-            lift_profile: LiftProfile::LiftLineDrop,
-            exterior_row_links: false,
-            direct_link_max_length: 2.0,
-            drop_beside_stock_rim: 0.0,
-            cutting_step_max_length: 0.0,
-            full_retract_between_pieces: false,
-            disable_fixture_ramps: false,
-            allow_partial_coverage: false,
-            skip_unlinkable: false,
-            clearance: ClearanceChoice::Auto,
-            minimum_transfer_plane_point: None,
-            retract_floor_point: None,
-            cycle_transfer_floor_point: None,
-            safe_distance: 2.0,
-            retract_distance: 3.0,
-            reposition_axis_change: 10.0_f64.to_radians(),
-            stock_margin: 0.4,
-            allow_rapids_inside_stock_bound: false,
-            rapid_air_links: false,
-            air_feed_mm_min: None,
-            exact_link_corners: false,
-            chip_clearance: false,
-            join_contact_transitions: false,
+            inbound: vec![LeadStyle::None],
+            outbound: vec![LeadStyle::None],
+            side: LeadSide::Auto,
+            require_lateral: false,
+            cutting: false,
         }
     }
 }
 
-impl LinkOptions {
-    /// Longest stay-down transfer, in mm.
-    pub(super) fn stay_down_reach(&self) -> f64 {
-        self.max_stay_down_distance.unwrap_or(f64::INFINITY)
-    }
-
-    pub(super) fn valid(&self) -> bool {
-        let positive = |v: f64| v.is_finite() && v > 0.0;
-        let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
-        let angle = |v: f64| positive(v) && v < std::f64::consts::FRAC_PI_2;
-        [
-            self.max_stay_down_distance.unwrap_or(0.0),
-            self.direct_link_max_length,
-            self.cutting_step_max_length,
-            self.drop_beside_stock_rim,
-            self.safe_distance,
-            self.retract_distance,
-            self.stock_margin,
-        ]
-        .into_iter()
-        .all(nonnegative)
+impl LeadOptions {
+    fn valid(&self) -> bool {
+        (!self.require_lateral
+            || [&self.inbound, &self.outbound].into_iter().all(|styles| {
+                styles
+                    .first()
+                    .is_some_and(|style| *style != LeadStyle::None)
+            }))
             && self
-                .minimum_transfer_plane_point
-                .is_none_or(|point| point.is_finite() && self.clearance == ClearanceChoice::Auto)
-            && self
-                .retract_floor_point
-                .is_none_or(|point| point.is_finite() && self.clearance == ClearanceChoice::Auto)
-            && self.cycle_transfer_floor_point.is_none_or(|point| point.is_finite())
-            && (!self.allow_partial_coverage || self.stock_linking == StockLinking::Incoming)
-            && (!self.finish_wall_stock || self.finish_stock.is_some())
-            && (!self.require_lateral_leads
-                || [&self.lead_in, &self.lead_out].into_iter().all(|styles| {
-                    styles
-                        .first()
-                        .is_some_and(|style| *style != LeadStyle::None)
-                }))
-            && self.finish_stock.is_none_or(|limit| {
-                (self.stock_linking == StockLinking::Incoming
-                    || self.finish_wall_stock
-                    || self.ordering == OrderingMode::AsPrepared)
-                    && nonnegative(limit.skin_mm)
-                    && (positive(limit.max_depth_mm)
-                        || (self.finish_wall_stock && limit.max_depth_mm == 0.0))
-                    && limit.skin_mm <= limit.max_depth_mm
-                    && positive(limit.max_width_mm)
-            })
-            && self.air_feed_mm_min.is_none_or(positive)
-            && positive(self.min_lift_height)
-            && nonnegative(self.min_lift_stock_gap)
-            && nonnegative(self.reposition_axis_change)
-            && self.reposition_axis_change < std::f64::consts::PI
-            && self
-                .lead_in
+                .inbound
                 .iter()
-                .chain(&self.lead_out)
+                .chain(&self.outbound)
                 .all(|style| match *style {
                     LeadStyle::TangentArc { radius, .. } => positive(radius),
                     LeadStyle::TangentArcWithLine { radius, length } => {
@@ -589,23 +445,399 @@ impl LinkOptions {
                             .into_iter()
                             .all(nonnegative)
                             && (positive(shape.radius) || positive(shape.line_length))
-                            && (shape.radius == 0.0
-                                || (positive(shape.sweep) && shape.sweep <= std::f64::consts::PI))
+                            && (shape.radius == 0.0 || (positive(shape.sweep) && shape.sweep <= PI))
                     }
                     LeadStyle::None => true,
                 })
-            && self.entry.iter().all(|style| match style {
-                EntryStyle::Helix {
-                    radius_fraction,
-                    ramp_angle,
-                } => positive(*radius_fraction) && angle(*ramp_angle),
-                EntryStyle::RampAlongPass { ramp_angle }
-                | EntryStyle::RampBeforePass { ramp_angle }
-                | EntryStyle::RampZigzag { ramp_angle }
-                | EntryStyle::RampFollowingPass { ramp_angle } => angle(*ramp_angle),
-                EntryStyle::FromOutsideStock { max_distance } => positive(*max_distance),
-                EntryStyle::Predrilled { points } => points.iter().all(|p| p.is_finite()),
-                EntryStyle::Plunge => true,
-            })
     }
+}
+
+/// Ways into solid stock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntryOptions {
+    /// Solid-stock entries. Default is a 0.6-diameter helix at 3°, then
+    /// a straight ramp, a zigzag ramp, an outside entry up to 20 mm and a
+    /// plunge if the tool is a drill.
+    pub styles: Vec<EntryStyle>,
+    /// Skip the automatic back-and-forth ramp on a fixture-trimmed path.
+    pub disable_fixture_ramps: bool,
+}
+
+impl Default for EntryOptions {
+    fn default() -> Self {
+        let ramp_angle = 3.0_f64.to_radians();
+        Self {
+            styles: vec![
+                EntryStyle::Helix {
+                    radius_fraction: 0.6,
+                    ramp_angle,
+                },
+                EntryStyle::RampAlongPass { ramp_angle },
+                EntryStyle::RampZigzag { ramp_angle },
+                EntryStyle::FromOutsideStock { max_distance: 20.0 },
+                EntryStyle::Plunge,
+            ],
+            disable_fixture_ramps: false,
+        }
+    }
+}
+
+impl EntryOptions {
+    fn valid(&self) -> bool {
+        self.styles.iter().all(|style| match style {
+            EntryStyle::Helix {
+                radius_fraction,
+                ramp_angle,
+            } => positive(*radius_fraction) && angle(*ramp_angle),
+            EntryStyle::RampAlongPass { ramp_angle }
+            | EntryStyle::RampBeforePass { ramp_angle }
+            | EntryStyle::RampZigzag { ramp_angle }
+            | EntryStyle::RampFollowingPass { ramp_angle } => angle(*ramp_angle),
+            EntryStyle::FromOutsideStock { max_distance } => positive(*max_distance),
+            EntryStyle::Predrilled { points } => points.iter().all(|p| p.is_finite()),
+            EntryStyle::Plunge => true,
+        })
+    }
+}
+
+/// Connections between pieces that stay below the clearance surface, and
+/// the feeds and timing of linked motion.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransferOptions {
+    /// Prefer checked connections at cut endpoints and nearby air-entry stations.
+    /// Uncompensated passes that allow bare endpoints try those before lateral leads.
+    pub prefer_local_link: bool,
+    /// Longest stay-down transfer in mm. Default is none: how long a
+    /// stay-down may be is left to [`Self::between`].
+    pub max_stay_down_distance: Option<f64>,
+    /// How the way between pieces is chosen when it is not a full retract.
+    pub between: Between,
+    /// Height of the local lift in mm. Default is 1.
+    pub min_lift_height: f64,
+    /// Gap between a minimum-lift transfer and the stock top under its
+    /// endpoints, in mm, beyond the stock margin. A transfer that only
+    /// reaches the stock top can rub a finished top face. Default is 0.
+    pub min_lift_stock_gap: f64,
+    /// Try a tangent-matched fed spline between consecutive pieces at the same
+    /// tool orientation. An unavailable or uncleared spline leaves the other
+    /// connector choices available. Default is false.
+    pub spline_stay_down: bool,
+    /// Stay-down tip profile. Default is lift/line/drop.
+    pub lift_profile: LiftProfile,
+    /// Join consecutive rows running out into air at their common depth.
+    /// Automatic considers a straight link only outside the stock and
+    /// obstacle enclosures. Stay low can also try a swept stock check.
+    pub exterior_row_links: bool,
+    /// Maximum direct fed link length in mm. Default is 2.
+    pub direct_link_max_length: f64,
+    /// Widest band of stock in mm, measured in from the cutter's rim, that
+    /// a straight fed drop onto the start of a pass may shave on its way
+    /// down, as beside a wall that still carries its finishing allowance.
+    /// The cutter inside that band must be proved clear of stock down to
+    /// the skin over the start. Default is 0, which never drops this way.
+    pub drop_beside_stock_rim: f64,
+    /// Longest step in mm that may be cut straight from the end of one
+    /// piece to the start of the next, as between rows that cut both ways.
+    /// Its flutes may meet stock; a longer or blocked step is linked
+    /// through air. Default is 0, which never cuts a step.
+    pub cutting_step_max_length: f64,
+    /// Require a transfer on the retract surface between pieces, bypassing
+    /// direct links, stay-down links and local lifts. Default is false.
+    pub full_retract_between_pieces: bool,
+    /// Use rapid for certified air moves and consider an air transfer for
+    /// long retraces between previously cut flat-tool stations.
+    pub rapid_air_links: bool,
+    /// Travel feed in mm/min for linked motions whose complete tool sweep
+    /// clears the incoming stock by the travel margin. Default is the link feed.
+    pub air_feed_mm_min: Option<f64>,
+    /// Time transfers with exact corners when the post overrides the
+    /// controller's default blending on links.
+    pub exact_link_corners: bool,
+    /// Periodically withdraw from deep enclosed flat-tool roughing cuts.
+    pub chip_clearance: bool,
+    /// Rejoin the pieces of a prepared-entry pass that resolution split at a
+    /// contact transition or an uncertified contact interval, with a fed cut
+    /// up to the stay-down distance, keeping the tool down. The join is
+    /// checked against the part, fixtures and holder; the pass's own earlier
+    /// cuts account for the stock. Default is false.
+    pub join_contact_transitions: bool,
+}
+
+impl Default for TransferOptions {
+    fn default() -> Self {
+        Self {
+            prefer_local_link: false,
+            max_stay_down_distance: None,
+            between: Between::Quickest,
+            min_lift_height: 1.0,
+            min_lift_stock_gap: 0.0,
+            spline_stay_down: false,
+            lift_profile: LiftProfile::LiftLineDrop,
+            exterior_row_links: false,
+            direct_link_max_length: 2.0,
+            drop_beside_stock_rim: 0.0,
+            cutting_step_max_length: 0.0,
+            full_retract_between_pieces: false,
+            rapid_air_links: false,
+            air_feed_mm_min: None,
+            exact_link_corners: false,
+            chip_clearance: false,
+            join_contact_transitions: false,
+        }
+    }
+}
+
+impl TransferOptions {
+    fn valid(&self) -> bool {
+        [
+            self.max_stay_down_distance.unwrap_or(0.0),
+            self.direct_link_max_length,
+            self.cutting_step_max_length,
+            self.drop_beside_stock_rim,
+            self.min_lift_stock_gap,
+        ]
+        .into_iter()
+        .all(nonnegative)
+            && self.air_feed_mm_min.is_none_or(positive)
+            && positive(self.min_lift_height)
+    }
+}
+
+/// Clearance surface and the retract heights around it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClearanceOptions {
+    /// Clearance surface selection. Default is automatic.
+    pub surface: ClearanceChoice,
+    /// Point on the minimum transfer plane for automatic fixed-axis links.
+    /// Its projection onto the tool axis is the minimum height for full
+    /// approach, transfer and retract, including the retract separation.
+    pub minimum_transfer_plane_point: Option<Point3>,
+    /// Point on the lowest plane the retract surface may lie under, as over
+    /// blocks the user placed above the stock. Unlike the minimum transfer
+    /// plane, it leaves lower transfers wherever they are proved clear.
+    pub retract_floor_point: Option<Point3>,
+    /// Point on the lowest plane fixed-axis hole cycles move between holes
+    /// at. A move between holes whose R plane is below it goes by the
+    /// cycles' initial plane instead. Unlike the minimum transfer plane it
+    /// works with an explicit clearance, which is that initial plane.
+    pub cycle_transfer_floor_point: Option<Point3>,
+    /// Minimum gap from the support envelope in mm. Default is 2.
+    pub safe_distance: f64,
+    /// Additional separation when withdrawing to the clearance surface. Default is 3 mm.
+    pub retract_distance: f64,
+    /// Axis angle above which a connector requires a reposition. Default is 10°.
+    pub reposition_axis_change: f64,
+}
+
+impl Default for ClearanceOptions {
+    fn default() -> Self {
+        Self {
+            surface: ClearanceChoice::Auto,
+            minimum_transfer_plane_point: None,
+            retract_floor_point: None,
+            cycle_transfer_floor_point: None,
+            safe_distance: 2.0,
+            retract_distance: 3.0,
+            reposition_axis_change: 10.0_f64.to_radians(),
+        }
+    }
+}
+
+impl ClearanceOptions {
+    fn valid(&self) -> bool {
+        let automatic = |point: Point3| point.is_finite() && self.surface == ClearanceChoice::Auto;
+        [self.safe_distance, self.retract_distance]
+            .into_iter()
+            .all(nonnegative)
+            && self.minimum_transfer_plane_point.is_none_or(automatic)
+            && self.retract_floor_point.is_none_or(automatic)
+            && self
+                .cycle_transfer_floor_point
+                .is_none_or(|point| point.is_finite())
+            && nonnegative(self.reposition_axis_change)
+            && self.reposition_axis_change < PI
+    }
+}
+
+/// Runtime entry probes and decision logs. They are never serialized.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct LinkRuntime {
+    /// Check entries in an initial prefix without returning motion. Use with
+    /// incoming stock and a fixed-axis pattern sorted by descending depth
+    /// and increasing pass ID throughout the full operation.
+    pub entry_probe: Option<EntryProbe>,
+    /// Record the accepted lead choices here. It changes no decision.
+    pub lead_log: Option<LeadLog>,
+    /// Keep the linker's decisions that depend on the operation feeds.
+    pub timing_log: Option<super::TimingLog>,
+}
+
+impl LinkOptions {
+    /// Longest stay-down transfer, in mm.
+    pub(super) fn stay_down_reach(&self) -> f64 {
+        self.transfers
+            .max_stay_down_distance
+            .unwrap_or(f64::INFINITY)
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        self.stock.valid(self.schedule.ordering)
+            && self.schedule.valid(self.stock.linking)
+            && self.leads.valid()
+            && self.entry.valid()
+            && self.transfers.valid()
+            && self.clearance.valid()
+    }
+}
+
+fn positive(value: f64) -> bool {
+    value.is_finite() && value > 0.0
+}
+
+fn nonnegative(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
+}
+
+fn angle(value: f64) -> bool {
+    positive(value) && value < FRAC_PI_2
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+/// Writes and reads [`LinkOptions`] as one flat struct named `LinkOptions`,
+/// with the listed keys in the listed order, each optionally left out when
+/// its predicate holds. This order and these names are the job format and
+/// the fingerprint input; changing either changes every fingerprint.
+macro_rules! flat_wire {
+    (@len $value:expr) => {
+        1
+    };
+    (@len $value:expr, $skip:path) => {
+        usize::from(!$skip($value))
+    };
+    (@write $state:ident, $key:ident, $value:expr) => {
+        $state.serialize_field(stringify!($key), $value)?
+    };
+    (@write $state:ident, $key:ident, $value:expr, $skip:path) => {
+        if $skip($value) {
+            $state.skip_field(stringify!($key))?
+        } else {
+            $state.serialize_field(stringify!($key), $value)?
+        }
+    };
+    ($($key:ident: $group:ident.$field:ident $(if $skip:path)?,)+) => {
+        const FIELDS: &[&str] = &[$(stringify!($key)),+];
+
+        #[allow(non_camel_case_types)]
+        #[derive(Clone, Copy, Deserialize)]
+        #[serde(field_identifier)]
+        enum Field {
+            $($key),+
+        }
+
+        impl Serialize for LinkOptions {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let len = 0 $(+ flat_wire!(@len &self.$group.$field $(, $skip)?))+;
+                let mut state = serializer.serialize_struct("LinkOptions", len)?;
+                $(flat_wire!(@write state, $key, &self.$group.$field $(, $skip)?);)+
+                state.end()
+            }
+        }
+
+        impl<'de> Deserialize<'de> for LinkOptions {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Flat;
+
+                impl<'de> Visitor<'de> for Flat {
+                    type Value = LinkOptions;
+
+                    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                        f.write_str("struct LinkOptions")
+                    }
+
+                    fn visit_seq<A: SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> Result<LinkOptions, A::Error> {
+                        let mut options = LinkOptions::default();
+                        $(match seq.next_element()? {
+                            Some(value) => options.$group.$field = value,
+                            None => return Ok(options),
+                        })+
+                        Ok(options)
+                    }
+
+                    fn visit_map<A: MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<LinkOptions, A::Error> {
+                        let mut options = LinkOptions::default();
+                        let mut seen = [false; FIELDS.len()];
+                        while let Some(field) = map.next_key::<Field>()? {
+                            if std::mem::replace(&mut seen[field as usize], true) {
+                                return Err(de::Error::duplicate_field(FIELDS[field as usize]));
+                            }
+                            match field {
+                                $(Field::$key => options.$group.$field = map.next_value()?,)+
+                            }
+                        }
+                        Ok(options)
+                    }
+                }
+
+                deserializer.deserialize_struct("LinkOptions", FIELDS, Flat)
+            }
+        }
+    };
+}
+
+flat_wire! {
+    stock_linking: stock.linking,
+    finish_stock: stock.finish if Option::is_none,
+    finish_wall_stock: stock.finish_wall if std::ops::Not::not,
+    local_stock_clearance: stock.local_clearance if std::ops::Not::not,
+    ordering: schedule.ordering,
+    allow_reverse: schedule.allow_reverse,
+    winding_balance: schedule.winding_balance if Option::is_none,
+    lead_in: leads.inbound,
+    lead_out: leads.outbound,
+    prefer_local_link: transfers.prefer_local_link if std::ops::Not::not,
+    lead_side: leads.side,
+    require_lateral_leads: leads.require_lateral if std::ops::Not::not,
+    cutting_leads: leads.cutting if std::ops::Not::not,
+    entry: entry.styles,
+    max_stay_down_distance: transfers.max_stay_down_distance if Option::is_none,
+    between: transfers.between if is_default,
+    min_lift_height: transfers.min_lift_height,
+    min_lift_stock_gap: transfers.min_lift_stock_gap,
+    spline_stay_down: transfers.spline_stay_down if std::ops::Not::not,
+    lift_profile: transfers.lift_profile,
+    exterior_row_links: transfers.exterior_row_links if std::ops::Not::not,
+    direct_link_max_length: transfers.direct_link_max_length,
+    drop_beside_stock_rim: transfers.drop_beside_stock_rim if is_zero,
+    cutting_step_max_length: transfers.cutting_step_max_length if is_zero,
+    full_retract_between_pieces: transfers.full_retract_between_pieces if std::ops::Not::not,
+    disable_fixture_ramps: entry.disable_fixture_ramps if std::ops::Not::not,
+    allow_partial_coverage: schedule.allow_partial_coverage if std::ops::Not::not,
+    skip_unlinkable: schedule.skip_unlinkable if std::ops::Not::not,
+    clearance: clearance.surface,
+    minimum_transfer_plane_point: clearance.minimum_transfer_plane_point if Option::is_none,
+    retract_floor_point: clearance.retract_floor_point if Option::is_none,
+    cycle_transfer_floor_point: clearance.cycle_transfer_floor_point if Option::is_none,
+    safe_distance: clearance.safe_distance,
+    retract_distance: clearance.retract_distance,
+    reposition_axis_change: clearance.reposition_axis_change,
+    stock_margin: stock.margin,
+    allow_rapids_inside_stock_bound: stock.allow_rapids_inside_stock_bound,
+    rapid_air_links: transfers.rapid_air_links if std::ops::Not::not,
+    air_feed_mm_min: transfers.air_feed_mm_min if Option::is_none,
+    exact_link_corners: transfers.exact_link_corners if std::ops::Not::not,
+    chip_clearance: transfers.chip_clearance if std::ops::Not::not,
+    join_contact_transitions: transfers.join_contact_transitions if std::ops::Not::not,
 }

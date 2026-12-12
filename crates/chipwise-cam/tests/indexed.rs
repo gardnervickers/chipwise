@@ -267,10 +267,11 @@ impl Planner<'_> {
             slot_stepdown: 0.12,
             slot_feed: 100.0,
         });
-        let links = LinkOptions {
-            entry: entry_links().entry,
-            stock_margin: 0.02,
-            ..contour.link_options(Lead::Line(0.55), Lead::Line(0.55))
+        let links = {
+            let mut policy = contour.link_options(Lead::Line(0.55), Lead::Line(0.55));
+            policy.entry.styles = entry_links().entry.styles;
+            policy.stock.margin = 0.02;
+            policy
         };
         let path = self.run(
             id,
@@ -357,21 +358,27 @@ impl Planner<'_> {
             0.01,
             Projection::ChartNormal,
             LinkOptions {
-                ordering: OrderingMode::ByRegion,
-                entry: vec![
-                    EntryStyle::FromOutsideStock { max_distance: 7.0 },
-                    EntryStyle::RampAlongPass {
-                        ramp_angle: 35.0_f64.to_radians(),
-                    },
-                    EntryStyle::RampZigzag {
-                        ramp_angle: 35.0_f64.to_radians(),
-                    },
-                    EntryStyle::Helix {
-                        radius_fraction: 0.4,
-                        ramp_angle: 35.0_f64.to_radians(),
-                    },
-                ],
-                ..LinkOptions::default()
+                schedule: chipwise_camcore::link::ScheduleOptions {
+                    ordering: OrderingMode::ByRegion,
+                    ..Default::default()
+                },
+                entry: chipwise_camcore::link::EntryOptions {
+                    styles: vec![
+                        EntryStyle::FromOutsideStock { max_distance: 7.0 },
+                        EntryStyle::RampAlongPass {
+                            ramp_angle: 35.0_f64.to_radians(),
+                        },
+                        EntryStyle::RampZigzag {
+                            ramp_angle: 35.0_f64.to_radians(),
+                        },
+                        EntryStyle::Helix {
+                            radius_fraction: 0.4,
+                            ramp_angle: 35.0_f64.to_radians(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                ..Default::default()
             },
         )
     }
@@ -379,16 +386,19 @@ impl Planner<'_> {
 
 fn entry_links() -> LinkOptions {
     LinkOptions {
-        entry: vec![
-            EntryStyle::FromOutsideStock { max_distance: 8.0 },
-            EntryStyle::RampAlongPass { ramp_angle: 0.6 },
-            EntryStyle::RampZigzag { ramp_angle: 0.6 },
-            EntryStyle::Helix {
-                radius_fraction: 0.25,
-                ramp_angle: 0.35,
-            },
-        ],
-        ..LinkOptions::default()
+        entry: chipwise_camcore::link::EntryOptions {
+            styles: vec![
+                EntryStyle::FromOutsideStock { max_distance: 8.0 },
+                EntryStyle::RampAlongPass { ramp_angle: 0.6 },
+                EntryStyle::RampZigzag { ramp_angle: 0.6 },
+                EntryStyle::Helix {
+                    radius_fraction: 0.25,
+                    ramp_angle: 0.35,
+                },
+            ],
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 

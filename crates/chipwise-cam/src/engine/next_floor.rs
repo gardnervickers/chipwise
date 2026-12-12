@@ -182,7 +182,7 @@ impl NextPlanner for Planner {
             .decode(FLOOR_SKIN.get(calculated))
             .unwrap_or(nominal_skin);
         let mut links = pattern.link_options(max_depth, skin.min(max_depth));
-        links.timing_log = timing_log;
+        links.runtime.timing_log = timing_log;
         // The pattern comes in from an open side where a row starts at one.
         // Elsewhere it drops straight down beside the wall's allowance and
         // plunges through the floor skin. Asked to ramp, it ramps along the
@@ -190,7 +190,7 @@ impl NextPlanner for Planner {
         match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value))) {
             None | Some(Some("auto")) => {}
             // The straight drop would be taken before any entry in the list.
-            Some(Some("ramp")) => links.drop_beside_stock_rim = 0.0,
+            Some(Some("ramp")) => links.transfers.drop_beside_stock_rim = 0.0,
             Some(_) => {
                 return Err(error(
                     "Choose automatic or ramp for the floor entry.".into(),
@@ -205,12 +205,12 @@ impl NextPlanner for Planner {
         // vertical arc that starts above it and comes down onto the floor.
         let leads = Leads::of(op, 0.0).map_err(error)?;
         let lead_record = (leads.lead_in.is_some() || leads.lead_out.is_some()).then(|| {
-            links.cutting_leads = true;
+            links.leads.cutting = true;
             leads.offer(&mut links, |lead| {
                 Some(lead.radius.max(lead.line_length).max(max_depth))
             })
         });
-        let one_way = links.full_retract_between_pieces;
+        let one_way = links.transfers.full_retract_between_pieces;
         let job = OpInput {
             op: OpId(op.id().to_owned()),
             tool: ToolId(tool_id.into()),
@@ -224,13 +224,14 @@ impl NextPlanner for Planner {
             allowance: 0.0,
             depth: detect_z.unwrap_or(0.0),
             feeds,
-            clearance_margin: links.safe_distance + links.retract_distance,
+            clearance_margin: links.clearance.safe_distance + links.clearance.retract_distance,
             parameters: Default::default(),
         };
         let selected = job.with_selection(&selection);
         let safe = super::finish_excess::safe_limits(
             links
-                .finish_stock
+                .stock
+                .finish
                 .expect("floor finishing checks its stock"),
             tool["diameter"].as_f64().unwrap_or(0.0),
             super::finish_excess::Engagement::Floor,

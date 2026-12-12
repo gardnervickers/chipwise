@@ -18,7 +18,6 @@ use std::{
 use chipwise_camcore::{
     axis::{AxisPolicy, ChartNormal, SolverAxes},
     chart::ChartGeometry,
-    link::LinkOptions,
     pattern::{LineDirection, Pattern},
     pipeline::{self, PlanError, PlanErrorKind, PlanOptions, Stage as PlanStage},
 };
@@ -569,9 +568,10 @@ fn sector() -> SectorRows {
 
 fn finishing(probe: &Probe<'_>, pattern: &dyn Pattern) -> Observation {
     let level = layout().level;
-    let links = LinkOptions {
-        join_contact_transitions: true,
-        ..finish::link_options()
+    let links = {
+        let mut policy = finish::link_options();
+        policy.transfers.join_contact_transitions = true;
+        policy
     };
     probe.plan(pattern, BALL, links, |op| {
         op.region = None;

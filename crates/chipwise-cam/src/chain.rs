@@ -192,7 +192,7 @@ pub(crate) fn plan_roughing(
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
 ) -> Result<PlannedOperation, NextPlanError> {
-    let enabled = input.link_options.chip_clearance;
+    let enabled = input.link_options.transfers.chip_clearance;
     let work_from_part = DMat4::from_cols_array(&input.setup.work_from_part).transpose();
     let mut options = chipwise_chain::planning_options(&input.link_options);
     options.trim_setup_fixtures = true;
@@ -253,7 +253,7 @@ pub(crate) fn plan_finishing(
     backend: ContactBackend,
     trim_setup_fixtures: bool,
 ) -> Result<(Toolpath, pipeline::ResolvedOperation), NextPlanError> {
-    let prefix = input.link_options.entry_probe.is_some()
+    let prefix = input.link_options.runtime.entry_probe.is_some()
         && operation
             .chart
             .lift(Point2::ZERO, 0.0)

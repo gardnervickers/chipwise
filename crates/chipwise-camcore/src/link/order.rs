@@ -108,10 +108,10 @@ pub(super) fn order(
             ));
         }
         let unsplit = pass.split_before.is_none() && pass.split_after.is_none();
-        let mut reversible = options.allow_reverse
+        let mut reversible = options.schedule.allow_reverse
             && pass.info.wear.is_none()
-            && (options.ordering == OrderingMode::ShortestLink
-                || options.winding_balance.is_some())
+            && (options.schedule.ordering == OrderingMode::ShortestLink
+                || options.schedule.winding_balance.is_some())
             && unsplit
             && pass.samples.iter().all(|sample| {
                 sample.kind == MoveKind::Cut && sample.tag.compensation == CompensationSide::Off
@@ -145,7 +145,11 @@ pub(super) fn order(
             .collect()
     };
     let balance = |mut schedule: Vec<PieceOrder>| {
-        if let Some(balance) = options.winding_balance.filter(|_| options.allow_reverse) {
+        if let Some(balance) = options
+            .schedule
+            .winding_balance
+            .filter(|_| options.schedule.allow_reverse)
+        {
             let mut turns = 0.0;
             for item in &mut schedule {
                 env.cancellation.check(&job.op, Stage::Linking)?;
@@ -167,13 +171,13 @@ pub(super) fn order(
     let depth_ordered = passes.windows(2).all(|pair| {
         pair[0].info.section != pair[1].info.section || pair[0].info.depth >= pair[1].info.depth
     });
-    let mode = if options.ordering == OrderingMode::AsPrepared {
+    let mode = if options.schedule.ordering == OrderingMode::AsPrepared {
         if passes.iter().any(|pass| pass.info.prepared_entry) {
             return Ok(given());
         }
         OrderingMode::AsGiven
     } else {
-        options.ordering
+        options.schedule.ordering
     };
     if mode == OrderingMode::AsGiven && depth_ordered {
         return balance(given());
@@ -236,8 +240,14 @@ pub(super) fn order(
     }
     graph.deduplicate();
 
-    let priority = priority(&pieces, options.ordering, &mut regions, &footprints, period);
-    let nearest = options.ordering == OrderingMode::ShortestLink;
+    let priority = priority(
+        &pieces,
+        options.schedule.ordering,
+        &mut regions,
+        &footprints,
+        period,
+    );
+    let nearest = options.schedule.ordering == OrderingMode::ShortestLink;
     let mut result = graph.schedule(&pieces, &priority, nearest, job, env)?;
     if nearest {
         improve(&graph, &pieces, &mut result, job, env)?;

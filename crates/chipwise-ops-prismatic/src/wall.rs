@@ -149,29 +149,40 @@ impl WallFinish {
             length: self.options.lead_radius_mm,
         };
         LinkOptions {
-            // A cutter-width slot has room for tangential travel along its
-            // centerline, but no room to turn a lateral arc at the mouth.
-            lead_in: vec![arc, line],
-            lead_out: vec![arc, line],
-            lead_side: self.options.direction.clear_side(),
-            require_lateral_leads: true,
-            stock_linking: StockLinking::Incoming,
-            local_stock_clearance: true,
-            finish_stock: Some(FinishStockLimits {
-                // Beyond the floor skin, only the operation tolerance is
-                // available for axial stock.
-                max_depth_mm: self.options.floor_skin_mm,
-                skin_mm: self.options.floor_skin_mm,
-                max_width_mm: self.options.max_radial_stock_mm,
-            }),
-            finish_wall_stock: true,
-            cutting_leads: true,
-            // The exact fed approach and withdrawal can start near the floor.
-            // Inter-piece travel still uses the raised stock clearance plane.
-            stock_margin: 0.0,
-            ordering: OrderingMode::AsPrepared,
-            entry: Vec::new(),
-            ..LinkOptions::default()
+            leads: chipwise_camcore::link::LeadOptions {
+                // A cutter-width slot has room for tangential travel along its
+                // centerline, but no room to turn a lateral arc at the mouth.
+                inbound: vec![arc, line],
+                outbound: vec![arc, line],
+                side: self.options.direction.clear_side(),
+                require_lateral: true,
+                cutting: true,
+            },
+            stock: chipwise_camcore::link::StockOptions {
+                linking: StockLinking::Incoming,
+                local_clearance: true,
+                finish: Some(FinishStockLimits {
+                    // Beyond the floor skin, only the operation tolerance is
+                    // available for axial stock.
+                    max_depth_mm: self.options.floor_skin_mm,
+                    skin_mm: self.options.floor_skin_mm,
+                    max_width_mm: self.options.max_radial_stock_mm,
+                }),
+                finish_wall: true,
+                // The exact fed approach and withdrawal can start near the floor.
+                // Inter-piece travel still uses the raised stock clearance plane.
+                margin: 0.0,
+                ..Default::default()
+            },
+            schedule: chipwise_camcore::link::ScheduleOptions {
+                ordering: OrderingMode::AsPrepared,
+                ..Default::default()
+            },
+            entry: chipwise_camcore::link::EntryOptions {
+                styles: Vec::new(),
+                ..Default::default()
+            },
+            ..Default::default()
         }
     }
 

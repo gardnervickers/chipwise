@@ -4,7 +4,7 @@ use chipwise_camcheck::{Case, Fixture, Operation, posted::PostedCase, sweep::Mov
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
-    link::{LinkOptions, StockLinking},
+    link::StockLinking,
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::PlanError,
 };
@@ -103,10 +103,11 @@ fn spline_link_posts_and_replays_with_lower_jerk_time_than_its_chords() {
                 setup: &setup,
                 tolerance,
                 stock: &stock,
-                link_options: LinkOptions {
-                    spline_stay_down,
-                    stock_linking: StockLinking::Incoming,
-                    ..stock_entry()
+                link_options: {
+                    let mut policy = stock_entry();
+                    policy.transfers.spline_stay_down = spline_stay_down;
+                    policy.stock.linking = StockLinking::Incoming;
+                    policy
                 },
                 cancellation: Default::default(),
             },

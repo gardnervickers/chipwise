@@ -302,12 +302,12 @@ pub(super) fn clearance_surface(
             "Supply finite clearance geometry with a positive radial size and usable support bounds.",
         )
     };
-    let margin = options.safe_distance
-        + options.stock_margin
+    let margin = options.clearance.safe_distance
+        + options.stock.margin
         + job.clearance_margin
         + job.allowance
         + env.tolerance.total();
-    let surface = match options.clearance {
+    let surface = match options.clearance.surface {
         ClearanceChoice::Explicit(Clearance::Plane { point, normal }) => Clearance::Plane {
             point,
             normal: Unit3::new(normal.get()).ok_or_else(error)?,
@@ -380,8 +380,8 @@ pub(super) fn clearance_surface(
     };
     let mut surface = surface;
     for minimum in [
-        options.minimum_transfer_plane_point,
-        options.retract_floor_point,
+        options.clearance.minimum_transfer_plane_point,
+        options.clearance.retract_floor_point,
     ]
     .into_iter()
     .flatten()
@@ -391,7 +391,7 @@ pub(super) fn clearance_surface(
         };
         // Links use the retract surface for entry, lateral clearance and
         // final withdrawal. Keep the automatic enclosure when it is higher.
-        let extra = (minimum - point).dot(normal.get()) - options.retract_distance;
+        let extra = (minimum - point).dot(normal.get()) - options.clearance.retract_distance;
         surface = raise(surface, extra.max(0.0));
     }
     let valid = match surface {

@@ -597,7 +597,10 @@ fn projection_fit_smoothing_and_link_options_change_the_key() {
         let default_linker = StandardLinker::new(LinkOptions::default(), None);
         let changed_linker = StandardLinker::new(
             LinkOptions {
-                safe_distance: 20.0,
+                clearance: chipwise_camcore::link::ClearanceOptions {
+                    safe_distance: 20.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             None,
@@ -973,4 +976,169 @@ fn replacement_pattern_receives_removal_request() {
         authorized_removal(&swapped.as_input(), &env).unwrap();
         assert!(replacement.0.load(Ordering::Relaxed));
     });
+}
+
+#[test]
+fn link_policy_wire_contract() {
+    use chipwise_camcore::pipeline::FingerprintHasher;
+    // Recorded before grouping the policies. These encode the ordered settings,
+    // including defaulted values and fields omitted when inactive.
+    let expected = [
+        "69e5d29f4c4ca02bfc7d457a2acb16fae5f6c678ad341d4ff8fba554821fcaab",
+        "05eea72a993a6f00a09847509210db804c28879ef073f06b13aee8b36effa6c4",
+    ];
+    for (input, digest) in [
+        serde_json::json!({}),
+        serde_json::json!({
+            "stock_linking":"incoming", "finish_wall_stock":true, "local_stock_clearance":true,
+            "finish_stock":{"max_depth_mm":2.5,"skin_mm":0.05,"max_width_mm":0.2},
+            "entry":["plunge"], "ordering":"by_region", "allow_reverse":true,
+            "lead_side":"right","lead_in":[{"tangent_arc":{"radius":0.8,"vertical":false}}],
+            "lead_out":[], "prefer_local_link":true, "cutting_leads":true, "between":"stay_low",
+            "min_lift_height":0.2,"lift_profile":"arc","max_stay_down_distance":5.0,
+            "stock_margin":0.7,"safe_distance":6.0,"retract_distance":4.5,"rapid_air_links":true,
+            "air_feed_mm_min":1500.0, "exact_link_corners":true,"skip_unlinkable":true
+        }),
+    ]
+    .into_iter()
+    .zip(expected)
+    {
+        let policy: LinkOptions = serde_json::from_value(input.clone()).unwrap();
+        let wire = serde_json::to_value(&policy).unwrap();
+        for (name, value) in input.as_object().unwrap() {
+            assert_eq!(&wire[name], value, "{name}");
+        }
+        assert_eq!(serde_json::from_value::<LinkOptions>(wire).unwrap(), policy);
+        assert_eq!(
+            FingerprintHasher::exact_value(&policy).unwrap().to_string(),
+            digest
+        );
+    }
+    assert!(serde_json::from_str::<LinkOptions>(r#"{"safe_distnce":1.0}"#).is_err());
+}
+
+/// Deliberately exhaustive. A new setting must be classified as persisted
+/// policy or execution state, and changing a policy must reach the cache key.
+#[test]
+fn link_policy_round_trips_all_groups_but_excludes_runtime_state() {
+    use chipwise_camcore::{
+        link::*,
+        pipeline::{FingerprintHasher, MoveFeeds},
+    };
+    use chipwise_geom::{Point3, Unit3};
+    let mut policy = LinkOptions {
+        stock: StockOptions {
+            linking: StockLinking::Incoming,
+            finish: Some(FinishStockLimits {
+                max_depth_mm: 2.,
+                skin_mm: 0.125,
+                max_width_mm: 0.5,
+            }),
+            finish_wall: true,
+            local_clearance: true,
+            margin: 0.75,
+            allow_rapids_inside_stock_bound: true,
+        },
+        schedule: ScheduleOptions {
+            ordering: OrderingMode::InsideOut,
+            allow_reverse: true,
+            winding_balance: Some(WindingBalance { axis: Unit3::Z }),
+            allow_partial_coverage: true,
+            skip_unlinkable: true,
+        },
+        entry: EntryOptions {
+            styles: vec![EntryStyle::Plunge],
+            disable_fixture_ramps: true,
+        },
+        leads: LeadOptions {
+            inbound: vec![LeadStyle::TangentArc {
+                radius: 0.75,
+                vertical: false,
+            }],
+            outbound: vec![LeadStyle::Ramp {
+                length: 1.,
+                angle: 0.25,
+            }],
+            side: LeadSide::Left,
+            require_lateral: true,
+            cutting: true,
+        },
+        transfers: TransferOptions {
+            prefer_local_link: true,
+            max_stay_down_distance: Some(3.),
+            between: Between::StayLow,
+            min_lift_height: 0.5,
+            min_lift_stock_gap: 0.25,
+            spline_stay_down: true,
+            lift_profile: LiftProfile::Arc,
+            exterior_row_links: true,
+            direct_link_max_length: 1.25,
+            drop_beside_stock_rim: 0.75,
+            cutting_step_max_length: 2.5,
+            full_retract_between_pieces: true,
+            rapid_air_links: true,
+            air_feed_mm_min: Some(2500.),
+            exact_link_corners: true,
+            chip_clearance: true,
+            join_contact_transitions: true,
+        },
+        clearance: ClearanceOptions {
+            surface: ClearanceChoice::Auto,
+            minimum_transfer_plane_point: Some(Point3::Z),
+            retract_floor_point: Some(2. * Point3::Z),
+            cycle_transfer_floor_point: Some(3. * Point3::Z),
+            safe_distance: 3.5,
+            retract_distance: 4.25,
+            reposition_axis_change: 0.25,
+        },
+        runtime: LinkRuntime {
+            entry_probe: Some(EntryProbe::default()),
+            lead_log: Some(LeadLog::default()),
+            timing_log: Some(TimingLog::new(MoveFeeds {
+                cut: 100.,
+                lead: 90.,
+                plunge: 50.,
+                ramp: 80.,
+                link: 300.,
+                retract: 200.,
+                rapid: None,
+            })),
+        },
+    };
+    let key = |p: &LinkOptions| FingerprintHasher::exact_value(p).unwrap();
+    let observed = key(&policy);
+    let wire = serde_json::to_value(&policy).unwrap();
+    policy.runtime = LinkRuntime::default();
+    assert_eq!(key(&policy), observed);
+    assert_eq!(
+        serde_json::from_value::<LinkOptions>(wire.clone()).unwrap(),
+        policy
+    );
+    for name in wire.as_object().unwrap().keys() {
+        let mut changed = wire.clone();
+        changed.as_object_mut().unwrap().remove(name);
+        let without = serde_json::from_value::<LinkOptions>(changed).unwrap();
+        if without == policy {
+            assert_eq!(name, "clearance");
+            let mut explicit = policy.clone();
+            explicit.clearance = ClearanceOptions {
+                surface: ClearanceChoice::Explicit(chipwise_toolpath::Clearance::Plane {
+                    point: Point3::ZERO,
+                    normal: Unit3::Z,
+                }),
+                ..Default::default()
+            };
+            assert_ne!(
+                key(&explicit),
+                key(&LinkOptions {
+                    clearance: ClearanceOptions::default(),
+                    ..explicit.clone()
+                })
+            );
+        } else {
+            assert_ne!(key(&without), observed, "{name}");
+        }
+    }
+    assert!(serde_json::from_str::<LinkOptions>(r#"{"entry":[],"entry":[]}"#).is_err());
+    assert!(serde_json::from_str::<LinkOptions>(r#"{"entry_probe":true}"#).is_err());
 }

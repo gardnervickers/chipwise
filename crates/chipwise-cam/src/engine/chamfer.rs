@@ -165,10 +165,10 @@ impl NextPlanner for Planner {
         }
         let mut link = Chamfer::link_options(lead);
         if !guides.is_empty() {
-            link.lead_side = chipwise_camcore::link::LeadSide::Auto;
-            link.ordering = chipwise_camcore::link::OrderingMode::AsPrepared;
+            link.leads.side = chipwise_camcore::link::LeadSide::Auto;
+            link.schedule.ordering = chipwise_camcore::link::OrderingMode::AsPrepared;
         }
-        link.local_stock_clearance = true;
+        link.stock.local_clearance = true;
         let stock = crate::plan::stock_bounds(input.stock_bounds, input.resolved_setup, false)
             .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
         if let Some(clearance) = settings(&[&params::CLEARANCE])? {
@@ -177,7 +177,7 @@ impl NextPlanner for Planner {
                     "Chamfer clearance must be above the setup stock".into(),
                 ));
             }
-            link.safe_distance = clearance - stock.max[2];
+            link.clearance.safe_distance = clearance - stock.max[2];
         }
         let mesh_reserve = input.part.mesh["deflection_mm"]
             .as_f64()
@@ -224,7 +224,7 @@ impl NextPlanner for Planner {
                         retract: feed,
                         rapid: None,
                     },
-                    clearance_margin: link.safe_distance,
+                    clearance_margin: link.clearance.safe_distance,
                     parameters: Default::default(),
                 },
                 link.clone(),

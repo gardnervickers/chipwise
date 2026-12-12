@@ -147,9 +147,12 @@ fn run_order(
             job,
             env,
             &LinkOptions {
-                ordering,
-                allow_reverse,
-                ..LinkOptions::default()
+                schedule: crate::link::ScheduleOptions {
+                    ordering,
+                    allow_reverse,
+                    ..Default::default()
+                },
+                ..Default::default()
             },
         )
         .unwrap()
@@ -192,8 +195,11 @@ fn winding_balance_uses_incoming_turns_without_changing_piece_order() {
     ];
     with_env(&plane(), |job, env| {
         let mut options = LinkOptions {
-            winding_balance: Some(WindingBalance { axis: Unit3::Z }),
-            ..LinkOptions::default()
+            schedule: crate::link::ScheduleOptions {
+                winding_balance: Some(WindingBalance { axis: Unit3::Z }),
+                ..Default::default()
+            },
+            ..Default::default()
         };
         let run = |options: &LinkOptions| {
             let schedule = order(&passes, job, env, options).unwrap();
@@ -204,7 +210,7 @@ fn winding_balance_uses_incoming_turns_without_changing_piece_order() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(run(&options), [false; 5]);
-        options.allow_reverse = true;
+        options.schedule.allow_reverse = true;
         assert_eq!(run(&options), [false, true, false, true, false]);
     });
 }
@@ -218,9 +224,12 @@ fn winding_balance_keeps_open_and_compensated_pieces_in_their_direction() {
     let passes = [ring(0, false), open, compensated, ring(3, false)];
     with_env(&plane(), |job, env| {
         let options = LinkOptions {
-            allow_reverse: true,
-            winding_balance: Some(WindingBalance { axis: Unit3::Z }),
-            ..LinkOptions::default()
+            schedule: crate::link::ScheduleOptions {
+                allow_reverse: true,
+                winding_balance: Some(WindingBalance { axis: Unit3::Z }),
+                ..Default::default()
+            },
+            ..Default::default()
         };
         let schedule = order(&passes, job, env, &options).unwrap();
         assert_eq!(pass_ids(&passes, &schedule), vec![0, 1, 2, 3]);

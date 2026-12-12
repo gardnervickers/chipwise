@@ -171,7 +171,7 @@ impl Estimate {
         from: ToolPose,
         to: ToolPose,
     ) -> Self {
-        if checks.options.between == Between::StayLow {
+        if checks.options.transfers.between == Between::StayLow {
             // Its order and before() ignore the times entirely.
             return Self {
                 stay_down: 0.0,
@@ -190,7 +190,7 @@ impl Estimate {
             .admissible
             .machine()
             .and_then(|m| m.model.machine().max_rapid_mm_min);
-        let exact = checks.options.exact_link_corners;
+        let exact = checks.options.transfers.exact_link_corners;
         let axis = from.axis.get();
         let delta = to.tip - from.tip;
         let rise = delta.dot(axis);
@@ -198,13 +198,13 @@ impl Estimate {
         // Stock above each end, and the drop onto `to` fed from just above it.
         let above_from = checks.stock_top(from).max(0.0);
         let above_to = checks.stock_top(to).max(0.0);
-        let safe = checks.options.safe_distance.max(0.0);
+        let safe = checks.options.clearance.safe_distance.max(0.0);
         let lift = (rise.max(0.0) + above_to).max(above_from)
-            + checks.travel_margin(checks.options.stock_margin)
-            + checks.options.min_lift_stock_gap;
-        let lift = lift.max(checks.options.min_lift_height);
-        let rapid_air = checks.options.rapid_air_links;
-        let via = raise(surface, checks.options.retract_distance);
+            + checks.travel_margin(checks.options.stock.margin)
+            + checks.options.transfers.min_lift_stock_gap;
+        let lift = lift.max(checks.options.transfers.min_lift_height);
+        let rapid_air = checks.options.transfers.rapid_air_links;
+        let via = raise(surface, checks.options.clearance.retract_distance);
         let height = |pose: ToolPose| {
             exit(via, pose).map_or(f64::INFINITY, |top| (top.tip - pose.tip).dot(axis))
         };
@@ -247,8 +247,8 @@ impl Estimate {
             }
         };
         let result = evaluate(machine, feeds);
-        if let Some(log) = &checks.options.timing_log
-            && checks.options.between == Between::Quickest
+        if let Some(log) = &checks.options.runtime.timing_log
+            && checks.options.transfers.between == Between::Quickest
         {
             let order = result.order(Between::Quickest);
             let owned = machine.map(|m| log.machine(m));

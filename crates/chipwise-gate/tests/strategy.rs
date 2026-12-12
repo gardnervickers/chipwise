@@ -107,7 +107,10 @@ fn verify(case: &Case, operation: &OpInput<'_>, machine: &str) -> Result<GateRun
 
 fn link_options() -> LinkOptions {
     LinkOptions {
-        entry: vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }],
-        ..LinkOptions::default()
+        entry: chipwise_camcore::link::EntryOptions {
+            styles: vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }],
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }

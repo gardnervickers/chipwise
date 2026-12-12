@@ -455,10 +455,16 @@ pub(super) fn plan_with_axis_policy(
     };
     let link = StandardLinker::new(
         LinkOptions {
-            stock_margin: 0.1,
-            direct_link_max_length: 0.0,
-            max_stay_down_distance: Some(0.0),
-            ..LinkOptions::default()
+            stock: chipwise_camcore::link::StockOptions {
+                margin: 0.1,
+                ..Default::default()
+            },
+            transfers: chipwise_camcore::link::TransferOptions {
+                direct_link_max_length: 0.0,
+                max_stay_down_distance: Some(0.0),
+                ..Default::default()
+            },
+            ..Default::default()
         },
         Some(stock),
     );

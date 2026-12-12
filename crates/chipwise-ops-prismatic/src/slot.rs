@@ -126,20 +126,35 @@ impl Slotting {
     /// Certify each layer against the stock left by the preceding accepted cuts.
     pub fn link_options(&self, diameter: f64) -> LinkOptions {
         LinkOptions {
-            finish_stock: Some(FinishStockLimits {
-                max_depth_mm: self.options.stepdown_mm,
-                skin_mm: self.options.stepdown_mm,
-                max_width_mm: diameter,
-            }),
-            stock_margin: 0.0,
-            ordering: OrderingMode::AsPrepared,
-            local_stock_clearance: true,
-            safe_distance: self.options.extra_clearance_mm.max(2.0),
-            chip_clearance: self.options.chip_clearance,
-            entry: vec![EntryStyle::RampZigzag {
-                ramp_angle: self.options.ramp_angle_deg.to_radians(),
-            }],
-            ..LinkOptions::default()
+            stock: chipwise_camcore::link::StockOptions {
+                finish: Some(FinishStockLimits {
+                    max_depth_mm: self.options.stepdown_mm,
+                    skin_mm: self.options.stepdown_mm,
+                    max_width_mm: diameter,
+                }),
+                margin: 0.0,
+                local_clearance: true,
+                ..Default::default()
+            },
+            schedule: chipwise_camcore::link::ScheduleOptions {
+                ordering: OrderingMode::AsPrepared,
+                ..Default::default()
+            },
+            clearance: chipwise_camcore::link::ClearanceOptions {
+                safe_distance: self.options.extra_clearance_mm.max(2.0),
+                ..Default::default()
+            },
+            transfers: chipwise_camcore::link::TransferOptions {
+                chip_clearance: self.options.chip_clearance,
+                ..Default::default()
+            },
+            entry: chipwise_camcore::link::EntryOptions {
+                styles: vec![EntryStyle::RampZigzag {
+                    ramp_angle: self.options.ramp_angle_deg.to_radians(),
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
         }
     }
 }

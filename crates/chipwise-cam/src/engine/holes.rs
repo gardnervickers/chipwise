@@ -379,13 +379,25 @@ impl NextPlanner for Planner {
             .transpose()
             .map_err(|error| invalid(error.to_string()))?;
         let mut link_options = LinkOptions {
-            clearance: clearance_choice,
-            ordering: OrderingMode::AsGiven,
-            allow_rapids_inside_stock_bound: true,
-            // A milled hole pattern moves between its holes inside one
-            // pass. Those moves are rapids where they are proved clear.
-            rapid_air_links: true,
-            cycle_transfer_floor_point,
+            clearance: chipwise_camcore::link::ClearanceOptions {
+                surface: clearance_choice,
+                cycle_transfer_floor_point,
+                ..Default::default()
+            },
+            schedule: chipwise_camcore::link::ScheduleOptions {
+                ordering: OrderingMode::AsGiven,
+                ..Default::default()
+            },
+            stock: chipwise_camcore::link::StockOptions {
+                allow_rapids_inside_stock_bound: true,
+                ..Default::default()
+            },
+            transfers: chipwise_camcore::link::TransferOptions {
+                // A milled hole pattern moves between its holes inside one
+                // pass. Those moves are rapids where they are proved clear.
+                rapid_air_links: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         drop(prepare);
@@ -454,12 +466,12 @@ impl NextPlanner for Planner {
         if thread_mill.is_some() {
             // Centreline approaches share the drilled pilot with the head.
             // Reserve half its nominal radial clearance for the stock check.
-            link_options.stock_margin = strategy
+            link_options.stock.margin = strategy
                 .holes
                 .iter()
                 .map(|hole| (hole.diameter_mm - tool_diameter) / 4.0)
                 .filter(|margin| *margin > 0.0)
-                .fold(link_options.stock_margin, f64::min);
+                .fold(link_options.stock.margin, f64::min);
             let minimum = tool["min_pitch_mm"].as_f64().unwrap_or(0.0);
             let maximum = tool["max_pitch_mm"].as_f64().unwrap_or(f64::INFINITY);
             for hole in &strategy.holes {

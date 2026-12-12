@@ -218,34 +218,49 @@ impl NextPlanner for RestPlanner {
         ];
         let finishing = op.kind() != OpKind::RestRough;
         let mut links = LinkOptions {
-            ordering: OrderingMode::ByRegion,
-            local_stock_clearance: true,
-            allow_reverse: finishing,
-            stock_margin: input.job().finish_tolerance_mm(),
-            lead_in: access_leads.clone(),
-            lead_out: access_leads,
-            prefer_local_link: op.kind() == OpKind::RestRough,
-            stock_linking: if op.kind() == OpKind::RestRough {
-                StockLinking::Rolling
-            } else {
-                StockLinking::Incoming
+            schedule: chipwise_camcore::link::ScheduleOptions {
+                ordering: OrderingMode::ByRegion,
+                allow_reverse: finishing,
+                // A finishing crease or region the holder cannot reach is left
+                // out and reported, not the whole operation.
+                skip_unlinkable: finishing,
+                ..Default::default()
             },
-            entry: vec![
-                EntryStyle::RampAlongPass { ramp_angle },
-                EntryStyle::RampZigzag { ramp_angle },
-                EntryStyle::Helix {
-                    radius_fraction: 0.2,
-                    ramp_angle,
+            stock: chipwise_camcore::link::StockOptions {
+                local_clearance: true,
+                margin: input.job().finish_tolerance_mm(),
+                linking: if op.kind() == OpKind::RestRough {
+                    StockLinking::Rolling
+                } else {
+                    StockLinking::Incoming
                 },
-            ],
-            // A crease under a thin skin left by an earlier finish has no
-            // open air at its start. Drop straight onto it beside that skin,
-            // as floor and surface finishes do.
-            drop_beside_stock_rim: if finishing { 1.0 } else { 0.0 },
-            // A finishing crease or region the holder cannot reach is left
-            // out and reported, not the whole operation.
-            skip_unlinkable: finishing,
-            ..LinkOptions::default()
+                ..Default::default()
+            },
+            leads: chipwise_camcore::link::LeadOptions {
+                inbound: access_leads.clone(),
+                outbound: access_leads,
+                ..Default::default()
+            },
+            transfers: chipwise_camcore::link::TransferOptions {
+                prefer_local_link: op.kind() == OpKind::RestRough,
+                // A crease under a thin skin left by an earlier finish has no
+                // open air at its start. Drop straight onto it beside that skin,
+                // as floor and surface finishes do.
+                drop_beside_stock_rim: if finishing { 1.0 } else { 0.0 },
+                ..Default::default()
+            },
+            entry: chipwise_camcore::link::EntryOptions {
+                styles: vec![
+                    EntryStyle::RampAlongPass { ramp_angle },
+                    EntryStyle::RampZigzag { ramp_angle },
+                    EntryStyle::Helix {
+                        radius_fraction: 0.2,
+                        ramp_angle,
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
         };
         if op.kind() == OpKind::Rest {
             // A residual strip can be just a fraction of a millimetre
@@ -253,6 +268,7 @@ impl NextPlanner for RestPlanner {
             // A straight ramp or helix still needs a checked approach.
             links
                 .entry
+                .styles
                 .retain(|style| !matches!(style, EntryStyle::RampZigzag { .. }));
         }
         if let Some(clearance) = number(&CLEARANCE)? {
@@ -261,7 +277,7 @@ impl NextPlanner for RestPlanner {
                     "Clearance height must be at or above the blank.".into(),
                 ));
             }
-            links.safe_distance = clearance - blank.max.z;
+            links.clearance.safe_distance = clearance - blank.max.z;
         }
         let job = OpInput {
             op: OpId(op.id().to_owned()),
@@ -291,7 +307,7 @@ impl NextPlanner for RestPlanner {
                 retract: feed,
                 rapid: None,
             },
-            clearance_margin: links.safe_distance + links.retract_distance,
+            clearance_margin: links.clearance.safe_distance + links.clearance.retract_distance,
             parameters: Default::default(),
         };
         // Read last, so a bad setting is reported before a missing speed.

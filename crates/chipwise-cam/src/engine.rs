@@ -1211,7 +1211,7 @@ pub(crate) fn run(
                 .get(spec::params::STAY_DOWN.key())
                 .filter(|value| !value.is_null()),
         ) {
-            link_options.max_stay_down_distance = Some(distance.max(0.0));
+            link_options.transfers.max_stay_down_distance = Some(distance.max(0.0));
         }
         if let Some(heights) = &milling_heights {
             heights
@@ -1219,7 +1219,7 @@ pub(crate) fn run(
                 .map_err(|message| input_error(operation, message))?;
         }
         if when_blocked == Blocked::Refuse {
-            link_options.skip_unlinkable = false;
+            link_options.schedule.skip_unlinkable = false;
         }
         // Planning and its collision preview see the same part.
         let on_part = |op: &OpInput<'_>,
@@ -1327,7 +1327,7 @@ pub(crate) fn run(
                     ..op.clone()
                 };
                 let mut link_options = link_options.clone();
-                link_options.skip_unlinkable = true;
+                link_options.schedule.skip_unlinkable = true;
                 match attempt(&trimming, link_options) {
                     Ok(mut kept) if kept.path.is_some() => {
                         kept.collision_refusal = Some(refusal.clone());
@@ -1368,7 +1368,7 @@ pub(crate) fn run(
                 ..op.clone()
             };
             let mut link_options = link_options.clone();
-            link_options.skip_unlinkable = false;
+            link_options.schedule.skip_unlinkable = false;
             on_part(&carrying, link_options, &|input| {
                 chain::plan_carried(&carrying, input, inputs.contact_backend)
             })
@@ -1445,7 +1445,7 @@ pub(crate) fn run(
                 // A piece the trims leave with no safe entry, link or holder
                 // clearance is left out and reported, not the whole toolpath.
                 let mut link_options = link_options.clone();
-                link_options.skip_unlinkable = true;
+                link_options.schedule.skip_unlinkable = true;
                 let retried = attempt(&trimming, link_options);
                 match retried {
                     Ok(mut kept)
@@ -1553,8 +1553,8 @@ impl OperationChain<'_> {
         let fixtures = fixture_meshes(resolved_setup, &[operation.id()]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
         let mut link_options = link_options;
-        link_options.air_feed_mm_min = Some(self.inputs.machine.max_feed_mm_min);
-        link_options.exact_link_corners =
+        link_options.transfers.air_feed_mm_min = Some(self.inputs.machine.max_feed_mm_min);
+        link_options.transfers.exact_link_corners =
             job.post_options.path_mode != chipwise_post::PathMode::Off;
         raise_transfers_over_keep_outs(&mut link_options, op, resolved_setup, operation.id())
             .map_err(invalid)?;
@@ -1570,7 +1570,7 @@ impl OperationChain<'_> {
             Some(stock) => stock,
             None if op.pattern.prepared_posted_step().is_some()
                 || ((self.seeds_rolling_stock || deep_face)
-                    && link_options.stock_linking
+                    && link_options.stock.linking
                         == chipwise_camcore::link::StockLinking::Rolling) =>
             {
                 rolling_blank = self
@@ -1609,7 +1609,7 @@ fn raise_transfers_over_keep_outs(
     operation: &str,
 ) -> Result<(), String> {
     use chipwise_camcore::link::ClearanceChoice;
-    if options.clearance != ClearanceChoice::Auto {
+    if options.clearance.surface != ClearanceChoice::Auto {
         return Ok(());
     }
     let Ok(at) = op.chart.lift(chipwise_geom::Point2::ZERO, op.depth) else {
@@ -1624,10 +1624,10 @@ fn raise_transfers_over_keep_outs(
     else {
         return Ok(());
     };
-    let floor = *top + axis * options.safe_distance;
-    let current = options.retract_floor_point;
+    let floor = *top + axis * options.clearance.safe_distance;
+    let current = options.clearance.retract_floor_point;
     if current.is_none_or(|point| point.dot(axis) < floor.dot(axis)) {
-        options.retract_floor_point = Some(floor);
+        options.clearance.retract_floor_point = Some(floor);
     }
     Ok(())
 }

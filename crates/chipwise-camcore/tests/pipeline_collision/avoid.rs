@@ -98,8 +98,11 @@ fn both_linkers_retract_over_a_volume_that_blocks_the_cutting_chord() {
         .unwrap();
     let standard = StandardLinker::new(
         LinkOptions {
-            stock_margin: 0.0,
-            ..LinkOptions::default()
+            stock: chipwise_camcore::link::StockOptions {
+                margin: 0.0,
+                ..Default::default()
+            },
+            ..Default::default()
         },
         None,
     );
@@ -165,10 +168,19 @@ fn both_linkers_name_the_zone_when_the_selected_approach_is_blocked() {
     let result = resolve(&job, &env).unwrap();
     let standard = StandardLinker::new(
         LinkOptions {
-            stock_margin: 0.0,
-            entry: vec![EntryStyle::Plunge],
-            lead_in: vec![LeadStyle::None],
-            ..LinkOptions::default()
+            stock: chipwise_camcore::link::StockOptions {
+                margin: 0.0,
+                ..Default::default()
+            },
+            entry: chipwise_camcore::link::EntryOptions {
+                styles: vec![EntryStyle::Plunge],
+                ..Default::default()
+            },
+            leads: chipwise_camcore::link::LeadOptions {
+                inbound: vec![LeadStyle::None],
+                ..Default::default()
+            },
+            ..Default::default()
         },
         None,
     );
@@ -258,11 +270,20 @@ fn finishing_omits_a_protected_face_entry_and_reports_partial_coverage() {
         .unwrap();
         let linker = StandardLinker::new(
             LinkOptions {
-                stock_linking: StockLinking::Incoming,
-                allow_partial_coverage: true,
-                stock_margin: 0.0,
-                entry: vec![EntryStyle::Plunge],
-                ..LinkOptions::default()
+                stock: chipwise_camcore::link::StockOptions {
+                    linking: StockLinking::Incoming,
+                    margin: 0.0,
+                    ..Default::default()
+                },
+                schedule: chipwise_camcore::link::ScheduleOptions {
+                    allow_partial_coverage: true,
+                    ..Default::default()
+                },
+                entry: chipwise_camcore::link::EntryOptions {
+                    styles: vec![EntryStyle::Plunge],
+                    ..Default::default()
+                },
+                ..Default::default()
             },
             Some(&stock),
         );

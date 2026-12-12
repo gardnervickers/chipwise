@@ -593,7 +593,7 @@ impl<'scene> Probe<'scene> {
 /// Whether `links` certify passes against the stock their predecessors left,
 /// so planning runs on [in_process_stock] rather than the exact blank.
 fn rolls_stock(links: &LinkOptions) -> bool {
-    links.finish_stock.is_some() && links.stock_linking == StockLinking::Rolling
+    links.stock.finish.is_some() && links.stock.linking == StockLinking::Rolling
 }
 
 /// The app's dexel stock on the coupon's uncut blank, at the pitch the app's

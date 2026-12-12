@@ -88,7 +88,7 @@ fn plan(probe: &Probe<'_>, kind: Kind) -> Observation {
     let (slot, options) = slotting(kind);
     let pattern = Slotting::new(slot, options);
     let links = pattern.link_options(FLAT_DIAMETER);
-    let clearance = links.safe_distance;
+    let clearance = links.clearance.safe_distance;
     probe.plan(&pattern, FLAT, links, |op| {
         op.region = None;
         op.projection = Projection::CheckOnlyAnalytic;

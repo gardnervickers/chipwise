@@ -301,7 +301,7 @@ impl NextPlanner for Planner {
         // arc starts above the ledge and comes down to depth off the wall.
         // Wear compensation changes on the lead's straight part and keeps
         // the lead it was given.
-        let lifted = [&mut links.lead_in, &mut links.lead_out]
+        let lifted = [&mut links.leads.inbound, &mut links.leads.outbound]
             .map(|styles| compensation != Compensation::Wear && with_vertical_arc(styles));
         // When the horizontal lead cannot start in air, feed from outside the
         // blank or ramp along a checked straight portion of the contour.
@@ -311,7 +311,7 @@ impl NextPlanner for Planner {
             .unwrap_or(DEFAULT_RAMP_ANGLE_DEG);
         let ramp_angle_deg = ramp_angle;
         let ramp_angle = ramp_angle.to_radians();
-        links.entry = vec![
+        links.entry.styles = vec![
             EntryStyle::FromOutsideStock {
                 max_distance: span.length(),
             },
@@ -329,7 +329,7 @@ impl NextPlanner for Planner {
                     "Clearance height must be at or above the incoming stock".into(),
                 ));
             }
-            links.safe_distance = clearance - top;
+            links.clearance.safe_distance = clearance - top;
         }
         let feed = sizing(&params::FEED)?;
         let plunge = sizing(&params::PLUNGE)?;
@@ -429,12 +429,12 @@ impl NextPlanner for Planner {
                 retract: feed,
                 rapid: None,
             },
-            clearance_margin: links.safe_distance,
+            clearance_margin: links.clearance.safe_distance,
             parameters: Default::default(),
         };
         // The linker's record of which leads went in as set.
         let lead_log = LeadLog::default();
-        links.lead_log = Some(lead_log.clone());
+        links.runtime.lead_log = Some(lead_log.clone());
         let (mut planned, stock_report) = if let Some(from_stock) = &from_stock {
             let (planned, report) = stock_links::plan(chain, op, links, from_stock)?;
             (planned, Some(report))

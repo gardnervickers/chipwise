@@ -4,7 +4,7 @@ use chipwise_camcheck::{Case, Fixture};
 use chipwise_camcore::{
     axis::{Accessible, AccessibleOptions, AxisPolicy, LeadLean},
     chart::PlaneChart,
-    link::{ClearanceChoice, LinkOptions},
+    link::ClearanceChoice,
     pattern::TraceCurve,
     pipeline::Projection,
 };
@@ -417,13 +417,14 @@ fn replay_dialects(
         assembly,
         target_faces: &["floor".into()],
         spacing_mm: 0.08,
-        link_options: LinkOptions {
-            clearance: ClearanceChoice::Explicit(Clearance::Plane {
+        link_options: {
+            let mut policy = stock_entry();
+            policy.clearance.surface = ClearanceChoice::Explicit(Clearance::Plane {
                 point: Point3::Z * 11.0,
                 normal: Unit3::Z,
-            }),
-            stock_margin: 0.05,
-            ..stock_entry()
+            });
+            policy.stock.margin = 0.05;
+            policy
         },
     };
     let mut runs = GateRun::run_dialects(&slice, dialects);

@@ -99,8 +99,11 @@ fn hole_cycles_link_at_r_then_above_an_obstructed_traverse() {
     let floored = |z: f64| {
         StandardLinker::new(
             LinkOptions {
-                cycle_transfer_floor_point: Some(Point3::new(0.0, 0.0, z)),
-                ..LinkOptions::default()
+                clearance: chipwise_camcore::link::ClearanceOptions {
+                    cycle_transfer_floor_point: Some(Point3::new(0.0, 0.0, z)),
+                    ..Default::default()
+                },
+                ..Default::default()
             },
             Some(&stock),
         )

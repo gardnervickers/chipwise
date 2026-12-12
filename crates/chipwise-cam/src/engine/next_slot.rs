@@ -170,7 +170,7 @@ impl NextPlanner for Planner {
                     retract: feed,
                     rapid: None,
                 },
-                clearance_margin: links.safe_distance,
+                clearance_margin: links.clearance.safe_distance,
                 parameters: Default::default(),
             },
             links,

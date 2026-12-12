@@ -420,8 +420,11 @@ fn axial_access_rapids_only_over_the_certified_air_segment() {
         &[],
         DQuat::IDENTITY,
         LinkOptions {
-            allow_rapids_inside_stock_bound: true,
-            ..LinkOptions::default()
+            stock: chipwise_camcore::link::StockOptions {
+                allow_rapids_inside_stock_bound: true,
+                ..Default::default()
+            },
+            ..Default::default()
         },
     )
     .unwrap();
@@ -463,11 +466,17 @@ fn inclined_entry_starts_just_above_the_stock_under_it() {
             &[],
             tilt,
             LinkOptions {
-                allow_rapids_inside_stock_bound,
-                entry: vec![EntryStyle::RampZigzag {
-                    ramp_angle: 35.0_f64.to_radians(),
-                }],
-                ..LinkOptions::default()
+                stock: chipwise_camcore::link::StockOptions {
+                    allow_rapids_inside_stock_bound,
+                    ..Default::default()
+                },
+                entry: chipwise_camcore::link::EntryOptions {
+                    styles: vec![EntryStyle::RampZigzag {
+                        ramp_angle: 35.0_f64.to_radians(),
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
             },
         )
         .unwrap();
@@ -481,16 +490,22 @@ fn inclined_entry_starts_just_above_the_stock_under_it() {
 
 fn lead_options() -> LinkOptions {
     LinkOptions {
-        lead_in: vec![
-            LeadStyle::TangentArc {
-                radius: 3.0,
-                vertical: false,
-            },
-            LeadStyle::TangentLine { length: 3.0 },
-        ],
-        lead_side: LeadSide::Left,
-        stock_margin: 0.1,
-        ..LinkOptions::default()
+        leads: chipwise_camcore::link::LeadOptions {
+            inbound: vec![
+                LeadStyle::TangentArc {
+                    radius: 3.0,
+                    vertical: false,
+                },
+                LeadStyle::TangentLine { length: 3.0 },
+            ],
+            side: LeadSide::Left,
+            ..Default::default()
+        },
+        stock: chipwise_camcore::link::StockOptions {
+            margin: 0.1,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -563,13 +578,14 @@ fn all_lateral_leads_fall_back_axially_or_report_the_blocked_cut_pose() {
     }));
 
     let roof = bounds([-0.6, -0.6, 4.2], [0.6, 0.6, 6.5]);
-    let options = LinkOptions {
-        clearance: ClearanceChoice::Explicit(Clearance::Plane {
+    let options = {
+        let mut policy = lead_options();
+        policy.clearance.surface = ClearanceChoice::Explicit(Clearance::Plane {
             point: Point3::Z * 10.0,
             normal: Unit3::Z,
-        }),
-        entry: vec![],
-        ..lead_options()
+        });
+        policy.entry.styles = vec![];
+        policy
     };
     let err = linked(
         &milling,
@@ -628,9 +644,15 @@ fn replay(path: &Toolpath, assembly: &Assembly, stock: &DexelStock) {
 
 fn entry_options(entry: Vec<EntryStyle>) -> LinkOptions {
     LinkOptions {
-        entry,
-        stock_margin: 0.12,
-        ..LinkOptions::default()
+        entry: chipwise_camcore::link::EntryOptions {
+            styles: entry,
+            ..Default::default()
+        },
+        stock: chipwise_camcore::link::StockOptions {
+            margin: 0.12,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -646,9 +668,10 @@ fn supplied_link_can_retrace_a_cut_but_cannot_cross_uncut_stock() {
             Some(&stock),
             &[],
             DQuat::IDENTITY,
-            LinkOptions {
-                air_feed_mm_min: Some(3500.0),
-                ..entry_options(Vec::new())
+            {
+                let mut policy = entry_options(Vec::new());
+                policy.transfers.air_feed_mm_min = Some(3500.0);
+                policy
             },
             None,
             &row,
@@ -693,9 +716,15 @@ fn supplied_flat_shortcut_requires_the_whole_strip_to_be_cut_first() {
             &[],
             DQuat::IDENTITY,
             LinkOptions {
-                entry: Vec::new(),
-                stock_margin: 0.0,
-                ..LinkOptions::default()
+                entry: chipwise_camcore::link::EntryOptions {
+                    styles: Vec::new(),
+                    ..Default::default()
+                },
+                stock: chipwise_camcore::link::StockOptions {
+                    margin: 0.0,
+                    ..Default::default()
+                },
+                ..Default::default()
             },
             None,
             &row,
@@ -818,12 +847,18 @@ fn a_helix_turns_only_as_far_as_its_rise_after_a_fed_drop_through_air() {
     let tool = tool(CutterShape::Flat { diameter: 0.8 });
     let ramp_angle = 0.5_f64;
     let options = LinkOptions {
-        air_feed_mm_min: Some(3500.0),
-        entry: vec![EntryStyle::Helix {
-            radius_fraction: 0.6,
-            ramp_angle,
-        }],
-        ..LinkOptions::default()
+        transfers: chipwise_camcore::link::TransferOptions {
+            air_feed_mm_min: Some(3500.0),
+            ..Default::default()
+        },
+        entry: chipwise_camcore::link::EntryOptions {
+            styles: vec![EntryStyle::Helix {
+                radius_fraction: 0.6,
+                ramp_angle,
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
     };
     let (path, _) = linked(&tool, Some(&stock), &[], DQuat::IDENTITY, options).unwrap();
     let moves: Vec<_> = fixed_moves(&path).collect();
@@ -999,12 +1034,18 @@ fn vertical_lead_out_is_tangent_and_rises_along_the_local_axis() {
     let milling = tool(CutterShape::Flat { diameter: 0.5 });
     let tilt = DQuat::from_rotation_y(0.41) * DQuat::from_rotation_x(-0.28);
     let options = LinkOptions {
-        lead_out: vec![LeadStyle::TangentArc {
-            radius: 1.5,
-            vertical: true,
-        }],
-        stock_margin: 0.1,
-        ..LinkOptions::default()
+        leads: chipwise_camcore::link::LeadOptions {
+            outbound: vec![LeadStyle::TangentArc {
+                radius: 1.5,
+                vertical: true,
+            }],
+            ..Default::default()
+        },
+        stock: chipwise_camcore::link::StockOptions {
+            margin: 0.1,
+            ..Default::default()
+        },
+        ..Default::default()
     };
     let (path, report) = linked(&milling, None, &[], tilt, options).unwrap();
     assert!(matches!(
@@ -1203,8 +1244,11 @@ fn a_link_that_would_sit_in_the_part_goes_over_it() {
             &[],
             DQuat::IDENTITY,
             LinkOptions {
-                cutting_step_max_length: 2.0,
-                ..LinkOptions::default()
+                transfers: chipwise_camcore::link::TransferOptions {
+                    cutting_step_max_length: 2.0,
+                    ..Default::default()
+                },
+                ..Default::default()
             },
             None,
             &rows,
@@ -1298,9 +1342,15 @@ fn travel_over_uncut_stock_clears_the_stock_models_sampling_error() {
             &[],
             DQuat::IDENTITY,
             LinkOptions {
-                stock_margin,
-                min_lift_height: 0.2,
-                ..LinkOptions::default()
+                stock: chipwise_camcore::link::StockOptions {
+                    margin: stock_margin,
+                    ..Default::default()
+                },
+                transfers: chipwise_camcore::link::TransferOptions {
+                    min_lift_height: 0.2,
+                    ..Default::default()
+                },
+                ..Default::default()
             },
             None,
             &rows,
@@ -1412,10 +1462,11 @@ fn a_start_under_the_operations_own_slot_is_entered_down_that_column() {
             Some(&stock),
             &[],
             DQuat::IDENTITY,
-            LinkOptions {
-                drop_beside_stock_rim,
-                stock_linking: StockLinking::Incoming,
-                ..entry_options(Vec::new())
+            {
+                let mut policy = entry_options(Vec::new());
+                policy.transfers.drop_beside_stock_rim = drop_beside_stock_rim;
+                policy.stock.linking = StockLinking::Incoming;
+                policy
             },
             None,
             &levels,
@@ -1462,16 +1513,11 @@ fn a_start_beside_a_wall_is_entered_by_a_fed_drop() {
     let stock = blank(0.9);
     let tool = tool(CutterShape::Flat { diameter: 2.0 });
     let plan = |drop_beside_stock_rim: f64| {
-        linked(
-            &tool,
-            Some(&stock),
-            &[],
-            DQuat::IDENTITY,
-            LinkOptions {
-                drop_beside_stock_rim,
-                ..entry_options(Vec::new())
-            },
-        )
+        linked(&tool, Some(&stock), &[], DQuat::IDENTITY, {
+            let mut policy = entry_options(Vec::new());
+            policy.transfers.drop_beside_stock_rim = drop_beside_stock_rim;
+            policy
+        })
     };
     let refusal = plan(0.0).unwrap_err();
     assert_entry_failure(&refusal);
@@ -1541,9 +1587,10 @@ fn a_piece_the_tool_cannot_lift_out_of_the_last_one_to_reach_says_so() {
         Some(&stock),
         &[],
         DQuat::IDENTITY,
-        LinkOptions {
-            local_stock_clearance: true,
-            ..entry_options(Vec::new())
+        {
+            let mut policy = entry_options(Vec::new());
+            policy.stock.local_clearance = true;
+            policy
         },
         None,
         &Rows(vec![
@@ -1575,10 +1622,11 @@ fn linked_beside_block(rows: Vec<Row>, options: LinkOptions) -> (Toolpath, LinkR
         Some(&stock),
         &[],
         DQuat::IDENTITY,
-        LinkOptions {
-            local_stock_clearance: true,
-            skip_unlinkable: true,
-            ..options
+        {
+            let mut policy = options;
+            policy.stock.local_clearance = true;
+            policy.schedule.skip_unlinkable = true;
+            policy
         },
         None,
         &Rows(rows),
@@ -1614,10 +1662,11 @@ fn a_last_piece_with_no_way_in_is_not_what_is_taken_back() {
             Row::new([START + Vec3::X, END], Unit3::Z),
             Row::new([inside, inside + Vec3::X * 0.3], Unit3::Z),
         ],
-        LinkOptions {
-            allow_partial_coverage: true,
-            stock_linking: StockLinking::Incoming,
-            ..entry_options(Vec::new())
+        {
+            let mut policy = entry_options(Vec::new());
+            policy.schedule.allow_partial_coverage = true;
+            policy.stock.linking = StockLinking::Incoming;
+            policy
         },
     );
     let ids: Vec<_> = report.pieces.iter().map(|piece| piece.pass_id).collect();
@@ -2013,9 +2062,10 @@ fn a_pass_with_its_own_way_down_is_reached_by_the_drop_too() {
             Some(&stock),
             &[],
             DQuat::IDENTITY,
-            LinkOptions {
-                drop_beside_stock_rim,
-                ..entry_options(Vec::new())
+            {
+                let mut policy = entry_options(Vec::new());
+                policy.transfers.drop_beside_stock_rim = drop_beside_stock_rim;
+                policy
             },
             None,
             &Levels(vec![Row::new([START, END], Unit3::Z)]),
@@ -2092,16 +2142,11 @@ fn a_crease_under_a_thin_skin_is_entered_by_a_fed_drop() {
     let ball = tool(CutterShape::Ball { diameter: 2.0 });
     // As in a crease between walls of the part, no ramp or helix fits.
     let plan = |drop_beside_stock_rim: f64| {
-        linked(
-            &ball,
-            Some(&stock),
-            &[],
-            DQuat::IDENTITY,
-            LinkOptions {
-                drop_beside_stock_rim,
-                ..entry_options(Vec::new())
-            },
-        )
+        linked(&ball, Some(&stock), &[], DQuat::IDENTITY, {
+            let mut policy = entry_options(Vec::new());
+            policy.transfers.drop_beside_stock_rim = drop_beside_stock_rim;
+            policy
+        })
     };
     assert_entry_failure(&plan(0.0).unwrap_err());
 
@@ -2126,11 +2171,17 @@ fn a_crease_under_a_thin_skin_is_entered_by_a_fed_drop() {
 
 fn shaped(shape: LeadShape) -> LinkOptions {
     LinkOptions {
-        lead_in: vec![LeadStyle::Shape(shape)],
-        lead_out: vec![LeadStyle::Shape(shape)],
-        lead_side: LeadSide::Left,
-        stock_margin: 0.1,
-        ..LinkOptions::default()
+        leads: chipwise_camcore::link::LeadOptions {
+            inbound: vec![LeadStyle::Shape(shape)],
+            outbound: vec![LeadStyle::Shape(shape)],
+            side: LeadSide::Left,
+            ..Default::default()
+        },
+        stock: chipwise_camcore::link::StockOptions {
+            margin: 0.1,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -2216,9 +2267,10 @@ fn composed_lead_shortens_every_part_together_beside_a_wall() {
     // The full lead ends inside this wall; the half-size lead stays clear of it.
     let wall = bounds([-5.0, 2.6, -0.5], [1.0, 4.0, 1.0]);
     let log = LeadLog::default();
-    let options = LinkOptions {
-        lead_log: Some(log.clone()),
-        ..shaped(shape)
+    let options = {
+        let mut policy = shaped(shape);
+        policy.runtime.lead_log = Some(log.clone());
+        policy
     };
     let (path, report) = linked(&milling, None, &[wall], DQuat::IDENTITY, options).unwrap();
     assert_eq!(

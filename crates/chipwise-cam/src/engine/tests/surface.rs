@@ -232,18 +232,24 @@ fn operation<'a>(
 fn links(ordering: OrderingMode) -> LinkOptions {
     let ramp_angle = 35.0_f64.to_radians();
     LinkOptions {
-        ordering,
-        entry: vec![
-            EntryStyle::FromOutsideStock { max_distance: 7.0 },
-            EntryStyle::RampAlongPass { ramp_angle },
-            EntryStyle::RampZigzag { ramp_angle },
-            EntryStyle::Helix {
-                radius_fraction: 0.4,
-                ramp_angle,
-            },
-            EntryStyle::Plunge,
-        ],
-        ..LinkOptions::default()
+        schedule: chipwise_camcore::link::ScheduleOptions {
+            ordering,
+            ..Default::default()
+        },
+        entry: chipwise_camcore::link::EntryOptions {
+            styles: vec![
+                EntryStyle::FromOutsideStock { max_distance: 7.0 },
+                EntryStyle::RampAlongPass { ramp_angle },
+                EntryStyle::RampZigzag { ramp_angle },
+                EntryStyle::Helix {
+                    radius_fraction: 0.4,
+                    ramp_angle,
+                },
+                EntryStyle::Plunge,
+            ],
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 

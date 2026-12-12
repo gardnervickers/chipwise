@@ -20,8 +20,10 @@ mod timing;
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use cleared_plane::ClearedPlane;
 pub use options::{
-    Between, ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadLog, LeadShape,
-    LeadSide, LeadStyle, LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
+    Between, ClearanceChoice, ClearanceOptions, EntryOptions, EntryProbe, EntryStyle,
+    FinishStockLimits, LeadLog, LeadOptions, LeadShape, LeadSide, LeadStyle, LiftProfile,
+    LinkOptions, LinkRuntime, OrderingMode, ScheduleOptions, StockLinking, StockOptions,
+    TransferOptions, WindingBalance,
 };
 pub use prepared::{
     DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,
@@ -417,7 +419,7 @@ impl<'a> StandardLinker<'a> {
             .collect();
         audit_cuts(&pieces, job, env, audit)?;
         let result = self.link_once(passes, &schedule, job, env, cuts);
-        if self.options.prefer_local_link
+        if self.options.transfers.prefer_local_link
             && result.as_ref().is_err_and(|error| {
                 matches!(
                     error.kind,
@@ -429,7 +431,7 @@ impl<'a> StandardLinker<'a> {
             // resolved cuts and try the configured leads from the same incoming
             // snapshot. The speculative rolling commits were private.
             let mut fallback = Self::new(self.options.clone(), self.stock);
-            fallback.options.prefer_local_link = false;
+            fallback.options.transfers.prefer_local_link = false;
             fallback.local_stock = self.local_stock;
             #[cfg(test)]
             {
@@ -469,7 +471,7 @@ impl<'a> StandardLinker<'a> {
             .first()
             .and_then(|pass| pass.samples.first())
             .map(|s| s.tip);
-        let probe = self.options.entry_probe.as_ref();
+        let probe = self.options.runtime.entry_probe.as_ref();
         let inconclusive = || {
             PlanError::new(
                 &job.op,
@@ -479,13 +481,18 @@ impl<'a> StandardLinker<'a> {
                 "The finishing entry probe was inconclusive.",
             )
         };
-        let rolling = self.options.stock_linking == StockLinking::Rolling;
+        let rolling = self.options.stock.linking == StockLinking::Rolling;
         let schedule = if probe.is_some() {
-            if rolling || self.options.prefer_local_link {
+            if rolling || self.options.transfers.prefer_local_link {
                 return Err(inconclusive());
             }
-            let prefix =
-                order::stable_prefix_len(passes, schedule, job, env, self.options.ordering)?;
+            let prefix = order::stable_prefix_len(
+                passes,
+                schedule,
+                job,
+                env,
+                self.options.schedule.ordering,
+            )?;
             if prefix == 0 {
                 return Err(inconclusive());
             }
@@ -505,7 +512,7 @@ impl<'a> StandardLinker<'a> {
             )
         };
         let radius = assembly_radius(env.assembly);
-        let local_scope = self.options.local_stock_clearance.then(|| {
+        let local_scope = self.options.stock.local_clearance.then(|| {
             let tips = Aabb3::from_points(
                 passes
                     .iter()
@@ -515,7 +522,7 @@ impl<'a> StandardLinker<'a> {
                 .iter()
                 .flat_map(|pass| &pass.curves)
                 .fold(tips, |bounds, curve| bounds.union(&curve.bounds()))
-                .expanded(radius + self.options.stock_margin)
+                .expanded(radius + self.options.stock.margin)
         });
         let local_incoming = self
             .stock
@@ -523,7 +530,8 @@ impl<'a> StandardLinker<'a> {
             .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
         let incoming_finish_check = self
             .options
-            .finish_stock
+            .stock
+            .finish
             .filter(|_| !rolling)
             .map(|limits| {
                 finish_stock::Check::new(
@@ -532,7 +540,7 @@ impl<'a> StandardLinker<'a> {
                     self.stock,
                     local_incoming.as_ref(),
                     limits,
-                    self.options.finish_wall_stock,
+                    self.options.stock.finish_wall,
                     witness,
                 )
             })
@@ -654,11 +662,11 @@ impl<'a> StandardLinker<'a> {
             tools.insert(job.tool.clone(), env.assembly.clone());
         }
 
-        let rolling_limits = self.options.finish_stock.filter(|_| rolling);
+        let rolling_limits = self.options.stock.finish.filter(|_| rolling);
         let batch_size = if rolling_limits.is_some() {
             // Check each pass against the stock left by its accepted predecessors.
             1
-        } else if rolling && local_scope.is_some() && self.options.prefer_local_link {
+        } else if rolling && local_scope.is_some() && self.options.transfers.prefer_local_link {
             // A scoped stock checker can retry as soon as the available
             // snapshot blocks an entry. Amortize commits while it stays useful.
             LOCAL_BATCH_PIECES
@@ -695,7 +703,7 @@ impl<'a> StandardLinker<'a> {
                             successor.or(self.stock),
                             scoped,
                             limits,
-                            self.options.finish_wall_stock,
+                            self.options.stock.finish_wall,
                             witness,
                         )
                     })
@@ -794,6 +802,7 @@ impl<'a> StandardLinker<'a> {
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
                     let mark = self
                         .options
+                        .schedule
                         .skip_unlinkable
                         .then(|| state.checkpoint(&cut_track));
                     let retry_after_prefix = simulate && linked > 0;
@@ -871,7 +880,7 @@ impl<'a> StandardLinker<'a> {
                         // already run, so this piece cannot be linked here.
                         // A trimmed piece no lead reaches stays uncut too.
                         Err(error)
-                            if (self.options.skip_unlinkable || at_obstacle(&pass))
+                            if (self.options.schedule.skip_unlinkable || at_obstacle(&pass))
                                 && probe.is_none()
                                 && error.stage == Stage::Linking
                                 && matches!(
@@ -1028,7 +1037,7 @@ impl<'a> StandardLinker<'a> {
             return Err(state.entry_refusals.swap_remove(0));
         }
         let refusals: Vec<_> = state.entry_refusals.iter().chain(&state.left_out).collect();
-        if self.options.allow_partial_coverage && !refusals.is_empty() {
+        if self.options.schedule.allow_partial_coverage && !refusals.is_empty() {
             // Stock heights differ from piece to piece without changing
             // the reason.
             fn same_reason(a: &PlanError, b: &PlanError) -> bool {
@@ -1100,7 +1109,7 @@ impl<'a> StandardLinker<'a> {
                 first.map_or_else(|| "Invalid linked motion.".into(), ToString::to_string),
             )
         })?;
-        if let Some(log) = &self.options.lead_log {
+        if let Some(log) = &self.options.runtime.lead_log {
             log.record(&state.reports);
         }
         Ok((
@@ -1174,12 +1183,15 @@ fn screen_entry_prefix<'a>(
 ) -> Result<Option<PlanError>, PlanError> {
     // Prior connections cannot change the next endpoint or stock snapshot.
     // The pipeline already checked these cutting poses and curves.
-    let plain_leads = [&checks.options.lead_in, &checks.options.lead_out]
-        .into_iter()
-        .all(|styles| styles.first().is_none_or(|style| *style == LeadStyle::None));
+    let plain_leads = [
+        &checks.options.leads.inbound,
+        &checks.options.leads.outbound,
+    ]
+    .into_iter()
+    .all(|styles| styles.first().is_none_or(|style| *style == LeadStyle::None));
     if !plain_leads
         || checks.fixture_relink
-        || checks.options.spline_stay_down
+        || checks.options.transfers.spline_stay_down
         || schedule.iter().any(|item| {
             let pass = &passes[item.index];
             item.reversed

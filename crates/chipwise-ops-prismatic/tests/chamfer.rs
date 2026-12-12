@@ -160,8 +160,8 @@ fn plan_with_authorization(
         parameters: Default::default(),
     };
     let mut options = Chamfer::link_options(0.65);
-    options.stock_margin = 0.04;
-    options.local_stock_clearance = local_stock;
+    options.stock.margin = 0.04;
+    options.stock.local_clearance = local_stock;
     let linker = StandardLinker::new(options, Some(stock));
     let removal = if authorize {
         pipeline::authorized_removal(&job, &environment!())?

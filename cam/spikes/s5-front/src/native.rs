@@ -98,10 +98,10 @@ impl NextPlanner for NativeAdapter {
         let chart = recipe.frame.chart();
         let axis = recipe.frame.policy();
         let mut options = link_options();
-        options.ordering = OrderingMode::AsPrepared;
-        options.stock_linking = StockLinking::Rolling;
-        options.allow_partial_coverage = false;
-        let clearance_margin = options.safe_distance + options.retract_distance;
+        options.schedule.ordering = OrderingMode::AsPrepared;
+        options.stock.linking = StockLinking::Rolling;
+        options.schedule.allow_partial_coverage = false;
+        let clearance_margin = options.clearance.safe_distance + options.clearance.retract_distance;
         let machine_feed = input.machine.max_feed_mm_min;
         // Never slower in air than in the cut.
         let travel_feed = op

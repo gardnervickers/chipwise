@@ -61,7 +61,7 @@ pub(super) fn plan<T>(
         result => return result.map(|planned| (planned, None)).map_err(describe),
     };
     let mut links = links;
-    links.finish_stock = Some(safe);
+    links.stock.finish = Some(safe);
     // Keep the first witness when both limits proved excess. Otherwise
     // the safe attempt's verdict says whether this cut was actually cleared.
     let planned = match plan(links) {
@@ -214,7 +214,10 @@ mod tests {
             ..requested
         };
         let options = LinkOptions {
-            finish_stock: Some(requested),
+            stock: chipwise_camcore::link::StockOptions {
+                finish: Some(requested),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let failure = |limits: FinishStockLimits, kind, measured| {
@@ -239,7 +242,7 @@ mod tests {
             safe,
             &Value::Null,
             |options| {
-                let limits = options.finish_stock.unwrap();
+                let limits = options.stock.finish.unwrap();
                 let (kind, measured) = if limits.max_depth_mm == requested.max_depth_mm {
                     (PlanErrorKind::ExcessFinishStock, Some(0.5))
                 } else {
@@ -263,7 +266,7 @@ mod tests {
             safe,
             &Value::Null,
             |options| {
-                let limits = options.finish_stock.unwrap();
+                let limits = options.stock.finish.unwrap();
                 if limits.max_depth_mm == requested.max_depth_mm {
                     Err(failure(limits, PlanErrorKind::FinishStockUnresolved, None))
                 } else {

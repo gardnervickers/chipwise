@@ -29,8 +29,8 @@ pub(super) fn air_transfers(
     let cavity_depth = pass
         .info
         .closed_cavity_depth_mm
-        .filter(|_| checks.options.chip_clearance);
-    if (!checks.options.rapid_air_links && cavity_depth.is_none())
+        .filter(|_| checks.options.transfers.chip_clearance);
+    if (!checks.options.transfers.rapid_air_links && cavity_depth.is_none())
         || pass.info.wear.is_some()
         || !matches!(
             checks.env.assembly.cutter().shape(),
@@ -59,7 +59,7 @@ pub(super) fn air_transfers(
         (20.0 / (1.0 + depth / flute)).clamp(5.0, 20.0)
     });
     if interval.is_some()
-        && let Some(log) = &checks.options.timing_log
+        && let Some(log) = &checks.options.runtime.timing_log
     {
         // A feed change can move the chip-clearing station.
         log.fixed();
@@ -75,7 +75,7 @@ pub(super) fn air_transfers(
     let mut start = 1;
     while start < pass.samples.len() {
         let sample = &pass.samples[start];
-        if checks.options.rapid_air_links && sample.kind == MoveKind::Link {
+        if checks.options.transfers.rapid_air_links && sample.kind == MoveKind::Link {
             let end = start
                 + pass.samples[start..]
                     .iter()
@@ -107,7 +107,7 @@ pub(super) fn air_transfers(
                 start = end;
                 continue;
             }
-        } else if checks.options.rapid_air_links
+        } else if checks.options.transfers.rapid_air_links
             && matches!(sample.kind, MoveKind::Cut | MoveKind::Ramp)
         {
             stations.insert(key(at(&pass.samples[start - 1])));
@@ -166,7 +166,10 @@ fn chip_clearance(
         return Ok(None);
     };
     let stock_top = checks.stock_top(station);
-    if matches!(checks.options.clearance, ClearanceChoice::Explicit(_)) {
+    if matches!(
+        checks.options.clearance.surface,
+        ClearanceChoice::Explicit(_)
+    ) {
         // The automatic surface already encloses the part and incoming stock.
         // An explicit surface might be below either one.
         let height = (clear.tip - station.tip).dot(station.axis.get());
@@ -179,9 +182,9 @@ fn chip_clearance(
                 top.max((*point - station.tip).dot(station.axis.get()))
             });
         let required = part_top
-            + checks.options.safe_distance
-            + checks.options.retract_distance
-            + checks.options.stock_margin
+            + checks.options.clearance.safe_distance
+            + checks.options.clearance.retract_distance
+            + checks.options.stock.margin
             + checks.job.clearance_margin
             + checks.env.tolerance.total();
         if height < required {
@@ -325,7 +328,7 @@ fn transfer(
         return Ok(None);
     }
     let lateral = from.tip != to.tip;
-    if lateral && from.tip.distance(to.tip) <= checks.options.direct_link_max_length {
+    if lateral && from.tip.distance(to.tip) <= checks.options.transfers.direct_link_max_length {
         // Keep the already checked retrace for a short displacement.
         return Ok(None);
     }
@@ -336,12 +339,18 @@ fn transfer(
         return Ok(None);
     }
     let height = if !lateral {
-        checks.options.min_lift_height
+        checks.options.transfers.min_lift_height
     } else {
-        (stock_top + margin + 4.0 * CURVE_EPS).max(checks.options.min_lift_height)
+        (stock_top + margin + 4.0 * CURVE_EPS).max(checks.options.transfers.min_lift_height)
     };
     let mut a = raised(from, height);
-    if lateral && checks.options.minimum_transfer_plane_point.is_some() {
+    if lateral
+        && checks
+            .options
+            .clearance
+            .minimum_transfer_plane_point
+            .is_some()
+    {
         let Some(clear) = exit(upper, a) else {
             return Ok(None);
         };
@@ -383,13 +392,13 @@ fn transfer(
             checks.job.feeds.for_kind(motion.kind),
         )
     }));
-    let exact = checks.options.exact_link_corners;
+    let exact = checks.options.transfers.exact_link_corners;
     let quicker = move |machine: Option<MachineAdmissible<'_>>, route: &[Leg], rapid| {
         let time = |legs: &[Leg]| polyline_seconds(machine, exact, legs, rapid);
         time(&route[..split]) > 1.10 * time(&route[split..])
     };
     let lift = quicker(machine, &route, super::timing::rapid_rate(checks));
-    if let Some(log) = &checks.options.timing_log {
+    if let Some(log) = &checks.options.runtime.timing_log {
         if route
             .iter()
             .all(|leg| leg.2 == Feed::Rapid || leg.2 == Feed::PerMinute(checks.job.feeds.link))
