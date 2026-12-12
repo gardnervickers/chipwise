@@ -259,6 +259,7 @@ name = "chipwise"
 version = "0.1.0"
 dependencies = [
  "chipwise-cam",
+ "chipwise-camcheck",
  "chipwise-camcore",
  "chipwise-contact",
  "chipwise-cutter",

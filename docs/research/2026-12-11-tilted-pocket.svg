@@ -6,7 +6,7 @@
     <text x="40" y="41" font-size="27" font-weight="700">Adaptive Wavefront at 28°</text>
     <text x="946" y="41" text-anchor="end" font-size="16">Posted replay  ·  Section at X = 0 mm</text>
     <path d="M40 60H944" stroke="#cedbe0"/>
-    
+
     <g transform="translate(30 118)">
       <text x="9" y="-18" font-size="20" font-weight="600">Before roughing</text>
       <g transform="scale(2)">
@@ -15,7 +15,7 @@
         <path transform="translate(125 115) rotate(-28)" d="M-100 0V-60H-70V-40H70V-60H100V0Z" fill="none" stroke="#ffb568" stroke-width="1.4" stroke-linejoin="round"/>
       </g>
     </g>
-    
+
     <g transform="translate(514 118)">
       <text x="9" y="-18" font-size="20" font-weight="600">After roughing</text>
       <g transform="scale(2)">

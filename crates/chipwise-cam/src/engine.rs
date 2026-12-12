@@ -72,8 +72,8 @@ mod trace;
 mod wrapped_pocket;
 mod wrapped_trace;
 
-use spec::Chain;
 pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason, GapPlace, places};
+use spec::Chain;
 
 pub(crate) use adaptive_gap::stock_left_warning;
 
@@ -498,7 +498,10 @@ impl PlannedOperation {
     /// Present a strategy decision on this generated operation.
     pub fn with_execution_note(mut self, note: String) -> Self {
         self.execution
-            .get_or_insert_with(|| OperationExecution { readouts: Value::Null, notes: Vec::new() })
+            .get_or_insert_with(|| OperationExecution {
+                readouts: Value::Null,
+                notes: Vec::new(),
+            })
             .notes
             .push(note);
         self
@@ -534,6 +537,16 @@ pub trait NextPlanner: Send + Sync {
     /// Actual reachability and clearance are still checked during lowering.
     fn requires_simultaneous_axes(&self) -> bool {
         false
+    }
+
+    /// Inspect the checked passes used by a successful finishing chain call.
+    /// This is diagnostic only. A strategy may try more than one path and a
+    /// cached plan skips the call entirely. Poses are in the part frame.
+    fn observe_finishing_passes(
+        &self,
+        _operation: &str,
+        _passes: &[chipwise_camcore::pipeline::ResolvedPass],
+    ) {
     }
 
     #[cfg(test)]
@@ -982,7 +995,11 @@ pub(crate) fn run(
     let resolved_targets = operation
         .targets()
         .filter(|targets| targets.has_geometry_references())
-        .map(|targets| targets.resolve_geometry_references(part).map_err(|message| input_error(operation, message)))
+        .map(|targets| {
+            targets
+                .resolve_geometry_references(part)
+                .map_err(|message| input_error(operation, message))
+        })
         .transpose()?;
     let operation = operation.with_resolved_targets(resolved_targets.as_ref());
     let input = NextPlanInput {
@@ -1055,6 +1072,7 @@ pub(crate) fn run(
                             inputs.contact_backend,
                             when_blocked == Blocked::Auto,
                         )?;
+                        planner.observe_finishing_passes(operation.id(), &resolved.passes);
                         let trimmed = resolved.trimmed;
                         let mut planned = PlannedOperation::with_path(path, op.allowance);
                         planned.fixture_leftovers = resolved.fixture_leftovers;
@@ -1284,7 +1302,8 @@ impl OperationChain<'_> {
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
         let mut link_options = link_options;
         link_options.air_feed_mm_min = Some(self.inputs.machine.max_feed_mm_min);
-        link_options.exact_link_corners = job.post_options.path_mode != chipwise_post::PathMode::Off;
+        link_options.exact_link_corners =
+            job.post_options.path_mode != chipwise_post::PathMode::Off;
         raise_transfers_over_keep_outs(&mut link_options, op, resolved_setup, operation.id())
             .map_err(invalid)?;
         // When the last facing row puts the shank below the blank top,
