@@ -2403,11 +2403,11 @@ mod trace_tools {
     use super::*;
     use crate::spec::OpKind;
 
-    fn trace_tool(geometry: Value) -> String {
+    fn trace_tool(kind: OpKind, geometry: Value) -> (String, Vec<String>) {
         let library = cutting::default_library();
         let library = Library::new(&library).unwrap();
         let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
-        let operation = Operation::new(OpKind::Trace);
+        let operation = Operation::new(kind);
         let (selected, _, _) = library
             .select(
                 &operation,
@@ -2421,7 +2421,22 @@ mod trace_tools {
                 0.0,
             )
             .unwrap();
-        id(selected).to_string()
+        (id(selected).to_string(), library.take_fits())
+    }
+
+    #[test]
+    fn trace_fits_exclude_ball_mills_even_when_they_fit_the_width() {
+        let library = cutting::default_library();
+        let tools = library["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool["type"] == "ball_mill"
+            && diameter(tool) <= TRACE_DEFAULT_MAX_DIAMETER_MM));
+        for kind in [OpKind::Trace, OpKind::WrappedTrace] {
+            let (selected, fits) = trace_tool(kind, json!({}));
+            assert!(fits.contains(&selected));
+            for tool in tools.iter().filter(|t| fits.iter().any(|fit| fit == id(t))) {
+                assert_ne!(tool["type"], "ball_mill", "{kind}: {tool}");
+            }
+        }
     }
 
     #[test]
@@ -2436,12 +2451,12 @@ mod trace_tools {
                 .map(diameter)
                 .unwrap()
         };
-        let default = trace_tool(json!({}));
+        let (default, _) = trace_tool(OpKind::Trace, json!({}));
         assert!(
             width(&default) <= TRACE_DEFAULT_MAX_DIAMETER_MM,
             "{default}"
         );
-        let groove = trace_tool(json!({"max_tool_diameter": 6.0}));
+        let (groove, _) = trace_tool(OpKind::Trace, json!({"max_tool_diameter": 6.0}));
         assert!(width(&groove) <= 6.0, "{groove}");
         assert!(width(&groove) >= width(&default), "{groove} {default}");
     }
