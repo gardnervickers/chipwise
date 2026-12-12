@@ -33,6 +33,8 @@ use chipwise_toolpath::{Span, Toolpath};
 
 mod execution;
 pub use execution::*;
+mod finalize;
+pub use finalize::{OperationStart, ValidatedToolpath, finalize_operation};
 
 /// Ordered stages of the chain and of the checks that follow it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -1,7 +1,8 @@
-//! Spindle start and coolant events at the head of each operation's path,
-//! emitted once by dispatch at the speed its strategy chose.
+//! How each operation starts: the spindle at the speed its strategy chose,
+//! and its coolant. The chain finalizes the path with it once, on publish.
 
-use chipwise_toolpath::{CoolantMode, MachineEvent, Span, SpindleDirection};
+use chipwise_chain::OperationStart;
+use chipwise_toolpath::{CoolantMode, SpindleDirection};
 use serde_json::Value;
 
 use super::{
@@ -10,22 +11,28 @@ use super::{
 };
 use crate::Operation;
 
-/// Prepend the spindle start, then any coolant event, to a planned path.
-pub(crate) fn emit(operation: &Operation, planned: &mut PlannedOperation) {
-    let (Some(rpm), Some(path)) = (planned.spindle_rpm, &mut planned.path) else {
-        return;
-    };
-    let spindle = Span::Event(MachineEvent::Spindle {
-        rpm,
+/// The start a planned path asks for. `None` when its strategy chose no
+/// speed; a path that cuts is refused for that, see [`unstarted`].
+pub(crate) fn start(operation: &Operation, planned: &PlannedOperation) -> Option<OperationStart> {
+    Some(OperationStart {
+        rpm: planned.spindle_rpm?,
         direction: SpindleDirection::Cw,
-    });
-    let coolant = coolant(operation).map(|mode| Span::Event(MachineEvent::Coolant(mode)));
-    let prefix = 1 + usize::from(coolant.is_some());
-    for collision in &mut planned.collisions {
-        collision.span += prefix;
-    }
-    path.spans
-        .splice(..0, std::iter::once(spindle).chain(coolant));
+        coolant: coolant(operation),
+    })
+}
+
+/// Why a plan is refused when [`unstarted`].
+pub(crate) const NO_SPEED: &str =
+    "This toolpath has no spindle speed. Set the spindle speed or recalculate its cutting data.";
+
+/// Whether a plan's path cuts with no speed to start the spindle at. A
+/// path that never cuts needs none.
+pub(crate) fn unstarted(planned: &PlannedOperation) -> bool {
+    planned.spindle_rpm.is_none()
+        && planned
+            .path
+            .as_ref()
+            .is_some_and(|path| path.cutting_length() > 0.0)
 }
 
 /// The coolant event for an operation: its own choice, read in the order
