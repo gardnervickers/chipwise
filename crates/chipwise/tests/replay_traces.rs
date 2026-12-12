@@ -140,8 +140,10 @@ fn check_facing() {
         );
     }
     canceled.store(true, std::sync::atomic::Ordering::Relaxed);
-    assert!(matches!(run(&edited, &names, Some(&memo)),
-        Err(chipwise::replay::ReplayError::Unavailable(message)) if message == chipwise::replay::SUPERSEDED));
+    assert!(matches!(
+        run(&edited, &names, Some(&memo)),
+        Err(chipwise::replay::ReplayError::Canceled)
+    ));
 }
 
 fn evidence(replay: &Replay) -> Vec<u8> {

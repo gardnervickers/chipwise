@@ -5,7 +5,7 @@
 use chipwise_cam::verification::leftover_count;
 pub(crate) use chipwise_cam::verification::stock_review;
 use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned};
-use chipwise_finding::{Class, Finding, Severity, code};
+use chipwise_finding::Finding;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -133,26 +133,24 @@ pub(crate) fn simulation_evidence(
             }
             Err(error) => {
                 incoming = None;
-                let unavailable = |reason: String| {
-                    crate::simulation::issue(&Finding {
-                        setup: Some(setup.setup.clone()),
-                        t: Some(0.),
-                        detail: Some(reason),
-                        ..Finding::new(code::UNAVAILABLE, Class::Inconclusive, Severity::Error)
-                    })
+                // A row about the whole setup is shown at the program's start.
+                let row = |finding: &Finding| {
+                    let mut finding = finding.clone();
+                    finding.setup.get_or_insert_with(|| setup.setup.clone());
+                    if finding.op.is_none() && finding.line.is_none() && finding.at.is_none() {
+                        finding.t.get_or_insert(0.);
+                    }
+                    crate::simulation::issue(&finding)
                 };
                 match &error {
-                    SimulationError::Located(finding) => {
-                        problems.push(crate::simulation::issue(finding))
-                    }
-                    SimulationError::Unavailable(message) => {
-                        problems.push(unavailable(message.clone()));
-                    }
+                    // A superseded revision shows nothing.
+                    SimulationError::Canceled => return None,
+                    SimulationError::Failed(finding) => problems.push(row(finding)),
                     // Each toolpath says why it cannot run; one more row
                     // says the setup has no simulation.
                     SimulationError::NothingToReplay { issues } => {
                         problems.extend(issues.iter().cloned());
-                        problems.push(unavailable(error.to_string()));
+                        problems.push(row(&chipwise::replay::unavailable(error.to_string())));
                     }
                 }
                 json!({"setup":setup.setup, "problems":problems})
@@ -343,7 +341,7 @@ fn skipped_cut_notes_stay_apart_and_hold_nothing() {
     let note = |id: u64, text: &str, xyz: Vec3| {
         json!({
             "id":id, "kind":SetupProgram::SKIPPED_CUT_KIND, "source":SetupProgram::LINKER_SOURCE,
-            "severity":Severity::Note, "setup":"top", "op":"finish", "xyz":xyz,
+            "severity":chipwise_finding::Severity::Note, "setup":"top", "op":"finish", "xyz":xyz,
             "text":text, "what":text, "with":"", "contactBody":null, "accepted":false,
         })
     };

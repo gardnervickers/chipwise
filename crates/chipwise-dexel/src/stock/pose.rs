@@ -220,6 +220,7 @@ fn compile_with(
             if count > MAX_SWEEPS {
                 return Err(SweepError {
                     motion: Some(index),
+                    cause: super::SweepCause::Budget,
                     message: "Pose move exceeds the subdivision budget".into(),
                 });
             }

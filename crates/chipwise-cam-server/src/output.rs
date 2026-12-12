@@ -12,9 +12,10 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::presentation::{self, DiagnosticLabels};
-use chipwise::release::{self, Candidate, Hold, ReplayEvidence, VERIFICATION_PENDING};
+use chipwise::release::{self, Candidate, Hold, ReplayEvidence};
+use chipwise_finding::FindingEvidence;
 
-use chipwise::post::post_setup_reusing;
+use chipwise::post::{failure_finding, post_setup_reusing};
 pub(crate) use chipwise::post::{
     Lowering, PostHeader, clean_stem, lookup, post_setup_with_lowering, post_work_offset,
     program_file_name, program_number, setup_index, tcp_options,
@@ -155,6 +156,7 @@ pub fn post(
         .map(|blocker| {
             Hold::new(
                 blocker_setup(snapshot, &blocker["target"]),
+                blocker["kind"].as_str().unwrap_or_default(),
                 blocker["text"].as_str().unwrap_or("Unresolved job blocker"),
             )
         })
@@ -277,13 +279,14 @@ pub fn post(
                 }));
             }
             Err(error) => {
-                decisions.push(assess(Candidate::Failed(&error.line())));
-                let reason = labels.text(&error.line());
+                let finding = failure_finding(&error, setup);
+                decisions.push(assess(Candidate::Failed(&finding)));
+                let reason = labels.text(&finding.text());
                 skipped_setups.insert(setup.setup.clone(), reason.clone());
                 let reason = format!("Setup {}: {reason}", setup.setup);
                 checks.push(json!({
                     "id":format!("{}-post", setup.setup), "status":"fail", "setup":setup.setup,
-                    "text":reason,
+                    "text":reason, "finding":FindingEvidence::from(&finding),
                 }));
                 held_files.push(held_entry(&reason));
             }
@@ -296,9 +299,9 @@ pub fn post(
         .collect();
     // Only something found holds the export as blocked; a verification
     // still to run holds the files but reads as checking.
-    let state = if blockers.iter().any(|text| text != VERIFICATION_PENDING) {
+    let state = if decisions.iter().any(release::SetupDecision::held_for_cause) {
         "blocked"
-    } else if !verified || blockers.contains(VERIFICATION_PENDING) {
+    } else if !verified || decisions.iter().any(release::SetupDecision::awaits_verification) {
         "checking"
     } else {
         snapshot["readiness"]["state"]
