@@ -18,7 +18,7 @@ fn missing_timestamp_uses_the_local_minute() {
 fn ready() -> Value {
     json!({
         "job": { "file": {"name":"work.step"}, "rev": 14, "readiness": {
-            "state": "ready", "unfinished": []
+            "state": "ready", "coverage": {}
         } },
         "post": { "rev": 14, "export": { "eligible": true } }
     })
@@ -355,29 +355,34 @@ fn uses_only_posted_t_words_for_each_setup_and_displays_missing_program_reason()
     }
 }
 
+/// A held sheet says what the program leaves out beside its hold, read from
+/// the typed counts. Material left is not said, however many places keep
+/// stock or whatever the snapshot's own lines say.
 #[test]
-fn blocked_sheet_shows_material_left_with_the_blocker() {
+fn blocked_sheet_shows_only_left_out_toolpaths_with_the_blocker() {
     let mut value = ready();
     value["job"]["readiness"] = json!({
         "state":"blocked", "blockers":["Fix the clamp"],
-        "blockedCoverage":["0 places with material left."],
+        "coverage":{"leftOut":0, "switchedOff":0, "materialLeft":3, "featuresWithoutCut":2},
+        "blockedCoverage":["3 places with material left."],
         "notes":[{"kind":"left","count":1,"text":"Left material on one feature"}],
     });
     let sheet = build(value.clone());
-    assert_eq!(
-        sheet.status.sentences,
-        ["Fix the clamp.", "0 places with material left."]
-    );
-    value["job"]["readiness"]["blockedCoverage"] = json!(["3 places with material left."]);
-    let sheet = build(value.clone());
     assert_eq!(sheet.status.label, "NOT READY — DO NOT RUN");
-    assert_eq!(sheet.status.sentences[1], "3 places with material left.");
-    assert!(crate::render_html(&sheet).contains("3 places with material left."));
-    assert!(crate::render_text(&sheet).contains("3 places with material left."));
-    value["job"]["readiness"]["blockedCoverage"] = json!(["1 place with material left."]);
+    assert_eq!(sheet.status.sentences, ["Fix the clamp."]);
+    assert!(sheet.checks.is_empty());
+    for rendered in [crate::render_html(&sheet), crate::render_text(&sheet)] {
+        assert!(!rendered.contains("material"));
+    }
+    value["job"]["readiness"]["coverage"]["leftOut"] = 1.into();
+    assert_eq!(
+        build(value.clone()).status.sentences,
+        ["Fix the clamp.", "1 toolpath not in the program."]
+    );
+    value["job"]["readiness"]["coverage"]["leftOut"] = 2.into();
     assert_eq!(
         build(value).status.sentences[1],
-        "1 place with material left."
+        "2 toolpaths not in the program."
     );
 }
 
@@ -386,7 +391,7 @@ fn blocked_sheet_shows_switched_off_count_with_the_blocker() {
     let mut value = ready();
     value["job"]["readiness"] = json!({
         "state":"blocked", "blockers":["Fix the clamp"],
-        "blockedCoverage":["6 operations switched off.", "0 places with material left."],
+        "coverage":{"switchedOff":6, "materialLeft":0},
         "notes":[
             {"kind":"switchedOff","count":4,"text":"Finish floor switched off"},
             {"kind":"switchedOff","count":2,"text":"Finish wall switched off"},
@@ -396,15 +401,11 @@ fn blocked_sheet_shows_switched_off_count_with_the_blocker() {
     assert_eq!(sheet.status.label, "NOT READY — DO NOT RUN");
     assert_eq!(
         sheet.status.sentences,
-        [
-            "Fix the clamp.",
-            "6 operations switched off.",
-            "0 places with material left."
-        ]
+        ["Fix the clamp.", "6 operations switched off."]
     );
     assert!(crate::render_html(&sheet).contains("6 operations switched off."));
     assert!(crate::render_text(&sheet).contains("6 operations switched off."));
-    value["job"]["readiness"]["blockedCoverage"][0] = "1 operation switched off.".into();
+    value["job"]["readiness"]["coverage"]["switchedOff"] = 1.into();
     assert_eq!(
         build(value).status.sentences[1],
         "1 operation switched off."
@@ -641,12 +642,12 @@ fn status_gates_on_readiness_post_and_verification() {
     value["job"]["readiness"]["state"] = "".into();
     assert_eq!(build(value.clone()).status.class, "bad");
     value["job"]["readiness"]["state"] = "ready".into();
-    value["job"]["readiness"]["unfinished"] = Value::Null;
+    value["job"]["readiness"]["coverage"] = Value::Null;
     assert_eq!(
         build(value.clone()).status.sentences,
         ["The job has no machining coverage for this revision."]
     );
-    value["job"]["readiness"]["unfinished"] = json!([]);
+    value["job"]["readiness"]["coverage"] = json!({});
     value["post"]["rev"] = 15.into();
     assert_eq!(build(value.clone()).status.class, "bad");
     value["post"]["rev"] = 13.into();
@@ -663,7 +664,7 @@ fn status_gates_on_readiness_post_and_verification() {
 fn pending_snapshots_keep_the_sheet_in_draft_even_with_a_same_revision_post() {
     let mut value = ready();
     value["job"]["readiness"] = json!({
-        "state":"checking", "unfinished":["1 place with material left"]
+        "state":"checking", "coverage":{"switchedOff":1}
     });
     value["job"]["setups"] = json!([{"id":"top"}]);
     value["verify"] = json!({"rev":14,"current":true});
@@ -704,7 +705,7 @@ fn known_blockers_take_precedence_over_pending_checks() {
     let mut value = ready();
     value["job"]["verification"] = json!({"current":false});
     value["job"]["readiness"] = json!({
-        "state":"blocked", "blockers":[{"text":"Fix the feed"}], "unfinished":[]
+        "state":"blocked", "blockers":[{"text":"Fix the feed"}], "coverage":{}
     });
     for planning in [true, false] {
         value["job"]["planning"] = planning.into();
@@ -720,7 +721,7 @@ fn failed_planning_or_verification_keeps_the_sheet_blocked() {
     value["post"]["export"]["state"] = "ready".into();
     value["job"]["planning"] = false.into();
     value["job"]["readiness"] = json!({
-        "state":"blocked", "unfinished":[], "blockers":["Check failed"]
+        "state":"blocked", "coverage":{}, "blockers":["Check failed"]
     });
     for (plan_revision, verification) in [
         (Value::Null, json!({"current":false})),
@@ -752,6 +753,7 @@ fn status_lists_failed_checks_ineligible_export_and_error_problems() {
     value["post"]["checks"] = json!([{"status":"pass","text":"Within limits"}]);
     value["post"]["export"] = json!({"eligible":true});
     value["job"]["readiness"]["notes"] = json!(["Long reach"]);
+    // Stock left is neither listed nor counted among the notes.
     value["verify"]["problems"]
         .as_array_mut()
         .unwrap()
@@ -760,32 +762,43 @@ fn status_lists_failed_checks_ineligible_export_and_error_problems() {
     assert_eq!(model.status.class, "ok");
     assert_eq!(
         model.checks.iter().map(|c| c.tag).collect::<Vec<_>>(),
-        ["Pass", "Note", "Accepted", "Note"]
+        ["Pass", "Note", "Accepted"]
     );
-    assert!(model.status.sentences[1].contains("2 notes and 1 accepted item"));
+    assert!(model.status.sentences[1].contains("1 note and 1 accepted item"));
 }
 
+/// What the program leaves undone is read from the typed counts: only a
+/// toolpath switched off or not in the program. Stock left, a vise stop and
+/// a feature without its own cut are never named.
 #[test]
-fn current_post_state_and_unfinished_phrases_determine_the_sheet_status() {
+fn current_post_state_and_unfinished_counts_determine_the_sheet_status() {
     let mut value = ready();
     value["post"]["export"]["state"] = "ready".into();
     value["job"]["readiness"]["notes"] = json!([{"kind":"left","text":"Material left","count":99}]);
-    assert_eq!(build(value.clone()).status.label, "READY TO RUN");
+    let model = build(value.clone());
+    assert_eq!(model.status.label, "READY TO RUN");
+    assert!(model.checks.is_empty());
     value["post"]["export"]["state"] = "incomplete".into();
-    value["job"]["readiness"]["unfinished"] = json!([
-        "2 operations switched off",
-        "1 place with material left",
-        "1 operation stopped above the vise",
-        "1 feature without its own cut"
-    ]);
+    value["job"]["readiness"]["coverage"] = json!({
+        "leftOut":1, "switchedOff":2, "materialLeft":1, "viseStopped":1, "featuresWithoutCut":1
+    });
     let model = build(value.clone());
     assert_eq!(model.status.label, "POSTED — PART INCOMPLETE");
     assert_eq!(
         model.status.sentences[0],
-        "The program leaves part of the job undone: 2 operations switched off, 1 place with material left, 1 operation stopped above the vise, 1 feature without its own cut. Current posted program is eligible for export."
+        "The program leaves part of the job undone: 1 toolpath not in the program, 2 operations switched off. Current posted program is eligible for export."
     );
     assert!(model.footer.contains("PART INCOMPLETE"));
     assert!(model.status.runs(), "the program itself can run");
+    // A state the counts do not explain stays as reported, without naming
+    // the stock the snapshot counts.
+    value["job"]["readiness"]["coverage"] = json!({"materialLeft":64, "featuresWithoutCut":3});
+    let model = build(value.clone());
+    assert_eq!(model.status.label, "POSTED — PART INCOMPLETE");
+    assert_eq!(
+        model.status.sentences[0],
+        "The program leaves part of the job undone. Current posted program is eligible for export."
+    );
     // A confirmed override can make the NC file downloadable while blocked.
     value["post"]["export"]["state"] = "blocked".into();
     assert_eq!(build(value).status.class, "bad");

@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
 
+use chipwise_finding::code;
+
 use super::{
-    append_problem_location, check_tag, current_post, field, first, matching, op_name, op_number,
-    op_status, problem_on_sheet, Tagged,
+    check_tag, current_post, field, first, matching, op_name, op_number, op_status,
+    problem_on_sheet, Tagged,
 };
 use crate::format::sentence;
 use crate::input::{
@@ -86,15 +88,54 @@ fn op_note_texts(op: &Op) -> impl Iterator<Item = &str> {
         .filter(|text| !text.is_empty())
 }
 
+/// What one target of a grouped note says: its own words, or the words its
+/// group shares, kept in `detail` when the heading counts them.
 fn readiness_target_text<'a>(note: &'a NoteDetails, target: &'a NoteTarget) -> &'a str {
-    let fallback = if note.count.unwrap_or(note.targets().len()) == 1
-        && operation_summary(&note.text).is_none()
-    {
-        &note.text
-    } else {
-        note.detail.as_deref().unwrap_or("")
+    let shared = match &note.detail {
+        Some(detail) => detail.as_str(),
+        None if note.count.unwrap_or(note.targets().len()) <= 1 => &note.text,
+        None => "",
     };
-    first(&target.text, fallback)
+    first(&target.text, shared)
+}
+
+/// The planner made no toolpath for the target's feature. That is stock
+/// left on it, which the stock view shows, so the sheet does not say it.
+fn skipped_feature(target: &NoteTarget) -> bool {
+    target.warning_code == NoteTarget::FEATURE_SKIPPED
+}
+
+/// Stock the program leaves on the part, which the sheet does not report:
+/// the stock view shows it, and it may be meant. A row without a code is a
+/// planner leftover: a corner round, a roughing gap. A hold stays, and so
+/// does a leftover the planner raises as a warning, as a hole not drilled
+/// through: it names a defect. A thread that was not cut is not counted
+/// here: nothing else shows it.
+pub(super) fn leaves_stock(problem: &Problem) -> bool {
+    problem.severity != "error"
+        && match problem.code() {
+            Some(found) => *found == code::EXCESS,
+            None => problem.kind == "left" && problem.severity != "warning",
+        }
+}
+
+/// The plan's own note of stock it leaves. One raised as a warning, as a
+/// fixture that keeps the tool off a cut, names a defect and stays.
+fn plan_leftover(note: &NoteDetails, target: Option<&NoteTarget>) -> bool {
+    match target.and_then(|target| target.finding_code.as_ref()) {
+        Some(found) => *found == code::EXCESS && note.severity != "error",
+        None => note.kind == "left" && !matches!(note.severity.as_str(), "warning" | "error"),
+    }
+}
+
+/// A readiness target that repeats a verification row the sheet lists, or
+/// leaves out as stock left. The row says it once, with its place.
+fn repeats_problem(target: &NoteTarget, problems: &[Problem]) -> bool {
+    !target.problem.is_empty()
+        && problems.iter().any(|problem| {
+            problem.id == target.problem
+                && (problem.accepted || problem.severity == "note" || leaves_stock(problem))
+        })
 }
 
 pub(super) fn targeted_operation_notes(
@@ -114,12 +155,23 @@ pub(super) fn targeted_operation_notes(
         };
         details.into_iter().flat_map(move |note| {
             note.targets().iter().filter_map(move |target| {
-                (Operation::find(job, &target.setup, &target.op)
-                    == Some(Operation::Index(setup, index)))
+                (!skipped_feature(target)
+                    && Operation::find(job, &target.setup, &target.op)
+                        == Some(Operation::Index(setup, index)))
                 .then_some(readiness_target_text(note, target))
             })
         })
     })
+}
+
+/// The operation row shows this target of an operation note.
+fn covered_operation_target(job: &Job, note: &NoteDetails, target: &NoteTarget) -> bool {
+    matches!(note.kind.as_str(), "operation" | "chip_evacuation")
+        && !readiness_target_text(note, target).trim().is_empty()
+        && matches!(
+            Operation::find(job, &target.setup, &target.op),
+            Some(Operation::Index(i, j)) if job.setups[i].ops[j].enabled
+        )
 }
 
 fn operation_summary(text: &str) -> Option<(usize, &str)> {
@@ -206,52 +258,12 @@ fn covered_operation_group(job: &Job, note: &NoteDetails, count: usize) -> bool 
     }
 }
 
-fn left_notes(job: &Job, problems: &[Problem], checks: &mut CheckNotes) {
-    let mut seen = BTreeSet::new();
-    for problem in problems.iter().filter(|p| left_notice(p)) {
-        let nearest = problem.nearest_op.as_ref();
-        let op_id = first(&problem.op, nearest.map_or("", |op| &op.id));
-        let key = (&problem.setup, op_id, &problem.text);
-        if !seen.insert(key) {
-            continue;
-        }
-        let text = problem_on_sheet(job, problem, false);
-        // Frozen verification inputs can contain the former sampled surface
-        // witnesses. Preserve one representative and its measured location.
-        if problem.text == "stock remains above the part mesh target surface" {
-            let mut text = text;
-            if let Some(depth) = problem.depth {
-                text = format!("{} by {:.2} mm", text.trim_end_matches('.'), depth);
-            }
-            append_problem_location(&mut text, problem);
-            if let Some(op) = nearest.filter(|op| !op.name.is_empty()) {
-                text.push_str(&format!(", near {}", op.name));
-            }
-            checks.add("Note", &sentence(&text), 1);
-        } else {
-            checks.add("Note", &text, 1);
-        }
-    }
-}
-
-fn left_notice(problem: &Problem) -> bool {
-    !problem.accepted && problem.kind == "left" && problem.severity == "note"
-}
-
 pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
     let job = &input.job;
     let problems = input
         .verify
         .as_ref()
         .map_or(&[][..], |v| v.problems.as_slice());
-    let left_ids: BTreeSet<_> = input
-        .verify
-        .iter()
-        .filter(|v| v.current != Some(false) && v.rev.is_none_or(|rev| job.rev == Some(rev)))
-        .flat_map(|v| &v.problems)
-        .filter(|p| left_notice(p) && !p.id.is_empty())
-        .map(|p| p.id.as_str())
-        .collect();
     let mut checks = CheckNotes::default();
     if let Some(post) = current_post(input) {
         for check in &post.checks {
@@ -263,41 +275,61 @@ pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
     }
     for note in &job.readiness.notes {
         let tag = check_tag(note.status(), "Note");
-        let mut count = 1;
-        if let Note::Details(details) = note {
-            if details.kind == "coolant_fallback" {
-                continue; // The coolant fact includes this note.
+        let Note::Details(details) = note else {
+            if tag != "Note" || !covered_operation_summary(job, note.text()) {
+                checks.add(tag, note.text(), 1);
             }
-            let targets = details.targets();
-            count = details.count.unwrap_or(targets.len()).max(1);
-            if tag == "Note"
-                && (covered_operation_group(job, details, count)
-                    || (details.kind == "left"
-                        && targets.len() >= count
-                        && targets
-                            .iter()
-                            .all(|target| left_ids.contains(target.problem.as_str()))))
-            {
-                continue;
-            }
-            if note.text().starts_with(&format!("{count} ")) {
-                count = 1;
-            }
-        } else if tag == "Note" && covered_operation_summary(job, note.text()) {
             continue;
+        };
+        // The coolant fact includes its fallback note.
+        if details.kind == "coolant_fallback"
+            || (details.targets().is_empty() && plan_leftover(details, None))
+        {
+            continue;
+        }
+        let targets = details.targets();
+        let listed: Vec<_> = targets
+            .iter()
+            .filter(|target| {
+                !skipped_feature(target)
+                    && !plan_leftover(details, Some(target))
+                    && !repeats_problem(target, problems)
+            })
+            .collect();
+        if listed.len() < targets.len() {
+            // The heading counts targets the sheet does not list here, so
+            // each remaining target says its own words.
+            for target in listed {
+                if tag != "Note" || !covered_operation_target(job, details, target) {
+                    let text = first(readiness_target_text(details, target), &details.text);
+                    checks.add(tag, text, 1);
+                }
+            }
+            continue;
+        }
+        let mut count = details.count.unwrap_or(targets.len()).max(1);
+        if tag == "Note" && covered_operation_group(job, details, count) {
+            continue;
+        }
+        if note.text().starts_with(&format!("{count} ")) {
+            count = 1;
         }
         checks.add(tag, note.text(), count);
     }
-    for problem in problems.iter().filter(|p| p.accepted) {
+    for problem in problems.iter().filter(|p| p.accepted && !leaves_stock(p)) {
         checks.add("Accepted", &problem_on_sheet(job, problem, true), 1);
     }
+    // A finding referred to by more than one row is one note.
+    let mut seen = BTreeSet::new();
     for problem in problems
         .iter()
-        .filter(|p| !p.accepted && p.kind != "left" && p.severity == "note")
+        .filter(|p| !p.accepted && p.severity == "note" && !leaves_stock(p))
     {
-        checks.add("Note", &problem_on_sheet(job, problem, false), 1);
+        let id = problem.finding_id();
+        if id.is_empty() || seen.insert(id) {
+            checks.add("Note", &problem_on_sheet(job, problem, false), 1);
+        }
     }
-    left_notes(job, problems, &mut checks);
     checks.finish()
 }
 

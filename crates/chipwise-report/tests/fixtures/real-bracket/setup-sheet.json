@@ -10,8 +10,8 @@
     "class": "partial",
     "label": "POSTED — PART INCOMPLETE",
     "sentences": [
-      "The program leaves part of the job undone: 32 places with material left. Native post checked 2938 motion blocks.",
-      "2 notes and 0 accepted items below."
+      "The program leaves part of the job undone. Native post checked 2938 motion blocks.",
+      "1 note and 0 accepted items below."
     ]
   },
   "facts": [
@@ -123,11 +123,6 @@
       "class": "note",
       "tag": "Note",
       "text": "6 chamfer targets left sharp for hand deburring."
-    },
-    {
-      "class": "note",
-      "tag": "Note",
-      "text": "stock remains above the part mesh target surface by 1.76 mm at X 0.2 Y 0.2 Z −25.2, near 3D roughing."
     }
   ],
   "setups": [

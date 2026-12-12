@@ -54,6 +54,47 @@ fn read_input(path: &Path) -> ReportInput {
 }
 
 #[test]
+fn every_sheet_uses_evidence_to_separate_coverage_from_diagnostics() {
+    use chipwise_finding::{code, Class, Finding, FindingEvidence, Severity};
+    let excess = FindingEvidence::from(&Finding::new(
+        code::EXCESS,
+        Class::Excess,
+        Severity::Warning,
+    ));
+    let thread = FindingEvidence::from(&Finding::new(
+        code::THREAD_NOT_CUT,
+        Class::Skipped,
+        Severity::Note,
+    ));
+    let input = serde_json::from_value(json!({
+        "generatedAt": GENERATED_AT,
+        "job": {"rev": 7, "readiness": {"notes": [
+            {"kind":"hole","text":"Hidden coverage","targets":[
+                {"feature":"holes:1","warningCode":"feature_skipped"}]},
+            {"kind":"plan","text":"Unreadable depth","targets":[
+                {"feature":"holes:1","warningCode":"thread_depth_unreadable"}]}
+        ]}},
+        "verify":{"rev":7,"current":true,"problems":[
+            {"id":1,"kind":"left","severity":"note","text":"Hidden residual"},
+            {"id":2,"kind":"left","severity":"note","text":"Thread missing","code":"replay.thread_not_cut","findingEvidence":thread},
+            {"id":4,"kind":"left","severity":"warning","text":"Hidden excess","code":"replay.excess","findingEvidence":excess},
+            {"id":3,"kind":"left","severity":"note","text":"Hidden accepted","accepted":true,"acceptanceNote":"Hidden waiver"}
+        ]}
+    })).unwrap();
+    let model = build_model(&input);
+    assert_eq!(model.findings, vec![thread]);
+    for sheet in [
+        render_text(&model),
+        render_html(&model),
+        render_json(&model),
+    ] {
+        assert!(!sheet.contains("Hidden"), "coverage leaked into a report");
+        assert!(sheet.contains("Unreadable depth"));
+        assert_eq!(sheet.matches("Thread missing").count(), 1);
+    }
+}
+
+#[test]
 fn setup_sheet_lists_physical_rotary_positions_per_operation() {
     let input: ReportInput = serde_json::from_value(json!({
         "job": {"setups": [{"ops": [
