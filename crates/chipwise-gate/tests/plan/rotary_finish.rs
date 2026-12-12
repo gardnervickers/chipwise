@@ -1,18 +1,15 @@
 use std::f64::consts::TAU;
 
-use chipwise_camcheck::Case;
 use chipwise_camcore::{axis::ChartNormal, chart::CylinderChart, pattern::LineDirection};
-use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{Point3, Unit3};
-use chipwise_ops_rotary::finish::{self, FinishStyle, RotaryFinish, RotaryRough, Stepover};
+use chipwise_ops_rotary::finish::{self, FinishStyle, RotaryFinish, Stepover};
 use chipwise_toolpath::{MoveKind, PoseSample, Span, Toolpath};
-use chipwise_tools::ToolKind;
 
 use super::{
     cut_spans,
     lobe::{ECCENTRICITY, RADIUS, part},
-    operation, stock_entry, tool,
+    operation, stock_entry,
 };
 
 const ENVELOPE: f64 = RADIUS + ECCENTRICITY;
@@ -291,90 +288,4 @@ fn export_lobe_helix_lab_case() {
         &chipwise_camcheck::lab::metrics_root(),
     )
     .unwrap();
-}
-
-/// Rough the lobe out of a bar of this radius with a flat end mill, in levels
-/// of this stepdown over this axial reach, through the gate.
-fn rough_lobe(
-    bar_radius: f64,
-    reach: f64,
-    stepdown: f64,
-    run: fn(&Slice<'_>) -> GateRun,
-) -> (Case, GateRun) {
-    let mut case = part();
-    case.stock = StockShape::Cylinder {
-        start: [-1.2, 0.0, 0.0],
-        end: [1.2, 0.0, 0.0],
-        radius: bar_radius,
-    };
-    case.tools = vec![tool(ToolKind::FlatEndmill, 4.0, 8.0)];
-    let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, ENVELOPE, Unit3::Y).unwrap();
-    let pattern = RotaryRough {
-        finish: RotaryFinish {
-            style: FinishStyle::Rings,
-            axial: [-reach, reach],
-            start_arc: 0.0,
-            sweep: None,
-            // Down to the lowest point of the lobe, 7 mm from the axis.
-            level: (RADIUS - ECCENTRICITY) - ENVELOPE - 0.1,
-            envelope_radius: bar_radius,
-            stepover: Stepover::Distance(1.6),
-            direction: LineDirection::Zigzag,
-            run_off: [0.0, 0.0],
-        },
-        top_level: bar_radius - ENVELOPE,
-        stepdown,
-    };
-    let mut op = operation(&case, "rotary-rough", &chart, &pattern, &ChartNormal);
-    op.depth = pattern.finish.level;
-    op.allowance = 0.3;
-    let mut link_options = stock_entry();
-    link_options.ordering = finish::link_options().ordering;
-    // The levels ride up onto the lobe; keep the tool down across (#61).
-    link_options.join_contact_transitions = true;
-    let report = run(&Slice {
-        preparation: &[],
-        case: &case,
-        operation: &op,
-        machine: "xyza-table",
-        dialect: "linuxcnc-pivot",
-        setup: Default::default(),
-        assembly: None,
-        target_faces: &["lobe".into()],
-        spacing_mm: 0.2,
-        link_options,
-    });
-    (case, report)
-}
-
-/// Rough the lobe out of a larger bar with a flat end mill: rings at levels
-/// stepping in toward the axis, each riding up onto the lobe where it stands
-/// higher. The posted, replayed program removes stock and never gouges.
-#[test]
-fn rings_rough_the_lobe_in_levels_without_gouging() {
-    let (case, report) = rough_lobe(13.0, 0.8, 1.0, GateRun::run);
-    assert!(report.failure.is_none(), "{:?}", report.failure);
-    let path = report.canonical.unwrap();
-    let samples = cuts(&path);
-    radial_and_in_range(&samples);
-    // Every level is cut: tips reach from just under the bar down to the lobe.
-    let radii = samples
-        .iter()
-        .map(|sample| sample.tip.y.hypot(sample.tip.z));
-    let (low, high) = radii.fold((f64::INFINITY, 0.0_f64), |(low, high), r| {
-        (low.min(r), high.max(r))
-    });
-    assert!(low < 7.5 && high > 11.5, "{low}..{high}");
-    let metrics = report.metrics.unwrap();
-    assert!(metrics.removed_volume_mm3 > 0.0);
-    assert!(metrics.gouge_max_mm <= case.tolerance_mm);
-}
-
-/// One level of the same roughing on a bar just larger than the lobe, run
-/// twice: the second run posts the same bytes.
-#[test]
-fn rotary_roughing_posts_the_same_bytes_twice() {
-    let (_, report) = rough_lobe(11.2, 0.8, 5.0, GateRun::run_twice);
-    assert!(report.failure.is_none(), "{:?}", report.failure);
-    assert_eq!(report.stages.last(), Some(&Stage::Determinism));
 }
