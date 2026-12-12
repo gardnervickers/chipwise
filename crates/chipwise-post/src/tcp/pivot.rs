@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 
 use chipwise_kinematics::{
-    Joints, Kinematics, MachineModel, Point, add, lower::timing::Rates, norm, scale, sub,
+    Joints, Kinematics, MachineModel, Point, add, cross, lower::timing::Rates, norm, scale, sub,
 };
 use chipwise_tools::RotarySide;
 
@@ -41,10 +41,9 @@ pub(super) fn angles_at(from: Point, to: Point, fraction: f64) -> Point {
 /// path and linear angles.
 ///
 /// The programmed point is a rotation of the tip about the pivot, plus the
-/// tool lever when the rotary carries the tool. Its second derivative along
-/// the move is at most `w² (r + lever) + 2 w v`, for total angular travel
-/// `w`, tip travel `v` and greatest distance `r` from the pivot, and a
-/// chord deviates from a curve by at most an eighth of that.
+/// tool lever when the rotary carries the tool, and a chord deviates from a
+/// curve by at most an eighth of the curve's largest second derivative
+/// along the move. Both bounds fall with the square of the block count.
 pub(super) fn chord_bound(
     machine: &MachineModel,
     gauge: f64,
@@ -58,6 +57,31 @@ pub(super) fn chord_bound(
     if angular == 0.0 {
         return 0.0;
     }
+    // One table rotary programs c = p + R x, with R the turn by the signed
+    // angle about the zero-angle axis a and x = tip - p affine in the move
+    // fraction. For w = sign × angular travel in radians,
+    // c'' = R (2 w a × x' + w² a × (a × x)). R keeps lengths and the rest is
+    // affine in the fraction, so its norm is convex and peaks at an end.
+    if let [axis] = machine.rotaries()
+        && axis.side == RotarySide::Table
+    {
+        let i = axis.name.index();
+        let turn = joints(tips[1], angles[1])[i] - joints(tips[0], angles[0])[i];
+        let w = (axis.sign * turn).to_radians();
+        let a = axis.direction.get().to_array();
+        let swing = scale(cross(a, sub(tips[1], tips[0])), 2.0 * w);
+        let peak = tips
+            .into_iter()
+            .map(|tip| {
+                let x = sub(tip, axis.pivot);
+                norm(add(swing, scale(cross(a, cross(a, x)), w * w)))
+            })
+            .fold(0.0, f64::max);
+        return peak / 8.0;
+    }
+    // Otherwise bound the second derivative by `w² (r + lever) + 2 w v`, for
+    // total angular travel `w`, tip travel `v` and greatest distance `r`
+    // from the pivot.
     let lever = if machine
         .rotaries()
         .iter()
