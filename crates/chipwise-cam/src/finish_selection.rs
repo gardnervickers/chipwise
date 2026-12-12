@@ -282,7 +282,7 @@ fn validate_setting(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoundarySpec {
     pub source: BoundarySource,
@@ -291,7 +291,7 @@ pub struct BoundarySpec {
     pub offset: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -339,7 +339,7 @@ impl BoundarySpec {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeightSpec {
     pub bottom: Option<f64>,
@@ -379,7 +379,7 @@ pub(crate) fn height_range(kind: &str, value: &Value) -> Result<(f64, f64), Stri
     height.range()
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum AvoidSpec {
     Faces {
