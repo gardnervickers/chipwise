@@ -325,7 +325,7 @@ pub(crate) fn above(
     })
 }
 
-/// How far above the plane a floor proof starts, in millimetres: the
+/// How far above the plane a proof starts, in millimetres: the
 /// replay's own contact resolution. Posting moves a cut's end face by half
 /// an output step, a twentieth of this at 0.0001 mm.
 const FLOOR_PROOF_OFFSET_MM: f64 = 1e-3;
@@ -375,6 +375,15 @@ pub(crate) fn near(
             .apply_unit(chipwise_geom::UnitIn::new(Unit3::Z))
             .into_inner();
         let proof = band - FLOOR_PROOF_OFFSET_MM;
+        // A cell this read adds holds stock the samples put within the band
+        // of the plane. A cut on another axis withdraws it only where it
+        // swept the cell from the plane up through the band and a further
+        // sampling error, a margin for a surface the samples miss. That is
+        // all the proof claims: it takes back this read's own cells, never
+        // stock read elsewhere. Stock the samples show higher in the column,
+        // an overhang included, is not this read's and stays stock wherever
+        // the stock above the band is read.
+        let (low, high) = (FLOOR_PROOF_OFFSET_MM, band + model.sampling_error());
         // A read that fails counts as stock, and is reported.
         let failed = std::sync::OnceLock::new();
         let above = |point: Point3| {
@@ -383,12 +392,25 @@ pub(crate) fn near(
                 true
             })
         };
+        // The corners of the prism over the lattice cell around `p`, through
+        // that height. The lattice's own pitch is no coarser than `pitch`,
+        // so the prisms cover the whole domain, between the samples too.
+        let half = 0.5 * pitch;
+        let swept = |p: Point2| {
+            let corners = std::array::from_fn(|corner| {
+                let side = |bit: usize| if corner & bit == 0 { -half } else { half };
+                let height = if corner & 4 == 0 { low } else { high };
+                lift(frame, p + Vec2::new(side(1), side(2))) + up.get() * height
+            });
+            high > low && model.hull_cleared(&corners)
+        };
         let lattice = Lattice::sample(domain, pitch, false, |p| {
             let on = lift(frame, p);
             above(on - up.get() * band)
                 && !above(on + up.get() * band)
                 && !(proof > 0.0
                     && model.floor_cleared(on + up.get() * FLOOR_PROOF_OFFSET_MM, up, proof))
+                && !swept(p)
         })?;
         let tolerance = pitch * 1e-7;
         let contours = lattice

@@ -278,14 +278,98 @@ fn a_surface_cut_on_another_axis_within_the_sampling_error_of_a_level_is_stock()
         let section = stock_section(&ctx, &stock, 0.).unwrap();
         let stands = |v: f64| section.signed_clearance(Point2::new(0., v)) > 0.;
         // How far across the cut the face stands this far off the plane.
+        // It rises above the plane toward +v.
         let across = |height: f64| height / chipwise_trig::tan(0.25);
         for fraction in [0.3, 0.9] {
-            let v = across(fraction * error);
-            assert!(stands(v) && stands(-v), "missed {fraction} at {level_tilt}");
+            assert!(
+                stands(across(fraction * error)),
+                "missed {fraction} at {level_tilt}"
+            );
         }
-        // Three errors off the plane, the face is stock above it only.
+        // Below the plane within the error the face is stock unless the cut
+        // proves the cells there swept (#522), and the section grows what
+        // stays by a cell, so no answer is required there. Three errors off
+        // the plane the face is stock above it only.
         let v = across(3. * error);
-        assert_ne!(stands(v), stands(-v), "at {level_tilt}");
+        assert!(stands(v) && !stands(-v), "at {level_tilt}");
+    }
+}
+
+/// #483, #522: a floor cut with the tool leaning a hundredth of a radian
+/// off the level's axis reads almost flat, and the samples cannot tell it
+/// from a cusp within their error. Half the error above it, the cut swept
+/// the whole prism over each cell up through the band and a further error,
+/// so the level is clear there and not cut again. Half the error below it,
+/// the floor itself stands above the plane and is stock. On the setup's own
+/// axis and on a tilted one, whose cells are not boxes of the stock's axes.
+#[test]
+fn a_floor_cut_on_another_axis_is_clear_only_where_the_cut_swept_the_cell() {
+    let (blank, tool, tools) = coupon();
+    let op = OpId("roughing".into());
+    let cancellation = CancellationToken::default();
+    let origin = Point3::new(3., 1., 2.6);
+    let error = blank.sampling_error();
+    for level_tilt in [0., -0.61] {
+        let rotation = DQuat::from_rotation_x(level_tilt);
+        let chart = PlaneChart::new(Rigid::from_rotation_translation(rotation, origin).unwrap());
+        let leaning = rotation * DQuat::from_rotation_x(0.01) * Vec3::Z;
+        let tilted = cut_along_x(&blank, &tools, origin, leaning);
+        let ctx = context(&chart, &tilted, tool.cutter(), &op, &cancellation);
+        let stands = |depth: f64, at: Point2| {
+            stock_section(&ctx, &tilted, depth)
+                .unwrap()
+                .signed_clearance(at)
+                > 0.
+        };
+        for v in [0., 0.4, -0.4] {
+            let at = Point2::new(0., v);
+            assert!(
+                !stands(0.5 * error, at),
+                "re-cut a swept floor at {v}, {level_tilt}"
+            );
+            assert!(
+                stands(-0.5 * error, at),
+                "missed the floor at {v}, {level_tilt}"
+            );
+        }
+    }
+}
+
+/// #483, #522: two cuts leaning either way off the level's axis leave a
+/// cusp along their seam. Where its crest stands above the plane by less
+/// than the sampling error, neither cut swept the cell over it, so it is
+/// stock however the samples read it; the crest is real material that a
+/// tool at this level meets. A crest wholly below the band is not.
+#[test]
+fn a_cusp_between_two_cuts_on_other_axes_stands_at_its_crest() {
+    let (blank, tool, tools) = coupon();
+    let op = OpId("roughing".into());
+    let cancellation = CancellationToken::default();
+    let origin = Point3::new(3., 1., 2.6);
+    let chart = PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, origin).unwrap());
+    let error = blank.sampling_error();
+    // Each flat end leaves a face falling away from the seam at Y 1 with
+    // slope `t`, through the crest `height` above the level's plane.
+    let t = chipwise_trig::tan(0.25);
+    let offset = 0.6;
+    let cusp = |height: f64| {
+        let tip = |side: f64| origin + Vec3::new(0., side * offset, height - t * offset);
+        let first = cut_along_x(&blank, &tools, tip(1.), Vec3::new(0., t, 1.));
+        cut_along_x(&first, &tools, tip(-1.), Vec3::new(0., -t, 1.))
+    };
+    for (height, expected) in [
+        (0.5 * error, true),
+        (0.1 * error, true),
+        (-3. * error, false),
+    ] {
+        let stock = cusp(height);
+        let ctx = context(&chart, &stock, tool.cutter(), &op, &cancellation);
+        let section = stock_section(&ctx, &stock, 0.).unwrap();
+        assert_eq!(
+            section.signed_clearance(Point2::ZERO) > 0.,
+            expected,
+            "crest {height}"
+        );
     }
 }
 
@@ -381,34 +465,6 @@ fn a_ball_end_floor_just_below_a_level_is_not_proven() {
     tools.insert(ToolId("flat".into()), ball);
     let by_ball = cut_along_x(&blank, &tools, origin, Vec3::Z);
     assert!(stands(&by_ball));
-}
-
-/// #483: a floor cut with the tool leaning a hundredth of a radian off the
-/// level's axis reads almost flat, and the samples at the level's origin
-/// agree with a flat one, but nothing proves it flat: half the sampling
-/// error above it, the level reads it as stock. On the level's own axis
-/// the same cut proves itself (see the test above).
-#[test]
-fn a_nearly_flat_floor_cut_on_another_axis_is_not_proven() {
-    let (blank, tool, tools) = coupon();
-    let op = OpId("roughing".into());
-    let cancellation = CancellationToken::default();
-    let origin = Point3::new(3., 1., 2.6);
-    for level_tilt in [0., -0.61] {
-        let rotation = DQuat::from_rotation_x(level_tilt);
-        let chart = PlaneChart::new(Rigid::from_rotation_translation(rotation, origin).unwrap());
-        let depth = 0.5 * blank.sampling_error();
-        let leaning = rotation * DQuat::from_rotation_x(0.01) * Vec3::Z;
-        let tilted = cut_along_x(&blank, &tools, origin, leaning);
-        let ctx = context(&chart, &tilted, tool.cutter(), &op, &cancellation);
-        assert!(
-            stock_section(&ctx, &tilted, depth)
-                .unwrap()
-                .signed_clearance(Point2::ZERO)
-                > 0.,
-            "took an unproven floor as flat at {level_tilt}"
-        );
-    }
 }
 
 #[test]

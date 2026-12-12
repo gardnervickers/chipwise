@@ -1609,6 +1609,38 @@ mod contains_tests {
         let evidence = after.cutting_replay();
         assert!(evidence.covers_box([-0.1, -1.1, -0.1], [0.1, -0.9, 0.1]));
         assert!(!evidence.covers_box([-0.1, 0.9, -0.1], [0.1, 1.1, 0.1]));
+        // A box's corners prove what the box does.
+        let corners = |min: Point, max: Point| -> [Point; 8] {
+            std::array::from_fn(|c| std::array::from_fn(|a| [min[a], max[a]][c >> a & 1]))
+        };
+        for (min, max) in [
+            ([-0.1, -1.1, -0.1], [0.1, -0.9, 0.1]),
+            ([-0.1, 0.9, -0.1], [0.1, 1.1, 0.1]),
+            ([1.5, -1.1, -0.1], [1.9, -0.9, 0.1]),
+        ] {
+            assert_eq!(
+                evidence.covers_hull(&corners(min, max)),
+                evidence.covers_box(min, max)
+            );
+        }
+        // A thin prism along a chord of the cut's round end, between the
+        // directions 30 and 60 degrees round, 0.70 and 0.68 from its centre,
+        // is inside the cut though its box is not; pushed to 0.80 it is not.
+        let chord = |out: f64| -> [Point; 8] {
+            let (long, short) = (0.75f64.sqrt(), 0.5);
+            std::array::from_fn(|c| {
+                let [x, y] = [[long, short], [short, long]][c & 1];
+                let radius = [out, 0.68][c >> 1 & 1];
+                let z = [0.0, 0.5][c >> 2 & 1];
+                [1.0 + radius * x, -1.0 + radius * y, z]
+            })
+        };
+        let hull = chord(0.70);
+        let low = std::array::from_fn(|a| hull.iter().map(|p| p[a]).fold(f64::MAX, f64::min));
+        let high = std::array::from_fn(|a| hull.iter().map(|p| p[a]).fold(f64::MIN, f64::max));
+        assert!(evidence.covers_hull(&hull));
+        assert!(!evidence.covers_box(low, high));
+        assert!(!evidence.covers_hull(&chord(0.80)));
 
         let slower = run(PoseMove { t1: 3.0, ..lateral }, None, 0.01);
         let shifted = run(

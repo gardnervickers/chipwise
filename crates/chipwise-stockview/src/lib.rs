@@ -326,12 +326,16 @@ pub trait StockView: Send + Sync {
     /// [Self::sampling_error], this is where the true surface may stand
     /// above the plane though the samples put it at or below.
     ///
-    /// A column the snapshot's own cutting history proves empty from the
-    /// plane up through the band is left out: a flat end mill whose axis is
-    /// the plane's normal swept it with its tip at or below the plane, to
-    /// the posted replay's micrometre. That is a floor cut flat, and nothing
-    /// stands on it however the samples read. Samples alone never prove a
-    /// column flat.
+    /// A column the snapshot's own cutting history proves empty is left
+    /// out. Either a flat end mill whose axis is the plane's normal swept
+    /// it from the plane up through the band with its tip at or below the
+    /// plane, to the posted replay's micrometre: a floor cut flat. Or
+    /// (#522) one earlier cut, on any axis, swept the whole prism over the
+    /// sample's cell from the plane up through the band and a further
+    /// sampling error ([StockModel::hull_cleared]): nothing stands where a
+    /// cutter passed, however the samples read. A cusp between two cuts
+    /// lies in neither, and stays. Either proof only withdraws a column
+    /// this read would add; samples alone never prove one empty.
     ///
     /// The answer depends on the cutting history, not only on the material.
     fn section_near(
@@ -616,6 +620,13 @@ pub trait StockModel: Send + Sync + Sized {
     /// `up`, swept it with its flat end at or below `point`. Samples prove
     /// nothing here. The default proves nothing.
     fn floor_cleared(&self, _point: Point3, _up: Unit3, _height: f64) -> bool {
+        false
+    }
+
+    /// Whether this snapshot's own cutting history proves the convex hull
+    /// of `corners` empty: one earlier cut, on any axis, swept all of it.
+    /// Samples prove nothing here. The default proves nothing.
+    fn hull_cleared(&self, _corners: &[Point3; 8]) -> bool {
         false
     }
 

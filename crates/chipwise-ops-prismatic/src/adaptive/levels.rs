@@ -746,9 +746,10 @@ impl PlanarLevels<'_> {
 /// flat, such as the cusps an earlier cut on another axis leaves, can rise
 /// above the plane between the rays while every ray reads it below, and a
 /// tool at this depth then meets it. So within the error of the plane only
-/// a column the stock's cutting history proves flat, a floor cut by a flat
-/// end mill on this axis at or below the plane, counts as clear. Equal
-/// samples are not that proof.
+/// a column the stock's cutting history proves empty counts as clear: a
+/// floor cut by a flat end mill on this axis at or below the plane, or a
+/// cell an earlier cut on any axis swept from the plane up through the
+/// error and a further error (#522). Equal samples are not that proof.
 pub fn standing_above(
     ctx: &PatternCtx<'_>,
     stock: &dyn chipwise_stockview::StockView,
