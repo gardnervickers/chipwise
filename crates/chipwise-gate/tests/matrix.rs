@@ -1,7 +1,5 @@
 //! Capability probes on small chart-local coupons through planning and machine lowering.
 
-#[path = "matrix/claims.rs"]
-mod claims;
 #[path = "matrix/compare.rs"]
 mod compare;
 #[path = "matrix/coupon.rs"]
@@ -15,8 +13,8 @@ mod twins;
 
 use std::{
     any::Any,
-    collections::{BTreeMap, HashMap},
-    fmt::{self, Write},
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt::Write,
     panic::AssertUnwindSafe,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -33,6 +31,7 @@ use chipwise_camcore::{
 };
 use chipwise_chain::{
     self as chain, Failure, FixtureMesh, LowerInput, LowerTool, PlanInput, Stage,
+    capabilities::{AxisMode, ChartKind, Expect, Machine, Strategy},
 };
 use chipwise_contact::ClearanceScene;
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
@@ -41,87 +40,83 @@ use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath, ValidateOptions, ValidationError};
 
-use claims::CLAIMS;
 use coupon::Coupon;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Strategy {
-    Facing,
-    Contour,
-    StockContour,
-    Trace,
-    Holes,
-    Floor,
-    Wall,
-    Chamfer,
-    Parallel,
-    Waterline,
-    Scallop,
-    Rest,
-    RestRough,
-    Pencil,
-    Swarf,
-}
-
-const STRATEGIES: [Strategy; 15] = [
-    Strategy::Facing,
-    Strategy::Contour,
-    Strategy::StockContour,
-    Strategy::Trace,
-    Strategy::Holes,
-    Strategy::Floor,
-    Strategy::Wall,
-    Strategy::Chamfer,
-    Strategy::Parallel,
-    Strategy::Waterline,
-    Strategy::Scallop,
-    Strategy::Rest,
-    Strategy::RestRough,
-    Strategy::Pencil,
-    Strategy::Swarf,
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum ChartKind {
-    Plane,
-    Tilted,
-    Cylinder,
-}
-
+// The gate's own grid, independent of the catalogue it checks. The profile
+// names are the gate's references to the real profiles.
 const CHARTS: [ChartKind; 3] = [ChartKind::Plane, ChartKind::Tilted, ChartKind::Cylinder];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Axis {
-    Fixed,
-    LeadLean,
-    SolverOwned,
-}
-
-// Every strategy/chart/machine still needs a Fixed and LeadLean claim.
-const REQUESTED_AXES: [Axis; 2] = [Axis::Fixed, Axis::LeadLean];
-const CYLINDER_AXES: [Axis; 3] = [Axis::Fixed, Axis::LeadLean, Axis::SolverOwned];
 const XYZ: &str = "xyz";
 const XYZA: &str = "xyza-table";
 const XYZAC: &str = "xyzac-table-table";
-const MACHINES: [&str; 3] = [XYZ, XYZA, XYZAC];
+const MACHINES: [(Machine, &str); 3] = [
+    (Machine::Xyz, XYZ),
+    (Machine::XyzaTable, XYZA),
+    (Machine::XyzacTableTable, XYZAC),
+];
 
-/// A refusal claim names the exact typed finding code it expects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Expect {
-    Pass,
-    RefuseCode(&'static str),
-}
-
-impl fmt::Display for Expect {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Pass => f.write_str("pass"),
-            Self::RefuseCode(code) => write!(f, "refusal code {code}"),
+/// Axis cases probed on a chart, each marked whether every strategy must
+/// claim it. Only the cylinder has solver-owned probes, and they are optional.
+fn probed_axes(kind: ChartKind) -> &'static [(AxisMode, bool)] {
+    match kind {
+        ChartKind::Plane | ChartKind::Tilted => {
+            &[(AxisMode::Fixed, true), (AxisMode::LeadLean, true)]
         }
+        ChartKind::Cylinder => &[
+            (AxisMode::Fixed, true),
+            (AxisMode::LeadLean, true),
+            (AxisMode::SolverOwned, false),
+        ],
     }
 }
 
-type Claim = (Strategy, ChartKind, Axis, &'static str, Expect);
+type Claim = (ChartKind, AxisMode, Machine, Expect);
+type Cell = (Strategy, ChartKind, AxisMode, Machine);
+
+/// Match each probed cell to its claim. Refuses a duplicate claim, a required
+/// cell without a claim, and a claim no probe would check.
+fn claimed_cells<'a>(
+    strategies: &[Strategy],
+    claims: impl Fn(Strategy) -> &'a [Claim],
+) -> Result<HashMap<Cell, Expect>, Vec<String>> {
+    let mut errors = Vec::new();
+    let mut declared = HashMap::new();
+    for &strategy in strategies {
+        for &(chart, axis, machine, expect) in claims(strategy) {
+            let cell = (strategy, chart, axis, machine);
+            if declared.insert(cell, expect).is_some() {
+                errors.push(format!("duplicate row for {cell:?}"));
+            }
+        }
+    }
+    let mut probed = HashMap::new();
+    for &strategy in strategies {
+        for kind in CHARTS {
+            for &(axis, required) in probed_axes(kind) {
+                for (machine, _) in MACHINES {
+                    let cell = (strategy, kind, axis, machine);
+                    match declared.remove(&cell) {
+                        Some(expect) => {
+                            probed.insert(cell, expect);
+                        }
+                        None if required => errors.push(format!("add a row for {cell:?}")),
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+    errors.extend(
+        declared
+            .keys()
+            .map(|cell| format!("no probe for claimed {cell:?}")),
+    );
+    errors.sort();
+    if errors.is_empty() {
+        Ok(probed)
+    } else {
+        Err(errors)
+    }
+}
 
 const NO_PATH: &str = "planning succeeded without a path";
 const NO_CUTS: &str = "planning succeeded without cutting moves";
@@ -226,7 +221,7 @@ struct Probe<'scene> {
     kind: ChartKind,
     chart: &'scene dyn Chart,
     axis: Unit3,
-    axis_case: Axis,
+    axis_case: AxisMode,
     policy: &'scene dyn AxisPolicy,
     part: &'scene TriMesh,
     bvh: &'scene Bvh<'scene>,
@@ -359,8 +354,8 @@ impl<'scene> Probe<'scene> {
             MoveKind::Cut
         };
         let axis_gap = match self.axis_case {
-            Axis::Fixed if !has_fixed_cuts(&path, self.axis) => Some(FIXED_AXIS_IGNORED),
-            Axis::SolverOwned if !has_cylindrical_solver_axes(&path, self.strategy) => {
+            AxisMode::Fixed if !has_fixed_cuts(&path, self.axis) => Some(FIXED_AXIS_IGNORED),
+            AxisMode::SolverOwned if !has_cylindrical_solver_axes(&path, self.strategy) => {
                 Some(SOLVER_AXES_LOST)
             }
             _ => None,
@@ -380,7 +375,7 @@ impl<'scene> Probe<'scene> {
                     Observation::Gap(LOST_CUTS)
                 } else if let Some(gap) = axis_gap {
                     Observation::Gap(gap)
-                } else if self.axis_case == Axis::SolverOwned
+                } else if self.axis_case == AxisMode::SolverOwned
                     && !self.has_lowered_solver_axes(&lowered)
                 {
                     Observation::Gap(LOWERED_SOLVER_AXES_LOST)
@@ -499,17 +494,11 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
 
 #[test]
 fn strategy_capability_matrix() {
-    let mut claims = HashMap::new();
-    for &(strategy, chart, axis, machine, expect) in CLAIMS {
-        let cell = (strategy, chart, axis, machine);
-        assert!(
-            claims.insert(cell, expect).is_none(),
-            "duplicate row for {cell:?}"
-        );
-    }
+    let claims = claimed_cells(Strategy::ALL, Strategy::claims)
+        .unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
 
     let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
-    let machines = MACHINES.map(|name| profiles::named(name).unwrap());
+    let machines = MACHINES.map(|(machine, name)| (machine, profiles::named(name).unwrap()));
     let setup = Setup::default();
     let headings = [
         "Z Fixed",
@@ -525,9 +514,8 @@ fn strategy_capability_matrix() {
         write!(&mut table, " | {heading:<17}").unwrap();
     }
     let mut mismatches = Vec::new();
-    for strategy in STRATEGIES {
-        let name = format!("{strategy:?}");
-        write!(&mut table, "\n{name:<14}").unwrap();
+    for &strategy in Strategy::ALL {
+        write!(&mut table, "\n{:<14}", strategy.name()).unwrap();
         for kind in CHARTS {
             let coupon = Coupon::new(strategy, kind, tolerance);
             let bvh = Bvh::new(&coupon.part);
@@ -539,27 +527,20 @@ fn strategy_capability_matrix() {
                 },
                 evaluated: AtomicBool::new(false),
             };
-            let axes: &[Axis] = if kind == ChartKind::Cylinder {
-                &CYLINDER_AXES
-            } else {
-                &REQUESTED_AXES
-            };
-            for &axis in axes {
+            for &(axis, _) in probed_axes(kind) {
                 let mut results = String::new();
                 let policy: &dyn AxisPolicy = match axis {
-                    Axis::Fixed => &fixed,
-                    Axis::LeadLean => &lead_lean,
-                    Axis::SolverOwned => &SolverAxes,
+                    AxisMode::Fixed => &fixed,
+                    AxisMode::LeadLean => &lead_lean,
+                    AxisMode::SolverOwned => &SolverAxes,
+                    AxisMode::Radial => unreachable!("the gate has no radial probe"),
                 };
-                for (name, machine) in MACHINES.into_iter().zip(&machines) {
-                    let cell = (strategy, kind, axis, name);
-                    let expected = match claims.remove(&cell) {
-                        Some(expected) => expected,
-                        None if axis == Axis::SolverOwned => {
-                            results.push('-');
-                            continue;
-                        }
-                        None => panic!("add a row for {cell:?}"),
+                for (catalogued, machine) in &machines {
+                    let cell = (strategy, kind, axis, *catalogued);
+                    // claimed_cells has already refused a missing required claim.
+                    let Some(&expected) = claims.get(&cell) else {
+                        results.push('-');
+                        continue;
                     };
                     lead_lean.evaluated.store(false, Ordering::Relaxed);
                     let probe = Probe {
@@ -581,7 +562,7 @@ fn strategy_capability_matrix() {
                     };
                     let actual = std::panic::catch_unwind(AssertUnwindSafe(|| probe.run()))
                         .unwrap_or_else(|payload| Observation::Panic(panic_message(payload)));
-                    let actual = if axis == Axis::LeadLean
+                    let actual = if axis == AxisMode::LeadLean
                         && matches!(actual, Observation::Pass(_))
                         && !lead_lean.evaluated.load(Ordering::Relaxed)
                     {
@@ -605,10 +586,85 @@ fn strategy_capability_matrix() {
          F = {FIXED_AXIS_IGNORED}\n\
          L = {LEAD_LEAN_IGNORED}\n\
          {table}",
-        MACHINES.join(", "),
+        MACHINES.map(|(_, name)| name).join(", "),
     );
-    assert!(claims.is_empty(), "claims outside the matrix: {claims:?}");
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn catalogue_names_profiles_and_supported_cells() {
+    let mut listed = HashSet::new();
+    for &strategy in Strategy::ALL {
+        assert!(listed.insert(strategy), "{strategy:?} listed twice");
+        assert_eq!(strategy.name(), format!("{strategy:?}"));
+        let passing: Vec<_> = strategy
+            .claims()
+            .iter()
+            .filter(|claim| claim.3 == Expect::Pass)
+            .map(|&(chart, axis, machine, _)| (chart, axis, machine))
+            .collect();
+        let supported = strategy.supported();
+        let unique: HashSet<_> = supported.iter().collect();
+        assert_eq!(unique.len(), supported.len(), "{strategy:?} repeats a cell");
+        assert_eq!(
+            unique,
+            passing.iter().collect(),
+            "{strategy:?} supports exactly its passing claims"
+        );
+    }
+    // The catalogue's profile names must load the profiles the gate probes.
+    for (machine, name) in MACHINES {
+        assert_eq!(machine.profile(), name);
+        profiles::named(machine.profile()).unwrap();
+    }
+}
+
+#[test]
+fn every_declared_cell_is_probed_once() {
+    use AxisMode::{Fixed, LeadLean, Radial, SolverOwned};
+    use ChartKind::{Cylinder, Plane, Tilted};
+    use Machine::{Xyz, XyzaTable, XyzacTableTable};
+
+    let strategy = Strategy::ALL[0];
+    let mut complete = Vec::new();
+    for kind in CHARTS {
+        for axis in [Fixed, LeadLean] {
+            for (machine, _) in MACHINES {
+                complete.push((kind, axis, machine, Expect::Pass));
+            }
+        }
+    }
+    complete.push((Cylinder, SolverOwned, XyzacTableTable, Expect::Pass));
+    let probed = claimed_cells(&[strategy], |_| complete.as_slice()).unwrap();
+    assert_eq!(probed.len(), 19);
+    assert!(probed.contains_key(&(strategy, Cylinder, SolverOwned, XyzacTableTable)));
+    assert!(!probed.contains_key(&(strategy, Cylinder, SolverOwned, XyzaTable)));
+
+    // A missing required cell, a repeated cell with another expectation, and
+    // claims on axis cases the gate does not probe.
+    let mut broken = complete.clone();
+    broken.retain(|claim| claim.0 != Tilted || claim.1 != LeadLean || claim.2 != Xyz);
+    broken.push((Plane, Fixed, Xyz, Expect::RefuseCode("plan.unreachable")));
+    broken.push((Cylinder, Radial, XyzaTable, Expect::Pass));
+    broken.push((Plane, SolverOwned, Xyz, Expect::Pass));
+    let name = format!("{strategy:?}");
+    assert_eq!(
+        claimed_cells(&[strategy], |_| broken.as_slice()).unwrap_err(),
+        [
+            format!("add a row for ({name}, Tilted, LeadLean, Xyz)"),
+            format!("duplicate row for ({name}, Plane, Fixed, Xyz)"),
+            format!("no probe for claimed ({name}, Cylinder, Radial, XyzaTable)"),
+            format!("no probe for claimed ({name}, Plane, SolverOwned, Xyz)"),
+        ]
+    );
+
+    // A strategy listed twice repeats every one of its claims.
+    let twice = claimed_cells(&[strategy, strategy], |_| complete.as_slice()).unwrap_err();
+    let repeated = twice
+        .iter()
+        .filter(|error| error.starts_with("duplicate row for"))
+        .count();
+    assert_eq!(repeated, complete.len());
 }
 
 #[test]
