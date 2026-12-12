@@ -208,9 +208,12 @@ pub fn plan_with_stats(
     Ok((path, stats))
 }
 
-/// Link caller-supplied pieces. The standard linker rechecks analytic cutting
-/// curves. It relies on resolution for straight cuts against fixed obstacles.
-/// Resolve again after a scene change or edits that invalidate clearance.
+/// Link caller-supplied pieces. Every cutting move, straight or curved, is
+/// rechecked against this environment's fixed scene and the job's avoid
+/// zones before any linker sees it. Pieces edited or resolved in another
+/// scene link when they pass and are refused at linking only when a move is
+/// malformed, collides or gouges. The linker keeps its own stock and
+/// connector checks.
 pub fn link_resolved(
     job: &OpInput<'_>,
     env: &mut PlanEnv<'_>,
@@ -240,16 +243,20 @@ fn finish_plan(
     let spans = measure_stage(
         &mut stats,
         |times| &mut times.linking_ms,
-        || {
-            if let Resolution::Current(options) = resolution
-                && options.smoothing.is_none()
-                && !job.fit_located_arcs
-                && job.selection().avoid.is_empty()
+        || match resolution {
+            Resolution::Current(options)
+                if options.smoothing.is_none()
+                    && !job.fit_located_arcs
+                    && job.selection().avoid.is_empty() =>
             {
                 // Unmodified chart curves and any joined runs were already checked.
                 linker.link_resolved(ResolvedPasses::new(&resolved.passes, env), job, env)
-            } else {
-                linker.link(&resolved.passes, job, env)
+            }
+            Resolution::Current(_) => linker.link(&resolved.passes, job, env),
+            Resolution::Supplied => {
+                // Supplied pieces may be edited or come from another scene.
+                linker::check_supplied_cuts(&resolved.passes, job, env)?;
+                linker.link_resolved(ResolvedPasses::new(&resolved.passes, env), job, env)
             }
         },
     )?;
