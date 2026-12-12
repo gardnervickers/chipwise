@@ -343,7 +343,7 @@ impl<'m> LevelContact<'m> {
             .retain(|&range| !covers(&result.blocked, range));
         for ranges in [&mut result.blocked, &mut result.unresolved] {
             for range in ranges.iter_mut() {
-                *range = range.map(|t| (t + middle).clamp(low, high));
+                *range = range.map(|t| from_local(t, middle, output_limits, limits));
             }
         }
         Ok(result)
@@ -532,6 +532,19 @@ pub(super) struct Packet {
     indices: Vec<u32>,
 }
 
+/// Map a parameter relative to `middle` back to the caller's range. The
+/// local endpoints return the caller's endpoints exactly, since
+/// `(low - middle) + middle` need not round back to `low`.
+fn from_local(t: f64, middle: f64, local: [f64; 2], [low, high]: [f64; 2]) -> f64 {
+    if t == local[0] {
+        low
+    } else if t == local[1] {
+        high
+    } else {
+        (t + middle).clamp(low, high)
+    }
+}
+
 pub(crate) fn covers(ranges: &[[f64; 2]], [low, high]: [f64; 2]) -> bool {
     let i = ranges.partition_point(|range| range[1] < low);
     ranges
@@ -558,6 +571,72 @@ pub(crate) fn insert(ranges: &mut Vec<[f64; 2]>, [mut low, mut high]: [f64; 2]) 
         ranges[first] = [low, high];
         if first + 1 < last {
             ranges.drain(first + 1..last);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::from_local;
+
+    /// Asymmetric limits of opposite and equal sign, a few ulps apart, as
+    /// `fibre` splits them: `[low, high]`, `middle` and the local limits.
+    fn cases() -> Vec<([f64; 2], f64, [f64; 2])> {
+        let mut limits = vec![[-1.600_499_999_999_999_8, 1.6005]];
+        for base in [0.1_f64, 0.7, 1.6005, 3.3, 12.7, 250.03] {
+            let mut low = -base;
+            let mut high = 3.0 * base;
+            for _ in 0..8 {
+                limits.extend([[low, base], [-base, high], [base, high]]);
+                low = low.next_up();
+                high = high.next_down();
+            }
+        }
+        limits
+            .into_iter()
+            .map(|[low, high]| {
+                let middle = low.midpoint(high);
+                ([low, high], middle, [low - middle, high - middle])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn local_endpoints_return_exact_limits() {
+        let mut naive_losses = 0;
+        for (limits, middle, local) in cases() {
+            assert_eq!(local.map(|t| from_local(t, middle, local, limits)), limits);
+            naive_losses += (0..2)
+                .filter(|&i| (local[i] + middle).clamp(limits[0], limits[1]) != limits[i])
+                .count();
+        }
+        // The sweep must include limits that the plain sum fails to recover.
+        assert!(naive_losses > 0);
+    }
+
+    #[test]
+    fn interior_parameters_stay_ordered_inside_limits() {
+        for (limits @ [low, high], middle, local) in cases() {
+            let ts = [
+                local[0] - 1.0,
+                local[0],
+                local[0].next_up(),
+                local[0].next_up().next_up(),
+                local[1].next_down().next_down(),
+                local[1].next_down(),
+                local[1],
+                local[1] + 1.0,
+            ];
+            let mapped = ts.map(|t| from_local(t, middle, local, limits));
+            assert!(
+                mapped.iter().all(|&x| (low..=high).contains(&x)),
+                "{limits:?}"
+            );
+            assert!(mapped.is_sorted(), "{limits:?}: {mapped:?}");
+            // Interior parameters move only by rounding of the sum.
+            for (&t, &x) in ts.iter().zip(&mapped).skip(2).take(4) {
+                assert_eq!(x, (t + middle).clamp(low, high));
+            }
         }
     }
 }

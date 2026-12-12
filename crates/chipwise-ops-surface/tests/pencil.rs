@@ -127,6 +127,60 @@ fn pencil_bisector_follows_the_tilted_chart_and_face_selection() {
 }
 
 #[test]
+fn pencil_keeps_bisector_tips_on_a_rotated_floor_and_drops_them_below_it() {
+    use chipwise_camcore::chart::PlaneChart;
+    use chipwise_geom::{Chart, Part, PointIn, Rigid, glam::DQuat};
+
+    let rotation = DQuat::from_rotation_y(-35.0_f64.to_radians())
+        * DQuat::from_rotation_z(115.0_f64.to_radians());
+    let translation = Point3::new(-47.5, 23.25, 11.0);
+    let rigid = Rigid::<Part, Part>::from_rotation_translation(rotation, translation).unwrap();
+    let part = channel(0.3).unwrap().transformed(&rigid).unwrap();
+    let frame = Rigid::<Chart, Part>::from_rotation_translation(rotation, translation).unwrap();
+    let chart = PlaneChart::new(frame);
+    let bvh = Bvh::new(&part);
+    let cutter = Cutter::new(CutterShape::Ball { diameter: 1.4 }, 3.0).unwrap();
+    // The ball rests on the channel floor, so its tips lie exactly at zero.
+    for (depth, traced) in [(0.0, true), (1e-4, false)] {
+        let notes = Mutex::new(Vec::new());
+        let ctx = PatternCtx {
+            depth,
+            ..support::context(&chart, &cutter)
+        };
+        let pattern = Pencil {
+            part: &bvh,
+            settings: support::reference(),
+            offset_passes: 0,
+            stepover_mm: 0.2,
+            cut_feed: 100.0,
+            notes: &notes,
+        };
+        let tips: Vec<Point3> = pattern
+            .generate(&ctx)
+            .unwrap()
+            .into_iter()
+            .filter_map(|pass| match pass {
+                Pass::Poses { samples, .. } => Some(samples.into_iter().map(|sample| sample.tip)),
+                _ => None,
+            })
+            .flatten()
+            .map(|tip| frame.inverse().apply_point(PointIn::new(tip)).into_inner())
+            .filter(|tip| tip.x.abs() < 3.0)
+            .collect();
+        if traced {
+            assert!(tips.len() >= 25, "{depth}: {tips:?} {notes:?}");
+            assert!(
+                tips.iter()
+                    .all(|tip| (tip.y.abs() - 2.3).abs() < 0.015 && tip.z.abs() < 0.015),
+                "{tips:?}"
+            );
+        } else {
+            assert!(tips.is_empty(), "{depth}: {tips:?}");
+        }
+    }
+}
+
+#[test]
 fn small_ball_cuts_the_drafted_fillet_after_an_oversized_ball() {
     let bisector = (90.0_f64 - 8.0).to_radians() * 0.5;
     let wall_to_centre = bisector.tan();

@@ -271,12 +271,15 @@ pub(super) const CLAIMS: &[Claim] = &[
     (RestRough, Plane, LeadLean, XYZ, Pass),
     (RestRough, Plane, LeadLean, XYZA, Pass),
     (RestRough, Plane, LeadLean, XYZAC, Pass),
+    // Level fibres now map their local endpoints back to the caller's exactly
+    // (contact `level/fibres.rs`), so the tilted fibre ends no longer drift by
+    // an ulp from the range they cover, and these tilted cells cut like Rest's.
     (RestRough, Tilted, Fixed, XYZ, Refuse),
-    (RestRough, Tilted, Fixed, XYZA, Refuse),
-    (RestRough, Tilted, Fixed, XYZAC, Refuse),
-    (RestRough, Tilted, LeadLean, XYZ, Refuse),
-    (RestRough, Tilted, LeadLean, XYZA, Refuse),
-    (RestRough, Tilted, LeadLean, XYZAC, Refuse),
+    (RestRough, Tilted, Fixed, XYZA, Pass),
+    (RestRough, Tilted, Fixed, XYZAC, Pass),
+    (RestRough, Tilted, LeadLean, XYZ, Pass),
+    (RestRough, Tilted, LeadLean, XYZA, Pass),
+    (RestRough, Tilted, LeadLean, XYZAC, Pass),
     (RestRough, Cylinder, Fixed, XYZ, Refuse),
     (RestRough, Cylinder, Fixed, XYZA, Refuse),
     (RestRough, Cylinder, Fixed, XYZAC, Refuse),

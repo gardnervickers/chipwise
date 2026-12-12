@@ -1,0 +1,151 @@
+//! The same xyz job re-expressed in a rotated part frame, with the mounting
+//! turned back by `Setup::work_from_part`, must cut the same work.
+
+use std::panic::AssertUnwindSafe;
+
+use chipwise_camcheck::Fixture;
+use chipwise_camcore::axis::Fixed;
+use chipwise_chain::FixtureMesh;
+use chipwise_geom::{
+    Bvh, Point3, Rigid, TriMesh, Vec3,
+    glam::{DMat4, DQuat},
+    tolerance::ToleranceBudget,
+};
+use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
+
+use super::{
+    Axis, ChartKind, Observation, Probe, STRATEGIES, Strategy, XYZ,
+    compare::compare,
+    coupon::{Blank, Coupon},
+    panic_message,
+};
+
+const CYCLIC: DQuat = DQuat::from_xyzw(0.5, 0.5, 0.5, 0.5);
+
+#[test]
+fn rotated_twins_cut_the_same_work() {
+    assert_eq!(CYCLIC * Vec3::new(1.0, 2.0, 3.0), Vec3::new(3.0, 1.0, 2.0));
+    let twins = [("cyclic", CYCLIC), ("inverse", CYCLIC.conjugate())];
+    let mismatches = twin_mismatches(&STRATEGIES, &twins, Blank::Exact);
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+/// The blank once turned every corner by the quaternion product. Its ulp
+/// offsets under the inverse cyclic turn exposed the Pencil and RestRough
+/// endpoint bugs, so those twins keep the rounded blank.
+#[test]
+fn rounded_blank_twins_cut_the_same_work() {
+    let inverse = CYCLIC.conjugate();
+    let strategies = [Strategy::Pencil, Strategy::RestRough];
+    let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
+    for strategy in strategies {
+        let blank = |turn| {
+            Coupon::plane_permuted(strategy, tolerance, inverse, turn)
+                .stock
+                .blank()
+        };
+        assert_ne!(
+            blank(Blank::Rounded),
+            blank(Blank::Exact),
+            "{strategy:?}: the rounded blank no longer differs from the exact one"
+        );
+    }
+    let mismatches = twin_mismatches(&strategies, &[("inverse", inverse)], Blank::Rounded);
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+/// Compare each strategy's turned twins, built with `blank`, against its
+/// identity job.
+fn twin_mismatches(strategies: &[Strategy], twins: &[(&str, DQuat)], blank: Blank) -> Vec<String> {
+    let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
+    let machine = profiles::named(XYZ).unwrap();
+    // A clamp block beside and below the coupon, clear of every pass and link.
+    let clamp = Fixture::box_from_bounds(
+        "clamp",
+        Point3::new(-1.0, -3.6, -2.6),
+        Point3::new(1.0, -2.6, -2.0),
+    )
+    .unwrap()
+    .mesh;
+    let mut mismatches = Vec::new();
+    for &strategy in strategies {
+        let reference = lower(
+            strategy,
+            DQuat::IDENTITY,
+            blank,
+            &clamp,
+            &machine,
+            tolerance,
+        );
+        if let Err(detail) = &reference {
+            mismatches.push(format!("{strategy:?} identity: {detail}"));
+        }
+        for &(name, rotation) in twins {
+            // A missing reference is already reported; still report the twin's own failure.
+            let outcome =
+                lower(strategy, rotation, blank, &clamp, &machine, tolerance).and_then(|rotated| {
+                    reference
+                        .as_ref()
+                        .map_or(Ok(()), |reference| compare(reference, &rotated, rotation))
+                });
+            if let Err(detail) = outcome {
+                mismatches.push(format!("{strategy:?} {name}: {detail}"));
+            }
+        }
+    }
+    mismatches
+}
+
+/// Plan and lower the Plane Fixed job with the part frame turned by
+/// `rotation`, mounted back onto the same physical work.
+fn lower(
+    strategy: Strategy,
+    rotation: DQuat,
+    blank: Blank,
+    clamp: &TriMesh,
+    machine: &MachineModel,
+    tolerance: ToleranceBudget,
+) -> Result<Lowered, String> {
+    let coupon = Coupon::plane_permuted(strategy, tolerance, rotation, blank);
+    let bvh = Bvh::new(&coupon.part);
+    let clamp = clamp
+        .transformed::<chipwise_geom::Part>(
+            &Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap(),
+        )
+        .unwrap();
+    let fixtures = [FixtureMesh {
+        name: "clamp",
+        mesh: &clamp,
+        clearance_mm: 0.1,
+    }];
+    let setup = Setup {
+        work_from_part: DMat4::from_quat(rotation.conjugate())
+            .transpose()
+            .to_cols_array(),
+        ..Setup::default()
+    };
+    let fixed = Fixed(coupon.axis);
+    let probe = Probe {
+        strategy,
+        kind: ChartKind::Plane,
+        chart: coupon.chart.as_ref(),
+        axis: coupon.axis,
+        axis_case: Axis::Fixed,
+        policy: &fixed,
+        part: &coupon.part,
+        bvh: &bvh,
+        fixtures: &fixtures,
+        stock: &coupon.stock,
+        region: &coupon.region,
+        rotation: coupon.rotation,
+        machine,
+        setup: &setup,
+        tolerance,
+    };
+    match std::panic::catch_unwind(AssertUnwindSafe(|| probe.run()))
+        .unwrap_or_else(|payload| Observation::Panic(panic_message(payload)))
+    {
+        Observation::Pass(lowered) => Ok(*lowered),
+        observation => Err(observation.detail()),
+    }
+}
