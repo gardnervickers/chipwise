@@ -87,7 +87,14 @@ pub(super) fn normalize_operations(
             let chains = donors.get(source)
                 .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
                 .ok_or_else(|| format!("Chain source {source} is missing or has no resolved chains. Select another operation."))?;
-            serde_json::from_value(chains.clone()).map_err(|e| e.to_string())
+            let mut chains: Vec<GeometryChain> =
+                serde_json::from_value(chains.clone()).map_err(|e| e.to_string())?;
+            // The donor's cutter side and offset are its own role, not curve identity.
+            for chain in &mut chains {
+                chain.side = None;
+                chain.offset = 0.0;
+            }
+            Ok(chains)
         };
         let apply = |targets: &mut OperationTargets| -> Result<(), String> {
             if !targets.chains.is_empty() {
@@ -183,4 +190,67 @@ fn root_source<'a>(id: &'a str, links: &'a HashMap<String, String>) -> Result<&'
         source = next;
     }
     Ok(source)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{ChainSide, Job, OperationTargets, Planner, Setup, spec::OpKind};
+
+    fn add(job: &mut Job, kind: OpKind, targets: OperationTargets) -> String {
+        let setup = job.setups[0].id.clone();
+        job.add_operation(kind.as_str(), &setup, targets, None, Default::default())
+            .unwrap()
+    }
+
+    /// A link shares the donor's curves. A contour's own cutter side and
+    /// offset stay with it, so a trace can follow the same loop, while the
+    /// trace refuses that side when it is authored on its own chain.
+    #[test]
+    fn a_link_shares_curves_without_the_donor_cutter_side() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let top = part.bbox.max[2];
+        let faces = part.mesh["faces"].as_array().unwrap().len();
+        let mut rim = (0..faces)
+            .filter_map(|face| part.face_chains(face).ok())
+            .map(|mut wires| wires.remove(0))
+            .find(|wire| {
+                let points = part.resolve_chain(wire).unwrap();
+                points.iter().all(|p| (p[2] - top).abs() < 1e-9)
+            })
+            .expect("the cube's top loop");
+        rim.side = Some(ChainSide::Outside);
+        rim.offset = 1.0;
+        let mut job = Job {
+            setups: vec![Setup {
+                suggest: false,
+                ..Setup::default()
+            }],
+            ..Job::default()
+        };
+        let planned = Planner::default().plan_preview(&part, job.clone()).unwrap();
+        let own = |chains| OperationTargets {
+            chains,
+            ..Default::default()
+        };
+        let linked = |source: &str| OperationTargets {
+            chain_source: Some(source.into()),
+            ..Default::default()
+        };
+        let donor = add(&mut job, OpKind::OutsideProfile, own(vec![rim.clone()]));
+        let trace = add(&mut job, OpKind::Trace, linked(&donor));
+        let contour = add(&mut job, OpKind::OutsideProfile, linked(&donor));
+        for id in [&donor, &trace, &contour] {
+            planned
+                .validate_target_edit(job.clone(), id, &part)
+                .unwrap();
+        }
+        let placed = add(&mut job, OpKind::Trace, own(vec![rim]));
+        let refused = planned
+            .validate_target_edit(job.clone(), &placed, &part)
+            .unwrap_err();
+        assert!(refused.contains("no cutter side"), "{refused}");
+    }
 }

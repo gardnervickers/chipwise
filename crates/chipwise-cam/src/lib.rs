@@ -26,7 +26,7 @@ mod operation_targets;
 pub use operation_settings::{
     FinishAllowance, OperationPreferences, OperationTargets, TargetFilter,
 };
-pub use operation_targets::GeometryChain;
+pub use operation_targets::{ChainSide, GeometryChain};
 mod part_model;
 pub use part_model::PartModel;
 pub mod plan;

@@ -1402,6 +1402,19 @@ fn facing_offers_only_row_patterns() {
 }
 
 #[test]
+fn only_contour_advertises_a_side_and_offset_on_each_chain() {
+    let mut contours = 0;
+    for choice in catalog::operation_kinds() {
+        let schema = catalog::operation_schema(&choice);
+        let contour = choice["nativeKind"] == OpKind::OutsideProfile.as_str();
+        contours += usize::from(contour);
+        let placement = &schema["targets"]["chainPlacement"];
+        assert_eq!(placement, &json!(contour), "{}", choice["id"]);
+    }
+    assert!(contours > 0);
+}
+
+#[test]
 fn facing_keeps_the_automatic_mill_on_a_bad_stickout() {
     let part = example_part();
     let mut draft = Draft::new("coupon.step", &part.sha256);
@@ -1703,4 +1716,172 @@ fn a_floor_rest_that_loses_its_rougher_stays_listed_until_it_returns() {
         assert_eq!(op.reason.as_deref(), (!enabled).then_some(UNLOADED_REASON));
         assert_eq!(draft.unloaded.contains(&rest), !enabled);
     }
+}
+
+#[test]
+fn face_sets_must_partition_the_picked_faces() {
+    let faces = json!(["face-3", 7, "face-5", 11]);
+    let with = |sizes: Value| json!({"faces":faces, (FACE_SET_SIZES):sizes});
+    for sizes in [json!([1, 3]), json!([2, 1, 1]), json!([1, 1, 1, 1])] {
+        let stored = validate_targets(&with(sizes.clone())).unwrap();
+        assert_eq!(stored[FACE_SET_SIZES], sizes);
+        assert_eq!(decode_targets(&stored).unwrap().faces, [3, 7, 5, 11]);
+    }
+    // One set, or none, is the plain selection and keeps no grouping.
+    for sizes in [json!([4]), Value::Null] {
+        assert_eq!(
+            validate_targets(&with(sizes)).unwrap(),
+            json!({"faces":faces})
+        );
+    }
+    assert_eq!(
+        validate_targets(&json!({(FACE_SET_SIZES):[]})).unwrap(),
+        json!({})
+    );
+    for sizes in [
+        json!([]),
+        json!([0, 4]),
+        json!([2, 3]),
+        json!([1, 2]),
+        json!([5]),
+        json!([1.5, 2.5]),
+        json!([-1, 5]),
+        json!(["2", "2"]),
+        json!(4),
+        json!({"0":4}),
+        json!([u64::MAX, 5]),
+    ] {
+        let reason = validate_targets(&with(sizes.clone())).unwrap_err();
+        assert!(reason.contains("face set"), "{sizes}: {reason}");
+    }
+    // One face under both spellings would sit in two sets.
+    let reason = validate_targets(&json!({"faces":["face-3", 3], (FACE_SET_SIZES):[1, 1]}))
+        .unwrap_err();
+    assert!(reason.contains("only one face set"), "{reason}");
+    // Only faces are grouped.
+    assert!(
+        validate_targets(&json!({"edges":["edge-1"], (FACE_SET_SIZES):[1]}))
+            .unwrap_err()
+            .contains("face set")
+    );
+    assert!(validate_targets(&json!({"faces":["face-3", 3]})).is_ok());
+}
+
+#[test]
+fn face_sets_survive_save_and_open_without_reaching_planning() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    let picks = json!(["face-3", "face-7", "face-5"]);
+    let grouped = json!({"faces":picks, (FACE_SET_SIZES):[1, 2]});
+    let added = draft
+        .edit(
+            "add",
+            None,
+            &json!({"kind":"flatFinish","setup":"top","targets":grouped}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let id = added["opId"].as_str().unwrap().to_owned();
+    // A grouping that does not split the faces is refused; the saved one stays.
+    let stale = json!({"targets":{"faces":["face-3", "face-7"], (FACE_SET_SIZES):[1, 2]}});
+    assert!(draft.edit_op(Some(&part), &id, &stale).is_err());
+    assert_eq!(draft.ops[&id].targets, Some(grouped.clone()));
+
+    let mut restored = read_draft(serde_json::to_value(&draft).unwrap()).unwrap();
+    assert_eq!(restored.ops[&id].targets, Some(grouped));
+    let planned = |draft: &Draft| {
+        let job = draft.prepare(&part).unwrap();
+        let native = serde_json::to_string(&job).unwrap();
+        assert!(!native.contains(FACE_SET_SIZES));
+        let op = job.operations.into_iter().find(|op| op.id == id).unwrap();
+        assert_eq!(op.targets.as_ref().unwrap().faces, [3, 7, 5]);
+        serde_json::to_value(op).unwrap()
+    };
+    let first = planned(&restored);
+
+    // Regrouping the same faces, or ungrouping them, plans the same operation.
+    for (sizes, saved) in [(json!([2, 1]), Some(json!([2, 1]))), (json!([3]), None)] {
+        restored
+            .edit_op(
+                Some(&part),
+                &id,
+                &json!({"targets":{"faces":picks, (FACE_SET_SIZES):sizes}}),
+            )
+            .unwrap();
+        let targets = restored.ops[&id].targets.as_ref().unwrap();
+        assert_eq!(targets.get(FACE_SET_SIZES), saved.as_ref());
+        assert_eq!(planned(&restored), first);
+    }
+
+    // Changing method keeps the sets while their faces are kept, and drops
+    // them with the faces.
+    let thirds = json!({"targets":{"faces":picks, (FACE_SET_SIZES):[1, 1, 1]}});
+    restored.edit_op(Some(&part), &id, &thirds).unwrap();
+    restored
+        .change_method(&id, &json!({"command":"finish_faces","method":"parallel"}))
+        .unwrap();
+    let targets = restored.ops[&id].targets.clone().unwrap();
+    assert_eq!(targets[FACE_SET_SIZES], json!([1, 1, 1]));
+    assert_eq!(decode_targets(&targets).unwrap().faces, [3, 7, 5]);
+    restored
+        .change_method(&id, &json!({"command":"trace","method":"planar"}))
+        .unwrap();
+    let targets = restored.ops[&id].targets.clone().unwrap();
+    assert!(targets.get(FACE_SET_SIZES).is_none(), "{targets}");
+    assert!(decode_targets(&targets).unwrap().faces.is_empty());
+}
+
+#[test]
+fn face_sets_follow_their_faces_onto_a_changed_model() {
+    use chipwise_cam::analyse_step;
+
+    let old = analyse_step(include_bytes!(
+        "../../../../cam/fixtures/coupons/blind-hole.step"
+    ))
+    .unwrap();
+    let new = analyse_step(include_bytes!(
+        "../../../../cam/fixtures/coupons/blind-hole-moved.step"
+    ))
+    .unwrap();
+    // The hole wall first, then every other face.
+    let ids = |part: &Part| -> Vec<u64> {
+        let faces = part.analysis["faces"].as_array().unwrap();
+        let wall = faces.iter().filter(|face| face["kind"] == "cylinder");
+        let rest = faces.iter().filter(|face| face["kind"] != "cylinder");
+        wall.chain(rest)
+            .map(|face| face["id"].as_u64().unwrap())
+            .collect()
+    };
+    let (before, after) = (ids(&old), ids(&new));
+    assert_eq!(before.len(), after.len());
+    let mut draft = Draft::new("blind-hole.step", &old.sha256);
+    let grouped = json!({"faces":before, (FACE_SET_SIZES):[1, before.len() - 1]});
+    draft.ops.insert(
+        "grouped".into(),
+        OpEdit {
+            targets: Some(validate_targets(&grouped).unwrap()),
+            ..OpEdit::default()
+        },
+    );
+    let (next, report) = draft.reimport(&old, &new);
+    let next = next.unwrap_or_else(|| panic!("{report}"));
+    let targets = next.ops["grouped"].targets.as_ref().unwrap();
+    assert_eq!(targets[FACE_SET_SIZES], grouped[FACE_SET_SIZES]);
+    let faces = decode_targets(targets).unwrap().faces;
+    // The wall stays a set of its own; every face is kept exactly once.
+    let kind = |id: u64| {
+        new.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|face| face["id"] == id)
+            .map(|face| face["kind"].clone())
+    };
+    assert_eq!(kind(faces[0]), Some(json!("cylinder")));
+    assert_eq!(
+        faces.iter().collect::<BTreeSet<_>>(),
+        after.iter().collect::<BTreeSet<_>>()
+    );
 }

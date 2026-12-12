@@ -748,13 +748,14 @@ fn release_order(boundaries: &mut [Boundary]) {
 }
 
 fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Boundary>, String> {
-    let side = match params::SIDE.decode(Some(side)) {
-        None if side.is_null() => None,
-        Some("outside") => Some(Side::Outside),
-        Some("inside") => Some(Side::Inside),
-        Some("on") => Some(Side::On),
-        _ => return Err("Choose outside, inside, or on for contour side".into()),
+    let read = |side: &Value| match params::SIDE.decode(Some(side)) {
+        None if side.is_null() => Ok(None),
+        Some("outside") => Ok(Some(Side::Outside)),
+        Some("inside") => Ok(Some(Side::Inside)),
+        Some("on") => Ok(Some(Side::On)),
+        _ => Err("Choose outside, inside, or on for contour side".to_owned()),
     };
+    let side = read(side)?;
     let regions = target["regions"]
         .as_array()
         .map_or(std::slice::from_ref(target), Vec::as_slice);
@@ -765,7 +766,9 @@ fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Bounda
                 .map_err(|err| format!("Profile guide: {err}"))?;
             let contour = Contour2::from_bulges(&profile, region["closed"] == true, tolerance)
                 .map_err(|err| err.to_string())?;
-            let material_side=side.or_else(||match region["guide_side"].as_str(){Some("inside")=>Some(Side::Inside),Some("outside")=>Some(Side::Outside),_=>None})
+            // A side authored on the chain outranks the operation's side,
+            // which outranks the side inherited from the picked wall.
+            let material_side=read(&region["chain_side"])?.or(side).or_else(||match region["guide_side"].as_str(){Some("inside")=>Some(Side::Inside),Some("outside")=>Some(Side::Outside),_=>None})
                 .ok_or("Choose a cutter side for this profile. On an open chain, inside is left and outside is right along the picked direction.")?;
             result.push(Boundary {
                 contour,

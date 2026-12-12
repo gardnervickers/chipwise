@@ -1085,8 +1085,12 @@ impl Draft {
         edit.kind = Some(kind.into());
         // The authored picks are applied over the engine's on every plan, so
         // they follow the split or the unusable picks would come back.
-        if let (Some(_), Some(kept)) = (&edit.targets, &op.targets) {
-            edit.targets = Some(serde_json::to_value(kept).map_err(|error| error.to_string())?);
+        if let (Some(saved), Some(kept)) = (&edit.targets, &op.targets) {
+            let mut targets = serde_json::to_value(kept).map_err(|error| error.to_string())?;
+            if let Some(sizes) = kept_face_sets(saved, &kept.faces) {
+                targets[FACE_SET_SIZES] = sizes;
+            }
+            edit.targets = Some(targets);
         }
         Ok(json!({"removed": removed}))
     }
@@ -2109,9 +2113,64 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
         .map_err(|error| format!("fixtures: {error}"))
 }
 
+/// Workbench grouping of the ordered `faces` into independent face sets, as
+/// the length of each consecutive run. Host-only: it never reaches planning.
+const FACE_SET_SIZES: &str = "faceSetSizes";
+
+/// Check picks as the workbench sends them. A single face set is the plain
+/// selection, so it keeps no grouping.
 fn validate_targets(value: &Value) -> Result<Value, String> {
     decode_targets(value)?;
-    Ok(value.clone())
+    let mut value = value.clone();
+    if let Some(fields) = value.as_object_mut()
+        && fields
+            .get(FACE_SET_SIZES)
+            .and_then(Value::as_array)
+            .is_none_or(|sizes| sizes.len() < 2)
+    {
+        fields.remove(FACE_SET_SIZES);
+    }
+    Ok(value)
+}
+
+/// Face sets must split the picked faces exactly: each a positive count,
+/// together all of them, and no face in two sets.
+fn check_face_sets(sizes: &Value, faces: &[u64]) -> Result<(), String> {
+    if sizes.is_null() {
+        return Ok(());
+    }
+    let sizes = sizes
+        .as_array()
+        .ok_or("targets: face sets must be a list of face counts")?;
+    let mut total: u64 = 0;
+    for size in sizes {
+        let size = size
+            .as_u64()
+            .filter(|size| *size > 0)
+            .ok_or("targets: each face set must hold a whole number of faces, at least one")?;
+        total = total
+            .checked_add(size)
+            .ok_or("targets: face sets hold more faces than were picked")?;
+    }
+    if total != faces.len() as u64 {
+        return Err(format!(
+            "targets: face sets hold {total} faces but {} were picked",
+            faces.len()
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    if !faces.iter().all(|face| seen.insert(face)) {
+        return Err("targets: a face can be in only one face set".into());
+    }
+    Ok(())
+}
+
+/// The saved face sets, while the faces they group are still picked in order.
+fn kept_face_sets(saved: &Value, faces: &[u64]) -> Option<Value> {
+    let sizes = saved.get(FACE_SET_SIZES)?;
+    decode_targets(saved)
+        .is_ok_and(|picked| picked.faces == faces)
+        .then(|| sizes.clone())
 }
 
 pub fn has_targets(targets: &Value) -> bool {
@@ -2130,8 +2189,15 @@ pub fn has_explicit_targets(targets: &Value) -> bool {
 }
 
 fn decode_targets(value: &Value) -> Result<OperationTargets, String> {
+    let mut native = value.clone();
+    let face_sets = native
+        .as_object_mut()
+        .and_then(|fields| fields.remove(FACE_SET_SIZES));
     let targets: OperationTargets =
-        serde_json::from_value(value.clone()).map_err(|error| format!("targets: {error}"))?;
+        serde_json::from_value(native).map_err(|error| format!("targets: {error}"))?;
+    if let Some(sizes) = &face_sets {
+        check_face_sets(sizes, &targets.faces)?;
+    }
     let filters: &[String] = match &targets.filter {
         Some(TargetFilter::One(filter)) => std::slice::from_ref(filter),
         Some(TargetFilter::Many(filters)) => filters,
