@@ -12,6 +12,9 @@
     "sentences": [
       "Setup 1, op 1: invalid feed. Maximum permitted feed is 1120 mm/min.",
       "Setup 1, op 2 (Counterbore Ø12 × 2): No counterbore tool in the selected carousel.",
+      "Fix the invalid feed, missing tool and clamp collision.",
+      "The retract move at op 1 hits clamp C2.",
+      "The commanded feed is outside the machine limits.",
       "Collision involving holder and C2 at line 48 at X 38.0 Y 36.0 Z −1.0 (setup 1, op 1)."
     ]
   },
