@@ -76,7 +76,7 @@ impl BodySelection {
 
 /// One body: a solid of the part (its faces, in the part's face numbering)
 /// or a placed instance of another product of the STEP file (no faces here,
-/// only its bounds in the part's frame).
+/// its triangles are shared by product and placed in the part's frame).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Body {
     /// `P.S` for solid S of the part's own product P; `Q` or `Q@K` for
@@ -120,10 +120,11 @@ pub(crate) fn default_product(file: &specify_core::part::File) -> usize {
 /// The file's other products, and other instances of the part's own, each
 /// placed instance as a body with its bounds in the part's frame, and each
 /// product's triangles in its own frame, as `{product: {positions,
-/// indices}}`, for drawing.
+/// indices}}`, for drawing, stock and workholding.
 pub(crate) fn other_products(
     file: &specify_core::part::File,
     loaded: &specify_core::part::LoadedPart,
+    part_mesh: &Value,
 ) -> Result<(Vec<Body>, Value), String> {
     const IDENTITY: Placement = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
     let own = loaded.placements.first().copied().unwrap_or(IDENTITY);
@@ -147,16 +148,16 @@ pub(crate) fn other_products(
         if is_part && summary.instances < 2 {
             continue;
         }
-        let read;
-        let other = if is_part {
-            loaded
+        let (read, stitched);
+        let (other, mesh) = if is_part {
+            (loaded, part_mesh)
         } else {
             read = file
                 .load(Some(product))
                 .map_err(|error| error.to_string())?;
-            &read
+            stitched = crate::stitched_mesh(&read)?;
+            (&read, &stitched)
         };
-        let mesh = specify_core::api::mesh(other);
         let positions: Vec<f64> = mesh["positions"]
             .as_array()
             .map(|values| values.iter().filter_map(Value::as_f64).collect())
@@ -822,6 +823,16 @@ mod tests {
         let block = crate::analyse_step_product(ASSEMBLY, stock.product).unwrap();
         assert_eq!(block.bbox.min, [-22., -17., -1.]);
         assert_eq!(bodies(&block).len(), 3);
+        // The drilled plate now comes from a different product. The
+        // tessellation on both sides of its bore edges must still agree.
+        let plate = bodies(&block)
+            .into_iter()
+            .find(|body| body.product == Some(product(&part)))
+            .unwrap();
+        let mut job = Job::default();
+        job.bodies.fixture = Some(plate.id);
+        apply(&block, &mut job).unwrap();
+        assert!(job.fixtures.boxes()[0].mesh.is_some());
     }
     /// The sloping face of x+y+z=4 leaves most of its bounding box empty.
     #[test]

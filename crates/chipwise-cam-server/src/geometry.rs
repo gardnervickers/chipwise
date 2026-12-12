@@ -5,7 +5,7 @@
 //! expanded moves and replay timing.
 
 use base64::Engine;
-use chipwise_cam::{Bounds, Operation, Part, Planned};
+use chipwise_cam::{Bounds, Operation, Part, Planned, Stock, bodies::BodyMesh};
 use chipwise_geom::{Aabb3, Curve3, Point3};
 use chipwise_toolpath::{Feed, MoveKind, Span, Toolpath};
 use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
@@ -165,8 +165,12 @@ pub(crate) fn mesh(
             }
         }
         "stock" => {
-            let bounds = read(&setup["stock"], "work stock bounds")?;
-            glb.box_mesh(bounds, Value::Null)?;
+            if let Stock::Mesh { mesh, .. } = &planned.job.stock {
+                glb.body(mesh, frame, Value::Null)?;
+            } else {
+                let bounds = read(&setup["stock"], "work stock bounds")?;
+                glb.box_mesh(bounds, Value::Null)?;
+            }
         }
         "fixtures" => {
             for fixture in values(&setup["fixtures"]) {
@@ -180,6 +184,11 @@ pub(crate) fn mesh(
                     "kind": fixture["kind"],
                     "appliesTo": fixture["appliesTo"],
                 });
+                if fixture["kind"] == "mesh" {
+                    let body = read(&fixture["mesh_model"], "fixture body")?;
+                    glb.body(&body, frame, extras)?;
+                    continue;
+                }
                 if let Some(centre) = fixture.get("liveCentre") {
                     let centre: chipwise_cam::fixtures::LiveCentre = read(centre, "live centre")?;
                     let (points, triangles) = centre.mesh();
@@ -489,6 +498,55 @@ pub(crate) fn chamfer_edge_notes(geometry: &Value, op: &Operation, outcome: &Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assembly_mesh_views_keep_the_drilled_plate_and_its_placement() {
+        use chipwise_cam::{Job, Planner, Setup, analyse_step, bodies, engine::NextRegistry};
+
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/instances-assembly.step"
+        ))
+        .unwrap();
+        let twin = bodies::bodies(&part)
+            .into_iter()
+            .find(|b| b.product == Some(bodies::product(&part)))
+            .unwrap();
+        let mut job = Job {
+            setups: vec![Setup::default()],
+            ..Job::default()
+        };
+        job.bodies.fixture = Some(twin.id);
+        let mut plan = Planner::default()
+            .outline(&part, job, &NextRegistry::default())
+            .unwrap();
+        let setup = display_setup(&plan, None).unwrap();
+        let frame = Frame::from_setup(setup).unwrap();
+        let id = setup["fixtures"][0]["id"].clone();
+        let body = plan.job.fixtures.boxes()[0].mesh.clone().unwrap();
+        // Exercise the stock view of the same placed shape, without
+        // planning a cut from a blank that sits next to the target.
+        plan.job.stock = Stock::Mesh {
+            mesh: body.clone(),
+            authored: Box::new(Stock::default()),
+        };
+        for what in ["fixtures", "stock"] {
+            let bytes = mesh(&part, &plan, &plan.job.bodies, what, None).unwrap();
+            let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            let doc: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+            let primitive = &doc["meshes"][0]["primitives"][0];
+            if what == "fixtures" {
+                assert_eq!(primitive["extras"]["fixtureId"], id);
+                assert_eq!(primitive["extras"]["kind"], "mesh");
+            }
+            let accessors = &doc["accessors"];
+            let indices = &accessors[primitive["indices"].as_u64().unwrap() as usize];
+            assert_eq!(indices["count"], body.triangles.len() * 3);
+            assert!(body.triangles.len() > 12, "the plate has drilled holes");
+            let points = &accessors[primitive["attributes"]["POSITION"].as_u64().unwrap() as usize];
+            assert_eq!(points["min"], json!(frame.work([30., -15., 0.])));
+            assert_eq!(points["max"], json!(frame.work([70., 15., 10.])));
+        }
+    }
 
     /// A chuck is drawn as a closed round cylinder keyed by its fixture ID.
     #[test]
@@ -1162,6 +1220,13 @@ impl Glb {
             node["extras"] = extras;
         }
         self.nodes.push(node);
+    }
+
+    // Both a selected blank and a fixture body are in part coordinates.
+    // Their placement in the assembly is already included.
+    fn body(&mut self, mesh: &BodyMesh, frame: Frame, extras: Value) -> Result<(), String> {
+        let points: Vec<_> = mesh.positions.iter().map(|&p| frame.work(p)).collect();
+        self.triangles(&points, mesh.triangles.as_flattened(), None, extras)
     }
 
     fn triangles(
