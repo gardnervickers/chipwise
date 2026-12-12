@@ -43,7 +43,7 @@ const features = [
 const model = (args = {}) => adderModel({manifest, job, setup, features, ...args});
 const listed = (args) => model(args).commands.map((c) => [c.command.id, c.shown.map((r) => r.kind.id)]);
 
-test('fit counts come from the features nothing cuts yet', () => {
+test('fit counts come from the features no toolpath in the program targets yet', () => {
   const {fits} = model();
   assert.equal(fitWords(manifest, fits.get('k1')), '2 pockets');
   assert.equal(fitWords(manifest, fits.get('k3')), '1 hole');
