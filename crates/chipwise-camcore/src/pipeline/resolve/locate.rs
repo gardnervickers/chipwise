@@ -260,11 +260,17 @@ impl PassResolver<'_, '_, '_> {
                         .copied()
                         .filter(|first| directions.iter().all(|d| d == first)),
                 };
+                // The cast starts clear of the part, which is all the locator
+                // meets, measured on the part's own vertices. Its far end is
+                // part of every interval's certificate, so a bound from a box
+                // of part coordinates, as the stock's is, would sample the
+                // same work differently on another mounting.
+                let part = env.part.vertices();
                 let above = if let Some(direction) = constant_direction {
                     let axis = direction.get();
-                    let top = env
-                        .bound_vertices(self.stock_bounds)
-                        .map(|p| (p - first).dot(axis))
+                    let top = part
+                        .iter()
+                        .map(|p| (*p - first).dot(axis))
                         .fold(0.0, f64::max);
                     let bottom = path
                         .points()
@@ -275,10 +281,7 @@ impl PassResolver<'_, '_, '_> {
                 } else {
                     // A support bound for all interpolated directions and all
                     // guide points. Distance from the first point is convex.
-                    let radius = env
-                        .bound_vertices(self.stock_bounds)
-                        .map(|p| p.distance(first))
-                        .fold(0.0, f64::max);
+                    let radius = part.iter().map(|p| p.distance(first)).fold(0.0, f64::max);
                     let guide_radius = path
                         .points()
                         .iter()

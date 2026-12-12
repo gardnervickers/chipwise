@@ -62,13 +62,30 @@ pub struct Guide<'a> {
 /// Initial sampling and termination criteria for guide subdivision.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AdaptiveOptions {
-    /// Largest initial sampling interval, in guide millimetres.
+    /// Nominal initial spacing in guide millimetres. See [Self::initial_intervals].
     pub initial_spacing: f64,
     /// Maximum width of a reported phase-transition bracket and the
     /// minimum subdivision step for an uncertified interval.
     pub minimum_step: f64,
     /// Maximum bisection depth per initial interval, at most 64.
     pub max_depth: usize,
+}
+
+impl AdaptiveOptions {
+    /// Initial subdivision count shared by guide sampling and selection.
+    /// For nonnegative lengths and positive spacing, treat a ratio within
+    /// floating-point roundoff of an integer as that integer. A rigid move
+    /// can perturb the measured length by several ulps. This only seeds
+    /// refinement, which still has to certify every interval independently.
+    pub fn initial_intervals(length: f64, spacing: f64) -> f64 {
+        let ratio = length / spacing;
+        let nearest = ratio.round();
+        if (ratio - nearest).abs() <= 256.0 * f64::EPSILON * ratio {
+            nearest.max(1.0)
+        } else {
+            ratio.ceil().max(1.0)
+        }
+    }
 }
 
 impl Default for AdaptiveOptions {
@@ -307,7 +324,7 @@ impl Refine<'_, '_> {
             if end <= start.s || !end.is_finite() {
                 return Err(ContactError::Precision { location: pair[0] });
             }
-            let segments = (length / self.options.initial_spacing).ceil().max(1.0);
+            let segments = AdaptiveOptions::initial_intervals(length, self.options.initial_spacing);
             if segments >= usize::MAX as f64 {
                 return Err(invalid("Initial sample count is unrepresentable."));
             }

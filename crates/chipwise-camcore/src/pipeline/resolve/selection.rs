@@ -1,6 +1,6 @@
 //! Sample predicates and chart-containment checks on resolved motion.
 
-use chipwise_contact::{PoseCurve, ToolPose};
+use chipwise_contact::{AdaptiveOptions, PoseCurve, ToolPose};
 use chipwise_geom::{Aabb3, FaceId, Point2, Point3, tolerance::ToleranceStage};
 use chipwise_toolpath::{MoveTag, PoseSample};
 
@@ -204,7 +204,7 @@ impl PassResolver<'_, '_, '_> {
         let mut certified_chords = Vec::new();
         for (i, pair) in parameters.windows(2).enumerate() {
             let [from, to] = [pair[0], pair[1]];
-            let mut segments = ((to - from) / CONTACT_SPACING_MM).ceil().max(1.0);
+            let mut segments = AdaptiveOptions::initial_intervals(to - from, CONTACT_SPACING_MM);
             if guide.certify_sparse && segments >= 4.0 && guide.axes[i] == guide.axes[i + 1] {
                 env.cancellation.check(&job.op, Stage::Chart)?;
                 let tips = [points[i], points[i + 1]];

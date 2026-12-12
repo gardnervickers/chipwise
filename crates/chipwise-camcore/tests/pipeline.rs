@@ -1152,3 +1152,399 @@ fn fixed_explicit_path_uses_planar_certificate_and_falls_back_at_a_blocked_chord
 
 #[path = "pipeline/axis_refinement.rs"]
 mod axis_refinement;
+
+/// A job and its twin, the same work planned in a part frame moved by a
+/// rigid transform: resolution samples both alike, so each pose of the twin
+/// is the job's own, moved.
+mod guide {
+    use chipwise_camcore::{chart::CylinderChart, pattern::ChartPath, pipeline::Projection};
+    use chipwise_geom::{Point2, PointIn, UnitIn, plane2d::Seg2};
+    use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
+
+    use super::*;
+
+    /// A part frame moved within itself.
+    #[derive(Clone, Copy)]
+    pub(super) struct Moved {
+        rotation: DQuat,
+        shift: Vec3,
+    }
+
+    impl Moved {
+        fn twin(self) -> Rigid<Part, Part> {
+            Rigid::from_rotation_translation(self.rotation, self.shift).unwrap()
+        }
+
+        pub(super) fn point(self, point: Point3) -> Point3 {
+            self.twin().apply_point(PointIn::new(point)).into_inner()
+        }
+
+        pub(super) fn unit(self, unit: Unit3) -> Unit3 {
+            self.twin().apply_unit(UnitIn::new(unit)).into_inner()
+        }
+
+        pub(super) fn mesh(self, mesh: &TriMesh) -> TriMesh {
+            mesh.transformed(&self.twin()).unwrap()
+        }
+
+        /// The plane of [chart], moved.
+        fn plane(self) -> PlaneChart {
+            PlaneChart::new(
+                Rigid::<Chart, Part>::from_rotation_translation(self.rotation, self.shift).unwrap(),
+            )
+        }
+
+        /// The cylinder about +X through `origin` with arc zero facing +Z,
+        /// moved.
+        pub(super) fn cylinder(self, origin: Point3, radius: f64) -> CylinderChart {
+            let (axis, seam) = (self.unit(Unit3::X), self.unit(Unit3::Z));
+            CylinderChart::with_seam(self.point(origin), axis, radius, seam).unwrap()
+        }
+    }
+
+    /// The frame as it is, then frames materially different from it: its
+    /// axes permuted exactly, and three turned about no axis of the part
+    /// and shifted off the origin.
+    pub(super) fn frames() -> Vec<Moved> {
+        let about = |axis: Vec3, angle: f64| DQuat::from_axis_angle(axis.normalize(), angle);
+        [
+            (DQuat::IDENTITY, Vec3::ZERO),
+            (DQuat::from_xyzw(0.5, 0.5, 0.5, 0.5), Vec3::ZERO),
+            (
+                about(Vec3::new(1.0, 2.0, 3.0), 0.7),
+                Vec3::new(12.5, -7.25, 3.0),
+            ),
+            (
+                about(Vec3::new(-2.0, 1.0, 0.5), 2.1),
+                Vec3::new(-40.0, 15.0, 80.0),
+            ),
+            (
+                about(Vec3::new(0.3, -1.0, 2.0), 1.3),
+                Vec3::new(3.0, 250.0, -9.5),
+            ),
+        ]
+        .map(|(rotation, shift)| Moved { rotation, shift })
+        .to_vec()
+    }
+
+    /// A plate with its top at the chart level, wide enough for each row
+    /// below to stay on one of the top's two triangles.
+    fn plate() -> TriMesh {
+        box_mesh(Point3::new(-8.0, -5.0, -3.0), Point3::new(8.0, 5.0, 0.0))
+    }
+
+    /// The tip and tool axis of every resolved pose, piece by piece.
+    pub(super) fn poses(resolved: &ResolvedOperation) -> Vec<Vec<(Point3, Unit3)>> {
+        resolved
+            .passes
+            .iter()
+            .map(|pass| {
+                pass.samples
+                    .iter()
+                    .map(|sample| (sample.tip, sample.axis))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Every pose of `twin` is the reference's moved into `frame`, within
+    /// roundoff of the coordinates either reaches.
+    pub(super) fn assert_moved(
+        reference: &[Vec<(Point3, Unit3)>],
+        twin: &[Vec<(Point3, Unit3)>],
+        frame: Moved,
+        context: &str,
+    ) {
+        let counts =
+            |pieces: &[Vec<(Point3, Unit3)>]| pieces.iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(
+            counts(reference),
+            counts(twin),
+            "{context}: poses in each piece"
+        );
+        let shift = frame.shift.abs().max_element();
+        for ((tip, axis), (moved_tip, moved_axis)) in
+            reference.iter().flatten().zip(twin.iter().flatten())
+        {
+            let limit = 1e-9 * (1.0 + tip.abs().max_element() + shift);
+            let off = frame.point(*tip).distance(*moved_tip);
+            assert!(
+                off <= limit,
+                "{context}: tip {moved_tip:?} is {off:e} mm off {tip:?} moved"
+            );
+            let turned = frame.unit(*axis).angle_to(moved_axis);
+            assert!(
+                turned <= 1e-9,
+                "{context}: axis at {tip:?} is {turned:e} rad off"
+            );
+        }
+    }
+
+    /// Eight millimetres of guide in a flat top is eight of the locator's
+    /// millimetre spacings: nine poses a millimetre apart with the ball on
+    /// the top, in every frame, though the length read from moved
+    /// coordinates comes out an ulp either side of eight. Ten micrometres
+    /// more is longer than eight spacings in every frame, and takes nine.
+    #[test]
+    fn a_whole_number_of_spacings_takes_that_many_intervals_in_every_frame() {
+        let assembly = ball();
+        let row = |frame: Moved, length: f64| {
+            let part = frame.mesh(&plate());
+            let (bvh, scene) = (Bvh::new(&part), scene(&part));
+            let chart = frame.plane();
+            let ends = [-4.0, -4.0 + length].map(|x| frame.point(Point3::new(x, -3.0, -1.0)));
+            let pattern = guide(&ends);
+            let policy = Fixed(frame.unit(Unit3::Z));
+            let env = env(&bvh, &scene, &assembly, &Admissible::All);
+            poses(&resolve(&op(&chart, &pattern, &policy), &env).unwrap())
+        };
+        let on_top = |length: f64, intervals: u32| -> Vec<(Point3, Unit3)> {
+            (0..=intervals)
+                .map(|i| -4.0 + length * f64::from(i) / f64::from(intervals))
+                .map(|x| (Point3::new(x, -3.0, 0.0), Unit3::Z))
+                .collect()
+        };
+        for (index, frame) in frames().into_iter().enumerate() {
+            for (length, intervals) in [(8.0, 8), (8.00001, 9)] {
+                let context = format!("frame {index}, {length} mm");
+                assert_moved(
+                    &[on_top(length, intervals)],
+                    &row(frame, length),
+                    frame,
+                    &context,
+                );
+            }
+        }
+    }
+
+    /// Two spacings of a line along a cylinder chart, lifted from chart
+    /// coordinates and cast along the chart's outward direction onto a flat
+    /// top: three poses in every frame.
+    #[test]
+    fn a_chart_line_of_whole_spacings_takes_that_many_intervals_in_every_frame() {
+        let (assembly, plane) = (ball(), chart());
+        // Along the axis, which lies ten millimetres under the top.
+        let pattern = Passes(vec![Pass::Chart {
+            info: PassInfo::cut(0, -0.5),
+            path: ChartPath::new(vec![Seg2::Line {
+                from: Point2::new(-1.0, 0.0),
+                to: Point2::new(1.0, 0.0),
+            }]),
+            projection: Some(Projection::ChartNormal),
+        }]);
+        let on_top = [-1.0, 0.0, 1.0].map(|x| (Point3::new(x, -3.0, 0.0), Unit3::Z));
+        for (index, frame) in frames().into_iter().enumerate() {
+            let part = frame.mesh(&plate());
+            let (bvh, scene) = (Bvh::new(&part), scene(&part));
+            let cylinder = frame.cylinder(Point3::new(0.0, -3.0, -10.0), 10.0);
+            let mut job = op(&plane, &pattern, &ChartNormal);
+            job.chart = &cylinder;
+            job.depth = -0.5;
+            let env = env(&bvh, &scene, &assembly, &Admissible::All);
+            let resolved = poses(&resolve(&job, &env).unwrap());
+            assert_moved(
+                &[on_top.to_vec()],
+                &resolved,
+                frame,
+                &format!("frame {index}"),
+            );
+        }
+    }
+
+    /// Two millimetres of check-only guide under a selection is eight of
+    /// its quarter millimetre stations: nine poses in every frame.
+    #[test]
+    fn selection_stations_of_whole_spacings_are_alike_in_every_frame() {
+        let assembly = ball();
+        let selection = Selection {
+            height: Some((0.5, 2.0)),
+            ..Selection::default()
+        };
+        let above: Vec<_> = (0..=8)
+            .map(|i| -1.0 + 0.25 * f64::from(i))
+            .map(|x| (Point3::new(x, -3.0, 1.0), Unit3::Z))
+            .collect();
+        for (index, frame) in frames().into_iter().enumerate() {
+            let part = frame.mesh(&plate());
+            let (bvh, scene) = (Bvh::new(&part), scene(&part));
+            let chart = frame.plane();
+            let pattern = guide(&[-1.0, 1.0].map(|x| frame.point(Point3::new(x, -3.0, 1.0))));
+            let policy = Fixed(frame.unit(Unit3::Z));
+            let mut job = op(&chart, &pattern, &policy);
+            job.projection = Projection::CheckOnly;
+            let env = env(&bvh, &scene, &assembly, &Admissible::All);
+            let resolved = resolve(&job.with_selection(&selection).as_input(), &env).unwrap();
+            assert_moved(
+                &[above.clone()],
+                &poses(&resolved),
+                frame,
+                &format!("frame {index}"),
+            );
+        }
+    }
+
+    /// An arc across a flat top about an axis ten millimetres under it, the
+    /// ball leaning with the chart: each tip is where a ball leaning that
+    /// far rests on the top. The cast that locates it meets the part alone,
+    /// so the arc is sampled the same in a blank far larger than the part
+    /// as in none, and in every frame, whose box round that blank differs.
+    #[test]
+    fn a_located_arc_is_sampled_alike_whatever_blank_or_frame_holds_it() {
+        const BALL_RADIUS: f64 = 0.5;
+        let (assembly, plane, plate) = (ball(), chart(), plate());
+        let pattern = Passes(vec![Pass::Chart {
+            info: PassInfo::cut(0, -0.5),
+            path: ChartPath::new(vec![Seg2::Line {
+                from: Point2::new(7.0, -3.4),
+                to: Point2::new(7.0, 3.4),
+            }]),
+            projection: Some(Projection::ChartNormal),
+        }]);
+        let arc = |frame: Moved, blank: bool| {
+            let part = frame.mesh(&plate);
+            let (bvh, scene) = (Bvh::new(&part), scene(&part));
+            let cylinder = frame.cylinder(Point3::new(0.0, 0.0, -10.0), 10.0);
+            let stock = AnalyticStock::new(
+                StockBlank::Cylinder {
+                    start: frame.point(Point3::new(-60.0, 0.0, -1.5)),
+                    end: frame.point(Point3::new(60.0, 0.0, -1.5)),
+                    radius: 40.0,
+                },
+                BUDGET.total(),
+            )
+            .unwrap();
+            let mut job = op(&plane, &pattern, &ChartNormal);
+            job.chart = &cylinder;
+            job.depth = -0.5;
+            let env = PlanEnv {
+                stock: blank.then_some(&stock as &dyn StockView),
+                ..env(&bvh, &scene, &assembly, &Admissible::All)
+            };
+            poses(&resolve(&job, &env).unwrap())
+        };
+        let frames = frames();
+        let reference = arc(frames[0], false);
+        let [piece] = reference.as_slice() else {
+            panic!("the arc stays on the top in one piece: {reference:?}");
+        };
+        assert!(piece.len() > 2, "{piece:?}");
+        for (tip, axis) in piece {
+            let rests = BALL_RADIUS * (1.0 - axis.get().z);
+            assert!(
+                (tip.x - 7.0).abs() < 1e-6 && (tip.z - rests).abs() < 1e-6,
+                "tip {tip:?} leaning {axis:?}"
+            );
+        }
+        let lean = |pose: &(Point3, Unit3)| pose.1.get().y.asin();
+        let [first, last] = [&piece[0], &piece[piece.len() - 1]].map(lean);
+        assert!(
+            (first - 0.34).abs() < 1e-9 && (last + 0.34).abs() < 1e-9,
+            "{first} {last}"
+        );
+        for (index, frame) in frames.into_iter().enumerate() {
+            for blank in [false, true] {
+                let context = format!("frame {index}, blank {blank}");
+                assert_moved(&reference, &arc(frame, blank), frame, &context);
+            }
+        }
+    }
+}
+
+/// Orientation sampled along a guide and its twin in a moved part frame.
+mod orientation {
+    use std::f64::consts::TAU;
+
+    use chipwise_camcore::{
+        axis::{AxisCtx, AxisFreedom, AxisRequest, PassPoint},
+        pattern::ChartPath,
+        pipeline::Projection,
+    };
+    use chipwise_geom::{Point2, plane2d::Seg2};
+
+    use super::{
+        guide::{Moved, assert_moved, frames, poses},
+        *,
+    };
+
+    const BAR: f64 = 2.8;
+    const RING: f64 = 1.7;
+    const OFFSET: f64 = 0.3;
+
+    /// The chart's outward direction turned about the cylinder's axis until
+    /// the tool's axis line passes that axis `OFFSET` mm to the side.
+    struct Offset {
+        origin: Point3,
+        along: Unit3,
+    }
+
+    impl AxisPolicy for Offset {
+        fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
+            let along = self.along.get();
+            let from = at.guide - self.origin;
+            let radius = (from - along * from.dot(along)).length();
+            let turn = DQuat::from_axis_angle(along, -(OFFSET / radius).asin());
+            AxisRequest::new(
+                Unit3::new(turn * at.chart_normal.get()).unwrap(),
+                AxisFreedom::Flexible,
+            )
+        }
+    }
+
+    /// The policy's own axis at a point of the unmoved frame.
+    fn offset_axis(at: Point3) -> Unit3 {
+        let radial = Vec3::new(0.0, at.y, at.z);
+        let turn = DQuat::from_rotation_x(-(OFFSET / radial.length()).asin());
+        Unit3::new(turn * radial).unwrap()
+    }
+
+    /// A ring round a cylinder chart under a policy that turns the tool
+    /// further on the chords of the lifted ring than at their ends. The
+    /// axis at each pose, and halfway between each two, is within the
+    /// orientation share of the policy there, and the poses are the same
+    /// in every frame.
+    #[test]
+    fn a_policy_field_is_sampled_alike_in_every_part_frame() {
+        let (assembly, plane) = (ball(), chart());
+        // Clear of every pose, and moved with the frame.
+        let far = box_mesh(Point3::splat(-52.0), Point3::splat(-51.0));
+        let pattern = Passes(vec![Pass::Chart {
+            info: PassInfo::cut(0, RING - BAR),
+            path: ChartPath::new(vec![Seg2::Line {
+                from: Point2::new(1.0, 0.0),
+                to: Point2::new(1.0, TAU * BAR),
+            }]),
+            projection: Some(Projection::CheckOnly),
+        }]);
+        let ring = |frame: Moved| {
+            let part = frame.mesh(&far);
+            let (bvh, scene) = (Bvh::new(&part), scene(&part));
+            let cylinder = frame.cylinder(Point3::ZERO, BAR);
+            let policy = Offset {
+                origin: frame.point(Point3::ZERO),
+                along: frame.unit(Unit3::X),
+            };
+            let mut job = op(&plane, &pattern, &policy);
+            job.chart = &cylinder;
+            job.depth = RING - BAR;
+            let env = env(&bvh, &scene, &assembly, &Admissible::All);
+            poses(&resolve(&job, &env).unwrap())
+        };
+        let frames = frames();
+        let reference = ring(frames[0]);
+        let [piece] = reference.as_slice() else {
+            panic!("the ring is one piece: {reference:?}");
+        };
+        let share = BUDGET.share(ToleranceStage::Orientation);
+        for pair in piece.windows(2) {
+            let [(from, a), (to, b)] = [pair[0], pair[1]];
+            let halfway = Unit3::new(a.get() + b.get()).unwrap();
+            for (axis, at) in [(a, from), (halfway, from.lerp(to, 0.5)), (b, to)] {
+                let error = assembly.reach() * axis.angle_to(&offset_axis(at));
+                assert!(error <= share, "{error} mm off the policy at {at:?}");
+            }
+        }
+        for (index, frame) in frames.into_iter().enumerate() {
+            assert_moved(&reference, &ring(frame), frame, &format!("frame {index}"));
+        }
+    }
+}
