@@ -378,6 +378,9 @@ pub struct MoveFlags {
     pub rewind: bool,
     /// The canonical move was divided into several controller moves.
     pub subdivided: bool,
+    /// The final XYZ lift added for setup shutdown, beyond the toolpath's retract.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup_withdrawal: bool,
 }
 
 /// One coordinated TCP command with canonical provenance and calculated timing.

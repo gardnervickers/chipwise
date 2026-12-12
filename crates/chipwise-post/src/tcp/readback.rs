@@ -332,8 +332,9 @@ pub(super) fn verify(
             let continues_withdrawal = motion.semantic == MoveKind::Rapid
                 && fed_withdrawal == Some((motion.op, segment.start_work));
             let local_retract = (motion.semantic == MoveKind::Retract || continues_withdrawal)
+                && !motion.flags.setup_withdrawal
                 && !matches!(&request.lowered.items[item],
-                    LoweredItem::Reposition(link) if matches!(link.reason, RepositionReason::Start | RepositionReason::End));
+                    LoweredItem::Reposition(link) if link.reason == RepositionReason::Start);
             record_heights(&mut operation_heights[motion.op], segment, local_retract);
             let upward = segment.end_work[2] > segment.start_work[2]
                 && segment.start_work[..2] == segment.end_work[..2];
