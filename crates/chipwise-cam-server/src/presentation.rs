@@ -29,7 +29,7 @@ pub(crate) use chipwise::config::catalog::{
     display_kind, libraries, operation_display_name, rounded, rows, title, tool_description,
     tool_entry, tool_views, unit,
 };
-pub(crate) use diagnostics::DiagnosticLabels;
+pub(crate) use diagnostics::{DiagnosticLabels, motion_message};
 pub(crate) use row_trace::RowStore;
 use row_trace::{RowContext, RowInputs};
 
@@ -292,6 +292,7 @@ pub(crate) fn snapshot(
         .collect::<Vec<_>>();
 
     if let Some(error) = error {
+        let error = motion_message(error).unwrap_or(error);
         let kind = if planned.is_some() {
             "verification"
         } else {

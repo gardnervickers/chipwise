@@ -749,6 +749,7 @@ impl<'a> Writer<'a> {
             .chars()
             .map(|c| match c {
                 '(' | ')' => ' ',
+                'Ø' | 'ø' | '⌀' => 'D',
                 c if c.is_ascii_graphic() || c == ' ' => c,
                 _ => ' ',
             })

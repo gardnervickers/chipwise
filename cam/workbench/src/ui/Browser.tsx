@@ -16,8 +16,8 @@ import { addSetup, rotaryOf } from '../app/setup.ts';
 import { edit } from '../app/edits.ts';
 import { indexA } from '../app/angle.ts';
 import { materialChosen, materialRecords } from '../app/shop.ts';
-import { clock, get, num, plural } from '../lib/format.ts';
-import { Icon, IconButton, LabTag, Seg, cx } from './kit.tsx';
+import { clock, get, plural, rotaryDirection } from '../lib/format.ts';
+import { Icon, IconButton, LabTag, Seg, Select, cx } from './kit.tsx';
 
 // A setup row's second line: its work offset and which way is up.
 function setupSub(setup: any) {
@@ -113,7 +113,7 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
     onDragEnd={() => drag.end()}>
     <span class="n">{state === 'built' && !off ? <Check /> : <span>{shown.n}</span>}</span>
     <span class="t"><b><span>{shown.name}</span>{shown.isNew && <span class="tag new">New</span>}</b>{sub}</span>
-    <span class="op-row-meta num">{a != null && <span class="op-index">A{num(a, 1)}°</span>}{off ? 'off' : time ? clock(time) : ''}</span>
+    <span class="op-row-meta num">{a != null && <span class="op-index">A{rotaryDirection(a)}°</span>}{off ? 'off' : time ? clock(time) : ''}</span>
   </button>;
 }
 
@@ -185,6 +185,8 @@ export function Browser() {
     list.current?.querySelector('.orow.on, .orow.playing')?.scrollIntoView({block:'nearest'});
   }, [on]);
   const total = S.timeline.total;
+  const setupCreate: {label: string, choices: {value: string, label: string}[]} | undefined =
+    S.manifest?.entity('setup').create;
   return <>
     <div class="phead">
       <IconButton icon="panel" label="Hide the job" onClick={() => { S.leftOpen = false; redraw(); }} />
@@ -200,7 +202,10 @@ export function Browser() {
       <div class="tree">
         {!job && <p class="empty">Open a part to start a job.</p>}
         {job && S.doc && S.doc.setups.map((setup: any) => <SetupBlock key={setup.id} setup={setup.record} index={setup.index} drag={drag} />)}
-        {job && job.settings?.machine?.profileId && <button class="addsetup" onClick={addSetup}><svg viewBox="0 0 12 12"><path d="M6 2v8M2 6h8" /></svg>Setup</button>}
+        {job?.settings?.machine?.profileId && setupCreate && <div class="addsetup">
+          <Select<string> label={setupCreate.label} value="" onPick={(side) => void addSetup(side)}
+            choices={[{value:'', label:setupCreate.label, disabled:true}, ...setupCreate.choices]} />
+        </div>}
       </div>
     </div>
   </>;

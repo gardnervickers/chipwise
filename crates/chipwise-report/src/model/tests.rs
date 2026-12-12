@@ -245,7 +245,7 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
     value["programs"] = json!({
         "top.ngc": concat!(
             "G90 G0\n", "(OP 1: Drill coupon)\n", "T2 M6\n",
-            "n40g00z25.25 (Z999) ; Z998\n", "X1 Y2\n", "Z7\n",
+            "n40g00z25.250000000000004 (Z999) ; Z998\n", "X1 Y2\n", "Z7\n",
             "G43 H2\n", "G28 Z-100\n", "G53 G0 Z-200\n", "G90 G0 Z7\n",
             "G1 Z-1.5 F100\n", "Z-3.512345678\n", "Z3.1279\n", "(OP 2: Finish)\n", "Z-8\n"
         ),
@@ -262,8 +262,8 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
     assert_eq!(heights.safe_z_after_tool_change_mm, Some(25.25));
     assert_eq!(heights.clearance_z_mm, Some(7.0));
     assert_eq!(heights.retract_z_mm, Some(3.1279));
-    assert_eq!(heights.highest_rapid_z_mm, Some(25.25));
-    assert_eq!(sheet.setups[0].approach_z_mm, Some(25.25));
+    assert_eq!(heights.highest_rapid_z_mm, Some(25.250000000000004));
+    assert_eq!(sheet.setups[0].approach_z_mm, Some(25.250000000000004));
     assert_eq!(sheet.setups[1].approach_z_mm, None);
     assert!(sheet.setups[0].ops[0].notes.iter().any(|note| {
         note.tag == "Override" && note.text.starts_with("planned retract set to 98")

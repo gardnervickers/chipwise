@@ -254,8 +254,8 @@ details > summary:hover { color: var(--text); }
 .addrow.on { color: var(--accent); background: var(--accent-bg); }
 .addrow .plus { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; border: 1px dashed var(--line-2); z-index: 1; background: var(--bg-1); }
 .addrow .plus svg, .addsetup svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.8; }
-.addsetup { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 10px 12px 0; height: 30px; border: 1px dashed var(--line-2); border-radius: var(--r); color: var(--text-2); width: calc(100% - 24px); }
-.addsetup:hover { color: var(--accent); border-color: var(--accent); }
+.addsetup { margin: 10px 12px 0; }
+.addsetup .input { width: 100%; }
 .tree .empty { padding: 18px 14px; color: var(--text-3); }
 
 /* ---------- properties ---------- */
@@ -367,7 +367,7 @@ details > summary:hover { color: var(--text); }
 .ptag.movable { pointer-events: auto; cursor: ns-resize; touch-action: none; user-select: none; }
 .ptag.movable:hover { border-color: var(--hc); }
 .ptag.ghost { border-style: dashed; }
-.toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 6; max-width: min(560px, 90%); padding: 9px 14px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--line-2); box-shadow: 0 12px 34px rgba(0, 0, 0, .4); animation: rise .18s var(--ease); font-size: 13px; }
+.toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90%); padding: 9px 14px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--line-2); box-shadow: 0 12px 34px rgba(0, 0, 0, .4); animation: rise .18s var(--ease); font-size: 13px; }
 .toast.bad { border-color: rgba(255, 128, 128, .5); color: #ffd0d0; }
 .dropping .view::after { content: "Drop a newer version of the model"; position: absolute; inset: 10px; border: 2px dashed var(--accent); border-radius: 12px; display: grid; place-items: center; color: var(--accent); font-weight: 600; background: rgba(8, 17, 31, .4); z-index: 9; }
 

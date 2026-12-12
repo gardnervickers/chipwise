@@ -290,7 +290,8 @@ fn xyz_posts_a_z_only_rapid_then_xy_at_clearance_after_every_m6() {
 
 #[test]
 fn both_dialects_preserve_two_tool_modal_sequence_ranges_and_decode() {
-    let job = program();
+    let mut job = program();
+    job.names.insert("fixture-op".into(), "Machine 1 × Ø22 mm".into());
     for dialect in ["iso-tcp", "linuxcnc-tcp"] {
         let post = job.post(dialect, &options());
         let linux = dialect == "linuxcnc-tcp";
@@ -303,7 +304,7 @@ fn both_dialects_preserve_two_tool_modal_sequence_ranges_and_decode() {
         let mut item_ranges = Vec::new();
         for sequence in [
             (
-                "(OP 1: Fixture operation)",
+                "(OP 1: Machine 1   D22 mm)",
                 "T3 M6",
                 "G0 B10 C12",
                 "G43 H7",
