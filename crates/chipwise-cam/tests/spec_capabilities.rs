@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use chipwise_cam::spec::{AxisMode as Axis, ChartKind, Machine, OpKind, specs};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Strategy {
     Facing,
     Contour,
@@ -43,6 +43,7 @@ mod claims;
 fn specs_match_their_library_rows() {
     use Strategy::*;
 
+    let mut represented_rows = HashSet::new();
     for spec in specs() {
         let row = match spec.native_kind {
             OpKind::Facing => Facing,
@@ -78,6 +79,7 @@ fn specs_match_their_library_rows() {
                 continue;
             }
         };
+        represented_rows.insert(row);
         let library = format!("{row:?}");
         assert_eq!(
             spec.capabilities.library,
@@ -107,5 +109,13 @@ fn specs_match_their_library_rows() {
             spec.native_kind
         );
         assert_eq!(actual, expected, "{}", spec.native_kind);
+    }
+    for &(strategy, chart, axis, machine, expect) in claims::CLAIMS {
+        if axis == Axis::SolverOwned && expect == Expect::Pass {
+            assert!(
+                represented_rows.contains(&strategy),
+                "solver-owned gate claim has no library spec for {strategy:?} on {chart:?}/{machine}",
+            );
+        }
     }
 }

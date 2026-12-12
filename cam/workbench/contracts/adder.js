@@ -27,15 +27,14 @@ export function opIsExperimental(manifest, op) {
   return false;
 }
 
-// How many axes a toolpath works with, read from the cells the server says
-// the app plans: a fixed axis on a plane is 3-axis, on a tilted plane 3+2
-// (indexed), on a cylinder 4-axis (wrapped), and a tool that leans while it
-// cuts is 5-axis.
+// A wrapped cut uses one rotary whether a contact solver or a radial guide
+// chooses its axis. On a plane, a solved cut depends on the wall geometry.
 const MODES = [
   {tag:'3', words:'3-axis', when:(c) => c.chart === 'plane' && c.axis === 'fixed'},
   {tag:'3+2', words:'3+2 indexed', when:(c) => c.chart === 'tilted' && c.axis === 'fixed'},
-  {tag:'4', words:'4-axis wrapped', when:(c) => c.chart === 'cylinder' && c.axis === 'fixed'},
+  {tag:'4', words:'4-axis wrapped', when:(c) => c.chart === 'cylinder' && ['solver-owned', 'radial'].includes(c.axis)},
   {tag:'5', words:'5-axis', when:(c) => c.axis === 'lead-lean'},
+  {tag:'Auto', words:'Tool axis follows the wall within machine limits', when:(c) => c.chart === 'plane' && c.axis === 'solver-owned'},
 ];
 const MACHINE_AXES = {'xyz':3, 'xyza-table':4, 'xyzac-table-table':5};
 const cellsOf = (kind) => kind?.schema?.app_supported ?? kind?.schema?.appSupported ?? [];

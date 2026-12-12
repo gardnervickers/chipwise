@@ -27,7 +27,7 @@ const manifest = new Manifest({
     {id:'k2', name:'Clear (new)', command:'c1', method:'m2', schema:{targets:targets(['f1'])}, picker:{stage:'first', name:'Clear (new planner)', summary:'Same jobs.', glyph:'trochoid', maturity:'experimental'}},
     {id:'k3', name:'Bore', command:'c2', method:'m3', schema:{targets:targets(['f2'])}, picker:{stage:'second', summary:'Holes bigger than the tool.', goodFor:'Large holes', glyph:'helix', maturity:'stable'}},
     {id:'k4', name:'Peck', command:'c2', method:'m4', schema:{targets:targets([])}, picker:{stage:'second', summary:'Deep holes.', glyph:'drill', maturity:'stable'}},
-    {id:'k6', name:'Wrapped', command:'c4', method:'m6', schema:{targets:targets([]), app_supported:[{chart:'cylinder', axis:'fixed', machine:'xyza-table'}]}, picker:{stage:'second', summary:'On a cylinder.', glyph:'wrap', maturity:'stable'}},
+    {id:'k6', name:'Wrapped', command:'c4', method:'m6', schema:{targets:targets([]), app_supported:[{chart:'cylinder', axis:'solver-owned', machine:'xyza-table'}]}, picker:{stage:'second', summary:'On a cylinder.', glyph:'wrap', maturity:'stable'}},
   ],
   featureKinds: [
     {id:'f1', label:'Pocket', plural:'pockets', dimensions:'{depth} deep', address:'features', generic:false},
@@ -104,9 +104,15 @@ test('the experimental setting chosen inside another kind counts too', () => {
 test('axis tags come from the cells the app plans, and the machine gates them', async () => {
   const { axisModes } = await import('../contracts/adder.js');
   const flat = {schema:{app_supported:[{chart:'plane', axis:'fixed', machine:'xyz'}, {chart:'tilted', axis:'fixed', machine:'xyza-table'}]}};
-  const wrap = {schema:{app_supported:[{chart:'cylinder', axis:'fixed', machine:'xyza-table'}, {chart:'cylinder', axis:'fixed', machine:'xyzac-table-table'}]}};
+  const wrap = {schema:{app_supported:[{chart:'cylinder', axis:'solver-owned', machine:'xyza-table'}, {chart:'cylinder', axis:'solver-owned', machine:'xyzac-table-table'}]}};
   assert.deepEqual(axisModes(flat).map((m) => m.tag), ['3', '3+2']);
   assert.deepEqual(axisModes(wrap).map((m) => m.tag), ['4']);
+  const finish = {schema:{app_supported:[{chart:'cylinder', axis:'radial', machine:'xyza-table'}]}};
+  const swarf = {schema:{app_supported:[{chart:'plane', axis:'solver-owned', machine:'xyz'}]}};
+  assert.deepEqual(axisModes(finish).map((m) => m.tag), ['4']);
+  assert.deepEqual(axisModes(swarf).map((m) => m.tag), ['Auto']);
+  assert.equal(machineNeed(finish, []), 'Needs a 4-axis machine.');
+  assert.equal(machineNeed(swarf, []), null);
   assert.equal(machineNeed(flat, []), null);
   assert.equal(machineNeed(wrap, []), 'Needs a 4-axis machine.');
   assert.equal(machineNeed(wrap, ['A']), null);

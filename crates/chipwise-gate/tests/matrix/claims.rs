@@ -118,6 +118,8 @@ pub(super) const CLAIMS: &[Claim] = &[
     (Trace, Cylinder, LeadLean, XYZ, Refuse),
     (Trace, Cylinder, LeadLean, XYZA, AXIS_POLICY_CONFLICT),
     (Trace, Cylinder, LeadLean, XYZAC, AXIS_POLICY_CONFLICT),
+    (Trace, Cylinder, SolverOwned, XYZA, Pass),
+    (Trace, Cylinder, SolverOwned, XYZAC, Pass),
     // A hole cycle requires the feature axis instead of a guide-only axis policy.
     (Holes, Plane, Fixed, XYZ, Pass),
     (Holes, Plane, Fixed, XYZA, Pass),
@@ -320,4 +322,5 @@ pub(super) const CLAIMS: &[Claim] = &[
     (Swarf, Cylinder, LeadLean, XYZ, Refuse),
     (Swarf, Cylinder, LeadLean, XYZA, Refuse),
     (Swarf, Cylinder, LeadLean, XYZAC, AXIS_POLICY_CONFLICT),
+    (Swarf, Cylinder, SolverOwned, XYZAC, Pass),
 ];

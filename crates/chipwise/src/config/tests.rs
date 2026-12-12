@@ -1332,6 +1332,52 @@ fn only_shop_tools_limits_the_library_to_the_shop() {
 }
 
 #[test]
+fn workbench_catalog_serializes_axis_modes() {
+    let kinds = catalog::libraries()["operationKinds"].as_array().unwrap();
+    let schema = |kind: OpKind| {
+        let choice = kinds
+            .iter()
+            .find(|choice| choice["nativeKind"] == kind.as_str())
+            .unwrap_or_else(|| panic!("missing catalog operation {kind}"));
+        &choice["schema"]
+    };
+    let rotary = ["xyza-table", "xyzac-table-table"];
+    for (kind, chart, axis, machines) in [
+        (OpKind::WrappedTrace, "cylinder", "solver-owned", &rotary[..]),
+        (OpKind::WrappedPocket, "cylinder", "solver-owned", &rotary[..]),
+        (OpKind::RotaryRough, "cylinder", "solver-owned", &rotary[..]),
+        (OpKind::RotaryFinish, "cylinder", "radial", &rotary[..]),
+        (
+            OpKind::SwarfFinish,
+            "plane",
+            "solver-owned",
+            &["xyz", "xyza-table", "xyzac-table-table"][..],
+        ),
+    ] {
+        let cells = schema(kind)["app_supported"].as_array().unwrap();
+        assert_eq!(cells.len(), machines.len(), "{kind}");
+        for machine in machines {
+            let cell = json!({"chart":chart, "axis":axis, "machine":machine});
+            assert!(cells.contains(&cell), "{kind} is missing {cell}");
+        }
+    }
+    for (kind, machines) in [
+        (OpKind::Trace, &rotary[..]),
+        (OpKind::SwarfFinish, &["xyzac-table-table"][..]),
+    ] {
+        let cells = &schema(kind)["capabilities"]["supported"];
+        let cylinder: Vec<_> = catalog::rows(cells)
+            .filter(|cell| cell["chart"] == "cylinder")
+            .collect();
+        assert_eq!(cylinder.len(), machines.len(), "{kind}");
+        for machine in machines {
+            let cell = json!({"chart":"cylinder", "axis":"solver-owned", "machine":machine});
+            assert!(cylinder.contains(&&cell), "{kind} is missing {cell}");
+        }
+    }
+}
+
+#[test]
 fn facing_offers_only_row_patterns() {
     let patterns = |kind: &str| {
         let schema = catalog::operation_schema(&json!({"id":kind, "nativeKind":kind}));
