@@ -262,7 +262,7 @@ impl MachineModel {
     }
 }
 
-fn winding_range(degrees: f64, min: f64, max: f64) -> (f64, f64) {
+pub(crate) fn winding_range(degrees: f64, min: f64, max: f64) -> (f64, f64) {
     (
         ((min - degrees - 1e-9) / 360.0).ceil(),
         ((max - degrees + 1e-9) / 360.0).floor(),
