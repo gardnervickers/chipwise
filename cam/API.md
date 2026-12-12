@@ -441,6 +441,13 @@ the setup name for multi-setup decisions. Equal lines may refer to different
 entities. The corresponding `export.heldBy` entries retain the typed cause,
 setup and selectable target. Each withheld file in `export.held` lists
 only its own setup's entries in `holds` and names the first in `heldBy`.
+
+The setup sheet JSON lists current export holds in `holds`, including those
+beyond the printed status summary. Each has a setup, target, type, code and
+text. A finding also carries its original evidence. References from the
+export and its files share one entry per setup and cause. A superseded post
+contributes no holds.
+
 When nothing is released, `chipwise-cam post` and the library's
 `Error::Blocked` list every hold of every held setup with its setup and,
 for a finding, its toolpath, program line and witness point. Each
