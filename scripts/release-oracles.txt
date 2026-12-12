@@ -22,3 +22,5 @@ chipwise-gate swarf_blade_flanks_report_predicted_and_posted_deviation
 chipwise-camcore smooths_noisy_mold_floor_with_a_binding_turn_limit
 chipwise-contact mold_levels_match_gouge_and_nesting
 chipwise-contact tilted_mold_slot_and_tapered_ball_weaves_resolve_locally
+# The gate posts the four sides of bar-flat-short in chipwise/tests/indexed_sides.rs.
+chipwise-cam-server bearing_blocks_are_cut_from_round_bar
