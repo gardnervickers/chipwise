@@ -849,6 +849,32 @@ impl State {
                 return Ok(Some(Connection::new(LinkKind::Direct)));
             }
         }
+        // A facing row can run out past the stock and the next row start
+        // on the same side. Try the straight step in air before lifting.
+        if checks.options.exterior_row_links {
+            let automatic = checks.options.between == super::Between::Quickest;
+            if d > checks.options.stay_down_reach() {
+                return Ok(None);
+            }
+            if (to.tip - from.tip).dot(from.axis.get()).abs() <= CURVE_EPS
+                && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Link)
+            {
+                stats::link_candidate();
+                let clear = if automatic {
+                    checks.try_exterior_row(motion)?
+                } else {
+                    checks.exterior_transfer(&[motion])?
+                };
+                if clear {
+                    let mut connection = Connection::new(LinkKind::Direct);
+                    connection.add([motion], checks, tag);
+                    return Ok(Some(connection));
+                }
+            }
+            if automatic {
+                return Ok(None);
+            }
+        }
         // Rows that cut both ways step from the end of one to the start of
         // the next. The step is a cut like the rows themselves: the flutes
         // may meet stock, and the rest of the tool and the part are checked
