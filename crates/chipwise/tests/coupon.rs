@@ -81,9 +81,13 @@ fn the_coupon_host_faces_and_roughs_the_pocket_and_posts_what_it_verified() {
         panic!("one setup");
     };
     assert!(setup.posted());
-    // Facing takes the top stock and roughing most of the pocket.
+    // Account for the whole facing layer before checking pocket removal.
     let removed: f64 = setup.stock().removed_volume_by_line().values().sum();
-    assert!(removed > POCKET_MM3 * 0.8, "removed {removed} mm3");
+    let facing_volume = 40.0 * 30.0 * coupon::STOCK_TOP_MM;
+    assert!(
+        removed - facing_volume > POCKET_MM3 * 0.8,
+        "removed {removed} mm3 total"
+    );
 
     let [file] = run.posted.files.as_slice() else {
         panic!("one program");
