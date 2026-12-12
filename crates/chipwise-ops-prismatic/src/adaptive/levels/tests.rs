@@ -156,8 +156,11 @@ fn levels_follow_the_committed_stock_to_the_allowance_floor() {
     assert!(failure.message.contains("bottom of the incoming stock"));
 }
 
+/// A floor cut flat on the level's own axis proves itself at any angle, and
+/// is not cut again. A skim of it standing above the plane by less than
+/// the sampling error is stock on every axis (#483).
 #[test]
-fn roughing_discounts_sampling_error_only_on_oblique_floors() {
+fn a_flat_floor_proves_itself_on_any_axis_and_a_skim_of_it_stands() {
     let analytic = AnalyticStock::new(box_stock(Point3::new(6., 2., 4.)), 0.05).unwrap();
     let blank = DexelStock::from_analytic(
         &analytic,
@@ -203,13 +206,208 @@ fn roughing_discounts_sampling_error_only_on_oblique_floors() {
                 > 0.
         };
         assert!(!stands(0.), "re-cut at {angle}");
-        // A real layer thicker than the sampling uncertainty remains
-        // visible at any angle. Axial rays also preserve thin skims.
+        // Below the floor by more than the sampling error, and by less.
         let error = stock.sampling_error();
         assert!(stands(-3. * error), "missed stock at {angle}");
-        if angle == 0. {
-            assert!(stands(-0.25 * error));
+        assert!(stands(-0.25 * error), "missed a skim at {angle}");
+        // Above the floor within the error: the floor is proven, and the
+        // level does not cut it again.
+        assert!(!stands(0.5 * error), "re-cut above the floor at {angle}");
+    }
+}
+
+/// The blank, the tool and the tools table of the near-floor coupons: a
+/// 6 x 2 x 4 mm block sampled at 0.04 mm.
+fn coupon() -> (DexelStock, Assembly, ToolTable) {
+    let analytic = AnalyticStock::new(box_stock(Point3::new(6., 2., 4.)), 0.05).unwrap();
+    let blank = DexelStock::from_analytic(
+        &analytic,
+        DexelSettings {
+            spacing: Some(0.04),
+            finish_tolerance: 0.05,
+        },
+    )
+    .unwrap();
+    let tool = tool();
+    let mut tools = ToolTable::new();
+    tools.insert(ToolId("flat".into()), tool.clone());
+    (blank, tool, tools)
+}
+
+/// One straight cut along X through `origin` with the tool on `axis`.
+fn cut_along_x(stock: &DexelStock, tools: &ToolTable, origin: Point3, axis: Vec3) -> DexelStock {
+    let cut = Toolpath {
+        op: OpId("earlier".into()),
+        tool: ToolId("flat".into()),
+        spans: vec![Span::ConstantAxis {
+            axis: Unit3::new(axis).unwrap(),
+            moves: vec![Move {
+                curve: Curve3::line(origin - 5. * Vec3::X, origin + 5. * Vec3::X).unwrap(),
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(500.),
+                tag: Default::default(),
+            }],
+        }],
+        tolerance: Default::default(),
+    };
+    stock.commit(&cut, tools, CommitOptions::default()).unwrap()
+}
+
+/// #483: an earlier cut on another axis leaves a surface that is not flat
+/// to this level. Where the samples put it within their error of the
+/// plane, above or below, it may stand above the plane between them and
+/// is stock; well below the plane it is not. Read on the level's own axis
+/// and on a tilted one.
+#[test]
+fn a_surface_cut_on_another_axis_within_the_sampling_error_of_a_level_is_stock() {
+    let (blank, tool, tools) = coupon();
+    let op = OpId("roughing".into());
+    let cancellation = CancellationToken::default();
+    let origin = Point3::new(3., 1., 2.6);
+    for level_tilt in [0., 0.37] {
+        let rotation = DQuat::from_rotation_x(level_tilt);
+        let chart = PlaneChart::new(Rigid::from_rotation_translation(rotation, origin).unwrap());
+        // The earlier tool leans 0.25 rad from the level's axis about X, the
+        // way it moved, so its flat end leaves a face sloping across the
+        // cut at tan 0.25 through the level's origin: above the plane on
+        // one side, below it on the other.
+        let earlier = rotation * DQuat::from_rotation_x(0.25) * Vec3::Z;
+        let stock = cut_along_x(&blank, &tools, origin, earlier);
+        let ctx = context(&chart, &stock, tool.cutter(), &op, &cancellation);
+        let error = stock.sampling_error();
+        let section = stock_section(&ctx, &stock, 0.).unwrap();
+        let stands = |v: f64| section.signed_clearance(Point2::new(0., v)) > 0.;
+        // How far across the cut the face stands this far off the plane.
+        let across = |height: f64| height / 0.25_f64.tan();
+        for fraction in [0.3, 0.9] {
+            let v = across(fraction * error);
+            assert!(stands(v) && stands(-v), "missed {fraction} at {level_tilt}");
         }
+        // Three errors off the plane, the face is stock above it only.
+        let v = across(3. * error);
+        assert_ne!(stands(v), stands(-v), "at {level_tilt}");
+    }
+}
+
+/// #483: a plate thinner than the sampling error lying across the level's
+/// plane, with air above and below it beyond the error, is stock, as the
+/// read along the level's axis always found it, and at a level the plate
+/// lies wholly below or wholly above by more than the error it is not
+/// standing there, or is, as before.
+#[test]
+fn a_plate_thinner_than_the_sampling_error_across_a_level_is_stock() {
+    let half = 0.005;
+    let plate = Aabb3 {
+        min: Point3::new(0., 0., 2. - half),
+        max: Point3::new(6., 2., 2. + half),
+    };
+    let analytic = AnalyticStock::new(StockBlank::Box(plate), 0.05).unwrap();
+    let stock = DexelStock::from_analytic(
+        &analytic,
+        DexelSettings {
+            spacing: Some(0.04),
+            finish_tolerance: 0.05,
+        },
+    )
+    .unwrap();
+    let error = stock.sampling_error();
+    assert!(error > 2. * half);
+    let tool = tool();
+    let op = OpId("roughing".into());
+    let cancellation = CancellationToken::default();
+    let chart = PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.).unwrap());
+    let ctx = context(&chart, &stock, tool.cutter(), &op, &cancellation);
+    let clip = Aabb2 {
+        min: Point2::new(1., 0.5),
+        max: Point2::new(5., 1.5),
+    };
+    let at = Point2::new(3., 1.);
+    let read = |depth: f64| {
+        (
+            standing_above(&ctx, &stock, depth, Some(clip), 0.05)
+                .unwrap()
+                .signed_clearance(at)
+                > 0.,
+            stock_section(&ctx, &stock, depth).unwrap().signed_clearance(at) > 0.,
+        )
+    };
+    assert_eq!(read(2.), (true, true));
+    // Above the plate by more than the error: nothing stands.
+    assert_eq!(read(2. + half + 2. * error), (false, false));
+    // Below it by more than the error: the plate stands above the level,
+    // though the level's own plane holds no stock.
+    assert!(read(2. - half - 2. * error).0);
+}
+
+/// #483: a floor cut with a ball end mill on the level's axis is not flat,
+/// and its cylinder above the ball does not reach the plane, so it proves
+/// nothing: half the sampling error above its lowest point the level reads
+/// it as stock, where a flat end mill's floor there is proven.
+#[test]
+fn a_ball_end_floor_just_below_a_level_is_not_proven() {
+    let (blank, flat, mut tools) = coupon();
+    let ball = ToolDefinition {
+        definition: Tool {
+            id: "flat".into(),
+            kind: ToolKind::BallEndmill,
+            geometry: Geometry {
+                diameter: Some(3.0),
+                shank_diameter: Some(3.0),
+                flute_length: Some(6.0),
+                ..Default::default()
+            },
+            stickout: Some(7.0),
+            ..Default::default()
+        },
+        holder: None,
+        tool_number: 1,
+    }
+    .assembly()
+    .unwrap();
+    let op = OpId("roughing".into());
+    let cancellation = CancellationToken::default();
+    let origin = Point3::new(3., 1., 2.6);
+    let chart = PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, origin).unwrap());
+    let depth = 0.5 * blank.sampling_error();
+    let stands = |stock: &DexelStock| {
+        let ctx = context(&chart, stock, flat.cutter(), &op, &cancellation);
+        stock_section(&ctx, stock, depth)
+            .unwrap()
+            .signed_clearance(Point2::ZERO)
+            > 0.
+    };
+    let by_flat = cut_along_x(&blank, &tools, origin, Vec3::Z);
+    assert!(!stands(&by_flat));
+    tools.insert(ToolId("flat".into()), ball);
+    let by_ball = cut_along_x(&blank, &tools, origin, Vec3::Z);
+    assert!(stands(&by_ball));
+}
+
+/// #483: a floor cut with the tool leaning a hundredth of a radian off the
+/// level's axis reads almost flat, and the samples at the level's origin
+/// agree with a flat one, but nothing proves it flat: half the sampling
+/// error above it, the level reads it as stock. On the level's own axis
+/// the same cut proves itself (see the test above).
+#[test]
+fn a_nearly_flat_floor_cut_on_another_axis_is_not_proven() {
+    let (blank, tool, tools) = coupon();
+    let op = OpId("roughing".into());
+    let cancellation = CancellationToken::default();
+    let origin = Point3::new(3., 1., 2.6);
+    for level_tilt in [0., -0.61] {
+        let rotation = DQuat::from_rotation_x(level_tilt);
+        let chart = PlaneChart::new(Rigid::from_rotation_translation(rotation, origin).unwrap());
+        let depth = 0.5 * blank.sampling_error();
+        let leaning = rotation * DQuat::from_rotation_x(0.01) * Vec3::Z;
+        let tilted = cut_along_x(&blank, &tools, origin, leaning);
+        let ctx = context(&chart, &tilted, tool.cutter(), &op, &cancellation);
+        assert!(
+            stock_section(&ctx, &tilted, depth)
+                .unwrap()
+                .signed_clearance(Point2::ZERO)
+                > 0.,
+            "took an unproven floor as flat at {level_tilt}"
+        );
     }
 }
 

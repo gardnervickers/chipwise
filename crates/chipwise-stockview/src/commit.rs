@@ -902,6 +902,13 @@ impl StockModel for DexelStock {
             .map_err(StockError::Simulation)
     }
 
+    fn floor_cleared(&self, point: Point3, up: Unit3, height: f64) -> bool {
+        self.cache
+            .cutting_history
+            .get_or_init(|| self.state.sim.cutting_replay())
+            .covers_column(point.to_array(), up.get().to_array(), height)
+    }
+
     fn empty_section_above(
         &self,
         frame: &crate::PlaneFrame,

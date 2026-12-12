@@ -22,7 +22,7 @@ use chipwise_geom::{
 use chipwise_ops_prismatic::{
     adaptive::{
         AdaptiveSection, LevelFamily, MAX_LEVELS, PlanarBore, PlanarFloor, PlanarLevels,
-        RoughingLevel, RoughingParams, floor_read_lift, refined_sections, stock_section,
+        RoughingLevel, RoughingParams, refined_sections, standing_above, stock_section,
     },
     facing::CutDirection,
 };
@@ -696,9 +696,8 @@ impl<'a> Recipe<'a> {
     /// Where the stock as it stands now holds material for `level`. Before
     /// any cut at its depth this is the section the level was scheduled
     /// with, read again. After one, the stock's surface lies in the plane
-    /// itself, so the footprint of what stands strictly above the plane is
-    /// taken, inside the level's own stock outline, allowing for the
-    /// stock model's uncertainty on a tilted plane.
+    /// itself, so the footprint of what may stand above the plane is taken
+    /// ([standing_above]), inside the level's own stock outline.
     pub(super) fn standing(
         &self,
         ctx: &PatternCtx<'_>,
@@ -727,8 +726,7 @@ impl<'a> Recipe<'a> {
             max: Point2::new(high[0], high[1]),
         }
         .expanded(pitch);
-        let lift = floor_read_lift(&self.frame.frame, stock.sampling_error());
-        stock_above(ctx, judge, level.depth + lift, clip, pitch)
+        stock_standing(ctx, judge, level.depth, clip, pitch)
     }
 
     /// Stock whose top lies within `level`'s slab, from its floor up to its
@@ -780,6 +778,7 @@ impl<'a> Recipe<'a> {
             .expanded(margin)
         };
         let above = |height, clip, pitch| stock_above(ctx, judge, height, clip, pitch);
+        let standing = |clip, pitch| stock_standing(ctx, judge, level.depth, clip, pitch);
         // Only stock beside the part that the floor does not already hold
         // can be new. Most levels have none: a coarse read finds where to
         // look, and only there are the two fine reads taken.
@@ -788,11 +787,7 @@ impl<'a> Recipe<'a> {
             let over = beside(&beside(above, protected), floor);
             standing_removable(&over, &over, rim)
         };
-        let depth = level.depth + floor_read_lift(&self.frame.frame, stock.sampling_error());
-        let near = over(
-            &above(depth, bounds(low, high, coarse), coarse)?,
-            0.75 * coarse,
-        );
+        let near = over(&standing(bounds(low, high, coarse), coarse)?, 0.75 * coarse);
         let mut near = near.iter().flatten();
         let Some(&first) = near.next() else {
             return Ok(Vec::new());
@@ -804,7 +799,7 @@ impl<'a> Recipe<'a> {
             )
         });
         let clip = bounds(low, high, 2.0 * coarse);
-        let over = over(&above(depth, clip, pitch)?, 1.5 * pitch);
+        let over = over(&standing(clip, pitch)?, 1.5 * pitch);
         if over.is_empty() {
             return Ok(over);
         }
@@ -1251,6 +1246,20 @@ fn stock_above(
             .map_err(|err| err.to_string())?
             .region,
     )
+}
+
+/// Where stock may stand above the plane at `depth`, as
+/// [standing_above] reads it.
+fn stock_standing(
+    ctx: &PatternCtx<'_>,
+    judge: &dyn PreparedJudge,
+    depth: f64,
+    clip: chipwise_geom::Aabb2,
+    pitch: f64,
+) -> Result<Polylines, String> {
+    let standing = standing_above(ctx, judge.stock(), depth, Some(clip), pitch)
+        .map_err(|err| err.to_string())?;
+    polylines(&standing)
 }
 
 /// Use the same cut plane, allowing one output step, for the proposed

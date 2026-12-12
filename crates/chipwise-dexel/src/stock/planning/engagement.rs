@@ -298,6 +298,67 @@ impl CuttingReplay {
         self.query_box(0, Box3 { min, max }, &mut 1_024)
     }
 
+    /// Prove the segment from `point` up `height` along `axis` lies inside
+    /// one prior cut whose tool axis is `axis`, at or above that cut's tip.
+    ///
+    /// Only the cut's side and top are eroded by its inset. The inset holds
+    /// the chord and profile allowances, which move only the side of a
+    /// fixed-axis cut's cylinder, and the posting allowance. Posting moves
+    /// the plane of the flat end by at most half the output step; `point`
+    /// must stand that far above the plane it asks about. Then the floor a
+    /// cut leaves at its tip proves itself.
+    pub fn covers_column(&self, point: Point, axis: Point, height: f64) -> bool {
+        let top = add(point, scale(axis, height));
+        if self.0.nodes.is_empty()
+            || !(height.is_finite() && height >= 0.0)
+            || !point.into_iter().chain(top).all(f64::is_finite)
+        {
+            return false;
+        }
+        let bounds = Box3 {
+            min: std::array::from_fn(|i| point[i].min(top[i])),
+            max: std::array::from_fn(|i| point[i].max(top[i])),
+        };
+        self.query_column(0, bounds, [point, top], axis, &mut 1_024)
+    }
+
+    fn query_column(
+        &self,
+        index: usize,
+        bounds: Box3,
+        [bottom, top]: [Point; 2],
+        axis: Point,
+        remaining: &mut usize,
+    ) -> bool {
+        if *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        let node = &self.0.nodes[index];
+        node.bounds.contains_box(bounds)
+            && match node.children {
+                Children::Leaf(first, last) => self.0.sweeps[first..last].iter().any(|sweep| {
+                    let along = sweep.turn.from.axis;
+                    // A cut tilted off the axis by this much moves its end
+                    // face by under a nanometre at a 100 mm reach.
+                    sweep.bounds.contains_box(bounds)
+                        && sweep.turn.angle <= 1e-14
+                        && dot(along, axis) > 0.0
+                        && norm(cross(along, axis)) <= 1e-11
+                        && sweep.frozen.covers_point(
+                            add(bottom, scale(along, sweep.inset)),
+                            1.0,
+                            -sweep.inset,
+                        )
+                        && sweep.frozen.covers_point(top, 1.0, -sweep.inset)
+                }),
+                Children::Branch(right) => {
+                    self.query_column(index + 1, bounds, [bottom, top], axis, remaining)
+                        || self.query_column(right, bounds, [bottom, top], axis, remaining)
+                }
+            }
+    }
+
     fn query_box(&self, index: usize, bounds: Box3, remaining: &mut usize) -> bool {
         if *remaining == 0 {
             return false;

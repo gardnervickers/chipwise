@@ -585,6 +585,25 @@ fn only_a_matching_key_skips_material_questions() {
     assert_eq!(count.load(Ordering::Relaxed), 3);
 }
 
+/// #483: a read near a level leaves out the floors earlier cuts prove flat,
+/// so a plan that took it observes the cutting history: equal material is
+/// not enough to reuse it, and its answer is asked again.
+#[test]
+fn a_read_near_a_level_observes_the_cutting_history() {
+    let stock = cut(&block(), 7.0);
+    let reads = Reads::new();
+    let near = Recorder::new(&stock, &reads)
+        .section_near(&level(6.0), Some(near()), 0.25, stock.sampling_error())
+        .unwrap();
+    // The slot's own floor is proven, so nothing near Z 6 stands there.
+    assert!(near.region.signed_clearance(Point2::new(7.0, 10.0)) <= 0.0);
+    assert!(reads.observed().cutting);
+    let key = stock.material_fingerprint();
+    let log = reads.finish().unwrap().planned_in(1., key);
+    assert!(log.held_by(&stock, Some(key)).is_some());
+    assert!(log.held_by(&stock, None).is_some());
+}
+
 #[test]
 fn a_hole_depends_on_the_surface_and_tip_contact_not_every_sample() {
     let blank = block();
