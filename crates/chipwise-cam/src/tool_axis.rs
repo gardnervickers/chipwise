@@ -141,7 +141,7 @@ mod tests {
 
     fn part(normal: [f64; 3]) -> Part {
         Part {
-            chamfer_surface: None,
+            model: None,
             sha256: String::new(),
             bbox: Bounds {
                 min: [0.; 3],

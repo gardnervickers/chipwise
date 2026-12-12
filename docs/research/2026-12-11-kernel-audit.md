@@ -24,6 +24,39 @@ The split pipeline let an arc checked in one scene keep its fast path after a fi
 
 The split API assumes straight cuts have already been resolved against the current fixed scene. Callers changing obstacles must resolve again. A future API should distinguish editable geometry from the result of an uninterrupted check, or make the split call internal once edited chamfer and rotary consumers can move.
 
+### Preserve the identity of a pick · #128 and #443
+
+A host that gets a face or edge index from a viewer can call
+`Part::face_reference` or `Part::edge_reference` on the exact displayed part.
+Store the returned value in `OperationTargets::face_references` or
+`edge_references`. When issuance fails, ask for another pick. Dropping the
+failed pick from a list can broaden the operation. See the
+[external host tests](../../crates/chipwise/tests/host_part.rs) for a face
+that survives a change in import order and a STEP edge that expires.
+
+STEP references include the source digest, product, entity and instance.
+A host can instead supply a persistent face name through its B-rep builder.
+The host owns the meaning of that name across revisions. Reusing a deleted
+face's name for a different face defeats that contract. Resolution checks
+the active body and happens before the strategy receives local indices.
+The same checked model supplies the planning mesh on cold import and after
+a cache restart. Cache validation checks structure and source binding.
+It cannot prove that a well-formed tessellation accurately represents a solid.
+
+Changing a STEP file requires an explicit comparison. The workbench previews
+the proposed mapping and lists detached picks. Apply recomputes against the
+job snapshot read for that request. It creates a new job only if every
+geometry pick resolves. A missing body role is cleared and reported.
+An edit made between preview and apply can change the result. The original
+job remains available.
+
+The matcher reserves stationary geometry first, then compares translations.
+Both sides must agree on a unique nearest candidate within the matching
+rules. A recognized feature also needs the same family and complete set of
+mapped faces. Shape descriptors can coincide on different designs, and
+rotations or changes in shape may require picking again. Review moved picks
+before accepting a revision. Geometry matching provides no CAD edit history.
+
 ## Where to invest next
 
 1. **Make host and gate execute the same job (#387).** Compare chipwise-cam/src/chain.rs with chipwise-chain/src/lib.rs. They share planning but assemble lowering and posting inputs separately. Capture incoming stock, tool, inferred or explicit start, index and pivot in typed inputs. First compare the same two-tool indexed example with warm and cold caches. Then move the common orchestration into the chain crate and delete the duplicate. Keep independent NC decoding and stricter acceptance assertions outside it.

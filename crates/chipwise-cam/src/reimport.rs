@@ -74,32 +74,13 @@ pub struct Detached {
     pub picks: Vec<String>,
 }
 
-struct Face {
-    kind: String,
-    area: f64,
-    centroid: [f64; 3],
-    direction: Option<[f64; 3]>,
-    radius: Option<f64>,
-}
+use specify_core::features::Face;
 
-fn faces(part: &Part) -> BTreeMap<usize, Face> {
-    part.analysis["faces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|face| {
-            let read = |key: &str| serde_json::from_value::<[f64; 3]>(face[key].clone()).ok();
-            Some((
-                face["id"].as_u64()? as usize,
-                Face {
-                    kind: face["kind"].as_str()?.to_owned(),
-                    area: face["area"].as_f64()?,
-                    centroid: read("centroid")?,
-                    direction: read("direction"),
-                    radius: face["radius"].as_f64(),
-                },
-            ))
-        })
+fn faces(part: &Part) -> BTreeMap<usize, &Face> {
+    part.model
+        .iter()
+        .flat_map(|model| model.faces())
+        .map(|face| (face.id, face))
         .collect()
 }
 
@@ -125,16 +106,11 @@ fn alike(a: &Face, b: &Face) -> bool {
 
 /// Each edge's ends and middle, and its length, from the mesh's polyline.
 fn edges(part: &Part) -> Vec<Option<([[f64; 3]; 3], f64)>> {
-    part.mesh["edges"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    part.model
+        .iter()
+        .flat_map(|model| model.polylines())
         .map(|edge| {
-            let points: Vec<[f64; 3]> = edge
-                .as_array()?
-                .chunks_exact(3)
-                .map(|p| std::array::from_fn(|i| p[i].as_f64().unwrap_or(f64::NAN)))
-                .collect();
+            let points = edge?;
             let length = points
                 .windows(2)
                 .map(|pair| distance(pair[0], pair[1]))
@@ -330,8 +306,7 @@ impl Renumber<'_> {
         let m = self.matches;
         let mapped = m
             .old
-            .geometry_identity()
-            .and_then(|identity| identity.face_slot(m.old, reference))
+            .face_slot(reference)
             .and_then(|slot| m.faces.get(&slot))
             .and_then(|slot| m.new.face_reference(*slot));
         match mapped {
@@ -351,13 +326,26 @@ impl Renumber<'_> {
         let m = self.matches;
         match m
             .old
-            .geometry_identity()
-            .and_then(|identity| identity.edge_slot(m.old, reference))
+            .edge_slot(reference)
             .and_then(|slot| m.edges.get(&slot))
             .and_then(|slot| m.new.edge_reference(*slot))
         {
             Some(next) => *reference = next,
             None => self.lost.push(format!("edge {reference}")),
+        }
+    }
+
+    fn feature(&mut self, id: &mut String) {
+        let m = self.matches;
+        match m
+            .old
+            .model
+            .as_ref()
+            .zip(m.new.model.as_ref())
+            .and_then(|(old, new)| old.remap_feature(id, new, &m.faces))
+        {
+            Some(next) => *id = next.to_owned(),
+            None => self.lost.push(id.clone()),
         }
     }
 
@@ -402,6 +390,9 @@ pub fn renumber(job: &mut Job, matches: &Matches) -> Vec<Detached> {
             }
             for edge in &mut targets.edges {
                 renumber.edge_name(edge);
+            }
+            for feature in &mut targets.features {
+                renumber.feature(feature);
             }
             for reference in &mut targets.face_references {
                 renumber.face_reference(reference);
@@ -487,6 +478,7 @@ pub fn renumber_value(value: &mut Value, matches: &Matches) -> Vec<String> {
             _ => {}
         }
         match value {
+            Value::String(name) if key == "features" => renumber.feature(name),
             Value::String(name) if matches!(key, "pick" | "from") => renumber.named(name),
             Value::Array(items) => items.iter_mut().for_each(|item| walk(key, item, renumber)),
             Value::Object(fields) => {
@@ -521,7 +513,10 @@ pub fn report(old: &Part, new: &Part, matches: &Matches, detached: Vec<Detached>
         .into_keys()
         .filter(|id| !matches.faces.contains_key(id))
         .collect();
-    let edge_count = old.mesh["edges"].as_array().map_or(0, Vec::len);
+    let edge_count = old
+        .model
+        .as_ref()
+        .map_or(0, |model| model.edge_faces().len());
     let lost_edges: Vec<usize> = (0..edge_count)
         .filter(|id| !matches.edges.contains_key(id))
         .collect();
@@ -760,5 +755,31 @@ mod tests {
         for chain in [&updated.chains[0], &updated.stock_chains[0]] {
             assert_eq!(chain.edges, ["7", "edge-7"]);
         }
+    }
+
+    #[test]
+    fn feature_ids_require_their_original_faces() {
+        let old = analyse_step(BLIND_HOLE).unwrap();
+        let new = analyse_step(MOVED).unwrap();
+        let mut found = matches(&old, &new);
+        let feature = old.analysis["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["faces"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&Value::from(hole(&old)))
+            })
+            .unwrap();
+        let mut targets = serde_json::json!({"features":[feature["id"].clone()]});
+        let mut next = targets.clone();
+        assert!(renumber_value(&mut next, &found).is_empty());
+        found.faces.remove(&hole(&old));
+        assert_eq!(
+            renumber_value(&mut targets, &found),
+            [feature["id"].as_str().unwrap()]
+        );
     }
 }

@@ -11,6 +11,9 @@ type Vec3 = [f64; 3];
 impl Part {
     /// Incident face IDs in the same order as the workbench's display edges.
     pub fn edge_faces(&self) -> Result<Vec<Vec<usize>>, String> {
+        if let Some(model) = &self.model {
+            return Ok(model.edge_faces().to_vec());
+        }
         // Older meshes recorded incidence only for chamfer candidates.
         if self.mesh.get("edge_vertices").is_some() {
             return Vec::deserialize(&self.mesh["edge_face_ids"])

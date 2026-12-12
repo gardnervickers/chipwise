@@ -1003,7 +1003,7 @@ pub(crate) fn run(
         let attempt = |op: &OpInput<'_>, link_options| {
             operation_chain.with_input(op, link_options, |input| {
                 let input = if operation.kind() == spec::targets::EDGE_CHAMFER
-                    && let Some(surface) = &part.chamfer_surface
+                    && let Some(surface) = part.chamfer_surface()
                     && crate::chamfer_surface::interior(part, geometry)
                 {
                     chain::PlanInput {

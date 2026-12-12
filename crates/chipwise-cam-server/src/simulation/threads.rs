@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn holes_of_one_thread_are_one_note_with_their_faces() {
         let part = Part {
-            chamfer_surface: None,
+            model: None,
             sha256: String::new(),
             bbox: serde_json::from_value(json!({"min":[0, 0, 0], "max":[1, 1, 1]})).unwrap(),
             analysis: json!({
