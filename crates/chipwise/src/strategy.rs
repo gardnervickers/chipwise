@@ -8,6 +8,10 @@
 //! A planner can delegate to [builtin] with a wrapped [PlanChain] to change
 //! one stage while retaining the operation's authored settings and linking.
 //! Use [OpInput::with_pattern] to keep the operation’s geometry selection.
+//! For a different surface, use [OpInput::with_frame] before replacing the
+//! pattern. Express its region and depths in the new chart. The strategy
+//! supplies the geometry and desired axes. The chain still checks the actual
+//! machine motion, links, and removal against the current job.
 
 pub use chipwise_cam::{
     engine::{
@@ -16,7 +20,14 @@ pub use chipwise_cam::{
     },
     spec::OpKind,
 };
+/// Kernel contracts used when implementing a custom strategy.
+pub use chipwise_camcore::{axis, chart, link, pattern, pipeline, select};
+pub use chipwise_geom as geom;
+pub use chipwise_toolpath as toolpath;
+
 pub use chipwise_camcore::{
+    axis::AxisPolicy,
+    chart::Chart,
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{OpInput, PlanError},
 };

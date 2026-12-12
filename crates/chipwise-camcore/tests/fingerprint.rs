@@ -335,6 +335,50 @@ fn selection_targets_containment_avoids_and_limits_change_the_key() {
 }
 
 #[test]
+fn changing_frames_preserves_physical_picks_and_refuses_stale_chart_bounds() {
+    with_case(|job, env| {
+        let region = Region2::circle(Point2::ZERO, 1.0).unwrap();
+        let selection = Selection {
+            target: Target::Faces(vec![FaceId(1)]),
+            avoid: vec![Avoid {
+                name: "clamp".into(),
+                geometry: AvoidGeometry::Volume(mesh(0.0, FaceId(2))),
+                clearance: 0.2,
+            }],
+            ..Default::default()
+        };
+        let selected = job.with_selection(&selection);
+        let input = selected.as_input();
+        let changed = input
+            .with_frame(job.chart, job.policy, Some(&region))
+            .unwrap();
+        assert_eq!(changed.selection(), &selection);
+        assert!(changed.with_frame(job.chart, job.policy, None).is_err());
+        assert_ne!(key(&changed, &env), key(&job, &env));
+
+        let bounded = Selection {
+            containment: vec![Boundary {
+                geometry: BoundaryGeometry::Chart(region.components()[0].outer.clone()),
+                tool: ToolContainment::Inside,
+                offset: 0.0,
+            }],
+            ..selection
+        };
+        let selected = job.with_selection(&bounded);
+        let input = selected.as_input();
+        let err = input
+            .with_frame(job.chart, job.policy, Some(&region))
+            .err()
+            .unwrap();
+        assert!(matches!(
+            err.stage,
+            chipwise_camcore::pipeline::Stage::Chart
+        ));
+        assert_eq!(err.op, job.op);
+    });
+}
+
+#[test]
 fn pattern_identity_parameters_and_tabs_change_the_key() {
     with_case(|job, env| {
         let path = Polyline2::new(vec![Point2::ZERO, Point2::X]).unwrap();

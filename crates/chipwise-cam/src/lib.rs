@@ -1378,6 +1378,7 @@ fn plan_job(
                 let mut indexed_target;
                 let (target, operation_setup) = if let Some(mount) = &mount
                     && !engine::spec::turns_during_cut(operation.kind)
+                    && !registry.requires_simultaneous_axes(operation.kind)
                 {
                     // The requested axis determines the cutting chart. Nearby
                     // joints only select the winding used by the final path.
@@ -1512,6 +1513,20 @@ fn plan_job(
                 || refused_inputs
             {
                 Ok(None)
+            } else if registry.requires_simultaneous_axes(operation.kind) {
+                if operation.orientation.is_some() || !rotary {
+                    Err(engine::NextPlanError::Input {
+                        operation: id.clone(),
+                        message: if operation.orientation.is_some() {
+                            "A simultaneous strategy cannot use a fixed rotary orientation"
+                        } else {
+                            "A simultaneous strategy needs active rotary axes"
+                        }
+                        .into(),
+                    })
+                } else {
+                    Ok(None)
+                }
             } else if engine::spec::turns_during_cut(operation.kind) {
                 // The rotary turns while it cuts, so lowering chooses its
                 // angles along the path instead of holding one index.

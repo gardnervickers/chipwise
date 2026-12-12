@@ -5,9 +5,11 @@ use std::sync::LazyLock;
 use chipwise_geom::plane2d::{Contour2, Region2};
 
 use crate::{
+    axis::AxisPolicy,
+    chart::Chart,
     link::{PreparedAudit, PreparedStream},
     pattern::{Pass, Pattern, PatternCtx, PreparedJudge},
-    select::Selection,
+    select::{AvoidGeometry, BoundaryGeometry, Selection},
 };
 
 use super::{FingerprintHasher, OpInput, PlanEnv, PlanError};
@@ -17,6 +19,48 @@ impl<'a> OpInput<'a> {
     pub fn selection(&self) -> &Selection {
         static DEFAULT: LazyLock<Selection> = LazyLock::new(Selection::default);
         self.pattern.operation_selection().unwrap_or(&DEFAULT)
+    }
+
+    /// Compose a new chart and axis policy without dropping physical targets
+    /// or keep-outs. Supply the region expressed in the new chart. The caller
+    /// owns its correspondence and the pattern's depth and projection semantics.
+    /// Chart-space filters need an explicit remap by the author of the selection.
+    /// For a policy change in the same chart, set `policy` on a clone instead.
+    pub fn with_frame<'b>(
+        &'b self,
+        chart: &'b dyn Chart,
+        policy: &'b dyn AxisPolicy,
+        region: Option<&'b Region2>,
+    ) -> Result<OpInput<'b>, PlanError> {
+        let selection = self.selection();
+        if (self.region.is_some() && region.is_none())
+            || selection.height.is_some()
+            || selection.slope.is_some()
+            || selection.containment.iter().any(|boundary| {
+                matches!(
+                    boundary.geometry,
+                    BoundaryGeometry::Chart(_) | BoundaryGeometry::ChartLoops(_)
+                )
+            })
+            || selection
+                .avoid
+                .iter()
+                .any(|zone| matches!(zone.geometry, AvoidGeometry::Boundary { .. }))
+        {
+            return Err(PlanError::new(
+                &self.op,
+                super::Stage::Chart,
+                None,
+                super::PlanErrorKind::InvalidInput,
+                "Remap the operation's chart-space region and filters before changing charts",
+            ));
+        }
+        Ok(OpInput {
+            chart,
+            policy,
+            region,
+            ..self.clone()
+        })
     }
 
     /// Replace pass generation while keeping the operation's target, boundaries

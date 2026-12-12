@@ -300,6 +300,17 @@ pub enum NextPlanError {
     },
 }
 
+impl From<chipwise_camcore::pipeline::PlanError> for NextPlanError {
+    fn from(source: chipwise_camcore::pipeline::PlanError) -> Self {
+        Self::Pipeline {
+            linear_lead_proven: false,
+            stage: format!("{:?}", source.stage),
+            message: source.message.clone(),
+            source: Box::new(source),
+        }
+    }
+}
+
 impl fmt::Display for NextPlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -493,6 +504,14 @@ pub type PlanChain<'a> =
 /// the app's chain. Ordering and other operations' output fields are managed
 /// by the app. A cache hit can skip invoking the strategy.
 pub trait NextPlanner: Send + Sync {
+    /// Request continuous rotary motion for a normally indexed kind.
+    /// This declaration is constant for a registration. The host rejects an
+    /// explicit fixed orientation or a machine without active rotary axes.
+    /// Actual reachability and clearance are still checked during lowering.
+    fn requires_simultaneous_axes(&self) -> bool {
+        false
+    }
+
     #[cfg(test)]
     fn planner_type(&self) -> &'static str {
         std::any::type_name::<Self>()
@@ -658,6 +677,11 @@ impl NextRegistry {
             .ok_or_else(|| NextPlanError::UnsupportedKind {
                 kind: op.kind.to_string(),
             })
+    }
+
+    pub(crate) fn requires_simultaneous_axes(&self, kind: OpKind) -> bool {
+        self.find_planner(kind.as_str())
+            .is_some_and(|planner| planner.requires_simultaneous_axes())
     }
 
     pub fn kinds(&self) -> impl Iterator<Item = &str> {
@@ -907,7 +931,7 @@ pub(crate) fn run(
     };
     let operation_setup = inputs.operation_setup.unwrap_or(resolved_setup);
     let frame = frame::resolve(&frame::FrameSources {
-        kind: operation.kind().as_str(),
+        basis: strategy.map(|spec| spec.frame_basis).unwrap_or_default(),
         operation_setup,
         resolved_setup,
         setup,
