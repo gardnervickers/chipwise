@@ -1326,10 +1326,12 @@ mod tests {
         // whole turns by `azimuth` about the axis.
         let sliver = |gap: f64, skew: f64, oblique: f64, azimuth: f64| {
             let touch = Point3::new(1.0 + gap, 0.0, 2.0);
-            let along = Vec3::new(0.0, skew.sin(), skew.cos());
+            let (skew_sin, skew_cos) = chipwise_trig::sin_cos(skew);
+            let along = Vec3::new(0.0, skew_sin, skew_cos);
             let across = Vec3::X.cross(along);
-            let width = (Vec3::X * oblique.sin() + across * oblique.cos()) * 0.05;
-            let (sin, cos) = azimuth.sin_cos();
+            let (oblique_sin, oblique_cos) = chipwise_trig::sin_cos(oblique);
+            let width = (Vec3::X * oblique_sin + across * oblique_cos) * 0.05;
+            let (sin, cos) = chipwise_trig::sin_cos(azimuth);
             [touch - along * 8.0, touch + along * 8.0, touch + width]
                 .map(|p| Point3::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos, p.z))
         };

@@ -1166,7 +1166,7 @@ mod tests {
             ..SweepOptions::default()
         };
         let checker = ClearanceChecker::new(&scene, &assembly, sweep).unwrap();
-        let (sin, cos) = 28f64.to_radians().sin_cos();
+        let (sin, cos) = chipwise_trig::sin_cos(28f64.to_radians());
         // A 10 mm move beside the block's +Y wall, the tip 0.5 mm off it
         // and the tool leaning away from it.
         for axis in [Vec3::new(0.0, sin, cos), Vec3::Z] {
