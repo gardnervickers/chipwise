@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::presentation::{self, DiagnosticLabels};
-use chipwise::release::{self, Candidate, Hold, ReplayEvidence};
+use chipwise::release::{self, Candidate, HeldBy, Hold, ReplayEvidence};
 use chipwise_finding::FindingEvidence;
 
 use chipwise::post::{failure_finding, post_setup_reusing};
@@ -39,6 +39,9 @@ pub(crate) use verification::{
     blocks_post, can_accept, empty_verification, format_verification, region_review_key,
     simulation_evidence, stock_review, verification_response,
 };
+
+#[path = "output/holds.rs"]
+mod holds;
 
 pub struct Posted {
     pub response: Value,
@@ -169,6 +172,7 @@ pub fn post(
                 blocker["kind"].as_str().unwrap_or_default(),
                 blocker["text"].as_str().unwrap_or("Unresolved job blocker"),
             )
+            .with_target((&blocker["target"]).into())
         })
         .collect();
     let tools = chipwise_cam::effective_tool_library(&planned.job)?;
@@ -180,7 +184,6 @@ pub fn post(
     let mut numbers = BTreeSet::new();
     let mut wear_registers = BTreeSet::new();
     let mut limitations = BTreeSet::new();
-    let held_by = listed(snapshot, verification, "blocks-post");
     let mut held_files = Vec::new();
     let mut held = Vec::new();
     for setup in &planned.programs {
@@ -201,18 +204,8 @@ pub fn post(
         let index = setup_index(planned, setup);
         let number = program_number(base_number, index)?;
         let name = program_file_name(&stem, extension, (!single).then_some(index));
-        let held_entry = |text: &str| {
-            let by = held_by
-                .iter()
-                .find(|entry| {
-                    entry["setup"]["id"]
-                        .as_str()
-                        .is_none_or(|id| id == setup.setup)
-                })
-                .cloned()
-                .unwrap_or_else(|| json!({"text":text, "target":{"setup":setup.setup}}));
-            json!({"name":name, "setup":setup.setup, "heldBy":by})
-        };
+        // Each held file is named with its own setup's holds once all are known.
+        let held_entry = || json!({"name":name, "setup":setup.setup});
         let mut hold_file = |decision: &release::SetupDecision| {
             held.extend(chipwise::HeldSetup::of(decision).map(|setup| HeldFile {
                 name: name.clone(),
@@ -225,7 +218,7 @@ pub fn post(
             decisions.push(decision);
             let reason = "Resolve the toolpath collision before posting.";
             skipped_setups.insert(setup.setup.clone(), reason.into());
-            held_files.push(held_entry(reason));
+            held_files.push(held_entry());
             continue;
         }
         let reuse = replayed(&setup.setup);
@@ -257,15 +250,11 @@ pub fn post(
                     "programIdentity":decision.program_identity,
                 });
                 if !decision.eligible {
-                    let hold = decision
-                        .reasons
-                        .first()
-                        .map(String::as_str)
-                        .unwrap_or("No verified program");
+                    let hold = decision.holds.first().map(HeldBy::located);
+                    let hold = hold.as_deref().unwrap_or("No verified program");
                     // A held program is not handed over: it is listed with
-                    // the Issues line that holds it, never as a file.
+                    // what holds it, never as a file.
                     skipped_setups.insert(setup.setup.clone(), labels.text(hold));
-                    info["heldBy"] = held_entry(&labels.text(hold))["heldBy"].take();
                     held_files.push(info);
                     hold_file(&decision);
                 } else {
@@ -310,32 +299,24 @@ pub fn post(
                     "id":format!("{}-post", setup.setup), "status":"fail", "setup":setup.setup,
                     "text":reason, "finding":FindingEvidence::from(&finding),
                 }));
-                held_files.push(held_entry(&reason));
+                held_files.push(held_entry());
             }
         }
     }
-    // Each line names its setup when there are several, so the same words
-    // holding two setups stay two lines.
-    let blockers: BTreeSet<_> = decisions
-        .iter()
-        .flat_map(|decision| {
-            decision.reasons.iter().map(|reason| match setups.len() {
-                0 | 1 => labels.text(reason),
-                _ => labels.text(&format!("Setup {}: {reason}", decision.setup)),
-            })
-        })
-        .collect();
-    // Only something found holds the export as blocked; a verification
-    // still to run holds the files but reads as checking.
-    let state = if decisions.iter().any(release::SetupDecision::held_for_cause) {
-        "blocked"
-    } else if !verified || decisions.iter().any(release::SetupDecision::awaits_verification) {
-        "checking"
-    } else {
+    // One line and one entry for each hold of each setup, by its own cause
+    // and place; with several setups each line names its setup.
+    let issues = holds::Issues::new(snapshot, current);
+    let shown = holds::show(&decisions, &labels, &issues);
+    for file in &mut held_files {
+        holds::attribute(file, &shown);
+    }
+    let blockers: Vec<_> = shown.iter().map(|shown| shown.line.clone()).collect();
+    let held_by: Vec<_> = shown.into_iter().map(|shown| shown.entry).collect();
+    let state = holds::state(&decisions, verified).unwrap_or_else(|| {
         snapshot["readiness"]["state"]
             .as_str()
             .expect("snapshot readiness state")
-    };
+    });
     let program_tools: Vec<_> = numbers
         .iter()
         .map(|number| {
@@ -349,7 +330,7 @@ pub fn post(
         "toolNumbers":numbers, "programTools":program_tools,
         "export":{"state":state, "eligible":!files.is_empty(), "decisions":decisions,
             "blockedReasons":blockers, "limitations":limitations,
-            "warnings":listed(snapshot, verification, "warn")},
+            "warnings":listed(&issues, "warn")},
     });
     if !blockers.is_empty() {
         response["export"]["heldBy"] = json!(held_by);
@@ -376,10 +357,10 @@ pub fn post(
 /// (`warn`). Each is one line, first the toolpath or setup it is about,
 /// then why, and keeps the issue's target and place so the workbench can go
 /// there. An issue that follows from another is not named.
-fn listed(snapshot: &Value, verification: Option<&Value>, severity: &str) -> Vec<Value> {
-    let verification = verification.map(verification_response);
-    crate::api::collect_issues(snapshot, verification.as_ref())
-        .into_iter()
+fn listed(issues: &holds::Issues, severity: &str) -> Vec<Value> {
+    issues
+        .listed
+        .iter()
         .filter(|issue| {
             issue["severity"] == severity
                 && issue["accepted"] != true
@@ -687,7 +668,10 @@ mod tests {
              "text":"Cutter contacts stock during a rapid","setup":"top","op":"op-4",
              "xyz":[1.0,2.0,3.0],"finding":"rapid-4","causedByFinding":"why-1"},
         ]});
-        let held = listed(&snapshot, Some(&verification), "blocks-post");
+        let held = listed(
+            &holds::Issues::new(&snapshot, Some(&verification)),
+            "blocks-post",
+        );
         let lines: Vec<_> = held
             .iter()
             .map(|entry| entry["text"].as_str().unwrap())
