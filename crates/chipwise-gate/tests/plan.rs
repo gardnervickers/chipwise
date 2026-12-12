@@ -8,6 +8,8 @@ mod blade;
 mod cylinder;
 #[path = "plan/lobe.rs"]
 mod lobe;
+#[path = "plan/lobe_finish.rs"]
+mod lobe_finish;
 #[path = "plan/machine_links.rs"]
 mod machine_links;
 #[path = "plan/plane.rs"]

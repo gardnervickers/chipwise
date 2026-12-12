@@ -5,6 +5,7 @@
 //! Add -- --compare to compare finishing on both parts at 5 and 10 µm.
 mod comparison;
 mod direction;
+mod lobe;
 mod probe;
 mod search;
 mod study;
@@ -457,6 +458,7 @@ fn measure(
 fn main() -> Result<(), Box<dyn Error>> {
     match std::env::args().nth(1).as_deref() {
         Some("--probe") => return probe::run(std::env::args().skip(2)),
+        Some("--lobe") => return lobe::run(std::env::args().skip(2)),
         Some("--study") => return study::run(false),
         Some("--live-study") => return study::run(true),
         Some("--capture") => return study::capture(),

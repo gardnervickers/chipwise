@@ -19,8 +19,11 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
             "--grip" => capture.grip = Some(args.next().ok_or("missing vise grip depth")?.parse()?),
             "--swing" => capture.swing = true,
             "--index-a" => capture.index = Some(args.next().ok_or("missing A angle")?.parse()?),
+            "--tolerance" => {
+                capture.tolerance = Some(args.next().ok_or("missing job tolerance")?.parse()?)
+            }
             _ if cap.is_none() => cap = Some(flag.parse()?),
-            _ => return Err("expected --probe CASE [mesh-limit-mm] [--machine ID] [--grip mm] [--index-a deg | --swing]".into()),
+            _ => return Err("expected --probe CASE [mesh-limit-mm] [--machine ID] [--grip mm] [--index-a deg | --swing] [--tolerance mm]".into()),
         }
     }
     println!("{}", evaluate(case.as_deref(), cap, &machine, capture)?);
@@ -70,6 +73,8 @@ pub(super) struct Capture {
     grip: Option<f64>,
     index: Option<f64>,
     swing: bool,
+    /// The job's finish tolerance in mm, which every planning stage shares.
+    tolerance: Option<f64>,
 }
 
 pub(super) struct Observed {
@@ -297,6 +302,9 @@ impl Capture {
             job.workholding = Some(chipwise::job::Workholding::Vise);
             job.setups[0].vise = Some(serde_json::from_value(json!({"gripDepth":grip}))?);
         }
+        if let Some(tolerance) = self.tolerance {
+            job.finish_tolerance_mm = tolerance;
+        }
         if self.swing && self.index.is_some() {
             return Err("choose either a fixed index or a continuous swing".into());
         }
@@ -417,6 +425,7 @@ impl Capture {
             return Err("actual vise grip differs from request".into());
         }
         Ok(json!({
+            "job_tolerance_mm":self.tolerance.unwrap_or(chipwise_cam::DEFAULT_FINISH_TOLERANCE_MM),
             "rotary_cut_blocks":rotary_cuts, "swing":self.swing, "grip_mm":self.grip,
             "index_a_deg":self.index, "vise":vise, "gates":gates(fine, trial)?,
             "signed_error":points, "lowered":timing(&moves,peak),
