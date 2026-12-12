@@ -953,8 +953,10 @@ pub(crate) fn run(
     let strategy = spec::spec(operation.kind().as_str());
     let dispatch = strategy.map_or(Chain::Standard, |strategy| strategy.chain);
     let trims_locally = strategy.is_some_and(|strategy| strategy.trims_locally);
+    let carries_trims = strategy.is_some_and(|strategy| strategy.carries_trims);
     // Only surface finishing can relocate contact after a lift. Check-only
-    // cuts and level-dependent cuts keep their existing blocked-path policy.
+    // cuts keep their blocked-path policy; level-dependent cuts carry a trim
+    // to the cuts relying on it, below.
     let when_blocked = if strategy.is_some_and(|s| {
         s.settings
             .iter()
@@ -1168,8 +1170,40 @@ pub(crate) fn run(
                     _ => None,
                 }
             });
+        // A cut that removes material level by level keeps the stretches a
+        // collision leaves only when every cut relying on one is left out
+        // too, and the linker reaches every piece left (#370). Otherwise the
+        // preview below shows where the collisions are, and posting waits.
+        let carried = refusal
+            .as_ref()
+            .filter(|refusal| {
+                carries_trims
+                    && when_blocked != Blocked::Refuse
+                    && refusal.stage == Stage::Clearance
+                    && matches!(dispatch, Chain::Standard | Chain::Roughing)
+            })
+            .and_then(|refusal| {
+                let trimming = OpInput {
+                    collision_response: CollisionResponse::Trim,
+                    ..op.clone()
+                };
+                let mut link_options = link_options.clone();
+                link_options.skip_unlinkable = false;
+                match operation_chain.with_input(&trimming, link_options, |input| {
+                    chain::plan_carried(&trimming, input, inputs.contact_backend)
+                }) {
+                    Ok(mut kept) if kept.path.is_some() => {
+                        kept.collision_refusal = Some(refusal.clone());
+                        Some(Ok(kept))
+                    }
+                    Err(error) if inputs.cancellation.is_cancelled() => Some(Err(error)),
+                    _ => None,
+                }
+            });
         let planned = if let Some(trimmed) = trimmed {
             trimmed
+        } else if let Some(carried) = carried {
+            carried
         } else if let Some(refusal) = refusal {
             // Preserve the authored cuts if the standard linker can supply
             // every connection. A bespoke chain is previewed only by its own

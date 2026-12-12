@@ -319,6 +319,36 @@ pub(crate) fn plan_resolved(
     .map_err(|failure| plan_error(operation, failure))
 }
 
+/// Trim each stretch a collision blocks, leave out every cut that relies on
+/// a trimmed stretch, and link what is left. `operation` must trim. The
+/// link options decide whether a piece the linker cannot reach is left out.
+pub(crate) fn plan_carried(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: ContactBackend,
+) -> Result<PlannedOperation, NextPlanError> {
+    let options = pipeline::PlanOptions {
+        trim_setup_fixtures: true,
+        ..chipwise_chain::planning_options(&input.link_options)
+    };
+    let (planned, _) = chipwise_chain::with_planning_environment_with_backend(
+        operation,
+        input,
+        backend,
+        |op, env, linker| {
+            let resolved = pipeline::ResolvedOperation::carried(op, env, &options)?;
+            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
+            Ok(PlannedOperation {
+                fixture_leftovers: resolved.fixture_leftovers,
+                avoidance: resolved.avoidance,
+                ..PlannedOperation::with_path(path, op.allowance)
+            })
+        },
+    )
+    .map_err(|failure| plan_error(operation, failure))?;
+    Ok(planned)
+}
+
 fn plan_error(operation: &OpInput<'_>, failure: chipwise_chain::Failure) -> NextPlanError {
     if let Some(source) = failure.plan_error {
         NextPlanError::Pipeline {

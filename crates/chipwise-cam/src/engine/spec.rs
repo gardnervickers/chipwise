@@ -532,6 +532,10 @@ pub struct StrategySpec {
     /// toolpath. Each pass takes only the finishing skin, so a stretch left
     /// out keeps its stock without any later pass relying on it.
     pub(crate) trims_locally: bool,
+    /// The strategy cuts level by level with the standard chain, each cut
+    /// relying on those before it. A collision trims the stretch it blocks
+    /// only when every cut relying on that stretch is left out too.
+    pub(crate) carries_trims: bool,
     pub display: DisplaySpec,
     pub(crate) template: Option<TemplateSpec>,
     /// Heights the planner honors beyond those implied by its settings.
@@ -569,6 +573,7 @@ impl StrategySpec {
             naming: naming::NamingSpec::Generic,
             finishing: FinishClass::None,
             trims_locally: matches!(ui_kinds[0].group, Group::Finishing),
+            carries_trims: false,
             display: DisplaySpec::DEFAULT,
             template: None,
             heights: heights::HeightSupport::MILLING,
@@ -706,6 +711,7 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::FACING,
         display: DisplaySpec::params(CalculatedParams::Facing),
         template: Some(TemplateSpec::FLOOR),
+        carries_trims: true,
         ..StrategySpec::new(
             ui_kinds!("Face stock", Facing, targets::FACING.as_str()),
             fields!(
@@ -994,6 +1000,7 @@ static SPECS: &[StrategySpec] = &[
             "top_z",
             "profile_entry",
         ])),
+        carries_trims: true,
         ..StrategySpec::new(
             ui_kinds!("Outside profile", Profile, targets::OUTSIDE_PROFILE.as_str()),
             fields!(
@@ -1198,6 +1205,7 @@ static SPECS: &[StrategySpec] = &[
         template: Some(TemplateSpec::new(&[
             "a", "b", "width", "top_z", "rim_z", "floor_z", "bottom", "ends",
         ])),
+        carries_trims: true,
         ..StrategySpec::new(
             ui_kinds!("Mill slot", Roughing, targets::SLOT.as_str()),
             fields!(

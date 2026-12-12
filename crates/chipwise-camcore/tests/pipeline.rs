@@ -5,7 +5,7 @@ use chipwise_camcore::{
     pipeline::{
         CancellationToken, CollisionResponse, DirectRetractLinker, MoveFeeds, OpInput, PlanEnv,
         PlanError, PlanErrorKind, PlanOptions, ProgressSink, ResolvedOperation, SplitReason, Stage,
-        plan, resolve, resolve_with_options,
+        link_resolved, plan, resolve, resolve_with_options,
     },
     select::{Selection, Target},
 };
@@ -420,6 +420,69 @@ fn fixture_trim_returns_clear_pieces_and_fail_reports_collision_location() {
         serde_json::from_slice::<ResolvedOperation>(&bytes).unwrap(),
         result
     );
+}
+
+/// A clamp blocks the middle of the upper row only. The row below and
+/// beside it would cut the material that trim leaves, at more than its own
+/// depth, so the carry leaves out the stretch where its cutter reaches that
+/// material. A row a cutter clear of both keeps its whole cut, and what is
+/// left links clear.
+#[test]
+fn a_trimmed_row_is_carried_to_the_rows_below_that_reach_its_material() {
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let clamp = box_mesh(Point3::new(-0.5, 0.25, 0.0), Point3::new(0.5, 2.5, 1.5));
+    let (bvh, mut scene) = (Bvh::new(&part), scene(&part));
+    scene
+        .add_mesh("clamp", ObstacleKind::Fixture, &clamp, 0.0)
+        .unwrap();
+    let mut env = env(&bvh, &scene, &assembly, &Admissible::All);
+    // Rows along x in the air above the part: the upper one meets the
+    // clamp; the two below step away from it.
+    let row = |id: u32, y: f64, z: f64| Pass::Poses {
+        info: PassInfo::cut(id, z),
+        samples: (-8..=8)
+            .map(|i| explicit(Point3::new(0.5 * f64::from(i), y, z)))
+            .collect(),
+    };
+    let pattern = Passes(vec![row(0, 0.0, 1.0), row(1, -0.6, 0.5), row(2, -1.7, 0.5)]);
+    let mut job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let refusal = resolve(&job, &env).unwrap_err();
+    assert_eq!(refusal.kind, PlanErrorKind::CollisionUnresolved);
+
+    job.collision_response = CollisionResponse::Trim;
+    let trimmed = resolve(&job, &env).unwrap();
+    let carried = ResolvedOperation::carried(&job, &env, &PlanOptions::default()).unwrap();
+    let extents = |resolved: &ResolvedOperation, id: u32| -> Vec<[f64; 2]> {
+        resolved
+            .passes
+            .iter()
+            .filter(|pass| pass.info.id == id)
+            .map(|pass| [pass.samples[0].tip.x, pass.samples.last().unwrap().tip.x])
+            .collect()
+    };
+    let upper = extents(&trimmed, 0);
+    assert_eq!(extents(&carried, 0), upper);
+    let [[start, left], [right, end]] = upper[..] else {
+        panic!("the clamp splits the upper row: {upper:?}");
+    };
+    assert_eq!([start, end], [-4.0, 4.0]);
+    assert!(left < -0.5 && right > 0.5, "{upper:?}");
+    assert_eq!(extents(&trimmed, 1), [[-4.0, 4.0]]);
+    // The cutter of the row 0.6 mm below overlaps a cutter on the gap within
+    // a cutter diameter, with a chord error allowance, of the gap's ends.
+    let reach: f64 = 1.0 + 2e-3;
+    let spread = (reach * reach - 0.6 * 0.6).sqrt();
+    let lower = extents(&carried, 1);
+    let [[start, a], [b, end]] = lower[..] else {
+        panic!("the carry splits the row below: {lower:?}");
+    };
+    assert_eq!([start, end], [-4.0, 4.0]);
+    assert!((a - (left - spread)).abs() < 1e-9, "{lower:?}");
+    assert!((b - (right + spread)).abs() < 1e-9, "{lower:?}");
+    assert_eq!(extents(&carried, 2), [[-4.0, 4.0]]);
+
+    let path = link_resolved(&job, &mut env, &DirectRetractLinker, &carried).unwrap();
+    assert_checked_fixed_path(&path, &scene, &assembly);
 }
 
 #[test]
