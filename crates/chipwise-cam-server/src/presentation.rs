@@ -1852,6 +1852,8 @@ struct OperationMotionSummary {
     rapids: f64,
     ramps: f64,
     linking: f64,
+    // Portion of linking due only to the generated setup shutdown lift.
+    setup_withdrawal: f64,
     tool_change: f64,
     tool_changes: u64,
     dwell: f64,
@@ -1895,9 +1897,22 @@ pub(crate) fn built_times(
         .unwrap_or(&Value::Null);
     let summary = operation_motion_summary(part, &planned, profile, None);
     let motion = summary.operations.get(&path.op.0)?;
+    // Lowering a path in isolation always ends the setup. Charge that
+    // extra withdrawal only to the last enabled path on the outline.
+    // The published summary always uses the complete playback unchanged.
+    let last = base
+        .job
+        .operations
+        .iter()
+        .rfind(|op| op.setup == setup && op.enabled);
+    let extra = if last.is_some_and(|op| op.id == path.op.0) {
+        0.
+    } else {
+        motion.setup_withdrawal
+    };
     Some(json!({
-        "time": motion.seconds(),
-        "playbackTime": motion.last_move_end - motion.first_move_start.unwrap_or_default(),
+        "time": motion.seconds() - extra,
+        "playbackTime": motion.last_move_end - motion.first_move_start.unwrap_or_default() - extra,
     }))
 }
 
@@ -1950,6 +1965,9 @@ pub(crate) fn operation_motion_summary(
             let summary = summaries.operations.entry(id.clone()).or_default();
             summary.first_move_start.get_or_insert(start);
             summary.last_move_end = start + duration;
+            if movement.flags.setup_withdrawal {
+                summary.setup_withdrawal += duration;
+            }
             if active != Some(movement.tool) {
                 active = Some(movement.tool);
                 summary.tool_changes += 1;
@@ -2520,6 +2538,21 @@ mod tests {
             (built["playbackTime"].as_f64().unwrap() - playback).abs() < 1e-6,
             "{built}"
         );
+
+        // The same path alone really does end the setup. Its published
+        // and provisional times must both include the shutdown withdrawal.
+        let mut single = planned.with_toolpaths(BTreeMap::from([(
+            program.setup.clone(),
+            vec![first.clone()],
+        )]));
+        single.job.operations.retain(|op| op.id == first.op.0);
+        let summary = operation_motion_summary(&part, &single, profile, None);
+        let last = &summary.operations[&first.op.0];
+        assert!(last.setup_withdrawal > 0.);
+        let solo = built_times(&part, &single, &program.setup, first).unwrap();
+        assert!((solo["time"].as_f64().unwrap() - last.seconds()).abs() < 1e-6);
+        let span = last.last_move_end - last.first_move_start.unwrap();
+        assert!((solo["playbackTime"].as_f64().unwrap() - span).abs() < 1e-6);
     }
 
     #[test]

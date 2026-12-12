@@ -340,8 +340,8 @@ export async function loadPlan(job: Job) {
       }
       if (decoded || (metadata?.key && metadata.key === viewport.setups.get(id)?.volume?.key)) {
         volumes.set(id, viewport.setups.get(id).volume);
-        S.volumes = volumes;
       }
+      S.volumes = volumes;
       S.sims.set(id, {timeline, rev:job.rev, cut});
       viewport.setTimeline(id, timeline);
       rebuildTimeline();
@@ -456,6 +456,18 @@ export function rebuildTimeline() {
   seek(a ? a.t0 + (a.t1 - a.t0) * S.anchor.f : Math.min(S.anchor?.t ?? S.t, timeline.total), true, false);
 }
 
+// Only offer stock from a completed replay of this revision. A provisional
+// path can have a place on the clock before it has any stock to show.
+export function stockAfterSpan(id: string) {
+  if (S.gen || !S.job || !hasPlan(S.job)) return null;
+  const span = S.timeline.span(id);
+  if (!span || span.pending || span.t1 > S.timeline.limit) return null;
+  const sim = S.sims.get(span.setup);
+  const volume = S.volumes.get(span.setup);
+  return sim?.rev === S.job.rev && !sim.partial && volume && volume === viewport.setups.get(span.setup)?.volume
+    ? span : null;
+}
+
 // ---------- the clock ----------
 
 // Moves the playhead, never past toolpaths still being made. An open
@@ -467,7 +479,7 @@ export function seek(t: number, keep = false, follow = true) {
   const tl = S.timeline;
   S.t = Math.max(0, Math.min(keep ? tl.total : tl.limit, t));
   if (S.pausedAt?.t !== S.t) S.pausedAt = null;
-  const at = tl.at(S.t);
+  const at = tl.at(S.t, keep && S.anchor?.f === 1 ? S.anchor.op : null);
   const previous = S.current;
   if (at) {
     S.current = at.span.op;

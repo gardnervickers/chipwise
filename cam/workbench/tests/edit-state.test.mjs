@@ -99,3 +99,53 @@ test('a reused plan clears loading and invalidates in-flight issues from the old
   assert.equal(S.issues.rev, 4);
   assert.deepEqual(S.issues.issues, []);
 });
+
+test('Stock after toolpath holds the exact end of each side and its setup across a rebuild', async () => {
+  const {StockVolume} = await import('../view/volume.js');
+  const {rebuildTimeline, stockAfterSpan} = await import('../src/app/plan.ts');
+  S.job = {...S.job, rev:5, planRevision:4, planning:false};
+  S.gen = null;
+  S.menu = null;
+  S.doc = buildDocument(S.manifest, S.job);
+  S.sims.clear();
+  S.volumes.clear();
+  Object.assign(view, {
+    setLayer(id, on) { this.layers[id] = on; },
+    setHeat(on) { for (const {volume} of this.setups.values()) volume.setHeat(on); },
+    reveal() { this.revealed = true; }, undive() {},
+    setPlayhead(id, t) { this.active = id; this.setups.get(id).volume.setTime(t); },
+  });
+  for (const setup of S.doc.setups) {
+    const ops = setup.ops.map(({id}, i) => ({id, t0:i * 5, t1:i * 5 + 5}));
+    const timeline = {ops, count:ops.length, total:ops.length * 5, t0:ops.map(x => x.t0), t1:ops.map(x => x.t1)};
+    const volume = Object.assign(new StockVolume(), {timeline, pitch:{x:1,y:1,z:1},
+      removal:[1, 3, 65535], classification:[0,0,0], timeScale:.5});
+    S.sims.set(setup.id, {timeline, rev:5});
+    S.volumes.set(setup.id, volume);
+    view.setups.set(setup.id, {volume});
+  }
+  rebuildTimeline();
+  S.playing = true;
+  view.layers.stock = false;
+  for (const id of ['first','second','copy']) {
+    const setup = S.doc.opSetup.get(id);
+    const volume = S.volumes.get(setup);
+    opAction(S.doc.ops.get(id), 'stock-after');
+    rebuildTimeline();
+    assert.equal(S.playing, false);
+    assert.equal(S.current, id);
+    assert.equal(S.selected, id);
+    assert.equal(view.active, setup);
+    assert.equal(view.layers.stock && view.revealed && volume.heat, true);
+    assert.equal(volume.time, id === 'copy' ? 10 : 5);
+    assert.equal(volume.stockAt(0), false);
+    assert.equal(volume.stockAt(1), id !== 'copy');
+    assert.equal(volume.stockAt(2), true);
+  }
+  seek(5);
+  assert.equal(S.current, 'second', 'ordinary scrubbing follows the next toolpath');
+  S.sims.get('top').rev--;
+  assert.equal(stockAfterSpan('first'), null);
+  S.volumes.delete('bottom');
+  assert.equal(stockAfterSpan('second'), null);
+});

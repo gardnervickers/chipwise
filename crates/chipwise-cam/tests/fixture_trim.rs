@@ -543,3 +543,76 @@ fn check_finishing_fixture_trim(kind: &str) {
     let path = registry.plan_operation(&trimmed, &id).unwrap();
     assert!(path.cutting_length() < baseline.cutting_length(), "{kind}");
 }
+
+/// Both sides of the flip coupon have five zigzag rows. Give each exit
+/// space outside the stock so the four transitions can stay at cut depth.
+/// A full retract must still take each transition up to the transfer plane.
+#[test]
+fn facing_between_passes_on_both_setups() {
+    let part = analyse_step(include_bytes!("../../../cam/fixtures/coupons/flip.step")).unwrap();
+    let mut planner = Planner::default();
+    let initial = planner
+        .with_suggested_setups(&part, Job::default())
+        .unwrap();
+    let mut initial = planner
+        .outline(&part, initial, NextRegistry::production())
+        .unwrap()
+        .job;
+    for op in &mut initial.operations {
+        op.enabled = op.kind == OpKind::Facing;
+        if op.enabled {
+            op.overrides.insert("run_past_mm".into(), json!(0.6));
+        }
+    }
+    let ids = initial
+        .operations
+        .iter()
+        .filter(|op| op.enabled)
+        .map(|op| op.id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 2);
+    for mode in [None, Some("minimum"), Some("full")] {
+        let mut job = initial.clone();
+        if let Some(mode) = mode {
+            for op in job.operations.iter_mut().filter(|op| op.enabled) {
+                op.overrides
+                    .insert("heights".into(), json!({"retraction":mode}));
+            }
+        }
+        let plan = planner.plan_preview(&part, job).unwrap();
+        for id in &ids {
+            let path = NextRegistry::production()
+                .plan_operation(&plan, id)
+                .unwrap();
+            let moves = path
+                .spans
+                .iter()
+                .filter_map(|s| match s {
+                    Span::ConstantAxis { moves, .. } => Some(moves),
+                    _ => None,
+                })
+                .flatten()
+                .collect::<Vec<_>>();
+            let rows = moves
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| (m.kind == MoveKind::Cut).then_some(i))
+                .collect::<Vec<_>>();
+            assert!(rows.len() > 1);
+            for pair in rows.windows(2) {
+                let z = moves[pair[0]].curve.end().z;
+                let link = &moves[pair[0] + 1..pair[1]];
+                if mode == Some("full") {
+                    assert!(
+                        link.iter().any(|m| (m.curve.end().z - z).abs() > 2.),
+                        "{id}: {link:?}"
+                    );
+                } else {
+                    assert_eq!(link.len(), 1, "{id} {mode:?}: {link:?}");
+                    assert_eq!(link[0].kind, MoveKind::Link);
+                    assert!((link[0].curve.end().z - z).abs() < 1e-6);
+                }
+            }
+        }
+    }
+}

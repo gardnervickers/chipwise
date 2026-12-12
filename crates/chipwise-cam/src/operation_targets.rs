@@ -442,7 +442,27 @@ fn resolve_geometry(
                     return Ok(qualified);
                 }
                 expanded_targets.chains =
-                    feature_chains::guide_chains(targets, surface, templates)?;
+                    match feature_chains::guide_chains(targets, surface, templates) {
+                        Ok(chains) => chains,
+                        Err(reason) => {
+                            if kind == OpKind::WallFinish
+                                && operation.orientation.is_none()
+                                && targets.features.is_empty()
+                                && let Some(model) = templates.iter().find(|t| {
+                                    t["kind"] == OpKind::Roughing && t.get("refusal").is_none()
+                                })
+                                && let Some(target) = crate::plan::picked_exterior(
+                                    surface.part,
+                                    surface.setup,
+                                    model,
+                                    &targets.faces,
+                                )
+                            {
+                                return Ok(target);
+                            }
+                            return Err(reason);
+                        }
+                    };
             }
             OpKind::Slot => {
                 expanded_targets.chains = feature_chains::slot_chains(targets, surface, templates)?;
@@ -1437,6 +1457,75 @@ mod tests {
         let bounds = crate::plan::stock_bounds(part.bbox, setup, false).unwrap();
         assert!(loop2.bounds().min.x < bounds.min[0] && loop2.bounds().max.x > bounds.max[0]);
         assert!(loop2.bounds().min.y < bounds.min[1] && loop2.bounds().max.y > bounds.max[1]);
+    }
+
+    #[test]
+    fn picked_wall_can_follow_a_bottom_corner_but_not_an_internal_bore() {
+        for (step, outer) in [
+            (
+                include_bytes!("../../../cam/fixtures/coupons/profile.step").as_slice(),
+                true,
+            ),
+            (
+                include_bytes!("../../../cam/fixtures/coupons/drilled-plate.step").as_slice(),
+                false,
+            ),
+        ] {
+            let part = crate::analyse_step(step).unwrap();
+            let plan = crate::plan::plan(
+                &part.analysis,
+                Some(&part.mesh),
+                &crate::plan::Options {
+                    setups: vec![crate::Setup::default()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let setup = &plan["setups"][0];
+            let model = setup["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["kind"] == OpKind::Roughing)
+                .unwrap();
+            let face = part.analysis["faces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|face| face["kind"] == "cylinder")
+                .unwrap()["id"]
+                .as_u64()
+                .unwrap();
+            let op = Operation {
+                targets: Some(OperationTargets {
+                    faces: vec![face],
+                    ..Default::default()
+                }),
+                ..Operation::new(OpKind::WallFinish)
+            };
+            let result = geometry(
+                &op,
+                std::slice::from_ref(model),
+                &SurfaceTargets::new(&part, setup),
+            );
+            if outer {
+                let target = result.unwrap();
+                assert_eq!(target["target_faces"], json!([face]));
+                let band = &target["wall_bands"][0];
+                assert_eq!(band["floor_z"], model["floor_z"]);
+                assert_eq!(band["side"], "outside");
+                assert_eq!(band["closed"], false);
+                assert!(
+                    band["profile"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|v| v[2] != 0.0)
+                );
+            } else {
+                assert!(result.is_err(), "{result:?}");
+            }
+        }
     }
 
     #[test]

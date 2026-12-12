@@ -23,6 +23,7 @@ export interface State {
   job: Job | null;
   doc: any;
   features: Map<string, any[]>;
+  pickAxes: Map<string, {rev: number, axis?: number[]}>;
   sims: Map<string, any>;
   volumes: Map<string, any>;
   timeline: any;
@@ -74,7 +75,7 @@ export interface State {
 export function jobState(jobId: string | null) {
   return {
     jobId, job:null, doc:null,
-    features:new Map(), sims:new Map(), volumes:new Map(),
+    features:new Map(), pickAxes:new Map(), sims:new Map(), volumes:new Map(),
     timeline:new Timeline(), t:0, playing:false, pausedAt:null,
     selected:null, current:null, hover:null,
     sceneKey:null, planKey:null, controller:null,

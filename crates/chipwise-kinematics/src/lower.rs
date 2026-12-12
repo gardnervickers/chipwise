@@ -72,7 +72,8 @@ pub struct LowerOptions {
     pub exact_index_windings: bool,
     /// Initial withdrawal in mm for generated reposition clearance.
     pub rewind_distance_mm: f64,
-    /// Minimum work-coordinate Z for XYZ entry after program start and M6.
+    /// Minimum work-coordinate Z for XYZ entry at startup and M6, and for
+    /// the final withdrawal before program end.
     /// The caller bounds the entire setup below this plane. The controller
     /// must allow a vertical move from its M6 arrival position to the plane.
     pub xyz_entry_clearance_z: Option<f64>,
@@ -377,6 +378,9 @@ pub struct MoveFlags {
     pub rewind: bool,
     /// The canonical move was divided into several controller moves.
     pub subdivided: bool,
+    /// The final XYZ lift added for setup shutdown, beyond the toolpath's retract.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup_withdrawal: bool,
 }
 
 /// One coordinated TCP command with canonical provenance and calculated timing.
@@ -680,15 +684,18 @@ pub fn lower_reusing(
     };
     for (op, path) in toolpaths.iter().enumerate() {
         control.check()?;
-        carried.park_after = options.table_clearance_z.is_some()
-            && toolpaths.get(op + 1).is_none_or(|next| {
-                next.tool != path.tool
-                    || next
-                        .spans
-                        .iter()
-                        .take_while(|span| matches!(span, Span::Event(_)))
-                        .any(|span| matches!(span, Span::Event(MachineEvent::ToolChange { .. })))
-            });
+        carried.park_after = (options.xyz_entry_clearance_z.is_some() && op + 1 == toolpaths.len())
+            || options.table_clearance_z.is_some()
+                && toolpaths.get(op + 1).is_none_or(|next| {
+                    next.tool != path.tool
+                        || next
+                            .spans
+                            .iter()
+                            .take_while(|span| matches!(span, Span::Event(_)))
+                            .any(|span| {
+                                matches!(span, Span::Event(MachineEvent::ToolChange { .. }))
+                            })
+                });
         let lowered = match store.and_then(|store| store.load(op, &carried)) {
             Some(known) => known,
             None => {
@@ -986,7 +993,10 @@ impl<'a> Env<'a> {
         if let (Some(state), Some(node), Some(z)) = (
             &prior,
             nodes.last(),
-            options.table_clearance_z.filter(|_| carried.park_after),
+            options
+                .table_clearance_z
+                .or(options.xyz_entry_clearance_z)
+                .filter(|_| carried.park_after),
         ) {
             context.vertical_clearance(state, z, &node.at, false)?;
         }

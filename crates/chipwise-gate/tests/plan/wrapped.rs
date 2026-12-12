@@ -238,6 +238,7 @@ fn pocket_pattern() -> WrappedPocket {
         ramp_angle: 5.0_f64.to_radians(),
         wall_pass: true,
         cut_feed_mm_min: 240.0,
+        slot_ends: None,
         around: false,
     }
 }

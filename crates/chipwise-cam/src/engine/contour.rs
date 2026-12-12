@@ -259,7 +259,12 @@ impl NextPlanner for Planner {
                     "The contour floor at Z {floor:.3} mm leaves a continuous web above the stock bottom at Z {bottom:.3} mm. {adjustment}"
                 )));
             }
-            tabs.height += (bottom - floor).max(0.);
+            let below_stock = (bottom - floor).max(0.);
+            if tabs.shape == TabShape::Triangle && below_stock > 0.0 {
+                // Keep the selected base width at the real blank's bottom.
+                tabs.width *= (tabs.height + below_stock) / tabs.height;
+            }
+            tabs.height += below_stock;
         }
         let wear = compensation == Compensation::Wear;
         let diameter = input
@@ -859,6 +864,7 @@ fn tabs(value: &Value) -> Result<Option<Tabs>, String> {
     )?;
     let shape = match params::TAB_SHAPE.decode(params::TAB_SHAPE.get(value)) {
         None | Some("rectangle") => TabShape::Rectangle,
+        Some("triangle") => TabShape::Triangle,
         Some("trapezoid") => TabShape::Trapezoid {
             rise_per_mm: optional_number(
                 &params::TAB_RISE,
@@ -867,7 +873,7 @@ fn tabs(value: &Value) -> Result<Option<Tabs>, String> {
                 1.,
             )?,
         },
-        _ => return Err("Choose rectangle or trapezoid for tab shape".into()),
+        _ => return Err("Choose rectangular, triangular or ramped tabs".into()),
     };
     Ok(Some(Tabs {
         placement,

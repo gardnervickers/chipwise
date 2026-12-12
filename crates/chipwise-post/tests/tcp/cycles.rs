@@ -189,6 +189,29 @@ fn check_decode(job: &Job, post: &Posted, canned: Option<&str>) {
 }
 
 #[test]
+fn matching_spots_use_one_modal_g81_with_verified_hole_lines() {
+    for dialect in DIALECTS {
+        for retract in [0., 1.] {
+            let job = program_for_machine("xyz", CycleKind::Drill, 0., retract, 2., 1.);
+            let post = job.post(dialect, &Options::default());
+            let blocks: Vec<_> = post.text.lines().collect();
+            let first = blocks
+                .iter()
+                .position(|line| line.contains(" G81 "))
+                .unwrap();
+            assert_eq!(post.text.matches(" G81 ").count(), 1);
+            assert!(blocks[first + 1].starts_with("X21 Y"), "{}", post.text);
+            assert_eq!(blocks[first + 2], "G80");
+            check_decode(&job, &post, Some("G81"));
+            let altered = super::mutate(&post.text, first + 2, |s| s.replace("X21", "X22"));
+            let error = job.verify(dialect, &Options::default(), &altered);
+            assert_eq!(error.kind, ErrorKind::Readback);
+            assert_eq!(error.line, Some(first + 2));
+        }
+    }
+}
+
+#[test]
 fn tcp_cycle_matrix_matches_two_hole_expansions_dwell_pecks_and_retracts() {
     for dialect in DIALECTS {
         for (kind, code) in [

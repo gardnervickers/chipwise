@@ -15,6 +15,7 @@ use crate::tcp::{Error, Lines, curve::principal};
 struct CannedHole {
     cycle: String,
     retract: Option<String>,
+    cancel: bool,
 }
 
 impl<'a> Writer<'a> {
@@ -28,7 +29,9 @@ impl<'a> Writer<'a> {
             let mut moves = cycle.expanded.iter().enumerate().peekable();
             for (hole_index, hole) in blocks.into_iter().enumerate() {
                 let line = self.block(hole.cycle)?;
-                self.block("G80")?;
+                if hole.cancel {
+                    self.block("G80")?;
+                }
                 let retract_line = hole.retract.map(|block| self.block(block)).transpose()?;
                 if matches!(code, "G82" | "G84" | "G89") {
                     self.plan
@@ -251,7 +254,11 @@ impl<'a> Writer<'a> {
             return None;
         }
         let rate = match intent.feed {
-            Feed::PerMinute(feed) => Rate::Linear(feed),
+            Feed::PerMinute(feed) => Rate::Linear(if intent.kind == CycleKind::RigidTap {
+                feed
+            } else {
+                super::shop_units(feed)
+            }),
             Feed::PerRevolution(feed)
                 if intent.kind == CycleKind::RigidTap && self.desc.per_rev =>
             {
@@ -384,8 +391,36 @@ impl<'a> Writer<'a> {
             blocks.push(CannedHole {
                 cycle: words.join(" "),
                 retract,
+                cancel: true,
             });
             depth_at_start = return_depth;
+        }
+        // A G81 at a common R and depth can stay active for the rest
+        // of this cycle. Never bridge an explicit retract or a toolpath.
+        // Leave TCP feeds explicit for individual joint-rate limiting.
+        if code == "G81" && blocks.len() > 1 {
+            let [u, v, _] = plane_axes(plane);
+            for i in 1..blocks.len() {
+                let prev = &cycle.holes[i - 1];
+                let hole = &cycle.holes[i];
+                let previous = self.plan.frame.work_point(prev.top.to_array());
+                let top = self.plan.frame.work_point(hole.top.to_array());
+                if hole.retract != prev.retract
+                    || hole.depth != prev.depth
+                    || (top[w] - previous[w]).abs() > 1e-9
+                {
+                    continue;
+                }
+                let mut words = vec![
+                    self.linear.word(XYZ[u].into(), top[u]).ok()?,
+                    self.linear.word(XYZ[v].into(), top[v]).ok()?,
+                ];
+                if self.plan.multi {
+                    self.feed_words(&mut words, rate).ok()?;
+                }
+                blocks[i - 1].cancel = false;
+                blocks[i].cycle = words.join(" ");
+            }
         }
         self.cycle_matches_expansion(cycle, &blocks, spindle)
             .then_some((code, blocks))
@@ -428,14 +463,17 @@ impl<'a> Writer<'a> {
         let mut lines = Vec::with_capacity(blocks.len());
         for hole in blocks {
             source.push_str(&hole.cycle);
-            source.push_str("\nG80\n");
+            source.push('\n');
+            if hole.cancel {
+                source.push_str("G80\n");
+            }
             let retract_line = hole.retract.as_ref().map(|block| {
                 source.push_str(block);
                 source.push('\n');
                 line + 2
             });
             lines.push((line, retract_line));
-            line += 2 + usize::from(retract_line.is_some());
+            line += 1 + usize::from(hole.cancel) + usize::from(retract_line.is_some());
         }
         let decoded = interpret(&source, &config);
         if !decoded.diagnostics.is_empty() {

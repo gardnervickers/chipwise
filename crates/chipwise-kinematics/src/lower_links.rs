@@ -76,6 +76,7 @@ impl Context<'_> {
                 at: Location { tip, ..at.clone() },
             });
         }
+        let setup_withdrawal = !entry && self.options.xyz_entry_clearance_z.is_some();
         let motion = self.timed(
             Motion {
                 from,
@@ -84,11 +85,27 @@ impl Context<'_> {
                 feed: Feed::Rapid,
                 curve: None,
                 tag: None,
-                flags: MoveFlags::default(),
+                flags: MoveFlags {
+                    setup_withdrawal,
+                    ..MoveFlags::default()
+                },
             },
             at,
         )?;
-        self.result.items.push(LoweredItem::Move(motion));
+        let item = if setup_withdrawal {
+            // Setup shutdown is distinct from the operation's own retract.
+            LoweredItem::Reposition(LoweredReposition {
+                reason: RepositionReason::End,
+                via: Clearance::Plane {
+                    point: tip(high),
+                    normal,
+                },
+                expanded: vec![motion],
+            })
+        } else {
+            LoweredItem::Move(motion)
+        };
+        self.result.items.push(item);
         Ok(())
     }
 

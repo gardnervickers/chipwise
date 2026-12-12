@@ -8,10 +8,10 @@ import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { setupValueProblem } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
-import { collisionStops, showCollision } from './plan.ts';
-import { selectionFaces, setTargets, syncPlanes, targetsOf } from './picking.ts';
+import { collisionStops, seek, showCollision, stockAfterSpan } from './plan.ts';
+import { selectionFaces, setTargets, syncPlanes, syncSnaps, targetsOf } from './picking.ts';
 import { chainAction, pauseChain } from './chains.ts';
-import { enqueueAdded } from './select.ts';
+import { enqueueAdded, select } from './select.ts';
 import { openDrawer, showShop } from './shop.ts';
 import { list, set } from '../lib/format.ts';
 import { update } from './view.ts';
@@ -192,6 +192,20 @@ export function orient(opId: string, request: any, label: string) {
 // An action on the open toolpath.
 export function opAction(op: any, name: string, data: any = {}) {
   if (name.startsWith('chain-')) { chainAction(op, name, data); return; }
+  if (name === 'stock-after') {
+    const span = stockAfterSpan(op.id);
+    if (!span) return;
+    select(op.id);
+    viewport.setLayer('stock', true);
+    viewport.setHeat(true);
+    viewport.undive();
+    viewport.reveal();
+    S.anchor = {op:op.id, t:span.t1, f:1};
+    seek(span.t1, true, false);
+    syncSnaps();
+    redraw();
+    return;
+  }
   if (name === 'value-pick') {
     pauseChain();
     S.live = S.orientPick = S.heightGhost = null;

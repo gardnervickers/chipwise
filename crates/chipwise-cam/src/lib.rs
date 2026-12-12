@@ -124,6 +124,44 @@ fn drop_wide_bevels(analysis: &mut Value) {
     }
 }
 
+// Every solid offered for machining, workholding or stock needs the same
+// tessellation and seam stitching, including other products of a STEP.
+fn stitched_mesh(loaded: &part::LoadedPart) -> Result<Value, String> {
+    // Use a tighter tessellation when STEP's nominal deflection exceeds 0.04 mm.
+    let deflection = mesh::deflection(loaded).min(0.04);
+    let mut mesh = if deflection < mesh::deflection(loaded) {
+        mesh::mesh_with(loaded, |face, _| mesh::face_mesh(loaded, face, deflection))
+    } else {
+        api::mesh(loaded)
+    };
+    mesh["deflection_mm"] = json!(deflection);
+    // Each face is meshed on its own; join them where the B-rep says they
+    // share an edge, so every consumer sees one surface.
+    seams::stitch(
+        &mut mesh,
+        |face| {
+            let Some(brep) = loaded.part.faces.get(face) else {
+                return Vec::new();
+            };
+            let mut faces = loaded.part.neighbours(face);
+            // A closed surface, such as a revolved one, meets itself along
+            // its seam edge, which its loops use twice.
+            let mut edges = std::collections::HashSet::new();
+            if brep
+                .loops
+                .iter()
+                .flat_map(|lp| &lp.edges)
+                .any(|&(edge, _)| !edges.insert(edge))
+            {
+                faces.push(face);
+            }
+            faces
+        },
+        deflection,
+    )?;
+    Ok(mesh)
+}
+
 pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
     analyse_step_product(bytes, None)
 }
@@ -152,40 +190,7 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
         analysis
     };
     let _timing = timing::stage("STEP mesh");
-    // Use a tighter tessellation when STEP's nominal deflection exceeds 0.04 mm.
-    let deflection = mesh::deflection(&loaded).min(0.04);
-    let mut mesh = if deflection < mesh::deflection(&loaded) {
-        mesh::mesh_with(&loaded, |face, _| {
-            mesh::face_mesh(&loaded, face, deflection)
-        })
-    } else {
-        api::mesh(&loaded)
-    };
-    mesh["deflection_mm"] = json!(deflection);
-    // Each face is meshed on its own; join them where the B-rep says they
-    // share an edge, so every consumer sees one surface.
-    seams::stitch(
-        &mut mesh,
-        |face| {
-            let Some(brep) = loaded.part.faces.get(face) else {
-                return Vec::new();
-            };
-            let mut faces = loaded.part.neighbours(face);
-            // A closed surface, such as a revolved one, meets itself along
-            // its seam edge, which its loops use twice.
-            let mut edges = std::collections::HashSet::new();
-            if brep
-                .loops
-                .iter()
-                .flat_map(|lp| &lp.edges)
-                .any(|&(edge, _)| !edges.insert(edge))
-            {
-                faces.push(face);
-            }
-            faces
-        },
-        deflection,
-    )?;
+    let mut mesh = stitched_mesh(&loaded)?;
     plan::chamfer_edge_data(&loaded, &mut mesh);
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
@@ -200,7 +205,7 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
         plan::join_prongs(&mut analysis, &mesh)?;
     }
     let product = loaded.binding.part;
-    let others = bodies::other_products(&file, &loaded)?;
+    let others = bodies::other_products(&file, &loaded, &mesh)?;
     let mut part = Part {
         chamfer_surface: Some(ChamferSurface::new(loaded.bytes, product)),
         sha256,

@@ -19,6 +19,36 @@ fn example_part() -> Part {
 }
 
 #[test]
+fn changing_products_reports_the_stock_pick_that_becomes_the_part() {
+    use chipwise_cam::{analyse_step, analyse_step_product, bodies};
+
+    let step = include_bytes!("../../../../cam/fixtures/coupons/bodies-assembly.step");
+    let plate = analyse_step(step).unwrap();
+    let products = bodies::bodies(&plate);
+    let at = |z: f64| {
+        products
+            .iter()
+            .find(|body| body.bounds.is_some_and(|b| (b.min[2] - z).abs() < 1e-6))
+            .unwrap()
+    };
+    let (stock, fixture) = (at(-1.), at(-6.));
+    let mut draft = Draft::new("assembly.step", &plate.sha256);
+    draft.add_setup("top", None).unwrap();
+    draft.engine.bodies.stock = Some(stock.id.clone());
+    draft.engine.bodies.fixture = Some(fixture.id.clone());
+
+    let block = analyse_step_product(step, stock.product).unwrap();
+    let (next, report) = draft.reimport(&plate, &block);
+    assert_eq!(next.engine.setups[0].id, "top");
+    assert_eq!(next.engine.bodies.stock, None);
+    assert_eq!(next.engine.bodies.fixture, Some(fixture.id.clone()));
+    assert_eq!(
+        report["detached"],
+        json!([{"kind":"body", "id":"stock", "picks":[stock.id]}])
+    );
+}
+
+#[test]
 fn rotary_orientation_can_be_authored_restored_and_cleared() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);
@@ -539,6 +569,16 @@ fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
         native.operations[0].overrides["tabs"],
         json!({
             "placement":"positions","width":3,"height":1,"shape":"rectangle","positions":[[-20.,-40.],[20.,-40.]]
+        })
+    );
+    draft
+        .edit_op(None, "profile", &json!({"params":{"tabShape":"triangle"}}))
+        .unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(
+        native.operations[0].overrides["tabs"],
+        json!({
+            "placement":"positions","width":3,"height":1,"shape":"triangle","positions":[[-20.,-40.],[20.,-40.]]
         })
     );
     assert!(draft.limitations_details().is_empty());

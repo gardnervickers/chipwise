@@ -120,7 +120,16 @@ export class Timeline {
     return lo;
   }
 
-  at(t) {
+  // A paused view of the stock after an operation belongs to that side
+  // of the boundary even if the next operation or setup starts at t.
+  at(t, ending = null) {
+    if (ending != null) {
+      const index = this.spans.findIndex(s => s.op === ending && s.t1 === t);
+      if (index >= 0) {
+        const span = this.spans[index];
+        return {span, index, setup:span.setup, local:span.local1};
+      }
+    }
     const k = this.index(t);
     if (k < 0) return null;
     const span = this.spans[k];

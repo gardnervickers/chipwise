@@ -1139,6 +1139,12 @@ impl<'a> Checks<'a, '_, '_> {
         }
     }
 
+    /// Avoid a long scene search between rows. A positive enclosure
+    /// screen still needs the usual stock, scene and machine checks.
+    pub(super) fn try_exterior_row(&self, motion: Motion) -> Result<bool, PlanError> {
+        Ok(self.fixed_bands_disjoint(motion, 0.0) && self.try_exterior_transfer(&[motion])?)
+    }
+
     pub(super) fn try_exterior_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {
         let margin = self.travel_margin(self.options.stock_margin);
         for &motion in motions {

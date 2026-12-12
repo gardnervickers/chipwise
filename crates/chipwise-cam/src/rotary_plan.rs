@@ -962,6 +962,74 @@ mod three_axis_tests {
         BarAxis, Job, Planner, Setup, Size, Stock, Workholding, analyse_step, engine::NextRegistry,
     };
 
+    #[test]
+    fn setup_only_toolpaths_refuse_a_locked_angle() {
+        use crate::{Operation, Orientation, spec::OpKind};
+
+        let kinds = [
+            OpKind::SwarfFinish,
+            OpKind::SteepShallowFinish,
+            OpKind::Rest,
+            OpKind::RestRough,
+            OpKind::Pencil,
+        ];
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/bar-flat.step"
+        ))
+        .unwrap();
+        let at = |kind: OpKind, id: &str| Operation {
+            id: id.into(),
+            setup: "top".into(),
+            targets: Some(crate::OperationTargets::default()),
+            orientation: Some(Orientation::Rotary {
+                a: Some(90.),
+                b: None,
+                c: None,
+            }),
+            ..Operation::new(kind)
+        };
+        let job = Job {
+            machine: "pm728vt".into(),
+            workholding: Some(Workholding::None),
+            stock: Stock::Round {
+                axis: BarAxis::X,
+                diameter: Size::Fixed(16.),
+                length: Size::Grow(0.),
+                stick_out: [0.; 2],
+            },
+            setups: vec![Setup {
+                suggest: false,
+                ..Setup::default()
+            }],
+            operations: kinds
+                .iter()
+                .enumerate()
+                .map(|(i, &kind)| at(kind, &format!("6f1e0f6a-0d1b-4c55-9e21-3c5c1b9b0a0{i}")))
+                .collect(),
+            ..Job::default()
+        };
+        let planned = Planner::default()
+            .plan_preview_with_registry(&part, job, NextRegistry::production())
+            .unwrap();
+        assert_eq!(planned.operation_outcomes.len(), kinds.len());
+        for outcome in &planned.operation_outcomes {
+            assert!(
+                outcome["reason"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("only along the setup Z")),
+                "{}",
+                outcome.value
+            );
+        }
+        assert!(
+            planned
+                .programs
+                .iter()
+                .all(|program| program.toolpaths.is_empty())
+        );
+        assert!(OpKind::FlatFinish.spec().indexes());
+    }
+
     /// Round stock on a machine with a rotary turns about the bar unless the
     /// setup holds it still: then its zero stays where its origin puts it
     /// and no turning line is planned (#205).

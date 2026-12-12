@@ -332,6 +332,7 @@ pub(super) fn verify(
             let continues_withdrawal = motion.semantic == MoveKind::Rapid
                 && fed_withdrawal == Some((motion.op, segment.start_work));
             let local_retract = (motion.semantic == MoveKind::Retract || continues_withdrawal)
+                && !motion.flags.setup_withdrawal
                 && !matches!(&request.lowered.items[item],
                     LoweredItem::Reposition(link) if link.reason == RepositionReason::Start);
             record_heights(&mut operation_heights[motion.op], segment, local_retract);
@@ -366,6 +367,18 @@ pub(super) fn verify(
         return Err(fail(
             Some(segment.line),
             "Unexpected motion block or cycle leg".into(),
+        ));
+    }
+    if stretch.last
+        && let Some(floor) = request
+            .lowering_options
+            .and_then(|o| o.xyz_entry_clearance_z)
+        && let Some(last) = decoded.segments.iter().rev().find(|s| !s.is_dwell())
+        && last.end_work[2] + NUMERIC < floor
+    {
+        return Err(fail(
+            Some(last.line),
+            format!("Final XYZ position is below setup clearance Z{floor} mm"),
         ));
     }
     if stretch.last
@@ -712,7 +725,7 @@ fn check_piece(
     }
     if let Some(rpm) = motion.spindle_rpm
         && (segment.spindle_direction == SpindleDirection::Off
-            || (segment.spindle_rpm - rpm).abs() > plan.feed_epsilon)
+            || (segment.spindle_rpm - plan.spindle_speed(rpm)).abs() > plan.feed_epsilon)
         && !segment.is_rapid()
     {
         return Err(fail(

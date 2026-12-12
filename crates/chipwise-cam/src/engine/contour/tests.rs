@@ -1446,3 +1446,15 @@ fn tabs_by_distance_and_ramped_shape_reach_the_profile() {
     assert!(matches!(tabs.shape, chipwise_geom::plane2d::TabShape::Trapezoid { rise_per_mm } if rise_per_mm == 1.));
     assert!(super::tabs(&json!({"placement": "spacing", "width": 3., "height": 1.})).is_err());
 }
+
+#[test]
+fn triangular_tab_shape_reaches_the_contour_pattern() {
+    let tabs = super::tabs(&json!({
+        "placement": "spacing", "spacing_mm": 40., "width": 6., "height": 2., "shape": "triangle"
+    }))
+    .unwrap()
+    .unwrap();
+    assert_eq!(tabs.shape, chipwise_geom::plane2d::TabShape::Triangle);
+    assert_eq!(tabs.width, 6.0);
+    assert_eq!(tabs.height, 2.0);
+}

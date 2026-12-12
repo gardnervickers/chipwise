@@ -57,7 +57,9 @@ export function pickMode(op: any) {
 }
 
 export function syncPicking() {
-  const on = Boolean(pickBox(openOp()));
+  const op = openOp();
+  const on = Boolean(pickBox(op));
+  if (on && op.orientation?.kind === 'rotary' && !op.readouts?.selectionFrame) previewPickAxis(op);
   if (viewport.picking !== on) {
     viewport.setPicking(on);
     viewport.setHighlight(selectionFaces());
@@ -151,7 +153,7 @@ export function aimAtCursor(detail: any): any {
   }
   const all = ladder.rungs(hit?.face, edge);
   if (!all.length) return {hit};
-  let {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op)) : {rungs:all, start:0};
+  let {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op), (f: any) => takes(op, f)) : {rungs:all, start:0};
   // Faces starts at the face. Tab can take a tangent or same-surface group.
   if (op && !S.live && pickMode(op) === 'faces') {
     rungs = rungs.filter((r: any) => ['oneFace', 'group', 'sameSurface'].includes(r.rung));
@@ -236,19 +238,64 @@ export function picksFor(op: any) {
   return picksOf(S.manifest, S.features.get(setup), targetsOf(op), geoOf(setup));
 }
 
-// The way the tool points for this toolpath, in the model frame: its picked
-// direction, else its setup's Z.
-function toolDirection(op: any) {
-  if (op.orientation?.kind === 'tool_axis' && op.orientation.axis) return op.orientation.axis;
-  const setup = S.job!.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
-  return setup?.frame?.rotation?.[2] ?? [0, 0, 1];
+// A rejected selection can leave an indexed operation without its frame.
+// Ask the machine for the axis once for this revision, including its table
+// sign and mounting. Never guess the direction from the angle alone.
+function previewPickAxis(op: any) {
+  const job = S.job;
+  if (!job || job.planning || S.pickAxes.get(op.id)?.rev === job.rev) return;
+  const entry: {rev:number, axis?:number[]} = {rev:job.rev};
+  S.pickAxes.set(op.id, entry);
+  void api.axisPreview(job.jobId, op.id, {orientation:op.orientation}).then((preview) => {
+    if (S.pickAxes.get(op.id) !== entry || preview.rev !== entry.rev || !preview.inTravel) return;
+    entry.axis = preview.axis;
+    if (S.job?.rev === entry.rev && openOp()?.id === op.id && S.lastHover) hover(S.lastHover);
+  }).catch(() => {
+    // A later visit to the pick box can retry a failed preview.
+    if (S.pickAxes.get(op.id) === entry) S.pickAxes.delete(op.id);
+  });
 }
 
-// Whether a click can add this to what the toolpath cuts: a kind it takes,
-// and for a hole, one the tool runs along.
-function takes(op: any, feature: any) {
-  return accepts(S.manifest, op.kind, feature) && (feature.dia == null || alongAxis(feature, toolDirection(op)));
+// Holes and the resolved tool axis are in model coordinates. Face normals
+// and viewport vertices are in the setup's zero-angle work coordinates.
+function pickAxes(op: any) {
+  const setup = S.job!.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
+  const rotation = setup?.frame?.rotation;
+  if (!op.orientation) return {model:rotation?.[2] ?? [0, 0, 1], work:[0, 0, 1]};
+  let axis = op.orientation.axis;
+  if (op.orientation.kind === 'rotary') {
+    // A planning snapshot can still carry the previous index.
+    if (S.job?.planning) return null;
+    const preview = S.pickAxes.get(op.id);
+    axis = op.readouts?.selectionFrame?.rotation?.[2] ?? (preview?.rev === S.job?.rev ? preview?.axis : null);
+  }
+  if (!axis || !rotation) return null;
+  const length = Math.hypot(...axis);
+  if (!(length > 0) || !Number.isFinite(length)) return null;
+  const model = axis.map((v: number) => v / length);
+  return {model, work:toWork({rotation}, model)};
 }
+
+const dot = (a: number[], b: number[]) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+
+function pickProblem(op: any, feature: any) {
+  const axes = pickAxes(op);
+  if (!axes && (feature.normal || feature.axis)) {
+    return S.job?.planning ? 'Waiting for the tool direction' : 'Tool direction unavailable';
+  }
+  let candidate = feature;
+  if (op.orientation && feature.normal && axes) {
+    // Match the feature service's thresholds, relative to this tool only.
+    const z = dot(feature.normal, axes.work);
+    const looks = z > .999 ? 'up' : z < -.999 ? 'down' : Math.abs(z) < .001 ? 'upright' : 'sloped';
+    candidate = {...feature, looks};
+  }
+  if (!accepts(S.manifest, op.kind, candidate)) return `Not for ${S.manifest!.kindLabel(op.kind)}`;
+  if (feature.dia != null && !alongAxis(feature, axes?.model)) return 'Not along the tool direction';
+  return null;
+}
+
+function takes(op: any, feature: any) { return pickProblem(op, feature) == null; }
 
 export function facesOf(setup: string, targets: any) {
   const byId = new Map((S.features.get(setup) ?? []).map((f) => [f.id, f]));
@@ -280,8 +327,8 @@ function tagFor(feature: any, rung: string, loop: any) {
   const live = op && liveField(op);
   if (live?.control.pick) return {text:'', light:true};
   const word = RUNG_WORDS[rung] ?? '';
-  if (op && !live && !takes(op, feature) && !pickAt(picksFor(op), feature)) {
-    const off = accepts(S.manifest, op.kind, feature) ? 'Not along the tool direction' : `Not for ${S.manifest!.kindLabel(op.kind)}`;
+  const off = op && !live && pickProblem(op, feature);
+  if (off && !pickAt(picksFor(op), feature)) {
     return {text:pickName(feature), word, no:off, light:false};
   }
   const on = op ? (live ? live.control.has(live.state, feature, geoOf(S.doc.opSetup.get(op.id))) : Boolean(pickAt(picksFor(op), feature)))
@@ -472,16 +519,19 @@ function togglePick(op: any, feature: any, single = false) {
 }
 
 // The lowest height a feature reaches: a pocket's floor.
-function floorZ(feature: any) {
-  const zs = (feature.faces ?? []).flatMap((f: any) => viewport.faceVertices(f).map((v: number[]) => v[2]));
+function floorZ(feature: any, axis: number[]) {
+  const zs = (feature.faces ?? []).flatMap((f: any) => viewport.faceVertices(f).map((v: number[]) => dot(v, axis)));
   return zs.length ? Math.min(...zs) : null;
 }
 
 function samePlane(op: any, feature: any) {
-  const z = floorZ(feature);
+  const axes = pickAxes(op);
+  if (!axes) return [];
+  const z = floorZ(feature, axes.work);
   if (z == null) return [];
   const list = S.features.get(S.doc.opSetup.get(op.id)) ?? [];
-  return list.filter((f) => f !== feature && f.kind === feature.kind && accepts(S.manifest, op.kind, f) && Math.abs((floorZ(f) ?? Infinity) - z) < 1e-2);
+  return list.filter((f) => f !== feature && f.kind === feature.kind
+    && takes(op, f) && Math.abs((floorZ(f, axes.work) ?? Infinity) - z) < 1e-2);
 }
 
 export function setTargets(op: any, next: any) {

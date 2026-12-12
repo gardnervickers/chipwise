@@ -32,6 +32,8 @@ pub enum TabPlacement {
 pub enum TabShape {
     /// Depth jumps at the ends of the plateau.
     Rectangle,
+    /// Two ramps meet at the tab top. Width measures the base at the floor.
+    Triangle,
     /// Linear ramps to and from the plateau.
     Trapezoid {
         /// Positive depth change per millimetre along the path. One gives
@@ -44,12 +46,13 @@ pub enum TabShape {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TabOptions {
-    /// Desired material width. The tool-center plateau is this width plus
-    /// the tool diameter in arc length, following the camlib convention.
+    /// Desired material width, at the top for rectangle and trapezoid or at
+    /// the floor for triangle. The tool-center plateau adds the tool
+    /// diameter to the material width at the top.
     pub width_mm: f64,
     /// Tab top height above the floor.
     pub height_mm: f64,
-    /// The tool radius, used to widen the plateau.
+    /// The tool radius, used to keep the cutter off the tab top.
     pub tool_radius_mm: f64,
     /// Minimum distance along the path between a tab (including its
     /// longest ramp) and a non-tangent joint.
@@ -79,6 +82,7 @@ pub struct TabPlan {
     seam_offset_mm: f64,
     intervals: Vec<TabInterval>,
     height_mm: f64,
+    width_mm: f64,
     shape: TabShape,
     ramp_budget_mm: f64,
 }
@@ -115,6 +119,11 @@ impl TabPlan {
         &self.intervals
     }
 
+    /// Distance along the path for the lift remaining at this cutting depth.
+    pub fn ramp_length_mm(&self, lift_mm: f64) -> f64 {
+        ramp_length(self.shape, lift_mm, self.width_mm, self.height_mm)
+    }
+
     /// Computes the depth along the planned contour for a constant base
     /// depth. Tabs are inactive at or above their top.
     pub fn depth_profile(&self, floor_mm: f64, depth_mm: f64) -> Result<TabDepthProfile> {
@@ -138,7 +147,7 @@ impl TabPlan {
 
         let mut knots = vec![knot(0.0, depth_mm)];
         if depth_mm < top {
-            let ramp = ramp_length(self.shape, top - depth_mm);
+            let ramp = self.ramp_length_mm(top - depth_mm);
             if ramp > self.ramp_budget_mm {
                 return Err(Plane2dError::Resolution(
                     "tab depth rounding exceeds its reserved ramp length",
@@ -147,7 +156,7 @@ impl TabPlan {
             for interval in &self.intervals {
                 let start = interval.start_mm - ramp;
                 let end = interval.end_mm + ramp;
-                if matches!(self.shape, TabShape::Trapezoid { .. })
+                if self.shape != TabShape::Rectangle
                     && (start >= interval.start_mm || end <= interval.end_mm)
                 {
                     return Err(Plane2dError::Resolution(
@@ -230,8 +239,18 @@ pub fn plan_tabs(contour: &Contour2, options: &TabOptions, tol: f64) -> Result<T
     }
 
     let tol = tol.max(contour.roundoff());
-    let half = options.width_mm / 2.0 + options.tool_radius_mm;
-    let ramp = ramp_length(options.shape, options.height_mm);
+    let top_width = if options.shape == TabShape::Triangle {
+        0.0
+    } else {
+        options.width_mm
+    };
+    let half = top_width / 2.0 + options.tool_radius_mm;
+    let ramp = ramp_length(
+        options.shape,
+        options.height_mm,
+        options.width_mm,
+        options.height_mm,
+    );
     let reserve = half + ramp + tol;
     let corner_reserve = reserve + options.corner_clearance_mm;
     let seam_reserve = reserve + options.seam_clearance_mm;
@@ -300,7 +319,7 @@ pub fn plan_tabs(contour: &Contour2, options: &TabOptions, tol: f64) -> Result<T
             end_mm: center + half,
         })
         .collect::<Vec<_>>();
-    if intervals.iter().any(|i| i.start_mm >= i.end_mm) {
+    if half > 0.0 && intervals.iter().any(|i| i.start_mm >= i.end_mm) {
         return Err(Plane2dError::Resolution(
             "tab plateau is below arc-length resolution",
         ));
@@ -310,6 +329,7 @@ pub fn plan_tabs(contour: &Contour2, options: &TabOptions, tol: f64) -> Result<T
         seam_offset_mm: seam,
         intervals,
         height_mm: options.height_mm,
+        width_mm: options.width_mm,
         shape: options.shape,
         ramp_budget_mm: ramp + tol,
     })
@@ -369,9 +389,10 @@ fn knot(along_mm: f64, depth_mm: f64) -> TabDepthKnot {
     TabDepthKnot { along_mm, depth_mm }
 }
 
-fn ramp_length(shape: TabShape, rise: f64) -> f64 {
+fn ramp_length(shape: TabShape, rise: f64, width: f64, height: f64) -> f64 {
     match shape {
         TabShape::Rectangle => 0.0,
+        TabShape::Triangle => (rise / height) * (width / 2.0),
         TabShape::Trapezoid { rise_per_mm } => rise / rise_per_mm,
     }
 }

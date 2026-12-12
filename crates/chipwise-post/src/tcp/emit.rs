@@ -145,6 +145,7 @@ pub(super) struct Plan<'a> {
     pub rotary_epsilon: f64,
     pub feed_epsilon: f64,
     pub feed_format: NumberFormat,
+    pub precise_spindle: bool,
     pub linear_format: NumberFormat,
     pub lever: f64,
     pub events: Vec<ModalEvent>,
@@ -243,6 +244,40 @@ fn item_moves(item: &LoweredItem) -> &[TcpMove] {
         LoweredItem::Cycle(cycle) => &cycle.expanded,
         LoweredItem::Reposition(reposition) => &reposition.expanded,
         LoweredItem::Event(_) => &[],
+    }
+}
+
+/// A spindle speed can carry over to the next operation. Keep its
+/// precision for the whole program whenever synchronization needs it.
+pub(super) fn precise_spindle(lowered: &Lowered) -> bool {
+    lowered.items.iter().any(|item| {
+        matches!(item, LoweredItem::Cycle(c) if c.cycle.kind == chipwise_toolpath::CycleKind::RigidTap)
+            || item_moves(item).iter().any(|m| matches!(m.feed, Feed::PerRevolution(_)))
+    })
+}
+
+/// Regular G94 feeds and spindle speeds use whole units. Keep at
+/// least three significant digits for low values and never round to zero.
+pub(super) fn shop_units(value: f64) -> f64 {
+    let scale = if value >= 100. {
+        1.
+    } else if value >= 10. {
+        10.
+    } else if value >= 1. {
+        100.
+    } else {
+        return value;
+    };
+    (value * scale).round() / scale
+}
+
+impl Plan<'_> {
+    pub(super) fn spindle_speed(&self, rpm: f64) -> f64 {
+        if self.precise_spindle {
+            rpm
+        } else {
+            shop_units(rpm)
+        }
     }
 }
 
@@ -473,6 +508,7 @@ pub(super) fn emit<'a>(
             rotary_epsilon: rotary.quantum() * 0.5001 + 1e-9,
             feed_epsilon: num(desc.feed_decimals).quantum() * 0.5001 + 1e-9,
             feed_format: num(desc.feed_decimals),
+            precise_spindle: precise_spindle(request.lowered),
             linear_format: linear,
             lever,
             posted: Posted {
@@ -819,7 +855,11 @@ impl<'a> Writer<'a> {
                 &format!("Table index clearance at M6 requires tip Z {z:.3} mm or higher in machine-aligned work coordinates."),
             )?;
         }
-        for (id, tool) in self.request.tools {
+        // Lowering interns tools at first use. The assignment map is
+        // sorted by catalog id and may also contain unused tools.
+        for used in &self.request.lowered.tools {
+            let id = &used.id.0;
+            let tool = &self.request.tools[id];
             let info = tool.comment.as_deref().unwrap_or(id);
             self.comment(
                 "TOOL",
@@ -987,6 +1027,15 @@ impl<'a> Writer<'a> {
         }
         self.set_blend(0.0)?;
         self.require_table_park()?;
+        if let Some(floor) = self
+            .request
+            .lowering_options
+            .and_then(|o| o.xyz_entry_clearance_z)
+            && let Some((_, last)) = self.plan.moves.last()
+            && self.plan.frame.work_point(xyz(last.to))[2] + 1e-8 < floor
+        {
+            return Err(self.bad("Retract to the XYZ setup clearance before ending the program"));
+        }
         self.plan.posted.wear_registers.sort_unstable();
         self.plan.posted.wear_registers.dedup();
         let shutdown = self.block("M5 M9")?;
@@ -1437,6 +1486,7 @@ impl<'a> Writer<'a> {
         if rpm <= 0.0 {
             return Err(self.bad("Spindle speed must be positive"));
         }
+        let rpm = self.plan.spindle_speed(rpm);
         let speed = self.feed.word('S', rpm).map_err(|e| self.bad(e))?;
         let (m, direction) = if direction == SpindleDirection::Cw {
             ("M3", DecodedDirection::Cw)
@@ -1601,7 +1651,21 @@ impl<'a> Writer<'a> {
             motion,
         });
         let from = self.plan.frame.work_point(xyz(motion.from));
-        let to = self.plan.frame.work_point(xyz(motion.to));
+        let mut to = self.plan.frame.work_point(xyz(motion.to));
+        if self.move_index + 1 == self.plan.moves.len()
+            && motion.motion == TcpMotion::Rapid
+            && from[..2] == to[..2]
+            && let Some(floor) = self
+                .request
+                .lowering_options
+                .and_then(|o| o.xyz_entry_clearance_z)
+            && to[2] + 1e-8 >= floor
+            && self.linear.rounded(to[2]).map_err(|e| self.bad(e))? + 1e-8 < floor
+        {
+            // As at M6, keep a fractional clearance above the requested
+            // plane on the post grid. Only adjust a final vertical rapid.
+            to[2] += self.linear.quantum();
+        }
         let change = self.wear_motion(motion, from, to)?;
         self.prepare(motion)?;
         if self.wear_active.is_some() && !self.wear_checked {
@@ -1768,7 +1832,7 @@ impl<'a> Writer<'a> {
             };
             words.push(word);
         }
-        let rate = Rate::Linear(feed);
+        let rate = Rate::Linear(shop_units(feed));
         self.feed_words(&mut words, rate)?;
         words.push(format!("(CAM move: {})", move_semantic(first.semantic).1));
         let block = words.join(" ");
@@ -1848,7 +1912,7 @@ impl<'a> Writer<'a> {
         let angles = abc(motion.from);
         let feed = match (motion.motion, motion.feed) {
             (TcpMotion::Rapid, Feed::Rapid) => None,
-            (TcpMotion::Linear, Feed::PerMinute(f)) => Some(f),
+            (TcpMotion::Linear, Feed::PerMinute(f)) => Some(shop_units(f)),
             _ => return self.emit_line_motion(motion, from, to, fraction, wear),
         };
         if self.plan.pivot || wear.is_some() || angles != abc(motion.to) {
@@ -2134,7 +2198,11 @@ impl<'a> Writer<'a> {
             match motion.feed {
                 Feed::Rapid if motion.motion == TcpMotion::Rapid => Rate::Rapid,
                 Feed::Rapid => return Err(self.bad("Fed motion requires a canonical feed")),
-                Feed::PerMinute(feed) => Rate::Linear(feed),
+                Feed::PerMinute(feed) => {
+                    let sync = matches!(self.request.lowered.items.get(self.plan.moves[self.move_index].0),
+                        Some(LoweredItem::Cycle(c)) if c.cycle.kind == chipwise_toolpath::CycleKind::RigidTap);
+                    Rate::Linear(if sync { feed } else { shop_units(feed) })
+                }
                 Feed::PerRevolution(feed) => {
                     let rpm = motion
                         .spindle_rpm

@@ -6,6 +6,7 @@ use std::collections::HashSet;
 mod chamfer;
 mod wall;
 pub(crate) use chamfer::chamfer_edge_data;
+pub(crate) use wall::picked_exterior;
 
 struct Level {
     z: f64,
