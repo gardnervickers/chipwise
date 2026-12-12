@@ -19,10 +19,7 @@ use crate::{
 /// A floor route longer than a hop is tried first only when it is no
 /// slower than a retract; past that, retracting is quicker (#283).
 const STAY_DOWN_BIAS: f64 = 1.0;
-/// Height of a hop just above the level's top, mm. The levels above leave
-/// thin crescents where the blank curves through a level, and the stock
-/// audit cannot see stock thinner than its ray pitch (a few tenths of a
-/// millimetre at most): a hop lower than that can graze one at link feed.
+/// Nominal hop height above a level, before accounting for the stock grid.
 const HOP_MARGIN: f64 = 0.5;
 /// A floor route no longer than this many tool radii is a hop: it is
 /// tried first whatever a retract would take.
@@ -110,6 +107,8 @@ pub(super) struct Heights<'a> {
     pub(super) blank_top: f64,
     /// Above the blank by the linking clearance.
     pub(super) above_blank: f64,
+    /// Reserve for thin stock at the level top between sampled rays.
+    pub(super) travel_clearance: f64,
     /// Rapids across are allowed at or above this.
     pub(super) rapid_floor: f64,
     /// The operation's retract height: no transfer runs below it.
@@ -253,7 +252,7 @@ fn choose(
             decisive: None,
         };
     }
-    let just_above = level.top + HOP_MARGIN;
+    let just_above = level.top + HOP_MARGIN.max(heights.travel_clearance);
     let mut lifts: Vec<Vec<PathPoint>> = Vec::new();
     let mut travels = vec![heights.above_blank];
     if heights.rapid_floor > heights.above_blank {
@@ -788,6 +787,7 @@ mod tests {
         Heights {
             blank_top: 0.0,
             above_blank: 3.0,
+            travel_clearance: 0.0,
             rapid_floor: 3.0,
             retract: None,
             feed: None,
@@ -1019,6 +1019,37 @@ mod tests {
             .into_iter()
             .next()
             .unwrap()
+    }
+
+    #[test]
+    fn hops_clear_a_coarse_grid_while_a_cut_floor_route_stays_down() {
+        let stock = DexelStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::splat(-4.0),
+                max: Point3::splat(4.0),
+            }),
+            DexelSettings {
+                spacing: Some(1.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let travel_clearance = chipwise_camcore::link::travel_clearance(Some(&stock), 0.01);
+        let heights = Heights {
+            travel_clearance,
+            ..heights()
+        };
+        let level = level();
+        let from = Some(at([0.0, 0.0], level.depth, MoveKind::Cut));
+        let to = [6.0, 0.0];
+        let choices = arrivals(from, to, level.depth, &level, heights, Some(&[to]));
+        assert!(choices[0].iter().all(|p| p.z_chart_depth == level.depth));
+        let low = choices[1..]
+            .iter()
+            .map(|path| path.iter().find(|p| p.xy() == to).unwrap().z_chart_depth)
+            .fold(f64::INFINITY, f64::min);
+        let required = 0.5 * 3.0_f64.sqrt() + 0.01;
+        assert!((low - level.top - required).abs() < 1e-9, "{low}");
     }
 
     /// #283: a hop stays down. A floor route longer than a hop goes first
