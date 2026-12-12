@@ -614,18 +614,7 @@ impl Context<'_> {
             return Err(LoweringError::WorkLimit { at: at.clone() });
         }
         let steps = (required as usize).max(1);
-        let at_fraction = |fraction| {
-            let command = movement.at(fraction);
-            let pose = tip(command);
-            let solved = self
-                .kin
-                .joints_for_tip(pose.to_array(), command, self.gauge);
-            let offset = self.offset.unwrap_or_default();
-            let reference = Vec3::from_array([solved[0], solved[1], solved[2]])
-                + Vec3::from_array(offset)
-                + crate::profile::zero_spindle().get() * self.gauge;
-            (pose, reference)
-        };
+        let at_fraction = |fraction| self.carriage_point(movement.at(fraction));
         let mut max_slope = [0.0_f64; 3];
         let mut previous = at_fraction(0.0);
         self.check_travel(at, previous)?;
@@ -654,6 +643,37 @@ impl Context<'_> {
         // angular feed words. Achievable timing uses the shared TCP trace.
         let derivative_pad = curvature / (2.0 * steps as f64);
         Ok(max_slope.map(|slope| slope + derivative_pad))
+    }
+
+    fn carriage_point(&self, command: Joints) -> (Point3, Vec3) {
+        let pose = tip(command);
+        let solved = self
+            .kin
+            .joints_for_tip(pose.to_array(), command, self.gauge);
+        let reference = tip(solved)
+            + Vec3::from_array(self.offset.unwrap_or_default())
+            + crate::profile::zero_spindle().get() * self.gauge;
+        (pose, reference)
+    }
+
+    /// Necessary endpoint test for branch selection. The emitted motion
+    /// still needs the full trace check between endpoints.
+    pub(super) fn branch_in_travel(
+        &self,
+        state: &State,
+        at: &Location,
+        blocker: &mut Option<LoweringError>,
+    ) -> bool {
+        if self.offset.is_none() || self.machine.rotaries().is_empty() {
+            return true;
+        }
+        match self.check_travel(at, self.carriage_point(state.joints)) {
+            Ok(()) => true,
+            Err(error) => {
+                blocker.get_or_insert(error);
+                false
+            }
+        }
     }
 
     fn check_travel(

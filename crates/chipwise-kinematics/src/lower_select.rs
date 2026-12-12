@@ -516,6 +516,9 @@ pub(super) fn select(
         if initial_is_entry && initial.is_some_and(|start| !start.matches(&state)) {
             continue;
         }
+        if !ctx.branch_in_travel(&state, &first.at, &mut machine_blocker) {
+            continue;
+        }
         if let Some(start) = initial.filter(|start| ctx.changes_winding(start, &state)) {
             let via = ctx.generated_clearance(start.pose, state.pose);
             if !ctx.rewind_is_clear(start, &state, via, &first.at, &mut machine_blocker)? {
@@ -594,7 +597,9 @@ pub(super) fn select(
             };
             found_target |= !candidates.is_empty();
             for state in candidates {
-                if regular(ctx, to.arrival, start, &state) {
+                if regular(ctx, to.arrival, start, &state)
+                    && ctx.branch_in_travel(&state, &to.at, &mut machine_blocker)
+                {
                     let via = reposition.filter(|_| ctx.changes_winding(start, &state));
                     let retained = ctx.retain_label(
                         &mut labels,
@@ -657,12 +662,16 @@ pub(super) fn select(
                 for alternate in
                     ctx.candidates(from, anchor_bases, path.state.joints, None, reuse_clearance)?
                 {
-                    if path.state.matches(&alternate) {
+                    if path.state.matches(&alternate)
+                        || !ctx.branch_in_travel(&alternate, &from.at, &mut machine_blocker)
+                    {
                         continue;
                     }
                     let mut clear = None;
                     for state in ctx.candidates(to, &bases, alternate.joints, hold, false)? {
-                        if !regular(ctx, to.arrival, &alternate, &state) {
+                        if !regular(ctx, to.arrival, &alternate, &state)
+                            || !ctx.branch_in_travel(&state, &to.at, &mut machine_blocker)
+                        {
                             continue;
                         }
                         let retained = ctx.retain_label(
