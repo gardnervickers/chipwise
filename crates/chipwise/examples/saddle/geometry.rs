@@ -51,7 +51,7 @@ pub(super) fn diversify(frames: &mut [Frame]) {
     }
 }
 
-fn fixtures() -> [(&'static str, &'static [u8], Coupon); 9] {
+pub(super) fn fixtures() -> [(&'static str, &'static [u8], Coupon); 9] {
     macro_rules! patch {
         ($name:literal,$k:expr,$b:expr,$l:expr) => {
             (
