@@ -129,3 +129,68 @@ fn slot_strategy_keeps_the_open_pocket_floor_in_saved_jobs() {
             .any(|target| { target["kind"] == "slot" && target["width"] == json!(12.0) })
     );
 }
+
+/// The keyway is underneath a turned bar. Its two ends climb to the crown,
+/// while the sides stop lower on the cylinder. Pick only the floor.
+#[test]
+fn a_picked_square_keyway_on_a_round_journal_plans_as_a_slot() {
+    let part = analyse_step(include_bytes!(
+        "../../../cam/fixtures/coupons/bar-flat-keyway.step"
+    ))
+    .unwrap();
+    let floor = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| {
+            f["kind"] == "plane"
+                && f["centroid"][2]
+                    .as_f64()
+                    .is_some_and(|z| (z + 5.).abs() < 1e-6)
+        })
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let mut setup = chipwise_cam::Setup::default();
+    setup.suggest = false;
+    setup.axes.z = chipwise_cam::SetupAxis::along([0., 0., -1.]);
+    let op = Operation {
+        id: "f822f54b-2018-44ff-9469-068484b99af8".into(),
+        setup: setup.id.clone(),
+        targets: Some(chipwise_cam::OperationTargets {
+            faces: vec![floor],
+            ..Default::default()
+        }),
+        ..Operation::new(OpKind::Slot)
+    };
+    let job = Job {
+        workholding: Some(chipwise_cam::Workholding::None),
+        setups: vec![setup],
+        operations: vec![op],
+        ..Job::default()
+    };
+    let registry = wavefront::registry();
+    let planned = Planner::default()
+        .plan_preview_with_registry(&part, job, registry)
+        .unwrap();
+    let slot = &planned.plan["setups"][0]["operations"][0];
+    assert_eq!(slot["ends"], json!(["square", "square"]), "{slot}");
+    assert_eq!(slot["target_faces"], json!([floor]));
+    assert!((slot["width"].as_f64().unwrap() - 3.).abs() < 1e-5);
+    assert!((slot["length"].as_f64().unwrap() - 8.).abs() < 1e-5);
+    let depth = slot["rim_z"].as_f64().unwrap() - slot["floor_z"].as_f64().unwrap();
+    let tolerance = part.mesh["deflection_mm"].as_f64().unwrap();
+    assert!(
+        (1. - 1e-6..=1. + tolerance + 1e-6).contains(&depth),
+        "{depth} ±{tolerance}, {slot}"
+    );
+    let result = &planned.operation_outcomes[0];
+    assert_eq!(result["status"], "planned", "{result:?}");
+    assert!(
+        registry
+            .plan_operation(&planned, slot["id"].as_str().unwrap())
+            .unwrap()
+            .cutting_length()
+            > 0.
+    );
+}
