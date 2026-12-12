@@ -1158,6 +1158,41 @@ fn a_plan_cached_under_one_stock_builder_is_not_reused_under_another() {
 }
 
 #[test]
+fn a_shared_planner_keys_paths_on_the_host_machine_snapshot() {
+    let test = Coupon::new();
+    let ids = test.ids.each_ref().map(String::as_str);
+    let job = |blend| {
+        let mut record = chipwise_kinematics::profiles::named("xyz")
+            .unwrap()
+            .machine()
+            .clone();
+        record.name = "host-mill".into();
+        // Identical feed profiles and job bytes, different controller motion.
+        record.controller_blend = Some(chipwise_tools::ControllerBlend::Tolerance(blend));
+        let model = chipwise_kinematics::MachineModel::from_machine(&record).unwrap();
+        let mut job = test.job.clone();
+        job.machine = record.name;
+        job.machine_catalog = Some(crate::MachineCatalog::new(vec![model]).unwrap());
+        job
+    };
+    let mut planner = Planner::with_stock_cache_bytes(0);
+    assert_eq!(planner.operations.commits.max_bytes, 0);
+    assert!(planner.operations.commits.tiles().is_none());
+    let first = job(0.01);
+    let second = job(0.02);
+    assert_eq!(
+        serde_json::to_vec(&first).unwrap(),
+        serde_json::to_vec(&second).unwrap()
+    );
+    test.plan_final(&mut planner, &first);
+    test.assert_calls(&ids);
+    test.plan_final(&mut planner, &second);
+    test.assert_calls(&ids);
+    test.plan_final(&mut planner, &job(0.01));
+    test.assert_calls(&[]);
+}
+
+#[test]
 fn a_stock_model_that_shares_nothing_is_charged_its_whole_size() {
     let blank = StockBlank::Box(Aabb3 {
         min: Point3::ZERO,
@@ -1166,7 +1201,7 @@ fn a_stock_model_that_shares_nothing_is_charged_its_whole_size() {
     let stock = AnalyticStock::new(blank, 0.01).unwrap();
     let bytes = StockSnapshot::estimated_bytes(&stock);
     assert!(bytes > 0);
-    let mut cache = CommitCache::default();
+    let mut cache = CommitCache::new(1024);
     cache.retain_stock(&stock);
     cache.retain_stock(&stock);
     assert_eq!(cache.bytes, 2 * bytes);

@@ -984,6 +984,10 @@ pub struct Job {
     pub units: String,
     pub material: String,
     pub machine: String,
+    /// Runtime machine definitions retained for lowering and replay. The
+    /// standalone planner uses its configured directory when absent.
+    #[serde(skip)]
+    pub machine_catalog: Option<crate::MachineCatalog>,
     pub machine_overrides: MachineOverrides,
     pub tools: ToolSelection,
     pub prefs: JobPreferences,
@@ -1033,6 +1037,7 @@ impl Default for Job {
             units: "mm".into(),
             material: DEFAULT_MATERIAL.into(),
             machine: DEFAULT_MACHINE.into(),
+            machine_catalog: None,
             machine_overrides: MachineOverrides::default(),
             tools: ToolSelection::default(),
             prefs: JobPreferences::default(),
@@ -1133,7 +1138,8 @@ impl Job {
     pub fn rigid_tapping(&self) -> bool {
         self.machine_overrides.rigid_tap.unwrap_or_else(|| {
             self.rigid_tap
-                || crate::catalogs::machine_profile(&self.machine)
+                || self
+                    .machine_definition()
                     .is_ok_and(|machine| machine.rigid_tapping)
         })
     }

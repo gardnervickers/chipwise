@@ -1,23 +1,20 @@
-//! The machines a job can name beside the bundled ones.
+//! Machine definitions for one or more [crate::Engine] instances.
 //!
-//! The catalog is one per process. A host installs its machines once,
-//! before it makes its first [crate::Engine]; an engine made without that
-//! plans on the bundled machines alone. The library never reads the
-//! environment for them.
+//! Set [crate::EngineOptions::machines] before making an engine. Its plans
+//! keep the selected catalog, including loaded meshes. Engines never consult
+//! the standalone application's machine directory.
 
 use std::path::Path;
 
+pub use chipwise_cam::MachineCatalog as Catalog;
 pub use chipwise_kinematics::MachineModel;
 
 use crate::Error;
 
-/// Add `machines` to the bundled ones for this process. Each needs a name
-/// no bundled or other installed machine has.
-///
-/// Fails after an [crate::Engine] exists or a second time: plans already
-/// made, and their cached results, name machines from the catalog in use.
-pub fn install(machines: Vec<MachineModel>) -> Result<(), Error> {
-    chipwise_cam::install_machines(machines).map_err(Error::Catalog)
+/// Freeze extra machines for an engine. Names must be unique and must
+/// not shadow a bundled name or alias.
+pub fn catalog(machines: Vec<MachineModel>) -> Result<Catalog, Error> {
+    Catalog::new(machines).map_err(Error::Catalog)
 }
 
 /// Read the machine profiles of a directory, with the body meshes each

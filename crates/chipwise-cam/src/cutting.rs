@@ -200,8 +200,12 @@ pub fn external_machine_fingerprint() -> Result<Option<&'static str>, String> {
 }
 
 pub fn machine_profile(id: &str) -> Result<MachineProfile, String> {
-    serde_json::from_value(json!(crate::catalogs::machine_profile(id)?))
-        .map_err(|error| format!("machine profile {id:?}: {error}"))
+    feeds_profile(crate::catalogs::machine_profile(id)?)
+}
+
+pub fn feeds_profile(machine: &chipwise_tools::Machine) -> Result<MachineProfile, String> {
+    serde_json::from_value(json!(machine))
+        .map_err(|error| format!("machine profile {:?}: {error}", machine.name))
 }
 
 /// Travel and rapid limits from the machine catalog.
