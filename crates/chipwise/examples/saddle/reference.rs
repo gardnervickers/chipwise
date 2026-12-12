@@ -76,8 +76,30 @@ pub fn measure(
     trial: &super::Trial,
     top: f64,
 ) -> Result<Value, String> {
+    let segments = chords(setup, &setup.motion().moves, spacing, top)?;
+    let relief = trial.target.map(|h| {
+        super::relief::measure(
+            &segments,
+            r,
+            trial.pitch,
+            h,
+            |x, y| trial.coupon.design(x, y),
+            spacing / 50.,
+        )
+    });
+    Ok(
+        json!({"relief":relief,"spacing_mm":spacing,"grid_mm":CELL,"grids":[sample(&segments,r,0.5,trial.coupon,top),sample(&segments,r,0.25,trial.coupon,top)]}),
+    )
+}
+
+pub(super) fn chords(
+    setup: &Simulation,
+    moves: &[chipwise_sim::motion::JointMove],
+    spacing: f64,
+    top: f64,
+) -> Result<Vec<(Point, Point)>, String> {
     let mut segments = Vec::new();
-    for motion in &setup.motion().moves {
+    for motion in moves {
         if motion.is_non_cutting() || motion.tool.is_none() {
             continue;
         }
@@ -97,21 +119,9 @@ pub fn measure(
         }
     }
     if segments.is_empty() {
-        return Err("no decoded motion reaches the blank".into());
+        return Err("no sampled motion reaches the blank".into());
     }
-    let relief = trial.target.map(|h| {
-        super::relief::measure(
-            &segments,
-            r,
-            trial.pitch,
-            h,
-            |x, y| trial.coupon.design(x, y),
-            spacing / 50.,
-        )
-    });
-    Ok(
-        json!({"relief":relief,"spacing_mm":spacing,"grid_mm":CELL,"grids":[sample(&segments,r,0.5,trial.coupon,top),sample(&segments,r,0.25,trial.coupon,top)]}),
-    )
+    Ok(segments)
 }
 
 #[cfg(test)]
