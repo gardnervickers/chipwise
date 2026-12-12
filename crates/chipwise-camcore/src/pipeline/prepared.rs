@@ -472,6 +472,17 @@ fn axis_key(axis: Unit3) -> [u64; 3] {
     axis.get().to_array().map(f64::to_bits)
 }
 
+/// Points on one chart level can project back to slightly different
+/// heights on a tilted axis. Use a sub-micron bin for lookup only.
+/// The certificate is built at the original height and checks both
+/// unrounded endpoints. An inconclusive result still takes the sweep.
+fn level_key(axis: Unit3, from: Point3, to: Point3) -> Option<i64> {
+    const BIN_MM: f64 = 1e-8;
+    let a = from.dot(axis.get());
+    let b = to.dot(axis.get());
+    ((a - b).abs() <= BIN_MM).then(|| (a / BIN_MM).round() as i64)
+}
+
 struct Walk<'a> {
     checker: ClearanceChecker<'a>,
     sweep: SweepOptions,
@@ -483,7 +494,7 @@ struct Walk<'a> {
     /// Moves committed to the stock in runs, for the timing report.
     batched: usize,
     /// Fixed-scene certificates by tool axis and tip height.
-    levels: HashMap<([u64; 3], u64), Option<LevelCertificate<'a>>>,
+    levels: HashMap<([u64; 3], i64), Option<LevelCertificate<'a>>>,
 }
 
 impl Walk<'_> {
@@ -503,14 +514,17 @@ impl Walk<'_> {
         let curve = |leg: &PreparedLeg| FixedAxisCurve::new(leg.curve(), axis);
         // Moves at one height share a certificate against the fixed scene.
         let level_of = |leg: &PreparedLeg| {
-            let (a, b) = (leg.from.dot(axis.get()), leg.to.dot(axis.get()));
-            (leg.turn.is_none() && a == b).then_some(a)
+            if leg.turn.is_some() {
+                return None;
+            }
+            level_key(axis, leg.from, leg.to).map(|height| (axis_key(axis), height))
         };
         for leg in legs {
-            if let Some(height) = level_of(leg) {
-                self.levels
-                    .entry((axis_key(axis), height.to_bits()))
-                    .or_insert_with(|| self.checker.level_certificate(axis, height));
+            if let Some(key) = level_of(leg) {
+                self.levels.entry(key).or_insert_with(|| {
+                    self.checker
+                        .level_certificate(axis, leg.from.dot(axis.get()))
+                });
             }
         }
         let levels = &self.levels;
@@ -527,7 +541,7 @@ impl Walk<'_> {
                     let curve = curve(leg);
                     let mut findings = LegFindings::new(keep_collisions);
                     let certified = level_of(leg)
-                        .and_then(|height| levels.get(&(axis_key(axis), height.to_bits())))
+                        .and_then(|key| levels.get(&key))
                         .and_then(Option::as_ref)
                         .is_some_and(|level| level.move_clear(leg.from, leg.to));
                     if certified {
@@ -1003,4 +1017,27 @@ fn certify_gouge(
         .swept_gouge(curve, sweep)
         .map_err(|e| Witness::unknown(leg.from, e))?;
     Witness::report(curve, label, result.status, |report| (report.depth, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tilted_level_uses_one_certificate_across_projection_roundoff() {
+        let axis = Unit3::new(Point3::new(0.0, -8.0, 15.0)).unwrap();
+        let along = axis.get().cross(Point3::X);
+        let point = |y: f64| axis.get() * -2.75 + along * y;
+        let key = level_key(axis, point(0.0), point(1.0)).unwrap();
+        for i in -50..50 {
+            let y = f64::from(i);
+            assert_eq!(level_key(axis, point(y), point(y + 1.0)), Some(key));
+        }
+        let higher = axis.get() * 0.001;
+        assert_ne!(
+            level_key(axis, point(0.0) + higher, point(1.0) + higher),
+            Some(key)
+        );
+        assert_eq!(level_key(axis, point(0.0), point(1.0) + higher), None);
+    }
 }
