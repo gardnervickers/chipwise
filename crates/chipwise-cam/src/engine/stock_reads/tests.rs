@@ -442,29 +442,45 @@ fn cumulative_evidence_overflow_discards_the_whole_log() {
 }
 
 /// Trial commits chained on each result, as a rest rough over a fin field
-/// makes them: a short chain is replayed, one past the depth limit keeps no
-/// log instead of nesting records deeper than a stack can walk.
+/// makes them (#379 chained about 2400). Sealing, replaying and dropping
+/// the record walk the chain in a loop, so a chain far deeper than a
+/// small stack could recurse through keeps its log and is replayed to its
+/// last question.
 #[test]
-fn a_chain_of_trial_commits_past_the_depth_limit_keeps_no_log() {
-    let blank = block();
-    let chain = |commits: usize| {
-        log(&blank, |stock| {
-            let mut after = stock
+fn a_deep_chain_of_trial_commits_is_recorded_and_replayed_without_recursing() {
+    const TRIALS: usize = 5000;
+    let far = Point3::new(23.0, 10.0, 8.0);
+    let chain = move |blank: &DexelStock, reads: &Reads| {
+        let view = Recorder::new(blank, reads);
+        let mut after = view
+            .commit(&slot(7.0), &tools(), CommitOptions::default())
+            .unwrap();
+        for _ in 1..TRIALS {
+            after = after
                 .commit(&slot(7.0), &tools(), CommitOptions::default())
                 .unwrap();
-            for _ in 1..commits {
-                after = after
-                    .commit(&slot(7.0), &tools(), CommitOptions::default())
-                    .unwrap();
-            }
-        })
+        }
+        assert!(after.occupied(far).unwrap().inside);
     };
-    let short = chain(3).expect("a short chain is replayed");
-    assert!(short.holds(&blank));
-    assert!(short.holds(&cut(&blank, 23.0)));
-    assert!(chain(MAX_TRIAL_DEPTH).is_some());
-    assert!(chain(MAX_TRIAL_DEPTH + 1).is_none());
-    assert!(chain(4 * MAX_TRIAL_DEPTH).is_none());
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let blank = block();
+            let reads = Reads::new();
+            chain(&blank, &reads);
+            let log = reads.finish().expect("a deep chain keeps its log");
+            assert!(log.holds(&blank));
+            assert!(log.holds(&cut(&blank, 12.0)), "a cut beside the slot");
+            assert!(
+                !log.holds(&cut(&blank, 23.0)),
+                "the last trial's question sees the cut at X 23"
+            );
+            // An abandoned record drops without recursing too.
+            chain(&blank, &Reads::new());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
