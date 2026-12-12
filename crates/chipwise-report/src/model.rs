@@ -22,6 +22,7 @@ mod holds;
 mod readiness;
 
 pub use holds::{Hold, HoldCause, HoldSetup, HoldTarget};
+pub use readiness::Warning;
 
 #[derive(Debug, Serialize)]
 pub struct SheetModel {
@@ -42,6 +43,10 @@ pub struct SheetModel {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_length_note: Option<&'static str>,
     pub checks: Vec<Tagged>,
+    /// Each warning the sheet shows once, by its cause and target. The
+    /// checks word each, beside its operation where that row shows it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Warning>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<chipwise_finding::FindingEvidence>,
     pub setups: Vec<SetupPage>,
@@ -2671,7 +2676,7 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("");
-    let mut checks = readiness::checks(input);
+    let (mut checks, warnings) = readiness::checks(input);
     let holds = holds::holds(input);
     let status = status(input, &holds, &mut checks);
     readiness::cap_checks(&mut checks);
@@ -2755,6 +2760,7 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
             .and_then(|post| post.setup_tools.as_ref())
             .map(|_| "G43 uses the H registers listed for each cutter."),
         checks,
+        warnings,
         findings,
         pages: setups.len() + 1,
         setups,

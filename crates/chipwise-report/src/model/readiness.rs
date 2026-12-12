@@ -5,7 +5,7 @@ use chipwise_finding::code;
 use super::holds::{self, Hold, HoldCause};
 use super::{
     check_tag, current_post, field, first, matching, op_name, op_number, op_status,
-    problem_on_sheet, Tagged,
+    problem_on_sheet, verification_is_current, Tagged,
 };
 use crate::format::sentence;
 use crate::input::{
@@ -172,12 +172,19 @@ fn covered_operation_group(job: &Job, note: &NoteDetails, count: usize) -> bool 
             .all(|target| covered_operation_target(job, note, target))
 }
 
-pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
+mod warnings;
+pub use warnings::Warning;
+
+/// The check lines, and the warnings they word, from one projection.
+pub(super) fn checks(input: &ReportInput) -> (Vec<Tagged>, Vec<Warning>) {
     let job = &input.job;
+    // Readiness targets name rows of the job's own revision.
     let problems = input
         .verify
         .as_ref()
+        .filter(|verify| verification_is_current(verify, job.rev))
         .map_or(&[][..], |v| v.problems.as_slice());
+    let warnings = warnings::collect(job, problems);
     let mut checks = CheckNotes::default();
     if let Some(post) = current_post(input) {
         for check in &post.checks {
@@ -185,7 +192,7 @@ pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
             checks.add(tag, &check.text, 1);
         }
     }
-    for note in &job.readiness.notes {
+    for (index, note) in job.readiness.notes.iter().enumerate() {
         let tag = check_tag(note.status(), "Note");
         let Note::Details(details) = note else {
             checks.add(tag, note.text(), 1);
@@ -195,6 +202,12 @@ pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
         if details.kind == "coolant_fallback"
             || (details.targets().is_empty() && plan_leftover(details, None))
         {
+            continue;
+        }
+        if warnings::applies(details) {
+            for warning in warnings.iter().filter(|w| w.listed_at(index)) {
+                checks.add(tag, &warning.text, warning.line_count());
+            }
             continue;
         }
         let targets = details.targets();
@@ -240,7 +253,7 @@ pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
             checks.add("Note", &problem_on_sheet(job, problem, false), 1);
         }
     }
-    checks.finish()
+    (checks.finish(), warnings)
 }
 
 impl<'a> Operation<'a> {

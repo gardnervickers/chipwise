@@ -448,6 +448,19 @@ text. A finding also carries its original evidence. References from the
 export and its files share one entry per setup and cause. A superseded post
 contributes no holds.
 
+The setup sheet JSON also lists readiness warnings in `warnings` when
+present. Each entry names its kind and available targets such as `setup`,
+`op`, `fixture`, `field` or `feature`. Planner codes and measured tool
+limits travel with the target. A local `problem` number refers only to
+this job revision. When current verification links it to a finding,
+`finding` carries that identity. Multiple targets can share a finding.
+
+The printed checks may group equal lines, move a note to an operation or
+limit the number shown. The JSON retains the individual targets. A warning
+without targets can carry a `count`. Use the job readiness state for the
+overall status. The shorter `export.warnings` list is a display summary
+from Issues and does not supply additional setup sheet targets.
+
 When nothing is released, `chipwise-cam post` and the library's
 `Error::Blocked` list every hold of every held setup with its setup and,
 for a finding, its toolpath, program line and witness point. Each
