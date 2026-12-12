@@ -1437,3 +1437,83 @@ fn spline_chords_use_only_the_tessellation_share_the_path_left() {
         Err(LoweringError::Tessellation { .. })
     ));
 }
+
+#[test]
+fn rotary_branch_anticipates_carriage_travel_late_in_the_pass() {
+    use chipwise_contact::ClearanceScene;
+    use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+    use chipwise_kinematics::MachinePoseClearance;
+
+    // The seeded inverse prefers (-30,180), but (+30,0) costs less
+    // rotary time. Both reach the first half. Only one finishes the cut.
+    let machine = profiles::named("xyzac-table-table")
+        .unwrap()
+        .without_bodies();
+    let start = ac_joints(Point3::ZERO, 30., 110.);
+    let setup = Setup {
+        start_joints: Some(start),
+        work_offset: Some([490.0, 0.0, 0.0]),
+        gauge_lengths: [("ball".into(), 50.0)].into(),
+        ..Default::default()
+    };
+    let kin = machine.kinematics(&setup).unwrap();
+    let samples: Vec<_> = [0., 5., 10., 15., 20.]
+        .into_iter()
+        .map(|x| {
+            cut(
+                Point3::new(x, 0., 0.),
+                ac_axis(kin.as_ref(), 30. + x / 2., 0.),
+            )
+        })
+        .collect();
+    let job = path(vec![simultaneous(samples.clone())]);
+    let tool = Assembly::new(
+        Cutter::new(CutterShape::Ball { diameter: 6.0 }, 12.).unwrap(),
+        AssemblyGeometry {
+            stickout: 30.,
+            shank_diameter: 6.,
+            neck: None,
+            gauge_length: Some(50.),
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let scene = ClearanceScene::new();
+    let oracle = MachinePoseClearance::new(&machine, &setup, "ball", &tool, &scene, None, start)
+        .unwrap()
+        .unwrap();
+    let poses = samples.iter().map(|sample| (sample.tip, sample.axis));
+    assert!(
+        oracle
+            .path_hit_from(poses.clone().next().unwrap(), poses)
+            .is_none()
+    );
+    let opts = LowerOptions {
+        allow_rewind: false,
+        ..Default::default()
+    };
+    let result = lower(std::slice::from_ref(&job), &machine, &setup, &opts, None).unwrap();
+    let cuts = motion(&result.items).collect::<Vec<_>>();
+    assert_eq!(cuts.len(), samples.len() - 1);
+    for (movement, pair) in cuts.iter().zip(samples.windows(2)) {
+        for (joints, sample) in [(movement.from, &pair[0]), (movement.to, &pair[1])] {
+            assert_location(tip(joints), sample.tip);
+            assert!(ac_axis(kin.as_ref(), joints[3], joints[5]).angle_to(&sample.axis) < 1e-9);
+            assert!((joints[3] + 30. + sample.tip.x / 2.).abs() < 1e-6);
+            assert!((joints[5] - 180.).abs() < 1e-6);
+            let x = kin.joints_for_tip(sample.tip.to_array(), joints, 50.)[0] + 490.;
+            assert!((x - (490. - sample.tip.x)).abs() < 1e-6);
+        }
+    }
+    // A start already at the first cutting pose locks the physical
+    // branch. Never teleport to the other solution to escape travel.
+    let locked = Setup {
+        start_joints: Some(ac_joints(Point3::ZERO, 30., 0.)),
+        ..setup
+    };
+    let error = lower(&[job], &machine, &locked, &opts, None).unwrap_err();
+    assert!(
+        matches!(error,LoweringError::TravelExceeded {joint:"x",at,position} if at.index==3 && position>500.)
+    );
+}
