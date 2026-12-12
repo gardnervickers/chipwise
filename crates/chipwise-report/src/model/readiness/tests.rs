@@ -299,6 +299,188 @@ fn operation_rows_replace_only_covered_operation_summaries() {
     assert_eq!(model.checks.len(), 3);
 }
 
+/// A job of two operations and two clamps, with these readiness notes and
+/// no verification.
+fn snapshot_only(notes: Value) -> Value {
+    let mut input = posted(notes, json!([]));
+    input["job"]["setups"][0]["ops"] =
+        json!([{"id":"rough","name":"Rough"}, {"id":"finish","name":"Finish"}]);
+    input["job"]["fixtures"] =
+        json!({"items":[{"id":"C1","kind":"clamp","name":"Front"}, {"id":"C2","kind":"clamp"}]});
+    input.as_object_mut().unwrap().remove("verify");
+    input
+}
+
+/// A warning grouped over several fixtures and operations keeps each target,
+/// and its line says where each is. The same target again, worded on its
+/// own, is the same warning; another kind about it is another.
+#[test]
+fn a_warning_about_several_fixtures_and_operations_keeps_each_target() {
+    let clamp = "Clamp keeps the tool off part of this cut";
+    let model = report(snapshot_only(json!([
+        {"kind":"left","severity":"warning","count":3,"text":"3 left notes","detail":clamp,"targets":[
+            {"op":"rough","fixture":"C1"}, {"op":"rough","fixture":"C2"}, {"op":"finish","fixture":"C1"}]},
+        {"kind":"left","severity":"warning","text":"Clamp C1 is in the way of the roughing",
+         "target":{"op":"rough","setup":"top","fixture":"C1"}},
+        {"kind":"vise","severity":"warning","text":"Check the jaw height","target":{"op":"rough","fixture":"C1"}},
+    ])));
+    let checks: Vec<_> = model.checks.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        checks,
+        [
+            "Clamp keeps the tool off part of this cut (setup 1, op 1, clamp C1 Front).",
+            "Clamp keeps the tool off part of this cut (setup 1, op 1, clamp C2).",
+            "Clamp keeps the tool off part of this cut (setup 1, op 2, clamp C1 Front).",
+            "Check the jaw height.",
+        ]
+    );
+    let targets: Vec<_> = model
+        .warnings
+        .iter()
+        .map(|w| (w.kind.as_str(), w.op.as_deref(), w.fixture.as_deref()))
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            ("left", Some("rough"), Some("C1")),
+            ("left", Some("rough"), Some("C2")),
+            ("left", Some("finish"), Some("C1")),
+            ("vise", Some("rough"), Some("C1")),
+        ]
+    );
+    let sheet = serde_json::to_value(&model).unwrap();
+    assert_eq!(
+        sheet["warnings"][1],
+        json!({"kind":"left","setup":"top","op":"rough","fixture":"C2","count":1,
+               "text":"Clamp keeps the tool off part of this cut (setup 1, op 1, clamp C2)."})
+    );
+}
+
+fn contact(fingerprint: &str) -> Value {
+    evidence(Finding {
+        setup: Some("top".into()),
+        op: Some("rough".into()),
+        fingerprint: Some(fingerprint.into()),
+        ..Finding::new(code::TOOL_CONTACT, Class::Collision, Severity::Warning)
+    })
+}
+
+/// A warning of the current verification is its finding, with the identity
+/// the typed findings list: rows of one finding are one, however worded, and
+/// two findings worded alike are two. A replay of another revision names
+/// none of the snapshot's rows, accepted or not.
+#[test]
+fn verified_warnings_reuse_finding_identities_and_stale_rows_name_none() {
+    let words = "Holder touches the clamp";
+    let row = |id: u32, evidence: Value| {
+        json!({"id":id,"kind":"collision","severity":"warning","setup":"top","op":"rough",
+               "text":words,"findingEvidence":evidence})
+    };
+    let mut input = posted(
+        json!([
+            {"kind":"collision","severity":"warning","count":2,"text":"2 collision notes","detail":words,
+             "targets":[{"problem":1,"op":"rough"}, {"problem":3,"op":"rough"}]},
+            {"kind":"collision","severity":"warning","text":"Holder rubs clamp C1",
+             "target":{"problem":2,"op":"rough"}},
+        ]),
+        json!([
+            row(1, contact("a")),
+            row(2, contact("a")),
+            row(3, contact("b"))
+        ]),
+    );
+    let model = report(input.clone());
+    let ids: Vec<_> = model.findings.iter().map(|f| Some(f.id.as_str())).collect();
+    let found: Vec<_> = model
+        .warnings
+        .iter()
+        .map(|w| w.finding.as_deref())
+        .collect();
+    assert_eq!(found.len(), 2);
+    assert_eq!(found, ids);
+    assert_eq!(model.warnings[0].finding_code, Some(code::TOOL_CONTACT));
+    let checks: Vec<_> = model.checks.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(checks, ["Holder touches the clamp (setup 1, op 1) (x2)."]);
+
+    input["verify"]["rev"] = 0.into();
+    input["verify"]["problems"][0]["accepted"] = true.into();
+    let model = report(input);
+    let rows: Vec<_> = model
+        .warnings
+        .iter()
+        .map(|w| {
+            (
+                w.problem.as_deref(),
+                w.finding.as_deref(),
+                w.finding_code.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (Some("1"), None, false),
+            (Some("3"), None, false),
+            (Some("2"), None, false)
+        ]
+    );
+}
+
+/// A warning with nothing typed about it is never the same as another by
+/// its words. Its line is grouped as it reads.
+#[test]
+fn unlocated_warnings_stay_apart_and_read_as_one_counted_line() {
+    let model = report(snapshot_only(json!([
+        {"kind":"limitation","severity":"warning","text":"Coolant through the spindle is not posted"},
+        {"kind":"limitation","severity":"warning","text":"Coolant through the spindle is not posted"},
+        {"kind":"plan","severity":"warning","count":3,"text":"Check the probe cycle"},
+    ])));
+    assert_eq!(model.warnings.len(), 3);
+    assert_eq!(model.warnings[2].count, 3);
+    let checks: Vec<_> = model.checks.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        checks,
+        [
+            "Coolant through the spindle is not posted (x2).",
+            "Check the probe cycle (x3).",
+        ]
+    );
+}
+
+/// An operation's warning is said on its row, not again in the checks.
+/// Stock left is no warning; a thread that was not cut still is.
+#[test]
+fn operation_rows_and_stock_left_keep_their_warnings_off_the_checks() {
+    let model = report(snapshot_only(json!([
+        {"kind":"chip_evacuation","severity":"warning","text":"Rough: Chips pack in the slot",
+         "target":{"op":"rough"}},
+        {"kind":"pocket","severity":"warning","text":"Pocket 1: no toolpath names it",
+         "target":{"feature":"pockets:1","warningCode":"feature_skipped"}},
+        {"kind":"left","severity":"warning","text":"Residual",
+         "target":{"findingCode":"replay.excess","problem":6}},
+        {"kind":"left","severity":"warning","text":"M5 hole is not threaded",
+         "target":{"findingCode":"replay.thread_not_cut","problem":7}},
+    ])));
+    let checks: Vec<_> = model.checks.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(checks, ["M5 hole is not threaded."]);
+    assert_eq!(
+        model.setups[0].ops[0].notes[0].text,
+        "Chips pack in the slot."
+    );
+    let warnings: Vec<_> = model
+        .warnings
+        .iter()
+        .map(|w| (w.kind.as_str(), w.op.as_deref(), w.problem.as_deref()))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            ("chip_evacuation", Some("rough"), None),
+            ("left", None, Some("7"))
+        ]
+    );
+}
+
 #[test]
 fn snapshot_only_uses_replay_codes_on_each_target() {
     let mut input = posted(
@@ -312,4 +494,44 @@ fn snapshot_only_uses_replay_codes_on_each_target() {
     let sheet = report(input);
     assert_eq!(sheet.checks.len(), 1);
     assert_eq!(sheet.checks[0].text, "Missing thread.");
+}
+
+#[test]
+fn one_verified_finding_can_name_multiple_fixtures() {
+    let model = report(posted(
+        json!([{"kind":"collision","severity":"warning","text":"Check the clamps",
+            "targets":[{"op":"rough","problem":1,"fixture":"A"},
+                       {"op":"rough","problem":1,"fixture":"B"},
+                       {"op":"rough","problem":1,"fixture":"A"}]}]),
+        json!([{"id":1, "kind":"collision", "severity":"warning", "op":"rough",
+            "setup":"top", "text":"Check clamps", "findingEvidence":contact("clamps")}]),
+    ));
+    assert_eq!(model.findings.len(), 1);
+    let id = Some(model.findings[0].id.as_str());
+    assert_eq!(
+        model
+            .warnings
+            .iter()
+            .map(|w| (w.fixture.as_deref(), w.finding.as_deref()))
+            .collect::<Vec<_>>(),
+        [(Some("A"), id), (Some("B"), id)]
+    );
+}
+
+#[test]
+fn problem_only_target_resolves_entities_in_its_own_revision() {
+    let mut input = posted(
+        json!([{"kind":"collision","severity":"warning","text":"Check clamp","target":{"problem":1}}]),
+        json!([{"id":1,"kind":"collision","severity":"warning","fixture":"K1",
+           "findingEvidence":contact("vise"),"text":"Check clamp"}]),
+    );
+    let model = report(input.clone());
+    let warning = &model.warnings[0];
+    assert_eq!(warning.setup.as_deref(), Some("top"));
+    assert_eq!(warning.op.as_deref(), Some("rough"));
+    assert_eq!(warning.fixture.as_deref(), Some("K1"));
+    input["verify"]["current"] = false.into();
+    let stale = report(input);
+    let warning = &stale.warnings[0];
+    assert!(warning.setup.is_none() && warning.op.is_none() && warning.fixture.is_none());
 }

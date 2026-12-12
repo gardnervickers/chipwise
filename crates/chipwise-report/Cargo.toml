@@ -5,6 +5,7 @@ edition = "2021"
 description = "Offline setup sheets for Chipwise CAM jobs"
 
 [dependencies]
+chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-finding = { path = "../chipwise-finding" }
 chipwise-gcode = { path = "../chipwise-gcode" }
 serde.workspace = true

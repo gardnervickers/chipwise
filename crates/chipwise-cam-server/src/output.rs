@@ -697,6 +697,95 @@ mod tests {
     }
 
     #[test]
+    fn setup_sheet_keeps_targets_across_grouped_and_stale_warnings() {
+        let job = json!({
+            "rev":11, "file":{"name":"part.step"},
+            "setups":[{"id":"top","ops":[{"id":"face","name":"Face"},{"id":"wall","name":"Wall"}]}],
+            "readiness":{"state":"ready","notes":[
+                {"kind":"vise","severity":"warning","text":"Check the jaw height",
+                 "count":2, "target":{"op":"face","setup":"top"},
+                 "targets":[{"op":"face","setup":"top"},{"op":"wall","setup":"top"}]},
+                {"kind":"left","severity":"warning","text":"Clamp obstructs the path",
+                 "target":{"op":"face","setup":"top","fixture":"near","problem":1}},
+                {"kind":"left","severity":"warning","text":"Clamp obstructs the path",
+                 "target":{"op":"face","setup":"top","fixture":"far","problem":2}}
+            ]}
+        });
+        let warnings = listed(&holds::Issues::new(&job, None), "warn");
+        assert!(!warnings.is_empty());
+        let post = Posted {
+            response: json!({"rev":11,"export":{"eligible":true,"state":"ready","warnings":warnings}}),
+            files: Vec::new(),
+            decisions: Vec::new(),
+            held: Vec::new(),
+        };
+        // Local problem numbers can recur on an unrelated revision.
+        let stale = json!({"rev":10,"current":true,"problems":[
+            {"id":1,"kind":"left","severity":"note","text":"Old stock","setup":"top","op":"face"}
+        ]});
+        for (report, posted) in [(None, None), (None, Some(&post)), (Some(&stale), None)] {
+            let sheet = setup_sheet(job.clone(), report, posted, "", &json!({})).unwrap();
+            let sheet = serde_json::to_value(sheet).unwrap();
+            let warnings = sheet["warnings"].as_array().expect("located warnings");
+            let mut targets: Vec<_> = warnings
+                .iter()
+                .map(|w| {
+                    (
+                        w["setup"].as_str().unwrap(),
+                        w["op"].as_str().unwrap(),
+                        w["fixture"].as_str().unwrap_or_default(),
+                    )
+                })
+                .collect();
+            targets.sort_unstable();
+            assert_eq!(
+                targets,
+                [
+                    ("top", "face", ""),
+                    ("top", "face", "far"),
+                    ("top", "face", "near"),
+                    ("top", "wall", "")
+                ],
+                "{warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn setup_sheet_keeps_each_tool_and_measured_limit() {
+        let target = |tool: &str, observed: f64, text: &str| {
+            json!({
+                "op":"face", "tool":{"id":tool},
+                "cause":{"code":"feeds.spindle_top_speed","observed":observed,
+                         "limit":400.1,"unit":"m/min","spindle_max_rpm":10350.,"text":text}
+            })
+        };
+        let job = json!({
+            "rev":3, "file":{"name":"part.step"},
+            "setups":[{"id":"top","ops":[{"id":"face","name":"Face"}]}],
+            "readiness":{"notes":[{"kind":"speed_limit","text":"Spindle limited",
+                "targets":[target("t1", 195.1, "Limited"), target("t1", 195.1, "Reworded"),
+                           target("t1", 200.0, "Limited"), target("t2", 195.1, "Limited")]}]}
+        });
+        let sheet = setup_sheet(job, None, None, "", &json!({})).unwrap();
+        let sheet = serde_json::to_value(sheet).unwrap();
+        let warnings = sheet["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        for (tool, observed) in [("t1", 195.1), ("t1", 200.0), ("t2", 195.1)] {
+            assert!(
+                warnings.iter().any(|w| {
+                    w["op"] == "face"
+                        && w["tool"]["id"] == tool
+                        && w["cause"]["observed"] == observed
+                        && w["cause"]["limit"] == 400.1
+                        && w["cause"]["code"] == "feeds.spindle_top_speed"
+                }),
+                "{warnings:?}"
+            );
+        }
+    }
+
+    #[test]
     fn setup_sheet_separates_fixture_warnings_from_stock_notes() {
         // The target and wording cannot distinguish a stock observation
         // from the planner's warning that a fixture obstructs a cut.

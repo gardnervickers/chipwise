@@ -9,6 +9,8 @@ mod render;
 mod text;
 
 pub use input::ReportInput;
-pub use model::{build_model, generated_at, Hold, HoldCause, HoldSetup, HoldTarget, SheetModel};
+pub use model::{
+    build_model, generated_at, Hold, HoldCause, HoldSetup, HoldTarget, SheetModel, Warning,
+};
 pub use render::{render_html, render_html_with_text_link, render_json};
 pub use text::render_text;

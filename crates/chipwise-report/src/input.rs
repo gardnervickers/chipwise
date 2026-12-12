@@ -354,9 +354,29 @@ impl NoteDetails {
     }
 }
 
+/// Tool responsible for a measured warning. A region can use a
+/// different cutter from its parent operation.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WarningTool {
+    #[serde(
+        deserialize_with = "identifier",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct NoteTarget {
+    #[serde(deserialize_with = "lenient")]
+    pub tool: Option<WarningTool>,
+    #[serde(deserialize_with = "lenient")]
+    pub cause: Option<chipwise_feeds::Cause>,
     #[serde(deserialize_with = "identifier")]
     pub op: String,
     #[serde(deserialize_with = "identifier")]
@@ -1036,6 +1056,8 @@ pub struct Problem {
     pub op: String,
     #[serde(deserialize_with = "identifier")]
     pub setup: String,
+    #[serde(deserialize_with = "identifier")]
+    pub fixture: String,
     pub line: Option<u64>,
     pub xyz: Option<[f64; 3]>,
     pub what: String,
