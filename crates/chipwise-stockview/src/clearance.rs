@@ -14,7 +14,7 @@ pub use sweep::{
 };
 
 use crate::{
-    Result, StockBlank, StockError, StockModel,
+    Result, StockBlank, StockError, StockModel, StockReadTiles,
     section::{circle_segments, corners},
     views::geometry,
 };
@@ -83,16 +83,20 @@ impl StockDistance<'_> {
     /// use [DistanceSource::bounds] as their enclosing box.
     pub fn cylinder_support(&self, origin: Point3, direction: Unit3) -> Option<f64> {
         let support = self.analytic_cylinder_support(origin, direction);
-        self.record(|| {
-            (
-                SourceRead::CylinderSupport {
-                    origin: point_bits(origin),
-                    direction: point_bits(direction.get()),
-                    support: support.map(f64::to_bits),
-                },
-                Question::CylinderSupport(origin, direction),
-            )
-        });
+        self.record(
+            || {
+                (
+                    SourceRead::CylinderSupport {
+                        origin: point_bits(origin),
+                        direction: point_bits(direction.get()),
+                        support: support.map(f64::to_bits),
+                    },
+                    Question::CylinderSupport(origin, direction),
+                )
+            },
+            // The blank's, which the footprint compares.
+            |_| true,
+        );
         support
     }
 
@@ -101,12 +105,17 @@ impl StockDistance<'_> {
     /// radius of the segment between the ends. Often far tighter than the
     /// corners of [DistanceSource::bounds].
     pub fn round_enclosure(&self) -> Option<(Point3, Point3, f64)> {
-        self.record(|| {
-            (
-                SourceRead::RoundEnclosure(self.round.map(reads::round_bits)),
-                Question::RoundEnclosure,
-            )
-        });
+        self.record(
+            || {
+                (
+                    SourceRead::RoundEnclosure(self.round.map(reads::round_bits)),
+                    Question::RoundEnclosure,
+                )
+            },
+            // The blank's, widened by the sampling error of the grid; the
+            // footprint compares both.
+            |_| true,
+        );
         self.round
     }
 
@@ -296,35 +305,54 @@ impl StockDistance<'_> {
 impl DistanceSource for StockDistance<'_> {
     fn bounds(&self) -> Option<Aabb3> {
         let bounds = self.enclosure();
-        self.record(|| {
-            (
-                SourceRead::Bounds(bounds.map(reads::box_bits)),
-                Question::Bounds,
-            )
-        });
+        self.record(
+            || {
+                (
+                    SourceRead::Bounds(bounds.map(reads::box_bits)),
+                    Question::Bounds,
+                )
+            },
+            // Otherwise the box of the whole boundary.
+            |tiles| {
+                if self.boundary.empty {
+                    tiles.emptiness()
+                } else {
+                    self.boundary.within && tiles.box_within()
+                }
+            },
+        );
         bounds
     }
 
     fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
-        let nearest = self.nearest(point, &self.mesh());
-        self.record(|| {
-            (
-                SourceRead::NearestBoundary {
-                    point: point_bits(point),
-                    nearest: nearest.as_ref().map(|hit| point_bits(hit.point)),
-                },
-                Question::NearestBoundary(point),
-            )
-        });
+        let mesh = self.mesh();
+        let nearest = self.nearest(point, &mesh);
+        self.record(
+            || {
+                (
+                    SourceRead::NearestBoundary {
+                        point: point_bits(point),
+                        nearest: nearest.as_ref().map(|hit| point_bits(hit.point)),
+                    },
+                    Question::NearestBoundary(point),
+                )
+            },
+            |tiles| {
+                boundary_footprint(&mesh, tiles, |tiles| {
+                    nearest.is_some_and(|hit| tiles.nearest(point, hit.point))
+                })
+            },
+        );
         nearest
     }
 
     fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
-        let nearest = match self.mesh() {
+        let mesh = self.mesh();
+        let nearest = match &mesh {
             Mesh::Empty => vec![None; points.len()],
-            failed @ Mesh::Failed(_) => points
+            Mesh::Failed(_) => points
                 .iter()
-                .map(|&point| self.nearest(point, &failed))
+                .map(|&point| self.nearest(point, &mesh))
                 .collect(),
             Mesh::Built(mesh) => {
                 let queries: Vec<_> = points.iter().map(|&point| (point, f64::INFINITY)).collect();
@@ -340,15 +368,26 @@ impl DistanceSource for StockDistance<'_> {
                     .collect()
             }
         };
-        self.record_batch(points, || {
-            (
-                SourceRead::NearestBoundaryBatch {
-                    points: points_digest(points),
-                    nearest: nearest_digest(&nearest),
-                },
-                Question::NearestBoundaryBatch(points.into()),
-            )
-        });
+        self.record_batch(
+            points,
+            || {
+                (
+                    SourceRead::NearestBoundaryBatch {
+                        points: points_digest(points),
+                        nearest: nearest_digest(&nearest),
+                    },
+                    Question::NearestBoundaryBatch(points.into()),
+                )
+            },
+            |tiles| {
+                boundary_footprint(&mesh, tiles, |tiles| {
+                    points
+                        .iter()
+                        .zip(&nearest)
+                        .all(|(&point, hit)| hit.is_some_and(|hit| tiles.nearest(point, hit.point)))
+                })
+            },
+        );
         nearest
     }
 
@@ -366,68 +405,98 @@ impl DistanceSource for StockDistance<'_> {
             visit(triangle);
         });
         let triangles = digest.finish(&result);
-        self.record(|| {
-            (
-                SourceRead::BoundaryCandidates {
-                    bounds: reads::box_bits(*bounds),
-                    triangles,
-                },
-                Question::BoundaryCandidates(*bounds),
-            )
-        });
+        self.record(
+            || {
+                (
+                    SourceRead::BoundaryCandidates {
+                        bounds: reads::box_bits(*bounds),
+                        triangles,
+                    },
+                    Question::BoundaryCandidates(*bounds),
+                )
+            },
+            |tiles| boundary_footprint(&self.mesh(), tiles, |tiles| tiles.boundary(*bounds)),
+        );
         result
     }
 
     fn contains(&self, point: Point3) -> bool {
         let inside = self.model.get().material(point);
-        self.record(|| {
-            (
-                SourceRead::Contains {
-                    point: point_bits(point),
-                    inside,
-                },
-                Question::Contains(point),
-            )
-        });
+        self.record(
+            || {
+                (
+                    SourceRead::Contains {
+                        point: point_bits(point),
+                        inside,
+                    },
+                    Question::Contains(point),
+                )
+            },
+            |tiles| tiles.occupied(&[point]),
+        );
         inside
     }
 
     fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
         let mut inside = vec![false; points.len()];
         self.model.get().material_batch(points, &mut inside);
-        self.record_batch(points, || {
-            (
-                SourceRead::ContainsBatch {
-                    points: points_digest(points),
-                    inside: inside_digest(&inside),
-                },
-                Question::ContainsBatch(points.into()),
-            )
-        });
+        self.record_batch(
+            points,
+            || {
+                (
+                    SourceRead::ContainsBatch {
+                        points: points_digest(points),
+                        inside: inside_digest(&inside),
+                    },
+                    Question::ContainsBatch(points.into()),
+                )
+            },
+            |tiles| tiles.occupied(points),
+        );
         inside
     }
 
     fn outside_radius(&self, point: Point3, distance: f64) -> f64 {
-        let radius = if self.boundary.empty
-            || !point.is_finite()
-            || !distance.is_finite()
-            || distance <= 0.0
-        {
+        let asked = point.is_finite() && distance.is_finite() && distance > 0.0;
+        let radius = if self.boundary.empty || !asked {
             0.0
         } else {
             self.model.get().radius(point, distance).min(distance)
         };
-        self.record(|| {
-            (
-                SourceRead::OutsideRadius {
-                    point: point_bits(point),
-                    distance: distance.to_bits(),
-                    radius: radius.to_bits(),
-                },
-                Question::OutsideRadius(point, distance),
-            )
-        });
+        self.record(
+            || {
+                (
+                    SourceRead::OutsideRadius {
+                        point: point_bits(point),
+                        distance: distance.to_bits(),
+                        radius: radius.to_bits(),
+                    },
+                    Question::OutsideRadius(point, distance),
+                )
+            },
+            |tiles| match (self.boundary.empty, asked) {
+                (true, _) => tiles.emptiness(),
+                (false, true) => tiles.exterior(point, distance),
+                (false, false) => true,
+            },
+        );
         radius
+    }
+}
+
+/// Where a boundary answer was read: `read` on a built boundary, which
+/// [StockReadTiles::boundary] requires to be the native contour, and only
+/// that no material is left on an empty one. An answer from a boundary that
+/// could not be built has no footprint.
+fn boundary_footprint(
+    mesh: &Mesh<'_>,
+    tiles: &mut StockReadTiles,
+    read: impl FnOnce(&mut StockReadTiles) -> bool,
+) -> bool {
+    match mesh {
+        Mesh::Built(_) => read(tiles),
+        Mesh::Empty => tiles.emptiness(),
+        Mesh::Failed(_) => false,
     }
 }
 

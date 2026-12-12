@@ -32,6 +32,30 @@ pub(super) fn mesh(stock: &super::PlanningStock) -> Result<StockMesh, BoundaryBu
     )
 }
 
+/// The number of triangles in [mesh] when it is the contour of the native
+/// lattice, or `None` when [mesh] would be empty, the faced box, a compressed
+/// or coarse contour, or an error. The checks follow [mesh_within] in order.
+///
+/// That contour is one pass through the cells in a fixed order. Each cell's
+/// triangles, their vertex coordinates and their order are fixed by the
+/// classes of its eight corner samples, and each sample's class by the three
+/// rays through it. Two native contours therefore agree on the triangles
+/// near equal rays, and in their relative order, wherever else they differ.
+pub(super) fn native_triangles(stock: &super::PlanningStock) -> Option<usize> {
+    let sim = &stock.stock;
+    if stock.is_empty()
+        || retained_box(sim).is_some()
+        || !fits_lattice_budget(sim.grid.dims, MAX_VOXELS)
+    {
+        return None;
+    }
+    stock
+        .native_patches
+        .get_or_init(|| NativePatches::new(sim.grid))
+        .triangles(sim, &stock.native_patch_budget)
+        .filter(|&count| count > 0)
+}
+
 fn mesh_within(
     sim: &SweptStock,
     box_blank: bool,
@@ -928,6 +952,75 @@ mod tests {
         assert!(contour.signed_distance([2.5, 3.5, 397.5]) < 0.0);
         assert!(contour.signed_distance([200.5, 200.5, 400.5]) < 0.0);
         assert!(contour.signed_distance([200.5, 200.5, 401.5]) > 0.0);
+    }
+
+    #[test]
+    fn the_native_triangle_count_is_given_only_for_the_native_contour() {
+        let size = 16.0;
+        let holes = sparse_box(size);
+        // Counting keeps the slabs, so the mesh afterwards only joins them.
+        let count = holes.native_boundary_triangles();
+        assert!(
+            holes
+                .native_patches
+                .get()
+                .unwrap()
+                .has_retained(holes.stock.grid)
+        );
+        let full = sampled_contour(&holes.stock, holes.stock.grid, None, MAX_VOXELS).unwrap();
+        assert_eq!(count, Some(full.1.len()));
+        assert_eq!(holes.mesh().unwrap(), full);
+        // A cut successor shares untouched slabs and counts its own mesh.
+        let slot = slotted(&holes, size);
+        assert_eq!(
+            slot.native_boundary_triangles(),
+            Some(slot.mesh().unwrap().1.len())
+        );
+        // An uncut box is meshed as the faced box, not the native contour.
+        let above = Pose {
+            tip: [size / 2.0, size / 2.0, 3.0 * size],
+            axis: [0.0, 0.0, 1.0],
+        };
+        let uncut = sweep(
+            &[PoseMove {
+                from: above,
+                to: above,
+                rapid: true,
+                tool: Some(1),
+                op: Some(0),
+                line: 1,
+                t0: 0.0,
+                t1: 1.0,
+            }],
+            StockShape::Box {
+                min: [0.; 3],
+                max: [size; 3],
+            },
+            &BTreeMap::from([(
+                1,
+                vec![ProfileSlab {
+                    z: [0.0, 2.0],
+                    radius: SlabRadius::Linear {
+                        low: 0.5,
+                        high: 0.5,
+                    },
+                    component: Component::Cutter,
+                }],
+            )]),
+            Settings {
+                spacing: Some(1.0),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap()
+        .stock;
+        assert!(retained_box(&uncut.stock).is_some());
+        assert!(!uncut.mesh().unwrap().1.is_empty());
+        assert_eq!(uncut.native_boundary_triangles(), None);
+        // A store holding no slabs counts the same contour.
+        let patches = NativePatches::new(holes.stock.grid);
+        assert_eq!(patches.triangles(&holes.stock, &Default::default()), count);
     }
 
     pub(super) fn sparse_box(size: f64) -> PlanningStock {

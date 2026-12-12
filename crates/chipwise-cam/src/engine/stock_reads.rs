@@ -22,9 +22,9 @@ use chipwise_contact::ContactBackend;
 use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point2, Point3, TriMesh, Unit3};
 use chipwise_stockview::{
     CommitOptions, CommitRecord, ContactHeights, Engagement, EngagementBand, EngagementDensity,
-    Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Presence, ProbeResult, Profile,
-    Region, RestRegion, RoundFootprint, SourceLog, StockDistance, StockError, StockReadTiles,
-    StockScenes, StockSnapshot, StockView, ToolTable, Toolpath,
+    FrozenSourceLog, Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Presence,
+    ProbeResult, Profile, Region, RestRegion, RoundFootprint, SourceLog, StockDistance, StockError,
+    StockReadTiles, StockScenes, StockSnapshot, StockView, ToolTable, Toolpath,
 };
 
 mod inputs;
@@ -45,6 +45,13 @@ const MAX_EVIDENCE_BYTES: usize = 16 * 1024 * 1024;
 // commit record still require the candidate's answers.
 enum Evidence {
     Material(Check),
+    /// Material questions asked of a distance source, and where on the
+    /// planner's snapshot they were read. A candidate snapshot with the same
+    /// material there answers them all without being asked.
+    Footprinted {
+        tiles: Arc<StockReadTiles>,
+        verify: Check,
+    },
     Replay(Check),
     /// A trial commit, and the record of its successor's questions among
     /// the log's records. A planner can commit thousands of trials each on
@@ -74,6 +81,25 @@ impl SizedCheck {
         let bytes = size_of_val(&*verify).saturating_add(heap_bytes);
         Self {
             verify: Evidence::Replay(verify),
+            bytes,
+        }
+    }
+
+    /// The questions and answers of a frozen distance source. `heap_bytes`
+    /// includes its footprint.
+    fn source(
+        log: FrozenSourceLog,
+        ask: impl Fn(&dyn StockView, &FrozenSourceLog) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let heap_bytes = log.retained_bytes();
+        let tiles = log.tiles().cloned();
+        let verify: Check = Box::new(move |stock| ask(stock, &log));
+        let bytes = size_of_val(&*verify).saturating_add(heap_bytes);
+        Self {
+            verify: match tiles {
+                Some(tiles) => Evidence::Footprinted { tiles, verify },
+                None => Evidence::Material(verify),
+            },
             bytes,
         }
     }
@@ -123,6 +149,9 @@ struct Recording {
     checks: Vec<PendingCheck>,
     known_bytes: usize,
     tiles: Option<StockReadTiles>,
+    /// The planner's snapshot with nothing read, for the footprints of its
+    /// distance sources. Kept when [Self::tiles] is lost.
+    unread: Option<StockReadTiles>,
 }
 
 // Dropping a chain of unsealed trial successors one inside the next would
@@ -203,13 +232,31 @@ impl Reads {
         self.enqueue(PendingCheck::Ready(check), bytes, describe);
     }
 
+    /// A distance source's questions. Its footprint, if it has one, joins
+    /// [Recording::tiles] when the log is sealed.
     fn defer(
         &self,
         heap_bytes: usize,
         freeze: impl FnOnce() -> Option<SizedCheck> + Send + 'static,
     ) {
         let bytes = size_of_val(&freeze).saturating_add(heap_bytes);
-        self.enqueue(PendingCheck::Deferred(Box::new(freeze)), bytes, |_| false);
+        self.enqueue(PendingCheck::Deferred(Box::new(freeze)), bytes, |_| true);
+    }
+
+    /// A log for a distance source of the planner's snapshot, keeping
+    /// where it is read when that snapshot has pages.
+    fn source_log(&self) -> SourceLog {
+        let log = SourceLog::bounded(MAX_EVIDENCE_BYTES);
+        let unread = self
+            .recording
+            .lock()
+            .expect("stock read log")
+            .as_ref()
+            .and_then(|recording| recording.unread.clone());
+        match unread {
+            Some(tiles) => log.with_tiles(tiles),
+            None => log,
+        }
     }
 
     fn enqueue(
@@ -248,11 +295,8 @@ impl Reads {
     /// by the cache.
     fn seal(&self) -> Option<ReadLog> {
         let mut root = self.recording.lock().expect("stock read log").take()?;
-        let tiles = root.tiles.take();
+        let mut tiles = root.tiles.take();
         let mut bytes = size_of::<ReadLog>() + 2 * size_of::<usize>();
-        if let Some(tiles) = &tiles {
-            bytes = bytes.saturating_add(2 * size_of::<usize>() + tiles.retained_bytes());
-        }
         let mut records: Vec<Box<[Evidence]>> = vec![Box::default()];
         let mut unsealed = vec![(0, root)];
         while let Some((index, mut recording)) = unsealed.pop() {
@@ -267,7 +311,23 @@ impl Reads {
             for pending in pending {
                 let check = match pending {
                     PendingCheck::Ready(check) => check,
-                    PendingCheck::Deferred(freeze) => freeze()?,
+                    PendingCheck::Deferred(freeze) => {
+                        let check = freeze()?;
+                        // Only the planner's own snapshot has pages.
+                        if index == 0 {
+                            let read = match &check.verify {
+                                Evidence::Footprinted { tiles, .. } => Some(tiles),
+                                _ => None,
+                            };
+                            let joined = read
+                                .zip(tiles.as_mut())
+                                .is_some_and(|(read, tiles)| tiles.include(read));
+                            if !joined {
+                                tiles = None;
+                            }
+                        }
+                        check
+                    }
                     PendingCheck::Trial {
                         replay,
                         bytes,
@@ -293,6 +353,12 @@ impl Reads {
                 checks.push(check.verify);
             }
             records[index] = checks.into();
+        }
+        if let Some(tiles) = &tiles {
+            bytes = bytes.saturating_add(2 * size_of::<usize>() + tiles.retained_bytes());
+            if bytes > MAX_EVIDENCE_BYTES {
+                return None;
+            }
         }
         Some(ReadLog {
             records: records.into(),
@@ -338,20 +404,33 @@ impl ReadLog {
     }
 
     /// Whether this stock answers every recorded question as before.
+    #[cfg(test)]
     pub(crate) fn holds(&self, stock: &dyn StockView) -> bool {
-        self.answers(stock, false)
+        self.answers(stock, None, false)
     }
 
     /// A matching material key certifies the material questions asked of
-    /// the planner's stock, not those asked of trial successors.
-    fn answers(&self, stock: &dyn StockView, same_material: bool) -> bool {
+    /// the planner's stock, not those asked of trial successors. So do the
+    /// pages a distance source read, when `snapshot` holds the same there.
+    fn answers(
+        &self,
+        stock: &dyn StockView,
+        snapshot: Option<&dyn StockSnapshot>,
+        same_material: bool,
+    ) -> bool {
         let mut successors: Vec<(usize, Arc<dyn StockView>)> = Vec::new();
         let holds = |record: usize,
                      stock: &dyn StockView,
+                     snapshot: Option<&dyn StockSnapshot>,
                      same_material: bool,
                      successors: &mut Vec<(usize, Arc<dyn StockView>)>| {
             self.records[record].iter().all(|check| match check {
                 Evidence::Material(check) => same_material || check(stock),
+                Evidence::Footprinted { tiles, verify } => {
+                    same_material
+                        || snapshot.is_some_and(|snapshot| tiles.holds(snapshot))
+                        || verify(stock)
+                }
                 Evidence::Replay(check) => check(stock),
                 Evidence::Trial { replay, successor } => replay(stock).is_some_and(|next| {
                     successors.extend(next.map(|next| (*successor, next)));
@@ -359,11 +438,11 @@ impl ReadLog {
                 }),
             })
         };
-        if !holds(0, stock, same_material, &mut successors) {
+        if !holds(0, stock, snapshot, same_material, &mut successors) {
             return false;
         }
         while let Some((record, stock)) = successors.pop() {
-            if !holds(record, stock.as_ref(), false, &mut successors) {
+            if !holds(record, stock.as_ref(), None, false, &mut successors) {
                 return false;
             }
         }
@@ -385,11 +464,11 @@ impl ReadLog {
         material_key: Option<[u8; 32]>,
     ) -> Option<HeldBy> {
         if material_key.is_some() && material_key == self.material_key {
-            return self.answers(stock, true).then_some(HeldBy::Material);
+            return self.answers(stock, None, true).then_some(HeldBy::Material);
         }
         if self.tiles.as_ref().is_some_and(|tiles| tiles.holds(stock)) {
             Some(HeldBy::Tiles)
-        } else if self.holds(stock) {
+        } else if self.answers(stock, Some(stock), false) {
             Some(HeldBy::Answers)
         } else {
             None
@@ -467,10 +546,11 @@ enum Log<'a> {
 impl<'a> Recorder<'a> {
     pub(crate) fn new(inner: &'a dyn StockSnapshot, reads: &'a Reads) -> Self {
         if let Some(recording) = reads.recording.lock().expect("stock read log").as_mut() {
+            recording.unread = StockReadTiles::for_snapshot(inner);
             recording.tiles = recording
                 .checks
                 .is_empty()
-                .then(|| StockReadTiles::for_snapshot(inner))
+                .then(|| recording.unread.clone())
                 .flatten();
         }
         Self {
@@ -851,22 +931,17 @@ impl StockView for Recorder<'_> {
         if self.reads().full_record || !self.reads().recording() {
             return self.opaque().distance_source();
         }
-        let log = SourceLog::bounded(MAX_EVIDENCE_BYTES);
+        let log = self.reads().source_log();
         let source = self.inner().logged_distance_source(log.clone());
         if source.is_err() {
             self.reads().opaque();
         } else {
             self.reads().defer(0, move || {
-                let log = log.freeze()?;
-                let bytes = log.retained_bytes();
-                Some(SizedCheck::new(
-                    Box::new(move |stock| {
-                        stock
-                            .logged_distance_source(SourceLog::default())
-                            .is_ok_and(|source| log.holds(&source))
-                    }),
-                    bytes,
-                ))
+                Some(SizedCheck::source(log.freeze()?, |stock, log| {
+                    stock
+                        .logged_distance_source(SourceLog::default())
+                        .is_ok_and(|source| log.holds(&source))
+                }))
             });
         }
         source
@@ -876,22 +951,17 @@ impl StockView for Recorder<'_> {
         if self.reads().full_record || !self.reads().recording() {
             return self.opaque().clearance_scenes(backend);
         }
-        let log = SourceLog::bounded(MAX_EVIDENCE_BYTES);
+        let log = self.reads().source_log();
         let scenes = self.inner().logged_clearance_scenes(backend, log.clone());
         if scenes.is_err() {
             self.reads().opaque();
         } else {
             self.reads().defer(0, move || {
-                let log = log.freeze()?;
-                let bytes = log.retained_bytes();
-                Some(SizedCheck::new(
-                    Box::new(move |stock| {
-                        stock
-                            .logged_clearance_scenes(backend, SourceLog::default())
-                            .is_ok_and(|scenes| log.holds(&scenes.source))
-                    }),
-                    bytes,
-                ))
+                Some(SizedCheck::source(log.freeze()?, move |stock, log| {
+                    stock
+                        .logged_clearance_scenes(backend, SourceLog::default())
+                        .is_ok_and(|scenes| log.holds(&scenes.source))
+                }))
             });
         }
         scenes
