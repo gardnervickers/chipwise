@@ -1,6 +1,6 @@
 # Cutting physics at a commanded feed
 
-[The Rust evaluator](../../crates/chipwise-feeds/src/physics.rs) implements fixed-axis lateral milling from known contact (#416). [Programmed replay](../../crates/chipwise-feeds/src/programmed.rs) covers the existing calculator operations (#414). Stock sampling and automatic scheduling (#82) remain future work.
+[The Rust evaluator](../../crates/chipwise-feeds/src/physics.rs) implements fixed-axis lateral milling from known contact (#416). [Programmed replay](../../crates/chipwise-feeds/src/programmed.rs) covers the existing calculator operations (#414). [The standalone load utility](../../crates/chipwise-loads/README.md) replays native toolpaths using StockView and offers local feed suggestions (#417). Automatic scheduling (#82) remains future work.
 
 ## Decision
 

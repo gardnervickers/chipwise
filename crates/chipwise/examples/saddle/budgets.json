@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "axial": {"policy": "Axial", "nominal": 1, "reserve": 2},
+    "slope": {"policy": "Geometry", "nominal": 2, "reserve": 2},
+    "diverse": {"policy": "Diverse", "nominal": 2, "reserve": 2},
+    "six": {"policy": "Six", "nominal": 2, "reserve": 2},
+    "exhaustive": {"policy": "Exhaustive", "nominal": 6, "reserve": 6},
+    "best-two": {"policy": "Six", "nominal": 2, "reserve": 2, "best_of_round": true},
+    "third-chance": {"policy": "Six", "nominal": 3, "reserve": 2}
+  }
+}

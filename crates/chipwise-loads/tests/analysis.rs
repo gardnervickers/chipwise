@@ -1,0 +1,230 @@
+use chipwise_feeds::{
+    ProfileSnapshot,
+    physics::{Contact, Limits, Motion},
+};
+use chipwise_loads::{Calculator, Policy, ReplayConfig, analyze};
+use chipwise_toolpath::{Feed, MachineEvent, Span, SpindleDirection, ToolpathDocument};
+use std::process::Command;
+
+fn input() -> (ProfileSnapshot, ToolpathDocument, ReplayConfig) {
+    (
+        serde_json::from_str(include_str!("../examples/profile.json")).unwrap(),
+        ToolpathDocument::from_json_str(include_str!("../examples/path.json")).unwrap(),
+        serde_json::from_str(include_str!("../examples/stock.json")).unwrap(),
+    )
+}
+
+fn policy() -> Policy {
+    Policy {
+        limits: Limits {
+            max_chip_mm: Some(0.045),
+            max_force_n: Some(105.0),
+            ..Default::default()
+        },
+        feed_cap_mm_min: Some(650.0),
+    }
+}
+
+#[test]
+fn replay_agrees_with_wall_and_independent_stock_volume() {
+    let (p, doc, stock) = input();
+    let before = doc.clone();
+    let analysis = analyze(&p, None, policy(), &doc, stock).unwrap();
+    assert_eq!(doc, before);
+    assert!(analysis.stock.material_fingerprint().is_some());
+    let report = analysis.report;
+    let s = &report.samples;
+    assert!(s.windows(2).all(|pair| pair[1].time_s > pair[0].time_s));
+    let calc = Calculator::new(&p, None, policy()).unwrap();
+    for (item, width_mm) in [(0, 6.35), (2, 1.5), (4, 3.0)] {
+        let row = s
+            .iter()
+            .find(|s| s.item == item && (s.tip_mm[0] - 12.0).abs() < 0.3)
+            .unwrap();
+        let reading = &row.reading;
+        let wall = calc
+            .evaluate(
+                Motion {
+                    rpm: 3000.0,
+                    center_mm_min: 360.0,
+                },
+                Contact::StraightWall {
+                    width_mm,
+                    depth_mm: 2.0,
+                },
+            )
+            .unwrap();
+        let a = reading.loads.unwrap();
+        let b = wall.loads.unwrap();
+        assert!((a.area_mm2 / b.area_mm2 - 1.0).abs() < 0.005);
+        assert!((a.peak_resultant_force_n / b.peak_resultant_force_n - 1.0).abs() < 0.005);
+        assert_eq!(reading.suggested_feed_mm_min.unwrap() > 360.0, item == 2);
+    }
+    assert!(s.iter().any(|s| s.item == 5));
+    for row in s.iter().filter(|r| r.item == 5) {
+        assert_eq!(row.reading.coverage, "air");
+        assert_eq!(row.reading.loads.unwrap().mrr_cm3_min, 0.0);
+        assert!(row.reading.suggested_feed_mm_min.is_none());
+    }
+    let exact = 24.0 * (6.35 + 1.5 + 3.0) * 2.0;
+    assert!((report.predicted_removed_mm3.unwrap() / exact - 1.0).abs() < 0.01);
+    assert!((report.stock_removed_mm3 / exact - 1.0).abs() < 0.01);
+}
+
+#[test]
+fn stock_and_spindle_events_carry_between_operations() {
+    let (p, mut doc, mut stock) = input();
+    stock.rpm = Some(2000.0);
+    let first = &mut doc.toolpaths[0];
+    let Span::ConstantAxis { moves, .. } = &mut first.spans[0] else {
+        unreachable!()
+    };
+    moves.truncate(1);
+    moves[0].feed = Feed::PerRevolution(0.1);
+    let mut second = first.clone();
+    second.op.0 = "repeat".into();
+    first.spans.push(Span::Event(MachineEvent::Spindle {
+        rpm: 3000.0,
+        direction: SpindleDirection::Cw,
+    }));
+    doc.toolpaths.push(second);
+    let report = analyze(&p, None, policy(), &doc, stock).unwrap().report;
+    assert_eq!(report.samples.first().unwrap().feed_mm_min, Some(200.0));
+    assert_eq!(report.samples.last().unwrap().feed_mm_min, Some(300.0));
+    assert!(
+        report
+            .samples
+            .iter()
+            .filter(|s| s.op == "repeat")
+            .all(|s| s.reading.coverage == "air")
+    );
+}
+
+#[test]
+fn incomplete_inputs_never_get_suggestions() {
+    let (p, mut doc, mut stock) = input();
+    let Span::ConstantAxis { moves, .. } = &mut doc.toolpaths[0].spans[0] else {
+        unreachable!()
+    };
+    moves.truncate(1);
+    stock.pitch_mm = 0.25;
+    let report = analyze(&p, None, policy(), &doc, stock).unwrap().report;
+    assert!(
+        report
+            .samples
+            .iter()
+            .any(|s| s.reading.coverage == "unresolved")
+    );
+    assert!(
+        report
+            .samples
+            .iter()
+            .all(|s| s.reading.suggested_feed_mm_min.is_none())
+    );
+    assert!(report.predicted_removed_mm3.is_none());
+    stock.rpm = None;
+    let report = analyze(&p, None, policy(), &doc, stock).unwrap().report;
+    assert!(
+        report
+            .samples
+            .iter()
+            .all(|s| s.reading.coverage == "unsupported" && s.reading.loads.is_none())
+    );
+    doc.toolpaths[0].tool.0 = "wrong-tool".into();
+    assert!(analyze(&p, None, policy(), &doc, stock).is_err());
+}
+
+#[test]
+fn advice_is_rechecked_against_all_limits() {
+    let (mut p, _, _) = input();
+    let wall = Contact::StraightWall {
+        width_mm: 6.35,
+        depth_mm: 2.0,
+    };
+    let motion = Motion {
+        rpm: 3000.0,
+        center_mm_min: 360.0,
+    };
+    let calc = Calculator::new(&p, None, policy()).unwrap();
+    let suggestion = calc
+        .evaluate(motion, wall)
+        .unwrap()
+        .suggested_feed_mm_min
+        .unwrap();
+    assert!(suggestion < 360.0);
+    let at = |feed| {
+        calc.evaluate(
+            Motion {
+                center_mm_min: feed,
+                ..motion
+            },
+            wall,
+        )
+        .unwrap()
+        .status
+    };
+    assert_eq!(at(suggestion), "within_limits");
+    assert_eq!(at(suggestion + 0.01), "exceeds_limits");
+    let mut limits = policy();
+    limits.limits.min_chip_mm = Some(0.04);
+    assert!(
+        Calculator::new(&p, None, limits)
+            .unwrap()
+            .evaluate(motion, wall)
+            .unwrap()
+            .suggested_feed_mm_min
+            .is_none()
+    );
+    limits.limits.max_chip_mm = None;
+    assert!(Calculator::new(&p, None, limits).is_err());
+    let slow = Motion {
+        center_mm_min: 120.0,
+        ..motion
+    };
+    assert_eq!(
+        Calculator::new(&p, None, Policy::default())
+            .unwrap()
+            .evaluate(slow, wall)
+            .unwrap()
+            .suggested_feed_mm_min,
+        Some(120.0)
+    );
+    p.material.chip_thickness_exponent = 1.1;
+    assert!(
+        Calculator::new(&p, None, policy())
+            .unwrap()
+            .evaluate(motion, wall)
+            .unwrap()
+            .suggested_feed_mm_min
+            .is_none()
+    );
+}
+
+#[test]
+fn standalone_wall_needs_no_toolpath_and_invalid_dimensions_fail() {
+    let wall = |step| {
+        Command::new(env!("CARGO_BIN_EXE_chipwise-loads"))
+            .args([
+                "wall",
+                "--profile",
+                "examples/profile.json",
+                "--rpm",
+                "3000",
+                "--feed",
+                "360",
+                "--stepdown",
+                "2",
+                "--stepover",
+                step,
+            ])
+            .output()
+            .unwrap()
+    };
+    let result = wall("1.5");
+    assert!(result.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(v["reading"]["loads"]["mrr_cm3_min"], 1.08);
+    for bad in ["0", "NaN", "7"] {
+        assert!(!wall(bad).status.success());
+    }
+}
