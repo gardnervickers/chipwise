@@ -134,6 +134,9 @@ pub(crate) fn simulation_evidence(
                     })
                 };
                 match &error {
+                    SimulationError::Located(finding) => {
+                        problems.push(crate::simulation::issue(finding))
+                    }
                     SimulationError::Unavailable(message) => {
                         problems.push(unavailable(message.clone()));
                     }

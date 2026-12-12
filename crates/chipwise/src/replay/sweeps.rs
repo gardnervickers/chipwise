@@ -29,10 +29,10 @@ pub(super) fn get_or_build<T>(
     store: Option<&Completed<T>>,
     key: Option<Key>,
     canceled: &AtomicBool,
-    build: impl FnOnce() -> Result<T, String>,
-) -> Result<Arc<T>, ReplayError> {
+    build: impl FnOnce() -> Result<T, SweepError>,
+) -> Result<Arc<T>, SweepError> {
     if canceled.load(Ordering::Relaxed) {
-        return Err(SUPERSEDED.into());
+        return Err(SUPERSEDED.to_owned().into());
     }
     let entry = store.zip(key);
     if let Some((store, key)) = entry

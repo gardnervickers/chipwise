@@ -247,12 +247,69 @@ fn chained_commits_are_bit_identical_and_rollback_keeps_cache() {
         budget: ToleranceBudget::new(1e-18, [1e-20; 5]).unwrap(),
         ..Default::default()
     };
-    assert!(matches!(
-        after.commit(
+    // The bull's outer torus is circular in replay, so it now commits
+    // even when the tolerance would refuse a polygonal approximation.
+    let stock = after
+        .commit(
             &path("bull", "t", vec![lines(Unit3::Z, &nodes)]),
             &tools,
-            options
-        ),
+            options,
+        )
+        .unwrap();
+    assert_eq!(stock.history().last().unwrap().profile_bound_mm, 0.0);
+}
+
+#[test]
+fn concave_commits_charge_the_replay_chord_bound_only_when_it_fits() {
+    use chipwise_cutter::{Profile, ProfilePoint as P, ProfileSegment, SegmentRole};
+    use chipwise_dexel::tool::CONCAVE_CHORD_ERROR;
+    let role = SegmentRole::Cutting;
+    let corner = |radius| {
+        let corner = Profile::new(vec![
+            ProfileSegment::Line {
+                start: P::new(0.0, 0.0),
+                end: P::new(1.0, 0.0),
+                role,
+            },
+            ProfileSegment::Arc {
+                start: P::new(1.0, 0.0),
+                end: P::new(1.0 + radius, radius),
+                center: P::new(1.0 + radius, 0.0),
+                ccw: false,
+                role,
+            },
+            ProfileSegment::Line {
+                start: P::new(1.0 + radius, radius),
+                end: P::new(1.0 + radius, radius + 1.0),
+                role: SegmentRole::NonCutting,
+            },
+        ])
+        .unwrap();
+        assembly(CutterShape::Generic(corner), radius, 1.0 + radius)
+    };
+    // Even an unusually large radius must not quietly exceed the
+    // advertised bound when the shared converter runs out of layers.
+    let huge = chipwise_dexel::tool::RevolvedTool::from(&corner(200_000.0));
+    assert!(matches!(
+        huge.slabs(),
+        Err(chipwise_dexel::tool::ProfileReplayError::ConcaveResolution)
+    ));
+    let tools = table(&[("t", corner(3.0))]);
+    let initial = DexelStock::new(engagement_blank(-6.0), settings(0.5)).unwrap();
+    let cut = path(
+        "corner",
+        "t",
+        vec![lines(Unit3::Z, &[Point3::ZERO, p(1.0, 0.0, 0.0)])],
+    );
+    let mut options = CommitOptions {
+        budget: ToleranceBudget::finishing(),
+        ..Default::default()
+    };
+    let stock = initial.commit(&cut, &tools, options).unwrap();
+    assert_eq!(stock.history()[0].profile_bound_mm, CONCAVE_CHORD_ERROR);
+    options.budget = ToleranceBudget::finishing().scaled_to(0.005).unwrap();
+    assert!(matches!(
+        initial.commit(&cut, &tools, options),
         Err(StockError::UnsupportedProfile { .. })
     ));
 }

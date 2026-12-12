@@ -325,13 +325,15 @@ Run the full versus compact snapshot comparison with
   per-revolution feeds. Dwells advance the clock. Unknown RPM when
   needed returns a typed error.
 - Tool geometry comes from the assembly profile, including shank,
-  holder and optional spindle nose. Linear and on-axis spherical
-  slabs replay exactly. Off-axis meridian arcs chord to one quarter
-  of the unused tessellation budget (capped at a quarter of the stage share), in the meridian plane, with the same
-  geometric deviation after revolution. Extremely fine or
-  unrepresentable subdivisions and conflicting roles on a disc and
-  its supporting slab return `UnsupportedProfile`. The
-  simulator records feed collisions on non-cutting layers and any
+  holder and optional spindle nose. Planning and replay share the
+  simulator's axial slabs. Linear, spherical and outer toroidal
+  surfaces are exact. Concave arcs use chords with at most 0.002 mm
+  meridian error. That bound must fit the remaining tessellation
+  allowance and contributes to the cutting inset. A profile that
+  cannot meet the bound returns `UnsupportedProfile`, as does a
+  shoulder that may touch stock when the disc and its supporting slab
+  have different roles. The simulator records feed collisions on
+  non-cutting layers and any
   collisions on traverses. A finding is data on the candidate. The
   simulator subtracts the intersecting envelope, including a collision
   envelope, so reject the candidate before publishing it if the
