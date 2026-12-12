@@ -6,7 +6,7 @@ use chipwise_dexel::{
     part::PartMesh,
     stock::{
         Collision, MachineMoves, MoveClock, MoveRecord, ReplayInput, ReplayTileStore, Settings,
-        StockShape, StockSource, StockTransfer, SweepCompiler, SweepSpan, SweptStock,
+        StockShape, StockSource, StockTransfer, SweepCompiler, SweepError, SweepSpan, SweptStock,
         sweep_input_remembering,
     },
     tool::Tool,
@@ -47,7 +47,11 @@ impl MachineMoves for Joints<'_> {
             .collect()
     }
 
-    fn compile(&self, sweeps: &mut SweepCompiler<'_>, canceled: &AtomicBool) -> Result<(), String> {
+    fn compile(
+        &self,
+        sweeps: &mut SweepCompiler<'_>,
+        canceled: &AtomicBool,
+    ) -> Result<(), SweepError> {
         let mut first = 0;
         for path in self.moves.chunk_by(|a, b| a.op == b.op) {
             sweeps.check_canceled(canceled)?;
@@ -139,7 +143,7 @@ impl Joints<'_> {
         first: usize,
         sweeps: &mut SweepCompiler<'_>,
         canceled: &AtomicBool,
-    ) -> Result<(), String> {
+    ) -> Result<(), SweepError> {
         let machine = self.machine;
         let spacing = sweeps.spacing();
         for (offset, movement) in self.moves.iter().enumerate() {
@@ -150,16 +154,16 @@ impl Joints<'_> {
                 if rapid {
                     continue;
                 }
-                return Err(format!(
-                    "Feed move has no active tool on line {}",
-                    movement.line
-                ));
+                return Err(
+                    format!("Feed move has no active tool on line {}", movement.line).into(),
+                );
             };
             let Some(reach) = sweeps.reach(tool) else {
                 return Err(format!(
                     "No simulation geometry at tool index {tool} on line {}",
                     movement.line
-                ));
+                )
+                .into());
             };
             let span = |f0, f1, from, to| SweepSpan {
                 motion: index,
@@ -272,6 +276,7 @@ pub fn simulate_with_transfer_and_removal_until(
     simulate_with_tiles(
         machine, moves, shape, tools, part, settings, transfer, removal, canceled, None, None,
     )
+    .map_err(|error| error.describe(|i| (moves[i].op, moves[i].line)))
 }
 
 /// Verify the current motion, reusing the stock tiles and the verdicts on
@@ -289,7 +294,7 @@ pub fn simulate_with_tiles(
     canceled: &AtomicBool,
     tiles: Option<&dyn ReplayTileStore>,
     verdicts: Option<&dyn VerdictStore>,
-) -> Result<Simulation, String> {
+) -> Result<Simulation, SweepError> {
     let swept = sweep_joints(
         machine, moves, shape, tools, settings, transfer, canceled, tiles,
     )?;
@@ -301,6 +306,7 @@ pub fn simulate_with_tiles(
         canceled,
         verdicts,
     )
+    .map_err(Into::into)
 }
 
 /// Sweep timed joints as [simulate_with_transfer_and_removal_until] does,
@@ -320,6 +326,7 @@ pub fn sweep_with_transfer_and_removal_until(
     sweep_with_tiles(
         machine, moves, shape, tools, part, settings, transfer, removal, canceled, None,
     )
+    .map_err(|error| error.describe(|i| (moves[i].op, moves[i].line)))
 }
 
 /// Build an unjudged playback volume from the current motion, reusing the
@@ -336,7 +343,7 @@ pub fn sweep_with_tiles(
     removal: Option<RemovalAuthorization>,
     canceled: &AtomicBool,
     tiles: Option<&dyn ReplayTileStore>,
-) -> Result<Unjudged, String> {
+) -> Result<Unjudged, SweepError> {
     let swept = sweep_joints(
         machine, moves, shape, tools, settings, transfer, canceled, tiles,
     )?;
@@ -358,7 +365,7 @@ fn sweep_joints(
     transfer: Option<StockTransfer<'_>>,
     canceled: &AtomicBool,
     tiles: Option<&dyn ReplayTileStore>,
-) -> Result<(SweptStock, Vec<Collision>), String> {
+) -> Result<(SweptStock, Vec<Collision>), SweepError> {
     let program = Joints { machine, moves };
     sweep_input_remembering(
         ReplayInput::Machine(&program, tools),
@@ -380,7 +387,7 @@ pub fn sweep_from_with_removal_until(
     settings: Settings,
     removal: Option<RemovalAuthorization>,
     canceled: &AtomicBool,
-) -> Result<Unjudged, String> {
+) -> Result<Unjudged, SweepError> {
     crate::verdict::sweep_machine(
         &Joints { machine, moves },
         stock,
@@ -423,6 +430,7 @@ pub fn simulate_from_until(
     canceled: &AtomicBool,
 ) -> Result<Simulation, String> {
     simulate_from_with_removal_until(machine, moves, stock, tools, part, settings, None, canceled)
+        .map_err(|error| error.describe(|i| (moves[i].op, moves[i].line)))
 }
 
 /// As [simulate_from_until], with optional operation-scoped removal authorization.
@@ -436,7 +444,7 @@ pub fn simulate_from_with_removal_until(
     settings: Settings,
     removal: Option<RemovalAuthorization>,
     canceled: &AtomicBool,
-) -> Result<Simulation, String> {
+) -> Result<Simulation, SweepError> {
     simulate_machine(
         &Joints { machine, moves },
         stock,

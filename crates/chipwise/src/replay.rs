@@ -33,7 +33,7 @@ use chipwise_cam::{
 };
 use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind, SweepOptions};
 use chipwise_dexel::{
-    stock::{Settings, StockShape, StockTransfer, SweptStock},
+    stock::{Settings, StockShape, StockTransfer, SweepError, SweptStock},
     tool::Tool,
 };
 use chipwise_finding::{At, Class, Code, Finding, Severity, code};
@@ -71,11 +71,36 @@ use crate::{
 #[derive(Clone, Debug)]
 pub enum ReplayError {
     Unavailable(String),
+    /// The setup could not be swept, at a known move of the current program.
+    Located(Box<Finding>),
     /// None of the setup's toolpaths could be lowered. Each has its own
     /// located finding.
     NothingToReplay {
         findings: Vec<Finding>,
     },
+}
+
+fn sweep_error(
+    error: SweepError,
+    setup: &str,
+    ops: &[chipwise_toolpath::OpId],
+    moves: &[chipwise_sim::motion::JointMove],
+) -> ReplayError {
+    let Some(movement) = error.motion.and_then(|i| moves.get(i)) else {
+        return ReplayError::Unavailable(error.message);
+    };
+    ReplayError::Located(Box::new(Finding {
+        setup: Some(setup.to_owned()),
+        op: movement.op.and_then(|i| ops.get(i)).map(|op| op.0.clone()),
+        line: (movement.line > 0).then_some(movement.line),
+        source: movement.source.map(|source| chipwise_finding::Span {
+            span: source.span,
+            index: source.index,
+        }),
+        t: Some(movement.t0),
+        detail: Some(error.message),
+        ..Finding::new(code::UNAVAILABLE, Class::Inconclusive, Severity::Error)
+    }))
 }
 
 impl From<String> for ReplayError {
@@ -915,6 +940,14 @@ impl StockSweep<'_> {
     ) -> Result<(Vec<Tool>, Arc<Simulation>), ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
         let settings = self.settings(stock_shape)?;
+        let located = |error| {
+            sweep_error(
+                error,
+                &self.program.setup,
+                &self.lowered.lowering.lowered.ops,
+                &motion.moves,
+            )
+        };
         if self.transfer.is_none()
             && let chipwise_cam::Stock::Mesh { mesh, .. } = &self.planned.job.stock
         {
@@ -928,7 +961,8 @@ impl StockSweep<'_> {
                 settings,
                 removal,
                 self.canceled,
-            )?;
+            )
+            .map_err(located)?;
             return Ok((tools, Arc::new(stock)));
         }
         let key =
@@ -947,7 +981,8 @@ impl StockSweep<'_> {
                 memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
                 memo.map(|memo| &memo.verdicts as &dyn chipwise_sim::verdict::VerdictStore),
             )
-        })?;
+        })
+        .map_err(located)?;
         Ok((tools, stock))
     }
 
@@ -959,6 +994,14 @@ impl StockSweep<'_> {
     ) -> Result<sweeps::Played, ReplayError> {
         let (tools, removal, stock_shape) = self.inputs(motion)?;
         let settings = self.settings(stock_shape)?;
+        let located = |error| {
+            sweep_error(
+                error,
+                &self.program.setup,
+                &self.lowered.lowering.lowered.ops,
+                &motion.moves,
+            )
+        };
         let ordered = sweeps::ordered(&motion.moves);
         let moves = |ordered: Vec<sweeps::Ordered>| {
             ordered
@@ -980,7 +1023,8 @@ impl StockSweep<'_> {
                 settings,
                 removal,
                 self.canceled,
-            )?;
+            )
+            .map_err(located)?;
             return Ok((tools, Arc::new(stock), None));
         }
         let key = memo.and_then(|_| {
@@ -1006,7 +1050,8 @@ impl StockSweep<'_> {
                 self.canceled,
                 memo.map(|memo| &memo.tiles as &dyn chipwise_dexel::stock::ReplayTileStore),
             )
-        })?;
+        })
+        .map_err(located)?;
         Ok((tools, stock, key))
     }
 }
@@ -1518,6 +1563,31 @@ mod tests {
     use chipwise_verify::clearance::MACHINE_COLLISION;
 
     use super::{blend_findings, listed, program_completed, separate_contacts};
+
+    #[test]
+    fn sweep_budget_reports_the_current_lowered_operation_and_posted_line() {
+        use chipwise_sim::motion::{JointMove, MoveKind, MoveSource};
+        let mut movement = JointMove::new(MoveKind::Linear, [0.0; 6], [1.0; 6], 9.5, 10.0);
+        movement.op = Some(1);
+        movement.line = 853;
+        movement.source = Some(MoveSource { span: 5, index: 7 });
+        let ops = ["face", "rotary"].map(|id| chipwise_toolpath::OpId(id.into()));
+        let error = super::SweepError {
+            motion: Some(0),
+            message: "Program exceeds the simulator sweep budget".into(),
+        };
+        let super::ReplayError::Located(finding) =
+            super::sweep_error(error, "setup", &ops, &[movement])
+        else {
+            panic!("missing sweep location")
+        };
+        assert_eq!(finding.code, code::UNAVAILABLE);
+        assert!(finding.blocks_post());
+        assert_eq!(finding.op.as_deref(), Some("rotary"));
+        assert_eq!(finding.line, Some(853));
+        assert_eq!(finding.source.unwrap().index, 7);
+        assert_eq!(finding.t, Some(9.5));
+    }
 
     #[test]
     fn unchecked_blends_are_one_line_per_located_operation_and_per_cause() {
