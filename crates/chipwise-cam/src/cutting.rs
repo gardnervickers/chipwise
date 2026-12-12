@@ -227,6 +227,20 @@ pub(crate) fn drill_tip_length(tool: &Value) -> Result<f64, String> {
     Ok(radius / half_angle.tan())
 }
 
+/// Additional axial travel of a flat-bottom tool through a modeled exit.
+/// Keep the existing clearance reserve when a lower surface bounds the exit.
+pub(crate) fn bore_exit_travel(
+    exit: f64,
+    clearance: Option<f64>,
+    stock_bottom: f64,
+    breakthrough: f64,
+) -> f64 {
+    let extra = (exit - stock_bottom).max(0.);
+    clearance.map_or(extra, |clear| {
+        extra.max(breakthrough).min((clear - 0.2).max(0.))
+    })
+}
+
 pub(crate) fn through_drill_room(
     exit: f64,
     exit_clearance: Option<f64>,

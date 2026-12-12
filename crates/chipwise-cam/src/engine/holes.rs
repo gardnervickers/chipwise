@@ -1072,12 +1072,13 @@ impl Dimensions {
             )
         {
             let end = top - depth;
-            if let Some(clear) = group["exit_clear_mm"].as_f64() {
-                let safe = (clear - 0.2).max(0.0);
-                let extra = (end - stock_bottom).max(breakthrough);
-                tip_depth = Some(depth + extra.min(safe));
-            } else if end > stock_bottom {
-                depth += end - stock_bottom;
+            let clearance = group["exit_clear_mm"].as_f64();
+            let extra =
+                crate::cutting::bore_exit_travel(end, clearance, stock_bottom, breakthrough);
+            if clearance.is_some() {
+                tip_depth = Some(depth + extra);
+            } else {
+                depth += extra;
             }
         }
         if let Some(Level::Chamfer {

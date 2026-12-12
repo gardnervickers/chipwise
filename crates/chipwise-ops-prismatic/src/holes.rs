@@ -580,7 +580,7 @@ impl Holes {
                 let required = surface - tip_level;
                 let flute = env.assembly.cutter().flute_length();
                 let action = if matches!(mode, CutMode::Interpolate { .. }) {
-                    " Try a smaller end mill with sufficient flute length."
+                    " Choose an end mill with longer flutes that fits the bore."
                 } else {
                     ""
                 };
