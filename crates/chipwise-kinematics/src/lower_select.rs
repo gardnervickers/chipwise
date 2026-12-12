@@ -70,6 +70,66 @@ pub(super) struct Visit {
     pub rewind: Option<State>,
 }
 
+/// A failed emission invalidates this exact graph edge only. Keep distinct
+/// windings, approaches and rewind anchors even for the same tool pose.
+#[derive(PartialEq)]
+struct Edge {
+    node: usize,
+    from: Option<Joints>,
+    rewind: Option<Joints>,
+    to: Joints,
+}
+
+/// Operation-local exclusions. A clean first pass never allocates an edge
+/// list or performs a second sweep. Only the successful attempt is cached.
+#[derive(Default)]
+pub(super) struct Search {
+    rejected: Vec<Edge>,
+    pub selected: Vec<Visit>,
+    pub node: usize,
+}
+
+impl Search {
+    fn excludes(
+        &self,
+        node: usize,
+        from: Option<&State>,
+        rewind: Option<&State>,
+        to: &State,
+    ) -> bool {
+        !self.rejected.is_empty()
+            && self.rejected.contains(&Edge {
+                node,
+                from: from.map(|state| state.joints),
+                rewind: rewind.map(|state| state.joints),
+                to: to.joints,
+            })
+    }
+
+    pub fn reject(&mut self) -> bool {
+        // Bound repeated full operation solves on infeasible paths.
+        const MAX_RETRIES: usize = 8;
+        let Some(visit) = self.selected.get(self.node) else {
+            return false;
+        };
+        if self.rejected.len() == MAX_RETRIES {
+            return false;
+        }
+        self.rejected.push(Edge {
+            node: self.node,
+            from: self
+                .node
+                .checked_sub(1)
+                .map(|i| self.selected[i].state.joints),
+            rewind: visit.rewind.as_ref().map(|state| state.joints),
+            to: visit.state.joints,
+        });
+        self.selected = Vec::new();
+        self.node = 0;
+        true
+    }
+}
+
 struct Label {
     state: State,
     rewind: Option<State>,
@@ -482,6 +542,7 @@ pub(super) fn select(
     nodes: &[Node],
     initial: Option<&State>,
     allow_rewind: bool,
+    search: &Search,
 ) -> Result<Vec<Visit>, LoweringError> {
     let Some(first) = nodes.first() else {
         return Ok(Vec::new());
@@ -516,7 +577,9 @@ pub(super) fn select(
         if initial_is_entry && initial.is_some_and(|start| !start.matches(&state)) {
             continue;
         }
-        if !ctx.branch_in_travel(&state, &first.at, &mut machine_blocker) {
+        if search.excludes(0, None, None, &state)
+            || !ctx.branch_in_travel(&state, &first.at, &mut machine_blocker)
+        {
             continue;
         }
         if let Some(start) = initial.filter(|start| ctx.changes_winding(start, &state)) {
@@ -598,6 +661,7 @@ pub(super) fn select(
             found_target |= !candidates.is_empty();
             for state in candidates {
                 if regular(ctx, to.arrival, start, &state)
+                    && !search.excludes(index + 1, Some(start), None, &state)
                     && ctx.branch_in_travel(&state, &to.at, &mut machine_blocker)
                 {
                     let via = reposition.filter(|_| ctx.changes_winding(start, &state));
@@ -670,6 +734,12 @@ pub(super) fn select(
                     let mut clear = None;
                     for state in ctx.candidates(to, &bases, alternate.joints, hold, false)? {
                         if !regular(ctx, to.arrival, &alternate, &state)
+                            || search.excludes(
+                                index + 1,
+                                Some(&path.state),
+                                Some(&alternate),
+                                &state,
+                            )
                             || !ctx.branch_in_travel(&state, &to.at, &mut machine_blocker)
                         {
                             continue;

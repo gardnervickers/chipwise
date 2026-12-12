@@ -762,14 +762,8 @@ impl<'a> Env<'a> {
         op: usize,
         machine_checkers: &mut [Option<MachineBodyChecker<'a>>; 2],
     ) -> Result<OperationLowering, LoweringError> {
-        let Env {
-            machine,
-            setup,
-            options,
-            clearance,
-            control,
-            ..
-        } = *self;
+        let control = self.control;
+        let options = self.options;
         control.report(op, LowerStage::Validate, 0.0)?;
         let validation = ValidateOptions {
             budget: options.tolerance,
@@ -784,6 +778,50 @@ impl<'a> Env<'a> {
             }
         }
         control.report(op, LowerStage::Validate, 1.0)?;
+        let mut search = select::Search::default();
+        let mut witness = None;
+        let can_retry = !self.machine.rotaries().is_empty()
+            && !options.indexed_rotaries.contains_key(&path.op.0);
+        loop {
+            control.check()?;
+            match self.attempt(path, carried, op, machine_checkers, &mut search) {
+                // A selected edge may fail inside a refined chord or during
+                // a transfer. Discard its partial output and try the next
+                // connected solution from exactly the same incoming state.
+                Err(
+                    error @ (LoweringError::MachineCollision { .. }
+                    | LoweringError::TravelExceeded { .. }),
+                ) if can_retry && search.reject() => {
+                    witness.get_or_insert(error);
+                }
+                // Exclusions can exhaust the graph. Report the actual
+                // physical obstruction instead of a synthetic winding error.
+                Err(
+                    error @ (LoweringError::WindingExhausted { .. }
+                    | LoweringError::Singular { .. }
+                    | LoweringError::RepositionBlocked { .. }),
+                ) if search.selected.is_empty() => return Err(witness.unwrap_or(error)),
+                outcome => return outcome,
+            }
+        }
+    }
+
+    fn attempt(
+        &self,
+        path: &Toolpath,
+        carried: &Carried,
+        op: usize,
+        machine_checkers: &mut [Option<MachineBodyChecker<'a>>; 2],
+        search: &mut select::Search,
+    ) -> Result<OperationLowering, LoweringError> {
+        let Env {
+            machine,
+            setup,
+            options,
+            clearance,
+            control,
+            ..
+        } = *self;
         let gauge = setup.gauge_lengths.get(&path.tool.0).copied();
         let mut result = Lowered {
             tools: vec![LoweredTool {
@@ -879,13 +917,13 @@ impl<'a> Env<'a> {
             .copied()
             .unwrap_or(options.allow_rewind);
         control.report(op, LowerStage::Select, 0.0)?;
-        let selected = match options.indexed_rotaries.get(&path.op.0) {
+        search.selected = match options.indexed_rotaries.get(&path.op.0) {
             Some(&index) => select::pinned(&context, &nodes, current.as_ref(), index)?,
-            None => select::select(&context, &nodes, current.as_ref(), allow_rewind)?,
+            None => select::select(&context, &nodes, current.as_ref(), allow_rewind, search)?,
         };
         control.report(op, LowerStage::Select, 1.0)?;
         control.report(op, LowerStage::Emit, 0.0)?;
-        let mut commands = selected.iter();
+        let mut commands = search.selected.iter();
         let first = commands.next();
         let mut prior: Option<State> = None;
         let action_count = actions.len();
@@ -933,6 +971,7 @@ impl<'a> Env<'a> {
             let Some((start, end)) = prior.as_ref().zip(commands.next()) else {
                 continue;
             };
+            search.node = end.node;
             let at = &nodes[end.node].at;
             if let Some(z) = entry_clearance {
                 // The connecting span starts at the previous tool's last tip.
