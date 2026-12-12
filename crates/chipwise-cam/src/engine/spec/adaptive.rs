@@ -105,6 +105,10 @@ pub fn largest_tool_for_bore(diameter: f64, allowance: f64) -> f64 {
 pub(crate) struct Unavailable;
 
 impl NextPlanner for Unavailable {
+    fn unclaimed(&self) -> crate::engine::Unclaimed {
+        crate::engine::Unclaimed::PLACEHOLDER
+    }
+
     fn plan(
         &self,
         input: NextPlanInput<'_>,

@@ -120,6 +120,12 @@ impl Engine {
             })
             .map_err(Error::plan)
     }
+
+    /// The planners this engine plans with, and the gate evidence each
+    /// carries ([Registry::evidence]).
+    pub fn strategies(&self) -> &Registry {
+        &self.strategies
+    }
 }
 
 /// The toolpaths planned for one revision of a document.
