@@ -6,6 +6,8 @@ mod compare;
 mod coupon;
 #[path = "matrix/prismatic.rs"]
 mod prismatic;
+#[path = "matrix/rotary.rs"]
+mod rotary;
 #[path = "matrix/surface.rs"]
 mod surface;
 #[path = "matrix/twins.rs"]
@@ -78,13 +80,81 @@ fn probed_axes(kind: ChartKind) -> &'static [(AxisMode, bool)] {
     }
 }
 
+/// The family of real inputs a strategy plans from, which decides the cells
+/// the gate probes it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Domain {
+    /// Any chart, with a requested fixed or leaned axis.
+    Grid,
+    /// A wrap frame about the rotary that carries a bar: only its cylinder,
+    /// with the tool axis held by the pattern's own radial poses or by a
+    /// guide policy following the radial field.
+    Rotary,
+}
+
+/// The gate's own choice of domain for each strategy, kept apart from the
+/// catalogue. A new strategy must be given one here.
+fn domain(strategy: Strategy) -> Domain {
+    match strategy {
+        Strategy::Facing
+        | Strategy::Contour
+        | Strategy::StockContour
+        | Strategy::Trace
+        | Strategy::Holes
+        | Strategy::Floor
+        | Strategy::Wall
+        | Strategy::Chamfer
+        | Strategy::Slot
+        | Strategy::Parallel
+        | Strategy::Waterline
+        | Strategy::Scallop
+        | Strategy::Rest
+        | Strategy::RestRough
+        | Strategy::Pencil
+        | Strategy::Swarf => Domain::Grid,
+        Strategy::WrappedPocket
+        | Strategy::WrappedTrace
+        | Strategy::RotaryRough
+        | Strategy::RotaryFinish => Domain::Rotary,
+    }
+}
+
+/// Every strategy in a domain, in matrix order.
+fn in_domain(wanted: Domain) -> Vec<Strategy> {
+    Strategy::ALL
+        .iter()
+        .copied()
+        .filter(|&strategy| domain(strategy) == wanted)
+        .collect()
+}
+
+/// The chart and axis cases probed in a domain, each marked whether every
+/// strategy in it must claim the cell on every machine.
+fn probed_cells(domain: Domain) -> Vec<(ChartKind, AxisMode, bool)> {
+    match domain {
+        Domain::Grid => CHARTS
+            .iter()
+            .flat_map(|&kind| {
+                probed_axes(kind)
+                    .iter()
+                    .map(move |&(axis, required)| (kind, axis, required))
+            })
+            .collect(),
+        Domain::Rotary => rotary::AXES
+            .iter()
+            .map(|&axis| (ChartKind::Cylinder, axis, true))
+            .collect(),
+    }
+}
+
 type Claim = (ChartKind, AxisMode, Machine, Expect);
 type Cell = (Strategy, ChartKind, AxisMode, Machine);
 
-/// Match each probed cell to its claim. Every required cell is probed, with
-/// `None` when no claim covers it, and an optional cell only when claimed.
-/// Also returns the errors found without probing: a strategy listed twice, a
-/// duplicate claim and a claim no probe would check.
+/// Match each probed cell to its claim. Every required cell of the
+/// strategy's domain is probed, with `None` when no claim covers it, and an
+/// optional cell only when claimed. Also returns the errors found without
+/// probing: a strategy listed twice, a duplicate claim and a claim no probe
+/// of its domain would check.
 fn claimed_cells<'a>(
     strategies: &[Strategy],
     claims: impl Fn(Strategy) -> &'a [Claim],
@@ -107,14 +177,12 @@ fn claimed_cells<'a>(
     }
     let mut probed = HashMap::new();
     for strategy in listed {
-        for kind in CHARTS {
-            for &(axis, required) in probed_axes(kind) {
-                for (machine, _) in MACHINES {
-                    let cell = (strategy, kind, axis, machine);
-                    let claim = declared.remove(&cell);
-                    if required || claim.is_some() {
-                        probed.insert(cell, claim);
-                    }
+        for (kind, axis, required) in probed_cells(domain(strategy)) {
+            for (machine, _) in MACHINES {
+                let cell = (strategy, kind, axis, machine);
+                let claim = declared.remove(&cell);
+                if required || claim.is_some() {
+                    probed.insert(cell, claim);
                 }
             }
         }
@@ -151,14 +219,23 @@ const LOWERED_SOLVER_AXES_LOST: &str = "lowered cutting axes do not match the cy
 const FIXED_AXIS_IGNORED: &str = "cutting axes depart from the requested Fixed axis";
 const LEAD_LEAN_IGNORED: &str = "planner returned cuts without evaluating LeadLean";
 
-// Keep the real LeadLean requests and distinguish a bypass from legal machine
-// projection of a flexible request back onto a fixed machine axis.
-struct ObservedLeadLean {
-    policy: LeadLean,
+// Keep a guide policy's real requests and distinguish a bypass from legal
+// machine projection of a flexible request back onto a fixed machine axis.
+struct Observed<P> {
+    policy: P,
     evaluated: AtomicBool,
 }
 
-impl AxisPolicy for ObservedLeadLean {
+impl<P> Observed<P> {
+    fn new(policy: P) -> Self {
+        Self {
+            policy,
+            evaluated: AtomicBool::new(false),
+        }
+    }
+}
+
+impl<P: AxisPolicy> AxisPolicy for Observed<P> {
     fn axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> AxisRequest {
         self.evaluated.store(true, Ordering::Relaxed);
         self.policy.axis(at, ctx)
@@ -187,6 +264,10 @@ enum Observation {
     Invalid(Vec<ValidationError>),
     Configure(Failure),
     Panic(String),
+    /// The modes of one strategy observed differently on the same cell,
+    /// each named with its outcome. Only a claim naming each mode's own
+    /// outcome, in the same order, stands for them.
+    Modes(Vec<(&'static str, Observation)>),
 }
 
 fn refusal_code(error: &Failure) -> Option<&str> {
@@ -212,6 +293,15 @@ impl Observation {
             (Self::Refuse(error), Expect::RefuseCode(expected)) => {
                 refusal_code(error) == Some(expected)
             }
+            (Self::Modes(observed), Expect::Modes(claimed)) => {
+                observed.len() == claimed.len()
+                    && observed
+                        .iter()
+                        .zip(claimed)
+                        .all(|((name, actual), (mode, expect))| {
+                            name == mode && actual.mismatch(*expect).is_none()
+                        })
+            }
             _ => false,
         };
         (!satisfied).then(|| format!("expected {claim}, got {}", self.detail()))
@@ -225,6 +315,13 @@ impl Observation {
             Self::Gap(reason) => (*reason).into(),
             Self::Invalid(errors) => format!("canonical validation errors: {errors:?}"),
             Self::Panic(message) => format!("panic: {message}"),
+            Self::Modes(modes) => {
+                let modes: Vec<_> = modes
+                    .iter()
+                    .map(|(name, actual)| format!("{name}: {}", actual.detail()))
+                    .collect();
+                format!("modes differ: {}", modes.join("; "))
+            }
         }
     }
 
@@ -237,10 +334,12 @@ impl Observation {
             Self::Gap(LEAD_LEAN_IGNORED) => 'L',
             Self::Gap(_) | Self::Panic(_) => 'G',
             Self::Invalid(_) | Self::Configure(_) => '?',
+            Self::Modes(_) => 'M',
         }
     }
 }
 
+#[derive(Clone, Copy)]
 struct Probe<'scene> {
     strategy: Strategy,
     kind: ChartKind,
@@ -259,6 +358,10 @@ struct Probe<'scene> {
     machine: &'scene MachineModel,
     setup: &'scene Setup,
     tolerance: ToleranceBudget,
+    /// The rotary a wrapped probe turns about. Its cutting poses, canonical
+    /// and lowered, must then follow the radial field in place of the
+    /// grid's axis checks.
+    wrap: Option<rotary::Wrap>,
 }
 
 impl<'scene> Probe<'scene> {
@@ -393,9 +496,12 @@ impl<'scene> Probe<'scene> {
         } else {
             MoveKind::Cut
         };
-        let axis_gap = match self.axis_case {
-            AxisMode::Fixed if !has_fixed_cuts(&path, self.axis) => Some(FIXED_AXIS_IGNORED),
-            AxisMode::SolverOwned if !has_cylindrical_solver_axes(&path, self.strategy) => {
+        let axis_gap = match (self.wrap, self.axis_case) {
+            (Some(wrap), _) => wrap.canonical_gap(self, &path),
+            (None, AxisMode::Fixed) if !has_fixed_cuts(&path, self.axis) => {
+                Some(FIXED_AXIS_IGNORED)
+            }
+            (None, AxisMode::SolverOwned) if !has_cylindrical_solver_axes(&path, self.strategy) => {
                 Some(SOLVER_AXES_LOST)
             }
             _ => None,
@@ -410,11 +516,17 @@ impl<'scene> Probe<'scene> {
             tools: &tools,
         }) {
             Ok(lowered) => {
-                let lowered = lowered.lowered;
+                // The mounting the motion was lowered for, seated on the table.
+                let (lowered, _, seated, _) = lowered.into_parts();
                 if !lowered.moves().any(|motion| motion.semantic == lowered_cut) {
                     Observation::Gap(LOST_CUTS)
                 } else if let Some(gap) = axis_gap {
                     Observation::Gap(gap)
+                } else if let Some(wrap) = self.wrap {
+                    match wrap.lowered_gap(self, &lowered, &seated) {
+                        Some(gap) => Observation::Gap(gap),
+                        None => Observation::Pass(Box::new(lowered)),
+                    }
                 } else if self.axis_case == AxisMode::SolverOwned
                     && !self.has_lowered_solver_axes(&lowered)
                 {
@@ -464,6 +576,12 @@ impl<'scene> Probe<'scene> {
             | Strategy::RestRough
             | Strategy::Pencil
             | Strategy::Swarf => surface::run(self.strategy, self),
+            Strategy::WrappedPocket
+            | Strategy::WrappedTrace
+            | Strategy::RotaryRough
+            | Strategy::RotaryFinish => {
+                unreachable!("rotary strategies are probed mode by mode in matrix/rotary.rs")
+            }
         }
     }
 }
@@ -568,7 +686,8 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
 #[test]
 fn strategy_capability_matrix() {
     // Claim errors fail the gate after every probe has still run.
-    let (claims, mut failures) = claimed_cells(Strategy::ALL, Strategy::claims);
+    let strategies = in_domain(Domain::Grid);
+    let (claims, mut failures) = claimed_cells(&strategies, Strategy::claims);
 
     let tolerance = ToleranceBudget::finishing().scaled_to(0.05).unwrap();
     let machines = MACHINES.map(|(machine, name)| (machine, profiles::named(name).unwrap()));
@@ -586,26 +705,23 @@ fn strategy_capability_matrix() {
     for heading in headings {
         write!(&mut table, " | {heading:<17}").unwrap();
     }
-    for &strategy in Strategy::ALL {
+    for strategy in strategies {
         write!(&mut table, "\n{:<14}", strategy.name()).unwrap();
         for kind in CHARTS {
             let coupon = Coupon::new(strategy, kind, tolerance);
             let bvh = Bvh::new(&coupon.part);
             let fixed = Fixed(coupon.axis);
-            let lead_lean = ObservedLeadLean {
-                policy: LeadLean {
-                    lead: 0.0,
-                    lean: 4.0_f64.to_radians(),
-                },
-                evaluated: AtomicBool::new(false),
-            };
+            let lead_lean = Observed::new(LeadLean {
+                lead: 0.0,
+                lean: 4.0_f64.to_radians(),
+            });
             for &(axis, _) in probed_axes(kind) {
                 let mut results = String::new();
                 let policy: &dyn AxisPolicy = match axis {
                     AxisMode::Fixed => &fixed,
                     AxisMode::LeadLean => &lead_lean,
                     AxisMode::SolverOwned => &SolverAxes,
-                    AxisMode::Radial => unreachable!("the gate has no radial probe"),
+                    AxisMode::Radial => unreachable!("the grid has no radial probe"),
                 };
                 for (catalogued, machine) in &machines {
                     let cell = (strategy, kind, axis, *catalogued);
@@ -631,6 +747,7 @@ fn strategy_capability_matrix() {
                         machine,
                         setup: &setup,
                         tolerance,
+                        wrap: None,
                     };
                     let actual = std::panic::catch_unwind(AssertUnwindSafe(|| probe.run()))
                         .unwrap_or_else(|payload| Observation::Panic(panic_message(payload)));
@@ -750,10 +867,12 @@ fn missing_coverage_reports_the_observed_outcome_and_fails() {
     use Machine::{XyzaTable, XyzacTableTable};
     use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage as PlanStage};
 
-    // Strategies with no claims at all: every required cell is probed with no
-    // expectation, no optional cell is, and nothing fails before probing.
-    let [first, .., last] = Strategy::ALL else {
-        unreachable!("the matrix lists several strategies")
+    // Grid strategies with no claims at all: every required cell is probed
+    // with no expectation, no optional cell is, and nothing fails before
+    // probing.
+    let grid = in_domain(Domain::Grid);
+    let [first, .., last] = grid.as_slice() else {
+        unreachable!("the grid lists several strategies")
     };
     let unclaimed: &[Claim] = &[];
     let (probed, errors) = claimed_cells(&[*first, *last], |_| unclaimed);
@@ -1096,6 +1215,7 @@ fn observe_fixed(
         machine: &machine,
         setup: &setup,
         tolerance,
+        wrap: None,
     };
     std::panic::catch_unwind(AssertUnwindSafe(|| run(&probe)))
         .unwrap_or_else(|payload| Observation::Panic(panic_message(payload)))

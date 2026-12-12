@@ -84,6 +84,14 @@ strategies! {
     Pencil => PENCIL,
     /// Swarf finishing.
     Swarf => SWARF,
+    /// A pocket with radial walls wrapped around the rotary.
+    WrappedPocket => WRAPPED_POCKET,
+    /// A tip path engraved into a bar, its groove authorized.
+    WrappedTrace => WRAPPED_TRACE,
+    /// Roughing a bar in cylinder levels about the rotary.
+    RotaryRough => ROTARY_ROUGH,
+    /// Finishing passes guided around the rotary.
+    RotaryFinish => ROTARY_FINISH,
 }
 
 /// The chart a strategy cuts in.
@@ -139,6 +147,10 @@ pub enum Expect {
     Pass,
     /// The chain refused with this exact typed finding code.
     RefuseCode(&'static str),
+    /// The strategy's modes, each named, observed differently on the cell,
+    /// in the gate's mode order. Never a supported cell, even where some
+    /// mode passes.
+    Modes(&'static [(&'static str, Expect)]),
 }
 
 impl fmt::Display for Expect {
@@ -146,6 +158,14 @@ impl fmt::Display for Expect {
         match self {
             Self::Pass => f.write_str("pass"),
             Self::RefuseCode(code) => write!(f, "refusal code {code}"),
+            Self::Modes(modes) => {
+                f.write_str("modes ")?;
+                for (index, (name, expect)) in modes.iter().enumerate() {
+                    let separator = if index == 0 { "" } else { "; " };
+                    write!(f, "{separator}{name}: {expect}")?;
+                }
+                Ok(())
+            }
         }
     }
 }

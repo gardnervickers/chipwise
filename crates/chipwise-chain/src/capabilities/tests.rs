@@ -28,6 +28,29 @@ fn expectations_display_pass_or_their_code() {
         RefuseCode("plan.empty_region").to_string(),
         "refusal code plan.empty_region"
     );
+    assert_eq!(
+        Modes(&[("helix", Pass), ("sector", RefuseCode("plan.clearance"))]).to_string(),
+        "modes helix: pass; sector: refusal code plan.clearance"
+    );
+}
+
+// A cell whose modes differ is evidence, but never a supported cell.
+#[test]
+fn modes_never_project_to_supported() {
+    for &strategy in Strategy::ALL {
+        for &(chart, axis, machine, expect) in strategy.claims() {
+            if matches!(expect, Modes(_)) {
+                assert!(!strategy.supported().contains(&(chart, axis, machine)));
+            }
+        }
+    }
+    assert!(
+        Strategy::ALL
+            .iter()
+            .flat_map(|strategy| strategy.claims())
+            .any(|claim| matches!(claim.3, Modes(_))),
+        "no claim exercises modes"
+    );
 }
 
 #[test]
@@ -112,6 +135,26 @@ fn lookup_separates_pass_refusal_and_absence() {
     assert_eq!(lookup(Trace, Cylinder, SolverOwned, Xyz), None);
     assert_eq!(lookup(Trace, Plane, SolverOwned, XyzacTableTable), None);
     assert_eq!(lookup(Facing, Cylinder, SolverOwned, XyzacTableTable), None);
+
+    // Rotary strategies are observed only on their own cylinder cells.
+    assert_eq!(
+        lookup(WrappedPocket, Cylinder, SolverOwned, XyzaTable),
+        Some(Pass)
+    );
+    assert_eq!(
+        lookup(RotaryRough, Cylinder, SolverOwned, Xyz),
+        Some(RefuseCode("plan.unreachable"))
+    );
+    assert_eq!(
+        lookup(RotaryFinish, Cylinder, Radial, XyzacTableTable),
+        Some(Pass)
+    );
+    assert!(matches!(
+        lookup(RotaryFinish, Cylinder, Radial, Xyz),
+        Some(Modes(_))
+    ));
+    assert_eq!(lookup(WrappedTrace, Cylinder, Fixed, XyzaTable), None);
+    assert_eq!(lookup(RotaryFinish, Plane, LeadLean, Xyz), None);
 }
 
 #[test]

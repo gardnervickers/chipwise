@@ -14,10 +14,10 @@ use chipwise_geom::{
 use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
 
 use super::{
-    AxisMode, ChartKind, Observation, Probe, Strategy, XYZ,
+    AxisMode, ChartKind, Domain, Observation, Probe, Strategy, XYZ,
     compare::compare,
     coupon::{Blank, Coupon},
-    panic_message,
+    in_domain, panic_message,
 };
 
 const CYCLIC: DQuat = DQuat::from_xyzw(0.5, 0.5, 0.5, 0.5);
@@ -26,7 +26,8 @@ const CYCLIC: DQuat = DQuat::from_xyzw(0.5, 0.5, 0.5, 0.5);
 fn rotated_twins_cut_the_same_work() {
     assert_eq!(CYCLIC * Vec3::new(1.0, 2.0, 3.0), Vec3::new(3.0, 1.0, 2.0));
     let twins = [("cyclic", CYCLIC), ("inverse", CYCLIC.conjugate())];
-    let mismatches = twin_mismatches(Strategy::ALL, &twins, Blank::Exact);
+    // Twins turn a planar coupon, so only the grid's strategies have one.
+    let mismatches = twin_mismatches(&in_domain(Domain::Grid), &twins, Blank::Exact);
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
@@ -141,6 +142,7 @@ fn lower(
         machine,
         setup: &setup,
         tolerance,
+        wrap: None,
     };
     match std::panic::catch_unwind(AssertUnwindSafe(|| probe.run()))
         .unwrap_or_else(|payload| Observation::Panic(panic_message(payload)))
