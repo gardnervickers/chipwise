@@ -99,8 +99,10 @@ setting cut_direction
 setting cut_over_holes_mm
 setting cycle
 setting depth
+setting depthFirstTaper
 setting depthFrom
 setting depthZ
+setting depth_first_taper
 setting depth_from
 setting depth_z_mm
 setting drillDepth

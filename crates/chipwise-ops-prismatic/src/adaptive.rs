@@ -7,7 +7,7 @@ pub use levels::{
     AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel, air_margin,
     standing_above, stock_section,
 };
-pub use refinement::refined_sections;
+pub use refinement::{RefinedSection, RefinementKind, refined_sections};
 
 use std::f64::consts::PI;
 

@@ -158,6 +158,7 @@ settings! {
     // spec::adaptive's RESERVE_HOLES and OUTSIDE_ONLY keys.
     RESERVE_HOLES = ("reserveHoles", "reserve_holes", "Reserve holes", None, ValueKind::Bool("Choose whether to leave recognized holes for their hole operations."), Some(Bool(false)), Standard, family = SettingFamily::Geometry);
     OUTSIDE_ONLY = ("outsideOnly", "outside_only", "Outside entry only", None, ValueKind::Bool("Choose whether every entry approaches from outside the stock."), Some(Bool(false)), Standard, family = SettingFamily::Links);
+    DEPTH_FIRST_TAPER = ("depthFirstTaper", "depth_first_taper", "Compare depth-first tapered pocket cuts", None, ValueKind::Bool("Choose whether to compare depth-first cuts for tapered pockets."), Some(Bool(false)), Hidden);
     SIDE = ("side", "side", "Cutter side", None, Choice(&["outside", "inside", "on"]), None, Essential, choices = options!("outside" => "Outside / right of open guide", "inside" => "Inside / left of open guide", "on" => "On the guide"), family = SettingFamily::Geometry);
     // Fusion's Tangential Extension Distance on 2D Contour: an open chain's
     // passes run on past its ends, along the tangent there.

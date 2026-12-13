@@ -6,16 +6,54 @@ use chipwise_camcore::{
     link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream},
     pattern::PreparedJudge,
 };
-use chipwise_geom::{Point3, PointIn, Unit3};
+use chipwise_geom::{Aabb2, Point3, PointIn, Unit3};
+use chipwise_stockview::Region;
 use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
 
 use crate::section::{LevelGap, MoveKind, PathPoint, PostedModel};
+
+/// The portion of a flat flute above the allowed axial cut must be in air.
+pub(super) struct AxialLimit {
+    pub(super) stepdown: f64,
+    pub(super) radius: f64,
+    pub(super) flute: f64,
+    pub(super) tolerance: f64,
+}
+
+impl AxialLimit {
+    fn permits(&self, judge: &dyn PreparedJudge, axis: Unit3, leg: &PreparedLeg) -> bool {
+        if leg.intent != PreparedIntent::Remove || self.flute <= self.stepdown {
+            return true;
+        }
+        // Cover the upper band even when the stock probe insets its
+        // cylinder by tolerance and the band is thinner than that.
+        let rounding = 64.0
+            * f64::EPSILON
+            * (1.0 + leg.from.abs().max(leg.to.abs()).max_element() + self.flute + self.radius);
+        let pad = self.tolerance + rounding;
+        let up = (self.stepdown - pad) * axis.get();
+        let region = Region::FlatCutterSweep {
+            from: leg.from + up,
+            to: leg.to + up,
+            axis,
+            radius: self.radius + pad,
+            flute: self.flute - self.stepdown + 2.0 * pad,
+        };
+        judge.stock().proves_clear(&region, self.tolerance)
+    }
+}
+
+struct Branch {
+    axial_limit: Option<AxialLimit>,
+    offer_ends: Vec<usize>,
+}
 
 pub(super) struct Schedule {
     pub(super) stream: PreparedStream,
     pub(super) gaps: Vec<AdaptiveGap>,
     /// Running chord id for motion offered to the judge.
     chord: u32,
+    branch: Option<Branch>,
     /// Feed for level travel in air, when it is not the cutting feed.
     pub(super) travel_feed: Option<f64>,
 }
@@ -31,8 +69,98 @@ impl Schedule {
             },
             gaps: Vec::new(),
             chord: 0,
+            branch: None,
             travel_feed: None,
         }
+    }
+
+    pub(super) fn branch(&self, axial_limit: Option<AxialLimit>) -> Self {
+        let mut branch = Self::new(
+            self.stream.op.clone(),
+            self.stream.tool.clone(),
+            self.stream.axis,
+        );
+        branch.chord = self.chord;
+        branch.branch = Some(Branch {
+            axial_limit,
+            offer_ends: Vec::new(),
+        });
+        branch.travel_feed = self.travel_feed;
+        branch
+    }
+
+    pub(super) fn take_branch(&mut self, branch: Self) {
+        if let (Some(parent), Some(child)) = (&mut self.branch, branch.branch) {
+            let offset = self.stream.legs.len();
+            parent
+                .offer_ends
+                .extend(child.offer_ends.into_iter().map(|end| offset + end));
+        }
+        self.stream.legs.extend(branch.stream.legs);
+        self.gaps.extend(branch.gaps);
+        self.chord = branch.chord;
+    }
+
+    pub(super) fn repeat_offers(&self, judge: &mut dyn PreparedJudge) -> bool {
+        let Some(branch) = &self.branch else {
+            return false;
+        };
+        let mut start = 0;
+        for &end in &branch.offer_ends {
+            if judge
+                .offer(self.stream.axis, &self.stream.legs[start..end])
+                .is_err()
+            {
+                return false;
+            }
+            start = end;
+        }
+        start == self.stream.legs.len()
+    }
+
+    /// The slab comparison is cropped to the pocket. Elsewhere, the same
+    /// removing sweeps must occur. Every prepared adapter move is linear;
+    /// an analytic turn would have to be enclosed by a different bound.
+    pub(super) fn same_removal_outside(
+        &self,
+        other: &Self,
+        frame: &OperationFrame,
+        bounds: Aabb2,
+        reserve: f64,
+    ) -> bool {
+        let outside = |leg: &&PreparedLeg| {
+            if leg.intent != PreparedIntent::Remove {
+                return false;
+            }
+            let sweep = sweep_bounds(leg, frame, reserve);
+            leg.turn.is_some()
+                || !bounds.contains_point(sweep.min)
+                || !bounds.contains_point(sweep.max)
+        };
+        let geometry = |leg: &PreparedLeg| (leg.from, leg.to, leg.turn);
+        self.stream
+            .legs
+            .iter()
+            .filter(outside)
+            .map(geometry)
+            .eq(other.stream.legs.iter().filter(outside).map(geometry))
+    }
+
+    /// Full prepared leg traversal at commanded rates, before controller
+    /// blending. Any motion the offer coalesced is counted once.
+    pub(super) fn seconds(&self, rapid: f64) -> f64 {
+        self.stream
+            .legs
+            .iter()
+            .map(|leg| {
+                let rate = match leg.feed {
+                    Feed::Rapid => rapid,
+                    Feed::PerMinute(rate) => rate,
+                    Feed::PerRevolution(_) => return f64::INFINITY,
+                };
+                60.0 * leg.from.distance(leg.to) / rate
+            })
+            .sum()
     }
 
     /// Offers `path`, which continues from `from`, to the judge. Accepted
@@ -48,6 +176,34 @@ impl Schedule {
         pass: usize,
         frame: &OperationFrame,
         model: PostedModel,
+    ) -> Result<(), usize> {
+        self.offer_checked(
+            judge,
+            from,
+            path,
+            level,
+            pass,
+            frame,
+            model,
+            None,
+            |_, _| true,
+        )
+    }
+
+    /// Apply another stock proof after coalescing, on the legs the audit
+    /// and post actually see.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn offer_checked(
+        &mut self,
+        judge: &mut dyn PreparedJudge,
+        from: Option<PathPoint>,
+        path: &[PathPoint],
+        level: usize,
+        pass: usize,
+        frame: &OperationFrame,
+        model: PostedModel,
+        axial_scope: Option<Aabb2>,
+        permits: impl Fn(&dyn chipwise_stockview::StockView, &PreparedLeg) -> bool,
     ) -> Result<(), usize> {
         let start = self.stream.legs.len();
         let chord = self.chord;
@@ -79,9 +235,37 @@ impl Schedule {
             previous = Some(point);
         }
         let legs = self.stream.legs.split_off(start);
+        let axial_limit = self
+            .branch
+            .as_ref()
+            .and_then(|branch| branch.axial_limit.as_ref());
+        if let Some(leg) = legs.iter().position(|leg| {
+            let axial_clear = axial_limit.is_none_or(|limit| {
+                // Only the ordinary lower continuation may use its
+                // existing authority outside the taper. The selected
+                // schedule must match every canonical sweep there.
+                let outside = axial_scope.is_some_and(|scope| {
+                    leg.turn.is_none()
+                        && !sweep_bounds(
+                            leg,
+                            frame,
+                            limit.radius + limit.tolerance + judge.stock().sampling_error(),
+                        )
+                        .intersects(&scope)
+                });
+                outside || limit.permits(judge, self.stream.axis, leg)
+            });
+            !axial_clear || !permits(judge.stock(), leg)
+        }) {
+            self.chord = chord;
+            return Err(ends[leg]);
+        }
         match judge.offer(self.stream.axis, &legs) {
             Ok(()) => {
                 self.stream.legs.extend(legs);
+                if let Some(branch) = &mut self.branch {
+                    branch.offer_ends.push(self.stream.legs.len());
+                }
                 Ok(())
             }
             Err(refusal) => {
@@ -180,6 +364,17 @@ impl Schedule {
     }
 }
 
+fn sweep_bounds(leg: &PreparedLeg, frame: &OperationFrame, reserve: f64) -> Aabb2 {
+    let inverse = frame.frame.inverse();
+    let chart = |point| {
+        inverse
+            .apply_point(PointIn::new(point))
+            .into_inner()
+            .truncate()
+    };
+    Aabb2::from_points([chart(leg.from), chart(leg.to)]).expanded(reserve)
+}
+
 /// Whether the move from `a` to `b` descends into stock at the entry feed.
 fn uses_entry_feed(a: PathPoint, b: PathPoint) -> bool {
     b.kind.is_entry()
@@ -189,3 +384,109 @@ fn uses_entry_feed(a: PathPoint, b: PathPoint) -> bool {
 /// Shorter than this, two poses are one. The toolpath's own continuity
 /// limit is 1e-6 mm.
 const MIN_LEG_MM: f64 = 1e-5;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chipwise_geom::Aabb3;
+    use chipwise_stockview::{StockSnapshot, StockView, box_snapshot};
+
+    struct RecordingJudge {
+        stock: std::sync::Arc<dyn StockSnapshot>,
+        batches: Vec<Vec<u32>>,
+    }
+
+    impl PreparedJudge for RecordingJudge {
+        fn offer(
+            &mut self,
+            _: Unit3,
+            legs: &[PreparedLeg],
+        ) -> Result<(), chipwise_camcore::pattern::PreparedRefusal> {
+            self.batches
+                .push(legs.iter().map(|leg| leg.source.chord).collect());
+            Ok(())
+        }
+
+        fn stock(&self) -> &dyn StockView {
+            self.stock.as_ref()
+        }
+    }
+
+    fn cutting_chord(chord: u32, height: f64) -> PreparedLeg {
+        PreparedLeg {
+            from: Point3::new(-1.0, 0.0, height),
+            to: Point3::new(1.0, 0.0, height),
+            turn: None,
+            kind: Kind::Cut,
+            feed: Feed::PerMinute(100.0),
+            intent: PreparedIntent::Remove,
+            source: PreparedSource {
+                level: 0,
+                pass: 0,
+                chord,
+            },
+        }
+    }
+
+    #[test]
+    fn repeating_branch_keeps_nested_offer_boundaries_and_every_leg() {
+        let original = Schedule::new(OpId("taper".into()), ToolId("mill".into()), Unit3::Z);
+        let mut parent = original.branch(None);
+        parent.stream.legs.push(cutting_chord(0, 0.0));
+        parent.branch.as_mut().unwrap().offer_ends.push(1);
+        let mut child = parent.branch(None);
+        child.stream.legs.extend([
+            cutting_chord(1, 0.0),
+            cutting_chord(2, 0.0),
+            cutting_chord(3, 0.0),
+        ]);
+        child.branch.as_mut().unwrap().offer_ends.extend([2, 3]);
+        parent.take_branch(child);
+        let stock = box_snapshot(
+            Aabb3 {
+                min: Point3::new(-1.0, 0.0, 2.0),
+                max: Point3::new(1.0, 1.0, 3.0),
+            },
+            0.1,
+        )
+        .unwrap();
+        let mut judge = RecordingJudge {
+            stock,
+            batches: Vec::new(),
+        };
+        assert!(parent.repeat_offers(&mut judge));
+        assert_eq!(judge.batches, [vec![0], vec![1, 2], vec![3]]);
+
+        parent.stream.legs.push(cutting_chord(4, 0.0));
+        judge.batches.clear();
+        assert!(!parent.repeat_offers(&mut judge), "trailing unrecorded cut");
+        parent.branch.as_mut().unwrap().offer_ends.push(5);
+        judge.batches.clear();
+        assert!(parent.repeat_offers(&mut judge));
+        assert_eq!(judge.batches, [vec![0], vec![1, 2], vec![3], vec![4]]);
+    }
+
+    #[test]
+    fn axial_limit_checks_a_band_thinner_than_the_sweep_tolerance() {
+        let stock = box_snapshot(
+            Aabb3 {
+                min: Point3::new(-1.0, -0.4, 3.02),
+                max: Point3::new(1.0, 0.4, 3.08),
+            },
+            0.025,
+        )
+        .unwrap();
+        let judge = RecordingJudge {
+            stock,
+            batches: Vec::new(),
+        };
+        let limit = AxialLimit {
+            stepdown: 3.0,
+            radius: 0.5,
+            flute: 3.15,
+            tolerance: 0.1,
+        };
+        assert!(!limit.permits(&judge, Unit3::Z, &cutting_chord(0, 0.0)));
+        assert!(limit.permits(&judge, Unit3::Z, &cutting_chord(0, 0.3)));
+    }
+}

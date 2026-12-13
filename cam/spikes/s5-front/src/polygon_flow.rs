@@ -30,7 +30,15 @@ pub struct PolygonFlow;
 impl LevelPlanner for PolygonFlow {
     fn plan(&self, level: &Level) -> Result<LevelPlan, String> {
         level.validate(&[])?;
-        guided::plan(level)
+        guided::plan(level, None)
+    }
+
+    fn plan_taper_wall(&self, level: &Level) -> Result<LevelPlan, String> {
+        level.validate(&[])?;
+        // The full-pocket front's coarse distance field can drop strips that
+        // remain only on the wall after a deeper cut. Refine the lattice
+        // once for that cleanup. Engagement and audit limits are unchanged.
+        guided::plan(level, Some(level.tool_radius / 256.0))
     }
 }
 

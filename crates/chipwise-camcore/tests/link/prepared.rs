@@ -141,7 +141,7 @@ fn preview(
 }
 
 fn with_job<T>(
-    pattern: &Prepared,
+    pattern: &dyn Pattern,
     stock: &DexelStock,
     tool: &Assembly,
     fixture: Option<&TriMesh>,
@@ -242,6 +242,138 @@ fn prepared_audit_replays_enabling_cut_before_fed_travel() {
     let error = run(&pattern(vec![back]), &stock, &flat(1.0, 4.0), None).unwrap_err();
     assert!(error.message.contains("stock cutter contact"), "{error}");
     assert!(error.message.contains("source chord 2"), "{error}");
+}
+
+#[test]
+fn prepared_groups_roll_back_stock_and_evidence_before_a_fresh_retry() {
+    use chipwise_camcore::pattern::PreparedJudge;
+
+    struct Grouped {
+        plan: Prepared,
+        prefix: usize,
+        error: bool,
+    }
+    impl Pattern for Grouped {
+        fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+            self.plan.generate(ctx)
+        }
+
+        fn prepared_posted_step(&self) -> Option<f64> {
+            Some(STEP)
+        }
+
+        fn generate_prepared_judged(
+            &self,
+            ctx: &PatternCtx<'_>,
+            judge: &mut dyn PreparedJudge,
+        ) -> Result<PreparedStream, PlanError> {
+            let axis = self.plan.stream.axis;
+            let (prefix, rest) = self.plan.stream.legs.split_at(self.prefix);
+            let offer = |judge: &mut dyn PreparedJudge, legs: &[PreparedLeg]| {
+                judge.offer(axis, legs).map_err(|refusal| refusal.error)
+            };
+            offer(judge, prefix)?;
+            let before = std::ptr::from_ref(judge.stock()).cast::<()>();
+            let withdrawn = judge.try_group(&mut |judge| {
+                offer(judge, &rest[..1])?;
+                assert_ne!(std::ptr::from_ref(judge.stock()).cast::<()>(), before);
+                // The nested group uses stock removed by the first offer.
+                // Withdrawing the outer group also withdraws this motion.
+                assert!(judge.try_group(&mut |judge| {
+                    offer(judge, &rest[1..])?;
+                    Ok(true)
+                })?);
+                if self.error {
+                    return Err(PlanError::new(
+                        ctx.op,
+                        Stage::Pattern,
+                        None,
+                        PlanErrorKind::Cancelled,
+                        "Withdraw grouped trial",
+                    ));
+                }
+                Ok(false)
+            });
+            if self.error {
+                assert_eq!(withdrawn.unwrap_err().kind, PlanErrorKind::Cancelled);
+            } else {
+                assert!(!withdrawn?);
+            }
+            assert_eq!(std::ptr::from_ref(judge.stock()).cast::<()>(), before);
+            assert!(
+                offer(judge, &rest[1..]).is_err(),
+                "discarded cut did not clear travel"
+            );
+            assert!(judge.try_group(&mut |judge| {
+                offer(judge, &rest[..1])?;
+                offer(judge, &rest[1..])?;
+                Ok(true)
+            })?);
+            self.plan.generate_prepared(ctx)
+        }
+
+        fn record_prepared_audit(&self, report: &PreparedAudit) -> Result<(), PlanError> {
+            self.plan.record_prepared_audit(report)
+        }
+    }
+
+    let (stock, left, right) = lane();
+    let tool = flat(1.0, 4.0);
+    let options = CommitOptions {
+        budget: BUDGET.scaled_to(STEP).unwrap(),
+        ..CommitOptions::default()
+    };
+    let mut tools = ToolTable::new();
+    tools.insert(ToolId("cutter".into()), tool.clone());
+    for prefix in [0, 1] {
+        let mut legs = Vec::new();
+        if prefix > 0 {
+            legs.push(leg(
+                left + Vec3::Z,
+                left,
+                MoveKind::Link,
+                PreparedIntent::Travel,
+                1,
+            ));
+        }
+        legs.push(leg(left, right, MoveKind::Cut, PreparedIntent::Remove, 2));
+        legs.push(leg(right, left, MoveKind::Link, PreparedIntent::Travel, 3));
+        let plain = pattern(legs.clone());
+        let fresh = preview(&plain, &stock, &tool, None).unwrap();
+        for error in [false, true] {
+            let grouped = Grouped {
+                plan: pattern(legs.clone()),
+                prefix,
+                error,
+            };
+            let retried = with_job(&grouped, &stock, &tool, None, |job, env| {
+                preview_prepared(job, env)
+            })
+            .unwrap();
+            assert_eq!(retried.path, fresh.path);
+            assert!(retried.collisions.is_empty());
+            let result = grouped.plan.report.lock().unwrap();
+            let baseline = plain.report.lock().unwrap();
+            assert_eq!(
+                serde_json::to_value(&result.as_ref().unwrap().levels).unwrap(),
+                serde_json::to_value(&baseline.as_ref().unwrap().levels).unwrap(),
+            );
+            let (expected, _) = stock
+                .commit_with_contacts(&fresh.path, &tools, options)
+                .unwrap();
+            let handoff = retried.audited.unwrap();
+            let (taken, contacts, reused) = stock
+                .commit_with_contacts_from(&retried.path, &tools, options, None, &handoff)
+                .unwrap();
+            assert!(contacts.is_empty());
+            assert!(reused > 0);
+            assert_eq!(taken.cutting_fingerprint(), expected.cutting_fingerprint());
+            assert_eq!(
+                taken.material_fingerprint(),
+                expected.material_fingerprint()
+            );
+        }
+    }
 }
 
 #[test]

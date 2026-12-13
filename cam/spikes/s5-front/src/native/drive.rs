@@ -16,6 +16,9 @@ use crate::{
     section::{Level, MoveKind, PathPoint, Point},
 };
 
+mod lead;
+pub(super) use lead::{side_lead, wall_band_clear};
+
 /// A floor route longer than a hop is tried first only when it is no
 /// slower than a retract; past that, retracting is quicker (#283).
 const STAY_DOWN_BIAS: f64 = 1.0;
@@ -87,7 +90,7 @@ impl Rates {
         run_seconds(length, self.travel / 60.0)
     }
 
-    fn path_seconds(self, from: Option<PathPoint>, path: &[PathPoint]) -> f64 {
+    pub(super) fn path_seconds(self, from: Option<PathPoint>, path: &[PathPoint]) -> f64 {
         let mut previous = from;
         let mut total = 0.0;
         for &point in path {
@@ -655,6 +658,7 @@ pub(super) fn level<J: ?Sized>(
     level: &Level,
     judge: &mut J,
     outside: impl Fn(&J, Point) -> Option<Point>,
+    side_lead: impl Fn(&J, Point) -> Option<Point>,
     clear_above: impl Fn(&J, Point, f64, [f64; 2]) -> f64,
     read_footprint: impl Fn(&J) -> Option<Region2>,
     passes: Vec<Vec<Point>>,
@@ -796,64 +800,80 @@ pub(super) fn level<J: ?Sized>(
             let mut cut_ok = false;
             let start = piece[0];
             let arrived = tail.is_some_and(|p| p.xy() == start && p.z_chart_depth == depth);
-            let approach = if arrived { None } else { outside(judge, start) };
-            let to = approach.unwrap_or(start);
-            let mut shifted;
-            let stay_down = if let (Some(route), Some(_)) = (stay_down, approach)
-                && let Some(end) = route.last()
-                && (end[0] - start[0]).abs().max((end[1] - start[1]).abs()) <= SAME_POINT_MM
-            {
-                shifted = route.to_vec();
-                *shifted.last_mut().unwrap() = to;
-                Some(shifted.as_slice())
-            } else {
-                stay_down
-            };
-            let choice = choose(*tail, to, depth, level, heights, stay_down);
-            let order = choice.order(heights.rates);
-            let mut tried = order.len();
-            // Outside only, whether a way down may land at `to`: asked once,
-            // and the same whatever the rates, so a way held back counts
-            // as refused.
             let mut admitted = None;
-            for (attempt, &way) in order.iter().enumerate() {
-                let mut path = choice.candidate(way).to_vec();
-                if heights.outside_only
-                    && path.iter().any(|point| point.z_chart_depth > depth)
-                    && !*admitted.get_or_insert_with(|| {
-                        let read = level_footprint.get_or_insert_with(|| read_footprint(&*judge));
-                        outside_footprint(read.as_ref(), to)
-                    })
+            // Keep the ordinary arrivals first. A failed cut has its own
+            // split handling. Only a failed arrival can add a side lead.
+            for fallback in [false, true] {
+                let (approach, stay_down) = if fallback {
+                    if cut_ok || refused_at.is_some() || heights.outside_only || arrived {
+                        break;
+                    }
+                    let Some(landing) = side_lead(judge, start) else {
+                        break;
+                    };
+                    (Some(landing), None)
+                } else {
+                    let approach = if arrived { None } else { outside(judge, start) };
+                    (approach, stay_down)
+                };
+                let to = approach.unwrap_or(start);
+                let mut shifted;
+                let stay_down = if let (Some(route), Some(_)) = (stay_down, approach)
+                    && let Some(end) = route.last()
+                    && (end[0] - start[0]).abs().max((end[1] - start[1]).abs()) <= SAME_POINT_MM
                 {
-                    continue;
-                }
-                if approach.is_some() {
-                    path.push(at(start, depth, MoveKind::Lead));
-                }
-                let arrival = path.len();
-                path.extend(
-                    piece[1..]
-                        .iter()
-                        .map(|&point| at(point, depth, MoveKind::Cut)),
-                );
-                match offer(judge, *tail, &path, first_pass + accepted) {
-                    Ok(()) => {
-                        *tail = path.last().copied();
-                        cut_ok = true;
-                        tried = attempt;
-                        break;
+                    shifted = route.to_vec();
+                    *shifted.last_mut().unwrap() = to;
+                    Some(shifted.as_slice())
+                } else {
+                    stay_down
+                };
+                let choice = choose(*tail, to, depth, level, heights, stay_down);
+                let order = choice.order(heights.rates);
+                let mut tried = order.len();
+                // Outside only, whether a way down may land at `to`: asked once,
+                // and the same whatever the rates, so a way held back counts
+                // as refused.
+                for (attempt, &way) in order.iter().enumerate() {
+                    let mut path = choice.candidate(way).to_vec();
+                    if heights.outside_only
+                        && path.iter().any(|point| point.z_chart_depth > depth)
+                        && !*admitted.get_or_insert_with(|| {
+                            let read =
+                                level_footprint.get_or_insert_with(|| read_footprint(&*judge));
+                            outside_footprint(read.as_ref(), to)
+                        })
+                    {
+                        continue;
                     }
-                    // The cut itself was refused: no other arrival changes
-                    // that.
-                    Err(refused) if refused >= arrival => {
-                        refused_at = Some(refused + 1 - arrival);
-                        tried = attempt;
-                        break;
+                    if approach.is_some() {
+                        path.push(at(start, depth, MoveKind::Lead));
                     }
-                    Err(_) => {}
+                    let arrival = path.len();
+                    path.extend(
+                        piece[1..]
+                            .iter()
+                            .map(|&point| at(point, depth, MoveKind::Cut)),
+                    );
+                    match offer(judge, *tail, &path, first_pass + accepted) {
+                        Ok(()) => {
+                            *tail = path.last().copied();
+                            cut_ok = true;
+                            tried = attempt;
+                            break;
+                        }
+                        // The cut itself was refused: no other arrival changes
+                        // that.
+                        Err(refused) if refused >= arrival => {
+                            refused_at = Some(refused + 1 - arrival);
+                            tried = attempt;
+                            break;
+                        }
+                        Err(_) => {}
+                    }
                 }
+                heights.record(choice, &order, tried);
             }
-            heights.record(choice, &order, tried);
             if cut_ok {
                 accepted += 1;
                 cut_any = true;
@@ -971,6 +991,64 @@ mod tests {
     }
 
     #[test]
+    fn finishing_chord_proves_one_relative_band() {
+        let mut level = level();
+        level.tool_radius = 1.0;
+        level.stepover = 0.25;
+        let stock = |y0, y1| {
+            AnalyticStock::new(
+                StockBlank::Box(Aabb3 {
+                    min: Point3::new(-1.0, y0, -0.2),
+                    max: Point3::new(3.0, y1, 0.2),
+                }),
+                0.001,
+            )
+            .unwrap()
+        };
+        let frame = plane(0.0);
+        let from = [0.0, 0.0];
+        let to = [2.0, 0.0];
+        let right = stock(-1.4, -0.9);
+        let intrudes = stock(-1.4, -0.65);
+        assert!(wall_band_clear(
+            &right,
+            &frame,
+            from,
+            to,
+            &level,
+            1.0,
+            &|| false
+        ));
+        assert!(!wall_band_clear(
+            &right,
+            &frame,
+            to,
+            from,
+            &level,
+            1.0,
+            &|| false
+        ));
+        assert!(!wall_band_clear(
+            &intrudes,
+            &frame,
+            from,
+            to,
+            &level,
+            1.0,
+            &|| false
+        ));
+        assert!(!wall_band_clear(
+            &right,
+            &frame,
+            from,
+            to,
+            &level,
+            1.0,
+            &|| true
+        ));
+    }
+
+    #[test]
     fn an_outside_arrival_feeds_onto_the_rim_after_clearing_the_blank() {
         // Heat sink, 12 mm cutter. A link all the way to the first cut
         // took a sliver off the rim on the last 2% of the move (#394).
@@ -1002,6 +1080,7 @@ mod tests {
                 &level,
                 &mut stock,
                 outside,
+                |_, _| None,
                 |_, _, _, [_, top]| top,
                 |_| None,
                 vec![vec![[-8.0, 8.0], prior], vec![start, end]],
@@ -1170,6 +1249,7 @@ mod tests {
             &level,
             &mut stock,
             outside,
+            |_, _| None,
             |_, _, _, [_, top]| top,
             |_| None,
             vec![vec![[1.5, -13.0], [1.5, 13.0]], vec![start, [2.0, 0.0]]],
@@ -1327,6 +1407,7 @@ mod tests {
                 &level(),
                 &mut (),
                 |_, _| None,
+                |_, _| None,
                 |_, _, _, [_, top]| top,
                 |_| None,
                 vec![vec![[-10.0, 0.0], [0.0, 0.0]], vec![start, [80.0, 0.0]]],
@@ -1392,6 +1473,7 @@ mod tests {
             let result = super::level(
                 &level,
                 &mut (),
+                |_, _| None,
                 |_, _| None,
                 |_, _, _, [_, top]| top,
                 |_| None,
@@ -1489,6 +1571,7 @@ mod tests {
                 &level,
                 &mut stock,
                 |_, _| None,
+                |_, _| None,
                 |stock, centre, reach, range| {
                     let lift = |[x, y]: Point, z| Some(Point3::new(x, y, z));
                     clear_above(stock.as_ref(), lift, centre, reach, 0.1, range)
@@ -1575,6 +1658,7 @@ mod tests {
             level,
             &mut stock,
             |stock, start| outside_start(stock.as_ref(), &frame, start, radius, 0.1),
+            |_, _| None,
             |stock, centre, reach, range| {
                 if cancelled {
                     return range[1];
@@ -1636,6 +1720,88 @@ mod tests {
         )
         .unwrap();
         (driven, offered)
+    }
+
+    #[test]
+    fn a_shallow_rim_can_be_reached_from_the_cleared_corridor() {
+        let level = Level {
+            stepover: 0.5,
+            ..level()
+        };
+        let frame = plane(level.depth + crate::tolerance::POSTED_TOLERANCE_MM);
+        let pocket = |roof, floor, diameter| {
+            let blank = DexelStock::new(
+                StockBlank::Box(Aabb3 {
+                    min: Point3::new(-7.0, -9.0, -6.012475),
+                    max: Point3::new(7.0, 9.0, roof),
+                }),
+                DexelSettings {
+                    spacing: Some(0.025),
+                    finish_tolerance: 0.01,
+                },
+            )
+            .unwrap();
+            cut(
+                &blank,
+                Point3::new(0.8, -12.0, floor),
+                Point3::new(0.8, 12.0, floor),
+                diameter,
+            )
+        };
+        let land = |stock: &dyn StockView, to, roof| {
+            side_lead(stock, &frame, to, &level, 0.04, roof, 0.5, || false)
+        };
+        let stock = pocket(-4.6, -5.15, 8.4);
+        let start = [2.06, 0.0];
+        assert!(outside_start(stock.as_ref(), &frame, start, level.tool_radius, 0.04).is_none());
+        let landing = land(stock.as_ref(), start, -4.6)
+            .expect("a shallow rim after a deeper cleared corridor");
+        assert!(
+            landing[0] < 2.0 && landing[0] > 1.7 && landing[1].abs() < 0.1,
+            "{landing:?}"
+        );
+        assert!(land(stock.as_ref(), [2.3, 0.0], -4.6).is_none());
+        let tall = pocket(-4.0, -5.15, 8.4);
+        assert!(land(tall.as_ref(), start, -4.0).is_none());
+
+        let same_floor = pocket(-4.6, -5.0, 8.4);
+        let touches_floor = same_floor
+            .occupied(Point3::new(0.0, 0.0, -5.05))
+            .unwrap()
+            .inside;
+        let above_floor = same_floor
+            .occupied(Point3::new(0.0, 0.0, -4.95))
+            .unwrap()
+            .inside;
+        assert!(touches_floor && !above_floor);
+        assert!(
+            land(same_floor.as_ref(), start, -4.6).is_none(),
+            "the remaining floor is inside the uncertainty of the lower cutter edge"
+        );
+
+        // Centre one Z row inside the lip so the reconstructed stock
+        // can witness material between the two cutter tip planes.
+        let lower = pocket(-4.612475, -5.15, 8.1);
+        let lip = cut(
+            lower.as_ref(),
+            Point3::new(0.8, -12.0, -4.99995),
+            Point3::new(0.8, 12.0, -4.99995),
+            8.4,
+        );
+        assert!(
+            lip.occupied(Point3::new(4.90, 0.0, -4.999975))
+                .unwrap()
+                .inside
+        );
+        let projected = lip.section_above(&frame, None, 0.04).unwrap();
+        assert!(
+            projected.region.signed_clearance(Point2::new(4.90, 0.0)) < 0.0,
+            "the stock projection used to choose a launch reads air above the lip"
+        );
+        assert!(
+            land(lip.as_ref(), start, -4.612475).is_none(),
+            "material below the launch-read plane still controls engagement"
+        );
     }
 
     /// Whether any accepted move removes stock on the way down.

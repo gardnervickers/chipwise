@@ -191,6 +191,16 @@ pub trait PreparedJudge {
         legs: &[crate::link::PreparedLeg],
     ) -> Result<(), PreparedRefusal>;
 
+    /// Try a group of offers against the evolving stock. A false verdict or
+    /// error discards all accepted motion in the group. Judges without
+    /// transactional support decline without calling `work`.
+    fn try_group(
+        &mut self,
+        _work: &mut dyn FnMut(&mut dyn PreparedJudge) -> Result<bool, PlanError>,
+    ) -> Result<bool, PlanError> {
+        Ok(false)
+    }
+
     /// The stock after the accepted legs.
     fn stock(&self) -> &dyn chipwise_stockview::StockView;
 }
