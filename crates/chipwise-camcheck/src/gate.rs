@@ -399,17 +399,33 @@ pub fn measure_expectations(
     Ok(measurements)
 }
 
+/// The direction of an inclusive acceptance bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bound {
+    /// The value must not exceed the limit.
+    AtMost,
+    /// The value must meet or exceed the limit.
+    AtLeast,
+}
+
 /// A single acceptance decision, with its numerical limit and a failure witness.
+///
+/// `pass` is the verdict on the unrounded values. A report quantizes `value`
+/// and `limit`, so never recompute the verdict from them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Gate {
     /// Stable identifier for display and mutation contracts.
     pub name: String,
     /// Name of the tested quantity, including units when dimensional.
     pub metric: String,
+    /// Direction of the comparison.
+    pub bound: Bound,
     /// Compared value in the metric's units, or null when evidence is absent.
     pub value: Option<f64>,
-    /// Effective limit in the metric's units.
-    pub limit: f64,
+    /// Effective limit in the metric's units, or null when no finite limit
+    /// is known. A null limit always fails.
+    pub limit: Option<f64>,
     /// Whether the observation met the comparison.
     pub pass: bool,
     /// Best available geometric or canonical failure witness.
@@ -417,45 +433,48 @@ pub struct Gate {
 }
 
 impl Gate {
-    /// An inclusive upper bound. Missing or nonfinite observations fail.
+    /// An inclusive upper bound. Missing or nonfinite values and limits fail.
     pub fn at_most(
         name: impl Into<String>,
         metric: impl Into<String>,
         value: Option<f64>,
-        limit: f64,
+        limit: impl Into<Option<f64>>,
         location: Option<Location>,
     ) -> Self {
-        Self::comparison(name, metric, value, limit, location, |value, limit| {
-            value <= limit
-        })
+        Self::comparison(name, metric, Bound::AtMost, value, limit.into(), location)
     }
 
-    /// An inclusive lower bound. Missing or nonfinite observations fail.
+    /// An inclusive lower bound. Missing or nonfinite values and limits fail.
     pub fn at_least(
         name: impl Into<String>,
         metric: impl Into<String>,
         value: Option<f64>,
-        limit: f64,
+        limit: impl Into<Option<f64>>,
         location: Option<Location>,
     ) -> Self {
-        Self::comparison(name, metric, value, limit, location, at_least)
+        Self::comparison(name, metric, Bound::AtLeast, value, limit.into(), location)
     }
 
     fn comparison(
         name: impl Into<String>,
         metric: impl Into<String>,
+        bound: Bound,
         value: Option<f64>,
-        limit: f64,
+        limit: Option<f64>,
         location: Option<Location>,
-        compare: impl Fn(f64, f64) -> bool,
     ) -> Self {
         let value = value.filter(|v| v.is_finite());
-        let pass = limit.is_finite() && value.is_some_and(|v| compare(v, limit));
+        let limit = limit.filter(|l| l.is_finite());
+        let pass = value.zip(limit).is_some_and(|(value, limit)| match bound {
+            Bound::AtMost => value <= limit,
+            Bound::AtLeast => value >= limit,
+        });
         Self {
             name: name.into(),
             metric: metric.into(),
+            bound,
             value,
-            limit: if limit.is_finite() { limit } else { 0.0 },
+            limit,
             pass,
             location: if pass { None } else { location },
         }
@@ -645,7 +664,7 @@ fn cusp_gates(case: &Case, metrics: &Metrics) -> Vec<Gate> {
                 format!("{prefix}/height"),
                 "crest_absolute_error_mm",
                 error_band.map(|(error, _)| error),
-                error_band.map_or(0.0, |(_, limit)| limit),
+                error_band.map(|(_, limit)| limit),
                 worst.map(crest_location),
             ));
         }
@@ -788,6 +807,93 @@ mod tests {
                 .iter()
                 .any(|g| g.name == "validation" && !g.pass && g.location.is_some())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_report_read_back_locates_each_replays_failures_in_the_part_frame() -> Result<(), Error> {
+        use chipwise_finding::Severity;
+        use chipwise_geom::glam::DQuat;
+
+        use crate::{
+            CaseReport, NamedTransform, Tier,
+            finding::Evidence,
+            mutation::{ExpectedFailure, LocationWindow, Mutation, MutationKind},
+        };
+
+        let feed = Feed::PerMinute(240.0);
+        let mut case = plane_cut(0.8, MoveKind::Cut, feed)?;
+        let deeper = plane_cut(0.7, MoveKind::Cut, feed)?.operations;
+        case.mutations.push(Mutation::new(
+            MutationKind::Other,
+            "deeper",
+            vec![ExpectedFailure {
+                gate: "gouge".into(),
+                window: LocationWindow::default(),
+            }],
+            move |case| {
+                case.operations = deeper.clone();
+                Ok(())
+            },
+        ));
+        // A quarter turn puts the moved part's Z where the original's Y was.
+        case.transforms.push(NamedTransform {
+            name: "quarter".into(),
+            rigid: Rigid::from_rotation_translation(
+                DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+                Point3::new(0.0, 0.0, 5.0),
+            )
+            .map_err(crate::case::geom_error)?,
+        });
+        let options = RunOptions {
+            tier: Tier::Full,
+            spacing_mm: Some(0.04),
+            ..RunOptions::default()
+        };
+        let run = run_case(&case, &options)?;
+        let json = |error: serde_json::Error| Error::Oracle(error.to_string());
+        let report: CaseReport =
+            serde_json::from_slice(&serde_json::to_vec(&run).map_err(json)?).map_err(json)?;
+        assert_eq!(report, run);
+
+        let moved = report.transforms[0]
+            .gates
+            .iter()
+            .find(|g| g.name == "gouge");
+        let moved = moved
+            .and_then(|gate| gate.location.as_ref()?.point_mm)
+            .unwrap();
+        assert!(moved.z > 4.0, "{moved:?}");
+        let findings = report.findings(&case)?;
+        let failed = report
+            .gates
+            .iter()
+            .chain(report.transforms.iter().flat_map(|setup| &setup.gates))
+            .filter(|gate| !gate.pass);
+        assert_eq!(findings.len(), failed.count());
+        for evidence in [Evidence::Reference, Evidence::Rigid("quarter".into())] {
+            let gouge = findings
+                .iter()
+                .find(|f| f.gate() == "gouge" && f.evidence == evidence)
+                .unwrap();
+            assert_eq!(gouge.bound, Bound::AtMost);
+            assert_eq!(gouge.finding.severity, Severity::Warning);
+            assert_eq!(gouge.finding.resolution, Some(0.04));
+            assert_eq!(gouge.finding.op.as_deref(), Some("face"));
+            let z = gouge.finding.at.unwrap().xyz[2];
+            assert!((0.7..=1.1).contains(&z), "{evidence:?} at z = {z}");
+        }
+        assert!(
+            findings
+                .iter()
+                .all(|f| !matches!(f.evidence, Evidence::Mutation(_)))
+        );
+
+        let mutated = report.mutation_findings();
+        let gouge = mutated.iter().find(|f| f.gate() == "gouge").unwrap();
+        assert_eq!(gouge.evidence, Evidence::Mutation("deeper".into()));
+        assert_eq!(gouge.finding.severity, Severity::Note);
+        assert!(gouge.finding.observed > Some(0.25), "{gouge:?}");
         Ok(())
     }
 

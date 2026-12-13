@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/barrel-sphere/taper-barrel",
   "tier": "fast",
   "level": "l3",
@@ -130,6 +130,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -138,6 +139,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.075,
       "pass": true,
@@ -146,6 +148,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -154,6 +157,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -162,6 +166,7 @@
     {
       "name": "leftover/barrel-finish/working-surface",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.041779,
       "limit": 0.075,
       "pass": true,
@@ -170,6 +175,7 @@
     {
       "name": "barrel/inter-pass-crest",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.010009,
       "limit": 0.02,
       "pass": true,
@@ -178,6 +184,7 @@
     {
       "name": "barrel/gouge",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.013,
       "pass": true,
@@ -192,6 +199,7 @@
         {
           "name": "leftover/barrel-finish/working-surface",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.114393,
           "limit": 0.075,
           "pass": false,
@@ -209,6 +217,7 @@
         {
           "name": "barrel/inter-pass-crest",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.075727,
           "limit": 0.02,
           "pass": false,
@@ -251,6 +260,7 @@
         {
           "name": "leftover/barrel-finish/working-surface",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.100106,
           "limit": 0.075,
           "pass": false,
@@ -268,6 +278,7 @@
         {
           "name": "barrel/inter-pass-crest",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.0632,
           "limit": 0.02,
           "pass": false,

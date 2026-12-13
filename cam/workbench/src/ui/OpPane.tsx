@@ -14,6 +14,8 @@ import { S, litSig, version, viewport } from '../app/state.ts';
 import { updating } from '../app/plan.ts';
 import { activeDial, closeDial, commitAngle, dial, toggleDialTurn } from '../app/angle.ts';
 import { cutData, indexes, needsTargets, openStep, openTab, targetSpec, opGroups } from '../app/inspect.ts';
+import { chooseWhole, draftNeedsOf, draftOf } from '../app/construct.ts';
+import { explicitTargets, geometryWords, needsLine, scopeOf } from '../../contracts/construct.js';
 import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
 import { featureById, featuresBox, geoOf, pickMode, showPicks, untarget } from '../app/picking.ts';
@@ -184,15 +186,41 @@ function Direction({op}: {op: any}) {
 }
 
 // The toolpath's tool as one row; choosing another opens the tool library.
+// A tool the plan chose is not a choice: the library opens with none
+// chosen, so taking that same tool pins it. A draft shows no tool until one
+// is picked.
+const chosenTool = (op: any) => op.toolSource === 'override' ? op.toolId : null;
+const openTools = (op: any) => opAction({...op, toolId:chosenTool(op)}, 'tool-drawer');
 function ToolPick({op, editable, id}: {op: any, editable: boolean, id: string}) {
-  const t = (S.job!.toolLibrary ?? []).find((tool: any) => tool.id === op.toolId);
-  return <button id={id} class="toolpick" disabled={!editable} title="Choose from the tool library" onClick={() => opAction(op, 'tool-drawer')}>
-    <span>{t ? `T${t.number} · ${t.description ?? t.name}` : op.enabled === false && op.toolSource === 'auto' ? 'Automatic' : 'No tool yet'}</span><em>{t ? 'Change' : 'Choose'}</em>
+  const draft = draftOf(op);
+  const shown = draft ? chosenTool(op) : op.toolId;
+  const t = shown && (S.job!.toolLibrary ?? []).find((tool: any) => tool.id === shown);
+  return <button id={id} class={cx('toolpick', draft && !t && 'need')} disabled={!editable} title="Choose from the tool library" onClick={() => openTools(op)}>
+    <span>{t ? `T${t.number} · ${t.description ?? t.name}` : op.enabled === false && op.toolSource === 'auto' && !draft ? 'Automatic' : 'No tool yet'}</span><em>{chosenTool(op) ? 'Change' : 'Choose'}</em>
   </button>;
 }
 
-// What stops the toolpath, said once, under the tabs.
+// A draft's geometry, where its kind may run without picks: picked on the
+// part, or the whole part chosen. The one place that choice is made; the
+// picks themselves are made in the boxes under it.
+function DraftScope({op}: {op: any}) {
+  const d = draftOf(op);
+  const scope = scopeOf(S.manifest, op.kind);
+  if (!d || !scope.picks || !scope.whole) return null;
+  const picked = explicitTargets(op.targets);
+  return <div class="sec draftscope">
+    <div class="seg full" role="group" aria-label="Geometry">
+      <button type="button" aria-pressed={picked} onClick={() => { chooseWhole(op, false); if (featuresBox(op)) opAction(op, 'live-field', {key:''}); }}>
+        {picked ? geometryWords(op.targets) : 'Pick on part'}</button>
+      <button type="button" aria-pressed={!picked && d.whole} disabled={picked} onClick={() => chooseWhole(op, true)}>Whole part</button>
+    </div>
+  </div>;
+}
+
+// What stops the toolpath, said once, under the tabs. A draft is not
+// stopped: it says what it still needs.
 function Status({op, kind}: {op: any, kind: any}) {
+  if (draftOf(op)) return <div class="sec"><div class="callout info">Draft · {needsLine(draftNeedsOf(op)) || 'Planning'}</div></div>;
   const {available, why} = S.manifest!.availability(op.kind);
   const off = op.enabled === false;
   // What stopped the feeds being worked out (a stickout the tool can't
@@ -231,6 +259,8 @@ function Status({op, kind}: {op: any, kind: any}) {
 export function OpPane({op: raw}: {op: any}) {
   version.value;
   const op = withPending(raw);
+  const draft = draftOf(raw);
+  const needs = draftNeedsOf(raw);
   lookUpAngles(op);
   const manifest = S.manifest!;
   const kind = manifest.kind(op.kind);
@@ -254,7 +284,7 @@ export function OpPane({op: raw}: {op: any}) {
     widgets[name] = (field, state, {editable}) => <CompoundControl widget={name}
       c={{op, field, state, editable, bounds:boundsOf(op), kind, onEdit}} />;
   }
-  const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit,
+  const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit, live:true,
     context:{kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)},
     valuePick:S.valuePick?.op === op.id ? S.valuePick.key : null,
     onValuePick:(field, on) => opAction(op, 'value-pick', on ? {key:field.key, pick:field.pick} : {})};
@@ -273,14 +303,15 @@ export function OpPane({op: raw}: {op: any}) {
     // programs reads heavier than it is on a light radial pass.
     const chip = op.readouts?.chipLoad;
     body = <>
+      {step.targets && <DraftScope op={raw} />}
       {step.targets && <Targets op={op} />}
       {lead.length > 0 && <div class="sec">
         <Fields fields={lead} values={values} ctx={fctx} />
-        <div class="acts"><button class="btn small quiet" onClick={() => opAction(op, 'shop-tool')} title="Change its size, stickout and holder">Edit this tool in the Shop</button></div>
+        {!needs.tool && <div class="acts"><button class="btn small quiet" onClick={() => opAction(op, 'shop-tool')} title="Change its size, stickout and holder">Edit this tool in the Shop</button></div>}
       </div>}
       {lead.length > 0 && tilts && <Direction op={op} />}
       {feeds.length > 0 && <div class="sec">
-        <FeedTable fields={feeds} values={values} scope={op.id} onEdit={onEdit} />
+        <FeedTable fields={feeds} values={values} scope={op.id} onEdit={onEdit} live />
         {programmed.length > 0 ? <details open><summary>Programmed spindle and feeds</summary>
           {programmed.map(([label, value]) => <div key={label} class="kv"><span>{label}</span><span class="num">{value}</span></div>)}
         </details> : Number.isFinite(chip) && <p class="chipline">Chip {num(chip, 3)} {op.readouts.chipLoadUnit ?? 'mm/tooth'}</p>}
@@ -300,7 +331,7 @@ export function OpPane({op: raw}: {op: any}) {
       <h2 title={op.name}>{op.name}{title && <small>{title}</small>}</h2>
       {time > 0 && <span class="num">{clock(time)}</span>}
       <IconButton icon="edit" label="Change toolpath kind" onClick={() => changeKindOf(op.id)} />
-      <IconButton icon="power" label={offLabel} pressed={op.enabled === false} onClick={() => opAction(raw, 'toggle')} />
+      {!draft && <IconButton icon="power" label={offLabel} pressed={op.enabled === false} onClick={() => opAction(raw, 'toggle')} />}
       <IconButton icon="trash" label="Delete toolpath" onClick={() => opAction(raw, 'delete')} />
       <IconButton icon="close" label="Close (Esc)" onClick={deselect} />
     </div>
@@ -309,7 +340,9 @@ export function OpPane({op: raw}: {op: any}) {
       const {step, core, more} = g;
       const dot = [...core, ...more].some(changed) || core.some(isTool) && op.toolSource === 'override';
       const line = stepLine(g, values, {tool, cuts:cutLine, isTool, extra:core.some(isHeights) ? depthLine(op) : ''});
-      return <button key={step.id} role="tab" aria-selected={step.id === open} class={cx(problem === step.id ? 'warn' : dot && 'changed')} title={line}
+      // A draft's tabs mark the inputs it still needs, as inputs, not faults.
+      const need = draft && (needs.tool && core.some(isTool) || needs.geometry && step.targets);
+      return <button key={step.id} role="tab" aria-selected={step.id === open} class={cx(draft ? need && 'need' : problem === step.id ? 'warn' : dot && 'changed')} title={line}
         onClick={() => openTab(step.id)}>{step.label}</button>;
     })}</nav>
     <div class="pbody">

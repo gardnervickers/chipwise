@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/floor-two-levels/flat1.8",
   "tier": "full",
   "level": "l3",
@@ -204,6 +204,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -212,6 +213,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.195,
       "pass": true,
@@ -220,6 +222,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -228,6 +231,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -236,6 +240,7 @@
     {
       "name": "leftover/finish-floor/upper-floor",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.016176,
       "limit": 0.195,
       "pass": true,
@@ -244,6 +249,7 @@
     {
       "name": "leftover/finish-floor/lower-floor",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.195,
       "pass": true,
@@ -252,6 +258,7 @@
     {
       "name": "analytic/upper-floor",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.023529,
       "limit": 0.091,
       "pass": true,
@@ -260,6 +267,7 @@
     {
       "name": "analytic/lower-floor",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.005882,
       "limit": 0.091,
       "pass": true,
@@ -274,6 +282,7 @@
         {
           "name": "leftover/finish-floor/lower-floor",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.351471,
           "limit": 0.195,
           "pass": false,
@@ -291,6 +300,7 @@
         {
           "name": "analytic/lower-floor",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.391176,
           "limit": 0.091,
           "pass": false,
@@ -333,6 +343,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.380882,
           "limit": 0.195,
           "pass": false,
@@ -350,6 +361,7 @@
         {
           "name": "analytic/upper-floor",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.420588,
           "limit": 0.091,
           "pass": false,
@@ -367,6 +379,7 @@
         {
           "name": "analytic/lower-floor",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.482353,
           "limit": 0.091,
           "pass": false,

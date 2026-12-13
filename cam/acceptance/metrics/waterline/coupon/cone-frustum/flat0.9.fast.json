@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/cone-frustum/flat0.9",
   "tier": "fast",
   "level": "l3",
@@ -112,6 +112,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -120,6 +121,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.415,
       "pass": true,
@@ -128,6 +130,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -136,6 +139,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -144,6 +148,7 @@
     {
       "name": "leftover/waterline/cone",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.044113,
       "limit": 0.415,
       "pass": true,
@@ -158,6 +163,7 @@
         {
           "name": "validation",
           "metric": "validation_error_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,
@@ -206,6 +212,7 @@
         {
           "name": "leftover/waterline/cone",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.545315,
           "limit": 0.415,
           "pass": false,

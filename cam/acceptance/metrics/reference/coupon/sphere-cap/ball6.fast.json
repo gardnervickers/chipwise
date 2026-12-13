@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/sphere-cap/ball6",
   "tier": "fast",
   "level": "l3",
@@ -1083,6 +1083,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -1091,6 +1092,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.46,
       "pass": true,
@@ -1099,6 +1101,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -1107,6 +1110,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -1115,6 +1119,7 @@
     {
       "name": "leftover/finish/cap",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.143369,
       "limit": 0.46,
       "pass": true,
@@ -1123,6 +1128,7 @@
     {
       "name": "leftover/finish/plate",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.07,
       "limit": 0.46,
       "pass": true,
@@ -1131,6 +1137,7 @@
     {
       "name": "cap-apex",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.04,
       "limit": 0.29,
       "pass": true,
@@ -1139,6 +1146,7 @@
     {
       "name": "cusp/finish/cap/height",
       "metric": "crest_absolute_error_mm",
+      "bound": "at_most",
       "value": 0.082801,
       "limit": 0.282574,
       "pass": true,
@@ -1147,6 +1155,7 @@
     {
       "name": "cusp/finish/cap/coverage",
       "metric": "coverage_fraction",
+      "bound": "at_least",
       "value": 1.0,
       "limit": 0.99,
       "pass": true,
@@ -1155,6 +1164,7 @@
     {
       "name": "cusp/finish/cap/gap",
       "metric": "max_gap_mm",
+      "bound": "at_most",
       "value": 1.5,
       "limit": 1.6,
       "pass": true,
@@ -1163,6 +1173,7 @@
     {
       "name": "cusp/finish/cap/penetration",
       "metric": "signed_penetration_mm",
+      "bound": "at_least",
       "value": -0.082486,
       "limit": -0.1,
       "pass": true,
@@ -1171,6 +1182,7 @@
     {
       "name": "cusp/finish/plate/height",
       "metric": "crest_absolute_error_mm",
+      "bound": "at_most",
       "value": 0.011573,
       "limit": 0.304315,
       "pass": true,
@@ -1179,6 +1191,7 @@
     {
       "name": "cusp/finish/plate/coverage",
       "metric": "coverage_fraction",
+      "bound": "at_least",
       "value": 1.0,
       "limit": 0.99,
       "pass": true,
@@ -1187,6 +1200,7 @@
     {
       "name": "cusp/finish/plate/gap",
       "metric": "max_gap_mm",
+      "bound": "at_most",
       "value": 2.0,
       "limit": 2.05,
       "pass": true,
@@ -1195,6 +1209,7 @@
     {
       "name": "cusp/finish/plate/penetration",
       "metric": "signed_penetration_mm",
+      "bound": "at_least",
       "value": -0.02,
       "limit": -0.1,
       "pass": true,
@@ -1209,6 +1224,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 1.927785,
           "limit": 0.46,
           "pass": false,
@@ -1226,6 +1242,7 @@
         {
           "name": "cap-apex",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 2.92,
           "limit": 0.29,
           "pass": false,
@@ -1243,6 +1260,7 @@
         {
           "name": "cusp/finish/cap/height",
           "metric": "crest_absolute_error_mm",
+          "bound": "at_most",
           "value": 1.123859,
           "limit": 0.294772,
           "pass": false,
@@ -1260,6 +1278,7 @@
         {
           "name": "cusp/finish/cap/penetration",
           "metric": "signed_penetration_mm",
+          "bound": "at_least",
           "value": -1.0,
           "limit": -0.1,
           "pass": false,
@@ -1277,6 +1296,7 @@
         {
           "name": "cusp/finish/plate/height",
           "metric": "crest_absolute_error_mm",
+          "bound": "at_most",
           "value": 1.171573,
           "limit": 0.304315,
           "pass": false,
@@ -1294,6 +1314,7 @@
         {
           "name": "cusp/finish/plate/penetration",
           "metric": "signed_penetration_mm",
+          "bound": "at_least",
           "value": -1.0,
           "limit": -0.1,
           "pass": false,
@@ -1347,6 +1368,7 @@
         {
           "name": "validation",
           "metric": "validation_error_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,

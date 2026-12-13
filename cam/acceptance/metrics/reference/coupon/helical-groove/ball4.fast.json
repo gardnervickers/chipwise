@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/helical-groove/ball4",
   "tier": "fast",
   "level": "l3",
@@ -211,6 +211,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -219,6 +220,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -227,6 +229,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -235,6 +238,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -243,6 +247,7 @@
     {
       "name": "leftover/mill-helix/groove",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.003439,
       "limit": 0.41,
       "pass": true,
@@ -251,6 +256,7 @@
     {
       "name": "groove_floor_radius_mm",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.044444,
       "limit": 0.32,
       "pass": true,
@@ -259,6 +265,7 @@
     {
       "name": "groove_centre_position_mm",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.15744,
       "limit": 0.41,
       "pass": true,
@@ -267,6 +274,7 @@
     {
       "name": "groove_lead_mm",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -281,6 +289,7 @@
         {
           "name": "leftover/mill-helix/groove",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 1.194587,
           "limit": 0.41,
           "pass": false,
@@ -298,6 +307,7 @@
         {
           "name": "groove_floor_radius_mm",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 1.2,
           "limit": 0.32,
           "pass": false,
@@ -315,6 +325,7 @@
         {
           "name": "groove_centre_position_mm",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": null,
           "limit": 0.41,
           "pass": false,
@@ -332,6 +343,7 @@
         {
           "name": "groove_lead_mm",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": null,
           "limit": 0.41,
           "pass": false,
@@ -373,6 +385,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 3.350779,
           "limit": 0.41,
           "pass": false,
@@ -390,6 +403,7 @@
         {
           "name": "collisions",
           "metric": "collision_count",
+          "bound": "at_most",
           "value": 965.0,
           "limit": 0.0,
           "pass": false,
@@ -407,6 +421,7 @@
         {
           "name": "leftover/mill-helix/groove",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 1.194587,
           "limit": 0.41,
           "pass": false,
@@ -424,6 +439,7 @@
         {
           "name": "groove_floor_radius_mm",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 1.2,
           "limit": 0.32,
           "pass": false,
@@ -441,6 +457,7 @@
         {
           "name": "groove_centre_position_mm",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 12.434849,
           "limit": 0.41,
           "pass": false,

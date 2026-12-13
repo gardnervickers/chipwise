@@ -1,34 +1,56 @@
 // Small parts every pane uses: buttons, segmented choices, inputs that keep
 // what is being typed while the pane redraws, icons.
 import type { ComponentChildren, ButtonHTMLAttributes } from 'preact';
-import { useLayoutEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { typing } from '../lib/typing.ts';
 
 export const cx = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ');
 
+// Typing in a box that commits as it goes: `live` says whether typed text is
+// whole enough to send once the typing pauses, and `onRestore` puts back what
+// the job had when the typing began.
+export interface Live {live?: (text: string) => boolean, onRestore?: () => void}
+
 // A text box whose value comes from the job but whose typing is its own:
 // a redraw while it has focus leaves the typed text and caret alone, and
-// leaving it (or Enter) commits. Esc puts the job's value back.
-export function Input({value, onCommit, class:className, ...rest}: {value: string, onCommit: (text: string) => void, class?: string, [attr: string]: any}) {
+// leaving it (or Enter) commits. Esc puts the job's value back. A live box
+// also commits a whole value once the typing pauses, and Esc drops only what
+// has not been sent.
+export function Input({value, onCommit, live, onRestore, class:className, ...rest}: {value: string, onCommit: (text: string) => void, class?: string, [attr: string]: any} & Live) {
   const ref = useRef<HTMLInputElement>(null);
+  const props = useRef({value, onCommit, live, onRestore});
+  props.current = {value, onCommit, live, onRestore};
+  const [typed] = useState(() => typing(() => {
+    const p = props.current;
+    return {value:p.value, send:p.onCommit, ready:p.live, restore:p.onRestore};
+  }));
+  useEffect(() => typed.drop, []);
   useLayoutEffect(() => {
     const el = ref.current;
     if (el && document.activeElement !== el && el.value !== value) el.value = value;
   });
+  const text = (e: Event) => (e.currentTarget as HTMLInputElement).value;
   return <input ref={ref} class={cx('input', className as string)} defaultValue={value} {...rest}
-    onChange={(e) => onCommit((e.currentTarget as HTMLInputElement).value)}
+    onChange={live ? undefined : (e) => onCommit(text(e))}
+    onInput={live ? (e) => typed.input(text(e)) : undefined}
+    onCompositionStart={live ? (e) => typed.compose(true, text(e)) : undefined}
+    onCompositionEnd={live ? (e) => typed.compose(false, text(e)) : undefined}
+    onBlur={live ? (e) => typed.done(text(e)) : undefined}
     onKeyDown={(e) => {
       const el = e.currentTarget as HTMLInputElement;
+      // Enter and Esc inside an input method finish or drop its character.
+      if (e.isComposing) return;
       if (e.key === 'Enter') el.blur();
-      if (e.key === 'Escape') { el.value = value; el.blur(); e.stopPropagation(); }
+      if (e.key === 'Escape') { el.value = live ? typed.cancel() : value; el.blur(); e.stopPropagation(); }
     }} />;
 }
 
 // A number box with its unit inside, right-aligned.
-export function NumberBox({value, unit, onCommit, placeholder, disabled, id, label, invalid}: {value: string, unit?: string, onCommit: (text: string) => void,
-  placeholder?: string, disabled?: boolean, id?: string, label?: string, invalid?: boolean}) {
+export function NumberBox({value, unit, onCommit, placeholder, disabled, id, label, invalid, live, onRestore}: {value: string, unit?: string, onCommit: (text: string) => void,
+  placeholder?: string, disabled?: boolean, id?: string, label?: string, invalid?: boolean} & Live) {
   const width = unit ? Math.max(30, unit.length * 6.5 + 14) : 0;
   return <div class={cx('box', unit && 'unit')} style={unit ? {'--unit-w':`${width}px`} as any : undefined}>
-    <Input value={value} onCommit={onCommit} inputMode="decimal" placeholder={placeholder} disabled={disabled} id={id} aria-label={label} aria-invalid={invalid} class="num" />
+    <Input value={value} onCommit={onCommit} live={live} onRestore={onRestore} inputMode="decimal" placeholder={placeholder} disabled={disabled} id={id} aria-label={label} aria-invalid={invalid} class="num" />
     {unit && <span class="u">{unit}</span>}
   </div>;
 }

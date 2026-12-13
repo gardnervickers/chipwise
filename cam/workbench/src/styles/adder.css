@@ -88,3 +88,17 @@
 .selpane .opt { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 9px; padding: 5px 8px; }
 .selpane .opt > svg { width: 26px; height: 26px; }
 .selpane .opt small:empty { display: none; }
+
+/* ---------- another kind for a toolpath ---------- */
+.changecard { padding: 12px 14px; display: grid; gap: 10px; }
+.changecard h3 { margin: 0; font: 600 15px/1.25 var(--f-body); }
+.carry { display: grid; gap: 2px; }
+.carry .check span { display: grid; min-width: 0; }
+.carry small { color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.carry.off { opacity: .6; }
+.carry > .note { padding-left: 24px; font-size: 12px; color: var(--amber-ink); }
+
+/* ---------- a draft in the tree and the toolpath pane ---------- */
+.draftscope .seg > button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orow.draft .n { border-style: dashed; border-color: var(--accent); }
+.orow .drafttag { color: var(--accent); font: 500 11.5px var(--f-body); }

@@ -383,6 +383,46 @@ pub(crate) fn indexed_profile(
     )
 }
 
+fn facing_template(frame: &Frame, part_top: f64, faces: &HashMap<u64, &Value>) -> Option<Value> {
+    // The blank stands over the part's top here, so this side can be
+    // faced, whichever way the setup turns the part.
+    (frame.stock.1[2] - part_top > 1e-6).then(|| {
+        let mut targets: Vec<_> = faces
+            .iter()
+            .filter_map(|(id, face)| {
+                (face["kind"] == "plane"
+                    && rotate(&frame.rows, v3(&face["direction"]).ok()?)[2] > 0.999
+                    && (frame.point(v3(&face["centroid"]).ok()?)[2] - part_top).abs() <= LEVEL_EPS)
+                    .then_some(*id)
+            })
+            .collect();
+        targets.sort_unstable();
+        json!({
+            "kind": strategy_targets::FACING, "floor_z": r(part_top), "target_faces": targets
+        })
+    })
+}
+
+/// Resolve an explicit facing request in the operation's setup or index frame.
+/// The engine will intersect it with stock carried from earlier operations.
+pub(crate) fn authored_facing(part: &crate::Part, setup: &Value) -> Result<Option<Value>, String> {
+    let frame = setup_frame(setup)?;
+    let top = part_extent(
+        &frame.rows,
+        |p| frame.point(p),
+        (part.bbox.min, part.bbox.max),
+        &part.mesh["positions"],
+    )
+    .1[2];
+    let faces = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
+        .collect();
+    Ok(facing_template(&frame, top, &faces))
+}
+
 /// Flat floors recognized as an oriented operation's index frame sees them,
 /// given a setup document in that frame. Hole and slot recognition belong
 /// to the physical setup, so no floor is reserved for them here.
@@ -2656,22 +2696,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         if *name == rough_from || second.is_some() {
             let part = part_in(frame);
             let (part_top, part_bottom) = (part.1[2], part.0[2]);
-            if frame.stock.1[2] - part_top > 1e-6 {
-                let mut targets: Vec<_> = faces
-                    .iter()
-                    .filter_map(|(id, face)| {
-                        (face["kind"] == "plane"
-                            && rotate(&frame.rows, v3(&face["direction"]).ok()?)[2] > 0.999
-                            && (frame.point(v3(&face["centroid"]).ok()?)[2] - part_top).abs()
-                                <= LEVEL_EPS)
-                            .then_some(*id)
-                    })
-                    .collect();
-                targets.sort_unstable();
-                ops.push(json!({
-                    "kind": strategy_targets::FACING, "floor_z": r(part_top), "target_faces": targets
-                }));
-            }
+            ops.extend(facing_template(frame, part_top, &faces));
             if let Some(m) = mesh
                 && (*name == rough_from || second.is_some())
             {

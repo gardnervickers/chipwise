@@ -163,6 +163,18 @@ impl Plan {
             .map_or(&[], |program| &program.toolpaths[..])
     }
 
+    /// The physical fixed index selected for this operation, in the machine's
+    /// XYZABC joint slots (mm and unwrapped degrees). The rotary slots retain
+    /// the selected winding. This is not a tool position along the path.
+    /// Returns `None` for an unknown setup or operation, or no fixed index.
+    pub fn rotary_index(
+        &self,
+        setup: &str,
+        operation: &str,
+    ) -> Option<chipwise_kinematics::Joints> {
+        self.program(setup)?.rotary_indexes.get(operation).copied()
+    }
+
     /// The stock a setup starts from, in the part frame, when the setups
     /// before it have cut it. `None` for a setup that starts from the blank.
     pub fn stock_at_entry(&self, setup: &str) -> Option<Arc<dyn StockView>> {

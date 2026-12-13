@@ -295,15 +295,13 @@ fn three_indexed_copies_cut_the_previous_stock_and_post() {
     {
         assert_eq!(path.op.0, op.id);
         assert!(path.cutting_length() > 0.);
-        let row = plan
-            .job()
-            .operations
-            .iter()
-            .find(|row| row.id == op.id)
-            .unwrap();
-        let index = row.readouts["rotaryIndex"]["A"].as_f64().unwrap_or(0.);
-        assert_eq!(index.rem_euclid(360.), angle);
+        let index = plan
+            .rotary_index("top", &op.id)
+            .expect("fixed rotary index");
+        assert_eq!(index[3].rem_euclid(360.), angle);
+        assert_eq!(plan.rotary_index("other", &op.id), None);
     }
+    assert_eq!(plan.rotary_index("top", "missing"), None);
     // Every side after the first turns to its index once its leading events
     // are done, and holds under the limits it was published with.
     let turns = |plan: &chipwise::Plan| -> Vec<bool> {

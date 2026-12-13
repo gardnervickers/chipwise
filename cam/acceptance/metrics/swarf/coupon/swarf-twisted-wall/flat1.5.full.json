@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/swarf-twisted-wall/flat1.5",
   "tier": "full",
   "level": "l3",
@@ -120,6 +120,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -128,6 +129,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.225,
       "pass": true,
@@ -136,6 +138,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -144,6 +147,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -152,6 +156,7 @@
     {
       "name": "leftover/swarf/wall",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.003589,
       "limit": 0.225,
       "pass": true,
@@ -166,6 +171,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 1.389349,
           "limit": 0.225,
           "pass": false,
@@ -183,6 +189,7 @@
         {
           "name": "leftover/swarf/wall",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 1.260469,
           "limit": 0.225,
           "pass": false,
@@ -225,6 +232,7 @@
         {
           "name": "validation",
           "metric": "validation_error_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,

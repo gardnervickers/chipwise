@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/rest-channel/ball0.5",
   "tier": "fast",
   "level": "l3",
@@ -191,6 +191,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -199,6 +200,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -207,6 +209,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -215,6 +218,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -223,6 +227,7 @@
     {
       "name": "leftover/rest-finish/floor",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -231,6 +236,7 @@
     {
       "name": "rest/air-cut-fraction",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.2,
       "pass": true,
@@ -239,6 +245,7 @@
     {
       "name": "rest/left-floor",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.043478,
       "limit": 0.184,
       "pass": true,
@@ -247,6 +254,7 @@
     {
       "name": "rest/right-floor",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.043478,
       "limit": 0.184,
       "pass": true,
@@ -261,6 +269,7 @@
         {
           "name": "rest/air-cut-fraction",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.259259,
           "limit": 0.2,
           "pass": false,
@@ -303,6 +312,7 @@
         {
           "name": "validation",
           "metric": "validation_error_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,

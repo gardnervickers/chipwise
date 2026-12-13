@@ -375,6 +375,7 @@ dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-dexel",
+ "chipwise-finding",
  "chipwise-gcode",
  "chipwise-geom",
  "chipwise-kinematics",
@@ -620,6 +621,7 @@ dependencies = [
 name = "chipwise-ops-prismatic"
 version = "0.1.0"
 dependencies = [
+ "chipwise-adaptive",
  "chipwise-camcheck",
  "chipwise-camcore",
  "chipwise-contact",

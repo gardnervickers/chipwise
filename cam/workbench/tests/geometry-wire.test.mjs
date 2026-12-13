@@ -39,7 +39,7 @@ const view = {
 };
 setViewport(view);
 
-function open() {
+function open(previewing = true) {
   const op = {id:'trace', kind:'trace', name:'Trace', params:{}, targets:{}};
   const setup = {id:'top', frame:{rotation:[[1, 0, 0], [0, 1, 0], [0, 0, 1]]}, ops:[op]};
   const manifest = new Manifest({
@@ -47,8 +47,11 @@ function open() {
     featureKinds:[{id:'plane', label:'Plane', address:'faces', generic:true}, {id:'edge', label:'Edge', address:'edges'}],
     operationRoute:[{id:'geometry', label:'Geometry', targets:true}],
   });
-  Object.assign(S, jobState('test'), {manifest, selected:op.id, job:{jobId:'test', rev:1, setups:[setup]},
-    doc:{ops:new Map([[op.id, op]]), opSetup:new Map([[op.id, setup.id]])}});
+  // Geometry is edited in a preview, open here from the start.
+  const job = {jobId:'test', rev:1, setups:[setup]};
+  Object.assign(S, jobState('test'), {manifest, selected:op.id, job,
+    doc:{ops:new Map([[op.id, op]]), opSetup:new Map([[op.id, setup.id]])},
+    preview:previewing ? {baseId:'base', baseRev:1, jobId:'test', baseJob:job, state:'open', applying:false, steps:0, undone:0, labels:[]} : null});
   S.features.set(setup.id, features);
   Object.assign(view, {picking:false, lit:[[], [], []], lines:null, under:null});
   lensSig.value = null;
@@ -327,7 +330,7 @@ test('Cmd and Ctrl+Z step a chain draft’s picks back and forward, a routed pat
 test('the job’s undo answers the keys again wherever no draft is in view', async (t) => {
   t.mock.timers.enable({apis:['setTimeout']});
   const asked = jobHistory();
-  const op = open();
+  const op = open(false);
   start(op, 'chain');
   click(pointer(5, 0));
   click(pointer(10, 5));

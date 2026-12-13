@@ -175,11 +175,12 @@ export function issueSections(list: any[]) {
 // The list's head. Warnings never hold the post, but the head never reads
 // as if nothing stood: it says what the post goes past, toolpaths left out
 // first. The empty list only says "clear" when the server says the job is
-// ready.
-export function issuesHead(list: any[], state: string | undefined): {ready: boolean, blocking: number, text: string} {
+// ready. A preview is never posted: its head says what is open, never that
+// the job can post.
+export function issuesHead(list: any[], state: string | undefined, preview = false): {ready: boolean, blocking: number, text: string} {
   if (!list.length) {
     const ready = !state || state === 'ready';
-    return {ready, blocking:0, text:ready ? 'Nothing open. The job is clear to post.'
+    return {ready, blocking:0, text:ready ? preview ? 'Nothing open.' : 'Nothing open. The job is clear to post.'
       : state === 'checking' || state === 'working' ? 'Nothing found so far. Still checking the job.'
       : 'Nothing listed here, but the job is not ready to post yet.'};
   }
@@ -187,10 +188,12 @@ export function issuesHead(list: any[], state: string | undefined): {ready: bool
   const blocking = open.filter((i) => i.severity === 'blocks-post').length;
   const warned = open.filter((i) => i.severity === 'warn').length;
   const leftOut = open.filter((i) => i.severity === 'warn' && i.kind === 'leftOut').length;
+  const out = `${leftOut === 1 ? '1 toolpath is' : `${leftOut} toolpaths are`} not in the program`;
+  const warnings = `${warned} ${warned === 1 ? 'warning' : 'warnings'}`;
   const text = blocking ? `${blocking} to fix before posting`
-    : leftOut ? `Can post, but ${leftOut === 1 ? '1 toolpath is' : `${leftOut} toolpaths are`} not in the program`
-    : warned ? `Can post with ${warned} ${warned === 1 ? 'warning' : 'warnings'}`
-    : 'Nothing blocks posting';
+    : leftOut ? preview ? out : `Can post, but ${out}`
+    : warned ? preview ? warnings : `Can post with ${warnings}`
+    : preview ? 'Nothing to fix' : 'Nothing blocks posting';
   return {ready:!blocking, blocking, text};
 }
 

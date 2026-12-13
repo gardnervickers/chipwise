@@ -5,7 +5,7 @@
 import { api } from '../api.ts';
 import { chainPath, rimAt } from '../../contracts/chains.js';
 import { S } from './state.ts';
-import { enqueue } from './session.ts';
+import { previewEdit } from './preview.ts';
 import { ladderOf, pickName, targetsOf } from './picking.ts';
 import { num } from '../lib/format.ts';
 import { update } from './view.ts';
@@ -78,7 +78,7 @@ export function chainPick(op: any, edge: any, face: any, chosen: any = null) {
   picker.saving = true;
   picker.message = '';
   update();
-  void enqueue('Add stock contour', (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets:{...targets, stockChains:[...stockChains, path]}}}])).then(() => {
+  void previewEdit('Add stock contour', (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets:{...targets, stockChains:[...stockChains, path]}}}])).then(() => {
     if (S.chain !== picker) return;
     picker.saving = false;
     update();

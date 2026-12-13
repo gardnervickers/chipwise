@@ -353,16 +353,29 @@ excluding compilation. Both timings include metrics and mutation checks.
 `summary.json` and `<case id>.json` under `--out`, and exits nonzero if any
 run fails. `export` writes `display.json`.
 
-Case reports are schema version 1. Top-level keys are `schema_version`,
+Case reports are schema version 2. Top-level keys are `schema_version`,
 `case_id`, `tier`, `level`, `spacing_mm`, `metrics`, `validation`,
 `gates`, `mutations`, `transforms`, `passed` and optional `timing`.
-Gates have `name`, `metric`, `value`, `limit`, `pass`, `location`.
+Gates have `name`, `metric`, `bound`, `value`, `limit`, `pass`, `location`.
+The inclusive bound is `at_most` or `at_least`. A missing measurement or
+limit fails the gate. A zero limit is a real threshold. Read `pass` directly
+because rounding can make a failed measurement look equal to the limit.
 Locations have `op_id`, `span`, `item`, `point_mm`. Unknown
 coordinates or values are `null`. Each mutation has `kind`, `name`,
 `failed_gates`, `checks`, `unexpected_passes`, `error` and `passed`.
 Each check gives the expected gate and window, whether the gate failed
 and whether the witness matched. Transform reports carry the additional
 setup's name, metrics and gates, including L7 comparison gates.
+
+Use `report.findings(&case)` with the original case and its unchanged
+transforms. It returns the failed reference and rigid replay gates in report
+order. Each `GateFinding` pairs the shared finding with the metric, bound
+and replay identity. Canonical replay moves the part, so the inverse transform
+returns each witness to the original part frame. Posted replay moves the
+mounting and already reports in the original frame. Keep the replay identity
+when grouping findings. The same gate can fail at the same point in several
+replays. Use `report.mutation_findings()` separately to inspect deliberate
+breaks. Neither API decides whether a job can be posted.
 
 - **WP-07** can read `display.json` for part positions, triangle indices,
   face IDs, named face sets, stock, fixture meshes, tool records and the

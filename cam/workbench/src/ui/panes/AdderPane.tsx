@@ -13,6 +13,8 @@ import { S, version, viewport } from '../../app/state.ts';
 import { addSuggestion, adderArgs, leaveAdding, pickKind, setAddFilter, setAddView, setKindCard, tickSuggestion, toggleCommand, toggleSuggestion } from '../../app/select.ts';
 import type { KindCardAt } from '../../app/select.ts';
 import { featureById } from '../../app/picking.ts';
+import { applyChange, closeChange, offerFor, setCarry, type Change } from '../../app/construct.ts';
+import { changeCommands, geometryWords, incomplete, needsLine } from '../../../contracts/construct.js';
 import { Check, Flask, Icon, IconButton, LabTag, Seg, cx } from '../kit.tsx';
 import { Glyph } from '../Glyph.tsx';
 
@@ -103,6 +105,54 @@ function Suggestion({suggestion}: {suggestion: any}) {
   </div>;
 }
 
+const toolName = (id: string) => {
+  const t = (S.job?.toolLibrary ?? []).find((tool: any) => tool.id === id);
+  return t ? `T${t.number} · ${t.description ?? t.name}` : id;
+};
+
+// One item that can carry: ticked to copy it to the new toolpath. One the
+// new kind cannot take is shown off, saying why.
+function Carry({on, set, label, value, off, why, note}: {on?: boolean, set: (on: boolean) => void, label: string, value: string, off?: boolean, why?: string, note?: string}) {
+  const c = S.change as Change;
+  return <div class={cx('carry', off && 'off')}>
+    <Check checked={!off && Boolean(on)} disabled={off || c.busy} onChange={set}>
+      <span><b>{label}</b><small>{off ? why : value}</small></span>
+    </Check>
+    {!off && note && <p class="note">{note}</p>}
+  </div>;
+}
+
+// The kind picked for a toolpath: Replace it, or Add after it, with what is
+// ticked carried as copies. The host's refusal stays here, nothing retried.
+function ChangeCard({change}: {change: Change}) {
+  const found = offerFor(change);
+  if (!found) return null;
+  const {op, offer} = found;
+  const to = S.manifest!.kindLabel(change.kind);
+  const {needs} = changeCommands(S.manifest, S.doc.opSetup.get(op.id), op, change.kind, offer, {carry:change.carry});
+  const g = offer.geometry;
+  const s = offer.settings;
+  const {carry} = change;
+  return <div class="changecard">
+    <h3>{to}</h3>
+    {op.toolSource === 'override' && <Carry on={carry.tool} set={(tool) => setCarry({tool})} label="Tool"
+      value={offer.tool ? toolName(offer.tool) : ''} off={!offer.tool} why={`${to} takes no tool`} />}
+    {g && <Carry on={carry.geometry} set={(geometry) => setCarry({geometry})} label="Geometry" value={g.whole ? 'Whole part' : geometryWords(g.targets)}
+      off={!g.whole && !g.targets} why={`${to} can't cut ${g.dropped.join(', ')}`} note={g.dropped.length ? `Leaves out ${g.dropped.join(', ')}` : ''} />}
+    {op.orientation && <Carry on={carry.direction} set={(direction) => setCarry({direction})} label="Tool direction" value="From the toolpath"
+      off={!offer.direction} why={`${to} cuts along setup Z`} />}
+    {(s.kept.length > 0 || s.reset.length > 0) && <Carry on={carry.settings} set={(settings) => setCarry({settings})} label="Settings"
+      value={s.kept.join(', ')} off={!s.kept.length} why={`${to} has none of them`} note={s.reset.length ? `Not in ${to}: ${s.reset.join(', ')}` : ''} />}
+    {incomplete(needs) && <p class="note">{needsLine(needs)}</p>}
+    {change.error && <p class="note warn" role="alert">{change.error}</p>}
+    <div class="acts">
+      <button type="button" class="btn primary" disabled={change.busy} onClick={() => applyChange('replace')}>Replace</button>
+      <button type="button" class="btn" disabled={change.busy} onClick={() => applyChange('after')}>Add after</button>
+      <button type="button" class="btn quiet" disabled={change.busy} onClick={closeChange}>Back</button>
+    </div>
+  </div>;
+}
+
 export function AdderPane() {
   version.value;
   const body = useRef<HTMLDivElement>(null);
@@ -123,6 +173,14 @@ export function AdderPane() {
   const view = S.addView === 'fits' ? 'fits' : 'all';
 
   const suggesting = !switching && args.suggestion;
+  const change = switching && S.change?.op === switching.id ? S.change as Change : null;
+  if (change) return <>
+    <div class="phead">
+      <h2>{`Change ${switching.name}`}</h2>
+      <IconButton icon="close" label="Close" onClick={() => leaveAdding()} />
+    </div>
+    <div class="pbody adder"><ChangeCard change={change} /></div>
+  </>;
   const picks = () => [...body.current?.querySelectorAll<HTMLButtonElement>('.kindpick:not(:disabled)') ?? []];
   const onKey = (e: KeyboardEvent) => {
     const el = e.target as HTMLElement;

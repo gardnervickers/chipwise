@@ -2,7 +2,7 @@ import { api } from './lib/api.js';
 import { ClientEventLog, errorFields, SeekLog } from './lib/event-log.js';
 import { scrubberEnd, scrubberTime } from './lib/simulation.js';
 import { h, tag } from './lib/ui.js';
-import { AXIS_COLOR, COMPARISON_COLOR, MOVE_STYLES, caseFromHash, caseHash, dataSource, gateDiff, movePose, mutationProof, playbackAt, sourceAt } from './logic.js';
+import { AXIS_COLOR, COMPARISON_COLOR, MOVE_STYLES, caseFromHash, caseHash, dataSource, boundSymbol, gateDiff, movePose, mutationProof, playbackAt, sourceAt } from './logic.js';
 import { LabScene } from './scene.js';
 import { jointNames, machineHead, mapTime, nearLimit } from './machine.js';
 
@@ -173,14 +173,14 @@ function measuredLocation(gate, metrics) {
 
 function gateTable(gates, metrics, baseline, setup = '') {
   const rows = gates.map((gate) => {
-    const {name,metric,value,limit,pass} = gate;
+    const {name,metric,bound,value,limit,pass} = gate;
     const location = measuredLocation(gate,metrics);
     const label = hasLocation(location) ? `
       <button class="btn link" type="button" data-gate-location="${locationData(location)}" data-setup="${h(setup)}" title="Focus scene on this evidence">${h(name)}</button>
       <span class="lab-location">${gate.location ? '' : 'Observed at '}${h(locationText(location))}</span>` : h(name);
     return `<tr>
       <td class="lab-gate">${label}</td><td class="lab-metric mono">${h(metric).replace(/_/g,'_<wbr>')}</td>
-      <td class="n">${number(value)}</td><td class="n">${number(limit)}</td><td>${units(gate)}</td>
+      <td class="n">${number(value)}</td><td class="n">${boundSymbol(bound)} ${number(limit)}</td><td>${units(gate)}</td>
       <td>${verdict(pass)}</td><td class="n">${deltaText(gate,baseline)}</td>
     </tr>`;
   }).join('');
@@ -216,9 +216,9 @@ function mutationPanel(mutations) {
       <li><span class="${status === 'matched' ? 'lab-match' : 'lab-mismatch'}">${checks[status]}</span>
         ${witness(gate,location)}<small>Expected window · ${h(windowText(window))}</small>
       </li>`).join('');
-    const failed = mutation.failed_gates.map(({name,metric,value,limit,location}) => `
+    const failed = mutation.failed_gates.map(({name,metric,bound,value,limit,location}) => `
       <li>${proof.some((item) => item.gate === name) ? h(name) : witness(name,location)}
-        <small>${h(metric)} · value ${number(value)} · limit ${number(limit)}</small>
+        <small>${h(metric)} · value ${number(value)} · limit ${boundSymbol(bound)} ${number(limit)}</small>
       </li>`).join('');
     return `<article class="lab-mutation">
       <h4>${h(mutation.name)} ${verdict(mutation.passed)} <small>${h(title(mutation.kind))}</small></h4>

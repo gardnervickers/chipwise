@@ -645,6 +645,108 @@ fn a_shadow_protects_overhanging_geometry_in_a_tilted_chart() {
     assert!(lifted.normal.get().distance(axis.get()) < 1e-10);
 }
 
+/// #569: beside an open edge the tool centre has air as wide as the
+/// narrowest strip the kernel enters, however thin the stock standing
+/// there. A 24 x 20 x 6 plate tipped about X in the box blank round it
+/// leaves a wedge of blank beside its lower side, `(6 - depth) tan(tilt)`
+/// wide at a level; upright, a blank grown 0.6 mm leaves 0.6 mm. Each,
+/// less the 0.3 mm allowance, is under the 0.75 mm a 6 mm tool needed
+/// when the air was half its radius: the band was narrower than the
+/// minimum clearing width and the strip was left at every level. The air
+/// still ends where its margin does.
+#[test]
+fn open_stock_beside_a_wall_has_a_full_strip_of_air() {
+    let tool = ToolDefinition {
+        definition: Tool {
+            id: "em6".into(),
+            kind: ToolKind::FlatEndmill,
+            geometry: Geometry {
+                diameter: Some(6.0),
+                shank_diameter: Some(6.0),
+                flute_length: Some(12.0),
+                ..Default::default()
+            },
+            stickout: Some(15.0),
+            ..Default::default()
+        },
+        holder: None,
+        tool_number: 1,
+    }
+    .assembly()
+    .unwrap();
+    let radius = 3.0;
+    let room =
+        chipwise_adaptive::min_strip_room(radius, chipwise_adaptive::min_clearing_width(radius));
+    let op = OpId("open-edge".into());
+    let cancellation = CancellationToken::default();
+    // Tilt in degrees, level depth, and the blank grown sideways.
+    for (tilt, depth, side) in [(28.0f64, 4.2, 0.0), (12.0, 3.0, 0.0), (0.0, 3.0, 0.6)] {
+        let turn = DQuat::from_rotation_x(tilt.to_radians());
+        let part = Fixture::box_from_bounds(
+            "plate",
+            Point3::new(-12.0, -10.0, 0.0),
+            Point3::new(12.0, 10.0, 6.0),
+        )
+        .unwrap()
+        .mesh
+        .transformed(&Rigid::<Part, Part>::from_rotation_translation(turn, Point3::ZERO).unwrap())
+        .unwrap();
+        let (mut min, mut max) = (
+            Point3::splat(f64::INFINITY),
+            Point3::splat(f64::NEG_INFINITY),
+        );
+        for x in [-12.0, 12.0] {
+            for y in [-10.0, 10.0] {
+                for z in [0.0, 6.0] {
+                    let p = turn * Vec3::new(x, y, z);
+                    min = min.min(p);
+                    max = max.max(p);
+                }
+            }
+        }
+        let grow = Vec3::new(0.0, side, 0.0);
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3 {
+                min: min - grow,
+                max: max + grow,
+            }),
+            0.05,
+        )
+        .unwrap();
+        let chart = PlaneChart::new(
+            Rigid::<Chart, Part>::from_rotation_translation(turn, Point3::ZERO).unwrap(),
+        );
+        let family = PlanarLevels { part: &part };
+        let ctx = context(&chart, &stock, tool.cutter(), &op, &cancellation);
+        let level = RoughingLevel {
+            depth,
+            top: depth + 4.0,
+        };
+        let section = family.section(&ctx, level, &PARAMS).unwrap();
+        let case = format!("{tilt}° at {depth}");
+        // The blank's edge below the plate's lower side, and the strip of it
+        // beyond the allowance.
+        let edge = -10.0 - side - (6.0 - depth) * chipwise_trig::tan(tilt.to_radians());
+        let strip = -10.0 - PARAMS.radial_allowance - edge;
+        assert!((0.25..0.75).contains(&strip), "{case}: {strip}");
+        let beside = Point2::new(0.0, edge + 0.5 * strip);
+        assert!(section.removable.signed_clearance(beside) > 0.0, "{case}");
+        // The widest disc the centre domain holds across the band of air.
+        let across = |y: f64| section.centre_domain.signed_clearance(Point2::new(0.0, y));
+        let widest = (0..1000)
+            .map(|k| across(edge - 0.01 * f64::from(k)))
+            .fold(f64::NEG_INFINITY, f64::max);
+        // Less the allowance's reserve, a few hundredths; with half the
+        // radius of air it was 0.47 mm short.
+        assert!(widest >= 0.5 * (room + strip) - 0.05, "{case}: {widest}");
+        // The air ends at its margin from the section, which stands within
+        // a few sampling pitches of the blank.
+        let margin = air_margin(radius, TOLERANCE.total().min(0.1));
+        assert!(across(edge - margin + 0.3) > 0.0, "{case}");
+        assert!(across(edge - margin - 0.3) < 0.0, "{case}");
+    }
+}
+
 #[test]
 fn reserve_a_bore_that_opens_into_an_adjacent_pocket() {
     let shadow = Region2::rectangle(Point2::new(0.0, -4.0), Point2::new(7.0, 4.0)).unwrap();

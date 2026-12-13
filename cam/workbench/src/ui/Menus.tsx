@@ -2,6 +2,7 @@
 // right-click menu. Each menu is a popover under the button that opened it.
 import { stockAfterSpan } from '../app/plan.ts';
 import { dialAvailable } from '../app/angle.ts';
+import { draftOf } from '../app/construct.ts';
 import '../styles/menus.css';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { postStatus } from '../../contracts/menus.js';
@@ -200,9 +201,10 @@ function IssuesMenu() {
     return <><div class="mhead"><h3>Issues</h3></div><div class="sec"><div class="progress"><i /></div></div></>;
   }
   const list: any[] = iss.issues ?? [];
-  const head = issuesHead(list, state);
+  const head = issuesHead(list, state, Boolean(S.preview));
   const checking = state === 'checking' || state === 'working';
-  const postBtn = <button class="btn primary small" onClick={toPost}><Icon name="post" />Post G-code</button>;
+  // A preview is applied before anything is posted.
+  const postBtn = !S.preview && <button class="btn primary small" onClick={toPost}><Icon name="post" />Post G-code</button>;
   if (!list.length) {
     return <>
       <div class="mhead"><h3>Issues</h3>{head.ready && postBtn}</div>
@@ -299,10 +301,12 @@ function OpMenu() {
     const at = items.indexOf(document.activeElement as HTMLButtonElement);
     items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
   };
+  // A draft switches on with its last input, and is copied once it has them.
+  const draft = Boolean(draftOf(op));
   return <div ref={ref} class="ctx" role="menu" aria-label={op.name} onKeyDown={onKey}
     style={pos ? {left:`${pos.left}px`, top:`${pos.top}px`} : {left:`${m.x}px`, top:`${m.y}px`}}>
-    <button role="menuitem" onClick={() => ctxAct('toggle')}><Icon name="power" />{op.enabled === false ? 'Switch on' : 'Switch off'}</button>
-    <button role="menuitem" onClick={() => ctxAct('duplicate')}><Icon name="copy" />Duplicate</button>
+    {!draft && <button role="menuitem" onClick={() => ctxAct('toggle')}><Icon name="power" />{op.enabled === false ? 'Switch on' : 'Switch off'}</button>}
+    {!draft && <button role="menuitem" onClick={() => ctxAct('duplicate')}><Icon name="copy" />Duplicate</button>}
     {dialAvailable(op) && <button role="menuitem" onClick={() => ctxAct('duplicate-angle')}><Icon name="copy" />Duplicate at angle</button>}
     {stockAfterSpan(op.id) && <button role="menuitem" onClick={() => ctxAct('stock-after')}><Icon name="layers" />Stock after toolpath</button>}
     <hr />

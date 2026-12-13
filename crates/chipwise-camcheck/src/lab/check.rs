@@ -67,6 +67,17 @@ pub(super) fn exported(case: &Case, motion: &Motion, dir: &Path) -> Result<(), E
     let parsed: CaseReport = serde_json::from_value(report["report"].clone())
         .map_err(|error| fail(case, format!("report: {error}")))?;
     ensure(parsed.case_id == case.id, "report case ID")?;
+    // Every failed gate read back is a finding on the case it was run for.
+    let failed = parsed
+        .gates
+        .iter()
+        .chain(parsed.transforms.iter().flat_map(|setup| &setup.gates))
+        .filter(|gate| !gate.pass)
+        .count();
+    ensure(
+        parsed.findings(case)?.len() == failed,
+        "the report's failed gates are not its findings",
+    )?;
     if parsed.metrics.is_some() {
         let voxels: u64 = report["volume"]["dims"]
             .as_array()

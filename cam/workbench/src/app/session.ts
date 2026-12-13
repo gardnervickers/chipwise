@@ -1,6 +1,6 @@
 // Opening jobs, the server's events, applying snapshots, and the one queue
 // every edit goes through.
-import { api } from '../api.ts';
+import { PREVIEW_OPEN, api } from '../api.ts';
 import { Manifest } from '../../contracts/manifest.js';
 import { buildDocument } from '../../contracts/document.js';
 import { hasPlan, subscribe } from '../../contracts/status.js';
@@ -13,7 +13,9 @@ import { openPanel, syncIssues, syncMark } from './select.ts';
 import { selectionFaces, syncSnaps } from './picking.ts';
 import { loadShop, refreshShop } from './shop.ts';
 import { syncView } from './view.ts';
+import { dial } from './angle.ts';
 import type { Job } from '../types.ts';
+import type { Preview } from './state.ts';
 
 export async function boot() {
   try {
@@ -57,6 +59,7 @@ export async function loadRecent() {
 }
 
 export async function create(input: string | File) {
+  if (!leavePreview()) return;
   const request = ++opening;
   let saved = typeof input === 'string' ? undefined : startSig.value.missing?.saved;
   startSig.value = {...startSig.value, progress:true, note:typeof input === 'string' ? 'Opening the sample…' : `Reading ${input.name}…`};
@@ -83,6 +86,9 @@ export async function create(input: string | File) {
 }
 
 export async function attach(id: string, request = ++opening, model?: object) {
+  // The job being previewed is the job open.
+  if (S.preview && id === S.preview.baseId) { hideStart(); return; }
+  if (!leavePreview()) return;
   let job;
   try { job = await api.job(id); }
   catch (error) {
@@ -149,6 +155,7 @@ export async function refresh() {
     if (reading === read) apply(job);
   } catch (error: any) {
     if (reading !== read) return;
+    if (error.status === 404 && S.preview?.jobId === S.jobId) { previewLost(S.preview); return; }
     S.offline = controller.signal.aborted ? 'Reading the job timed out. Retrying…' : error.message;
     redraw();
     if (error.status !== 404) refreshSoon(pollInterval);
@@ -350,13 +357,96 @@ export async function loadBodies() {
   }
 }
 
+// ---------- another job of the same part on screen ----------
+
+// The job shown becomes another one of the same part: a preview of it, or
+// the job again after Apply or Discard. The view, selection, playhead and
+// open panes stay; what is planned is read again for the job now shown.
+// `same` says the new job holds what the shown one held, so the shown plan
+// is its plan too; otherwise the shown plan plays as an earlier plan would.
+export function showJob(job: Job, same: boolean) {
+  const from = S.job;
+  S.unsubscribe?.();
+  clearTimeout(refreshTimer);
+  refreshDue = 0;
+  reading?.controller.abort();
+  reading = null;
+  clearPlayback();
+  pauseForEdit();
+  const shift = from ? job.rev - from.rev - (same ? 0 : 1) : 0;
+  for (const sim of S.sims.values()) sim.rev += shift;
+  Object.assign(S, {jobId:job.jobId, job:null, phase:null, published:null, ready:0, gen:null, progress:null,
+    planKey:null, controller:null, issues:null, offline:null, post:{}});
+  // The A-axis dial open on a toolpath stays open on it.
+  const turning = dial.peek();
+  if (turning && turning.job === from?.jobId) dial.value = {...turning, job:job.jobId, previewRev:null};
+  const session = attached, id = job.jobId;
+  S.unsubscribe = subscribe(api.events(id), (event) => { if (attached === session && S.jobId === id) onEvent(event); });
+  apply(job);
+}
+
+// Opening another job drops an open preview, once the operator says so.
+export function leavePreview() {
+  const p = S.preview;
+  if (!p) return true;
+  if (p.applying || p.steps && !globalThis.confirm?.('Discard the previewed changes?')) return false;
+  dropPreview(p, false);
+  return true;
+}
+
+// The job shows again as it was before the preview, and the copy goes once
+// the edits already sent to it are answered. `same` when nothing in the
+// copy is changed.
+export function dropPreview(p: Preview, same: boolean) {
+  const shown = p.jobId && S.jobId === p.jobId;
+  closePreview(p, 'discarded');
+  // Picks and values on their way to the copy are not the job's.
+  S.pending.clear();
+  S.geoSave = S.geoReview = null;
+  if (shown) {
+    showJob(p.baseJob, same);
+    if (S.selected && !S.doc?.ops.has(S.selected)) S.selected = null;
+    refreshSoon(0);
+  } else redraw();
+  void chain(async () => { if (p.jobId) await api.discardPreview(p.jobId).catch(() => {}); });
+}
+
+// A preview is over: Apply made it the job's, Discard or a lost copy dropped
+// it. Edits still queued for it go to the job or nowhere (see enqueue).
+export function closePreview(p: Preview, state: 'applied' | 'discarded' | 'failed') {
+  p.state = state;
+  if (p.jobId) api.previewClosed(p.jobId);
+  if (S.preview === p) S.preview = null;
+  globalThis.removeEventListener?.('beforeunload', holdPreview);
+}
+
+export function holdPreview(e: Event) {
+  if (!S.preview?.steps) return;
+  e.preventDefault();
+  (e as any).returnValue = '';
+}
+
 // ---------- edits ----------
 
+// Runs a task in order with every edit, outside of any one job.
+export function chain<T>(task: () => Promise<T>): Promise<T | undefined> {
+  const run = queue.then(task).catch((error) => { console.warn(error); return undefined; });
+  queue = run;
+  return run;
+}
+
 let queue: Promise<any> = Promise.resolve();
-export function enqueue(label: string, run: (id: string) => Promise<any>): Promise<any> {
+// `step` counts what the edit does to an open preview: one more change, or
+// a change of it undone or done again.
+export function enqueue(label: string, run: (id: string) => Promise<any>, step: 'edit' | 'undo' | 'redo' = 'edit'): Promise<any> {
   pauseForEdit();
-  const job = S.jobId, session = attached;
+  const p = S.preview, session = attached, shown = S.jobId;
+  // An edit made while a preview is open is the preview's. It goes to the
+  // preview once it is made, to the job once the preview is applied, and
+  // nowhere once the preview is discarded.
+  const target = () => !p ? shown : p.state === 'open' ? p.jobId : p.state === 'applied' ? p.baseId : null;
   queue = queue.then(async () => {
+    const job = target();
     if (!job || attached !== session) return;
     try {
       // An edit that aims at features is checked against the last plan with
@@ -371,11 +461,18 @@ export function enqueue(label: string, run: (id: string) => Promise<any>): Promi
         }
       }
       if (attached !== session) return;
+      if (p && job === p.jobId) {
+        if (step === 'edit') { p.steps++; p.undone = 0; p.labels = [...p.labels, label]; }
+        else if (step === 'undo') { p.steps--; p.undone++; }
+        else { p.steps++; p.undone--; }
+      }
       if (result?.job) apply(result.job);
-      else refreshSoon(0);
+      else if (job === S.jobId) refreshSoon(0);
       return result;
     } catch (error: any) {
       if (attached !== session) return;
+      if (p && job === p.jobId && error.status === 404) { previewLost(p); return; }
+      if (job !== S.jobId) return;
       if (error.status === 409) { await refresh(); if (attached === session) toast('The job changed. Showing the latest version.'); }
       else if (error.status === 425) { refreshSoon(400); toast('Still planning. Try again in a moment.'); }
       else { toast(error.message || `${label} failed`, true); refreshSoon(0); }
@@ -399,7 +496,23 @@ async function planSettled(id: string, session: number, limit = 180000) {
   return false;
 }
 
+// The preview's copy is gone, as after a server restart: the job shows
+// again as it was, and the operator is told the changes were not applied.
+function previewLost(p: Preview) {
+  if (p.state !== 'open') return;
+  dropPreview(p, false);
+  toast('The preview ended. Its changes were not applied.', true, 9000);
+}
+
+// In a preview, undo and redo step through the preview's own changes.
+export const canUndo = () => S.preview ? S.preview.steps > 0 : Boolean(S.job?.history?.undo);
+export const canRedo = () => S.preview ? S.preview.undone > 0 : Boolean(S.job?.history?.redo);
+
 export async function undo() {
+  if (S.preview) {
+    if (S.preview.steps > 0) await enqueue('Undo', (id) => api.history(id, 'undo'), 'undo');
+    return;
+  }
   // Undoing a new version of the model opens the job as it was.
   const back = S.swapBack;
   if (!S.job?.history?.undo && back?.from === S.jobId) {
@@ -409,7 +522,10 @@ export async function undo() {
   }
   void enqueue('Undo', (id) => api.history(id, 'undo'));
 }
-export const redo = () => enqueue('Redo', (id) => api.history(id, 'redo'));
+export function redo() {
+  if (S.preview) return S.preview.undone > 0 ? enqueue('Redo', (id) => api.history(id, 'redo'), 'redo') : Promise.resolve();
+  return enqueue('Redo', (id) => api.history(id, 'redo'));
+}
 
 // Starts downloads from links that live outside any menu.
 export function download(files: {name: string, url: string}[]) {
@@ -427,6 +543,7 @@ export function download(files: {name: string, url: string}[]) {
 // The job as a file in the downloads, to open again later.
 export async function saveJob() {
   if (!S.jobId || !S.job) return;
+  if (S.preview) { toast(PREVIEW_OPEN, true); return; }
   try {
     const text = await api.saveFile(S.jobId);
     const href = URL.createObjectURL(new Blob([text], {type:'application/json'}));

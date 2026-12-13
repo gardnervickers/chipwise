@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "trace/arc",
   "tier": "fast",
   "level": "l4",
@@ -146,6 +146,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -154,6 +155,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.17,
       "pass": true,
@@ -162,6 +164,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -170,6 +173,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -178,6 +182,7 @@
     {
       "name": "leftover/trace/top",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.17,
       "pass": true,
@@ -186,6 +191,7 @@
     {
       "name": "trace_depth/pass-0",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -194,6 +200,7 @@
     {
       "name": "trace_length/pass-0",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.007325,
       "limit": 0.01,
       "pass": true,
@@ -202,6 +209,7 @@
     {
       "name": "trace_depth/pass-1",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -210,6 +218,7 @@
     {
       "name": "trace_length/pass-1",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.007325,
       "limit": 0.01,
       "pass": true,
@@ -218,6 +227,7 @@
     {
       "name": "gouge/tolerance",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.05,
       "pass": true,
@@ -226,6 +236,7 @@
     {
       "name": "stock_removed",
       "metric": "observation",
+      "bound": "at_least",
       "value": 1.333174,
       "limit": 0.000108,
       "pass": true,
@@ -234,6 +245,7 @@
     {
       "name": "l5/tip",
       "metric": "tip_deviation_mm",
+      "bound": "at_most",
       "value": 6.4e-05,
       "limit": 0.005,
       "pass": true,
@@ -242,6 +254,7 @@
     {
       "name": "l5/axis",
       "metric": "axis_lever_deviation_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.005,
       "pass": true,
@@ -250,6 +263,7 @@
     {
       "name": "l5/axis_angle",
       "metric": "axis_deviation_rad",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.001667,
       "pass": true,
@@ -258,6 +272,7 @@
     {
       "name": "l5/removed_volume_mm3",
       "metric": "removed_volume_mm3",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 1.597491,
       "pass": true,
@@ -266,6 +281,7 @@
     {
       "name": "l5/leftover_volume_mm3",
       "metric": "leftover_volume_mm3",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 1.597491,
       "pass": true,
@@ -274,6 +290,7 @@
     {
       "name": "l5/leftover_max_mm",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.125,
       "pass": true,

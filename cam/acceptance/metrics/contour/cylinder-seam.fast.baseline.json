@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "contour/cylinder-seam",
   "tier": "fast",
   "level": "l4",
@@ -171,6 +171,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -179,6 +180,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -187,6 +189,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -195,6 +198,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -203,6 +207,7 @@
     {
       "name": "leftover/profile/groove",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.033328,
       "limit": 0.41,
       "pass": true,
@@ -211,6 +216,7 @@
     {
       "name": "l5/tip",
       "metric": "tip_deviation_mm",
+      "bound": "at_most",
       "value": 8e-05,
       "limit": 0.005,
       "pass": true,
@@ -219,6 +225,7 @@
     {
       "name": "l5/axis",
       "metric": "axis_lever_deviation_mm",
+      "bound": "at_most",
       "value": 6e-06,
       "limit": 0.005,
       "pass": true,
@@ -227,6 +234,7 @@
     {
       "name": "l5/axis_angle",
       "metric": "axis_deviation_rad",
+      "bound": "at_most",
       "value": 1e-06,
       "limit": 0.000769,
       "pass": true,
@@ -235,6 +243,7 @@
     {
       "name": "l5/removed_volume_mm3",
       "metric": "removed_volume_mm3",
+      "bound": "at_most",
       "value": 0.046734,
       "limit": 172.030181,
       "pass": true,
@@ -243,6 +252,7 @@
     {
       "name": "l5/leftover_volume_mm3",
       "metric": "leftover_volume_mm3",
+      "bound": "at_most",
       "value": 0.0903,
       "limit": 172.030181,
       "pass": true,
@@ -251,6 +261,7 @@
     {
       "name": "l5/leftover_max_mm",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.365,
       "pass": true,
@@ -259,6 +270,7 @@
     {
       "name": "gouge/tolerance",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.05,
       "pass": true,
@@ -267,6 +279,7 @@
     {
       "name": "stock_removed",
       "metric": "removed_volume_mm3",
+      "bound": "at_least",
       "value": 109.211016,
       "limit": 0.0058319999999999995,
       "pass": true,

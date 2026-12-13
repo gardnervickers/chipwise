@@ -1,6 +1,8 @@
 //! Whole-level properties on small synthetic sections.
 
-use chipwise_adaptive::{Input, Kind, Output, P, min_helix_room, plan};
+use chipwise_adaptive::{
+    Input, Kind, Output, P, min_clearing_width, min_helix_room, min_strip_room, plan,
+};
 
 const R: f64 = 6.0;
 const W: f64 = 1.5;
@@ -239,6 +241,54 @@ fn round_bore_is_entered_only_with_helix_room() {
         narrow.motions.iter().map(|m| m.kind).collect::<Vec<_>>()
     );
     assert!(narrow.left_area > 0.9 * narrow.target_area);
+}
+
+/// A straight strip of tool centres beside open stock, as the roughing
+/// sections leave in air (#569). One `min_strip_room` wide is entered and
+/// the stock within its reach cut, at any heading and wherever it falls on
+/// the grid; one under the minimum clearing width is left whole.
+#[test]
+fn a_strip_of_the_minimum_room_is_entered_at_any_heading_and_grid_phase() {
+    let r = 3.0;
+    let min_width = min_clearing_width(r);
+    let room = min_strip_room(r, min_width);
+    // The default coarse cell, four of radius / 128.
+    let cell = r / 32.0;
+    let strip = |heading: f64, shift: f64, width: f64| {
+        let (s, c) = heading.to_radians().sin_cos();
+        let turned = |ring: Vec<P>| -> Vec<P> {
+            ring.into_iter()
+                .map(|[x, y]| [20.0 + x * c - y * s, 20.0 + x * s + y * c])
+                .collect()
+        };
+        plan(&Input {
+            radius: r,
+            width_of_cut: 0.9,
+            domain: vec![turned(rect(-15.0, shift, 15.0, shift + width))],
+            // 0.3 mm of stock 0.7 mm off the strip's edge, well in reach.
+            material: vec![turned(rect(-12.0, -1.0, 12.0, -0.7))],
+            cell: None,
+            min_clearing_width: Some(min_width),
+            link_clearance: Some(0.05 + 2.5 * r / 24.0),
+            trochoid_width: None,
+        })
+    };
+    for heading in [0.0, 17.0, 45.0] {
+        for phase in [0.0, 0.25, 0.5, 0.75] {
+            let case = format!("{heading}° shifted {phase} cell");
+            let shift = phase * cell;
+            let entered = strip(heading, shift, room);
+            assert!(
+                entered.left_area < 0.02 * entered.target_area,
+                "{case}: {} of {} mm² left",
+                entered.left_area,
+                entered.target_area
+            );
+            let narrow = strip(heading, shift, min_width - 0.05);
+            assert!(cuts(&narrow).next().is_none(), "{case}");
+            assert!(narrow.left_area > 0.99 * narrow.target_area, "{case}");
+        }
+    }
 }
 
 /// A small pocket in a large part is planned in a window round its stock,

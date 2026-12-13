@@ -2,7 +2,9 @@ use crate::{Operation, spec::OpKind};
 use chipwise_geom::Point3;
 
 use super::*;
-use crate::{Origin, OriginZ, Stock, Workholding, engine::stock::dexel};
+use crate::{
+    OperationTargets, Origin, OriginZ, Stock, TargetFilter, Workholding, engine::stock::dexel,
+};
 
 #[test]
 fn face_mill_rechecks_shank_clearance_after_earlier_levels() {
@@ -290,6 +292,138 @@ fn facing_carries_part_frame_stock_across_setup_without_cuts() {
             .occupied_at(Point3::new(x, y, z), stock.time_s())
             .unwrap()
     );
+}
+
+/// A facing the user adds is planned on any side the blank covers, with the
+/// part on its side or turned over, on the stock the setups before it left.
+/// A side the blank does not cover refuses it, and no setup but the roughing
+/// one is offered a facing of its own (#581).
+#[test]
+fn an_added_facing_cuts_any_side_the_blank_covers_and_is_suggested_on_none() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let setups = ["top", "left", "bottom", "back"]
+        .map(|side| JobSetup {
+            id: side.into(),
+            axes: crate::SetupAxes::facing(side).unwrap(),
+            ..JobSetup::default()
+        })
+        .to_vec();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(
+            &part,
+            Job {
+                setups,
+                // Nothing stands behind the part.
+                stock: Stock::grown([2.0, 2.0, 1.0], [2.0, 0.0, 1.0]),
+                workholding: Some(Workholding::None),
+                ..Job::default()
+            },
+            &NextRegistry::default(),
+        )
+        .unwrap()
+        .job;
+    let facings = |job: &Job| -> Vec<(String, String)> {
+        job.operations
+            .iter()
+            .filter(|op| op.kind == OpKind::Facing)
+            .map(|op| (op.setup.clone(), op.id.clone()))
+            .collect()
+    };
+    let suggested = facings(&job);
+    let [(setup, top_id)] = suggested.as_slice() else {
+        panic!("Expected one suggested facing: {suggested:?}");
+    };
+    assert_eq!(setup, "top");
+    for op in &mut job.operations {
+        op.enabled = op.id == *top_id;
+    }
+    let mut add = |setup: &str, targets| {
+        job.add_operation(
+            OpKind::Facing.as_str(),
+            setup,
+            targets,
+            None,
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let left_id = add("left", OperationTargets::default());
+    let bottom_id = add(
+        "bottom",
+        OperationTargets {
+            filter: Some(TargetFilter::One("allTopFaces".into())),
+            ..OperationTargets::default()
+        },
+    );
+    let back_id = add("back", OperationTargets::default());
+
+    let planned = planner.plan_with_final_stock(&part, job).unwrap();
+    // Planning the added ones brings no suggested facing with them.
+    assert_eq!(
+        facings(&planned.job).len(),
+        4,
+        "{:?}",
+        facings(&planned.job)
+    );
+    let [top, left, bottom, back] = planned.programs.as_slice() else {
+        panic!("Expected four setups");
+    };
+    assert_eq!(top.toolpaths.len(), 1, "{:?}", planned.operation_outcomes);
+    // Each tool comes down its setup's axis and stops on the part's face.
+    for (program, id, axis, coordinate, face) in [
+        (left, &left_id, -Vec3::X, 0, part.bbox.min[0]),
+        (bottom, &bottom_id, -Vec3::Z, 2, part.bbox.min[2]),
+    ] {
+        let [path] = &program.toolpaths[..] else {
+            panic!(
+                "Expected one facing path in {}: {:?}",
+                program.setup, planned.operation_outcomes
+            );
+        };
+        assert_eq!(&path.op.0, id);
+        let reached = cut_moves(path)
+            .map(|(tool, movement)| {
+                assert_eq!(tool, Unit3::new(axis).unwrap());
+                movement.curve.start().to_array()[coordinate]
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (reached - face).abs() < 1e-6,
+            "{}: cut to {reached}, face at {face}",
+            program.setup
+        );
+    }
+    assert!(back.toolpaths.is_empty());
+    let refused = planned
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == back_id.as_str())
+        .unwrap();
+    assert_eq!(refused["status"], "refused", "{:?}", refused["reason"]);
+
+    // Each cut is committed in turn on what the setups before it left.
+    let stock = dexel(planned.committed_stock().unwrap());
+    let cut: Vec<_> = stock
+        .history()
+        .into_iter()
+        .map(|commit| &commit.op)
+        .collect();
+    assert_eq!(
+        cut,
+        [top, left, bottom].map(|program| &program.toolpaths[0].op)
+    );
+    let [x, y, z] = std::array::from_fn(|i| part.bbox.min[i].midpoint(part.bbox.max[i]));
+    let occupied = |point: [f64; 3]| {
+        stock
+            .occupied_at(Point3::from_array(point), stock.time_s())
+            .unwrap()
+    };
+    assert!(!occupied([part.bbox.min[0] - 1.0, y, z]));
+    assert!(!occupied([x, y, part.bbox.min[2] - 0.5]));
+    // The right side, which no setup faces, keeps its stock.
+    assert!(occupied([part.bbox.max[0] + 1.0, y, z]));
+    assert!(occupied([x, y, z]));
 }
 
 fn cut_levels(path: &Toolpath) -> Vec<f64> {

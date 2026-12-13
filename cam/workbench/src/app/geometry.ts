@@ -13,7 +13,7 @@ import { asModel, capsOf, faceKey, heldEdges, heldFaces, idleEditor, itemsOf, pi
   type Caps, type Chain, type Draft, type Editor, type FaceId, type Items, type Known, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
-import { enqueue } from './session.ts';
+import { previewEdit } from './preview.ts';
 import { activeChain, pauseChain } from './chains.ts';
 import { withPending } from './edits.ts';
 import { canvasPoint, facesOf, hideLens, ladderOf, pickName, pickProblem, setTargets, showPicks, targetsOf } from './picking.ts';
@@ -252,7 +252,7 @@ export function geometryTargets(op: any, edit: TargetEdit & {applied?: Draft}) {
   S.geoHover = null;
   if (edit.applied) { saveDraft(op, edit, edit.applied); return; }
   if (edit.targets == null) {
-    void enqueue('Restore automatic target selection', (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets:null}}]));
+    void previewEdit('Restore automatic target selection', (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets:null}}]));
     update();
     return;
   }
@@ -274,7 +274,7 @@ function saveDraft(op: any, edit: TargetEdit, draft: Draft) {
   const index = draft.index ?? (draft.kind === 'faces' ? saved.faceSets : saved.chains).length - 1;
   let message = '';
   update();
-  void enqueue(draft.index == null ? 'Add geometry' : 'Change geometry', async (id) => {
+  void previewEdit(draft.index == null ? 'Add geometry' : 'Change geometry', async (id) => {
     try { return await api.commands(id, [{action:'edit', target:op.id, body:{targets:edit.targets}}]); }
     catch (error: any) { message = error.message; throw error; }
   }).then((result) => {

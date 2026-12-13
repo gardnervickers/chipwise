@@ -319,14 +319,17 @@ fn read_baseline(root: &Path, id: &str, tier: Tier) -> Result<Option<CaseReport>
     candidates.push(root.join(format!("{id}.json")));
     for path in candidates {
         if let Some(bytes) = read_optional(&path)? {
-            let report: CaseReport = decode_json(&path, &bytes)?;
-            if report.schema_version != REPORT_VERSION || report.case_id != id {
+            // Check the version before the schema it selects.
+            let report: serde_json::Value = decode_json(&path, &bytes)?;
+            if report["schema_version"] != REPORT_VERSION || report["case_id"] != id {
                 return Err(Error::Invalid(format!(
                     "Baseline {} has an incompatible version or case ID",
                     path.display()
                 )));
             }
-            return Ok(Some(report));
+            return serde_json::from_value(report)
+                .map(Some)
+                .map_err(|error| Error::Invalid(format!("Reading {}: {error}", path.display())));
         }
     }
     Ok(None)
@@ -657,6 +660,27 @@ mod tests {
         let motion = motion(case, Level::L3).unwrap();
         let error = check::exported(case, &motion, &dir).unwrap_err();
         assert!(error.to_string().contains("volume"), "{error}");
+    }
+
+    /// A baseline whose zero limits may mean an unknown limit is refused by
+    /// its version, not read as zero tolerances.
+    #[test]
+    fn a_baseline_from_another_report_version_is_refused_by_its_version() {
+        let scratch = Scratch::new();
+        let id = "coupon/stepped-block/flat0.5";
+        let path = scratch.0.join(format!("{id}.json"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let old = serde_json::json!({
+            "schema_version": 1,
+            "case_id": id,
+            "gates": [{"name": "gouge", "metric": "gouge_max_mm", "limit": 0.0}],
+        });
+        fs::write(&path, old.to_string()).unwrap();
+        let error = read_baseline(&scratch.0, id, Tier::Fast).unwrap_err();
+        assert!(
+            error.to_string().contains("incompatible version"),
+            "{error}"
+        );
     }
 
     #[test]

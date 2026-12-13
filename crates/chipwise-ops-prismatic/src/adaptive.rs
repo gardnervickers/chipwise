@@ -4,7 +4,7 @@ mod levels;
 mod refinement;
 
 pub use levels::{
-    AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
+    AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel, air_margin,
     standing_above, stock_section,
 };
 pub use refinement::refined_sections;

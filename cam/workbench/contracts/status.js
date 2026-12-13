@@ -20,8 +20,30 @@ export function issues(job) {
 // The server says whether the job is ready (readiness.state); the pill only
 // words that state. Servers without it fall through to the older fields.
 // `blocking`, when given, is the loaded issues list's open blockers, which
-// the pill counts in place of the readiness blockers it groups.
-export function pill(job, {planning, offline, error, blocking} = {}) {
+// the pill counts in place of the readiness blockers it groups. `preview`
+// words it for an edit preview (inPreview), with `draft` ({op, text}) its
+// first draft still missing inputs.
+export function pill(job, options = {}) {
+  const p = jobPill(job, options);
+  return options.preview ? inPreview(p, job, options) : p;
+}
+
+// A preview is never posted, so its pill never says the job can post: it
+// says what stands. A draft still missing inputs is the next thing to do,
+// said plainly, ahead of what its absence does to the program; a fault the
+// server reports (offline, a failed plan, a blocker) still comes first.
+function inPreview(p, job, {offline, error, draft}) {
+  const fault = offline || error || (job?.planError && !job.planning) || (p.tone === 'bad' && !job?.programEmpty);
+  if (draft && !fault) return {tone:'', text:draft.text, draft:draft.op};
+  if (!p.post) return p;
+  const r = job?.readiness ?? {};
+  const leftOut = r.coverage?.leftOut ?? 0, warned = r.warnings ?? 0;
+  const text = leftOut > 0 ? `${leftOut === 1 ? '1 toolpath is' : `${leftOut} toolpaths are`} not in the program`
+    : warned > 0 ? `${warned} ${warned === 1 ? 'warning' : 'warnings'}` : 'Nothing to fix';
+  return {tone:p.tone, text};
+}
+
+function jobPill(job, {planning, offline, error, blocking} = {}) {
   if (offline) return {tone:'bad', text:offline};
   if (error) return {tone:'bad', text:error};
   if (!job) return {tone:'', text:'Open a part'};

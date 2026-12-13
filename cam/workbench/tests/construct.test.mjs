@@ -1,0 +1,215 @@
+// Building toolpaths from explicit choices: drafts for new ones, and the
+// change of one toolpath into another kind with only what is ticked carried.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { Manifest } from '../contracts/manifest.js';
+import { kindChoice } from '../contracts/proposals.js';
+import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, geometryWords, incomplete, needsLine, newToolpath, scopeOf } from '../contracts/construct.js';
+
+const BOTH = {tool:true, geometry:true}, TOOL = {tool:true, geometry:false}, GEOMETRY = {tool:false, geometry:true}, NONE = {tool:false, geometry:false};
+
+const tool = {key:'toolId', label:'Tool', widget:'tool', editable:true};
+const field = (key, label) => ({key, label, editable:true});
+const tilts = [{chart:'tilted', axis:'fixed', machine:'xyza-table'}];
+const manifest = new Manifest({
+  toolpathKinds: [
+    {id:'rough', name:'Rough', nativeKind:'roughing', schema:{fields:[tool, field('stepdown', 'Stepdown'), field('strategy', 'Strategy')],
+      targets:{featureKinds:['pocket'], faces:['planarUp'], edges:[], minCount:0, chainKinds:['closed']}, app_supported:tilts}},
+    {id:'rough_hsm', name:'Rough (HSM)', picker:{name:'Rough HSM'}, create:{kind:'rough', params:{strategy:'hsm'}}},
+    {id:'finish', name:'Finish', nativeKind:'finish', schema:{fields:[tool, field('stepdown', 'Stepdown'), field('spiral', 'Spiral pitch')],
+      targets:{featureKinds:['pocket'], faces:['floor'], edges:['openChain'], minCount:0, chainKinds:['open', 'closed']}}},
+    {id:'swarf', name:'Swarf', nativeKind:'swarf', schema:{fields:[tool, field('stepdown', 'Depth per pass')],
+      targets:{featureKinds:[], faces:['surface'], edges:[], minCount:1, chainKinds:[]}, app_supported:tilts}},
+    {id:'probe', name:'Probe', nativeKind:'probe', schema:{fields:[field('clearance', 'Clearance')], targets:{featureKinds:[], faces:[], edges:[], minCount:0}}},
+  ],
+  featureKinds: [
+    {id:'pocket', label:'Pocket', address:'features', generic:false},
+    {id:'fillet', label:'Fillet', address:'features', generic:false},
+  ],
+});
+const job = {setups:[{id:'s1', ops:[
+  {id:'face', kind:'probe', name:'Probe'},
+  {id:'r1', kind:'rough', name:'Rough', toolId:'t9', toolSource:'override', orientation:{kind:'rotary', a:90}},
+]}]};
+
+test('a new toolpath takes nothing from other toolpaths and is a switched-off draft until it has a tool and geometry', () => {
+  // The setup's last toolpath has a tool and a tilt; the new one takes neither.
+  assert.deepEqual(newToolpath(manifest, job, 's1', 'rough'), {body:{kind:'rough', setup:'s1', enabled:false}, needs:BOTH});
+  // A fit chip's features are its geometry; it still needs a tool.
+  const aimed = newToolpath(manifest, job, 's1', 'finish', [{id:'p1', kind:'pocket'}]);
+  assert.deepEqual(aimed.body, {kind:'finish', setup:'s1', targets:{features:['p1']}, enabled:false});
+  assert.deepEqual(aimed.needs, TOOL);
+  // A kind with no tool and nothing to pick needs nothing: it is added on.
+  assert.deepEqual(newToolpath(manifest, job, 's1', 'probe'), {body:{kind:'probe', setup:'s1'}, needs:NONE});
+});
+
+test('a preset adds its kind with its settings, its own name, and its place among toolpaths planned the same way', () => {
+  const {body} = newToolpath(manifest, job, 's1', 'rough_hsm');
+  assert.deepEqual(body, {kind:'rough', setup:'s1', params:{strategy:'hsm'}, name:'Rough HSM', after:'face', enabled:false});
+  const named = {setups:[{id:'s1', ops:[{id:'x', kind:'probe', name:'Rough HSM'}]}]};
+  assert.equal(newToolpath(manifest, named, 's1', 'rough_hsm').body.name, 'Rough HSM 2');
+  // First in the setup, or alone of its planner: no place to take.
+  assert.equal(newToolpath(manifest, {setups:[{id:'s1', ops:[]}]}, 's1', 'rough_hsm').body.after, undefined);
+});
+
+test('a new toolpath goes after the toolpath selected in its setup, else last', () => {
+  assert.equal(newToolpath(manifest, job, 's1', 'finish', [], 'face').body.after, 'face');
+  assert.equal(newToolpath(manifest, job, 's1', 'rough_hsm', [], 'r1').body.after, 'r1');
+  // One from another setup, or gone, places nothing.
+  assert.equal(newToolpath(manifest, job, 's1', 'finish', [], 'elsewhere').body.after, undefined);
+  assert.equal(newToolpath(manifest, job, 's1', 'rough_hsm', [], 'elsewhere').body.after, 'face');
+});
+
+test('a tool the plan chose is no choice, and the whole part counts only where the kind runs without picks', () => {
+  const op = (more) => ({kind:'rough', targets:{}, toolId:'t1', toolSource:'auto', ...more});
+  assert.deepEqual(draftNeeds(manifest, op()), BOTH);
+  assert.deepEqual(draftNeeds(manifest, op({toolSource:'override'})), GEOMETRY);
+  assert.deepEqual(draftNeeds(manifest, op({toolSource:'override', toolId:null})), BOTH);
+  assert.deepEqual(draftNeeds(manifest, op({toolSource:'override'}), true), NONE);
+  // Swarf needs a pick: the whole part does not do.
+  assert.deepEqual(draftNeeds(manifest, op({kind:'swarf', toolSource:'override'}), true), GEOMETRY);
+  assert.deepEqual(draftNeeds(manifest, op({kind:'swarf', toolSource:'override', targets:{faces:['face-3']}})), NONE);
+  // Nothing to pick and no tool: nothing to choose.
+  assert.deepEqual(draftNeeds(manifest, {kind:'probe', targets:{}}), NONE);
+  assert.deepEqual(scopeOf(manifest, 'rough_hsm'), {picks:true, whole:true});
+  assert.equal(needsLine(BOTH), 'Needs a tool and geometry');
+  assert.equal(needsLine(GEOMETRY), 'Needs geometry');
+  assert.equal(needsLine(NONE), '');
+  assert.equal(incomplete(NONE), false);
+  assert.equal(incomplete(TOOL), true);
+});
+
+test('picks count as the host counts them: empty lists and stock contours are not picks', () => {
+  for (const t of [{}, null, {features:[]}, {faces:[], edges:[]}, {stockChains:[{edges:['e1']}]}, {filter:'allTopFaces'}]) assert.equal(explicitTargets(t), false, JSON.stringify(t));
+  for (const t of [{features:['p1']}, {faces:['3']}, {edges:['e1']}, {chains:[{edges:['e1']}]}, {chainSource:'r1'}]) assert.equal(explicitTargets(t), true, JSON.stringify(t));
+});
+
+const source = {id:'a', kind:'rough', name:'Rough', toolId:'t5', toolSource:'override', targets:{features:['p1']}, orientation:{kind:'rotary', a:30},
+  params:{stepdown:{value:3, source:'override'}, strategy:{value:'spiral', source:'override'}, stepover:{value:2, source:'calc'}}};
+
+test('changing kind carries nothing unticked: the result is a draft in the old one\'s place', () => {
+  const offer = changeOffer(manifest, source, 'finish');
+  assert.deepEqual(offer.tool, 't5');
+  assert.deepEqual(offer.geometry, {targets:{features:['p1']}, dropped:[]});
+  // Finish cannot tilt, so the direction is not offered.
+  assert.equal(offer.direction, null);
+  assert.deepEqual(offer.settings, {params:{stepdown:3}, kept:['Stepdown'], reset:['Strategy']});
+  const {commands, needs} = changeCommands(manifest, 's1', source, 'finish', offer);
+  assert.deepEqual(commands, [{action:'add', body:{kind:'finish', setup:'s1', after:'a', enabled:false}}, {action:'delete', target:'a'}]);
+  assert.deepEqual(needs, BOTH);
+});
+
+test('ticked items carry as copies; Add after keeps the old toolpath', () => {
+  const offer = changeOffer(manifest, source, 'finish');
+  const carry = {tool:true, geometry:true, settings:true, direction:true};
+  const {commands, needs} = changeCommands(manifest, 's1', source, 'finish', offer, {mode:'after', carry});
+  assert.deepEqual(commands, [{action:'add', body:{kind:'finish', setup:'s1', after:'a', toolId:'t5', targets:{features:['p1']}, params:{stepdown:3}}}]);
+  assert.deepEqual(needs, NONE);
+  // The copy is the new toolpath's own.
+  commands[0].body.targets.features.push('p2');
+  assert.deepEqual(source.targets, {features:['p1']});
+  // To a kind that tilts, the direction carries when ticked, also as a copy.
+  const swarf = changeCommands(manifest, 's1', source, 'swarf', changeOffer(manifest, source, 'swarf'), {carry:{direction:true}});
+  assert.deepEqual(swarf.commands[0].body.orientation, {kind:'rotary', a:30});
+  assert.notEqual(swarf.commands[0].body.orientation, source.orientation);
+});
+
+test('what the new kind leaves out is named, and geometry it cannot take is not carried', () => {
+  const features = [{id:'p1', kind:'pocket'}, {id:'f1', kind:'fillet'}, {id:'f2', kind:'fillet'}];
+  const mixed = {...source, targets:{features:['p1', 'f1', 'f2']}};
+  assert.deepEqual(changeOffer(manifest, mixed, 'finish', features).geometry, {targets:{features:['p1']}, dropped:['Fillet ×2']});
+  // Only fillets: nothing left to carry, said so; ticking it carries nothing.
+  const only = {...source, targets:{features:['f1']}};
+  const offer = changeOffer(manifest, only, 'finish', features);
+  assert.deepEqual(offer.geometry, {targets:null, dropped:['Fillet']});
+  const {commands, needs} = changeCommands(manifest, 's1', only, 'finish', offer, {carry:{tool:true, geometry:true}});
+  assert.equal(commands[0].body.targets, undefined);
+  assert.deepEqual(needs, GEOMETRY);
+  assert.equal(commands[0].body.enabled, false);
+  // Chains go only where the new kind takes their kind; the rest are named.
+  const open = {edges:['e1'], closed:false}, closed = {edges:['e2'], closed:true};
+  const chained = {...source, kind:'finish', targets:{chains:[open, closed, open]}};
+  assert.deepEqual(changeOffer(manifest, chained, 'rough').geometry, {targets:{chains:[closed]}, dropped:['Open chain ×2']});
+  assert.deepEqual(changeOffer(manifest, chained, 'swarf').geometry, {targets:null, dropped:['Open chain ×2', 'Closed chain']});
+});
+
+test('a whole-part toolpath carries the whole part only to a kind that may run without picks', () => {
+  const whole = {...source, targets:{}};
+  const offer = changeOffer(manifest, whole, 'finish');
+  assert.deepEqual(offer.geometry, {whole:true, targets:null, dropped:[]});
+  const done = changeCommands(manifest, 's1', whole, 'finish', offer, {carry:{tool:true, geometry:true}});
+  assert.deepEqual(done.needs, NONE);
+  assert.equal(done.whole, true);
+  assert.equal(done.commands[0].body.enabled, undefined);
+  // Unticked, the new one asks again.
+  assert.deepEqual(changeCommands(manifest, 's1', whole, 'finish', offer, {carry:{tool:true}}).needs, GEOMETRY);
+  // Swarf needs picks: no whole part to carry.
+  assert.equal(changeOffer(manifest, whole, 'swarf').geometry, null);
+  // Stock contours go with the whole part.
+  const contours = {...source, targets:{stockChains:[{edges:['e3']}]}};
+  assert.deepEqual(changeOffer(manifest, contours, 'finish').geometry, {whole:true, targets:{stockChains:[{edges:['e3']}]}, dropped:[]});
+});
+
+test('a tool the plan chose is not offered; a setting carries only where it means the same thing', () => {
+  const auto = {...source, toolSource:'auto'};
+  assert.equal(changeOffer(manifest, auto, 'finish').tool, null);
+  // Swarf calls its stepdown "Depth per pass": not the same setting.
+  assert.deepEqual(changeOffer(manifest, source, 'swarf').settings, {params:{}, kept:[], reset:['Stepdown', 'Strategy']});
+  // A kind with no tool takes none.
+  assert.equal(changeOffer(manifest, source, 'probe').tool, null);
+});
+
+test('a preset is its kind with its own settings, which stay with it when you leave', () => {
+  const plain = {id:'a', kind:'rough', targets:{}, params:{stepdown:{value:2, source:'override'}}};
+  assert.equal(kindChoice(manifest, plain), 'rough');
+  const into = changeCommands(manifest, 's1', plain, 'rough_hsm', changeOffer(manifest, plain, 'rough_hsm'), {carry:{settings:true}});
+  assert.deepEqual(into.commands[0].body.params, {stepdown:2, strategy:'hsm'});
+  const preset = {id:'b', kind:'rough', targets:{}, params:{strategy:{value:'hsm', source:'override'}, stepdown:{value:2, source:'override'}}};
+  assert.equal(kindChoice(manifest, preset), 'rough_hsm');
+  const out = changeOffer(manifest, preset, 'finish');
+  assert.deepEqual(out.settings, {params:{stepdown:2}, kept:['Stepdown'], reset:[]});
+});
+
+test('a draft switches on with its last input and off with the loss of one, in that edit; a switch-on lacking inputs is refused', () => {
+  const draft = {id:'d', kind:'rough', enabled:false, toolSource:'auto', toolId:'t1', targets:{}};
+  // One input of two: sent as it is.
+  assert.deepEqual(draftEdit(manifest, draft, {toolId:'t5'}), {body:{toolId:'t5'}});
+  assert.deepEqual(draftEdit(manifest, draft, {targets:{features:['p1']}}), {body:{targets:{features:['p1']}}});
+  // The last one, either way round, or with the whole part chosen.
+  const tooled = {...draft, toolSource:'override', toolId:'t5'};
+  assert.deepEqual(draftEdit(manifest, tooled, {targets:{features:['p1']}}), {body:{targets:{features:['p1']}, enabled:true}});
+  assert.deepEqual(draftEdit(manifest, {...draft, targets:{faces:['3']}}, {toolId:'t5'}), {body:{toolId:'t5', enabled:true}});
+  assert.deepEqual(draftEdit(manifest, draft, {toolId:'t5'}, true), {body:{toolId:'t5', enabled:true}});
+  // An edit that leaves it as incomplete as it was, or as complete, adds nothing.
+  assert.deepEqual(draftEdit(manifest, draft, {params:{stepdown:2}}), {body:{params:{stepdown:2}}});
+  const on = {...tooled, enabled:true, targets:{features:['p1']}};
+  assert.deepEqual(draftEdit(manifest, on, {toolId:'t9'}), {body:{toolId:'t9'}});
+  // Losing an input switches it off: picks emptied or reset to automatic, or the tool handed back.
+  assert.deepEqual(draftEdit(manifest, on, {targets:{features:[]}}), {body:{targets:{features:[]}, enabled:false}});
+  assert.deepEqual(draftEdit(manifest, on, {targets:null}), {body:{targets:null, enabled:false}});
+  assert.deepEqual(draftEdit(manifest, on, {reset:['toolId']}), {body:{reset:['toolId'], enabled:false}});
+  assert.deepEqual(draftEdit(manifest, on, {toolId:null}), {body:{toolId:null, enabled:false}});
+  // Switched on with no picks, it runs over the whole part by choice: picks
+  // added and the tool changed keep it on; a kind needing picks never does.
+  const whole = {...tooled, enabled:true};
+  assert.deepEqual(draftEdit(manifest, whole, {toolId:'t9'}), {body:{toolId:'t9'}});
+  assert.deepEqual(draftEdit(manifest, whole, {targets:{features:['p1']}}), {body:{targets:{features:['p1']}}});
+  assert.deepEqual(draftEdit(manifest, {...whole, kind:'swarf'}, {toolId:'t9'}), {body:{toolId:'t9', enabled:false}});
+  // Switching on is refused while inputs are missing; off, or on with all of them, is the operator's.
+  assert.deepEqual(draftEdit(manifest, draft, {enabled:true}), {refused:'Needs a tool and geometry'});
+  assert.deepEqual(draftEdit(manifest, tooled, {enabled:true}), {refused:'Needs geometry'});
+  assert.deepEqual(draftEdit(manifest, tooled, {enabled:true}, true), {body:{enabled:true}});
+  assert.deepEqual(draftEdit(manifest, on, {enabled:false}), {body:{enabled:false}});
+  // A complete one switched off by hand stays off through other edits.
+  assert.deepEqual(draftEdit(manifest, {...on, enabled:false}, {toolId:'t9'}), {body:{toolId:'t9'}});
+  // A kind with no tool and nothing to pick has nothing to wait for.
+  assert.deepEqual(draftEdit(manifest, {id:'p', kind:'probe', enabled:false}, {params:{clearance:5}}), {body:{params:{clearance:5}}});
+});
+
+test('geometry reads as the picks were made', () => {
+  assert.equal(geometryWords({features:['p1', 'p2'], faces:['1', '2', '3'], faceSetSizes:[1, 2], chains:[{}]}), '2 features · 2 face sets · 1 chain');
+  assert.equal(geometryWords({faces:['1', '2']}), '1 face set');
+  assert.equal(geometryWords({chainSource:'r1'}), 'Linked chains');
+  assert.equal(geometryWords({}), '');
+});

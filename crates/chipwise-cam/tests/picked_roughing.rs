@@ -506,9 +506,44 @@ fn a_picked_shoulder_is_roughed_down_to_its_floor() {
         (deepest - 4. - leave).abs() < 0.01,
         "deepest cut at Z{deepest}, floor allowance {leave}"
     );
-    // Only the stepped half is cut.
-    let (nearest, _) = extent(&ends, |point| point.x);
-    assert!(nearest > 0., "cut at X{nearest}");
+    // Only the stepped half is cut: every cutting move, swept by the 4 mm
+    // radius, stays the wall allowance clear of the raised half's footprint,
+    // X -20 to -1 and Y -15 to 15. A pass may run round the step's ends in
+    // the air beyond the block's sides.
+    let clear = 4. + allowance(&planned, PICKED, "radial_allowance_mm");
+    let to_raised = |p: Point3| {
+        let dx = (p.x + 1.).max(-20. - p.x).max(0.);
+        let dy = (p.y.abs() - 15.).max(0.);
+        dx.hypot(dy)
+    };
+    let path = planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .find(|path| path.op.0 == PICKED)
+        .unwrap();
+    let mut nearest = (f64::INFINITY, Point3::ZERO);
+    for span in &path.spans {
+        let Span::ConstantAxis { moves, .. } = span else {
+            continue;
+        };
+        for motion in moves.iter().filter(|motion| motion.kind == MoveKind::Cut) {
+            for pair in motion.curve.flatten(0.001).windows(2) {
+                // Sampled 0.01 mm apart: the distance changes no faster than
+                // the point moves, so between samples it is within 0.005 mm
+                // of theirs.
+                let steps = (pair[0].distance(pair[1]) / 0.01).ceil().max(1.);
+                for k in 0..=steps as usize {
+                    let p = pair[0].lerp(pair[1], k as f64 / steps);
+                    if to_raised(p) < nearest.0 {
+                        nearest = (to_raised(p), p);
+                    }
+                }
+            }
+        }
+    }
+    // Within the planner's chord tolerance of the wall.
+    assert!(nearest.0 >= clear - 0.01, "{nearest:?}");
 }
 
 // A step level picked as a feature roughs to that level: the slots

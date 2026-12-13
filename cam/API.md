@@ -47,6 +47,20 @@ Successful authoring mutations advance the revision, including undo and redo. Ve
 
 Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor rejects the request before routing. **404** means the job or resource is unknown, **422** means invalid input, and **425** means the dependent plan or verification is still in progress. Internal errors use **500**. Uploads are limited to 32 MiB per STEP and JSON requests to 2 MiB.
 
+## Operation previews
+
+A preview is a temporary copy of one job revision. Use its own job ID for reads, events, operation edits, tool changes, undo and redo. It plans and verifies like a job. Job-wide changes, posting and export return **409**. The workspace and recent jobs never include previews.
+
+| Request | Input | Result |
+| --- | --- | --- |
+| `POST /api/jobs/{id}/preview` | Original revision in `If-Match` or JSON `rev` | `{jobId,rev,baseId,baseRev,job}` for the copy |
+| `POST /api/jobs/{id}/preview/apply` | Original `If-Match` and JSON `{jobId,rev}` naming the copy and its latest revision | A normal mutation response on the original, closing the copy |
+| `DELETE /api/jobs/{previewId}/preview` | No body | **204** closes the copy and leaves the original unchanged |
+
+Apply checks both revisions and the copy's origin. A mismatch returns **409** without overwriting either job. Opening and applying require the original revision (**428** if omitted). A changed preview becomes one undo step. Applying unchanged inputs leaves the revision and history alone. Applying while planning is allowed. Check the resulting plan and verification status separately.
+
+Follow the copy's event stream while editing. The server can reclaim unattended copies after 30 minutes idle or under its retention limit of four previews. Closed or reclaimed copies return **404**.
+
 ## Jobs, events, and geometry
 
 | Method and path | Request | Response |

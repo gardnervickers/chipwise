@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/pocket-box/flat6",
   "tier": "fast",
   "level": "l3",
@@ -399,6 +399,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -407,6 +408,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -415,6 +417,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -423,6 +426,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -431,6 +435,7 @@
     {
       "name": "leftover/face-top/top",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -439,6 +444,7 @@
     {
       "name": "leftover/rect-pocket/rect-floor",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -447,6 +453,7 @@
     {
       "name": "leftover/rect-pocket/rect-walls",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -455,6 +462,7 @@
     {
       "name": "leftover/round-pocket/round-floor",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -463,6 +471,7 @@
     {
       "name": "leftover/round-pocket/round-wall",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.002819,
       "limit": 0.41,
       "pass": true,
@@ -471,6 +480,7 @@
     {
       "name": "analytic/removed-volume",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 3.993688,
       "limit": 49.133387,
       "pass": true,
@@ -479,6 +489,7 @@
     {
       "name": "analytic/rect-floor",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.048387,
       "limit": 0.23,
       "pass": true,
@@ -487,6 +498,7 @@
     {
       "name": "analytic/round-floor",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.048387,
       "limit": 0.23,
       "pass": true,
@@ -495,6 +507,7 @@
     {
       "name": "analytic/rect-wall-positive-x",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.053731,
       "limit": 0.23,
       "pass": true,
@@ -503,6 +516,7 @@
     {
       "name": "analytic/rect-wall-negative-y",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.067164,
       "limit": 0.23,
       "pass": true,
@@ -511,6 +525,7 @@
     {
       "name": "analytic/round-wall-positive-y",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.008955,
       "limit": 0.23,
       "pass": true,
@@ -519,6 +534,7 @@
     {
       "name": "analytic/round-wall-negative-x",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.008955,
       "limit": 0.23,
       "pass": true,
@@ -533,6 +549,7 @@
         {
           "name": "validation",
           "metric": "validation_error_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,
@@ -589,6 +606,7 @@
         {
           "name": "collisions",
           "metric": "collision_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,
@@ -606,6 +624,7 @@
         {
           "name": "rapid_through_stock",
           "metric": "rapid_through_stock_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,
@@ -662,6 +681,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.9,
           "limit": 0.41,
           "pass": false,
@@ -679,6 +699,7 @@
         {
           "name": "analytic/removed-volume",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 154.138717,
           "limit": 49.133387,
           "pass": false,
@@ -735,6 +756,7 @@
         {
           "name": "collisions",
           "metric": "collision_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,
