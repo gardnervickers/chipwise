@@ -6,6 +6,7 @@ These dated observations and proposals describe the revisions studied. Historica
 | --- | --- |
 | [Reusing native plane slices](2026-12-13-plane-slice-reuse.md) (Dec 13 2026) | Trial validation costs, compact vertices, eviction pressure and two-host edit measurements. |
 | [Canceling a queued plan](2026-12-13-queued-cancellation.md) (Dec 13 2026) | Canceled return versus preview and release while a different caller owns the planner. |
+| [Streaming sparse ray totals](2026-12-13-streaming-ray-totals.md) (Dec 13 2026) | Ordered accounting, temporary storage and a new breakdown of the original reuse check. |
 | [Interrupting a native stock contour](2026-12-13-interrupted-contour.md) (Dec 13 2026) | Mesh cancellation, retry, contention and replacement timing on the pocket edit. |
 | [Counting 64 contour cells together](2026-12-13-packed-contour-count.md) (Dec 13 2026) | Exact native budget, temporary storage and two-host edit timings. |
 | [Canceling a stock boundary index build](2026-12-13-interrupted-index.md) (Dec 13 2026) | Supersession through verification, concurrent readers and remaining mesh waits. |
