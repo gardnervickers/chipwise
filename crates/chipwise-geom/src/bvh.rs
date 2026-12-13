@@ -824,6 +824,58 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_parallel_child_cannot_yield_a_publishable_tree() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let mesh = scattered_mesh();
+        let leaf = Bvh::DEFAULT_LEAF_SIZE;
+        // The root splits into two large subtrees. Run the parallel
+        // builder explicitly even on hosts with one default worker.
+        let serial = BvhData::build(&mesh, leaf, false);
+        let Children::Branch { right } = serial.nodes[0].children else {
+            panic!()
+        };
+        for nodes in [&serial.nodes[1..right], &serial.nodes[right..]] {
+            let count: usize = nodes
+                .iter()
+                .map(|node| match node.children {
+                    Children::Leaf { count, .. } => count,
+                    Children::Branch { .. } => 0,
+                })
+                .sum();
+            assert!(count >= 4096);
+        }
+        for workers in [1, 2] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            let polls = AtomicUsize::new(0);
+            let build = |stop| {
+                pool.install(|| {
+                    BvhData::build_until(&mesh, leaf, true, &|| {
+                        polls.fetch_add(1, Relaxed) + 1 == stop
+                    })
+                })
+            };
+            let complete = build(0).unwrap();
+            assert_eq!(complete.nodes.len(), serial.nodes.len());
+            let total = polls.load(Relaxed);
+            // A single true poll isolates one failure. The sibling can
+            // complete and no later poll can mask a lost child failure.
+            for stop in [2, total] {
+                polls.store(0, Relaxed);
+                assert!(build(stop).is_none());
+                assert!(polls.load(Relaxed) > 2);
+            }
+        }
+        // The public entry adds a preflight poll before the root.
+        let polls = AtomicUsize::new(0);
+        assert!(Bvh::new_until(&mesh, || polls.fetch_add(1, Relaxed) == 2).is_none());
+        assert!(mesh.bvh_cache.0.ready.get().is_none());
+        assert_eq!(Bvh::new(&mesh).data.nodes.len(), serial.nodes.len());
+    }
+
+    #[test]
     fn interruptible_reader_never_queues_behind_a_serial_builder() {
         let mesh = scattered_mesh();
         let _busy = mesh.bvh_cache.0.serial.lock().unwrap();

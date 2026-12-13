@@ -3424,3 +3424,6 @@ mod tests {
         assert_eq!(cache.hits(), 4);
     }
 }
+
+#[cfg(test)]
+mod interrupt;
