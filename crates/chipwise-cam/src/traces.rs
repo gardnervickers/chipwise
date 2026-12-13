@@ -64,6 +64,12 @@ impl<K: PartialEq, R, V> TraceStore<K, R, V> {
         self.max_entries != 0
     }
 
+    /// Would one additional entry fit without displacing any existing entry?
+    /// A snapshot of both limits, valid until the next mutation. No reservation.
+    pub fn can_fit_without_eviction(&self, bytes: usize) -> bool {
+        self.entries.len() < self.max_entries && bytes <= self.max_bytes - self.bytes
+    }
+
     pub fn stats(&self) -> TraceStats {
         self.stats
     }

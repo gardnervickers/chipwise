@@ -266,6 +266,41 @@ pub fn decide(
     accepted: &BTreeSet<String>,
     extra: &[Hold],
 ) -> SetupDecision {
+    let candidate = match candidate {
+        Candidate::Posted(program) => {
+            CheckedCandidate::Posted(&program.text, emitted_operations(program))
+        }
+        Candidate::Failed(finding) => CheckedCandidate::Failed(finding),
+        Candidate::NoMotion => CheckedCandidate::NoMotion,
+    };
+    decide_checked(planned, setup, replay, candidate, accepted, extra)
+}
+
+/// The release decision reads physical motion coverage, never inferred
+/// operation presence from comments or the planned paths.
+pub(crate) fn emitted_operations(program: &tcp::Posted) -> BTreeSet<usize> {
+    program
+        .move_lines
+        .iter()
+        .filter(|m| m.lines.is_some())
+        .map(|m| m.operation)
+        .collect()
+}
+
+pub(crate) enum CheckedCandidate<'a> {
+    Posted(&'a str, BTreeSet<usize>),
+    Failed(&'a Finding),
+    NoMotion,
+}
+
+pub(crate) fn decide_checked(
+    planned: &Planned,
+    setup: &SetupProgram,
+    replay: Option<&ReplayEvidence>,
+    candidate: CheckedCandidate<'_>,
+    accepted: &BTreeSet<String>,
+    extra: &[Hold],
+) -> SetupDecision {
     let mut holds = Vec::<HeldBy>::new();
     let finding = |finding: &Finding| HoldCause::Finding {
         finding: finding.into(),
@@ -286,21 +321,15 @@ pub fn decide(
     }
     let mut emitted = BTreeSet::new();
     let program_identity = match candidate {
-        Candidate::Posted(program) => {
-            emitted.extend(
-                program
-                    .move_lines
-                    .iter()
-                    .filter(|m| m.lines.is_some())
-                    .map(|m| m.operation),
-            );
-            Some(program_identity(&program.text))
+        CheckedCandidate::Posted(text, operations) => {
+            emitted = operations;
+            Some(program_identity(text))
         }
-        Candidate::Failed(refusal) => {
+        CheckedCandidate::Failed(refusal) => {
             add_hold(&mut holds, finding(refusal), refusal.text());
             None
         }
-        Candidate::NoMotion => None,
+        CheckedCandidate::NoMotion => None,
     };
     fill_collision_holds(
         &mut holds,
